@@ -8,12 +8,22 @@
 //! the non-compressible `current_user_input` slot. These are **types only** —
 //! no Composer rendering, no U-shape ordering, no compression algorithm, no
 //! Memory/Director engines, no LLM provider. Behavior is deferred to later tasks.
+//!
+//! B2 adds the Character Card **authoring asset schema** (see [`character_card`]):
+//! the four sections (Core / Cold Start / Adaptive Interface / Extensions) plus
+//! self-describing `schema_version` / `character_id`. A `CharacterCard` is an
+//! authoring-time asset, distinct from the runtime [`scope::CharacterScope`]
+//! projection view; B2 defines the asset schema only and does NOT implement
+//! `CharacterCard -> CharacterScope` projection, cold-start include/omit, or any
+//! runtime behavior.
 
 pub mod axes;
+pub mod character_card;
 pub mod runtime_input;
 pub mod scope;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
+pub use character_card::CharacterCard;
 pub use runtime_input::RuntimeInput;
 pub use scope::CurrentUserInput;
 

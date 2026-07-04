@@ -59,6 +59,25 @@ impl Compressible for CharacterStatePlaceholder {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PerceptionPlaceholder {}
 
+/// Projection slot for cold-start material.
+///
+/// This is a *projection slot* on the runtime `CharacterScope`, NOT authoring
+/// content — its source is [`crate::character_card::ColdStart`], projected by the
+/// Runtime/Composer (B3+), never by B2. Field contract:
+/// - **source**: `CharacterCard.cold_start`, projected at runtime;
+/// - **lifecycle**: filled only while runtime judges the character is in cold
+///   start; retires once the relationship becomes continuous;
+/// - **producer**: B3 / Runtime / Composer — **B2 never fills it, never copies
+///   from the card**;
+/// - **consumer**: the B3 Composer (include / omit / place decision);
+/// - **placeholder**: yes. Defaults to `None`. B2 implements no `is_cold_start`,
+///   no include/omit, and does not test whether cold start enters `RuntimeInput`.
+///
+/// The name says `projection` so it can never be mistaken for resident scope
+/// content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColdStartProjectionPlaceholder {}
+
 /// A single memory candidate projected from the Memory subsystem (Character
 /// scale). The Memory machinery itself is NOT in B1; this is only the projection
 /// slot. Candidate content is summarizable.
@@ -80,6 +99,10 @@ pub struct CharacterScope {
     pub perception: Option<PerceptionPlaceholder>,
     #[serde(default)]
     pub character_memory_candidates: Vec<Annotated<MemoryCandidate>>,
+    /// Cold-start projection slot (B2 reserved, filled by B3+). Defaults to
+    /// `None`; B2 never populates it. See [`ColdStartProjectionPlaceholder`].
+    #[serde(default)]
+    pub cold_start_projection: Option<ColdStartProjectionPlaceholder>,
 }
 
 // ---------------------------------------------------------------------------
