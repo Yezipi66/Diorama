@@ -1,0 +1,28 @@
+{
+  "segments": [
+    {
+      "label": "system.handshake_protocol",
+      "text": "RP session."
+    },
+    {
+      "label": "system.rp_system_contract",
+      "text": "Stay in character."
+    },
+    {
+      "label": "system.response_policy",
+      "text": "Chinese output."
+    },
+    {
+      "label": "system.output_format_contract",
+      "text": "Plain text."
+    },
+    {
+      "label": "character.character_core",
+      "text": "Ken, stoic guard."
+    },
+    {
+      "label": "user.current_user_input",
+      "text": "Who are you?"
+    }
+  ]
+}

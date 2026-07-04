@@ -24,16 +24,26 @@
 //! collision-free [`composer::SortKey`]. B3a does NOT render, compress, budget,
 //! truncate, emit provider input, or run Director / Memory / Perception /
 //! CharacterCard projection — those are later tasks.
+//!
+//! B3b adds the **rendered input** step (see [`render`]): A2 Step 5 (budget
+//! compression, a no-op pass-through in MVP) and Step 6 (identity render). It
+//! consumes the B3a ordered [`composer::RenderNode`] list and maps it 1:1 to a
+//! provider-neutral [`render::RenderedInput`] of independent
+//! [`render::RenderedSegment`]s, `current_user_input` verbatim in its own
+//! segment. B3b never re-flattens/reorders, does NO real compression, and emits
+//! no provider adapter / prompt template / single blob — those are later tasks.
 
 pub mod axes;
 pub mod character_card;
 pub mod composer;
+pub mod render;
 pub mod runtime_input;
 pub mod scope;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
+pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;
 pub use scope::CurrentUserInput;
 
