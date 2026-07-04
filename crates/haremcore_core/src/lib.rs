@@ -1,10 +1,21 @@
-//! HaremCore core library — B0 engineering baseline.
+//! HaremCore core library.
 //!
-//! SCOPE (B0): engineering skeleton verification ONLY.
-//! This crate intentionally contains NO business logic:
-//! no character card, no memory, no composer, no LLM provider, no slash.
-//! Everything here exists solely to prove the toolchain, serde parsing,
-//! CLI dispatch, unit tests, and golden/fixture tests all work.
+//! B0 established the engineering baseline: CLI dispatch + serde smoke fixture +
+//! unit/integration/golden tests (see [`dispatch`], [`SmokeFixture`]).
+//!
+//! B1 adds the RuntimeInput Scope **skeleton types** (see [`axes`], [`scope`],
+//! [`runtime_input`]): the Scope tree, the three orthogonal rendering axes, and
+//! the non-compressible `current_user_input` slot. These are **types only** —
+//! no Composer rendering, no U-shape ordering, no compression algorithm, no
+//! Memory/Director engines, no LLM provider. Behavior is deferred to later tasks.
+
+pub mod axes;
+pub mod runtime_input;
+pub mod scope;
+
+pub use axes::{Annotated, Compressibility, Compressible, Priority};
+pub use runtime_input::RuntimeInput;
+pub use scope::CurrentUserInput;
 
 use std::fmt;
 
