@@ -1,0 +1,174 @@
+//! HaremCore core library — B0 engineering baseline.
+//!
+//! SCOPE (B0): engineering skeleton verification ONLY.
+//! This crate intentionally contains NO business logic:
+//! no character card, no memory, no composer, no LLM provider, no slash.
+//! Everything here exists solely to prove the toolchain, serde parsing,
+//! CLI dispatch, unit tests, and golden/fixture tests all work.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// Crate version, sourced from Cargo metadata.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Minimal, business-neutral smoke fixture used to prove serde JSON parsing.
+/// This is NOT a domain type — it is a throwaway shape for B0 verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmokeFixture {
+    pub name: String,
+    pub value: i64,
+    pub tags: Vec<String>,
+}
+
+/// Parse a `SmokeFixture` from a JSON string.
+///
+/// Returns a `serde_json::Error` on malformed input; callers are expected to
+/// surface a clear message (see `dispatch`).
+pub fn parse_smoke(input: &str) -> Result<SmokeFixture, serde_json::Error> {
+    serde_json::from_str(input)
+}
+
+/// Human-friendly greeting used by the `hello` command.
+pub fn greeting() -> String {
+    format!("Hello from HaremCore core v{VERSION}")
+}
+
+/// CLI help text.
+pub fn help_text() -> String {
+    format!(
+        "haremcore {VERSION} — B0 engineering baseline
+
+USAGE:
+  haremcore <COMMAND> [ARGS]
+
+COMMANDS:
+  hello               Print a greeting
+  parse <JSON>        Parse a minimal smoke JSON fixture and echo it
+
+OPTIONS:
+  -h, --help          Show this help
+  -V, --version       Show version
+"
+    )
+}
+
+/// Errors surfaced by the CLI dispatcher.
+///
+/// Marked `#[non_exhaustive]` so future variants (e.g. an I/O error once the
+/// CLI touches the filesystem) can be added without breaking downstream
+/// `match` arms across crate boundaries.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CliError {
+    UnknownCommand(String),
+    MissingArgument(String),
+    Parse(String),
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CliError::UnknownCommand(cmd) => {
+                write!(f, "unknown command: '{cmd}' (try --help)")
+            }
+            CliError::MissingArgument(what) => {
+                write!(f, "missing argument: {what}")
+            }
+            CliError::Parse(msg) => write!(f, "invalid JSON: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for CliError {}
+
+/// Pure, testable CLI dispatch. Takes already-collected args (without the
+/// binary name) and returns the text to print on success.
+///
+/// Keeping dispatch pure (returning a `String` instead of printing) is what
+/// lets us unit-test the CLI without spawning a process.
+pub fn dispatch(args: &[String]) -> Result<String, CliError> {
+    match args.first().map(String::as_str) {
+        None | Some("-h") | Some("--help") | Some("help") => Ok(help_text()),
+        Some("-V") | Some("--version") | Some("version") => Ok(format!("haremcore {VERSION}")),
+        Some("hello") => Ok(greeting()),
+        Some("parse") => {
+            let json = args
+                .get(1)
+                .ok_or_else(|| CliError::MissingArgument("parse <JSON>".to_string()))?;
+            parse_smoke(json)
+                .map(|fixture| format!("{fixture:?}"))
+                .map_err(|err| CliError::Parse(err.to_string()))
+        }
+        Some(other) => Err(CliError::UnknownCommand(other.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn version_is_non_empty() {
+        assert!(!VERSION.is_empty());
+    }
+
+    #[test]
+    fn dispatch_no_args_shows_help() {
+        let out = dispatch(&[]).expect("help should succeed");
+        assert!(out.contains("USAGE"));
+    }
+
+    #[test]
+    fn dispatch_hello() {
+        let out = dispatch(&args(&["hello"])).expect("hello should succeed");
+        assert!(out.contains("Hello from HaremCore"));
+    }
+
+    #[test]
+    fn dispatch_version() {
+        let out = dispatch(&args(&["--version"])).expect("version should succeed");
+        assert!(out.contains("haremcore"));
+    }
+
+    #[test]
+    fn dispatch_unknown_command_errors() {
+        let err = dispatch(&args(&["frobnicate"])).unwrap_err();
+        assert_eq!(err, CliError::UnknownCommand("frobnicate".to_string()));
+    }
+
+    #[test]
+    fn parse_valid_fixture() {
+        let json = r#"{"name":"x","value":7,"tags":["a"]}"#;
+        let parsed = parse_smoke(json).expect("valid JSON should parse");
+        assert_eq!(
+            parsed,
+            SmokeFixture {
+                name: "x".to_string(),
+                value: 7,
+                tags: vec!["a".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn parse_malformed_json_errors() {
+        let err = parse_smoke("{ not json }").unwrap_err();
+        // A clear, non-panicking error must be produced.
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn dispatch_parse_surfaces_clear_error_on_bad_json() {
+        let err = dispatch(&args(&["parse", "{ oops"])).unwrap_err();
+        match err {
+            CliError::Parse(msg) => assert!(!msg.is_empty()),
+            other => panic!("expected Parse error, got {other:?}"),
+        }
+    }
+}

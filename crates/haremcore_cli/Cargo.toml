@@ -1,0 +1,14 @@
+[package]
+name = "haremcore_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HaremCore CLI binary (B0 skeleton: hello / version / parse)"
+
+[[bin]]
+name = "haremcore"
+path = "src/main.rs"
+
+[dependencies]
+haremcore_core = { path = "../haremcore_core" }
