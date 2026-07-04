@@ -9,14 +9,28 @@
 //! only B1 presence is the Character Memory *candidates* projection slot inside
 //! [`crate::scope::CharacterScope`].
 //!
-//! B1 contains NO Composer behavior: no U-shape ordering, no compression, no
-//! provider rendering. The only traversal here is [`RuntimeInput::axis_report`],
-//! which walks nodes in **structural** order (explicitly not priority order).
+//! This module itself contains NO Composer behavior: no U-shape ordering, no
+//! compression, no provider rendering. Its only traversal is
+//! [`RuntimeInput::axis_report`], which walks nodes in **structural** order
+//! (explicitly not priority order). The U-shape ordering pipeline lives in
+//! [`crate::composer`] (B3a). Note `axis_report` is the stable B1 interface and
+//! deliberately does NOT include the B3a-added `generation_policy`; the Composer
+//! traversal (`composer::flatten`) is the only one that sees it.
 
 use serde::{Deserialize, Serialize};
 
-use crate::axes::{Compressibility, Priority};
+use crate::axes::{Annotated, Compressibility, Priority};
 use crate::scope::{CharacterScope, ConversationScope, SystemScope, UserScope, WorldScope};
+
+/// Generation policy — a runtime tail control position (A2 §7 row 17).
+///
+/// A newtype (not a bare `String`) so future generation controls can grow
+/// structured fields without a breaking change. B3a only carries its `text`
+/// verbatim into the ordered node list; it evaluates nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationPolicy {
+    pub text: String,
+}
 
 /// Scene Scope — MVP reserved, NOT implemented (JI-8). Present-but-empty
 /// placeholder; deserializing an empty `{}` must never fabricate a default scene.
@@ -41,6 +55,12 @@ pub struct RuntimeInput {
     pub user: UserScope,
     #[serde(default)]
     pub runtime: Option<RuntimeScopePlaceholder>,
+    /// Optional tail generation-control position (A2 §7 row 17). `serde(default)`
+    /// keeps pre-B3a fixtures parsing as `None`; `skip_serializing_if` keeps a
+    /// `None` from emitting a `null` key, so existing B1/B2 roundtrip/golden
+    /// tests are unaffected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_policy: Option<Annotated<GenerationPolicy>>,
 }
 
 fn axis_line(path: &str, priority: Priority, compressibility: Compressibility) -> String {
@@ -52,9 +72,13 @@ impl RuntimeInput {
     /// line per annotated renderable node.
     ///
     /// IMPORTANT: this walks the tree in fixed **structural** order. It is NOT
-    /// the U-shape priority ordering — that belongs to the Composer (B3) and is
-    /// out of scope for B1. This method exists only to make the three-axis
-    /// annotation observable and golden-testable.
+    /// the U-shape priority ordering — that belongs to the Composer
+    /// ([`crate::composer`], B3a). This method exists only to make the
+    /// three-axis annotation observable and golden-testable.
+    ///
+    /// It intentionally does NOT include the B3a-added `generation_policy`: this
+    /// is the frozen B1 interface whose golden must stay stable. The Composer's
+    /// own traversal is the only one that includes `generation_policy`.
     #[must_use]
     #[allow(clippy::vec_init_then_push)] // node count varies with optional scopes
     pub fn axis_report(&self) -> Vec<String> {

@@ -1,8 +1,10 @@
-//! Scope node types — B1 skeleton.
+//! Scope node types — B1 skeleton (extended in B2).
 //!
 //! These model the *content* nodes of the RuntimeInput Scope tree. B1 implements
 //! only the MVP-minimal nodes and leaves reserved scopes as explicit
-//! placeholders (JI-8: reserved, never faked). No behavior lives here.
+//! placeholders (JI-8: reserved, never faked). B2 added the
+//! [`ColdStartProjectionPlaceholder`] projection slot on [`CharacterScope`]. No
+//! behavior lives here — the Composer ([`crate::composer`], B3a) consumes these.
 
 use serde::{Deserialize, Serialize};
 

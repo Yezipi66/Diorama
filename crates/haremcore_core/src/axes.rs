@@ -6,8 +6,9 @@
 //! None is derived from another. `Priority` deliberately does NOT name any
 //! Scope, to avoid coupling Priority to Scope.
 //!
-//! B1 defines these as types only. No U-shape ordering, no compression
-//! algorithm, no Composer behavior (that is B3).
+//! B1 defines these as types only — no behavior. The Composer consumes them:
+//! B3a ([`crate::composer`]) uses them for effective annotation and U-shape
+//! ordering; compression / budgeting remain later tasks.
 
 use serde::{Deserialize, Serialize};
 

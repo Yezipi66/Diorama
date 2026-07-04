@@ -1,0 +1,6 @@
+system.handshake_protocol | HeadP0 | Forbidden
+system.rp_system_contract | HeadP0 | Low
+system.response_policy | HeadP1 | Low
+system.output_format_contract | HeadP1 | Forbidden
+character.character_core | HeadP2 | Low
+user.current_user_input | Tail | Forbidden

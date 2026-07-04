@@ -16,14 +16,24 @@
 //! projection view; B2 defines the asset schema only and does NOT implement
 //! `CharacterCard -> CharacterScope` projection, cold-start include/omit, or any
 //! runtime behavior.
+//!
+//! B3a adds the Composer **ordering pipeline** (see [`composer`]): A2 Step 3
+//! (resolve the effective three-axis annotation from the static default table)
+//! and Step 4 (deterministic U-shape ordering). It produces an effective
+//! annotation table and an ordered [`composer::RenderNode`] list, keyed by a
+//! collision-free [`composer::SortKey`]. B3a does NOT render, compress, budget,
+//! truncate, emit provider input, or run Director / Memory / Perception /
+//! CharacterCard projection — those are later tasks.
 
 pub mod axes;
 pub mod character_card;
+pub mod composer;
 pub mod runtime_input;
 pub mod scope;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
+pub use composer::{ComposeError, RenderNode};
 pub use runtime_input::RuntimeInput;
 pub use scope::CurrentUserInput;
 
