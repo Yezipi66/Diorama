@@ -35,12 +35,14 @@
 //!
 //! B4 adds the **CharacterCard -> CharacterScope projection** (see [`projection`]):
 //! it fills `character_core` from a deterministic field-labelled core summary and
-//! decides cold start via a layered three-state evaluator
-//! ([`projection::ColdStartDecision`]: Include / Omit / Unresolved), with a
-//! separate highest-priority [`projection::ManualOverride`]. Included cold start
-//! is carried by [`scope::ColdStartProjection`] (source + materials) and placed by
-//! the Composer at slot 65 / `HeadP2` / `Low`. Projection consumes an explicit
-//! [`projection::ColdStartContext`] runtime signal and returns a
+//! decides cold start via a three-state evaluator
+//! ([`projection::ColdStartDecision`]: Include / Omit / Unresolved). Cold start
+//! uses **exactly one** mutually-exclusive lifecycle mode, selected by the card
+//! `ExpiryPolicy` and fixed for the session; each mode reads only the facts it
+//! owns, supplied via the mode-tagged [`projection::ColdStartRuntime`] (the
+//! `Manual` mode carries a [`projection::ManualState`]). Included cold start is
+//! carried by [`scope::ColdStartProjection`] (source + materials) and placed by
+//! the Composer at slot 65 / `HeadP2` / `Low`. Projection returns a
 //! [`projection::ProjectionOutput`] with typed diagnostics; it runs NO
 //! Provider / Runtime / Memory engine, does NO real compression, and does NOT
 //! present diagnostics.
@@ -57,8 +59,8 @@ pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
 pub use projection::{
-    project_character, ColdStartContext, ColdStartDecision, DiagnosticSubject, ManualOverride,
-    OmitReason, ProjectionDiagnostic, ProjectionOutput, RelationshipStage, UnresolvedReason,
+    project_character, ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState,
+    OmitReason, ProjectionDiagnostic, ProjectionOutput, UnresolvedReason,
 };
 pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;

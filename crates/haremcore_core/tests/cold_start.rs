@@ -9,8 +9,7 @@
 use haremcore_core::character_card::{CharacterCard, CharacterCore, ColdStart, ExpiryPolicy};
 use haremcore_core::composer::{annotation_table, ordered, ordered_lines};
 use haremcore_core::projection::{
-    project_character, ColdStartContext, DiagnosticSubject, ManualOverride, RelationshipStage,
-    UnresolvedReason,
+    project_character, ColdStartRuntime, DiagnosticSubject, UnresolvedReason,
 };
 use haremcore_core::render::rendered;
 use haremcore_core::scope::{CharacterScope, ColdStartSource};
@@ -36,14 +35,8 @@ fn pos(paths: &[String], target: &str) -> usize {
     paths.iter().position(|p| p == target).unwrap()
 }
 
-fn active_ctx() -> ColdStartContext {
-    ColdStartContext {
-        turns_elapsed: 0,
-        has_relationship_memory: false,
-        has_recent_context: false,
-        relationship_stage: RelationshipStage::Initial,
-        manual_override: ManualOverride::Inactive,
-    }
+fn after_turns(elapsed: u32) -> ColdStartRuntime {
+    ColdStartRuntime::AfterTurns(elapsed)
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +149,7 @@ fn assemble(base: &str, scope: CharacterScope) -> RuntimeInput {
 #[test]
 fn projected_card_flows_into_composer_with_cold_start() {
     let card = parse_card(CARD_ENABLED);
-    let out = project_character(&card, &active_ctx());
+    let out = project_character(&card, &after_turns(0));
     assert!(out.diagnostics.is_empty());
     assert!(out.scope.cold_start_projection.is_some());
 
@@ -186,16 +179,12 @@ fn projected_card_flows_into_composer_with_cold_start() {
 }
 
 #[test]
-fn projected_card_omits_cold_start_when_continuous() {
+fn projected_card_omits_cold_start_when_expired() {
     let card = parse_card(CARD_ENABLED);
-    let ctx = ColdStartContext {
-        turns_elapsed: 0,
-        has_relationship_memory: true,
-        has_recent_context: false,
-        relationship_stage: RelationshipStage::Continuous,
-        manual_override: ManualOverride::Inactive,
-    };
-    let out = project_character(&card, &ctx);
+    // CARD_ENABLED selects AfterTurns(5). After 5 completed round-trips it expires.
+    // Relationship memory / stage no longer retire it (DP4 regression fix); only
+    // the turn count does.
+    let out = project_character(&card, &after_turns(5));
     assert!(out.scope.cold_start_projection.is_none());
     assert!(out.diagnostics.is_empty());
 
@@ -238,7 +227,7 @@ fn unresolved_policy_propagates_diagnostic_without_blocking() {
         extensions: Default::default(),
     };
 
-    let out = project_character(&card, &active_ctx());
+    let out = project_character(&card, &ColdStartRuntime::Custom);
     assert!(out.scope.cold_start_projection.is_none());
     assert_eq!(out.diagnostics.len(), 1);
     assert_eq!(out.diagnostics[0].subject, DiagnosticSubject::ColdStart);

@@ -2,7 +2,7 @@
 //!
 //! This module connects the authoring-time [`CharacterCard`] (B2) to the runtime
 //! [`CharacterScope`] projection view (B1), and decides whether cold start is
-//! rendered this turn. It consumes an **explicit** [`ColdStartContext`] runtime
+//! rendered this turn. It consumes an **explicit** [`ColdStartRuntime`] runtime
 //! signal (it does NOT compute one — no Runtime/Broadcast/Memory engine lives
 //! here, JI-8) and produces a [`ProjectionOutput`] carrying the projected scope
 //! plus typed diagnostics.
@@ -12,9 +12,15 @@
 //!   (fixed order, empty `Vec`s skipped, no behavior/prompt prose).
 //! - **DP3** cold start, when included, is placed by the Composer at slot 65 /
 //!   `HeadP2` / `Low` (see [`crate::composer`]); this module only fills the slot.
-//! - **DP4** default auto-exit is `AfterTurns(1)` with the counting semantics in
-//!   [`ColdStartContext::turns_elapsed`]; [`ManualOverride`] is a separate,
-//!   highest-priority runtime axis, NOT a card `ExpiryPolicy` variant.
+//! - **DP4 (corrected)** cold start uses **exactly one** mutually-exclusive
+//!   lifecycle mode, selected by the card [`ExpiryPolicy`] and fixed for the
+//!   session: `AfterTurns` (default `AfterTurns(1)`), `Manual`,
+//!   `OnFirstRelationshipMemory`, `OnLeaveInitialState`, or `Custom`. There is NO
+//!   layered override and NO universal turn-count fallback; each mode reads ONLY
+//!   the facts it owns, supplied via the mode-tagged [`ColdStartRuntime`]. Modes
+//!   cannot hot-switch mid-session, and impossible cross-mode combinations are
+//!   not representable (a runtime whose mode differs from the card's selected
+//!   policy is an `Unresolved(InvalidConfiguration)`, never a silent switch).
 //! - **DP5** the decision is the three-state [`ColdStartDecision`]; `Omit` is a
 //!   normal business skip, `Unresolved` is a safe degrade that MUST surface a
 //!   typed diagnostic without blocking the rest of the projection.
@@ -29,53 +35,62 @@ use crate::axes::{Annotated, Compressibility, Priority};
 use crate::character_card::{CharacterCard, CharacterCore, ColdStart, ExpiryPolicy};
 use crate::scope::{CharacterCoreMinimal, CharacterScope, ColdStartProjection};
 
-/// Minimal relationship stage — an explicit runtime signal, not an engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RelationshipStage {
-    /// The initial / unknown relationship state.
-    Initial,
-    /// The relationship has become continuous.
-    Continuous,
-}
-
-/// Highest-priority runtime override for cold start (DP4).
+/// Live manual-lifecycle state — meaningful **only** under the `Manual` mode
+/// ([`ColdStartRuntime::Manual`]).
 ///
-/// Modelled **separately** from the card's [`ExpiryPolicy`]: the card declares an
-/// authoring-time expiry strategy; this is the live runtime override. When
-/// `Active`, all automatic exit policies are bypassed and cold start keeps being
-/// included until the user manually retires it (`Retired`). Three states express
-/// "not active / forcing active / manually retired" without conflicting booleans.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// This is not a cross-cutting override layered on top of another policy: it is
+/// the mode-specific runtime state of the `Manual` lifecycle mode itself. While
+/// `Active`, cold start keeps being included; nothing automatic retires it. It
+/// ends only when the user explicitly retires it (`Retired`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum ManualOverride {
-    /// No manual override: automatic exit policy decides.
-    #[default]
-    Inactive,
-    /// Forced active: automatic exit policies are all bypassed; keep including.
+pub enum ManualState {
+    /// Manual cold start is active: keep including until explicitly retired.
     Active,
-    /// The user manually retired cold start: stay retired.
+    /// The user explicitly retired cold start: stay retired.
     Retired,
 }
 
-/// Explicit runtime signals consumed by [`evaluate_cold_start`].
+/// Mode-tagged runtime signal for cold start (DP4, corrected).
 ///
-/// This is a *consumed input*, analogous to how the Composer consumes Director
-/// decisions — B4 does NOT compute it. All fields are supplied by the caller.
+/// Exactly ONE variant is supplied per turn and it MUST match the session's
+/// selected lifecycle mode (the card [`ExpiryPolicy`]). Each variant carries
+/// **only** the facts owned by its mode, so a cross-mode fact (e.g. relationship
+/// memory under `AfterTurns`, or a turn count under `Manual`) is not even
+/// representable and therefore cannot alter that mode's decision. This is a
+/// *consumed input* — B4 does NOT compute it (no Runtime/Memory engine, JI-8).
+///
+/// A runtime whose variant does not match the card's selected policy is an
+/// invalid configuration, not a supported mode hot-switch: see
+/// [`evaluate_cold_start`], which returns `Unresolved(InvalidConfiguration)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ColdStartContext {
-    /// Number of **completed** (user -> assistant) round-trips *before* the turn
-    /// currently being assembled (DP4). `AfterTurns(n)` expires iff
-    /// `turns_elapsed >= n`. Thus `AfterTurns(1)` shows cold start only on the
-    /// first call (`turns_elapsed == 0`) and drops it from the second call on.
-    pub turns_elapsed: u32,
-    /// Whether any relationship memory has formed.
-    pub has_relationship_memory: bool,
-    /// Whether recent conversation context exists.
-    pub has_recent_context: bool,
-    /// The current relationship stage.
-    pub relationship_stage: RelationshipStage,
-    /// The runtime manual override (DP4). Highest priority.
-    pub manual_override: ManualOverride,
+#[non_exhaustive]
+pub enum ColdStartRuntime {
+    /// `AfterTurns(n)` mode — the ONLY fact is the completed round-trip count.
+    ///
+    /// The payload is the number of **completed** (user -> assistant) round-trips
+    /// *before* the turn currently being assembled (DP4). `AfterTurns(n)` expires
+    /// iff that count `>= n`; `AfterTurns(1)` shows cold start only on the first
+    /// call (count `== 0`). Relationship memory, recent context, and relationship
+    /// stage are absent by design and cannot retire it early.
+    AfterTurns(u32),
+    /// `Manual` mode — the ONLY fact is the live [`ManualState`]. Turn count,
+    /// memory, recent context, and stage are absent by design.
+    Manual(ManualState),
+    /// `OnFirstRelationshipMemory` mode — the ONLY fact is the relationship-memory
+    /// signal. `None` means the required signal is unavailable this build/turn
+    /// (-> `Unresolved`); `Some(true)` means memory has formed (-> expire);
+    /// `Some(false)` means no memory yet (-> include). No turn count or stage.
+    OnFirstRelationshipMemory(Option<bool>),
+    /// `OnLeaveInitialState` mode — the ONLY fact is the relationship-state signal
+    /// (`has_left_initial`). `None` means the required signal is unavailable
+    /// (-> `Unresolved`); `Some(true)` means the initial state has been left
+    /// (-> expire); `Some(false)` means still initial (-> include). No turn count
+    /// or memory.
+    OnLeaveInitialState(Option<bool>),
+    /// `Custom` mode — unsupported in B4 (no evaluator). Always resolves to
+    /// `Unresolved(UnsupportedPolicy)`; never faked into Include/Omit.
+    Custom,
 }
 
 /// The three-state cold-start decision (DP5).
@@ -101,7 +116,9 @@ pub enum OmitReason {
     ManuallyRetired,
     /// Cold start has no renderable content.
     EmptyContent,
-    /// The character is not currently in cold start.
+    /// Reserved. No longer produced after the DP4 regression fix: cold start is
+    /// no longer gated by a shared "is in cold start" trigger; each lifecycle
+    /// mode owns its own inclusion window. Kept for API stability.
     NotInColdStart,
 }
 
@@ -206,78 +223,110 @@ pub fn render_cold_start_text(cold: &ColdStart) -> String {
     parts.join("\n")
 }
 
-/// Evaluate the three-state cold-start decision (DP4 + DP5).
+/// `AfterTurns(n)` mode evaluator. Reads ONLY the completed round-trip count.
 ///
-/// Layered evaluator (never a flat pile of `if`/conflicting bools):
-/// 1. [`ManualOverride`] first — `Retired` -> `Omit(ManuallyRetired)`, `Active` ->
-///    `Include` (short-circuits every automatic policy), `Inactive` -> continue;
-/// 2. `enabled` gate -> `Omit(Disabled)`;
-/// 3. automatic [`ExpiryPolicy`] -> `Omit(Expired)` or, for the unevaluable
-///    `Custom` policy, `Unresolved(UnsupportedPolicy)` (never faked);
-/// 4. cold-start trigger condition -> `Omit(NotInColdStart)`;
-/// 5. content presence -> `Omit(EmptyContent)`;
-/// 6. otherwise `Include`.
-#[must_use]
-pub fn evaluate_cold_start(cold: &ColdStart, ctx: &ColdStartContext) -> ColdStartDecision {
-    // Layer 1: manual override (highest priority, independent of ExpiryPolicy).
-    match ctx.manual_override {
-        ManualOverride::Retired => return ColdStartDecision::Omit(OmitReason::ManuallyRetired),
-        ManualOverride::Active => {
-            // Forced active still cannot render empty content.
-            if render_cold_start_text(cold).is_empty() {
-                return ColdStartDecision::Omit(OmitReason::EmptyContent);
-            }
-            return ColdStartDecision::Include;
-        }
-        ManualOverride::Inactive => {}
+/// Expires iff `turns_elapsed >= n` (DP4; `AfterTurns(0)` is valid and expired
+/// from the first call, addendum §8.4). Relationship memory, recent context, and
+/// relationship stage are not arguments and cannot retire it early.
+fn eval_after_turns(n: u32, turns_elapsed: u32) -> ColdStartDecision {
+    if turns_elapsed >= n {
+        ColdStartDecision::Omit(OmitReason::Expired)
+    } else {
+        ColdStartDecision::Include
     }
+}
 
-    // Layer 2: enabled gate.
+/// `Manual` mode evaluator. Reads ONLY the live [`ManualState`].
+///
+/// `Active` -> include; `Retired` -> omit. No automatic signal (turn count,
+/// memory, recent context, stage) can retire an active manual cold start.
+fn eval_manual(state: ManualState) -> ColdStartDecision {
+    match state {
+        ManualState::Active => ColdStartDecision::Include,
+        ManualState::Retired => ColdStartDecision::Omit(OmitReason::ManuallyRetired),
+    }
+}
+
+/// `OnFirstRelationshipMemory` mode evaluator. Reads ONLY the memory signal.
+///
+/// Include until the first relationship memory forms. A missing signal is a safe
+/// degrade (`Unresolved`), never a hidden turn-count/stage fallback.
+fn eval_on_first_memory(has_relationship_memory: Option<bool>) -> ColdStartDecision {
+    match has_relationship_memory {
+        None => ColdStartDecision::Unresolved(UnresolvedReason::MissingRuntimeFact),
+        Some(true) => ColdStartDecision::Omit(OmitReason::Expired),
+        Some(false) => ColdStartDecision::Include,
+    }
+}
+
+/// `OnLeaveInitialState` mode evaluator. Reads ONLY the relationship-state signal.
+///
+/// Include while still in the initial state. A missing signal is a safe degrade
+/// (`Unresolved`), never a hidden turn-count/memory fallback.
+fn eval_on_leave_initial(has_left_initial: Option<bool>) -> ColdStartDecision {
+    match has_left_initial {
+        None => ColdStartDecision::Unresolved(UnresolvedReason::MissingRuntimeFact),
+        Some(true) => ColdStartDecision::Omit(OmitReason::Expired),
+        Some(false) => ColdStartDecision::Include,
+    }
+}
+
+/// Evaluate the three-state cold-start decision (DP4 corrected + DP5).
+///
+/// Mode dispatch — never a flat pile of `if`/conflicting bools and never a
+/// layered override:
+/// 1. top-level `enabled` gate -> `Omit(Disabled)` (no mode force-enables it);
+/// 2. dispatch to **exactly one** lifecycle-mode evaluator by pairing the card's
+///    selected [`ExpiryPolicy`] with the matching [`ColdStartRuntime`] variant;
+///    a mismatch is `Unresolved(InvalidConfiguration)` (not a hot-switch);
+/// 3. validate renderable content only when the mode chose to include
+///    (`Include` with empty text -> `Omit(EmptyContent)`);
+/// 4. return the three-state [`ColdStartDecision`].
+///
+/// Each mode evaluator consumes ONLY the facts its mode owns (see the
+/// `eval_*` helpers); no shared trigger gate and no universal `AfterTurns`
+/// fallback exist.
+#[must_use]
+pub fn evaluate_cold_start(cold: &ColdStart, runtime: &ColdStartRuntime) -> ColdStartDecision {
+    // Step 1: top-level feature gate. Highest authority — Manual does not override
+    // a disabled configuration.
     if !cold.enabled {
         return ColdStartDecision::Omit(OmitReason::Disabled);
     }
 
-    // Layer 3: automatic expiry policy. `ExpiryPolicy` is defined in this crate,
-    // so this match is exhaustive without a wildcard.
-    match &cold.expiry_policy {
-        ExpiryPolicy::AfterTurns(n) => {
-            if ctx.turns_elapsed >= *n {
-                return ColdStartDecision::Omit(OmitReason::Expired);
-            }
+    // Step 2: dispatch to the single selected lifecycle mode. The card's
+    // ExpiryPolicy selects the mode; the runtime must carry that same mode's
+    // facts. `ExpiryPolicy` is defined in this crate, so the match is exhaustive;
+    // the final arm rejects cross-mode runtime/policy pairs.
+    let decision = match (&cold.expiry_policy, runtime) {
+        (ExpiryPolicy::AfterTurns(n), ColdStartRuntime::AfterTurns(elapsed)) => {
+            eval_after_turns(*n, *elapsed)
         }
-        ExpiryPolicy::OnFirstRelationshipMemory => {
-            if ctx.has_relationship_memory {
-                return ColdStartDecision::Omit(OmitReason::Expired);
-            }
+        (ExpiryPolicy::Manual, ColdStartRuntime::Manual(state)) => eval_manual(*state),
+        (
+            ExpiryPolicy::OnFirstRelationshipMemory,
+            ColdStartRuntime::OnFirstRelationshipMemory(mem),
+        ) => eval_on_first_memory(*mem),
+        (ExpiryPolicy::OnLeaveInitialState, ColdStartRuntime::OnLeaveInitialState(left)) => {
+            eval_on_leave_initial(*left)
         }
-        ExpiryPolicy::OnLeaveInitialState => {
-            if ctx.relationship_stage != RelationshipStage::Initial {
-                return ColdStartDecision::Omit(OmitReason::Expired);
-            }
+        // Custom has no evaluator in B4 — surface it, never fake support.
+        (ExpiryPolicy::Custom { .. }, ColdStartRuntime::Custom) => {
+            ColdStartDecision::Unresolved(UnresolvedReason::UnsupportedPolicy)
         }
-        // Manual expiry never auto-expires; the runtime ManualOverride (layer 1)
-        // is the sole retirement path.
-        ExpiryPolicy::Manual => {}
-        // No real evaluator for Custom in B4 — surface it, never fake support.
-        ExpiryPolicy::Custom { .. } => {
-            return ColdStartDecision::Unresolved(UnresolvedReason::UnsupportedPolicy)
-        }
-    }
+        // The runtime facts do not match the session's selected lifecycle mode.
+        // This is an invalid configuration, not a supported mid-session switch.
+        _ => ColdStartDecision::Unresolved(UnresolvedReason::InvalidConfiguration),
+    };
 
-    // Layer 4: cold-start trigger condition ("is in cold start").
-    let in_cold_start = !ctx.has_relationship_memory
-        && !ctx.has_recent_context
-        && ctx.relationship_stage == RelationshipStage::Initial;
-    if !in_cold_start {
-        return ColdStartDecision::Omit(OmitReason::NotInColdStart);
+    // Step 3: content validation, only when the mode chose to include. An empty
+    // cold-start node must never enter the pipeline.
+    match decision {
+        ColdStartDecision::Include if render_cold_start_text(cold).is_empty() => {
+            ColdStartDecision::Omit(OmitReason::EmptyContent)
+        }
+        other => other,
     }
-
-    // Layer 5: content presence.
-    if render_cold_start_text(cold).is_empty() {
-        return ColdStartDecision::Omit(OmitReason::EmptyContent);
-    }
-
-    ColdStartDecision::Include
 }
 
 /// Stable diagnostic message for an unresolved cold-start decision (addendum §8.3).
@@ -296,7 +345,7 @@ fn unresolved_message(reason: UnresolvedReason) -> String {
 /// - `character_state` / `perception` stay `None` and `character_memory_candidates`
 ///   stays empty (their truth lives off-card; not B4, JI-8).
 #[must_use]
-pub fn project_character(card: &CharacterCard, ctx: &ColdStartContext) -> ProjectionOutput {
+pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> ProjectionOutput {
     let character_core = Annotated::new(
         CharacterCoreMinimal {
             summary: core_summary(&card.core),
@@ -307,7 +356,7 @@ pub fn project_character(card: &CharacterCard, ctx: &ColdStartContext) -> Projec
 
     let mut diagnostics = Vec::new();
     let cold_start_projection = match &card.cold_start {
-        Some(cold) => match evaluate_cold_start(cold, ctx) {
+        Some(cold) => match evaluate_cold_start(cold, runtime) {
             ColdStartDecision::Include => {
                 let text = render_cold_start_text(cold);
                 // Include already implies non-empty (layer 5), but stay defensive:
@@ -347,6 +396,12 @@ pub fn project_character(card: &CharacterCard, ctx: &ColdStartContext) -> Projec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Short-form aliases keep assertions readable and within rustfmt's width rules.
+    use ColdStartDecision::{Include, Omit, Unresolved};
+    use ManualState::{Active, Retired};
+    use OmitReason::{Disabled, EmptyContent, Expired, ManuallyRetired};
+    use UnresolvedReason::{InvalidConfiguration, MissingRuntimeFact, UnsupportedPolicy};
 
     fn core() -> CharacterCore {
         CharacterCore {
@@ -394,14 +449,20 @@ mod tests {
         }
     }
 
-    fn active() -> ColdStartContext {
-        ColdStartContext {
-            turns_elapsed: 0,
-            has_relationship_memory: false,
-            has_recent_context: false,
-            relationship_stage: RelationshipStage::Initial,
-            manual_override: ManualOverride::Inactive,
-        }
+    fn after_turns(elapsed: u32) -> ColdStartRuntime {
+        ColdStartRuntime::AfterTurns(elapsed)
+    }
+
+    fn manual(state: ManualState) -> ColdStartRuntime {
+        ColdStartRuntime::Manual(state)
+    }
+
+    fn first_memory(has: Option<bool>) -> ColdStartRuntime {
+        ColdStartRuntime::OnFirstRelationshipMemory(has)
+    }
+
+    fn left_initial(has: Option<bool>) -> ColdStartRuntime {
+        ColdStartRuntime::OnLeaveInitialState(has)
     }
 
     #[test]
@@ -448,80 +509,127 @@ mod tests {
     #[test]
     fn include_when_active() {
         let c = cold(true, ExpiryPolicy::AfterTurns(1));
-        assert_eq!(
-            evaluate_cold_start(&c, &active()),
-            ColdStartDecision::Include
-        );
+        let got = evaluate_cold_start(&c, &after_turns(0));
+        assert_eq!(got, Include);
     }
 
     #[test]
     fn disabled_is_omitted() {
+        // The enabled flag is the top-level gate; no mode can force-enable it.
         let c = cold(false, ExpiryPolicy::AfterTurns(1));
-        assert_eq!(
-            evaluate_cold_start(&c, &active()),
-            ColdStartDecision::Omit(OmitReason::Disabled)
-        );
+        let got = evaluate_cold_start(&c, &after_turns(0));
+        assert_eq!(got, Omit(Disabled));
     }
+
+    // --- AfterTurns mode: turn-count only, independent of every other fact ---
 
     #[test]
     fn after_turns_one_boundary() {
         let c = cold(true, ExpiryPolicy::AfterTurns(1));
-        // turn 0: included.
-        let at_zero = evaluate_cold_start(&c, &active());
-        assert_eq!(at_zero, ColdStartDecision::Include);
-        // turn 1: expired.
-        let ctx = ColdStartContext {
-            turns_elapsed: 1,
-            ..active()
-        };
-        let at_one = evaluate_cold_start(&c, &ctx);
-        assert_eq!(at_one, ColdStartDecision::Omit(OmitReason::Expired));
+        assert_eq!(evaluate_cold_start(&c, &after_turns(0)), Include);
+        assert_eq!(evaluate_cold_start(&c, &after_turns(1)), Omit(Expired));
     }
 
     #[test]
     fn after_turns_zero_is_immediately_expired() {
         // Addendum §8.4: AfterTurns(0) is valid and expired from the first call.
         let c = cold(true, ExpiryPolicy::AfterTurns(0));
-        assert_eq!(
-            evaluate_cold_start(&c, &active()),
-            ColdStartDecision::Omit(OmitReason::Expired)
-        );
+        let got = evaluate_cold_start(&c, &after_turns(0));
+        assert_eq!(got, Omit(Expired));
     }
 
     #[test]
-    fn on_first_relationship_memory_policy() {
-        let c = cold(true, ExpiryPolicy::OnFirstRelationshipMemory);
-        let included = evaluate_cold_start(&c, &active());
-        assert_eq!(included, ColdStartDecision::Include);
-        let ctx = ColdStartContext {
-            has_relationship_memory: true,
-            ..active()
-        };
-        let expired = evaluate_cold_start(&c, &ctx);
-        assert_eq!(expired, ColdStartDecision::Omit(OmitReason::Expired));
+    fn after_turns_three_includes_before_and_omits_at_n() {
+        let c = cold(true, ExpiryPolicy::AfterTurns(3));
+        assert_eq!(evaluate_cold_start(&c, &after_turns(0)), Include);
+        assert_eq!(evaluate_cold_start(&c, &after_turns(1)), Include);
+        assert_eq!(evaluate_cold_start(&c, &after_turns(2)), Include);
+        assert_eq!(evaluate_cold_start(&c, &after_turns(3)), Omit(Expired));
     }
 
     #[test]
-    fn on_leave_initial_state_policy() {
-        let c = cold(true, ExpiryPolicy::OnLeaveInitialState);
-        let included = evaluate_cold_start(&c, &active());
-        assert_eq!(included, ColdStartDecision::Include);
-        let ctx = ColdStartContext {
-            relationship_stage: RelationshipStage::Continuous,
-            ..active()
-        };
-        let expired = evaluate_cold_start(&c, &ctx);
-        assert_eq!(expired, ColdStartDecision::Omit(OmitReason::Expired));
+    fn after_turns_is_not_retired_by_cross_mode_facts() {
+        // Relationship memory, recent context, and relationship stage are NOT
+        // fields of the AfterTurns runtime variant, so they cannot be supplied and
+        // cannot retire it early. At turns_elapsed = 2 (< 3) it stays Included —
+        // exactly the fact the old shared trigger gate used to violate.
+        let c = cold(true, ExpiryPolicy::AfterTurns(3));
+        assert_eq!(evaluate_cold_start(&c, &after_turns(2)), Include);
     }
 
+    // --- Manual mode: manual state only; nothing automatic retires it ---
+
     #[test]
-    fn manual_policy_with_inactive_override_falls_through_to_trigger() {
+    fn manual_active_includes() {
         let c = cold(true, ExpiryPolicy::Manual);
-        assert_eq!(
-            evaluate_cold_start(&c, &active()),
-            ColdStartDecision::Include
-        );
+        assert_eq!(evaluate_cold_start(&c, &manual(Active)), Include);
     }
+
+    #[test]
+    fn manual_active_is_not_retired_by_cross_mode_facts() {
+        // Turn count, relationship memory, recent context, and stage are NOT fields
+        // of the Manual runtime variant. An active manual cold start therefore
+        // cannot be auto-retired by any of them; only explicit Retired ends it.
+        let c = cold(true, ExpiryPolicy::Manual);
+        assert_eq!(evaluate_cold_start(&c, &manual(Active)), Include);
+    }
+
+    #[test]
+    fn manual_retired_omits() {
+        let c = cold(true, ExpiryPolicy::Manual);
+        let got = evaluate_cold_start(&c, &manual(Retired));
+        assert_eq!(got, Omit(ManuallyRetired));
+    }
+
+    #[test]
+    fn disabled_cold_start_omitted_even_if_manual_active() {
+        // Manual has the highest authority within lifecycle exit behavior, but it
+        // does not override the top-level disabled configuration (§5).
+        let c = cold(false, ExpiryPolicy::Manual);
+        let got = evaluate_cold_start(&c, &manual(Active));
+        assert_eq!(got, Omit(Disabled));
+    }
+
+    #[test]
+    fn manual_active_with_empty_content_is_omitted() {
+        let c = cold_empty(true, ExpiryPolicy::Manual);
+        let got = evaluate_cold_start(&c, &manual(Active));
+        assert_eq!(got, Omit(EmptyContent));
+    }
+
+    // --- OnFirstRelationshipMemory mode: memory signal only ---
+
+    #[test]
+    fn on_first_relationship_memory_isolated() {
+        let c = cold(true, ExpiryPolicy::OnFirstRelationshipMemory);
+        // No memory yet -> include.
+        let included = evaluate_cold_start(&c, &first_memory(Some(false)));
+        assert_eq!(included, Include);
+        // Memory formed -> normal expiry.
+        let expired = evaluate_cold_start(&c, &first_memory(Some(true)));
+        assert_eq!(expired, Omit(Expired));
+        // Required signal unavailable -> safe degrade, never a hidden fallback.
+        let missing = evaluate_cold_start(&c, &first_memory(None));
+        assert_eq!(missing, Unresolved(MissingRuntimeFact));
+    }
+
+    // --- OnLeaveInitialState mode: relationship-state signal only ---
+
+    #[test]
+    fn on_leave_initial_state_isolated() {
+        let c = cold(true, ExpiryPolicy::OnLeaveInitialState);
+        // Still initial -> include.
+        let included = evaluate_cold_start(&c, &left_initial(Some(false)));
+        assert_eq!(included, Include);
+        // Left the initial state -> normal expiry.
+        let expired = evaluate_cold_start(&c, &left_initial(Some(true)));
+        assert_eq!(expired, Omit(Expired));
+        // Required signal unavailable -> safe degrade.
+        let missing = evaluate_cold_start(&c, &left_initial(None));
+        assert_eq!(missing, Unresolved(MissingRuntimeFact));
+    }
+
+    // --- Custom mode: unsupported in B4 ---
 
     #[test]
     fn custom_policy_is_unresolved() {
@@ -532,68 +640,35 @@ mod tests {
                 params: None,
             },
         );
-        let got = evaluate_cold_start(&c, &active());
-        assert_eq!(
-            got,
-            ColdStartDecision::Unresolved(UnresolvedReason::UnsupportedPolicy)
-        );
+        let got = evaluate_cold_start(&c, &ColdStartRuntime::Custom);
+        assert_eq!(got, Unresolved(UnsupportedPolicy));
     }
 
+    // --- Invalid combinations / no hot-switch ---
+
     #[test]
-    fn manual_override_active_overrides_expired_policy() {
-        // AfterTurns(1) already expired at turn 10, but Active forces include.
+    fn mode_mismatch_is_unresolved_invalid_configuration() {
+        // The old model let `AfterTurns(n) + ManualOverride::Active` force an
+        // include (a cross-mode hot-switch). That state is no longer supported:
+        // an AfterTurns card paired with a Manual runtime is an invalid config.
         let c = cold(true, ExpiryPolicy::AfterTurns(1));
-        let ctx = ColdStartContext {
-            turns_elapsed: 10,
-            has_relationship_memory: true,
-            has_recent_context: true,
-            relationship_stage: RelationshipStage::Continuous,
-            manual_override: ManualOverride::Active,
-        };
-        let got = evaluate_cold_start(&c, &ctx);
-        assert_eq!(got, ColdStartDecision::Include);
+        let got = evaluate_cold_start(&c, &manual(Active));
+        assert_eq!(got, Unresolved(InvalidConfiguration));
     }
 
     #[test]
-    fn manual_override_retired_omits() {
-        let c = cold(true, ExpiryPolicy::AfterTurns(5));
-        let ctx = ColdStartContext {
-            manual_override: ManualOverride::Retired,
-            ..active()
-        };
-        let got = evaluate_cold_start(&c, &ctx);
-        assert_eq!(got, ColdStartDecision::Omit(OmitReason::ManuallyRetired));
-    }
-
-    #[test]
-    fn not_in_cold_start_when_recent_context_present() {
-        let c = cold(true, ExpiryPolicy::AfterTurns(5));
-        let ctx = ColdStartContext {
-            has_recent_context: true,
-            ..active()
-        };
-        let got = evaluate_cold_start(&c, &ctx);
-        assert_eq!(got, ColdStartDecision::Omit(OmitReason::NotInColdStart));
+    fn non_after_turns_mode_has_no_hidden_after_turns_fallback() {
+        // A selected Manual mode is never terminated by a turn count: there is no
+        // turn field to supply and no fallback path. Active stays Included.
+        let c = cold(true, ExpiryPolicy::Manual);
+        assert_eq!(evaluate_cold_start(&c, &manual(Active)), Include);
     }
 
     #[test]
     fn empty_content_is_omitted() {
         let c = cold_empty(true, ExpiryPolicy::AfterTurns(5));
-        assert_eq!(
-            evaluate_cold_start(&c, &active()),
-            ColdStartDecision::Omit(OmitReason::EmptyContent)
-        );
-    }
-
-    #[test]
-    fn manual_override_active_with_empty_content_is_omitted() {
-        let c = cold_empty(true, ExpiryPolicy::Manual);
-        let ctx = ColdStartContext {
-            manual_override: ManualOverride::Active,
-            ..active()
-        };
-        let got = evaluate_cold_start(&c, &ctx);
-        assert_eq!(got, ColdStartDecision::Omit(OmitReason::EmptyContent));
+        let got = evaluate_cold_start(&c, &after_turns(0));
+        assert_eq!(got, Omit(EmptyContent));
     }
 
     fn card(cold_start: Option<ColdStart>) -> CharacterCard {
@@ -610,7 +685,7 @@ mod tests {
     #[test]
     fn project_includes_cold_start_when_active() {
         let c = card(Some(cold(true, ExpiryPolicy::AfterTurns(5))));
-        let out = project_character(&c, &active());
+        let out = project_character(&c, &after_turns(0));
         assert!(out.diagnostics.is_empty());
         assert_eq!(out.scope.character_id, "char_test");
         assert_eq!(out.scope.name, "Aya");
@@ -632,13 +707,9 @@ mod tests {
 
     #[test]
     fn project_omits_cold_start_without_diagnostic() {
-        // Continuous stage -> OnLeaveInitialState expired -> Omit, no diagnostic.
+        // OnLeaveInitialState, initial state left -> normal Omit, no diagnostic.
         let c = card(Some(cold(true, ExpiryPolicy::OnLeaveInitialState)));
-        let ctx = ColdStartContext {
-            relationship_stage: RelationshipStage::Continuous,
-            ..active()
-        };
-        let out = project_character(&c, &ctx);
+        let out = project_character(&c, &left_initial(Some(true)));
         assert!(out.scope.cold_start_projection.is_none());
         assert!(out.diagnostics.is_empty());
     }
@@ -650,20 +721,20 @@ mod tests {
             params: None,
         };
         let c = card(Some(cold(true, policy)));
-        let out = project_character(&c, &active());
+        let out = project_character(&c, &ColdStartRuntime::Custom);
         assert!(out.scope.cold_start_projection.is_none());
         // Rest of the scope still projected.
         assert_eq!(out.scope.character_core.node.summary, core_summary(&core()));
         assert_eq!(out.diagnostics.len(), 1);
         let d = &out.diagnostics[0];
         assert_eq!(d.subject, DiagnosticSubject::ColdStart);
-        assert_eq!(d.reason, UnresolvedReason::UnsupportedPolicy);
+        assert_eq!(d.reason, UnsupportedPolicy);
         assert!(!d.message.is_empty());
     }
 
     #[test]
     fn project_card_without_cold_start_section() {
-        let out = project_character(&card(None), &active());
+        let out = project_character(&card(None), &after_turns(0));
         assert!(out.scope.cold_start_projection.is_none());
         assert!(out.diagnostics.is_empty());
     }
