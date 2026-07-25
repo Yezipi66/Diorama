@@ -1,0 +1,8 @@
+10.0 | system.handshake_protocol
+20.0 | system.rp_system_contract
+30.0 | system.response_policy
+40.0 | system.output_format_contract
+60.0 | character.character_core
+65.0 | character.cold_start
+80.0 | character.character_memory_candidates[0]
+150.0 | user.current_user_input

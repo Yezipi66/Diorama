@@ -31,6 +31,7 @@ use std::fmt;
 
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::runtime_input::RuntimeInput;
+use crate::scope::ColdStartMaterial;
 
 /// Stable, collision-free ordering key mapped from the A2 §7 U-shape table.
 ///
@@ -109,6 +110,7 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         50 => (Priority::HeadP1, Compressibility::Compressible), // world.world_canon
         55 => (Priority::HeadP1, Compressibility::Compressible), // world.world_rules
         60 => (Priority::HeadP2, Compressibility::Low),       // character.character_core
+        65 => (Priority::HeadP2, Compressibility::Low),       // character.cold_start (DP3)
         80 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
         110 => (Priority::Low, Compressibility::Compressible), // conversation.recent_context
         120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
@@ -146,6 +148,27 @@ fn push_annotated<T>(
     Ok(())
 }
 
+/// Lower a cold-start projection's materials into a single rendered text body.
+///
+/// B4 renders only [`ColdStartMaterial::Text`]. Future/unknown materials fall
+/// through this `if let` and are skipped — never rendered, never faked (addendum
+/// §8.2): the Composer can therefore never pretend to support a material it
+/// cannot render. Multiple `Text` materials join with a newline. Returns an
+/// empty string when there is nothing renderable.
+fn lower_cold_start_text(materials: &[ColdStartMaterial]) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for material in materials {
+        // `ColdStartMaterial` is `#[non_exhaustive]` but currently has only `Text`
+        // in this crate, so this pattern is irrefutable today. Kept as `if let` so
+        // future/unknown variants fall through and are skipped, never faked (§8.2).
+        #[allow(irrefutable_let_patterns)]
+        if let ColdStartMaterial::Text(text) = material {
+            parts.push(text.as_str());
+        }
+    }
+    parts.join("\n")
+}
+
 /// Convenience for `Annotated<String>` nodes (system / world / conversation).
 fn push_string(
     nodes: &mut Vec<RenderNode>,
@@ -160,8 +183,11 @@ fn push_string(
 ///
 /// Inclusion rule (JI-8 / A2 §8): only nodes that carry renderable content are
 /// included. `None` optionals are skipped; present-but-empty placeholders
-/// (character_state, perception, scene, runtime, cold_start_projection) carry no
-/// content and are skipped too — empty is empty, never faked.
+/// (character_state, perception, scene, runtime) carry no content and are skipped
+/// too — empty is empty, never faked. `cold_start_projection` is included only
+/// when it lowers to non-empty text; an empty cold-start projection (the legacy
+/// `{}` form, or all-non-Text materials) is skipped so an empty cold-start node
+/// can never enter ordering/rendering.
 fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
     let mut nodes = Vec::new();
 
@@ -211,6 +237,26 @@ fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
     )?;
 
     // character_state: reserved present-but-empty placeholder → skip (JI-8).
+
+    // Cold-start projection (optional). Slot 65 (DP3): head arm, immediately after
+    // character_core (60) and before memory (80). Empty materials → skip (JI-8 /
+    // legacy `{}` compat): an empty cold-start node must never enter ordering.
+    if let Some(cold_start) = &input.character.cold_start_projection {
+        let text = lower_cold_start_text(&cold_start.materials);
+        if !text.is_empty() {
+            let (priority, compressibility) = static_annotation(65);
+            nodes.push(RenderNode {
+                sort_key: SortKey {
+                    slot: 65,
+                    sub_index: 0,
+                },
+                path: "character.cold_start".to_string(),
+                text,
+                priority,
+                compressibility,
+            });
+        }
+    }
 
     // Character memory candidates: slot 80, sub_index = i (collision-free).
     for (i, cand) in input

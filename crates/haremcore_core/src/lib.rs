@@ -32,10 +32,23 @@
 //! [`render::RenderedSegment`]s, `current_user_input` verbatim in its own
 //! segment. B3b never re-flattens/reorders, does NO real compression, and emits
 //! no provider adapter / prompt template / single blob — those are later tasks.
+//!
+//! B4 adds the **CharacterCard -> CharacterScope projection** (see [`projection`]):
+//! it fills `character_core` from a deterministic field-labelled core summary and
+//! decides cold start via a layered three-state evaluator
+//! ([`projection::ColdStartDecision`]: Include / Omit / Unresolved), with a
+//! separate highest-priority [`projection::ManualOverride`]. Included cold start
+//! is carried by [`scope::ColdStartProjection`] (source + materials) and placed by
+//! the Composer at slot 65 / `HeadP2` / `Low`. Projection consumes an explicit
+//! [`projection::ColdStartContext`] runtime signal and returns a
+//! [`projection::ProjectionOutput`] with typed diagnostics; it runs NO
+//! Provider / Runtime / Memory engine, does NO real compression, and does NOT
+//! present diagnostics.
 
 pub mod axes;
 pub mod character_card;
 pub mod composer;
+pub mod projection;
 pub mod render;
 pub mod runtime_input;
 pub mod scope;
@@ -43,9 +56,13 @@ pub mod scope;
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
+pub use projection::{
+    project_character, ColdStartContext, ColdStartDecision, DiagnosticSubject, ManualOverride,
+    OmitReason, ProjectionDiagnostic, ProjectionOutput, RelationshipStage, UnresolvedReason,
+};
 pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;
-pub use scope::CurrentUserInput;
+pub use scope::{ColdStartMaterial, ColdStartProjection, ColdStartSource, CurrentUserInput};
 
 use std::fmt;
 

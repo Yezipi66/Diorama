@@ -2,9 +2,9 @@
 //!
 //! These model the *content* nodes of the RuntimeInput Scope tree. B1 implements
 //! only the MVP-minimal nodes and leaves reserved scopes as explicit
-//! placeholders (JI-8: reserved, never faked). B2 added the
-//! [`ColdStartProjectionPlaceholder`] projection slot on [`CharacterScope`]. No
-//! behavior lives here — the Composer ([`crate::composer`], B3a) consumes these.
+//! placeholders (JI-8: reserved, never faked). B2 added the cold-start projection
+//! slot on [`CharacterScope`]; B4 gives it content via [`ColdStartProjection`].
+//! No behavior lives here — the Composer ([`crate::composer`]) consumes these.
 
 use serde::{Deserialize, Serialize};
 
@@ -61,24 +61,92 @@ impl Compressible for CharacterStatePlaceholder {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PerceptionPlaceholder {}
 
-/// Projection slot for cold-start material.
+/// Where a cold-start projection originated (DP1).
+///
+/// A first-class axis so cold start is never silently locked to a single source:
+/// MVP only ever produces [`ColdStartSource::CharacterCard`], but the enum
+/// reserves room for future User- or Session-authored cold start. `#[non_exhaustive]`
+/// keeps that growth non-breaking; [`ColdStartSource::CharacterCard`] is the
+/// default so the legacy `{}` form (see [`ColdStartProjection`]) still deserializes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ColdStartSource {
+    /// Projected from `CharacterCard.cold_start`. MVP's only source.
+    #[default]
+    CharacterCard,
+    // Future: User, Session, ...
+}
+
+/// A single piece of cold-start material (DP1).
+///
+/// B4 only produces and renders [`ColdStartMaterial::Text`]. The enum is
+/// `#[non_exhaustive]` and deliberately multi-material-shaped (a `Vec` of these
+/// lives on [`ColdStartProjection`]) so future multimodal material (image refs,
+/// etc.) can be added without changing call sites or locking cold start to plain
+/// text. Consumers that cannot render a variant MUST skip it, never fake support.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ColdStartMaterial {
+    /// Rendered as verbatim text.
+    Text(String),
+    // Future: ImageRef(String), ...
+}
+
+/// Projection slot for cold-start material (B4).
 ///
 /// This is a *projection slot* on the runtime `CharacterScope`, NOT authoring
 /// content — its source is [`crate::character_card::ColdStart`], projected by the
-/// Runtime/Composer (B3+), never by B2. Field contract:
-/// - **source**: `CharacterCard.cold_start`, projected at runtime;
-/// - **lifecycle**: filled only while runtime judges the character is in cold
+/// Runtime/Composer ([`crate::projection`]), never by the card schema. Field
+/// contract:
+/// - **source**: recorded via [`ColdStartSource`]; MVP is always `CharacterCard`;
+/// - **materials**: ordered [`ColdStartMaterial`]; MVP holds a single `Text`;
+/// - **lifecycle**: filled only while the runtime judges the character is in cold
 ///   start; retires once the relationship becomes continuous;
-/// - **producer**: B3 / Runtime / Composer — **B2 never fills it, never copies
-///   from the card**;
-/// - **consumer**: the B3 Composer (include / omit / place decision);
-/// - **placeholder**: yes. Defaults to `None`. B2 implements no `is_cold_start`,
-///   no include/omit, and does not test whether cold start enters `RuntimeInput`.
+/// - **producer**: [`crate::projection::project_character`] — the card schema
+///   never fills it;
+/// - **consumer**: the Composer (include / omit / place decision).
 ///
-/// The name says `projection` so it can never be mistaken for resident scope
-/// content.
+/// `#[non_exhaustive]` forces construction through the [`ColdStartProjection::from_text`]
+/// / [`ColdStartProjection::card_text`] constructors from outside this crate.
+///
+/// **Backward compatibility (DP addendum §8.1):** both fields are `#[serde(default)]`,
+/// so the legacy fixture form `"cold_start_projection": {}` still deserializes —
+/// to `{ source: CharacterCard, materials: [] }`. Because the materials are empty,
+/// the Composer skips it exactly as it skipped the old empty placeholder (JI-8):
+/// no golden churn, an empty cold-start node never enters ordering/rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ColdStartProjectionPlaceholder {}
+#[non_exhaustive]
+pub struct ColdStartProjection {
+    /// Where this projection came from. Defaults to `CharacterCard`.
+    #[serde(default)]
+    pub source: ColdStartSource,
+    /// Ordered cold-start materials. Defaults to empty (legacy `{}` compat).
+    #[serde(default)]
+    pub materials: Vec<ColdStartMaterial>,
+}
+
+impl ColdStartProjection {
+    /// Build a projection from a single text body and an explicit source.
+    ///
+    /// The Composer still gates emptiness at flatten time: passing empty text
+    /// yields materials that lower to an empty string, which the Composer skips —
+    /// an empty cold-start `RenderNode` can never enter ordering/rendering.
+    #[must_use]
+    pub fn from_text(source: ColdStartSource, text: impl Into<String>) -> Self {
+        Self {
+            source,
+            materials: vec![ColdStartMaterial::Text(text.into())],
+        }
+    }
+
+    /// Convenience for the MVP source (`CharacterCard`) plus a single text body.
+    #[must_use]
+    pub fn card_text(text: impl Into<String>) -> Self {
+        Self::from_text(ColdStartSource::CharacterCard, text)
+    }
+}
+
+impl Compressible for ColdStartProjection {}
 
 /// A single memory candidate projected from the Memory subsystem (Character
 /// scale). The Memory machinery itself is NOT in B1; this is only the projection
@@ -101,10 +169,10 @@ pub struct CharacterScope {
     pub perception: Option<PerceptionPlaceholder>,
     #[serde(default)]
     pub character_memory_candidates: Vec<Annotated<MemoryCandidate>>,
-    /// Cold-start projection slot (B2 reserved, filled by B3+). Defaults to
-    /// `None`; B2 never populates it. See [`ColdStartProjectionPlaceholder`].
+    /// Cold-start projection slot, filled by [`crate::projection`] (B4). Defaults
+    /// to `None`. See [`ColdStartProjection`].
     #[serde(default)]
-    pub cold_start_projection: Option<ColdStartProjectionPlaceholder>,
+    pub cold_start_projection: Option<ColdStartProjection>,
 }
 
 // ---------------------------------------------------------------------------
