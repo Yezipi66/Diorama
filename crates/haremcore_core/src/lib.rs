@@ -46,6 +46,21 @@
 //! [`projection::ProjectionOutput`] with typed diagnostics; it runs NO
 //! Provider / Runtime / Memory engine, does NO real compression, and does NOT
 //! present diagnostics.
+//!
+//! B5a adds the **session / per-character turn runtime kernel** (see [`session`]):
+//! the authoritative in-memory state B4 assumed but nothing produced. A
+//! [`session::SessionKernel`] owns a stable internal [`session::SessionId`] and
+//! editable display name, `(Session, Character)` [`session::CharacterBinding`]s,
+//! each character's completed-turn count, a single-in-flight output-attempt
+//! lifecycle with **atomic finalization** into an immutable metadata-only ledger
+//! ([`session::AttemptRecord`]), the `Prewarm -> Active` phase, the frozen
+//! per-binding [`session::LifecycleMode`] with manual retire/reactivate, honest
+//! cold-start facts ([`session::ColdStartFacts`]) for B5b to derive
+//! [`projection::ColdStartRuntime`] from, and the branch snapshot/provenance +
+//! minimal continuous-recording contracts. B5a stores NO message/chunk text and
+//! runs NO Provider / RuntimeInput assembly / projection / Composer / Memory /
+//! Relationship / Custom evaluator / concurrent scheduling — those are B5b or
+//! later tasks.
 
 pub mod axes;
 pub mod character_card;
@@ -54,6 +69,7 @@ pub mod projection;
 pub mod render;
 pub mod runtime_input;
 pub mod scope;
+pub mod session;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
@@ -65,6 +81,12 @@ pub use projection::{
 pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;
 pub use scope::{ColdStartMaterial, ColdStartProjection, ColdStartSource, CurrentUserInput};
+pub use session::{
+    AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId, ColdStartFacts,
+    ContinuousRecordingState, FailureReason, IdSource, InvalidBranchReason, LifecycleMode,
+    ManualOpError, ManualRuntime, OutputAttemptId, OutputOutcome, OutputState, SequentialIds,
+    SessionError, SessionId, SessionKernel, SessionPhase, SessionResult, SessionSnapshot,
+};
 
 use std::fmt;
 
