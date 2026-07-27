@@ -47,7 +47,7 @@
   "conversation": {
     "recent_context": {
       "node": "They talked about the weather earlier.",
-      "priority": "Middle",
+      "priority": "Low",
       "compressibility": "Compressible"
     },
     "conversation_cue": {

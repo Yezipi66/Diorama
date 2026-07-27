@@ -1,0 +1,333 @@
+//! B5b — per-binding `RenderedInput` glue (stateless, read-only toward B5a).
+//!
+//! This module is the thin, side-effect-free bridge from a live
+//! `(Session, Character)` binding to a provider-neutral
+//! [`crate::render::RenderedInput`]. For one **target** binding it:
+//!
+//! 1. reads the honest [`ColdStartFacts`] B5a owns (read-only);
+//! 2. maps them to the B4 [`ColdStartRuntime`] via [`cold_start_runtime`];
+//! 3. invokes the existing [`project_character`] projection;
+//! 4. slots the resulting [`crate::scope::CharacterScope`] into a caller-supplied
+//!    [`RuntimeInput`] via [`TurnInputs`];
+//! 5. invokes the existing Composer/render pipeline ([`crate::render::rendered`]);
+//! 6. returns a [`TurnRender`] carrying the target [`CharacterId`], the
+//!    `RenderedInput`, and any typed [`ProjectionDiagnostic`]s — unchanged.
+//!
+//! ## Boundaries
+//!
+//! B5b is **stateless** and **read-only** toward B5a: it touches the kernel only
+//! through `is_bound` / `phase` / `cold_start_facts`, and it never mutates turns,
+//! output state, manual state, phase, bindings, or recording. It does **not**
+//! call or prescribe `begin_output` / `complete_output` (or siblings) — when to
+//! render relative to output attempts is a later caller's decision. It authors
+//! no system/user/world/conversation content (those are inputs, per scope), and
+//! it redesigns nothing (Session / Turn / Scope / Projection / Composer /
+//! Provider). Provider integration, record/content storage, Memory / Relationship
+//! producers, and Custom evaluation all remain out of scope; unsupported
+//! producers stay honestly `Unresolved` (never fabricated).
+//!
+//! ## Degradation
+//!
+//! Cold-start `Unresolved` is a **soft, local** outcome inherited from B4:
+//! `project_character` omits cold start, keeps `character_core` + surrounding
+//! scopes, and emits a diagnostic. B5b always proceeds to assemble + render and
+//! returns the diagnostics alongside a successful `RenderedInput`. Only a
+//! precondition failure (unbound / non-`Active` / card-identity mismatch) or a
+//! hard [`ComposeError`] short-circuits with a typed [`B5bError`].
+
+use std::fmt;
+
+use crate::axes::Annotated;
+use crate::character_card::CharacterCard;
+use crate::composer::ComposeError;
+use crate::projection::{
+    project_character, ColdStartRuntime, ManualState, ProjectionDiagnostic, ProjectionOutput,
+};
+use crate::render::{rendered, RenderedInput};
+use crate::runtime_input::{
+    GenerationPolicy, RuntimeInput, RuntimeScopePlaceholder, SceneScopePlaceholder,
+};
+use crate::scope::{CharacterScope, ConversationScope, SystemScope, UserScope, WorldScope};
+use crate::session::{CharacterId, ColdStartFacts, ManualRuntime, SessionKernel, SessionPhase};
+
+/// Map a binding's honest [`ColdStartFacts`] to the B4 [`ColdStartRuntime`].
+///
+/// Total and deterministic; no arithmetic, no evaluation. The Include / Omit /
+/// Unresolved verdict is B4's, reached inside [`project_character`]. Honesty
+/// rules: an `Unknown` producer maps to `None` and is **never** fabricated into
+/// `Some(true)`/`Some(false)`; `Custom` always maps to
+/// [`ColdStartRuntime::Custom`] (→ `Unresolved(UnsupportedPolicy)`), never faked
+/// into Include/Omit. The `AfterTurns` count is passed through unchanged (B5a's
+/// completed-turn count aligns with B4's `>= n` expiry without adjustment).
+#[must_use]
+pub fn cold_start_runtime(facts: ColdStartFacts) -> ColdStartRuntime {
+    match facts {
+        ColdStartFacts::AfterTurns { completed_turns } => {
+            ColdStartRuntime::AfterTurns(completed_turns)
+        }
+        ColdStartFacts::Manual { state } => ColdStartRuntime::Manual(manual_state(state)),
+        ColdStartFacts::OnFirstRelationshipMemoryUnknown => {
+            ColdStartRuntime::OnFirstRelationshipMemory(None)
+        }
+        ColdStartFacts::OnLeaveInitialStateUnknown => ColdStartRuntime::OnLeaveInitialState(None),
+        ColdStartFacts::CustomUnsupported => ColdStartRuntime::Custom,
+    }
+}
+
+fn manual_state(state: ManualRuntime) -> ManualState {
+    match state {
+        ManualRuntime::Active => ManualState::Active,
+        ManualRuntime::Retired => ManualState::Retired,
+    }
+}
+
+/// The surrounding [`RuntimeInput`] scopes — every field except `character`.
+///
+/// These are **caller-supplied**: B5b authors none of them. It only slots the
+/// projected [`CharacterScope`] into the `character` position to form the full
+/// `RuntimeInput`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnInputs {
+    /// System scope (required).
+    pub system: SystemScope,
+    /// Optional world scope.
+    pub world: Option<WorldScope>,
+    /// Optional reserved scene placeholder.
+    pub scene: Option<SceneScopePlaceholder>,
+    /// Optional conversation scope.
+    pub conversation: Option<ConversationScope>,
+    /// User scope (required; carries `current_user_input`).
+    pub user: UserScope,
+    /// Optional reserved runtime placeholder.
+    pub runtime: Option<RuntimeScopePlaceholder>,
+    /// Optional tail generation-control position.
+    pub generation_policy: Option<Annotated<GenerationPolicy>>,
+}
+
+impl TurnInputs {
+    /// Borrow the surrounding scopes from an existing [`RuntimeInput`], discarding
+    /// its `character` slot (which B5b re-fills from projection). A convenience
+    /// for callers holding a full template.
+    #[must_use]
+    pub fn from_runtime_input(input: RuntimeInput) -> Self {
+        Self {
+            system: input.system,
+            world: input.world,
+            scene: input.scene,
+            conversation: input.conversation,
+            user: input.user,
+            runtime: input.runtime,
+            generation_policy: input.generation_policy,
+        }
+    }
+
+    fn into_runtime_input(self, character: CharacterScope) -> RuntimeInput {
+        RuntimeInput {
+            system: self.system,
+            world: self.world,
+            scene: self.scene,
+            character,
+            conversation: self.conversation,
+            user: self.user,
+            runtime: self.runtime,
+            generation_policy: self.generation_policy,
+        }
+    }
+}
+
+/// The B5b result for one target binding.
+///
+/// Carries the target [`CharacterId`] so that, when a caller fans out over many
+/// characters with independent calls, every diagnostic stays unambiguously
+/// attributable. The underlying [`ProjectionDiagnostic`] values are returned
+/// unchanged — attribution is added by the enclosing struct, not by rewriting
+/// B4's diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnRender {
+    /// The target character this render is for.
+    pub character: CharacterId,
+    /// The composed, provider-neutral input.
+    pub rendered: RenderedInput,
+    /// Typed diagnostics (empty on Include / normal Omit; populated on
+    /// `Unresolved`). Never blocks the render.
+    pub diagnostics: Vec<ProjectionDiagnostic>,
+}
+
+/// Typed errors for [`render_binding`]. Distinct from a soft cold-start
+/// `Unresolved` (which is returned as diagnostics with a successful render).
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum B5bError {
+    /// The target character is not bound to this session.
+    CharacterNotBound {
+        /// The unbound character.
+        character: CharacterId,
+    },
+    /// The session is not in the required phase. B5b requires `Active`: cold
+    /// start (and any formal model input) must not enter while the session is
+    /// still in the user-editable `Prewarm` phase.
+    InvalidSessionPhase {
+        /// The phase B5b requires (`Active`).
+        expected: SessionPhase,
+        /// The phase the session was actually in.
+        actual: SessionPhase,
+    },
+    /// The supplied card's identity does not match the target character. This is
+    /// an **identity** mismatch only — a *policy* difference on the correct
+    /// character is not this error (it degrades softly to `Unresolved` in B4).
+    CardBindingMismatch {
+        /// The target character id.
+        target: CharacterId,
+        /// The card's `character_id`.
+        card_character_id: String,
+    },
+    /// The Composer rejected the assembled input (annotation conflict).
+    Compose(ComposeError),
+}
+
+impl fmt::Display for B5bError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            B5bError::CharacterNotBound { character } => {
+                write!(f, "character not bound to session: {}", character.as_str())
+            }
+            B5bError::InvalidSessionPhase { expected, actual } => write!(
+                f,
+                "invalid session phase: expected {expected:?}, was {actual:?}"
+            ),
+            B5bError::CardBindingMismatch {
+                target,
+                card_character_id,
+            } => write!(
+                f,
+                "card identity mismatch: target {}, card {}",
+                target.as_str(),
+                card_character_id
+            ),
+            B5bError::Compose(err) => write!(f, "compose failed: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for B5bError {}
+
+impl From<ComposeError> for B5bError {
+    fn from(err: ComposeError) -> Self {
+        B5bError::Compose(err)
+    }
+}
+
+/// Prepare a provider-neutral [`RenderedInput`] for one target `(Session,
+/// Character)` binding.
+///
+/// Read-only toward `kernel`. Preconditions are checked **in order** — bound,
+/// then `Active`, then card identity — before any projection or render, and none
+/// mutate the kernel:
+///
+/// - unbound target → [`B5bError::CharacterNotBound`];
+/// - session not `Active` (e.g. `Prewarm`) → [`B5bError::InvalidSessionPhase`];
+/// - card identity mismatch → [`B5bError::CardBindingMismatch`].
+///
+/// On success it maps the binding's honest facts to a [`ColdStartRuntime`],
+/// projects, assembles the `RuntimeInput` from `inputs` + the projected scope,
+/// and renders. A hard [`ComposeError`] surfaces as [`B5bError::Compose`]; a soft
+/// cold-start `Unresolved` does **not** fail — it is returned as diagnostics with
+/// a successful `RenderedInput`.
+pub fn render_binding(
+    kernel: &SessionKernel,
+    character: &CharacterId,
+    card: &CharacterCard,
+    inputs: TurnInputs,
+) -> Result<TurnRender, B5bError> {
+    if !kernel.is_bound(character) {
+        return Err(B5bError::CharacterNotBound {
+            character: character.clone(),
+        });
+    }
+    let phase = kernel.phase();
+    if phase != SessionPhase::Active {
+        return Err(B5bError::InvalidSessionPhase {
+            expected: SessionPhase::Active,
+            actual: phase,
+        });
+    }
+    if card.character_id.as_str() != character.as_str() {
+        return Err(B5bError::CardBindingMismatch {
+            target: character.clone(),
+            card_character_id: card.character_id.clone(),
+        });
+    }
+
+    let facts = kernel
+        .cold_start_facts(character)
+        .expect("character is bound: checked above");
+    let runtime = cold_start_runtime(facts);
+    let ProjectionOutput { scope, diagnostics } = project_character(card, &runtime);
+
+    let runtime_input = inputs.into_runtime_input(scope);
+    let rendered = rendered(&runtime_input)?;
+
+    Ok(TurnRender {
+        character: character.clone(),
+        rendered,
+        diagnostics,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the pure `ColdStartFacts -> ColdStartRuntime` mapping.
+    //!
+    //! End-to-end preparation (projection + assemble + render, preconditions,
+    //! isolation, drift, read-only) lives in `tests/turn_render.rs`.
+
+    use super::*;
+
+    #[test]
+    fn after_turns_passes_the_count_through_unchanged() {
+        let f = ColdStartFacts::AfterTurns { completed_turns: 5 };
+        assert_eq!(cold_start_runtime(f), ColdStartRuntime::AfterTurns(5));
+    }
+
+    #[test]
+    fn after_turns_zero_maps_to_zero() {
+        let f = ColdStartFacts::AfterTurns { completed_turns: 0 };
+        assert_eq!(cold_start_runtime(f), ColdStartRuntime::AfterTurns(0));
+    }
+
+    #[test]
+    fn manual_active_maps_to_manual_active() {
+        let f = ColdStartFacts::Manual {
+            state: ManualRuntime::Active,
+        };
+        let got = cold_start_runtime(f);
+        assert_eq!(got, ColdStartRuntime::Manual(ManualState::Active));
+    }
+
+    #[test]
+    fn manual_retired_maps_to_manual_retired() {
+        let f = ColdStartFacts::Manual {
+            state: ManualRuntime::Retired,
+        };
+        let got = cold_start_runtime(f);
+        assert_eq!(got, ColdStartRuntime::Manual(ManualState::Retired));
+    }
+
+    #[test]
+    fn first_memory_unknown_maps_to_none_never_some() {
+        let got = cold_start_runtime(ColdStartFacts::OnFirstRelationshipMemoryUnknown);
+        assert_eq!(got, ColdStartRuntime::OnFirstRelationshipMemory(None));
+    }
+
+    #[test]
+    fn leave_initial_unknown_maps_to_none_never_some() {
+        let got = cold_start_runtime(ColdStartFacts::OnLeaveInitialStateUnknown);
+        assert_eq!(got, ColdStartRuntime::OnLeaveInitialState(None));
+    }
+
+    #[test]
+    fn custom_maps_to_custom_never_faked() {
+        let got = cold_start_runtime(ColdStartFacts::CustomUnsupported);
+        assert_eq!(got, ColdStartRuntime::Custom);
+    }
+}

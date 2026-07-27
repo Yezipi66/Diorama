@@ -61,6 +61,21 @@
 //! runs NO Provider / RuntimeInput assembly / projection / Composer / Memory /
 //! Relationship / Custom evaluator / concurrent scheduling — those are B5b or
 //! later tasks.
+//!
+//! B5b adds the **per-binding rendered-input glue** (see [`turn_render`]): the
+//! stateless, read-only bridge from one live `(Session, Character)` binding to a
+//! provider-neutral [`render::RenderedInput`]. [`turn_render::render_binding`]
+//! reads the binding's honest [`session::ColdStartFacts`], maps them to
+//! [`projection::ColdStartRuntime`] ([`turn_render::cold_start_runtime`]), invokes
+//! [`projection::project_character`], slots the projected scope into a
+//! caller-supplied [`runtime_input::RuntimeInput`] ([`turn_render::TurnInputs`]),
+//! runs the existing Composer/render pipeline, and returns a
+//! [`turn_render::TurnRender`] (target id + `RenderedInput` + unchanged
+//! diagnostics). It is read-only toward B5a (never calls `begin_output` /
+//! `complete_output`), requires the session to be `Active`, degrades cold-start
+//! `Unresolved` softly (omit + diagnostic, never blocking), and authors no
+//! system/user/world content. It runs NO Provider / record storage / Memory /
+//! Relationship / Custom evaluation — those are later tasks.
 
 pub mod axes;
 pub mod character_card;
@@ -70,6 +85,7 @@ pub mod render;
 pub mod runtime_input;
 pub mod scope;
 pub mod session;
+pub mod turn_render;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
@@ -87,6 +103,7 @@ pub use session::{
     ManualOpError, ManualRuntime, OutputAttemptId, OutputOutcome, OutputState, SequentialIds,
     SessionError, SessionId, SessionKernel, SessionPhase, SessionResult, SessionSnapshot,
 };
+pub use turn_render::{cold_start_runtime, render_binding, B5bError, TurnInputs, TurnRender};
 
 use std::fmt;
 
