@@ -76,10 +76,32 @@
 //! `Unresolved` softly (omit + diagnostic, never blocking), and authors no
 //! system/user/world content. It runs NO Provider / record storage / Memory /
 //! Relationship / Custom evaluation — those are later tasks.
+//!
+//! B6a adds the **Character Memory write & management domain** (see [`memory`]):
+//! the offline, in-memory authoritative fact store B6b will persist and B6c will
+//! index. It defines single-[`memory::MemoryId`] identities owned by exactly one
+//! internal [`session::CharacterId`], the three write-authority tiers
+//! ([`memory::WriteAuthority`]), the Proposal → gate → formal-Memory lifecycle
+//! (Proposal and Memory statuses are independently typed; an accepted Proposal
+//! structurally carries its [`memory::MemoryId`]), non-destructive revisions with
+//! immutable [`memory::RevisionId`]s, reusable effective
+//! [`memory::RevisionLabel`]s, and a lightweight move-head
+//! [`memory::CharacterMemoryRepository::rollback_to`]. Batch/source/visibility
+//! authority is owned by the [`memory::RecorderBatchInput`]; the trusted
+//! [`memory::CompletedTurnTrigger`] carries no outcome (correctness depends on the
+//! upstream runner boundary); the value gate is **external** — B6a only applies a
+//! supplied [`memory::GateDecision`]. Idempotency uses caller-supplied keys with
+//! typed [`memory::MemoryError::IdempotencyConflict`] on divergent reuse. All
+//! repository reads return owned models and it exposes NO embedding/vector method;
+//! a [`memory::MemoryChangeEvent`] log keeps a future retrieval index in sync. It
+//! stores NO vectors, parses NO slash commands, performs NO retrieval/injection,
+//! implements NO `Scene_memory`, and runs NO production database — those are B6b,
+//! B6c, or out of scope.
 
 pub mod axes;
 pub mod character_card;
 pub mod composer;
+pub mod memory;
 pub mod projection;
 pub mod render;
 pub mod runtime_input;
@@ -90,6 +112,16 @@ pub mod turn_render;
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
+pub use memory::{
+    validate_authority_combo, BatchIdempotencyKey, ChangeCursor, CharacterMemoryRepository,
+    CompletedTurnTrigger, ForceWrite, ForceWriteIdempotencyKey, ForceWriteResult, GateDecision,
+    GateOutcome, InMemoryCharacterMemoryRepository, KnowledgeVisibility, LogicalSeq,
+    MemoryChangeEvent, MemoryContent, MemoryError, MemoryId, MemoryIdSource, MemoryNotification,
+    MemoryOrigin, MemoryProposalId, MemoryRecord, MemoryResult, MemoryStatus, NewProposal,
+    NewRevision, ProposalRecord, ProposalStatus, RawProposal, RecipientAuthority, RecorderBatchId,
+    RecorderBatchInput, RecorderResult, RejectionReason, Revision, RevisionId, RevisionLabel,
+    SequentialMemoryIds, SourceRef, WriteAuthority,
+};
 pub use projection::{
     project_character, ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState,
     OmitReason, ProjectionDiagnostic, ProjectionOutput, UnresolvedReason,
