@@ -4,6 +4,7 @@
 resolver = "2"
 members = [
     "crates/haremcore_core",
+    "crates/haremcore_store",
     "crates/haremcore_cli",
 ]
 
@@ -16,3 +17,10 @@ rust-version = "1.74"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# B6b persistence backend (haremcore_store only). Bundled SQLite (D5): no system
+# sqlite dependency, offline, consistent cross-platform. Version triple pinned
+# for compatibility (r2d2_sqlite 0.24 <-> rusqlite 0.31).
+rusqlite = { version = "0.31", features = ["bundled", "backup"] }
+r2d2 = "0.8"
+r2d2_sqlite = "0.24"
+haremcore_core = { path = "crates/haremcore_core" }

@@ -1,0 +1,788 @@
+//! The SQLite [`CharacterMemoryRepository`] implementation — a faithful,
+//! transactional port of the in-memory reference logic.
+//!
+//! Every mutating operation runs in a single `IMMEDIATE` transaction that also
+//! appends its retrieval-sync change event, so the state mutation and the
+//! repository-derived scoped event commit atomically (DP-B). Reads return owned
+//! snapshots (CR-1) and never touch the change log.
+
+use haremcore_core::memory::{
+    validate_authority_combo, ChangeCursor, CharacterMemoryRepository, CharacterMemoryScope,
+    ForceWrite, ForceWriteIdempotencyKey, ForceWriteResult, GateDecision, GateOutcome, LogicalSeq,
+    MemoryChangeEvent, MemoryContent, MemoryError, MemoryId, MemoryNotification, MemoryOrigin,
+    MemoryProposalId, MemoryRecord, MemoryResult, MemoryStatus, NewProposal, NewRevision,
+    PromoteResult, ProposalRecord, RecipientAuthority, RecorderBatchId, RecorderBatchInput,
+    RejectionReason, Revision, RevisionId, RevisionLabel, WriteAuthority,
+};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+use super::{be, codec, ids, SqliteCharacterMemoryRepository};
+
+const MEM_COLS: &str = "id, session, character, status, head, write_authority, \
+    recipient_authority, origin_kind, origin_ref, sources_json";
+const PROB_COLS: &str = "id, batch, session, character, content_body, content_schema, \
+    cites_json, status_kind, status_memory, status_reason";
+const REV_COLS: &str = "id, memory, effective_label, archive_label, parent, content_body, \
+    content_schema, seq, authority";
+
+// ---- Row-writing helpers (used inside a write transaction) ----
+
+fn insert_memory_row(conn: &Connection, rec: &MemoryRecord) -> MemoryResult<()> {
+    let (origin_kind, origin_ref) = codec::origin_cols(&rec.origin);
+    conn.execute(
+        "INSERT INTO memories (id, session, character, status, head, write_authority, \
+         recipient_authority, origin_kind, origin_ref, sources_json) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            rec.id.as_str(),
+            rec.scope.session().as_str(),
+            rec.scope.character().as_str(),
+            codec::memory_status_to_str(rec.status)?,
+            rec.head.as_str(),
+            codec::write_authority_to_str(rec.write_authority)?,
+            codec::recipient_authority_to_str(rec.recipient_authority)?,
+            origin_kind,
+            origin_ref,
+            codec::json(&rec.sources)?,
+        ],
+    )
+    .map_err(be)?;
+    Ok(())
+}
+
+fn insert_revision_row(conn: &Connection, rev: &Revision) -> MemoryResult<()> {
+    conn.execute(
+        "INSERT INTO revisions (id, memory, effective_label, archive_label, parent, \
+         content_body, content_schema, seq, authority) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            rev.id.as_str(),
+            rev.memory.as_str(),
+            rev.effective_label.map(|l| l.value() as i64),
+            rev.archive_label.clone(),
+            rev.parent.as_ref().map(|p| p.as_str().to_string()),
+            rev.content.body,
+            rev.content.schema_version,
+            rev.seq.0 as i64,
+            codec::write_authority_to_str(rev.authority)?,
+        ],
+    )
+    .map_err(be)?;
+    Ok(())
+}
+
+/// Append a change event, deriving its scope columns from the event itself
+/// (DP-B: repository-derived, never caller-supplied).
+fn push_change(conn: &Connection, event: &MemoryChangeEvent) -> MemoryResult<()> {
+    let (session, character) = codec::event_scope_cols(event)?;
+    conn.execute(
+        "INSERT INTO changes (session, character, event_json) VALUES (?1, ?2, ?3)",
+        params![session, character, codec::json(event)?],
+    )
+    .map_err(be)?;
+    Ok(())
+}
+
+/// Monotonic per-`(memory, label)` supersession counter (mirrors the in-memory
+/// `archive_counts`), returning the new count.
+fn bump_archive(conn: &Connection, memory: &str, label: i64) -> MemoryResult<i64> {
+    conn.execute(
+        "INSERT INTO archive_counts (memory, label, count) VALUES (?1, ?2, 1) \
+         ON CONFLICT(memory, label) DO UPDATE SET count = count + 1",
+        params![memory, label],
+    )
+    .map_err(be)?;
+    conn.query_row(
+        "SELECT count FROM archive_counts WHERE memory = ?1 AND label = ?2",
+        params![memory, label],
+        |row| row.get(0),
+    )
+    .map_err(be)
+}
+
+/// Core mutable fields of a memory row: `(status, head, scope)`.
+fn load_memory_core(
+    conn: &Connection,
+    id: &MemoryId,
+) -> MemoryResult<Option<(MemoryStatus, RevisionId, CharacterMemoryScope)>> {
+    let row = conn
+        .query_row(
+            "SELECT status, head, session, character FROM memories WHERE id = ?1",
+            params![id.as_str()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(be)?;
+    match row {
+        None => Ok(None),
+        Some((status, head, session, character)) => Ok(Some((
+            codec::memory_status_from_str(&status)?,
+            RevisionId::new(head),
+            codec::scope_from(&session, &character),
+        ))),
+    }
+}
+
+fn memory_exists(conn: &Connection, id: &MemoryId) -> MemoryResult<bool> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE id = ?1",
+            params![id.as_str()],
+            |r| r.get(0),
+        )
+        .map_err(be)?;
+    Ok(n > 0)
+}
+
+impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
+    fn record_batch(&mut self, input: RecorderBatchInput) -> MemoryResult<RecorderBatchId> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let key = input.idempotency_key.as_str().to_string();
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT id, input_json FROM batches WHERE idempotency_key = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(be)?;
+        if let Some((id, stored_json)) = existing {
+            let input_json = codec::batch_input_to_json(&input)?;
+            tx.commit().map_err(be)?;
+            if stored_json == input_json {
+                return Ok(RecorderBatchId::new(id));
+            }
+            return Err(MemoryError::IdempotencyConflict);
+        }
+        let id = ids::next_batch(&tx, &self.prefix)?;
+        let input_json = codec::batch_input_to_json(&input)?;
+        tx.execute(
+            "INSERT INTO batches (id, idempotency_key, input_json) VALUES (?1, ?2, ?3)",
+            params![id.as_str(), key, input_json],
+        )
+        .map_err(be)?;
+        tx.commit().map_err(be)?;
+        Ok(id)
+    }
+
+    fn insert_proposal(&mut self, proposal: NewProposal) -> MemoryResult<MemoryProposalId> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let batch_json: Option<String> = tx
+            .query_row(
+                "SELECT input_json FROM batches WHERE id = ?1",
+                params![proposal.batch.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(be)?;
+        let Some(batch_json) = batch_json else {
+            return Err(MemoryError::UnknownBatch {
+                batch: proposal.batch.clone(),
+            });
+        };
+        let batch_input = codec::batch_input_from_json(&batch_json)?;
+        if proposal.cites.is_empty() {
+            return Err(MemoryError::UnknownSource);
+        }
+        if !proposal.content.is_storable() {
+            return Err(MemoryError::Unstorable);
+        }
+        for cite in &proposal.cites {
+            if !batch_input.sources.contains(cite) {
+                return Err(MemoryError::UnknownSource);
+            }
+            // Knowledge visibility authorizes the CHARACTER (R2); the trusted
+            // caller bound the target Session into `proposal.scope`.
+            if !batch_input.is_authorized(cite, &proposal.scope.character) {
+                return Err(MemoryError::UnauthorizedOwner {
+                    owner: proposal.scope.character.clone(),
+                });
+            }
+        }
+        let id = ids::next_proposal(&tx, &self.prefix)?;
+        tx.execute(
+            "INSERT INTO proposals (id, batch, session, character, content_body, content_schema, \
+             cites_json, status_kind, status_memory, status_reason) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'PendingGate', NULL, NULL)",
+            params![
+                id.as_str(),
+                proposal.batch.as_str(),
+                proposal.scope.session().as_str(),
+                proposal.scope.character().as_str(),
+                proposal.content.body,
+                proposal.content.schema_version,
+                codec::json(&proposal.cites)?,
+            ],
+        )
+        .map_err(be)?;
+        tx.commit().map_err(be)?;
+        Ok(id)
+    }
+
+    fn proposals_for(&self, scope: &CharacterMemoryScope) -> MemoryResult<Vec<ProposalRecord>> {
+        let conn = self.conn()?;
+        let sql = format!(
+            "SELECT {PROB_COLS} FROM proposals WHERE session = ?1 AND character = ?2 ORDER BY id"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(be)?;
+        let raws = stmt
+            .query_map(
+                params![scope.session().as_str(), scope.character().as_str()],
+                codec::row_to_prob_raw,
+            )
+            .map_err(be)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(be)?;
+        raws.into_iter().map(codec::build_proposal).collect()
+    }
+
+    fn apply_gate_decision(
+        &mut self,
+        id: &MemoryProposalId,
+        decision: GateDecision,
+    ) -> MemoryResult<GateOutcome> {
+        match decision {
+            GateDecision::Accepted => Ok(GateOutcome::Promoted(self.promote_proposal(id)?)),
+            GateDecision::Rejected(reason) => {
+                self.reject_proposal(id, reason)?;
+                Ok(GateOutcome::Rejected(reason))
+            }
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn promote_proposal(&mut self, id: &MemoryProposalId) -> MemoryResult<PromoteResult> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let row: Option<(String, String, String, i64, String, String, Option<String>)> = tx
+            .query_row(
+                "SELECT session, character, content_body, content_schema, cites_json, \
+                 status_kind, status_memory FROM proposals WHERE id = ?1",
+                params![id.as_str()],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(be)?;
+        let Some((session, character, body, schema, cites_json, status_kind, status_memory)) = row
+        else {
+            return Err(MemoryError::UnknownProposal {
+                proposal: id.clone(),
+            });
+        };
+        let scope = codec::scope_from(&session, &character);
+        match status_kind.as_str() {
+            "Accepted" => {
+                let memory = MemoryId::new(
+                    status_memory.ok_or_else(|| be("accepted proposal missing memory"))?,
+                );
+                tx.commit().map_err(be)?;
+                return Ok(PromoteResult {
+                    memory: memory.clone(),
+                    notifications: vec![MemoryNotification::Written {
+                        memory,
+                        scope,
+                        source: WriteAuthority::Lazy,
+                    }],
+                });
+            }
+            "Rejected" => return Err(MemoryError::InvalidStatusTransition),
+            "PendingGate" => {}
+            other => return Err(be(format!("unknown proposal status: {other}"))),
+        }
+
+        let content = MemoryContent::new(body, schema as u32);
+        let sources: Vec<_> = codec::unjson(&cites_json)?;
+        let memory_id = ids::next_memory(&tx, &self.prefix)?;
+        let rev_id = ids::next_revision(&tx, &self.prefix)?;
+        let seq = ids::next_seq(&tx)?;
+
+        let genesis = Revision {
+            id: rev_id.clone(),
+            effective_label: Some(RevisionLabel::GENESIS),
+            archive_label: None,
+            memory: memory_id.clone(),
+            parent: None,
+            content,
+            seq: LogicalSeq(seq),
+            authority: WriteAuthority::Lazy,
+        };
+        let record = MemoryRecord {
+            id: memory_id.clone(),
+            scope: scope.clone(),
+            status: MemoryStatus::Active,
+            head: rev_id.clone(),
+            write_authority: WriteAuthority::Lazy,
+            recipient_authority: RecipientAuthority::UpstreamKnowledgeVisibility,
+            origin: MemoryOrigin::Promoted(id.clone()),
+            sources,
+        };
+        insert_memory_row(&tx, &record)?;
+        insert_revision_row(&tx, &genesis)?;
+        tx.execute(
+            "UPDATE proposals SET status_kind = 'Accepted', status_memory = ?1, \
+             status_reason = NULL WHERE id = ?2",
+            params![memory_id.as_str(), id.as_str()],
+        )
+        .map_err(be)?;
+        push_change(
+            &tx,
+            &MemoryChangeEvent::Created {
+                memory: memory_id.clone(),
+                scope: scope.clone(),
+                head: rev_id,
+            },
+        )?;
+        tx.commit().map_err(be)?;
+        Ok(PromoteResult {
+            memory: memory_id.clone(),
+            notifications: vec![MemoryNotification::Written {
+                memory: memory_id,
+                scope,
+                source: WriteAuthority::Lazy,
+            }],
+        })
+    }
+
+    fn reject_proposal(
+        &mut self,
+        id: &MemoryProposalId,
+        reason: RejectionReason,
+    ) -> MemoryResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let kind: Option<String> = tx
+            .query_row(
+                "SELECT status_kind FROM proposals WHERE id = ?1",
+                params![id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(be)?;
+        let Some(kind) = kind else {
+            return Err(MemoryError::UnknownProposal {
+                proposal: id.clone(),
+            });
+        };
+        match kind.as_str() {
+            "Accepted" => Err(MemoryError::InvalidStatusTransition),
+            "Rejected" => {
+                tx.commit().map_err(be)?;
+                Ok(())
+            }
+            "PendingGate" => {
+                tx.execute(
+                    "UPDATE proposals SET status_kind = 'Rejected', status_memory = NULL, \
+                     status_reason = ?1 WHERE id = ?2",
+                    params![codec::rejection_reason_to_str(reason)?, id.as_str()],
+                )
+                .map_err(be)?;
+                tx.commit().map_err(be)?;
+                Ok(())
+            }
+            other => Err(be(format!("unknown proposal status: {other}"))),
+        }
+    }
+
+    fn force_write(
+        &mut self,
+        write: ForceWrite,
+        key: ForceWriteIdempotencyKey,
+    ) -> MemoryResult<ForceWriteResult> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT request_json, result_json FROM force_keys WHERE key = ?1",
+                params![key.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(be)?;
+        if let Some((request_json, result_json)) = existing {
+            let this_request = codec::json(&write)?;
+            tx.commit().map_err(be)?;
+            if request_json == this_request {
+                return codec::unjson(&result_json);
+            }
+            return Err(MemoryError::IdempotencyConflict);
+        }
+        validate_authority_combo(
+            write.write_authority,
+            RecipientAuthority::ExplicitUserForceWrite,
+        )?;
+        if !write.content.is_storable() {
+            return Err(MemoryError::Unstorable);
+        }
+        let memory_id = ids::next_memory(&tx, &self.prefix)?;
+        let rev_id = ids::next_revision(&tx, &self.prefix)?;
+        let seq = ids::next_seq(&tx)?;
+
+        let genesis = Revision {
+            id: rev_id.clone(),
+            effective_label: Some(RevisionLabel::GENESIS),
+            archive_label: None,
+            memory: memory_id.clone(),
+            parent: None,
+            content: write.content.clone(),
+            seq: LogicalSeq(seq),
+            authority: write.write_authority,
+        };
+        let record = MemoryRecord {
+            id: memory_id.clone(),
+            scope: write.scope.clone(),
+            status: MemoryStatus::Active,
+            head: rev_id.clone(),
+            write_authority: write.write_authority,
+            recipient_authority: RecipientAuthority::ExplicitUserForceWrite,
+            origin: MemoryOrigin::ForceWrite(key.clone()),
+            sources: write.sources.clone(),
+        };
+        insert_memory_row(&tx, &record)?;
+        insert_revision_row(&tx, &genesis)?;
+        push_change(
+            &tx,
+            &MemoryChangeEvent::Created {
+                memory: memory_id.clone(),
+                scope: write.scope.clone(),
+                head: rev_id,
+            },
+        )?;
+        let result = ForceWriteResult {
+            memory: memory_id.clone(),
+            notifications: vec![MemoryNotification::Written {
+                memory: memory_id,
+                scope: write.scope.clone(),
+                source: write.write_authority,
+            }],
+        };
+        tx.execute(
+            "INSERT INTO force_keys (key, request_json, result_json) VALUES (?1, ?2, ?3)",
+            params![key.as_str(), codec::json(&write)?, codec::json(&result)?],
+        )
+        .map_err(be)?;
+        tx.commit().map_err(be)?;
+        Ok(result)
+    }
+
+    fn add_revision(&mut self, id: &MemoryId, revision: NewRevision) -> MemoryResult<RevisionId> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let Some((status, head_id, scope)) = load_memory_core(&tx, id)? else {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        };
+        if status != MemoryStatus::Active {
+            return Err(MemoryError::InvalidStatusTransition);
+        }
+        if !revision.content.is_storable() {
+            return Err(MemoryError::Unstorable);
+        }
+        let head_eff: Option<i64> = tx
+            .query_row(
+                "SELECT effective_label FROM revisions WHERE id = ?1",
+                params![head_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(be)?
+            .flatten();
+        let new_label = RevisionLabel(head_eff.unwrap_or(1) as u32).next();
+        let new_id = ids::next_revision(&tx, &self.prefix)?;
+        let seq = ids::next_seq(&tx)?;
+        let new_rev = Revision {
+            id: new_id.clone(),
+            effective_label: Some(new_label),
+            archive_label: None,
+            memory: id.clone(),
+            parent: Some(head_id),
+            content: revision.content,
+            seq: LogicalSeq(seq),
+            authority: revision.authority,
+        };
+        insert_revision_row(&tx, &new_rev)?;
+        tx.execute(
+            "UPDATE memories SET head = ?1 WHERE id = ?2",
+            params![new_id.as_str(), id.as_str()],
+        )
+        .map_err(be)?;
+        push_change(
+            &tx,
+            &MemoryChangeEvent::RevisionAdded {
+                memory: id.clone(),
+                scope,
+                revision: new_id.clone(),
+            },
+        )?;
+        tx.commit().map_err(be)?;
+        Ok(new_id)
+    }
+
+    fn rollback_to(&mut self, id: &MemoryId, to: &RevisionId) -> MemoryResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let Some((status, old_head, scope)) = load_memory_core(&tx, id)? else {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        };
+        if status != MemoryStatus::Active {
+            return Err(MemoryError::InvalidStatusTransition);
+        }
+        let target_label: Option<i64> = tx
+            .query_row(
+                "SELECT effective_label FROM revisions WHERE id = ?1 AND memory = ?2",
+                params![to.as_str(), id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(be)?
+            .flatten();
+        let Some(target_num) = target_label else {
+            return Err(MemoryError::InvalidRollbackTarget { target: to.clone() });
+        };
+        let supersede: Vec<(String, i64)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, effective_label FROM revisions \
+                     WHERE memory = ?1 AND effective_label IS NOT NULL AND effective_label > ?2",
+                )
+                .map_err(be)?;
+            let rows = stmt
+                .query_map(params![id.as_str(), target_num], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
+                .map_err(be)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(be)?;
+            rows
+        };
+        for (rev_id, label_num) in supersede {
+            let n = bump_archive(&tx, id.as_str(), label_num)?;
+            let archive_label = format!("invalid_{n}_rev{label_num}");
+            tx.execute(
+                "UPDATE revisions SET effective_label = NULL, archive_label = ?1 WHERE id = ?2",
+                params![archive_label, rev_id],
+            )
+            .map_err(be)?;
+        }
+        if old_head.as_str() == to.as_str() {
+            tx.commit().map_err(be)?;
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE memories SET head = ?1 WHERE id = ?2",
+            params![to.as_str(), id.as_str()],
+        )
+        .map_err(be)?;
+        push_change(
+            &tx,
+            &MemoryChangeEvent::EffectiveRevisionChanged {
+                memory: id.clone(),
+                scope,
+                current_revision: to.clone(),
+            },
+        )?;
+        tx.commit().map_err(be)?;
+        Ok(())
+    }
+
+    fn deprecate_memory(&mut self, id: &MemoryId) -> MemoryResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let Some((status, _head, scope)) = load_memory_core(&tx, id)? else {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        };
+        if status != MemoryStatus::Active {
+            return Err(MemoryError::InvalidStatusTransition);
+        }
+        tx.execute(
+            "UPDATE memories SET status = 'Deprecated' WHERE id = ?1",
+            params![id.as_str()],
+        )
+        .map_err(be)?;
+        push_change(
+            &tx,
+            &MemoryChangeEvent::Deprecated {
+                memory: id.clone(),
+                scope,
+            },
+        )?;
+        tx.commit().map_err(be)?;
+        Ok(())
+    }
+
+    fn soft_delete_memory(&mut self, id: &MemoryId) -> MemoryResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let Some((status, _head, scope)) = load_memory_core(&tx, id)? else {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        };
+        if !matches!(status, MemoryStatus::Active | MemoryStatus::Deprecated) {
+            return Err(MemoryError::InvalidStatusTransition);
+        }
+        tx.execute(
+            "UPDATE memories SET status = 'SoftDeleted' WHERE id = ?1",
+            params![id.as_str()],
+        )
+        .map_err(be)?;
+        push_change(
+            &tx,
+            &MemoryChangeEvent::SoftDeleted {
+                memory: id.clone(),
+                scope,
+            },
+        )?;
+        tx.commit().map_err(be)?;
+        Ok(())
+    }
+
+    fn reactivate_memory(&mut self, id: &MemoryId) -> MemoryResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(be)?;
+        let Some((status, _head, scope)) = load_memory_core(&tx, id)? else {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        };
+        if status != MemoryStatus::SoftDeleted {
+            return Err(MemoryError::InvalidStatusTransition);
+        }
+        tx.execute(
+            "UPDATE memories SET status = 'Active' WHERE id = ?1",
+            params![id.as_str()],
+        )
+        .map_err(be)?;
+        push_change(
+            &tx,
+            &MemoryChangeEvent::Reactivated {
+                memory: id.clone(),
+                scope,
+            },
+        )?;
+        tx.commit().map_err(be)?;
+        Ok(())
+    }
+
+    fn memory(&self, id: &MemoryId) -> MemoryResult<MemoryRecord> {
+        let conn = self.conn()?;
+        let sql = format!("SELECT {MEM_COLS} FROM memories WHERE id = ?1");
+        let raw = conn
+            .query_row(&sql, params![id.as_str()], codec::row_to_mem_raw)
+            .optional()
+            .map_err(be)?;
+        let Some(raw) = raw else {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        };
+        codec::build_memory(raw)
+    }
+
+    fn memories_for(&self, scope: &CharacterMemoryScope) -> MemoryResult<Vec<MemoryRecord>> {
+        let conn = self.conn()?;
+        let sql = format!(
+            "SELECT {MEM_COLS} FROM memories WHERE session = ?1 AND character = ?2 ORDER BY id"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(be)?;
+        let raws = stmt
+            .query_map(
+                params![scope.session().as_str(), scope.character().as_str()],
+                codec::row_to_mem_raw,
+            )
+            .map_err(be)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(be)?;
+        raws.into_iter().map(codec::build_memory).collect()
+    }
+
+    fn effective_revisions(&self, id: &MemoryId) -> MemoryResult<Vec<Revision>> {
+        let conn = self.conn()?;
+        if !memory_exists(&conn, id)? {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        }
+        let sql = format!(
+            "SELECT {REV_COLS} FROM revisions \
+             WHERE memory = ?1 AND effective_label IS NOT NULL ORDER BY effective_label"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(be)?;
+        let raws = stmt
+            .query_map(params![id.as_str()], codec::row_to_rev_raw)
+            .map_err(be)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(be)?;
+        raws.into_iter().map(codec::build_revision).collect()
+    }
+
+    fn revision_history(&self, id: &MemoryId) -> MemoryResult<Vec<Revision>> {
+        let conn = self.conn()?;
+        if !memory_exists(&conn, id)? {
+            return Err(MemoryError::UnknownMemory { memory: id.clone() });
+        }
+        let sql = format!("SELECT {REV_COLS} FROM revisions WHERE memory = ?1 ORDER BY seq");
+        let mut stmt = conn.prepare(&sql).map_err(be)?;
+        let raws = stmt
+            .query_map(params![id.as_str()], codec::row_to_rev_raw)
+            .map_err(be)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(be)?;
+        raws.into_iter().map(codec::build_revision).collect()
+    }
+
+    fn changes_since(
+        &self,
+        cursor: ChangeCursor,
+    ) -> MemoryResult<(Vec<MemoryChangeEvent>, ChangeCursor)> {
+        let conn = self.conn()?;
+        let start = cursor.value() as i64;
+        let mut stmt = conn
+            .prepare("SELECT event_json FROM changes WHERE seq > ?1 ORDER BY seq")
+            .map_err(be)?;
+        let jsons = stmt
+            .query_map(params![start], |r| r.get::<_, String>(0))
+            .map_err(be)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(be)?;
+        let events = jsons
+            .iter()
+            .map(|j| codec::unjson::<MemoryChangeEvent>(j))
+            .collect::<MemoryResult<Vec<_>>>()?;
+        let max_seq: i64 = conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |r| {
+                r.get(0)
+            })
+            .map_err(be)?;
+        Ok((events, ChangeCursor(max_seq as u64)))
+    }
+}

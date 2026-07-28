@@ -61,6 +61,16 @@ pub enum MemoryError {
     /// The `WriteAuthority` and `RecipientAuthority` are each individually
     /// recognizable but contradict each other for the selected path (Fix 3).
     InvalidAuthorityCombination,
+    /// A persistence-backend (execution-integrity) failure surfaced from a
+    /// storage implementation (B6b): e.g. a failed SQLite transaction, pool
+    /// checkout, migration, or serialization of replay evidence.
+    ///
+    /// This is **not** a domain verdict (DP4): it never encodes value or safety.
+    /// The pure in-memory [`super::repository::InMemoryCharacterMemoryRepository`]
+    /// never produces it; it exists so a persistent store can honestly report a
+    /// write **failure** (D1) through the shared `MemoryResult` contract instead
+    /// of panicking or masquerading as a domain error.
+    Backend(String),
 }
 
 impl fmt::Display for MemoryError {
@@ -100,6 +110,9 @@ impl fmt::Display for MemoryError {
             }
             MemoryError::InvalidAuthorityCombination => {
                 write!(f, "write and recipient authority contradict the path")
+            }
+            MemoryError::Backend(detail) => {
+                write!(f, "persistence backend failure: {detail}")
             }
         }
     }
