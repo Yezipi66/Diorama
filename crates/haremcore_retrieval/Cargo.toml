@@ -1,0 +1,17 @@
+[package]
+name = "haremcore_retrieval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HaremCore retrieval (B6c1: deterministic pull-based lexical Character Memory retrieval & injection)"
+
+[dependencies]
+haremcore_core = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-general-category = { workspace = true }
+
+[dev-dependencies]
+haremcore_store = { path = "../haremcore_store" }
+tempfile = "3"
+serde_json = "1"

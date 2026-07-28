@@ -7,12 +7,13 @@
 //! snapshots (CR-1) and never touch the change log.
 
 use haremcore_core::memory::{
-    validate_authority_combo, ChangeCursor, CharacterMemoryRepository, CharacterMemoryScope,
-    ForceWrite, ForceWriteIdempotencyKey, ForceWriteResult, GateDecision, GateOutcome, LogicalSeq,
-    MemoryChangeEvent, MemoryContent, MemoryError, MemoryId, MemoryNotification, MemoryOrigin,
-    MemoryProposalId, MemoryRecord, MemoryResult, MemoryStatus, NewProposal, NewRevision,
-    PromoteResult, ProposalRecord, RecipientAuthority, RecorderBatchId, RecorderBatchInput,
-    RejectionReason, Revision, RevisionId, RevisionLabel, WriteAuthority,
+    validate_authority_combo, ActiveMemoryHead, ActiveMemoryHeadSource, ChangeCursor,
+    CharacterMemoryRepository, CharacterMemoryScope, ForceWrite, ForceWriteIdempotencyKey,
+    ForceWriteResult, GateDecision, GateOutcome, LogicalSeq, MemoryChangeEvent, MemoryContent,
+    MemoryError, MemoryId, MemoryNotification, MemoryOrigin, MemoryProposalId, MemoryRecord,
+    MemoryResult, MemoryStatus, NewProposal, NewRevision, PromoteResult, ProposalRecord,
+    RecipientAuthority, RecorderBatchId, RecorderBatchInput, RejectionReason, Revision, RevisionId,
+    RevisionLabel, WriteAuthority,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
@@ -784,5 +785,66 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             })
             .map_err(be)?;
         Ok((events, ChangeCursor(max_seq as u64)))
+    }
+}
+
+impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
+    /// Read every `Active` Memory and its current Head for `scope` in one query
+    /// (B6c1 §4), ordered `(seq asc, memory asc)`.
+    ///
+    /// A **`LEFT JOIN`** (not `INNER JOIN`) is used deliberately: an `INNER JOIN`
+    /// would silently drop an `Active` row whose `head` fails to resolve to a
+    /// revision, hiding corruption. Instead every `Active` row is returned and a
+    /// `NULL` joined revision (dangling/mismatched head) is surfaced as a typed
+    /// [`MemoryError::Backend`] head-integrity error (§4.1) — behavior-equivalent
+    /// to the in-memory reference, never a silent omission or a "no matches".
+    fn active_memory_heads_for(
+        &self,
+        scope: &CharacterMemoryScope,
+    ) -> MemoryResult<Vec<ActiveMemoryHead>> {
+        let conn = self.conn()?;
+        let sql = "SELECT m.id, m.head, m.session, m.character, \
+             r.content_body, r.content_schema, r.seq \
+             FROM memories m \
+             LEFT JOIN revisions r ON r.id = m.head AND r.memory = m.id \
+             WHERE m.session = ?1 AND m.character = ?2 AND m.status = 'Active' \
+             ORDER BY r.seq ASC, m.id ASC";
+        let mut stmt = conn.prepare(sql).map_err(be)?;
+        let rows = stmt
+            .query_map(
+                params![scope.session().as_str(), scope.character().as_str()],
+                |row| {
+                    let id: String = row.get(0)?;
+                    let head: String = row.get(1)?;
+                    let session: String = row.get(2)?;
+                    let character: String = row.get(3)?;
+                    // NULL body/seq => the LEFT JOIN found no matching head
+                    // revision (dangling/mismatched head, a corruption signal).
+                    let body: Option<String> = row.get(4)?;
+                    let schema: Option<u32> = row.get(5)?;
+                    let seq: Option<i64> = row.get(6)?;
+                    Ok((id, head, session, character, body, schema, seq))
+                },
+            )
+            .map_err(be)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(be)?;
+
+        let mut heads = Vec::with_capacity(rows.len());
+        for (id, head, session, character, body, schema, seq) in rows {
+            let (Some(body), Some(schema), Some(seq)) = (body, schema, seq) else {
+                return Err(MemoryError::Backend(format!(
+                    "active memory {id} has no valid current head revision {head}"
+                )));
+            };
+            heads.push(ActiveMemoryHead {
+                memory: MemoryId::new(id),
+                head: RevisionId::new(head),
+                scope: codec::scope_from(&session, &character),
+                content: MemoryContent::new(body, schema),
+                seq: LogicalSeq(seq as u64),
+            });
+        }
+        Ok(heads)
     }
 }

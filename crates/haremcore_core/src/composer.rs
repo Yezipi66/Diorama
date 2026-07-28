@@ -43,7 +43,16 @@ use crate::scope::ColdStartMaterial;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SortKey {
     pub slot: u16,
-    pub sub_index: u16,
+    /// Stable order *within* a slot for repeated nodes (memory candidate `i`).
+    ///
+    /// A `usize` because the position originates from `Vec::iter().enumerate()`
+    /// (naturally `usize`) and `SortKey` is an internal, non-persisted, non-wire
+    /// ordering key (no `Serialize`/`Deserialize`). Using `usize` and passing the
+    /// enumeration index directly removes the historical `i as u16` wraparound
+    /// (B6c1 §8): the old lossy cast could repeat a `sub_index` within one slot
+    /// past 65_535 candidates and collide sort keys. Different slots never
+    /// collide because `slot` is compared first and holds distinct table rows.
+    pub sub_index: usize,
 }
 
 /// A single renderable node with its stable order key and *effective* axes.
@@ -67,7 +76,7 @@ pub struct RenderNode {
 /// `#[non_exhaustive]` so later Composer steps can add failure modes (structural
 /// errors, missing projections) without breaking downstream `match` arms. B3a's
 /// only failure mode is a carried annotation disagreeing with the static table.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ComposeError {
     AnnotationConflict {
@@ -125,7 +134,7 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
 fn push_annotated<T>(
     nodes: &mut Vec<RenderNode>,
     slot: u16,
-    sub_index: u16,
+    sub_index: usize,
     path: &str,
     text: String,
     annotated: &Annotated<T>,
@@ -259,6 +268,9 @@ fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
     }
 
     // Character memory candidates: slot 80, sub_index = i (collision-free).
+    // `i` (a `usize` from `enumerate`) is passed directly — no lossy cast — so
+    // the complete matched candidate set injects and orders correctly for any N
+    // (B6c1 §8: removes the old `i as u16` wraparound).
     for (i, cand) in input
         .character
         .character_memory_candidates
@@ -266,14 +278,7 @@ fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
         .enumerate()
     {
         let path = format!("character.character_memory_candidates[{i}]");
-        push_annotated(
-            &mut nodes,
-            80,
-            i as u16,
-            &path,
-            cand.node.text.clone(),
-            cand,
-        )?;
+        push_annotated(&mut nodes, 80, i, &path, cand.node.text.clone(), cand)?;
     }
 
     // perception: reserved → skip.

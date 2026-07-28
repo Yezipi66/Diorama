@@ -47,7 +47,9 @@ use crate::render::{rendered, RenderedInput};
 use crate::runtime_input::{
     GenerationPolicy, RuntimeInput, RuntimeScopePlaceholder, SceneScopePlaceholder,
 };
-use crate::scope::{CharacterScope, ConversationScope, SystemScope, UserScope, WorldScope};
+use crate::scope::{
+    CharacterScope, ConversationScope, MemoryCandidate, SystemScope, UserScope, WorldScope,
+};
 use crate::session::{CharacterId, ColdStartFacts, ManualRuntime, SessionKernel, SessionPhase};
 
 /// Map a binding's honest [`ColdStartFacts`] to the B4 [`ColdStartRuntime`].
@@ -155,7 +157,7 @@ pub struct TurnRender {
 
 /// Typed errors for [`render_binding`]. Distinct from a soft cold-start
 /// `Unresolved` (which is returned as diagnostics with a successful render).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum B5bError {
     /// The target character is not bound to this session.
@@ -239,6 +241,49 @@ pub fn render_binding(
     card: &CharacterCard,
     inputs: TurnInputs,
 ) -> Result<TurnRender, B5bError> {
+    render_binding_impl(kernel, character, card, inputs, Vec::new())
+}
+
+/// Prepare a [`RenderedInput`] for one binding **with** already-selected
+/// Character Memory candidates (B6c1).
+///
+/// Identical to [`render_binding`] in every respect — same preconditions in the
+/// same order, same Cold Start mapping, projection, diagnostics, assembly,
+/// rendering, and error mapping — except that the supplied `candidates` fill the
+/// projected [`CharacterScope::character_memory_candidates`] slot immediately
+/// after projection and before assembly. Both functions delegate to one shared
+/// private implementation, so there is a single authoritative render pipeline.
+///
+/// The candidates are the **complete, already ranked/deduplicated** set the
+/// retrieval layer selected (there is no count ceiling here). B5b treats them as
+/// opaque, final, model-visible values: it depends on no Store, Retrieval,
+/// SQLite, `MemoryId`, `RevisionId`, score, embedding, or change-log type.
+/// Passing an empty `Vec` is byte-for-byte identical to [`render_binding`].
+pub fn render_binding_with_memory_candidates(
+    kernel: &SessionKernel,
+    character: &CharacterId,
+    card: &CharacterCard,
+    inputs: TurnInputs,
+    candidates: Vec<Annotated<MemoryCandidate>>,
+) -> Result<TurnRender, B5bError> {
+    render_binding_impl(kernel, character, card, inputs, candidates)
+}
+
+/// The single authoritative B5b pipeline shared by [`render_binding`] and
+/// [`render_binding_with_memory_candidates`].
+///
+/// Preconditions are checked in the fixed order (bound → `Active` → card
+/// identity) before any projection or render; the supplied `candidates` are
+/// injected into the projected scope immediately after `project_character` and
+/// before `RuntimeInput` assembly. An empty `candidates` reproduces the original
+/// B5b behavior exactly.
+fn render_binding_impl(
+    kernel: &SessionKernel,
+    character: &CharacterId,
+    card: &CharacterCard,
+    inputs: TurnInputs,
+    candidates: Vec<Annotated<MemoryCandidate>>,
+) -> Result<TurnRender, B5bError> {
     if !kernel.is_bound(character) {
         return Err(B5bError::CharacterNotBound {
             character: character.clone(),
@@ -262,7 +307,11 @@ pub fn render_binding(
         .cold_start_facts(character)
         .expect("character is bound: checked above");
     let runtime = cold_start_runtime(facts);
-    let ProjectionOutput { scope, diagnostics } = project_character(card, &runtime);
+    let ProjectionOutput {
+        mut scope,
+        diagnostics,
+    } = project_character(card, &runtime);
+    scope.character_memory_candidates = candidates;
 
     let runtime_input = inputs.into_runtime_input(scope);
     let rendered = rendered(&runtime_input)?;

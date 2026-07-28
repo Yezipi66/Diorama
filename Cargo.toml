@@ -5,6 +5,7 @@ resolver = "2"
 members = [
     "crates/haremcore_core",
     "crates/haremcore_store",
+    "crates/haremcore_retrieval",
     "crates/haremcore_cli",
 ]
 
@@ -23,4 +24,9 @@ serde_json = "1"
 rusqlite = { version = "0.31", features = ["bundled", "backup"] }
 r2d2 = "0.8"
 r2d2_sqlite = "0.24"
+# B6c1 retrieval (haremcore_retrieval only). Lightweight, offline, pure-table
+# Unicode support for NFKC + general-category punctuation classification; std
+# covers Unicode lowercase and whitespace.
+unicode-normalization = "0.1"
+unicode-general-category = "0.6"
 haremcore_core = { path = "crates/haremcore_core" }

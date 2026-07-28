@@ -39,6 +39,7 @@ pub mod batch;
 pub mod change;
 pub mod content;
 pub mod error;
+pub mod head_source;
 pub mod ids;
 pub mod notification;
 pub mod proposal;
@@ -54,6 +55,7 @@ pub use batch::{RawProposal, RecorderBatchInput, RecorderResult};
 pub use change::{ChangeCursor, MemoryChangeEvent};
 pub use content::MemoryContent;
 pub use error::{MemoryError, MemoryResult};
+pub use head_source::{ActiveMemoryHead, ActiveMemoryHeadSource};
 pub use ids::{
     BatchIdempotencyKey, ForceWriteIdempotencyKey, MemoryId, MemoryIdSource, MemoryProposalId,
     RecorderBatchId, RevisionId, SequentialMemoryIds,

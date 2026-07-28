@@ -19,6 +19,7 @@ use super::authority::{RecipientAuthority, WriteAuthority};
 use super::batch::RecorderBatchInput;
 use super::change::{ChangeCursor, MemoryChangeEvent};
 use super::error::{MemoryError, MemoryResult};
+use super::head_source::{ActiveMemoryHead, ActiveMemoryHeadSource};
 use super::ids::{
     BatchIdempotencyKey, ForceWriteIdempotencyKey, MemoryId, MemoryIdSource, MemoryProposalId,
     RecorderBatchId, RevisionId, SequentialMemoryIds,
@@ -632,6 +633,47 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         let start = (cursor.value() as usize).min(self.changes.len());
         let events = self.changes[start..].to_vec();
         Ok((events, ChangeCursor(self.changes.len() as u64)))
+    }
+}
+
+impl ActiveMemoryHeadSource for InMemoryCharacterMemoryRepository {
+    /// Read every `Active` Memory and its current Head for `scope` (B6c1 §4).
+    ///
+    /// Filters by `status == Active` and the exact scope, resolves each memory's
+    /// `head` against its revision list, and returns the complete set ordered by
+    /// `(seq asc, memory asc)`. A memory whose `head` does not resolve to a
+    /// stored revision is a head-integrity violation and yields a typed
+    /// [`MemoryError::Backend`] — never a silent omission (§4.1).
+    fn active_memory_heads_for(
+        &self,
+        scope: &CharacterMemoryScope,
+    ) -> MemoryResult<Vec<ActiveMemoryHead>> {
+        let mut heads: Vec<ActiveMemoryHead> = Vec::new();
+        for (id, record) in &self.memories {
+            if record.status != MemoryStatus::Active || &record.scope != scope {
+                continue;
+            }
+            let head_rev = self
+                .revisions
+                .get(id)
+                .and_then(|revs| revs.iter().find(|r| r.id == record.head))
+                .ok_or_else(|| {
+                    MemoryError::Backend(format!(
+                        "active memory {} has no valid current head revision {}",
+                        id.as_str(),
+                        record.head.as_str()
+                    ))
+                })?;
+            heads.push(ActiveMemoryHead {
+                memory: id.clone(),
+                head: record.head.clone(),
+                scope: record.scope.clone(),
+                content: head_rev.content.clone(),
+                seq: head_rev.seq,
+            });
+        }
+        heads.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.memory.cmp(&b.memory)));
+        Ok(heads)
     }
 }
 
