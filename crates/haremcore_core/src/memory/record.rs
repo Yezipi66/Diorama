@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::authority::{RecipientAuthority, WriteAuthority};
 use super::ids::{ForceWriteIdempotencyKey, MemoryId, MemoryProposalId, RevisionId};
+use super::scope::CharacterMemoryScope;
 use super::source::SourceRef;
-use crate::session::CharacterId;
 
 /// Independent formal Memory lifecycle (§7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,8 +43,8 @@ pub enum MemoryOrigin {
 pub struct MemoryRecord {
     /// The stable memory id (survives revisions).
     pub id: MemoryId,
-    /// The single internal owner.
-    pub owner: CharacterId,
+    /// The single owner scope (one character inside one Session fact space, B6aR).
+    pub scope: CharacterMemoryScope,
     /// The lifecycle status.
     pub status: MemoryStatus,
     /// The current head revision (its content is the current Memory content).

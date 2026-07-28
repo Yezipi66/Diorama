@@ -80,7 +80,9 @@
 //! B6a adds the **Character Memory write & management domain** (see [`memory`]):
 //! the offline, in-memory authoritative fact store B6b will persist and B6c will
 //! index. It defines single-[`memory::MemoryId`] identities owned by exactly one
-//! internal [`session::CharacterId`], the three write-authority tiers
+//! [`memory::CharacterMemoryScope`] (one internal [`session::CharacterId`] inside
+//! one [`session::SessionId`] fact space, B6aR — the same character in different
+//! Sessions never shares Memory), the three write-authority tiers
 //! ([`memory::WriteAuthority`]), the Proposal → gate → formal-Memory lifecycle
 //! (Proposal and Memory statuses are independently typed; an accepted Proposal
 //! structurally carries its [`memory::MemoryId`]), non-destructive revisions with
@@ -96,7 +98,15 @@
 //! a [`memory::MemoryChangeEvent`] log keeps a future retrieval index in sync. It
 //! stores NO vectors, parses NO slash commands, performs NO retrieval/injection,
 //! implements NO `Scene_memory`, and runs NO production database — those are B6b,
-//! B6c, or out of scope.
+//! B6c, or out of scope. B6aR narrows target ownership from a bare `CharacterId`
+//! to a [`memory::CharacterMemoryScope`]: repository reads
+//! ([`memory::CharacterMemoryRepository::memories_for`] /
+//! [`memory::CharacterMemoryRepository::proposals_for`]) require the full scope,
+//! every [`memory::MemoryChangeEvent`] carries the repository-derived owning
+//! scope, and the trusted caller binds the target Session when constructing a
+//! [`memory::NewProposal`] / [`memory::ForceWrite`]. The untrusted Recorder
+//! (`RawProposal`) and knowledge-visibility stay CharacterId-based: they do not
+//! choose the target Session.
 
 pub mod axes;
 pub mod character_card;
@@ -114,13 +124,13 @@ pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
 pub use memory::{
     validate_authority_combo, BatchIdempotencyKey, ChangeCursor, CharacterMemoryRepository,
-    CompletedTurnTrigger, ForceWrite, ForceWriteIdempotencyKey, ForceWriteResult, GateDecision,
-    GateOutcome, InMemoryCharacterMemoryRepository, KnowledgeVisibility, LogicalSeq,
-    MemoryChangeEvent, MemoryContent, MemoryError, MemoryId, MemoryIdSource, MemoryNotification,
-    MemoryOrigin, MemoryProposalId, MemoryRecord, MemoryResult, MemoryStatus, NewProposal,
-    NewRevision, ProposalRecord, ProposalStatus, RawProposal, RecipientAuthority, RecorderBatchId,
-    RecorderBatchInput, RecorderResult, RejectionReason, Revision, RevisionId, RevisionLabel,
-    SequentialMemoryIds, SourceRef, WriteAuthority,
+    CharacterMemoryScope, CompletedTurnTrigger, ForceWrite, ForceWriteIdempotencyKey,
+    ForceWriteResult, GateDecision, GateOutcome, InMemoryCharacterMemoryRepository,
+    KnowledgeVisibility, LogicalSeq, MemoryChangeEvent, MemoryContent, MemoryError, MemoryId,
+    MemoryIdSource, MemoryNotification, MemoryOrigin, MemoryProposalId, MemoryRecord, MemoryResult,
+    MemoryStatus, NewProposal, NewRevision, ProposalRecord, ProposalStatus, RawProposal,
+    RecipientAuthority, RecorderBatchId, RecorderBatchInput, RecorderResult, RejectionReason,
+    Revision, RevisionId, RevisionLabel, SequentialMemoryIds, SourceRef, WriteAuthority,
 };
 pub use projection::{
     project_character, ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState,

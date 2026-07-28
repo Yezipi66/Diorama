@@ -29,8 +29,8 @@ use super::proposal::{
 };
 use super::record::{MemoryOrigin, MemoryRecord, MemoryStatus};
 use super::revision::{LogicalSeq, NewRevision, Revision, RevisionLabel};
+use super::scope::CharacterMemoryScope;
 use super::write::ForceWrite;
-use crate::session::CharacterId;
 
 /// The authoritative Character Memory fact store (§13).
 ///
@@ -47,8 +47,11 @@ pub trait CharacterMemoryRepository {
     /// Insert a Proposal into an existing batch after G2 validation.
     fn insert_proposal(&mut self, proposal: NewProposal) -> MemoryResult<MemoryProposalId>;
 
-    /// All Proposals owned by `owner` (owned snapshots).
-    fn proposals_for(&self, owner: &CharacterId) -> MemoryResult<Vec<ProposalRecord>>;
+    /// All Proposals owned by `scope` (owned snapshots; full-scope isolation).
+    ///
+    /// The same character in a different Session is never returned; there is no
+    /// cross-Session fallback (B6aR).
+    fn proposals_for(&self, scope: &CharacterMemoryScope) -> MemoryResult<Vec<ProposalRecord>>;
 
     /// Apply an **externally supplied** gate decision (M2): validate identity,
     /// persist the decision, then atomically promote or reject.
@@ -101,8 +104,11 @@ pub trait CharacterMemoryRepository {
     /// The owned read model of one Memory.
     fn memory(&self, id: &MemoryId) -> MemoryResult<MemoryRecord>;
 
-    /// All Memories owned by `owner` (owned snapshots; isolation invariant).
-    fn memories_for(&self, owner: &CharacterId) -> MemoryResult<Vec<MemoryRecord>>;
+    /// All Memories owned by `scope` (owned snapshots; full-scope isolation).
+    ///
+    /// The same character in a different Session is never returned, and a new
+    /// Session scope inherits nothing; there is no cross-Session fallback (B6aR).
+    fn memories_for(&self, scope: &CharacterMemoryScope) -> MemoryResult<Vec<MemoryRecord>>;
 
     /// The whole effective lineage (labeled revisions, head last; owned).
     fn effective_revisions(&self, id: &MemoryId) -> MemoryResult<Vec<Revision>>;
@@ -223,9 +229,12 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
             if !batch.input.sources.contains(cite) {
                 return Err(MemoryError::UnknownSource);
             }
-            if !batch.input.is_authorized(cite, &proposal.owner) {
+            // Knowledge visibility authorizes the CHARACTER (R2); it does not
+            // determine the target Session, which the trusted caller bound into
+            // `proposal.scope`.
+            if !batch.input.is_authorized(cite, &proposal.scope.character) {
                 return Err(MemoryError::UnauthorizedOwner {
-                    owner: proposal.owner.clone(),
+                    owner: proposal.scope.character.clone(),
                 });
             }
         }
@@ -233,7 +242,7 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         let record = ProposalRecord {
             id: id.clone(),
             batch: proposal.batch,
-            owner: proposal.owner,
+            scope: proposal.scope,
             content: proposal.content,
             cites: proposal.cites,
             status: ProposalStatus::PendingGate,
@@ -242,11 +251,11 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         Ok(id)
     }
 
-    fn proposals_for(&self, owner: &CharacterId) -> MemoryResult<Vec<ProposalRecord>> {
+    fn proposals_for(&self, scope: &CharacterMemoryScope) -> MemoryResult<Vec<ProposalRecord>> {
         Ok(self
             .proposals
             .values()
-            .filter(|p| &p.owner == owner)
+            .filter(|p| &p.scope == scope)
             .cloned()
             .collect())
     }
@@ -277,12 +286,12 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         match &proposal.status {
             ProposalStatus::Accepted { memory } => {
                 let memory = memory.clone();
-                let owner = proposal.owner.clone();
+                let scope = proposal.scope.clone();
                 return Ok(PromoteResult {
                     memory: memory.clone(),
                     notifications: vec![MemoryNotification::Written {
                         memory,
-                        owner,
+                        scope,
                         source: WriteAuthority::Lazy,
                     }],
                 });
@@ -290,7 +299,7 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
             ProposalStatus::Rejected(_) => return Err(MemoryError::InvalidStatusTransition),
             ProposalStatus::PendingGate => {}
         }
-        let owner = proposal.owner.clone();
+        let scope = proposal.scope.clone();
         let content = proposal.content.clone();
         let sources = proposal.cites.clone();
 
@@ -310,7 +319,7 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         };
         let record = MemoryRecord {
             id: memory_id.clone(),
-            owner: owner.clone(),
+            scope: scope.clone(),
             status: MemoryStatus::Active,
             head: rev_id.clone(),
             write_authority: WriteAuthority::Lazy,
@@ -325,16 +334,17 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
                 memory: memory_id.clone(),
             };
         }
+        // Event scope is derived from the authoritative record scope (B6aR/DP-B).
         self.changes.push(MemoryChangeEvent::Created {
             memory: memory_id.clone(),
-            owner: owner.clone(),
+            scope: scope.clone(),
             head: rev_id,
         });
         Ok(PromoteResult {
             memory: memory_id.clone(),
             notifications: vec![MemoryNotification::Written {
                 memory: memory_id,
-                owner,
+                scope,
                 source: WriteAuthority::Lazy,
             }],
         })
@@ -394,7 +404,7 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         };
         let record = MemoryRecord {
             id: memory_id.clone(),
-            owner: write.owner.clone(),
+            scope: write.scope.clone(),
             status: MemoryStatus::Active,
             head: rev_id.clone(),
             write_authority: write.write_authority,
@@ -404,16 +414,17 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         };
         self.memories.insert(memory_id.clone(), record);
         self.revisions.insert(memory_id.clone(), vec![genesis]);
+        // Event scope is derived from the authoritative record scope (B6aR/DP-B).
         self.changes.push(MemoryChangeEvent::Created {
             memory: memory_id.clone(),
-            owner: write.owner.clone(),
+            scope: write.scope.clone(),
             head: rev_id,
         });
         let result = ForceWriteResult {
             memory: memory_id.clone(),
             notifications: vec![MemoryNotification::Written {
                 memory: memory_id,
-                owner: write.owner.clone(),
+                scope: write.scope.clone(),
                 source: write.write_authority,
             }],
         };
@@ -428,14 +439,14 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
     }
 
     fn add_revision(&mut self, id: &MemoryId, revision: NewRevision) -> MemoryResult<RevisionId> {
-        let head_id = {
+        let (head_id, scope) = {
             let Some(memory) = self.memories.get(id) else {
                 return Err(MemoryError::UnknownMemory { memory: id.clone() });
             };
             if memory.status != MemoryStatus::Active {
                 return Err(MemoryError::InvalidStatusTransition);
             }
-            memory.head.clone()
+            (memory.head.clone(), memory.scope.clone())
         };
         if !revision.content.is_storable() {
             return Err(MemoryError::Unstorable);
@@ -459,20 +470,21 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         }
         self.changes.push(MemoryChangeEvent::RevisionAdded {
             memory: id.clone(),
+            scope,
             revision: new_id.clone(),
         });
         Ok(new_id)
     }
 
     fn rollback_to(&mut self, id: &MemoryId, to: &RevisionId) -> MemoryResult<()> {
-        let old_head = {
+        let (old_head, scope) = {
             let Some(memory) = self.memories.get(id) else {
                 return Err(MemoryError::UnknownMemory { memory: id.clone() });
             };
             if memory.status != MemoryStatus::Active {
                 return Err(MemoryError::InvalidStatusTransition);
             }
-            memory.head.clone()
+            (memory.head.clone(), memory.scope.clone())
         };
         let Some(revs) = self.revisions.get(id) else {
             return Err(MemoryError::UnknownMemory { memory: id.clone() });
@@ -516,13 +528,14 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         self.changes
             .push(MemoryChangeEvent::EffectiveRevisionChanged {
                 memory: id.clone(),
+                scope,
                 current_revision: to.clone(),
             });
         Ok(())
     }
 
     fn deprecate_memory(&mut self, id: &MemoryId) -> MemoryResult<()> {
-        {
+        let scope = {
             let Some(memory) = self.memories.get_mut(id) else {
                 return Err(MemoryError::UnknownMemory { memory: id.clone() });
             };
@@ -530,14 +543,17 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
                 return Err(MemoryError::InvalidStatusTransition);
             }
             memory.status = MemoryStatus::Deprecated;
-        }
-        self.changes
-            .push(MemoryChangeEvent::Deprecated { memory: id.clone() });
+            memory.scope.clone()
+        };
+        self.changes.push(MemoryChangeEvent::Deprecated {
+            memory: id.clone(),
+            scope,
+        });
         Ok(())
     }
 
     fn soft_delete_memory(&mut self, id: &MemoryId) -> MemoryResult<()> {
-        {
+        let scope = {
             let Some(memory) = self.memories.get_mut(id) else {
                 return Err(MemoryError::UnknownMemory { memory: id.clone() });
             };
@@ -548,14 +564,17 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
                 return Err(MemoryError::InvalidStatusTransition);
             }
             memory.status = MemoryStatus::SoftDeleted;
-        }
-        self.changes
-            .push(MemoryChangeEvent::SoftDeleted { memory: id.clone() });
+            memory.scope.clone()
+        };
+        self.changes.push(MemoryChangeEvent::SoftDeleted {
+            memory: id.clone(),
+            scope,
+        });
         Ok(())
     }
 
     fn reactivate_memory(&mut self, id: &MemoryId) -> MemoryResult<()> {
-        {
+        let scope = {
             let Some(memory) = self.memories.get_mut(id) else {
                 return Err(MemoryError::UnknownMemory { memory: id.clone() });
             };
@@ -563,9 +582,12 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
                 return Err(MemoryError::InvalidStatusTransition);
             }
             memory.status = MemoryStatus::Active;
-        }
-        self.changes
-            .push(MemoryChangeEvent::Reactivated { memory: id.clone() });
+            memory.scope.clone()
+        };
+        self.changes.push(MemoryChangeEvent::Reactivated {
+            memory: id.clone(),
+            scope,
+        });
         Ok(())
     }
 
@@ -576,11 +598,11 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
         Ok(memory.clone())
     }
 
-    fn memories_for(&self, owner: &CharacterId) -> MemoryResult<Vec<MemoryRecord>> {
+    fn memories_for(&self, scope: &CharacterMemoryScope) -> MemoryResult<Vec<MemoryRecord>> {
         Ok(self
             .memories
             .values()
-            .filter(|m| &m.owner == owner)
+            .filter(|m| &m.scope == scope)
             .cloned()
             .collect())
     }

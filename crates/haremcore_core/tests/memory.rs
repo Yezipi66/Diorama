@@ -4,19 +4,26 @@
 //! (M2), atomic promotion (G1) and force-write results (G3), layered idempotency
 //! with collision detection (M1), non-destructive revisions with immutable ids
 //! and reusable labels + move-head rollback (DP2/CR-3), the retrieval-sync change
-//! log (§10/CR-2), owned reads (CR-1), character isolation (§11), and serde
-//! round-trips (B6b prep).
+//! log (§10/CR-2), owned reads (CR-1), and serde round-trips (B6b prep).
+//!
+//! B6aR: target ownership is a [`CharacterMemoryScope`] (`{ session, character }`)
+//! rather than a bare `CharacterId`. The bottom section adds Session-scoped
+//! isolation, scope-carrying change events, scope-participating idempotency, and
+//! source-vs-target separation tests.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use haremcore_core::{
     validate_authority_combo, BatchIdempotencyKey, ChangeCursor, CharacterId,
-    CharacterMemoryRepository, ForceWrite, ForceWriteIdempotencyKey, GateDecision, GateOutcome,
-    InMemoryCharacterMemoryRepository, MemoryChangeEvent, MemoryContent, MemoryError,
-    MemoryNotification, MemoryStatus, NewProposal, NewRevision, OutputAttemptId, ProposalStatus,
-    RecipientAuthority, RecorderBatchInput, RejectionReason, RevisionLabel, SessionId, SourceRef,
-    WriteAuthority,
+    CharacterMemoryRepository, CharacterMemoryScope, ForceWrite, ForceWriteIdempotencyKey,
+    GateDecision, GateOutcome, InMemoryCharacterMemoryRepository, MemoryChangeEvent, MemoryContent,
+    MemoryError, MemoryNotification, MemoryStatus, NewProposal, NewRevision, OutputAttemptId,
+    ProposalStatus, RecipientAuthority, RecorderBatchInput, RejectionReason, RevisionLabel,
+    SessionId, SourceRef, WriteAuthority,
 };
+
+/// The default target Session fact space for scope-agnostic legacy tests.
+const DEFAULT_SESSION: &str = "t1";
 
 fn src(session: &str, attempt: &str, speaker: &str) -> SourceRef {
     SourceRef::new(
@@ -24,6 +31,16 @@ fn src(session: &str, attempt: &str, speaker: &str) -> SourceRef {
         OutputAttemptId::new(attempt),
         CharacterId::new(speaker),
     )
+}
+
+/// A target ownership scope for `character` inside `session`.
+fn scope_of(session: &str, character: &str) -> CharacterMemoryScope {
+    CharacterMemoryScope::new(SessionId::new(session), CharacterId::new(character))
+}
+
+/// A target scope for `character` inside the default Session.
+fn sc(character: &str) -> CharacterMemoryScope {
+    scope_of(DEFAULT_SESSION, character)
 }
 
 fn content(body: &str) -> MemoryContent {
@@ -44,10 +61,30 @@ fn batch_input(key: &str, source: SourceRef, visible: &[&str]) -> RecorderBatchI
     RecorderBatchInput::new(BatchIdempotencyKey::new(key), sources, visibility)
 }
 
-/// The id of `owner`'s first (single) Memory, for concise assertions.
-fn first_mem_id(repo: &InMemoryCharacterMemoryRepository, owner: &str) -> haremcore_core::MemoryId {
-    let all = repo.memories_for(&CharacterId::new(owner)).unwrap();
+/// The id of `scope`'s first (single) Memory, for concise assertions.
+fn first_mem_id(
+    repo: &InMemoryCharacterMemoryRepository,
+    scope: &CharacterMemoryScope,
+) -> haremcore_core::MemoryId {
+    let all = repo.memories_for(scope).unwrap();
     all[0].id.clone()
+}
+
+fn force(scope: CharacterMemoryScope, body: &str, authority: WriteAuthority) -> ForceWrite {
+    ForceWrite::new(scope, content(body), authority, vec![])
+}
+
+/// The owning scope of a change event, whichever variant it is (B6aR).
+fn event_scope(event: &MemoryChangeEvent) -> Option<&CharacterMemoryScope> {
+    match event {
+        MemoryChangeEvent::Created { scope, .. } => Some(scope),
+        MemoryChangeEvent::RevisionAdded { scope, .. } => Some(scope),
+        MemoryChangeEvent::EffectiveRevisionChanged { scope, .. } => Some(scope),
+        MemoryChangeEvent::Deprecated { scope, .. } => Some(scope),
+        MemoryChangeEvent::SoftDeleted { scope, .. } => Some(scope),
+        MemoryChangeEvent::Reactivated { scope, .. } => Some(scope),
+        _ => None,
+    }
 }
 
 // ---- Batch idempotency & collision (M1) ---------------------------------
@@ -87,29 +124,19 @@ fn insert_proposal_rejects_unknown_and_unauthorized_sources() {
         .unwrap();
 
     // zero cites → UnknownSource
-    let none = NewProposal::new(
-        batch.clone(),
-        CharacterId::new("alice"),
-        content("x"),
-        vec![],
-    );
+    let none = NewProposal::new(batch.clone(), sc("alice"), content("x"), vec![]);
     assert_eq!(repo.insert_proposal(none), Err(MemoryError::UnknownSource));
 
     // cite not in batch → UnknownSource
     let foreign = src("s1", "o2", "alice");
-    let bad_cite = NewProposal::new(
-        batch.clone(),
-        CharacterId::new("alice"),
-        content("x"),
-        vec![foreign],
-    );
+    let bad_cite = NewProposal::new(batch.clone(), sc("alice"), content("x"), vec![foreign]);
     assert_eq!(
         repo.insert_proposal(bad_cite),
         Err(MemoryError::UnknownSource)
     );
 
-    // owner not knowledge-visible → UnauthorizedOwner
-    let unauth = NewProposal::new(batch, CharacterId::new("bob"), content("x"), vec![source]);
+    // owner not knowledge-visible → UnauthorizedOwner (character-level, R2)
+    let unauth = NewProposal::new(batch, sc("bob"), content("x"), vec![source]);
     assert_eq!(
         repo.insert_proposal(unauth),
         Err(MemoryError::UnauthorizedOwner {
@@ -125,38 +152,33 @@ fn insert_proposal_rejects_empty_body_as_unstorable() {
     let batch = repo
         .record_batch(batch_input("k1", source.clone(), &["alice"]))
         .unwrap();
-    let empty = NewProposal::new(
-        batch,
-        CharacterId::new("alice"),
-        content("   "),
-        vec![source],
-    );
+    let empty = NewProposal::new(batch, sc("alice"), content("   "), vec![source]);
     assert_eq!(repo.insert_proposal(empty), Err(MemoryError::Unstorable));
 }
 
 // ---- External gate decision + atomic promotion (M2 / G1) ----------------
 
-fn seed_pending(repo: &mut InMemoryCharacterMemoryRepository) -> (SourceRef, CharacterId) {
+fn seed_pending(repo: &mut InMemoryCharacterMemoryRepository) -> (SourceRef, CharacterMemoryScope) {
     let source = src("s1", "o1", "alice");
     let batch = repo
         .record_batch(batch_input("k1", source.clone(), &["alice"]))
         .unwrap();
-    let owner = CharacterId::new("alice");
+    let scope = sc("alice");
     let proposal = NewProposal::new(
         batch,
-        owner.clone(),
+        scope.clone(),
         content("alice trusts the traveler"),
         vec![source.clone()],
     );
     repo.insert_proposal(proposal).unwrap();
-    (source, owner)
+    (source, scope)
 }
 
 #[test]
 fn accepted_gate_decision_promotes_and_links_memory() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    let (_src, owner) = seed_pending(&mut repo);
-    let proposal_id = repo.proposals_for(&owner).unwrap()[0].id.clone();
+    let (_src, scope) = seed_pending(&mut repo);
+    let proposal_id = repo.proposals_for(&scope).unwrap()[0].id.clone();
 
     let outcome = repo
         .apply_gate_decision(&proposal_id, GateDecision::Accepted)
@@ -174,7 +196,7 @@ fn accepted_gate_decision_promotes_and_links_memory() {
     ));
 
     // proposal status structurally carries the produced MemoryId (G1)
-    let proposal = repo.proposals_for(&owner).unwrap()[0].clone();
+    let proposal = repo.proposals_for(&scope).unwrap()[0].clone();
     assert_eq!(
         proposal.status,
         ProposalStatus::Accepted {
@@ -182,10 +204,10 @@ fn accepted_gate_decision_promotes_and_links_memory() {
         }
     );
 
-    // the memory exists, is Active, owned by alice, via upstream visibility
+    // the memory exists, is Active, owned by the scope, via upstream visibility
     let memory = repo.memory(&memory_id).unwrap();
     assert_eq!(memory.status, MemoryStatus::Active);
-    assert_eq!(memory.owner, owner);
+    assert_eq!(memory.scope, scope);
     assert_eq!(memory.write_authority, WriteAuthority::Lazy);
     assert_eq!(
         memory.recipient_authority,
@@ -204,8 +226,8 @@ fn accepted_gate_decision_promotes_and_links_memory() {
 #[test]
 fn promote_is_idempotent_and_replays_result() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    let (_src, owner) = seed_pending(&mut repo);
-    let proposal_id = repo.proposals_for(&owner).unwrap()[0].id.clone();
+    let (_src, scope) = seed_pending(&mut repo);
+    let proposal_id = repo.proposals_for(&scope).unwrap()[0].id.clone();
 
     let first = repo.promote_proposal(&proposal_id).unwrap();
     let again = repo.promote_proposal(&proposal_id).unwrap();
@@ -218,14 +240,14 @@ fn promote_is_idempotent_and_replays_result() {
         .filter(|e| matches!(e, MemoryChangeEvent::Created { .. }))
         .count();
     assert_eq!(created, 1, "retry did not create a second memory");
-    assert_eq!(repo.memories_for(&owner).unwrap().len(), 1);
+    assert_eq!(repo.memories_for(&scope).unwrap().len(), 1);
 }
 
 #[test]
 fn accepted_gate_replay_yields_no_new_memory_or_notification() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    let (_src, owner) = seed_pending(&mut repo);
-    let proposal_id = repo.proposals_for(&owner).unwrap()[0].id.clone();
+    let (_src, scope) = seed_pending(&mut repo);
+    let proposal_id = repo.proposals_for(&scope).unwrap()[0].id.clone();
 
     let first = repo
         .apply_gate_decision(&proposal_id, GateDecision::Accepted)
@@ -252,14 +274,14 @@ fn accepted_gate_replay_yields_no_new_memory_or_notification() {
         .filter(|e| matches!(e, MemoryChangeEvent::Created { .. }))
         .count();
     assert_eq!(created, 1);
-    assert_eq!(repo.memories_for(&owner).unwrap().len(), 1);
+    assert_eq!(repo.memories_for(&scope).unwrap().len(), 1);
 }
 
 #[test]
 fn rejected_gate_decision_records_audit_without_memory() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    let (_src, owner) = seed_pending(&mut repo);
-    let proposal_id = repo.proposals_for(&owner).unwrap()[0].id.clone();
+    let (_src, scope) = seed_pending(&mut repo);
+    let proposal_id = repo.proposals_for(&scope).unwrap()[0].id.clone();
 
     let outcome = repo
         .apply_gate_decision(
@@ -269,20 +291,20 @@ fn rejected_gate_decision_records_audit_without_memory() {
         .unwrap();
     assert_eq!(outcome, GateOutcome::Rejected(RejectionReason::LowValue));
 
-    let proposal = repo.proposals_for(&owner).unwrap()[0].clone();
+    let proposal = repo.proposals_for(&scope).unwrap()[0].clone();
     assert_eq!(
         proposal.status,
         ProposalStatus::Rejected(RejectionReason::LowValue),
         "rejected proposal retained as audit record"
     );
-    assert!(repo.memories_for(&owner).unwrap().is_empty());
+    assert!(repo.memories_for(&scope).unwrap().is_empty());
 }
 
 #[test]
 fn promote_after_reject_is_invalid_transition() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    let (_src, owner) = seed_pending(&mut repo);
-    let proposal_id = repo.proposals_for(&owner).unwrap()[0].id.clone();
+    let (_src, scope) = seed_pending(&mut repo);
+    let proposal_id = repo.proposals_for(&scope).unwrap()[0].id.clone();
     repo.reject_proposal(&proposal_id, RejectionReason::LowValue)
         .unwrap();
     assert_eq!(
@@ -293,15 +315,15 @@ fn promote_after_reject_is_invalid_transition() {
 
 // ---- Force write (§9 / G3 / M1) -----------------------------------------
 
-fn force(owner: &str, body: &str, authority: WriteAuthority) -> ForceWrite {
-    ForceWrite::new(CharacterId::new(owner), content(body), authority, vec![])
-}
-
 #[test]
 fn force_write_creates_active_memory_with_user_authority() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
     let key = ForceWriteIdempotencyKey::new("f1");
-    let write = force("alice", "remember the vow", WriteAuthority::SlashCommand);
+    let write = force(
+        sc("alice"),
+        "remember the vow",
+        WriteAuthority::SlashCommand,
+    );
 
     let result = repo.force_write(write, key).unwrap();
     let memory = repo.memory(&result.memory).unwrap();
@@ -315,7 +337,7 @@ fn force_write_creates_active_memory_with_user_authority() {
         result.notifications,
         vec![MemoryNotification::Written {
             memory: result.memory.clone(),
-            owner: CharacterId::new("alice"),
+            scope: sc("alice"),
             source: WriteAuthority::SlashCommand,
         }]
     );
@@ -325,16 +347,16 @@ fn force_write_creates_active_memory_with_user_authority() {
 fn force_write_is_idempotent_and_conflicts_on_divergent_request() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
     let key = ForceWriteIdempotencyKey::new("f1");
-    let write = force("alice", "same text", WriteAuthority::SlashCommand);
+    let write = force(sc("alice"), "same text", WriteAuthority::SlashCommand);
 
     let first = repo.force_write(write.clone(), key.clone()).unwrap();
     let replay = repo.force_write(write, key.clone()).unwrap();
     assert_eq!(first.memory, replay.memory, "retry replays the same memory");
-    let count = repo.memories_for(&CharacterId::new("alice")).unwrap().len();
+    let count = repo.memories_for(&sc("alice")).unwrap().len();
     assert_eq!(count, 1);
 
     // same key, different content → conflict
-    let divergent = force("alice", "different text", WriteAuthority::SlashCommand);
+    let divergent = force(sc("alice"), "different text", WriteAuthority::SlashCommand);
     assert_eq!(
         repo.force_write(divergent, key),
         Err(MemoryError::IdempotencyConflict)
@@ -347,7 +369,7 @@ fn multi_target_force_write_yields_independent_memories() {
     let a = repo
         .force_write(
             force(
-                "alice",
+                sc("alice"),
                 "shared secret",
                 WriteAuthority::ExplicitIntentConfirmed,
             ),
@@ -357,7 +379,7 @@ fn multi_target_force_write_yields_independent_memories() {
     let b = repo
         .force_write(
             force(
-                "bob",
+                sc("bob"),
                 "shared secret",
                 WriteAuthority::ExplicitIntentConfirmed,
             ),
@@ -365,17 +387,17 @@ fn multi_target_force_write_yields_independent_memories() {
         )
         .unwrap();
     assert_ne!(a.memory, b.memory);
-    let owner_a = repo.memory(&a.memory).unwrap().owner;
-    let owner_b = repo.memory(&b.memory).unwrap().owner;
-    assert_eq!(owner_a, CharacterId::new("alice"));
-    assert_eq!(owner_b, CharacterId::new("bob"));
+    let scope_a = repo.memory(&a.memory).unwrap().scope;
+    let scope_b = repo.memory(&b.memory).unwrap().scope;
+    assert_eq!(scope_a, sc("alice"));
+    assert_eq!(scope_b, sc("bob"));
 }
 
 #[test]
 fn force_write_accepts_explicit_intent_confirmed() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
     let write = force(
-        "alice",
+        sc("alice"),
         "confirmed vow",
         WriteAuthority::ExplicitIntentConfirmed,
     );
@@ -397,7 +419,7 @@ fn force_write_accepts_explicit_intent_confirmed() {
 #[test]
 fn force_write_rejects_lazy_authority_without_mutation() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    let write = force("alice", "should not persist", WriteAuthority::Lazy);
+    let write = force(sc("alice"), "should not persist", WriteAuthority::Lazy);
     let key = ForceWriteIdempotencyKey::new("f-lazy");
 
     assert_eq!(
@@ -405,7 +427,7 @@ fn force_write_rejects_lazy_authority_without_mutation() {
         Err(MemoryError::NonForceWriteAuthority)
     );
     // no mutation: no memory, no change event
-    let alice = repo.memories_for(&CharacterId::new("alice")).unwrap();
+    let alice = repo.memories_for(&sc("alice")).unwrap();
     assert!(alice.is_empty());
     let (events, _) = repo.changes_since(ChangeCursor::start()).unwrap();
     assert!(events.is_empty());
@@ -448,9 +470,18 @@ fn authority_combinations_are_validated() {
 
 // ---- Revisions, rollback, immutable id, reusable label (DP2/CR-3) --------
 
-fn force_memory(repo: &mut InMemoryCharacterMemoryRepository, owner: &str, body: &str) -> String {
-    let key = ForceWriteIdempotencyKey::new(format!("k-{owner}-{body}"));
-    let write = force(owner, body, WriteAuthority::SlashCommand);
+fn force_memory(
+    repo: &mut InMemoryCharacterMemoryRepository,
+    scope: &CharacterMemoryScope,
+    body: &str,
+) -> String {
+    let key = ForceWriteIdempotencyKey::new(format!(
+        "k-{}-{}-{}",
+        scope.session().as_str(),
+        scope.character().as_str(),
+        body
+    ));
+    let write = force(scope.clone(), body, WriteAuthority::SlashCommand);
     let result = repo.force_write(write, key).unwrap();
     result.memory.as_str().to_string()
 }
@@ -458,8 +489,8 @@ fn force_memory(repo: &mut InMemoryCharacterMemoryRepository, owner: &str, body:
 #[test]
 fn add_revision_appends_to_head_and_extends_lineage() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "rev1 body");
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), "rev1 body");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
 
     let rev2 = repo.add_revision(&memory_id, rev("rev2 body")).unwrap();
 
@@ -475,8 +506,8 @@ fn add_revision_appends_to_head_and_extends_lineage() {
 #[test]
 fn rollback_preserves_immutable_id_and_reuses_label() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "genesis");
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), "genesis");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
     let rev2 = repo.add_revision(&memory_id, rev("v2")).unwrap();
     let rev3 = repo.add_revision(&memory_id, rev("v3")).unwrap();
 
@@ -519,8 +550,8 @@ fn rollback_preserves_immutable_id_and_reuses_label() {
 #[test]
 fn repeated_rollback_distinguishes_archive_labels() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "genesis");
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), "genesis");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
     let rev2 = repo.add_revision(&memory_id, rev("v2")).unwrap();
     repo.add_revision(&memory_id, rev("v3")).unwrap();
     repo.rollback_to(&memory_id, &rev2).unwrap();
@@ -540,8 +571,8 @@ fn repeated_rollback_distinguishes_archive_labels() {
 #[test]
 fn rollback_to_unknown_revision_is_invalid_target() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "genesis");
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), "genesis");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
     let bogus = haremcore_core::RevisionId::new("nope");
     assert_eq!(
         repo.rollback_to(&memory_id, &bogus),
@@ -554,8 +585,8 @@ fn rollback_to_unknown_revision_is_invalid_target() {
 #[test]
 fn memory_status_transitions_are_guarded() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "genesis");
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), "genesis");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
 
     repo.deprecate_memory(&memory_id).unwrap();
     let status = repo.memory(&memory_id).unwrap().status;
@@ -582,26 +613,13 @@ fn memory_status_transitions_are_guarded() {
     );
 }
 
-// ---- Isolation, owned reads, change log, serde ---------------------------
-
-#[test]
-fn memories_are_isolated_per_owner() {
-    let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "a-secret");
-    force_memory(&mut repo, "bob", "b-secret");
-    let alice = CharacterId::new("alice");
-    let bob = CharacterId::new("bob");
-    assert_eq!(repo.memories_for(&alice).unwrap().len(), 1);
-    assert_eq!(repo.memories_for(&bob).unwrap().len(), 1);
-    let alice_only = repo.memories_for(&alice).unwrap();
-    assert!(alice_only.iter().all(|m| m.owner == alice));
-}
+// ---- Owned reads, change log, serde --------------------------------------
 
 #[test]
 fn reads_return_owned_snapshots() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "genesis");
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), "genesis");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
 
     let snapshot = repo.memory(&memory_id).unwrap();
     // mutate the repo after taking the snapshot
@@ -614,7 +632,7 @@ fn reads_return_owned_snapshots() {
 #[test]
 fn changes_since_cursor_is_monotonic_and_replayable() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "genesis");
+    force_memory(&mut repo, &sc("alice"), "genesis");
 
     let (first, cursor) = repo.changes_since(ChangeCursor::start()).unwrap();
     assert_eq!(first.len(), 1, "one Created event so far");
@@ -625,7 +643,7 @@ fn changes_since_cursor_is_monotonic_and_replayable() {
     assert_eq!(cursor, cursor2, "cursor is stable when nothing changed");
 
     // a new mutation is visible from the prior cursor
-    let memory_id = first_mem_id(&repo, "alice");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
     repo.deprecate_memory(&memory_id).unwrap();
     let (delta, _) = repo.changes_since(cursor).unwrap();
     assert_eq!(delta.len(), 1);
@@ -636,8 +654,8 @@ fn changes_since_cursor_is_monotonic_and_replayable() {
 fn content_body_is_preserved_verbatim() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
     let body = "Alice promised to meet Bob at the old bridge next spring.";
-    force_memory(&mut repo, "alice", body);
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), body);
+    let memory_id = first_mem_id(&repo, &sc("alice"));
     let history = repo.revision_history(&memory_id).unwrap();
     assert_eq!(history[0].content.body, body);
     assert_eq!(history[0].content.schema_version, 1);
@@ -646,8 +664,8 @@ fn content_body_is_preserved_verbatim() {
 #[test]
 fn records_round_trip_through_serde_json() {
     let mut repo = InMemoryCharacterMemoryRepository::new();
-    force_memory(&mut repo, "alice", "genesis");
-    let memory_id = first_mem_id(&repo, "alice");
+    force_memory(&mut repo, &sc("alice"), "genesis");
+    let memory_id = first_mem_id(&repo, &sc("alice"));
 
     let memory = repo.memory(&memory_id).unwrap();
     let json = serde_json::to_string(&memory).unwrap();
@@ -668,4 +686,343 @@ fn completed_turn_trigger_maps_to_source_ref() {
         CharacterId::new("alice"),
     );
     assert_eq!(trigger.source_ref(), src("s1", "o1", "alice"));
+}
+
+// =========================================================================
+// B6aR — Session-scoped Character Memory ownership
+// =========================================================================
+
+#[test]
+fn same_character_in_different_sessions_is_isolated() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let a = scope_of("sessA", "alice");
+    let b = scope_of("sessB", "alice");
+    force_memory(&mut repo, &a, "secret in A");
+    force_memory(&mut repo, &b, "secret in B");
+
+    let in_a = repo.memories_for(&a).unwrap();
+    let in_b = repo.memories_for(&b).unwrap();
+    assert_eq!(in_a.len(), 1);
+    assert_eq!(in_b.len(), 1);
+    assert_ne!(in_a[0].id, in_b[0].id, "distinct memories per Session");
+    assert!(in_a.iter().all(|m| m.scope == a));
+    assert!(in_b.iter().all(|m| m.scope == b));
+}
+
+#[test]
+fn different_characters_in_same_session_are_isolated() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let alice = scope_of("sessA", "alice");
+    let bob = scope_of("sessA", "bob");
+    force_memory(&mut repo, &alice, "alice fact");
+    force_memory(&mut repo, &bob, "bob fact");
+    assert_eq!(repo.memories_for(&alice).unwrap().len(), 1);
+    assert_eq!(repo.memories_for(&bob).unwrap().len(), 1);
+    assert!(repo
+        .memories_for(&alice)
+        .unwrap()
+        .iter()
+        .all(|m| m.scope == alice));
+}
+
+#[test]
+fn new_session_scope_inherits_no_memory() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    force_memory(&mut repo, &scope_of("sessA", "alice"), "only in A");
+    let fresh = scope_of("sessNEW", "alice");
+    assert!(
+        repo.memories_for(&fresh).unwrap().is_empty(),
+        "a new Session inherits no Memory"
+    );
+    assert!(repo.proposals_for(&fresh).unwrap().is_empty());
+}
+
+#[test]
+fn force_write_affects_only_its_explicit_scope() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let target = scope_of("sessA", "alice");
+    let other = scope_of("sessB", "alice");
+    repo.force_write(
+        force(target.clone(), "vow", WriteAuthority::SlashCommand),
+        ForceWriteIdempotencyKey::new("f-scope"),
+    )
+    .unwrap();
+    assert_eq!(repo.memories_for(&target).unwrap().len(), 1);
+    assert!(
+        repo.memories_for(&other).unwrap().is_empty(),
+        "the same character in another Session is untouched"
+    );
+}
+
+#[test]
+fn proposal_promotion_preserves_scope() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let source = src("sX", "oX", "alice");
+    let batch = repo
+        .record_batch(batch_input("kb", source.clone(), &["alice"]))
+        .unwrap();
+    let target = scope_of("target-session", "alice");
+    repo.insert_proposal(NewProposal::new(
+        batch,
+        target.clone(),
+        content("fact"),
+        vec![source],
+    ))
+    .unwrap();
+    let pid = repo.proposals_for(&target).unwrap()[0].id.clone();
+
+    let GateOutcome::Promoted(result) = repo
+        .apply_gate_decision(&pid, GateDecision::Accepted)
+        .unwrap()
+    else {
+        panic!("expected promotion");
+    };
+
+    // proposal record and produced memory carry the same target scope
+    assert_eq!(repo.proposals_for(&target).unwrap()[0].scope, target);
+    assert_eq!(repo.memory(&result.memory).unwrap().scope, target);
+}
+
+#[test]
+fn all_change_event_variants_carry_repository_derived_scope() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let scope = scope_of("sessE", "alice");
+
+    // Created
+    let id = repo
+        .force_write(
+            force(scope.clone(), "v1", WriteAuthority::SlashCommand),
+            ForceWriteIdempotencyKey::new("f-ev"),
+        )
+        .unwrap()
+        .memory;
+    // RevisionAdded (x2)
+    let rev2 = repo.add_revision(&id, rev("v2")).unwrap();
+    repo.add_revision(&id, rev("v3")).unwrap();
+    // EffectiveRevisionChanged
+    repo.rollback_to(&id, &rev2).unwrap();
+    // Deprecated → SoftDeleted → Reactivated
+    repo.deprecate_memory(&id).unwrap();
+    repo.soft_delete_memory(&id).unwrap();
+    repo.reactivate_memory(&id).unwrap();
+
+    let (events, _) = repo.changes_since(ChangeCursor::start()).unwrap();
+
+    // every emitted event carries exactly the owning Memory's scope
+    for event in &events {
+        assert_eq!(
+            event_scope(event),
+            Some(&scope),
+            "event does not carry the owning scope: {event:?}"
+        );
+    }
+
+    // all six variants were exercised and are scope-bearing
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, MemoryChangeEvent::Created { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, MemoryChangeEvent::RevisionAdded { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, MemoryChangeEvent::EffectiveRevisionChanged { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, MemoryChangeEvent::Deprecated { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, MemoryChangeEvent::SoftDeleted { .. })));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, MemoryChangeEvent::Reactivated { .. })));
+}
+
+#[test]
+fn notifications_carry_scope() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let scope = scope_of("sessN", "alice");
+    let result = repo
+        .force_write(
+            force(scope.clone(), "noted", WriteAuthority::SlashCommand),
+            ForceWriteIdempotencyKey::new("f-note"),
+        )
+        .unwrap();
+    assert_eq!(
+        result.notifications,
+        vec![MemoryNotification::Written {
+            memory: result.memory.clone(),
+            scope,
+            source: WriteAuthority::SlashCommand,
+        }]
+    );
+}
+
+#[test]
+fn same_idempotency_key_with_different_session_conflicts() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let key = ForceWriteIdempotencyKey::new("dup");
+    repo.force_write(
+        force(
+            scope_of("sessA", "alice"),
+            "x",
+            WriteAuthority::SlashCommand,
+        ),
+        key.clone(),
+    )
+    .unwrap();
+    // same key, same character, DIFFERENT Session → divergent request → conflict
+    let conflict = repo.force_write(
+        force(
+            scope_of("sessB", "alice"),
+            "x",
+            WriteAuthority::SlashCommand,
+        ),
+        key,
+    );
+    assert_eq!(conflict, Err(MemoryError::IdempotencyConflict));
+}
+
+#[test]
+fn same_idempotency_key_with_different_character_conflicts() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let key = ForceWriteIdempotencyKey::new("dup");
+    repo.force_write(
+        force(
+            scope_of("sessA", "alice"),
+            "x",
+            WriteAuthority::SlashCommand,
+        ),
+        key.clone(),
+    )
+    .unwrap();
+    // same key, same Session, DIFFERENT character → divergent request → conflict
+    let conflict = repo.force_write(
+        force(scope_of("sessA", "bob"), "x", WriteAuthority::SlashCommand),
+        key,
+    );
+    assert_eq!(conflict, Err(MemoryError::IdempotencyConflict));
+}
+
+#[test]
+fn same_text_distinct_keys_and_scopes_create_independent_memories() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let a = repo
+        .force_write(
+            force(
+                scope_of("sessA", "alice"),
+                "same body",
+                WriteAuthority::SlashCommand,
+            ),
+            ForceWriteIdempotencyKey::new("ka"),
+        )
+        .unwrap();
+    let b = repo
+        .force_write(
+            force(
+                scope_of("sessB", "alice"),
+                "same body",
+                WriteAuthority::SlashCommand,
+            ),
+            ForceWriteIdempotencyKey::new("kb"),
+        )
+        .unwrap();
+    assert_ne!(a.memory, b.memory);
+    assert_eq!(
+        repo.memories_for(&scope_of("sessA", "alice"))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        repo.memories_for(&scope_of("sessB", "alice"))
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn source_ref_session_does_not_override_target_scope() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    // source material is produced in Session A
+    let source = src("sessionA", "att1", "alice");
+    let batch = repo
+        .record_batch(batch_input("kb", source.clone(), &["alice"]))
+        .unwrap();
+    // but the target fact space is Session B
+    let target = scope_of("sessionB", "alice");
+    repo.insert_proposal(NewProposal::new(
+        batch,
+        target.clone(),
+        content("a cross-session fact"),
+        vec![source.clone()],
+    ))
+    .unwrap();
+    let pid = repo.proposals_for(&target).unwrap()[0].id.clone();
+    let GateOutcome::Promoted(result) = repo
+        .apply_gate_decision(&pid, GateDecision::Accepted)
+        .unwrap()
+    else {
+        panic!("expected promotion");
+    };
+
+    let memory = repo.memory(&result.memory).unwrap();
+    // ownership follows the explicit target scope, NOT SourceRef.session
+    assert_eq!(memory.scope, target);
+    assert_eq!(memory.scope.session(), &SessionId::new("sessionB"));
+    // source provenance is retained separately
+    assert!(memory.sources.contains(&source));
+    // and it is not visible under the source Session's scope
+    assert!(repo
+        .memories_for(&scope_of("sessionA", "alice"))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn memory_serializes_with_nested_scope_shape() {
+    let mut repo = InMemoryCharacterMemoryRepository::new();
+    let scope = scope_of("sess-json", "alice");
+    let result = repo
+        .force_write(
+            force(scope.clone(), "j", WriteAuthority::SlashCommand),
+            ForceWriteIdempotencyKey::new("f-json"),
+        )
+        .unwrap();
+    let memory = repo.memory(&result.memory).unwrap();
+
+    let value = serde_json::to_value(&memory).unwrap();
+    // nested scope shape: { "scope": { "session": ..., "character": ... } }
+    assert_eq!(value["scope"]["session"], serde_json::json!("sess-json"));
+    assert_eq!(value["scope"]["character"], serde_json::json!("alice"));
+    assert!(
+        value.get("owner").is_none(),
+        "no flat CharacterId-only owner field remains"
+    );
+
+    // round-trips through the nested shape
+    let back: haremcore_core::MemoryRecord = serde_json::from_value(value).unwrap();
+    assert_eq!(memory, back);
+}
+
+#[test]
+fn old_character_id_only_json_fails_deserialization() {
+    // Pre-B6aR MemoryRecord JSON carried a flat `owner` and no `scope`. It must
+    // FAIL rather than receive a fabricated Session (no compatibility shim).
+    let old = r#"{
+        "id": "m1",
+        "owner": "alice",
+        "status": "Active",
+        "head": "r1",
+        "write_authority": "Lazy",
+        "recipient_authority": "UpstreamKnowledgeVisibility",
+        "origin": { "Promoted": "p1" },
+        "sources": []
+    }"#;
+    let parsed: Result<haremcore_core::MemoryRecord, _> = serde_json::from_str(old);
+    assert!(
+        parsed.is_err(),
+        "legacy CharacterId-only JSON must fail (missing required scope)"
+    );
 }

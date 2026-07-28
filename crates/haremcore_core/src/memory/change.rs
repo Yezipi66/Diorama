@@ -14,7 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ids::{MemoryId, RevisionId};
-use crate::session::CharacterId;
+use super::scope::CharacterMemoryScope;
 
 /// A typed, ordered change event for retrieval-index synchronization (§10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,8 +24,8 @@ pub enum MemoryChangeEvent {
     Created {
         /// The new memory.
         memory: MemoryId,
-        /// The owner.
-        owner: CharacterId,
+        /// The owning scope, repository-derived from `MemoryRecord.scope` (B6aR).
+        scope: CharacterMemoryScope,
         /// The genesis head revision.
         head: RevisionId,
     },
@@ -33,6 +33,8 @@ pub enum MemoryChangeEvent {
     RevisionAdded {
         /// The memory.
         memory: MemoryId,
+        /// The owning scope, repository-derived from `MemoryRecord.scope` (B6aR).
+        scope: CharacterMemoryScope,
         /// The newly appended revision.
         revision: RevisionId,
     },
@@ -40,6 +42,8 @@ pub enum MemoryChangeEvent {
     EffectiveRevisionChanged {
         /// The memory.
         memory: MemoryId,
+        /// The owning scope, repository-derived from `MemoryRecord.scope` (B6aR).
+        scope: CharacterMemoryScope,
         /// The now-current head revision.
         current_revision: RevisionId,
     },
@@ -47,16 +51,22 @@ pub enum MemoryChangeEvent {
     Deprecated {
         /// The memory.
         memory: MemoryId,
+        /// The owning scope, repository-derived from `MemoryRecord.scope` (B6aR).
+        scope: CharacterMemoryScope,
     },
     /// A Memory was soft-deleted.
     SoftDeleted {
         /// The memory.
         memory: MemoryId,
+        /// The owning scope, repository-derived from `MemoryRecord.scope` (B6aR).
+        scope: CharacterMemoryScope,
     },
     /// A soft-deleted Memory was reactivated.
     Reactivated {
         /// The memory.
         memory: MemoryId,
+        /// The owning scope, repository-derived from `MemoryRecord.scope` (B6aR).
+        scope: CharacterMemoryScope,
     },
 }
 

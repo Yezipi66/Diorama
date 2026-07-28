@@ -1,7 +1,8 @@
 //! B6a — Character Memory write & management domain.
 //!
 //! This module defines **what a legitimate Character Memory is** — its identity,
-//! single-`CharacterId` ownership, the three authorized write tiers, the
+//! single-[`CharacterMemoryScope`] ownership (one `CharacterId` inside one
+//! `SessionId`, B6aR), the three authorized write tiers, the
 //! Proposal → gate → formal-Memory lifecycle, non-destructive revisions with a
 //! move-head rollback, provenance/audit, a retrieval-sync change log, and an
 //! authoritative repository contract — as a **pure, offline, deterministically
@@ -44,6 +45,7 @@ pub mod proposal;
 pub mod record;
 pub mod repository;
 pub mod revision;
+pub mod scope;
 pub mod source;
 pub mod write;
 
@@ -65,5 +67,6 @@ pub use repository::{
     validate_authority_combo, CharacterMemoryRepository, InMemoryCharacterMemoryRepository,
 };
 pub use revision::{LogicalSeq, NewRevision, Revision, RevisionLabel};
+pub use scope::CharacterMemoryScope;
 pub use source::{CompletedTurnTrigger, KnowledgeVisibility, SourceRef};
 pub use write::ForceWrite;

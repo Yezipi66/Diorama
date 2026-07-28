@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use super::content::MemoryContent;
 use super::ids::{MemoryId, MemoryProposalId, RecorderBatchId};
 use super::notification::PromoteResult;
+use super::scope::CharacterMemoryScope;
 use super::source::SourceRef;
-use crate::session::CharacterId;
 
 /// Why a Proposal was rejected (§5).
 ///
@@ -86,8 +86,9 @@ pub enum ProposalStatus {
 pub struct NewProposal {
     /// The batch this Proposal belongs to (must already exist).
     pub batch: RecorderBatchId,
-    /// The single proposed owner.
-    pub owner: CharacterId,
+    /// The single proposed owner scope (Session + character), bound by the
+    /// trusted caller — never by the untrusted Recorder (B6aR).
+    pub scope: CharacterMemoryScope,
     /// The natural-language content.
     pub content: MemoryContent,
     /// The cited sources (non-empty, subset of the batch sources).
@@ -98,13 +99,13 @@ impl NewProposal {
     /// Build an intake input for a new Proposal.
     pub fn new(
         batch: RecorderBatchId,
-        owner: CharacterId,
+        scope: CharacterMemoryScope,
         content: MemoryContent,
         cites: Vec<SourceRef>,
     ) -> Self {
         Self {
             batch,
-            owner,
+            scope,
             content,
             cites,
         }
@@ -118,8 +119,8 @@ pub struct ProposalRecord {
     pub id: MemoryProposalId,
     /// The batch the Proposal belongs to.
     pub batch: RecorderBatchId,
-    /// The single owner.
-    pub owner: CharacterId,
+    /// The single owner scope (one character inside one Session fact space, B6aR).
+    pub scope: CharacterMemoryScope,
     /// The natural-language content.
     pub content: MemoryContent,
     /// The cited sources.

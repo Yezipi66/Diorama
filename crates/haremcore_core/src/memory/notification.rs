@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::authority::WriteAuthority;
 use super::ids::MemoryId;
-use crate::session::CharacterId;
+use super::scope::CharacterMemoryScope;
 
 /// A user-facing notification event (§6).
 ///
@@ -24,8 +24,8 @@ pub enum MemoryNotification {
     Written {
         /// The formal memory that was written.
         memory: MemoryId,
-        /// The owner of the written memory.
-        owner: CharacterId,
+        /// The owner scope of the written memory (Session + character, B6aR).
+        scope: CharacterMemoryScope,
         /// How the write was authorized.
         source: WriteAuthority,
     },

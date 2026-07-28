@@ -13,19 +13,20 @@ use serde::{Deserialize, Serialize};
 
 use super::authority::WriteAuthority;
 use super::content::MemoryContent;
+use super::scope::CharacterMemoryScope;
 use super::source::SourceRef;
-use crate::session::CharacterId;
 
 /// A single-target force-write request (§9).
 ///
 /// Multi-target force writes are the caller invoking this once per resolved
-/// target `CharacterId`, producing one independent Memory per target — never a
-/// jointly owned Memory. `write_authority` must be one of the two explicit tiers
+/// target scope, producing one independent Memory per target — never a jointly
+/// owned Memory. `write_authority` must be one of the two explicit tiers
 /// ([`WriteAuthority::ExplicitIntentConfirmed`] / [`WriteAuthority::SlashCommand`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForceWrite {
-    /// The single, already-resolved target owner.
-    pub owner: CharacterId,
+    /// The single, already-resolved target owner scope (explicit Session +
+    /// character, B6aR).
+    pub scope: CharacterMemoryScope,
     /// The natural-language content (validated only for structural storability).
     pub content: MemoryContent,
     /// The explicit write authority tier (must be a force-write tier).
@@ -37,13 +38,13 @@ pub struct ForceWrite {
 impl ForceWrite {
     /// Build a force-write request.
     pub fn new(
-        owner: CharacterId,
+        scope: CharacterMemoryScope,
         content: MemoryContent,
         write_authority: WriteAuthority,
         sources: Vec<SourceRef>,
     ) -> Self {
         Self {
-            owner,
+            scope,
             content,
             write_authority,
             sources,
