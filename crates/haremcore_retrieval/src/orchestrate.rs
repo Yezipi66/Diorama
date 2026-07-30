@@ -76,30 +76,29 @@ pub fn retrieve_and_render<S: ActiveMemoryHeadSource + ?Sized>(
     card: &CharacterCard,
     inputs: TurnInputs,
 ) -> Result<B6cTurnOutcome, B6cError> {
-    let grams =
-        lexical::prepare_query(&query.current_user_input).map_err(B6cError::Retrieval)?;
+    let grams = lexical::prepare_query(&query.current_user_input).map_err(B6cError::Retrieval)?;
 
     let mut retrieval_diagnostics = Vec::new();
-    let (candidates, attributions) =
-        match rank::matched_candidates(source, &query.scope, &grams) {
-            Ok(matches) => {
-                let candidates = project::project_all(&matches);
-                let attributions = build_attributions(&matches).map_err(B6cError::Retrieval)?;
-                (candidates, attributions)
-            }
-            // Recoverable backend failure: degrade, but keep rendering.
-            Err(RetrievalError::Backend(_)) => {
-                retrieval_diagnostics.push(RetrievalDiagnostic::BackendUnavailable);
-                (Vec::new(), Vec::new())
-            }
-            // Non-degradable integrity failure: abort the turn.
-            Err(e @ RetrievalError::CountUnrepresentable { .. }) => {
-                return Err(B6cError::Retrieval(e));
-            }
-        };
+    let (candidates, attributions) = match rank::matched_candidates(source, &query.scope, &grams) {
+        Ok(matches) => {
+            let candidates = project::project_all(&matches);
+            let attributions = build_attributions(&matches).map_err(B6cError::Retrieval)?;
+            (candidates, attributions)
+        }
+        // Recoverable backend failure: degrade, but keep rendering.
+        Err(RetrievalError::Backend(_)) => {
+            retrieval_diagnostics.push(RetrievalDiagnostic::BackendUnavailable);
+            (Vec::new(), Vec::new())
+        }
+        // Non-degradable integrity failure: abort the turn.
+        Err(e @ RetrievalError::CountUnrepresentable { .. }) => {
+            return Err(B6cError::Retrieval(e));
+        }
+    };
 
     // Single authoritative B5b pipeline; a real render error is never masked.
-    let render = render_binding_with_memory_candidates(kernel, character, card, inputs, candidates)?;
+    let render =
+        render_binding_with_memory_candidates(kernel, character, card, inputs, candidates)?;
 
     Ok(B6cTurnOutcome {
         render,

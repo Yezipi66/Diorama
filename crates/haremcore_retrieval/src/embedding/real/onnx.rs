@@ -21,9 +21,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::embedding::metadata::{
-    ArtifactFingerprint, BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata,
+    hex_sha256, ArtifactFingerprint, BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata,
     MaxSequencePolicy, Normalization, OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
-    hex_sha256,
 };
 use crate::embedding::{Embedding, EmbeddingAdapter, EmbeddingError};
 
@@ -60,9 +59,10 @@ impl OnnxE5SmallBackend {
     /// into an explicit *skip* notice rather than a failure, and the semantic
     /// orchestrator maps it to the `BackendUnavailable` degradation branch.
     pub fn from_env() -> Result<Self, EmbeddingError> {
-        let dir = std::env::var(E5_SMALL_MODEL_ENV).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
-        let dylib =
-            std::env::var(ONNXRUNTIME_DYLIB_ENV).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+        let dir =
+            std::env::var(E5_SMALL_MODEL_ENV).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+        let dylib = std::env::var(ONNXRUNTIME_DYLIB_ENV)
+            .map_err(|_| EmbeddingError::ArtifactUnavailable)?;
         Self::from_dir(Path::new(&dir), Path::new(&dylib))
     }
 

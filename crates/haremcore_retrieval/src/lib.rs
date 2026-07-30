@@ -66,8 +66,10 @@ pub use embedding::metadata::{
     ArtifactFingerprint, BackendKind, ConfigId, ContractKey, EmbeddingConfigDescriptorV1,
     EmbeddingMetadata,
 };
-pub use embedding::{Embedding, EmbeddingAdapter, EmbeddingError};
 pub use embedding::stub::{StubEmbeddingBackend, StubMode};
+pub use embedding::{Embedding, EmbeddingAdapter, EmbeddingError};
 pub use semantic::diagnostic::SemanticDiagnostic;
-pub use semantic::orchestrate::{retrieve_and_render_alpha, B6c2AlphaOutcome, SemanticBranchStatus};
+pub use semantic::orchestrate::{
+    retrieve_and_render_alpha, B6c2AlphaOutcome, SemanticBranchStatus,
+};
 pub use semantic::{cosine, rank_universe, SemanticHint, SemanticSimilarity};

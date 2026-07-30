@@ -159,13 +159,17 @@ pub fn run_fixture<A: EmbeddingAdapter + ?Sized>(
     let min_pos = fixture
         .positives
         .iter()
-        .filter_map(|m| sim_of(m))
-        .fold(None, |acc: Option<f32>, s| Some(acc.map_or(s, |a| a.min(s))));
+        .filter_map(&sim_of)
+        .fold(None, |acc: Option<f32>, s| {
+            Some(acc.map_or(s, |a| a.min(s)))
+        });
     let max_dis = fixture
         .distractors
         .iter()
-        .filter_map(|m| sim_of(m))
-        .fold(None, |acc: Option<f32>, s| Some(acc.map_or(s, |a| a.max(s))));
+        .filter_map(sim_of)
+        .fold(None, |acc: Option<f32>, s| {
+            Some(acc.map_or(s, |a| a.max(s)))
+        });
     let score_separation = match (min_pos, max_dis) {
         (Some(p), Some(d)) => Some(p - d),
         _ => None,
@@ -176,7 +180,11 @@ pub fn run_fixture<A: EmbeddingAdapter + ?Sized>(
     // Lexical order via B6c1 metric over the same heads.
     let grams = lexical::prepare_query(&fixture.query)
         .map_err(|_| EmbeddingError::QueryEmbedFailed("lexical prep".into()))?;
-    let mut lex: Vec<(MemoryId, LogicalSeq, crate::attribution::LexicalScoreEvidence)> = Vec::new();
+    let mut lex: Vec<(
+        MemoryId,
+        LogicalSeq,
+        crate::attribution::LexicalScoreEvidence,
+    )> = Vec::new();
     for h in &heads {
         if let Some(ev) = lexical::score_document(&grams, &h.content.body)
             .map_err(|_| EmbeddingError::DocumentEmbedFailed("lexical score".into()))?

@@ -33,7 +33,9 @@ fn single_character_query_uses_unigram_fallback() {
     assert_eq!(q.n, 1);
     assert!(q.is_matchable());
     // Unigram "茶" is contained in the document.
-    let s = score_document(&q, "他每天都喝茶").expect("score").expect("match");
+    let s = score_document(&q, "他每天都喝茶")
+        .expect("score")
+        .expect("match");
     assert_eq!(s.inter, 1);
     assert_eq!(s.q_total, 1);
 }
@@ -43,7 +45,9 @@ fn multi_character_query_uses_bigrams() {
     let q = prepare_query("喝茶").expect("prepare");
     assert_eq!(q.n, 2);
     // Bigram "喝茶" appears in the document body.
-    let s = score_document(&q, "他喜欢喝茶").expect("score").expect("match");
+    let s = score_document(&q, "他喜欢喝茶")
+        .expect("score")
+        .expect("match");
     assert_eq!(s.q_total, 1);
     assert_eq!(s.inter, 1);
 }
@@ -65,7 +69,9 @@ fn grams_never_cross_a_separator() {
 #[test]
 fn case_is_folded_for_latin() {
     let q = prepare_query("Tea").expect("prepare");
-    let s = score_document(&q, "i love tea").expect("score").expect("match");
+    let s = score_document(&q, "i love tea")
+        .expect("score")
+        .expect("match");
     // bigrams of "tea" = {te, ea}; both present in "tea".
     assert_eq!(s.q_total, 2);
     assert_eq!(s.inter, 2);

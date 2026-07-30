@@ -46,7 +46,10 @@ pub fn provisional_hybrid_order(
     semantic: &[SemanticEntry],
 ) -> Vec<HybridAttribution> {
     fn sim_of(semantic: &[SemanticEntry], m: &MemoryId) -> Option<f32> {
-        semantic.iter().find(|e| &e.memory == m).map(|e| e.similarity)
+        semantic
+            .iter()
+            .find(|e| &e.memory == m)
+            .map(|e| e.similarity)
     }
     fn ev_of(lexical: &[LexicalEntry], m: &MemoryId) -> Option<LexicalScoreEvidence> {
         lexical.iter().find(|e| &e.memory == m).map(|e| e.evidence)

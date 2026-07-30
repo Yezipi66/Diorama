@@ -45,7 +45,12 @@ fn scope(session: &str, character: &str) -> CharacterMemoryScope {
     CharacterMemoryScope::new(SessionId::new(session), CharacterId::new(character))
 }
 
-fn seed(repo: &mut SqliteCharacterMemoryRepository, target: CharacterMemoryScope, key: &str, body: &str) {
+fn seed(
+    repo: &mut SqliteCharacterMemoryRepository,
+    target: CharacterMemoryScope,
+    key: &str,
+    body: &str,
+) {
     let fw = ForceWrite::new(
         target,
         MemoryContent::new(body, 1),
@@ -125,7 +130,9 @@ fn empty_scope_is_a_normal_no_match() {
     assert!(outcome.retrieval_diagnostics.is_empty());
     assert_eq!(
         outcome.render.rendered,
-        render_binding(&kernel, &ch, &card(), inputs()).unwrap().rendered
+        render_binding(&kernel, &ch, &card(), inputs())
+            .unwrap()
+            .rendered
     );
     // Ensure no BackendUnavailable was emitted for a clean empty read.
     assert!(!outcome
@@ -140,7 +147,12 @@ fn complete_matched_set_injects_every_match_in_order() {
     let (_dir, mut repo) = open_store();
     // Many matches of the bigram "喝茶" — all must be injected (no top-k).
     for i in 0..40 {
-        seed(&mut repo, mem_scope.clone(), &format!("k{i}"), &format!("记忆{i}：他喜欢喝茶"));
+        seed(
+            &mut repo,
+            mem_scope.clone(),
+            &format!("k{i}"),
+            &format!("记忆{i}：他喜欢喝茶"),
+        );
     }
 
     let kernel = active_kernel(&ch);

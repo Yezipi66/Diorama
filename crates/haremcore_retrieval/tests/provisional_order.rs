@@ -51,15 +51,33 @@ fn provisional_order_groups_both_then_semantic_then_lexical() {
 
     // Semantic order (already similarity-desc): both1(0.9), both2(0.7), sem(0.5).
     let semantic = vec![
-        SemanticEntry { memory: MemoryId::new("m-both1"), similarity: 0.9 },
-        SemanticEntry { memory: MemoryId::new("m-both2"), similarity: 0.7 },
-        SemanticEntry { memory: MemoryId::new("m-sem"), similarity: 0.5 },
+        SemanticEntry {
+            memory: MemoryId::new("m-both1"),
+            similarity: 0.9,
+        },
+        SemanticEntry {
+            memory: MemoryId::new("m-both2"),
+            similarity: 0.7,
+        },
+        SemanticEntry {
+            memory: MemoryId::new("m-sem"),
+            similarity: 0.5,
+        },
     ];
     // Lexical order: lex, both1, both2.
     let lexical = vec![
-        LexicalEntry { memory: MemoryId::new("m-lex"), evidence: ev(1, 1) },
-        LexicalEntry { memory: MemoryId::new("m-both1"), evidence: ev(1, 2) },
-        LexicalEntry { memory: MemoryId::new("m-both2"), evidence: ev(1, 3) },
+        LexicalEntry {
+            memory: MemoryId::new("m-lex"),
+            evidence: ev(1, 1),
+        },
+        LexicalEntry {
+            memory: MemoryId::new("m-both1"),
+            evidence: ev(1, 2),
+        },
+        LexicalEntry {
+            memory: MemoryId::new("m-both2"),
+            evidence: ev(1, 3),
+        },
     ];
 
     let view = provisional_hybrid_order(&gate, &lexical, &semantic);

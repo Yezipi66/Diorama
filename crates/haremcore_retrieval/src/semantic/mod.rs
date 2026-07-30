@@ -18,8 +18,8 @@
 pub mod attribution;
 pub mod diagnostic;
 pub mod gate;
-pub mod order;
 pub mod orchestrate;
+pub mod order;
 
 use haremcore_core::memory::{ActiveMemoryHead, LogicalSeq, MemoryId, RevisionId};
 
@@ -101,9 +101,7 @@ pub fn rank_universe<A: EmbeddingAdapter + ?Sized>(
     query_text: &str,
     heads: &[ActiveMemoryHead],
 ) -> Result<Vec<SemanticHint>, EmbeddingError> {
-    let query_vec = adapter
-        .embed_query(query_text)
-        .map_err(map_query_err)?;
+    let query_vec = adapter.embed_query(query_text).map_err(map_query_err)?;
 
     let bodies: Vec<&str> = heads.iter().map(|h| h.content.body.as_str()).collect();
     let doc_vecs = adapter.embed_documents(&bodies).map_err(map_doc_err)?;

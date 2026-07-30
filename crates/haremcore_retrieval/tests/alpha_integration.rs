@@ -17,10 +17,10 @@ use haremcore_core::memory::{
 use haremcore_core::session::{CharacterId, SessionId};
 use haremcore_core::turn_render::TurnInputs;
 use haremcore_core::{LifecycleMode, RuntimeInput, SequentialIds, SessionKernel, TurnRender};
+use haremcore_retrieval::semantic::attribution::OmissionReason;
 use haremcore_retrieval::{
     retrieve_and_render_alpha, RetrievalQuery, SemanticBranchStatus, StubEmbeddingBackend, StubMode,
 };
-use haremcore_retrieval::semantic::attribution::OmissionReason;
 use haremcore_store::SqliteCharacterMemoryRepository;
 
 const CARD_ENABLED: &str =
@@ -48,7 +48,12 @@ fn active_kernel(character: &CharacterId) -> SessionKernel {
 fn scope(session: &str, character: &str) -> CharacterMemoryScope {
     CharacterMemoryScope::new(SessionId::new(session), CharacterId::new(character))
 }
-fn seed(repo: &mut SqliteCharacterMemoryRepository, target: CharacterMemoryScope, key: &str, body: &str) {
+fn seed(
+    repo: &mut SqliteCharacterMemoryRepository,
+    target: CharacterMemoryScope,
+    key: &str,
+    body: &str,
+) {
     let fw = ForceWrite::new(
         target,
         MemoryContent::new(body, 1),
@@ -176,5 +181,8 @@ fn authority_race_r1_is_never_injected() {
     assert!(!has_candidate_text(&out.render, "喝茶新版本"));
     assert!(out.provisional_hybrid_view.is_empty());
     assert_eq!(out.authority_omissions.len(), 1);
-    assert_eq!(out.authority_omissions[0].reason, OmissionReason::HeadChanged);
+    assert_eq!(
+        out.authority_omissions[0].reason,
+        OmissionReason::HeadChanged
+    );
 }

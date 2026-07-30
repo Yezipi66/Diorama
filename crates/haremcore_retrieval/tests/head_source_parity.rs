@@ -4,9 +4,9 @@
 //! the complete set (no ceiling).
 
 use haremcore_core::memory::{
-    ActiveMemoryHead, ActiveMemoryHeadSource, CharacterMemoryScope,
-    CharacterMemoryRepository, ForceWrite, ForceWriteIdempotencyKey,
-    InMemoryCharacterMemoryRepository, MemoryContent, WriteAuthority,
+    ActiveMemoryHead, ActiveMemoryHeadSource, CharacterMemoryRepository, CharacterMemoryScope,
+    ForceWrite, ForceWriteIdempotencyKey, InMemoryCharacterMemoryRepository, MemoryContent,
+    WriteAuthority,
 };
 use haremcore_core::session::{CharacterId, SessionId};
 use haremcore_store::SqliteCharacterMemoryRepository;
@@ -15,7 +15,12 @@ fn scope(session: &str, character: &str) -> CharacterMemoryScope {
     CharacterMemoryScope::new(SessionId::new(session), CharacterId::new(character))
 }
 
-fn seed(repo: &mut dyn CharacterMemoryRepository, target: CharacterMemoryScope, key: &str, body: &str) {
+fn seed(
+    repo: &mut dyn CharacterMemoryRepository,
+    target: CharacterMemoryScope,
+    key: &str,
+    body: &str,
+) {
     let fw = ForceWrite::new(
         target,
         MemoryContent::new(body, 1),

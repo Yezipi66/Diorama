@@ -49,8 +49,14 @@ fn ranked_universe_is_complete_and_deterministic() {
     // Complete universe: every head is ranked (no threshold, no top-k).
     assert_eq!(r1.len(), heads.len());
     // Deterministic across runs.
-    let ids1: Vec<_> = r1.iter().map(|h| (h.memory.clone(), h.similarity.value())).collect();
-    let ids2: Vec<_> = r2.iter().map(|h| (h.memory.clone(), h.similarity.value())).collect();
+    let ids1: Vec<_> = r1
+        .iter()
+        .map(|h| (h.memory.clone(), h.similarity.value()))
+        .collect();
+    let ids2: Vec<_> = r2
+        .iter()
+        .map(|h| (h.memory.clone(), h.similarity.value()))
+        .collect();
     assert_eq!(ids1, ids2);
 }
 
@@ -69,10 +75,7 @@ fn matching_doc_outranks_disjoint_doc() {
 fn identical_docs_tie_break_by_seq_then_memory() {
     let stub = StubEmbeddingBackend::default();
     // Two identical bodies => equal similarity => deterministic tie-break.
-    let heads = vec![
-        head("m-z", "喝茶看书", 5),
-        head("m-a", "喝茶看书", 5),
-    ];
+    let heads = vec![head("m-z", "喝茶看书", 5), head("m-a", "喝茶看书", 5)];
     let r = rank_universe(&stub, "喝茶看书", &heads).unwrap();
     // Equal seq => MemoryId ascending: m-a before m-z.
     assert_eq!(r[0].memory, MemoryId::new("m-a"));

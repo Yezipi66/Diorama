@@ -10,8 +10,8 @@
 //!   gate. α stays `NEEDS REAL-MODEL VERIFICATION` until this runs in the
 //!   authoritative WSL environment and its evidence is recorded.
 
-use haremcore_retrieval::eval::{proposed_baseline, run_fixture};
 use haremcore_retrieval::embedding::metadata::BackendKind;
+use haremcore_retrieval::eval::{proposed_baseline, run_fixture};
 use haremcore_retrieval::StubEmbeddingBackend;
 
 #[test]
@@ -56,8 +56,7 @@ fn real_model_eval_e5_small_or_skip() {
                 let backend = OnnxE5SmallBackend::from_env()
                     .expect("model dir configured but backend failed to load");
                 for fixture in proposed_baseline() {
-                    let ev = run_fixture(&backend, &fixture)
-                        .expect("real-model eval runs");
+                    let ev = run_fixture(&backend, &fixture).expect("real-model eval runs");
                     // Record automatic ranking evidence; adequacy is Owner-judged (C-3).
                     println!(
                         "EVIDENCE fixture={} model={} dim={} sep={:?} sem_order={:?}",

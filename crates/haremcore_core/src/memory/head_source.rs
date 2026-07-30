@@ -31,9 +31,9 @@
 use super::content::MemoryContent;
 use super::error::MemoryResult;
 use super::ids::MemoryId;
+use super::ids::RevisionId;
 use super::revision::LogicalSeq;
 use super::scope::CharacterMemoryScope;
-use super::ids::RevisionId;
 
 /// A neutral, authoritative read of one `Active` Memory's current Head (§4).
 ///

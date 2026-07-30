@@ -9,8 +9,8 @@ use haremcore_retrieval::embedding::metadata::{
     ArtifactFingerprint, BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata,
     MaxSequencePolicy, Normalization, OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
 };
-use haremcore_retrieval::StubEmbeddingBackend;
 use haremcore_retrieval::EmbeddingAdapter;
+use haremcore_retrieval::StubEmbeddingBackend;
 
 /// A fixed descriptor whose canonical encoding is pinned as a golden.
 fn golden_descriptor() -> EmbeddingConfigDescriptorV1 {
@@ -35,8 +35,7 @@ fn golden_descriptor() -> EmbeddingConfigDescriptorV1 {
 }
 
 const GOLDEN_BYTES_HEX: &str = "484152454d434f52452f454d425f4346472f76310000010001000100000002713a00000002643a00000003746f6b00000002723100000003617274000100000080000100000001000000020000000161000000013100000001620000000132";
-const GOLDEN_CONFIG_ID: &str =
-    "2f0e367a2a027ac170cef2dea13144da75891ea4fe3ce24795d999d29288ef5b";
+const GOLDEN_CONFIG_ID: &str = "2f0e367a2a027ac170cef2dea13144da75891ea4fe3ce24795d999d29288ef5b";
 
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::new();

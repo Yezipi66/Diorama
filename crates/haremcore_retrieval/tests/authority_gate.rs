@@ -9,9 +9,9 @@ use haremcore_core::memory::{
     MemoryError, MemoryId, MemoryResult, RevisionId,
 };
 use haremcore_core::session::{CharacterId, SessionId};
+use haremcore_retrieval::eval::InMemoryHeadSource;
 use haremcore_retrieval::semantic::attribution::OmissionReason;
 use haremcore_retrieval::semantic::gate::{revalidate, CandidateIdentity, GateError};
-use haremcore_retrieval::eval::InMemoryHeadSource;
 
 fn scope() -> CharacterMemoryScope {
     CharacterMemoryScope::new(SessionId::new("s"), CharacterId::new("c"))
