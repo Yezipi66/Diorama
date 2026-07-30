@@ -42,9 +42,32 @@ pub mod rank;
 
 mod orchestrate;
 
+// --- B6c2-α: in-memory semantic spike (UNVERIFIED against a real model) -------
+//
+// The embedding adapter seam, deterministic stub backend, two-read authority
+// gate, semantic ranked universe, degradation, provisional hybrid ordering, and
+// evaluation runner build with the crate's default features (stub-backed
+// structural verification only — JI-8: never a semantic claim). The real offline
+// ONNX backend is behind `semantic-onnx` and must be built/run in the
+// authoritative WSL environment against a caller-provided model (authorization
+// C-1); no model weights ship in Git and nothing is downloaded automatically.
+pub mod embedding;
+pub mod eval;
+pub mod semantic;
+
 pub use attribution::{LexicalScoreEvidence, RetrievalAttribution};
 pub use diagnostic::RetrievalDiagnostic;
 pub use error::{B6cError, RetrievalError};
 pub use orchestrate::{retrieve_and_render, B6cTurnOutcome};
 pub use query::RetrievalQuery;
 pub use rank::{matched_candidates, RetrievedMemory};
+
+pub use embedding::metadata::{
+    ArtifactFingerprint, BackendKind, ConfigId, ContractKey, EmbeddingConfigDescriptorV1,
+    EmbeddingMetadata,
+};
+pub use embedding::{Embedding, EmbeddingAdapter, EmbeddingError};
+pub use embedding::stub::{StubEmbeddingBackend, StubMode};
+pub use semantic::diagnostic::SemanticDiagnostic;
+pub use semantic::orchestrate::{retrieve_and_render_alpha, B6c2AlphaOutcome, SemanticBranchStatus};
+pub use semantic::{cosine, rank_universe, SemanticHint, SemanticSimilarity};
