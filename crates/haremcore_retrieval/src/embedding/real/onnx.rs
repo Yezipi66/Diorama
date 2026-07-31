@@ -24,6 +24,7 @@ use crate::embedding::metadata::{
     hex_sha256, ArtifactFingerprint, BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata,
     MaxSequencePolicy, Normalization, OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
 };
+use crate::embedding::pooling::{pool_normalize_validate, PoolError};
 use crate::embedding::{Embedding, EmbeddingAdapter, EmbeddingError};
 
 /// Caller-supplied model directory for the e5-small spike (§8). Configuration,
@@ -37,7 +38,124 @@ pub const ONNXRUNTIME_DYLIB_ENV: &str = "HAREMCORE_ONNXRUNTIME_DYLIB";
 
 const E5_QUERY_PREFIX: &str = "query: ";
 const E5_PASSAGE_PREFIX: &str = "passage: ";
+/// Provisional hidden dimension for `multilingual-e5-small`.
+///
+/// **PROVISIONAL — must be reconciled against the real exported model in WSL**
+/// (the contract-verification step). Every produced vector is validated against
+/// this value at runtime ([`pool_normalize_validate`]); a genuine mismatch
+/// surfaces as [`EmbeddingError::DimensionMismatch`] rather than a silent wrong
+/// vector. It is never used to *shape* a tensor — output shapes are discovered
+/// from the real model, never hardcoded.
 const E5_SMALL_DIMENSION: u32 = 384;
+
+/// Canonical BERT-family input tensor names. Used **only** to bind a discovered
+/// input name to the tensor this backend can supply; the set of inputs a run
+/// actually receives is driven by [`ModelIoContract::input_names`] discovered
+/// from the real session — never assumed. An input the model requires that is
+/// not one of these is a narrowly-defined, typed blocker (`RuntimeInit`), not a
+/// guess.
+const INPUT_IDS_NAMES: &[&str] = &["input_ids"];
+const ATTENTION_MASK_NAMES: &[&str] = &["attention_mask"];
+const TOKEN_TYPE_NAMES: &[&str] = &["token_type_ids"];
+
+/// A best-effort description of one ONNX Session input/output tensor.
+///
+/// Names are always available; element type and dimensions are captured where
+/// the runtime exposes them and are otherwise `None`. This type carries **no**
+/// filesystem path and is the safe surface Hermes prints during WSL inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TensorSpec {
+    pub name: String,
+    /// Element type as reported by the runtime (e.g. `"i64"`, `"f32"`), when
+    /// available.
+    pub element_type: Option<String>,
+    /// Declared dimensions; `None` entries are dynamic/unknown axes.
+    pub dimensions: Option<Vec<Option<i64>>>,
+}
+
+/// The discovered input/output contract of the loaded ONNX model.
+///
+/// Produced by [`OnnxE5SmallBackend::inspect_io`] from the real session — it is
+/// how the backend adapts to the actual export instead of hardcoding tensor
+/// names, arities, or shapes (Plan §C). Hermes reports this verbatim during WSL
+/// inspection; the run path binds tensors by the discovered input names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelIoContract {
+    pub inputs: Vec<TensorSpec>,
+    pub outputs: Vec<TensorSpec>,
+}
+
+impl ModelIoContract {
+    /// The discovered input tensor names, in model order.
+    pub fn input_names(&self) -> Vec<&str> {
+        self.inputs.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    /// The discovered output tensor names, in model order.
+    pub fn output_names(&self) -> Vec<&str> {
+        self.outputs.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    /// A path-free, human-readable summary for the WSL inspection report.
+    pub fn describe(&self) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        let _ = writeln!(s, "inputs:");
+        for t in &self.inputs {
+            let _ = writeln!(
+                s,
+                "  - {} type={:?} dims={:?}",
+                t.name, t.element_type, t.dimensions
+            );
+        }
+        let _ = writeln!(s, "outputs:");
+        for t in &self.outputs {
+            let _ = writeln!(
+                s,
+                "  - {} type={:?} dims={:?}",
+                t.name, t.element_type, t.dimensions
+            );
+        }
+        s
+    }
+}
+
+/// Which known role a discovered input name plays.
+enum InputRole {
+    Ids,
+    Mask,
+    TokenType,
+    Unknown,
+}
+
+fn classify_input(name: &str) -> InputRole {
+    if INPUT_IDS_NAMES.contains(&name) {
+        InputRole::Ids
+    } else if ATTENTION_MASK_NAMES.contains(&name) {
+        InputRole::Mask
+    } else if TOKEN_TYPE_NAMES.contains(&name) {
+        InputRole::TokenType
+    } else {
+        InputRole::Unknown
+    }
+}
+
+/// Map a model-free [`PoolError`] onto a typed, user-safe [`EmbeddingError`].
+fn map_pool_err(e: PoolError) -> EmbeddingError {
+    match e {
+        PoolError::NonFinite => EmbeddingError::NonFiniteOutput,
+        PoolError::DimensionMismatch { expected, actual } => EmbeddingError::DimensionMismatch {
+            expected: expected as u32,
+            actual: actual as u32,
+        },
+        PoolError::CountMismatch { expected, actual } => {
+            EmbeddingError::OutputCountMismatch { expected, actual }
+        }
+        PoolError::ShapeMismatch { .. } | PoolError::EmptyShape | PoolError::ZeroMaskRow { .. } => {
+            EmbeddingError::DocumentEmbedFailed("invalid model output shape".to_string())
+        }
+    }
+}
 
 /// An offline ONNX-Runtime e5-small backend (spike).
 pub struct OnnxE5SmallBackend {
@@ -162,25 +280,170 @@ impl OnnxE5SmallBackend {
         self.runtime_version.as_deref()
     }
 
-    /// Encode `prefix + text` → mean-pooled, L2-normalized vector.
+    /// Inspect the loaded model's real input/output contract (Plan §C.1).
     ///
-    /// UNVERIFIED: tensor plumbing must be confirmed against the pinned `ort`
-    /// version during the WSL spike.
-    fn encode(&self, prefix: &str, text: &str) -> Result<Vec<f32>, EmbeddingError> {
-        let input = format!("{prefix}{text}");
-        let enc = self
-            .tokenizer
-            .encode(input, true)
-            .map_err(|e| EmbeddingError::QueryEmbedFailed(safe_msg(&e.to_string())))?;
-        let _ids = enc.get_ids();
-        let _mask = enc.get_attention_mask();
+    /// This is the **safe inspection path**: it reports discovered tensor names
+    /// (and, where the runtime exposes them, element types and dimensions) from
+    /// the actual session so the run path can bind tensors by discovered name
+    /// instead of hardcoding them. Hermes prints [`ModelIoContract::describe`]
+    /// during WSL inspection and reconciles the discovered hidden dimension with
+    /// the metadata dimension.
+    ///
+    /// U1 RESOLVED (testbed CR 2026-07-30, `semantic-onnx` compiles): the pinned
+    /// `ort` 2.x Session exposes `inputs()` / `outputs()` accessors whose items
+    /// expose `name()`. Element type / dimension capture stays best-effort `None`
+    /// (still to be enriched in WSL) rather than guessing. Tensor **names** are the
+    /// guaranteed, load-bearing part used to bind tensors by discovered name.
+    pub fn inspect_io(&self) -> ModelIoContract {
+        let inputs = self
+            .session
+            .inputs()
+            .iter()
+            .map(|i| TensorSpec {
+                name: i.name().to_string(),
+                element_type: None,
+                dimensions: None,
+            })
+            .collect();
+        let outputs = self
+            .session
+            .outputs()
+            .iter()
+            .map(|o| TensorSpec {
+                name: o.name().to_string(),
+                element_type: None,
+                dimensions: None,
+            })
+            .collect();
+        ModelIoContract { inputs, outputs }
+    }
 
-        // UNVERIFIED spike region — run the session, mean-pool the last hidden
-        // state using the attention mask, then L2-normalize. Left as an explicit
-        // integrity failure until the WSL spike wires the concrete ort tensors.
-        let _ = &self.session;
+    /// Tokenize `prefix + text` for every input and build **batched**, longest-in-
+    /// batch-padded `input_ids` and `attention_mask` matrices (row-major
+    /// `[batch, seq]`, `i64`). Deterministic and model-agnostic — no `ort` needed.
+    ///
+    /// Returns `(ids, mask, batch, seq)`. Determinism holds regardless of batch
+    /// size (padding is to the longest member; masked positions never contribute
+    /// downstream, see [`crate::embedding::pooling::mean_pool`]).
+    fn build_batch_inputs(
+        &self,
+        prefix: &str,
+        texts: &[&str],
+    ) -> Result<(Vec<i64>, Vec<i64>, usize, usize), EmbeddingError> {
+        let batch = texts.len();
+        let mut per_ids: Vec<Vec<i64>> = Vec::with_capacity(batch);
+        let mut per_mask: Vec<Vec<i64>> = Vec::with_capacity(batch);
+        let mut seq = 0usize;
+        for t in texts {
+            let input = format!("{prefix}{t}");
+            let enc = self
+                .tokenizer
+                .encode(input, true)
+                .map_err(|e| EmbeddingError::DocumentEmbedFailed(safe_msg(&e.to_string())))?;
+            let ids: Vec<i64> = enc.get_ids().iter().map(|&x| x as i64).collect();
+            let mask: Vec<i64> = enc.get_attention_mask().iter().map(|&x| x as i64).collect();
+            seq = seq.max(ids.len());
+            per_ids.push(ids);
+            per_mask.push(mask);
+        }
+        // Longest-in-batch right padding (PaddingBehavior::LongestInBatch).
+        let mut ids = vec![0i64; batch * seq];
+        let mut mask = vec![0i64; batch * seq];
+        for (b, (row_ids, row_mask)) in per_ids.iter().zip(per_mask.iter()).enumerate() {
+            for (s, &v) in row_ids.iter().enumerate() {
+                ids[b * seq + s] = v;
+            }
+            for (s, &v) in row_mask.iter().enumerate() {
+                mask[b * seq + s] = v;
+            }
+        }
+        Ok((ids, mask, batch, seq))
+    }
+
+    /// Encode a batch of `prefix + text` → mean-pooled, L2-normalized, validated
+    /// row vectors, in input order (Plan §C).
+    ///
+    /// The deterministic reduction (mask-aware mean pooling → L2 normalization →
+    /// finite/dimension/count validation) is the model-free
+    /// [`crate::embedding::pooling`] path, unit-tested under default CI. Tensors
+    /// are bound by **discovered** input names (`inspect_io`), never hardcoded.
+    ///
+    /// UNVERIFIED (narrow WSL seam): the `ort` 2.x tensor construction, session
+    /// run, and `f32` output extraction in [`Self::run_session`] must be confirmed
+    /// against the pinned crate and the **real exported model** before this path
+    /// is treated as verified. An input the model requires but this backend cannot
+    /// supply is a typed, narrowly-defined blocker — not a guess.
+    fn encode_batch(&self, prefix: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (ids, mask, batch, seq) = self.build_batch_inputs(prefix, texts)?;
+        // `run_session` binds tensors by DISCOVERED input name and refuses an
+        // unrecognized input contract rather than guessing (the narrow blocker).
+        let io = self.inspect_io();
+        let (last_hidden, hidden) = self.run_session(&io, &ids, &mask, batch, seq)?;
+        pool_normalize_validate(
+            &last_hidden,
+            &mask,
+            batch,
+            seq,
+            hidden,
+            self.metadata.dimension as usize,
+        )
+        .map_err(map_pool_err)
+    }
+
+    /// Bind discovered inputs, run the ONNX Session, and extract the last-hidden
+    /// `f32` output as `(flat_values, hidden)`.
+    ///
+    /// **UNVERIFIED — the single narrow WSL seam.** The exact `ort` 2.x tensor
+    /// construction (`Tensor::from_array` on the row-major `[batch, seq]` `i64`
+    /// buffers), the `session.run(...)` input-binding form, and the output
+    /// extraction (`try_extract_tensor::<f32>()` → shape + slice) must be
+    /// confirmed against the pinned crate and the real model. Inputs are bound by
+    /// discovered name; the output hidden size is read from the real output shape
+    /// (never hardcoded) and validated upstream against the contract dimension.
+    fn run_session(
+        &self,
+        io: &ModelIoContract,
+        ids: &[i64],
+        mask: &[i64],
+        batch: usize,
+        seq: usize,
+    ) -> Result<(Vec<f32>, usize), EmbeddingError> {
+        // token_type_ids, when the model declares it, is all-zero for single-
+        // segment inputs (standard for e5 / sentence encoders).
+        let token_type = vec![0i64; batch * seq];
+
+        // Bind each DISCOVERED input by role. The concrete `ort` value/tensor
+        // construction is the WSL-confirmed seam; the *selection* below is driven
+        // entirely by inspection, so a model needing only (ids, mask) and a model
+        // also needing token_type_ids are both handled without hardcoding arity.
+        let mut bound: Vec<(&str, &[i64])> = Vec::with_capacity(io.inputs.len());
+        for spec in &io.inputs {
+            match classify_input(&spec.name) {
+                InputRole::Ids => bound.push((spec.name.as_str(), ids)),
+                InputRole::Mask => bound.push((spec.name.as_str(), mask)),
+                InputRole::TokenType => bound.push((spec.name.as_str(), &token_type)),
+                InputRole::Unknown => {
+                    return Err(EmbeddingError::RuntimeInit(format!(
+                        "unrecognized ONNX input '{}': inspect the real model in WSL",
+                        spec.name
+                    )));
+                }
+            }
+        }
+
+        // --- WSL seam (UNVERIFIED against pinned `ort` + real model) -----------
+        // The concrete tensor build / run / extract is intentionally isolated to
+        // this function so the verification surface is one place. Until Hermes
+        // confirms the `ort` 2.x tensor API and inspects the real export, this
+        // returns a typed, narrowly-scoped blocker rather than a guessed call
+        // sequence. Everything around it (tokenization, batching, input-name
+        // binding, pooling, normalization, validation) is real and testable.
+        let _ = (&self.session, &bound, batch, seq);
         Err(EmbeddingError::RuntimeInit(
-            "onnx spike not yet wired (run in WSL)".into(),
+            "onnx tensor run pending WSL confirmation (real model I/O + ort API)".into(),
         ))
     }
 
@@ -200,7 +463,13 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
     }
 
     fn embed_query(&self, text: &str) -> Result<Embedding, EmbeddingError> {
-        let v = self.encode(E5_QUERY_PREFIX, text)?;
+        let mut rows = self
+            .encode_batch(E5_QUERY_PREFIX, &[text])
+            .map_err(map_query_err)?;
+        let v = rows.pop().ok_or(EmbeddingError::OutputCountMismatch {
+            expected: 1,
+            actual: 0,
+        })?;
         if v.len() as u32 != self.metadata.dimension {
             return Err(EmbeddingError::DimensionMismatch {
                 expected: self.metadata.dimension,
@@ -211,9 +480,15 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
     }
 
     fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Embedding>, EmbeddingError> {
-        let mut out = Vec::with_capacity(texts.len());
-        for t in texts {
-            let v = self.encode(E5_PASSAGE_PREFIX, t)?;
+        let rows = self.encode_batch(E5_PASSAGE_PREFIX, texts)?;
+        if rows.len() != texts.len() {
+            return Err(EmbeddingError::OutputCountMismatch {
+                expected: texts.len(),
+                actual: rows.len(),
+            });
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for v in rows {
             if v.len() as u32 != self.metadata.dimension {
                 return Err(EmbeddingError::DimensionMismatch {
                     expected: self.metadata.dimension,
@@ -221,12 +496,6 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
                 });
             }
             out.push(Embedding::new_finite(v)?);
-        }
-        if out.len() != texts.len() {
-            return Err(EmbeddingError::OutputCountMismatch {
-                expected: texts.len(),
-                actual: out.len(),
-            });
         }
         Ok(out)
     }
@@ -236,6 +505,15 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
 fn file_sha256(path: &Path) -> Result<String, EmbeddingError> {
     let bytes = std::fs::read(path).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
     Ok(hex_sha256(&bytes))
+}
+
+/// Re-categorize a batch-encode error into the query-embed category for the
+/// single-query path (the batch path labels failures document-side by default).
+fn map_query_err(e: EmbeddingError) -> EmbeddingError {
+    match e {
+        EmbeddingError::DocumentEmbedFailed(m) => EmbeddingError::QueryEmbedFailed(m),
+        other => other,
+    }
 }
 
 /// Reduce a backend error string to a user-safe, path-free token.

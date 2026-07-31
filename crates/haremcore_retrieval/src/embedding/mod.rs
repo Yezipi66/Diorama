@@ -12,6 +12,7 @@
 //! a mutation of caller text (JI-2: input text is read-only).
 
 pub mod metadata;
+pub mod pooling;
 pub mod stub;
 
 #[cfg(feature = "semantic-onnx")]
