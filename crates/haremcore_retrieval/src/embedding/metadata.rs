@@ -297,6 +297,44 @@ pub struct ContractKey {
     pub dimension: u32,
 }
 
+/// Fixed domain-separation tag for the canonical [`ContractId`] encoding (Part D).
+pub const CONTRACT_DOMAIN_TAG: &[u8] = b"HAREMCORE/EMB_CONTRACT/v1\x00";
+
+/// [`ContractId`] schema version. Bump on ANY encoding/field change.
+pub const CONTRACT_SCHEMA_VERSION: u16 = 1;
+
+/// A single stable scalar identifier for an entire [`ContractKey`].
+///
+/// Persistence (`semantic_mapping`, vector payloads) references this one scalar
+/// instead of the five-field tuple. It is the **SHA-256** of the canonical
+/// [`ContractKey`] bytes; any encoding change bumps [`CONTRACT_SCHEMA_VERSION`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ContractId(pub String);
+
+impl ContractKey {
+    /// Canonical, versioned, length-prefixed bytes of this contract identity.
+    ///
+    /// Same house encoding as [`EmbeddingConfigDescriptorV1::canonical_bytes`]:
+    /// fixed domain tag, big-endian ints, `u32`-length-prefixed UTF-8 strings.
+    /// The two fingerprint fields are already hex SHA-256 strings.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(CONTRACT_DOMAIN_TAG);
+        put_u16(&mut buf, CONTRACT_SCHEMA_VERSION);
+        put_str(&mut buf, &self.model_id);
+        put_str(&mut buf, &self.model_revision);
+        put_str(&mut buf, &self.artifact_fingerprint.0);
+        put_str(&mut buf, &self.config_id.0);
+        buf.extend_from_slice(&self.dimension.to_be_bytes());
+        buf
+    }
+
+    /// The stable [`ContractId`] scalar (SHA-256 over [`Self::canonical_bytes`]).
+    pub fn contract_id(&self) -> ContractId {
+        ContractId(hex_sha256(&self.canonical_bytes()))
+    }
+}
+
 impl EmbeddingMetadata {
     /// Assemble metadata, deriving `config_id` from `config` (C-2). This is the
     /// only supported constructor so `config_id` can never drift from `config`.
@@ -335,6 +373,11 @@ impl EmbeddingMetadata {
     pub fn is_compatible_with(&self, required: &ContractKey) -> bool {
         &self.contract_key() == required
     }
+
+    /// Convenience: the stable [`ContractId`] scalar of this backend's contract.
+    pub fn contract_id(&self) -> ContractId {
+        self.contract_key().contract_id()
+    }
 }
 
 /// Hex SHA-256 of `bytes`.
@@ -353,4 +396,74 @@ pub fn hex_sha256(bytes: &[u8]) -> String {
 /// document text in developer tooling (never model-visible).
 pub fn content_body_sha256(content: &MemoryContent) -> String {
     hex_sha256(content.body.as_bytes())
+}
+
+#[cfg(test)]
+mod freeze_tests {
+    //! B6c2-β contract-freeze guards: pin the frozen fingerprints in CI so any
+    //! change to the canonical encoding or the frozen inputs fails the build.
+    use super::*;
+
+    #[test]
+    fn frozen_artifact_fingerprint_matches() {
+        let af = ArtifactFingerprint::from_files(&[
+            (
+                "model.onnx".to_string(),
+                "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665".to_string(),
+            ),
+            (
+                "tokenizer.json".to_string(),
+                "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39".to_string(),
+            ),
+            (
+                "config.json".to_string(),
+                "bbb7c1333fc4b3e27fbc9cd5d2070aabcc1d4dfb99917c3633e772f97545a6b6".to_string(),
+            ),
+        ]);
+        assert_eq!(
+            af.0,
+            "aa523705556811ad95adc956fa18fc0f5e60d725ee3a3f1a1aa101a9d5e83dec"
+        );
+    }
+
+    #[test]
+    fn frozen_config_id_matches() {
+        let cfg = EmbeddingConfigDescriptorV1 {
+            pooling: Pooling::Mean,
+            normalization: Normalization::L2,
+            query_prefix: "query: ".to_string(),
+            document_prefix: "passage: ".to_string(),
+            tokenizer_id: "intfloat/multilingual-e5-small".to_string(),
+            tokenizer_revision: "614241f622f53c4eeff9890bdc4f31cfecc418b3".to_string(),
+            tokenizer_artifact_id: "tokenizer.json".to_string(),
+            max_sequence: MaxSequencePolicy::Fixed(512),
+            truncation: TruncationBehavior::ModelDefault,
+            padding: PaddingBehavior::LongestInBatch,
+            output_element: OutputElement::F32,
+            backend_options: Vec::new(),
+        };
+        assert_eq!(
+            cfg.config_id().0,
+            "d3d6c8ee12b7e7dbf0c1ff842c79c19cf834df7807779d4a0a1ba3465294e5b9"
+        );
+    }
+
+    #[test]
+    fn frozen_contract_id_matches() {
+        let key = ContractKey {
+            model_id: "intfloat/multilingual-e5-small".to_string(),
+            model_revision: "614241f622f53c4eeff9890bdc4f31cfecc418b3".to_string(),
+            artifact_fingerprint: ArtifactFingerprint(
+                "aa523705556811ad95adc956fa18fc0f5e60d725ee3a3f1a1aa101a9d5e83dec".to_string(),
+            ),
+            config_id: ConfigId(
+                "d3d6c8ee12b7e7dbf0c1ff842c79c19cf834df7807779d4a0a1ba3465294e5b9".to_string(),
+            ),
+            dimension: 384,
+        };
+        assert_eq!(
+            key.contract_id().0,
+            "c2c428fc63baf7d5b62d106feb433fae79266c88262c190d6935cb0202b12417"
+        );
+    }
 }

@@ -38,9 +38,18 @@ pub const ONNXRUNTIME_DYLIB_ENV: &str = "HAREMCORE_ONNXRUNTIME_DYLIB";
 
 const E5_QUERY_PREFIX: &str = "query: ";
 const E5_PASSAGE_PREFIX: &str = "passage: ";
+
+/// Immutable HuggingFace commit revision of the accepted
+/// `intfloat/multilingual-e5-small` snapshot (model + tokenizer ship in one
+/// repo commit). Verified in the B6c2-β contract freeze against every
+/// per-file SHA-256 and the repository's LFS `oid`s. This is **identity** — a
+/// fixed 40-hex commit, never a mutable branch name, never read from disk.
+const E5_SMALL_MODEL_REVISION: &str = "614241f622f53c4eeff9890bdc4f31cfecc418b3";
+/// Tokenizer revision — the same repository commit as the model.
+const E5_SMALL_TOKENIZER_REVISION: &str = "614241f622f53c4eeff9890bdc4f31cfecc418b3";
 /// Provisional hidden dimension for `multilingual-e5-small`.
 ///
-/// **PROVISIONAL — must be reconciled against the real exported model in WSL**
+/// **VERIFIED (B6c2-β freeze): 384 confirmed against the real exported model**
 /// (the contract-verification step). Every produced vector is validated against
 /// this value at runtime ([`pool_normalize_validate`]); a genuine mismatch
 /// surfaces as [`EmbeddingError::DimensionMismatch`] rather than a silent wrong
@@ -247,7 +256,7 @@ impl OnnxE5SmallBackend {
             query_prefix: E5_QUERY_PREFIX.to_string(),
             document_prefix: E5_PASSAGE_PREFIX.to_string(),
             tokenizer_id: "intfloat/multilingual-e5-small".to_string(),
-            tokenizer_revision: "unverified-spike".to_string(),
+            tokenizer_revision: E5_SMALL_TOKENIZER_REVISION.to_string(),
             tokenizer_artifact_id: "tokenizer.json".to_string(),
             // Model-native limit, recorded honestly as model behavior (§3.3),
             // not a HaremCore product limit.
@@ -260,7 +269,7 @@ impl OnnxE5SmallBackend {
         let metadata = EmbeddingMetadata::new(
             BackendKind::Onnx,
             "intfloat/multilingual-e5-small",
-            "unverified-spike",
+            E5_SMALL_MODEL_REVISION,
             artifact_fingerprint,
             config,
             E5_SMALL_DIMENSION,
