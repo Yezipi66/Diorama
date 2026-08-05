@@ -172,10 +172,14 @@ impl std::error::Error for MappingStoreError {}
 /// orchestration against `memories.head`; this trait stores **no** active flag
 /// (R4).
 pub trait SemanticMappingStore {
-    /// Fetch the mapping for a specific Revision, if any.
+    /// Fetch the mapping for a specific `(Revision, Contract)` identity, if any.
+    ///
+    /// `contract_id` is required because one immutable Revision may have a
+    /// distinct persisted embedding under each embedding contract.
     fn get_mapping(
         &self,
         revision: &RevisionId,
+        contract_id: &ContractId,
     ) -> Result<Option<SemanticMapping>, MappingStoreError>;
 
     /// List all mappings currently owned by a `(session, character)` scope
@@ -186,9 +190,14 @@ pub trait SemanticMappingStore {
         character: &CharacterId,
     ) -> Result<Vec<SemanticMapping>, MappingStoreError>;
 
-    /// Remove the mapping for a specific Revision. Removing an absent mapping is
-    /// not an error (idempotent delete).
-    fn delete_mapping(&self, revision: &RevisionId) -> Result<(), MappingStoreError>;
+    /// Remove the mapping for a specific `(Revision, Contract)` identity.
+    /// Removing an absent mapping is not an error (idempotent delete). This does
+    /// not remove mappings for the same Revision under other contracts.
+    fn delete_mapping(
+        &self,
+        revision: &RevisionId,
+        contract_id: &ContractId,
+    ) -> Result<(), MappingStoreError>;
 
     /// Conditionally create-or-replace a Revision's mapping under optimistic
     /// concurrency against the Memory's authoritative head.
