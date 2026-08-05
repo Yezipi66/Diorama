@@ -53,6 +53,7 @@ mod orchestrate;
 // C-1); no model weights ship in Git and nothing is downloaded automatically.
 pub mod embedding;
 pub mod eval;
+pub mod mapping;
 pub mod semantic;
 
 pub use attribution::{LexicalScoreEvidence, RetrievalAttribution};

@@ -130,7 +130,10 @@ impl std::fmt::Display for PayloadError {
             }
             PayloadError::ContractMismatch => write!(f, "payload contract_id mismatch"),
             PayloadError::DimensionMismatch { expected, found } => {
-                write!(f, "payload dimension mismatch: expected {expected}, found {found}")
+                write!(
+                    f,
+                    "payload dimension mismatch: expected {expected}, found {found}"
+                )
             }
             PayloadError::UnsupportedElementType(v) => {
                 write!(f, "unsupported payload element type {v}")

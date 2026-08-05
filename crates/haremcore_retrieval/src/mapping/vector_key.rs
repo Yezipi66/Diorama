@@ -85,7 +85,11 @@ impl VectorKey {
     ///
     /// Returns `None` unless `s` is exactly 64 ASCII lowercase hex digits.
     pub fn from_hex(s: &str) -> Option<Self> {
-        if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        if s.len() != 64
+            || !s
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
             return None;
         }
         let mut bytes = [0u8; 32];
@@ -118,7 +122,10 @@ mod tests {
         "c2c428fc63baf7d5b62d106feb433fae79266c88262c190d6935cb0202b12417";
 
     fn key(revision: &str, contract: &str) -> VectorKey {
-        VectorKey::derive(&RevisionId::new(revision), &ContractId(contract.to_string()))
+        VectorKey::derive(
+            &RevisionId::new(revision),
+            &ContractId(contract.to_string()),
+        )
     }
 
     fn sample() -> VectorKey {
@@ -172,8 +179,14 @@ mod tests {
     #[test]
     fn length_prefix_prevents_boundary_collision() {
         // ("ab", "c...") vs ("a", "bc...") must differ.
-        let a = key("ab", "cUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU");
-        let b = key("a", "bcUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU");
+        let a = key(
+            "ab",
+            "cUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU",
+        );
+        let b = key(
+            "a",
+            "bcUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU",
+        );
         assert_ne!(a, b);
     }
 }
