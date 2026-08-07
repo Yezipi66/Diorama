@@ -1,17 +1,12 @@
 //! Pure vector-payload codec (Persistence Slice 1) -- **bytes only, no I/O**.
 //!
 //! One payload holds exactly **one** vector (the document embedding of one
-//! authoritative Revision body) together with its **immutable** self-describing
-//! provenance, in a contract-bound, checksummed form. Per Owner ratification R2
-//! the payload carries **immutable fields only** -- it never contains the
-//! mutable `current_session_id` (which changes on warm-start migration) nor any
-//! timestamp (`created_at` is not introduced; the store stays timestamp-free).
-//! The full multi-source origin provenance (`SourceRef` set) is authoritative in
-//! the SQLite provenance child table (R3), not duplicated here.
+//! authoritative Revision body) together with its minimal immutable identity in
+//! a contract-bound, checksummed form. The payload never contains Memory,
+//! Character, Session, provenance, active/head, timestamp, or migration state.
 //!
 //! The header pins `layout_version`, `contract_id`, the immutable identity
-//! (`revision_id`, `memory_id`, `character_id`), the `content_sha256` binding the
-//! vector to the exact Revision body, and `dimension` / `element_type` /
+//! (`contract_id`, `revision_id`, `content_sha256`) and `dimension` / `element_type` /
 //! `element_count`; the whole payload ends with a SHA-256 integrity checksum. A
 //! reader therefore can never silently misinterpret bytes across a
 //! contract/dimension change -- a mismatch is a typed error that forces a
@@ -27,8 +22,6 @@
 //! layout_version   u16 big-endian = 1
 //! contract_id      u32-big-endian-len-prefixed UTF-8 (hex ContractId)
 //! revision_id      u32-big-endian-len-prefixed UTF-8
-//! memory_id        u32-big-endian-len-prefixed UTF-8
-//! character_id     u32-big-endian-len-prefixed UTF-8
 //! content_sha256   32 raw bytes (SHA-256 of the Revision content_body)
 //! dimension        u32 big-endian
 //! element_type     u16 big-endian (F32 = 1)
@@ -50,7 +43,7 @@ use crate::embedding::metadata::{put_str, put_u16};
 /// Fixed domain-separation tag prefixed to every payload encoding.
 pub const PAYLOAD_DOMAIN_TAG: &[u8] = b"HAREMCORE/EMB_PAYLOAD/v1\x00";
 
-/// Payload layout version. Bump on ANY layout change.
+/// Candidate first accepted v1 layout. Bump on any post-freeze layout change.
 pub const PAYLOAD_LAYOUT_VERSION: u16 = 1;
 
 /// Stable `element_type` code for IEEE-754 `f32` (matches the metadata code).
@@ -66,10 +59,6 @@ pub struct VectorPayload {
     pub contract_id: String,
     /// The immutable Revision the embedding was produced from.
     pub revision_id: String,
-    /// The Memory that owns the Revision.
-    pub memory_id: String,
-    /// The immutable owning character.
-    pub character_id: String,
     /// SHA-256 of the exact Revision `content_body` this vector embeds.
     pub content_sha256: [u8; 32],
     /// The declared dimension (equals `element_count` and `vector.len()`).
@@ -156,18 +145,14 @@ impl std::error::Error for PayloadError {}
 
 /// Immutable identity + content binding carried by a payload.
 ///
-/// Grouping keeps [`encode_payload`] readable and makes the immutable-only rule
-/// explicit at the call site (no mutable `current_session_id`, no timestamp).
+/// Grouping keeps [`encode_payload`] readable and makes the minimal external
+/// identity explicit at the call site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PayloadIdentity<'a> {
     /// Hex `ContractId` the vector was produced under.
     pub contract_id: &'a str,
     /// The immutable Revision the embedding was produced from.
     pub revision_id: &'a str,
-    /// The owning Memory.
-    pub memory_id: &'a str,
-    /// The immutable owning character.
-    pub character_id: &'a str,
     /// SHA-256 of the exact Revision `content_body`.
     pub content_sha256: &'a [u8; 32],
 }
@@ -198,8 +183,6 @@ pub fn encode_payload(
     put_u16(&mut body, PAYLOAD_LAYOUT_VERSION);
     put_str(&mut body, identity.contract_id);
     put_str(&mut body, identity.revision_id);
-    put_str(&mut body, identity.memory_id);
-    put_str(&mut body, identity.character_id);
     body.extend_from_slice(identity.content_sha256);
     body.extend_from_slice(&dimension.to_be_bytes());
     put_u16(&mut body, ELEMENT_TYPE_F32);
@@ -247,8 +230,6 @@ pub fn decode_payload(
         return Err(PayloadError::ContractMismatch);
     }
     let revision_id = r.utf8_str()?;
-    let memory_id = r.utf8_str()?;
-    let character_id = r.utf8_str()?;
     let mut content_sha256 = [0u8; 32];
     content_sha256.copy_from_slice(r.take(SHA256_LEN)?);
     let dimension = r.u32()?;
@@ -291,8 +272,6 @@ pub fn decode_payload(
     Ok(VectorPayload {
         contract_id,
         revision_id,
-        memory_id,
-        character_id,
         content_sha256,
         dimension,
         vector,
@@ -365,8 +344,6 @@ mod tests {
         PayloadIdentity {
             contract_id: FROZEN_CONTRACT_ID,
             revision_id: "rev-0001",
-            memory_id: "mem-0001",
-            character_id: "character-alice",
             content_sha256: &CONTENT_SHA256,
         }
     }
@@ -384,11 +361,33 @@ mod tests {
     #[test]
     fn golden_payload_dim4() {
         let bytes = encode4();
-        assert_eq!(bytes.len(), 228);
+        assert_eq!(bytes.len(), 197);
         assert_eq!(
             hex_sha256(&bytes),
-            "938d592cee481851c48579cb8b28507c6b6ac72a205631ef9ae044269f49c781"
+            "9afcfdc76c52000614ee59c5cc61eca70cb91d7a819c64ec3502b63a03d1f6eb"
         );
+    }
+
+    #[test]
+    fn trailing_checksum_matches_payload_body() {
+        let bytes = encode4();
+        let (body, checksum) = bytes.split_at(bytes.len() - SHA256_LEN);
+        assert_eq!(Sha256::digest(body).as_slice(), checksum);
+    }
+
+    #[test]
+    fn payload_bytes_do_not_contain_ownership_fixtures() {
+        let bytes = encode4();
+        for forbidden in [
+            &b"mem-0001"[..],
+            &b"character-alice"[..],
+            &b"current-session"[..],
+            &b"origin-session"[..],
+        ] {
+            assert!(!bytes
+                .windows(forbidden.len())
+                .any(|window| window == forbidden));
+        }
     }
 
     /// Golden bytes at the frozen dimension 384, using the exact IEEE-754 f32 bit
@@ -397,10 +396,10 @@ mod tests {
     fn golden_payload_dim384() {
         let val = f32::from_bits(0x3d51_05ec);
         let bytes = encode_payload(&identity(), 384, &vec![val; 384]).unwrap();
-        assert_eq!(bytes.len(), 1748);
+        assert_eq!(bytes.len(), 1717);
         assert_eq!(
             hex_sha256(&bytes),
-            "7c3bca96dd0a1c849f6ffbb45a6cdda426e77ad5d29f1f89547196d062aa088b"
+            "4ff29edfb37ba51d8e99911ddba7a5438e2ca36828ad9bf1d0a02294b17c5526"
         );
     }
 
@@ -411,8 +410,6 @@ mod tests {
         let decoded = decode_payload(&bytes, FROZEN_CONTRACT_ID, 4).unwrap();
         assert_eq!(decoded.contract_id, FROZEN_CONTRACT_ID);
         assert_eq!(decoded.revision_id, "rev-0001");
-        assert_eq!(decoded.memory_id, "mem-0001");
-        assert_eq!(decoded.character_id, "character-alice");
         assert_eq!(decoded.content_sha256, CONTENT_SHA256);
         assert_eq!(decoded.dimension, 4);
         assert_eq!(decoded.vector, vector);

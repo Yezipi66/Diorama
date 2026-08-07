@@ -1,4 +1,4 @@
-//! [`VectorKey`] -- the migration-stable identity of one stored embedding.
+//! [`VectorKey`] -- the contract identity of one stored embedding.
 //!
 //! A `VectorKey` is a **32-byte logical value** (the SHA-256 of a canonical,
 //! versioned, length-prefixed encoding) with a **64-character lowercase hex**
@@ -7,11 +7,10 @@
 //! Its identity is `(revision_id, contract_id)` **only** (Owner ratification
 //! R1). A stored embedding is a pure function of its content and its embedding
 //! contract; the content is pinned by the immutable `RevisionId`, and the model
-//! by the frozen `ContractId`. Session and character are deliberately **not**
-//! part of the key: a Memory can be imported into another Session (warm-start
-//! migration), and that must not change the vector's identity or force a
-//! re-embed. Ownership/provenance are recorded as attributes on the mapping
-//! record and its provenance child table, never in the key.
+//! by the frozen `ContractId`. Session does not participate in the key. Future
+//! Memory Migration identity semantics are outside this Slice-1 contract. Memory
+//! and Character ownership and provenance remain authoritative in the existing
+//! Memory/Revision store, never in the key.
 //!
 //! Encoding rules (same house style as [`crate::embedding::metadata`]):
 //!
