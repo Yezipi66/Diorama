@@ -179,14 +179,14 @@ pub struct EmbeddingConfigDescriptorV1 {
 }
 
 /// Append a `u32` big-endian length prefix + UTF-8 bytes for `s`.
-fn put_str(buf: &mut Vec<u8>, s: &str) {
+pub(crate) fn put_str(buf: &mut Vec<u8>, s: &str) {
     let bytes = s.as_bytes();
     buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     buf.extend_from_slice(bytes);
 }
 
 /// Append a stable `u16` big-endian enum code.
-fn put_u16(buf: &mut Vec<u8>, v: u16) {
+pub(crate) fn put_u16(buf: &mut Vec<u8>, v: u16) {
     buf.extend_from_slice(&v.to_be_bytes());
 }
 
