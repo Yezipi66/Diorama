@@ -5,8 +5,8 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// The current on-disk schema version. `0` = empty database, `1` = initial B6b
-/// Character Memory schema. HaremCore release v0.0.1 ships schema version `1`.
-pub const SCHEMA_VERSION: i64 = 1;
+/// Character Memory schema, `2` = additive semantic mapping metadata table.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -89,11 +89,40 @@ INSERT INTO id_counters(kind, value) VALUES
     ('batch', 0), ('proposal', 0), ('memory', 0), ('revision', 0), ('seq', 0);
 ";
 
+/// Additive v2 schema for the frozen Persistence Slice 1 semantic mapping
+/// metadata contract. Ownership, provenance, active state, timestamps, payload
+/// paths, and vector bytes remain outside this table.
+const SCHEMA_V2: &str = "\
+CREATE TABLE semantic_mappings (
+    revision_id    TEXT    NOT NULL,
+    contract_id    TEXT    NOT NULL,
+    vector_key     TEXT    NOT NULL UNIQUE,
+    content_sha256 BLOB    NOT NULL,
+    dimension      INTEGER NOT NULL,
+    PRIMARY KEY (revision_id, contract_id),
+    FOREIGN KEY (revision_id) REFERENCES revisions(id) ON DELETE RESTRICT,
+    CHECK (
+        length(contract_id) = 64
+        AND contract_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    CHECK (
+        length(vector_key) = 64
+        AND vector_key NOT GLOB '*[^0-9a-f]*'
+    ),
+    CHECK (
+        typeof(content_sha256) = 'blob'
+        AND length(content_sha256) = 32
+    ),
+    CHECK (dimension >= 0 AND dimension <= 4294967295)
+) STRICT;
+";
+
 /// Ensure the connection's database is migrated to [`SCHEMA_VERSION`].
 ///
-/// Reads `PRAGMA user_version`; version `0` applies the v1 schema atomically and
-/// stamps the version; version `1` is a no-op; any other value is an unsupported
-/// on-disk schema (no downgrade/legacy support, D4).
+/// Supported paths are `0 -> 2`, `1 -> 2`, and `2 -> 2` (no-op). A fresh
+/// database applies v1 and v2 inside one transaction and is stamped as v2 only
+/// after both stages succeed. Existing v1 databases apply only the additive v2
+/// stage. Any other version is unsupported (no downgrade/legacy support, D4).
 pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     let current: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -101,7 +130,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
 
     match current {
         v if v == SCHEMA_VERSION => Ok(()),
-        0 => {
+        0 | 1 => {
             let tx = conn
                 .transaction()
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -109,11 +138,27 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
             let inner: i64 = tx
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-            if inner == 0 {
-                tx.execute_batch(SCHEMA_V1)
-                    .map_err(|e| StoreError::Migration(e.to_string()))?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                    .map_err(|e| StoreError::Migration(e.to_string()))?;
+            match inner {
+                0 => {
+                    tx.execute_batch(SCHEMA_V1)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    tx.execute_batch(SCHEMA_V2)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
+                }
+                1 => {
+                    tx.execute_batch(SCHEMA_V2)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
+                }
+                v if v == SCHEMA_VERSION => {}
+                other => {
+                    return Err(StoreError::Migration(format!(
+                        "unsupported on-disk schema version {other}; expected {SCHEMA_VERSION}"
+                    )));
+                }
             }
             tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
             Ok(())
