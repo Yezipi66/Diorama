@@ -8,6 +8,10 @@ description = "HaremCore persistence backend (B6b: SQLite Character Memory store
 
 [dependencies]
 haremcore_core = { workspace = true }
+# Slice 2B: the `SemanticMappingStore` trait, `SemanticMapping`, `VectorKey`,
+# and `content_sha256` contracts live in `haremcore_retrieval`; this crate
+# implements them on SQLite. Default features only -- no `semantic-onnx`.
+haremcore_retrieval = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }

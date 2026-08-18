@@ -30,3 +30,18 @@ r2d2_sqlite = "0.24"
 unicode-normalization = "0.1"
 unicode-general-category = "0.6"
 haremcore_core = { path = "crates/haremcore_core" }
+# B6c2-beta Persistence Slice 2B: `haremcore_store` implements the frozen
+# `SemanticMappingStore` contract that is *defined* in `haremcore_retrieval`.
+# The approved production direction is therefore
+#   haremcore_store -> haremcore_retrieval -> haremcore_core
+# `haremcore_retrieval` keeps only a *dev*-dependency back onto
+# `haremcore_store` (contract-level integration tests); Cargo permits that cycle
+# because dev-dependency edges are not part of the normal build graph.
+#
+# Feature note (R-1, accepted): `haremcore_store` enables NO retrieval feature of
+# its own. If another target in the same resolved graph enables
+# `haremcore_retrieval/semantic-onnx`, Cargo feature unification builds the
+# shared `haremcore_retrieval` package with that feature, which brings
+# `ort`/`tokenizers` into the overall build graph. That is a build-graph
+# consequence only; `haremcore_store` uses no ONNX API.
+haremcore_retrieval = { path = "crates/haremcore_retrieval" }

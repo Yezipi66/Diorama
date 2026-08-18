@@ -1,7 +1,14 @@
-//! SQLite-backed [`CharacterMemoryRepository`] (B6b).
+//! SQLite-backed [`CharacterMemoryRepository`] (B6b) and
+//! `SemanticMappingStore` (B6c2-beta Persistence Slice 2B).
 
 mod codec;
 mod ids;
+/// Slice 2B: SQLite implementation of the frozen `SemanticMappingStore`.
+///
+/// Private because the module exposes no new public type -- it only provides a
+/// trait implementation on [`SqliteCharacterMemoryRepository`], which callers
+/// reach through `haremcore_retrieval::mapping::SemanticMappingStore`.
+mod mapping;
 mod repo;
 mod schema;
 

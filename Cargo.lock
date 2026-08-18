@@ -378,6 +378,7 @@ name = "haremcore_store"
 version = "0.0.0"
 dependencies = [
  "haremcore_core",
+ "haremcore_retrieval",
  "r2d2",
  "r2d2_sqlite",
  "rusqlite",
