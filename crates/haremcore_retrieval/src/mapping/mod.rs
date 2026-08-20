@@ -27,11 +27,16 @@
 //! SQLite type anywhere in this module.
 
 pub mod payload;
+pub mod payload_store;
 pub mod vector_key;
 
 pub use payload::{
     decode_payload, encode_payload, PayloadError, PayloadIdentity, VectorPayload, ELEMENT_TYPE_F32,
     PAYLOAD_DOMAIN_TAG, PAYLOAD_LAYOUT_VERSION, SHA256_LEN,
+};
+pub use payload_store::{
+    shard_components, user_facing_publish_message, PayloadPublishOutcome, PayloadStoreError,
+    VectorPayloadStore, USER_MESSAGE_CACHE_CLEANUP, USER_MESSAGE_INCOMPLETE_SAVE,
 };
 pub use vector_key::{VectorKey, VECKEY_DOMAIN_TAG, VECKEY_SCHEMA_VERSION};
 

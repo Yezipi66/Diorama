@@ -11,6 +11,7 @@
 //! is part of the backend's configuration identity ([`metadata::ConfigId`]), not
 //! a mutation of caller text (JI-2: input text is read-only).
 
+pub mod contract_v2;
 pub mod metadata;
 pub mod pooling;
 pub mod stub;

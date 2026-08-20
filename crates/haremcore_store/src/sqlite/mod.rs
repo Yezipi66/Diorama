@@ -13,11 +13,17 @@ mod repo;
 mod schema;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use haremcore_core::memory::MemoryError;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::Connection;
+
+use crate::payload::{
+    bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
+    FilesystemVectorPayloadStore,
+};
 
 pub use schema::SCHEMA_VERSION;
 
@@ -35,6 +41,14 @@ pub enum StoreError {
     Sqlite(String),
     /// Schema migration failure or an unsupported on-disk schema version.
     Migration(String),
+    /// The database and its companion vector-payload directory failed their
+    /// open-time binding check (Slice 2C, D-H).
+    ///
+    /// Normal operation must not continue in this state: the alternative is to
+    /// guess which of two databases owns a directory of derived files, and a
+    /// wrong guess would attribute one database's vectors to another. Nothing is
+    /// merged, overwritten, or deleted; the open simply refuses.
+    PayloadBinding(String),
 }
 
 impl fmt::Display for StoreError {
@@ -43,6 +57,7 @@ impl fmt::Display for StoreError {
             StoreError::Pool(d) => write!(f, "connection pool error: {d}"),
             StoreError::Sqlite(d) => write!(f, "sqlite error: {d}"),
             StoreError::Migration(d) => write!(f, "migration error: {d}"),
+            StoreError::PayloadBinding(d) => write!(f, "payload binding error: {d}"),
         }
     }
 }
@@ -72,6 +87,12 @@ pub struct SqliteCharacterMemoryRepository {
     /// Deterministic id prefix (empty in production; set in tests to keep
     /// independent id spaces distinct, mirroring `SequentialMemoryIds`).
     pub(crate) prefix: String,
+    /// The one stable absolute database path, resolved once at `open`.
+    db_path: PathBuf,
+    /// External vector-payload storage bound to `db_path`'s companion root.
+    payloads: FilesystemVectorPayloadStore,
+    /// Repository-level deletion gate shared with `payloads` (Slice 2C, D-G).
+    pub(crate) gate: DeletionGate,
 }
 
 impl SqliteCharacterMemoryRepository {
@@ -87,7 +108,20 @@ impl SqliteCharacterMemoryRepository {
         path: impl AsRef<Path>,
         prefix: impl Into<String>,
     ) -> Result<Self, StoreError> {
-        let manager = SqliteConnectionManager::file(path).with_init(Self::init_connection);
+        // --- D-H step 1: resolve ONE stable absolute path, exactly once -------
+        //
+        // Every later use -- the connection manager, schema initialization, each
+        // pooled connection, and the companion payload root -- is derived from
+        // `db_path`. The caller-supplied (possibly relative) path is never
+        // touched again, so a later process `chdir` cannot separate the database
+        // from its derived storage.
+        let db_path = resolve_absolute(path.as_ref())?;
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        }
+
+        // --- steps 3-5: one manager, one schema init, every pooled connection -
+        let manager = SqliteConnectionManager::file(&db_path).with_init(Self::init_connection);
         let pool = r2d2::Pool::builder()
             .max_size(8)
             .build(manager)
@@ -95,11 +129,56 @@ impl SqliteCharacterMemoryRepository {
         {
             let mut conn = pool.get().map_err(|e| StoreError::Pool(e.to_string()))?;
             schema::ensure_schema(&mut conn)?;
+            // --- step 7: actually open and validate before returning success --
+            //
+            // Building a pool is lazy enough that a broken database can survive
+            // until the first query. Force one now so `open` never hands back a
+            // handle that cannot read.
+            conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         }
+
+        // --- step 6 + the open-time consistency gate --------------------------
+        let payload_root = companion_payload_root(&db_path);
+        bind_payload_root(&payload_root, &db_path)?;
+
+        let gate: DeletionGate = Arc::new(RwLock::new(()));
+        let payloads = FilesystemVectorPayloadStore::new(payload_root, Arc::clone(&gate));
+
         Ok(Self {
             pool,
             prefix: prefix.into(),
+            db_path,
+            payloads,
+            gate,
         })
+    }
+
+    /// The one stable absolute database path this store resolved at `open`.
+    pub fn database_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    /// The companion vector-payload root derived from [`Self::database_path`].
+    pub fn payload_root(&self) -> &Path {
+        self.payloads.root()
+    }
+
+    /// The external vector-payload store bound to this database.
+    ///
+    /// Reached through the frozen
+    /// [`haremcore_retrieval::mapping::VectorPayloadStore`] trait; the concrete
+    /// type is exposed only so callers can inspect the resolved root.
+    pub fn payload_store(&self) -> &FilesystemVectorPayloadStore {
+        &self.payloads
+    }
+
+    /// The repository-level deletion gate (Slice 2C, D-G).
+    ///
+    /// Readers and publishers take it shared; a deletion takes it exclusively,
+    /// which both refuses new related operations and waits for active ones.
+    pub fn deletion_gate(&self) -> &DeletionGate {
+        &self.gate
     }
 
     /// Per-connection configuration (D7): FK enforcement, WAL, busy timeout,
@@ -117,6 +196,18 @@ impl SqliteCharacterMemoryRepository {
     /// Create a consistent backup of the whole store at `target_path` using the
     /// SQLite online-backup API (D8), safe with WAL in flight. The target is a
     /// standalone, fully-consistent database file.
+    ///
+    /// # This is not a complete backup of semantic data (Slice 2C)
+    ///
+    /// `backup_to` copies the database only. Vector payload bytes live in the
+    /// companion directory reported by [`Self::payload_root`] and are **not**
+    /// included. Restoring or moving only the database file, without its
+    /// companion directory, makes every affected semantic read report a missing
+    /// payload.
+    ///
+    /// That state is recoverable and never destructive: payloads are derived,
+    /// rebuildable data. Authoritative Memory and Revision content lives in the
+    /// database and is fully covered here.
     pub fn backup_to(&self, target_path: impl AsRef<Path>) -> Result<(), StoreError> {
         let src = self
             .pool

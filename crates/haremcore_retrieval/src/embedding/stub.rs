@@ -17,6 +17,10 @@
 //! A [`StubMode`] lets tests deterministically force each degradation-matrix
 //! fault so §6 handling can be verified without a real backend.
 
+use super::contract_v2::{
+    ContractDescriptorV2, ContractProvenance, EffectiveEmbeddingContractV2,
+    EmbeddingContractProvider, PreprocessingDescriptorV2,
+};
 use super::metadata::{
     ArtifactFingerprint, BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata,
     MaxSequencePolicy, Normalization, OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
@@ -54,6 +58,7 @@ pub enum StubMode {
 #[derive(Debug, Clone)]
 pub struct StubEmbeddingBackend {
     metadata: EmbeddingMetadata,
+    contract: EffectiveEmbeddingContractV2,
     mode: StubMode,
 }
 
@@ -91,7 +96,36 @@ impl StubEmbeddingBackend {
             config,
             STUB_DIMENSION,
         );
-        Self { metadata, mode }
+        // Contract v2: the stub reaches its identity through `test_only`, which
+        // hard-wires `ContractClass::TestOnly` and the test-only compatibility
+        // profile. There is no argument by which this call site could select a
+        // production class or profile, so no stub identity can ever collide with
+        // a production one -- even if every model-describing field above were
+        // replaced with a real model's values.
+        let contract = EffectiveEmbeddingContractV2::test_only(
+            ArtifactFingerprint::from_files(&[("stub".to_string(), "stub".to_string())]),
+            ContractDescriptorV2 {
+                model_asset_identity: "haremcore-stub".to_string(),
+                model_contract_version: "v1".to_string(),
+                output_dimension: STUB_DIMENSION,
+                tokenizer_compatibility_id: "stub-char-bigram@v1".to_string(),
+                preprocessing: PreprocessingDescriptorV2 {
+                    pooling: Pooling::Mean,
+                    normalization: Normalization::L2,
+                    query_prefix: STUB_QUERY_PREFIX.to_string(),
+                    document_prefix: STUB_DOCUMENT_PREFIX.to_string(),
+                    max_sequence: MaxSequencePolicy::ModelNative,
+                    truncation: TruncationBehavior::None,
+                    padding: PaddingBehavior::None,
+                },
+            },
+        )
+        .expect("the stub's fixed test-only contract is always valid");
+        Self {
+            metadata,
+            contract,
+            mode,
+        }
     }
 
     /// Deterministic bag-of-bigrams embedding for `prefix + text`, L2-normalized.
@@ -115,6 +149,17 @@ impl StubEmbeddingBackend {
         }
         l2_normalize(&mut acc);
         acc
+    }
+}
+
+impl EmbeddingContractProvider for StubEmbeddingBackend {
+    fn effective_contract(&self) -> &EffectiveEmbeddingContractV2 {
+        &self.contract
+    }
+
+    fn provenance(&self) -> ContractProvenance {
+        // Diagnostics only -- never hashed into the identity.
+        ContractProvenance::new().with("backend_kind", "stub")
     }
 }
 

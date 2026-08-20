@@ -20,9 +20,14 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::embedding::contract_v2::{
+    ContractDescriptorV2, ContractProvenance, EffectiveEmbeddingContractV2,
+    EmbeddingContractProvider, OutputCompatibilityProfile, PreprocessingDescriptorV2,
+    VerifiedModelAssets,
+};
 use crate::embedding::metadata::{
-    hex_sha256, ArtifactFingerprint, BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata,
-    MaxSequencePolicy, Normalization, OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
+    BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata, MaxSequencePolicy, Normalization,
+    OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
 };
 use crate::embedding::pooling::{pool_normalize_validate, PoolError};
 use crate::embedding::{Embedding, EmbeddingAdapter, EmbeddingError};
@@ -169,6 +174,8 @@ fn map_pool_err(e: PoolError) -> EmbeddingError {
 /// An offline ONNX-Runtime e5-small backend (spike).
 pub struct OnnxE5SmallBackend {
     metadata: EmbeddingMetadata,
+    /// The normalized effective Contract v2 this load satisfies (Slice 2C).
+    contract: EffectiveEmbeddingContractV2,
     tokenizer: tokenizers::Tokenizer,
     session: std::sync::Mutex<ort::session::Session>,
     /// Loaded ONNX Runtime version, recorded as evaluation evidence where the
@@ -228,14 +235,21 @@ impl OnnxE5SmallBackend {
         // Content-based artifact fingerprint (O-3): logical role names, not paths.
         // The runtime dylib is deliberately excluded — it is the runtime, not the
         // model artifact, and its location is not part of model identity.
-        let mut files = vec![
-            ("model.onnx".to_string(), file_sha256(&model_path)?),
-            ("tokenizer.json".to_string(), file_sha256(&tokenizer_path)?),
+        //
+        // Slice 2C: the same read seals a `VerifiedModelAssets` token, which is
+        // the only way to reach the *production* Contract v2 constructor. Reusing
+        // one read keeps the v1 fingerprint bit-identical (both sides hash the
+        // same `(logical_name, hex)` pairs) and avoids re-reading the weights.
+        let mut asset_files: Vec<(String, PathBuf)> = vec![
+            ("model.onnx".to_string(), model_path.clone()),
+            ("tokenizer.json".to_string(), tokenizer_path.clone()),
         ];
         if config_path.exists() {
-            files.push(("config.json".to_string(), file_sha256(&config_path)?));
+            asset_files.push(("config.json".to_string(), config_path.clone()));
         }
-        let artifact_fingerprint = ArtifactFingerprint::from_files(&files);
+        let verified_assets = VerifiedModelAssets::from_files(&asset_files)
+            .map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+        let artifact_fingerprint = verified_assets.fingerprint().clone();
 
         // UNVERIFIED: exact ort/tokenizers constructors to confirm during spike.
         let tokenizer = tokenizers::Tokenizer::from_file(&tokenizer_path)
@@ -275,8 +289,40 @@ impl OnnxE5SmallBackend {
             E5_SMALL_DIMENSION,
         );
 
+        // Contract v2. Note what is *not* here: the runtime dylib hash, the dylib
+        // path, the ort crate version, the OS, the execution provider. Those are
+        // provenance, so an ONNX Runtime patch bump does not invalidate a single
+        // cached vector. The compatibility profile is a registered repository
+        // type, so another implementation can share this identity only after
+        // review moves it to the same profile.
+        let contract = EffectiveEmbeddingContractV2::production(
+            &verified_assets,
+            ContractDescriptorV2 {
+                model_asset_identity: format!(
+                    "intfloat/multilingual-e5-small@{E5_SMALL_MODEL_REVISION}"
+                ),
+                model_contract_version: "1".to_string(),
+                output_dimension: E5_SMALL_DIMENSION,
+                tokenizer_compatibility_id: format!(
+                    "intfloat/multilingual-e5-small@{E5_SMALL_TOKENIZER_REVISION}"
+                ),
+                preprocessing: PreprocessingDescriptorV2 {
+                    pooling: Pooling::Mean,
+                    normalization: Normalization::L2,
+                    query_prefix: E5_QUERY_PREFIX.to_string(),
+                    document_prefix: E5_PASSAGE_PREFIX.to_string(),
+                    max_sequence: MaxSequencePolicy::Fixed(512),
+                    truncation: TruncationBehavior::ModelDefault,
+                    padding: PaddingBehavior::LongestInBatch,
+                },
+            },
+            OutputCompatibilityProfile::E5DenseF32V1,
+        )
+        .map_err(|e| EmbeddingError::RuntimeInit(safe_msg(&e.to_string())))?;
+
         Ok(Self {
             metadata,
+            contract,
             tokenizer,
             session: std::sync::Mutex::new(session),
             runtime_version,
@@ -519,6 +565,25 @@ impl OnnxE5SmallBackend {
     }
 }
 
+impl EmbeddingContractProvider for OnnxE5SmallBackend {
+    fn effective_contract(&self) -> &EffectiveEmbeddingContractV2 {
+        &self.contract
+    }
+
+    fn provenance(&self) -> ContractProvenance {
+        // Everything excluded from identity lives here, and only here. Changing
+        // any of it leaves the ContractId — and therefore every cached vector —
+        // bit-identical.
+        let mut provenance = ContractProvenance::new()
+            .with("backend_kind", "onnx")
+            .with("ort_crate_version", env!("CARGO_PKG_VERSION"));
+        if let Some(version) = self.runtime_version.as_deref() {
+            provenance = provenance.with("engine_version", version);
+        }
+        provenance
+    }
+}
+
 impl EmbeddingAdapter for OnnxE5SmallBackend {
     fn metadata(&self) -> &EmbeddingMetadata {
         &self.metadata
@@ -563,11 +628,10 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
     }
 }
 
-/// SHA-256 of a file's content (identity), mapping IO errors to a user-safe type.
-fn file_sha256(path: &Path) -> Result<String, EmbeddingError> {
-    let bytes = std::fs::read(path).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
-    Ok(hex_sha256(&bytes))
-}
+// `file_sha256` was removed in Slice 2C: `VerifiedModelAssets::from_files` now
+// performs the one content read that both the v1 artifact fingerprint and the
+// v2 production seal are derived from, so a second hashing helper would be a
+// duplicate derivation of the same identity.
 
 /// Re-categorize a batch-encode error into the query-embed category for the
 /// single-query path (the batch path labels failures document-side by default).

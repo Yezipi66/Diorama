@@ -63,6 +63,12 @@ pub use orchestrate::{retrieve_and_render, B6cTurnOutcome};
 pub use query::RetrievalQuery;
 pub use rank::{matched_candidates, RetrievedMemory};
 
+pub use embedding::contract_v2::{
+    ContractClass, ContractDescriptorV2, ContractIdV2, ContractProvenance, ContractV2Error,
+    EffectiveEmbeddingContractV2, EmbeddingContractProvider, OutputCompatibilityProfile,
+    PreprocessingDescriptorV2, PreprocessingId, UnverifiedRegistration, VerifiedModelAssets,
+    CONTRACT_SCHEMA_VERSION_V2,
+};
 pub use embedding::metadata::{
     ArtifactFingerprint, BackendKind, ConfigId, ContractKey, EmbeddingConfigDescriptorV1,
     EmbeddingMetadata,

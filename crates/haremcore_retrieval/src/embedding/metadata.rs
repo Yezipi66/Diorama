@@ -48,19 +48,14 @@ pub enum BackendKind {
     Candle,
 }
 
-impl BackendKind {
-    /// Stable wire value reserved for canonical encoding. Currently unused
-    /// because `ContractKey` and the canonical config encoding deliberately
-    /// exclude `backend_kind` (see §3.2); retained for a future beta contract.
-    #[allow(dead_code)]
-    fn code(self) -> u16 {
-        match self {
-            BackendKind::Stub => 1,
-            BackendKind::Onnx => 2,
-            BackendKind::Candle => 3,
-        }
-    }
-}
+// `BackendKind` deliberately has **no** stable wire code. The reserved-for-a-
+// future-beta-contract code was removed when the beta contract
+// ([`super::contract_v2`]) decided that a backend *name* must never enter
+// identity: two implementations that satisfy the same registered
+// `OutputCompatibilityProfile` may intentionally share one identity. Leaving a
+// dead `code()` behind would have been misinformation about a decision that has
+// since been made in the opposite direction. `BackendKind` remains a diagnostic
+// label carried in `EmbeddingMetadata` and in contract provenance.
 
 /// Token pooling strategy (output-affecting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +66,7 @@ pub enum Pooling {
 }
 
 impl Pooling {
-    fn code(self) -> u16 {
+    pub(crate) fn code(self) -> u16 {
         match self {
             Pooling::Mean => 1,
             Pooling::Cls => 2,
@@ -88,7 +83,7 @@ pub enum Normalization {
 }
 
 impl Normalization {
-    fn code(self) -> u16 {
+    pub(crate) fn code(self) -> u16 {
         match self {
             Normalization::None => 0,
             Normalization::L2 => 1,
@@ -115,7 +110,7 @@ pub enum TruncationBehavior {
 }
 
 impl TruncationBehavior {
-    fn code(self) -> u16 {
+    pub(crate) fn code(self) -> u16 {
         match self {
             TruncationBehavior::None => 0,
             TruncationBehavior::ModelDefault => 1,
@@ -133,7 +128,7 @@ pub enum PaddingBehavior {
 }
 
 impl PaddingBehavior {
-    fn code(self) -> u16 {
+    pub(crate) fn code(self) -> u16 {
         match self {
             PaddingBehavior::None => 0,
             PaddingBehavior::FixedLength => 1,
@@ -149,7 +144,7 @@ pub enum OutputElement {
 }
 
 impl OutputElement {
-    fn code(self) -> u16 {
+    pub(crate) fn code(self) -> u16 {
         match self {
             OutputElement::F32 => 1,
         }
@@ -300,7 +295,13 @@ pub struct ContractKey {
 /// Fixed domain-separation tag for the canonical [`ContractId`] encoding (Part D).
 pub const CONTRACT_DOMAIN_TAG: &[u8] = b"HAREMCORE/EMB_CONTRACT/v1\x00";
 
-/// [`ContractId`] schema version. Bump on ANY encoding/field change.
+/// [`ContractId`] schema version for the **v1** encoding.
+///
+/// Frozen at `1`. The current schema version is
+/// [`super::contract_v2::CONTRACT_SCHEMA_VERSION_V2`]; this constant is retained
+/// only so the historical v1 freeze tests keep pinning the original bytes. New
+/// production identities are derived from
+/// [`super::contract_v2::EffectiveEmbeddingContractV2`].
 pub const CONTRACT_SCHEMA_VERSION: u16 = 1;
 
 /// A single stable scalar identifier for an entire [`ContractKey`].

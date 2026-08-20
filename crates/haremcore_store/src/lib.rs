@@ -63,6 +63,26 @@
 //! `Scene_memory`, migration execution, branch/hot-start copying, background
 //! runner scheduling, Recorder/gate logic, frontend rendering, remote DBs.
 
+//! ## Slice 2C -- external vector payload storage
+//!
+//! [`payload`] adds the filesystem side of semantic persistence. SQLite stays
+//! authoritative for Memory/Revision state and for semantic mapping metadata;
+//! only the vector bytes move out, into one content-addressed file per
+//! `VectorKey` under a companion directory derived from the resolved database
+//! path.
+//!
+//! This module is deliberately **backend-neutral**: it names no embedding
+//! engine, model, or execution provider, and it treats `ContractId` as an
+//! opaque canonical hex string. Replacing the embedding model changes the
+//! `ContractId`, which changes the `VectorKey`, which changes the storage path
+//! -- so old and new derived data coexist with no schema change and no rewrite
+//! here. A guard test enforces the neutrality.
+
+pub mod payload;
 pub mod sqlite;
 
+pub use payload::{
+    DeletionOutcome, FilesystemVectorPayloadStore, PublishError, PublishOutcome, BINDING_FILE,
+    CONFLICT_DIR, PAYLOAD_ROOT_SUFFIX, STAGING_DIR,
+};
 pub use sqlite::{SqliteCharacterMemoryRepository, StoreError, SCHEMA_VERSION};
