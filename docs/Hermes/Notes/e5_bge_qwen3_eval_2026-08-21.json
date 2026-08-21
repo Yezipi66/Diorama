@@ -1,0 +1,111 @@
+{
+  "dims": {
+    "multilingual-e5-small": 384,
+    "bge-small-zh-v1.5": 512,
+    "qwen3-embedding-0.6B": 1024
+  },
+  "rows": [
+    {
+      "label": "career_store",
+      "query": "我的职业生涯",
+      "rel_doc": "我叔叔开了一家五金店",
+      "multilingual-e5-small": {
+        "sim": 0.8436,
+        "ms": 10.2
+      },
+      "bge-small-zh-v1.5": {
+        "sim": 0.3654,
+        "ms": 17.5
+      },
+      "qwen3-embedding-0.6B": {
+        "sim": 0.3616,
+        "ms": 388.5
+      }
+    },
+    {
+      "label": "profession_shop",
+      "query": "我的职业经历",
+      "rel_doc": "爷爷的杂货铺开了二十年",
+      "multilingual-e5-small": {
+        "sim": 0.836,
+        "ms": 10.0
+      },
+      "bge-small-zh-v1.5": {
+        "sim": 0.3437,
+        "ms": 19.9
+      },
+      "qwen3-embedding-0.6B": {
+        "sim": 0.3594,
+        "ms": 376.1
+      }
+    },
+    {
+      "label": "hobby_craft",
+      "query": "兴趣爱好",
+      "rel_doc": "我在工作室烧制陶器",
+      "multilingual-e5-small": {
+        "sim": 0.8568,
+        "ms": 9.6
+      },
+      "bge-small-zh-v1.5": {
+        "sim": 0.3461,
+        "ms": 25.2
+      },
+      "qwen3-embedding-0.6B": {
+        "sim": 0.3344,
+        "ms": 337.2
+      }
+    },
+    {
+      "label": "memory_family",
+      "query": "童年记忆",
+      "rel_doc": "奶奶在院子里种满向日葵",
+      "multilingual-e5-small": {
+        "sim": 0.8383,
+        "ms": 9.8
+      },
+      "bge-small-zh-v1.5": {
+        "sim": 0.4074,
+        "ms": 8.6
+      },
+      "qwen3-embedding-0.6B": {
+        "sim": 0.3778,
+        "ms": 421.0
+      }
+    },
+    {
+      "label": "travel_city",
+      "query": "那次旅行",
+      "rel_doc": "我们在成都的玉林路吃了串串",
+      "multilingual-e5-small": {
+        "sim": 0.8326,
+        "ms": 10.0
+      },
+      "bge-small-zh-v1.5": {
+        "sim": 0.3502,
+        "ms": 26.1
+      },
+      "qwen3-embedding-0.6B": {
+        "sim": 0.3441,
+        "ms": 384.8
+      }
+    },
+    {
+      "label": "skill_code",
+      "query": "编程技能",
+      "rel_doc": "他用 Rust 重写了整个检索模块",
+      "multilingual-e5-small": {
+        "sim": 0.8264,
+        "ms": 7.5
+      },
+      "bge-small-zh-v1.5": {
+        "sim": 0.4589,
+        "ms": 11.8
+      },
+      "qwen3-embedding-0.6B": {
+        "sim": 0.4372,
+        "ms": 401.8
+      }
+    }
+  ]
+}

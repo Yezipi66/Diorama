@@ -1,4 +1,24 @@
 /target
 **/*.rs.bk
 Cargo.lock.orig
-docs/Hermes/
+
+# Review correspondence and gate evidence are one-shot snapshots of a single
+# run; they are deliberately kept out of version control.
+# NOTE: `docs/Hermes/*` (trailing `/*`) is intentional. Writing it as
+# `docs/Hermes/` would cause git to stop descending, making the `!`
+# negation below inoperative (git won't re-open a parent-excluded dir).
+docs/Hermes/*
+# Working notes are the exception: they are long-lived process documents, not
+# snapshots, and must be reviewable and diffable like any other doc.
+!docs/Hermes/Notes/
+!docs/Hermes/Notes/**
+
+# Local ML model weights / runtimes — large binary artifacts, not tracked.
+# Models are provisioned per-environment (see HAREMCORE_E5_SMALL_MODEL_DIR).
+models/
+models/**
+!models/.gitkeep
+
+# Python venvs used by local eval harnesses
+.venv-emb/
+.venv/

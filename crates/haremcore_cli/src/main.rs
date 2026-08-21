@@ -1,4 +1,4 @@
-//! HaremCore CLI — B0 engineering baseline.
+//! HaremCore CLI — the process shell.
 //!
 //! Thin shell: collect args, delegate to `haremcore_core::dispatch`, print the
 //! result, and map errors to a non-zero exit code. All logic lives in the core

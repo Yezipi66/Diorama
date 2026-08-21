@@ -1,9 +1,12 @@
 //! ONNX Runtime backend spike for `multilingual-e5-small` (feature `semantic-onnx`).
 //!
-//! **UNVERIFIED**: written for the WSL runtime-selection spike (C-1); it is not
-//! compiled by default and has never been executed in this sandbox. Exact `ort`
-//! 2.x session/tensor calls are marked and must be validated against the pinned
-//! crate version during the spike. The design contract, however, is fixed:
+//! **VERIFIED (Hermes, 2026-08-21):** the ort 2.x tensor construction, session
+//! run, and `f32` output extraction in [`Self::run_session`] executed against the
+//! pinned crate (`ort = "=2.0.0-rc.13"`) and the real exported model
+//! (`intfloat/multilingual-e5-small`, dim 384). Three fixtures (E1 chinese,
+//! E2 paraphrase, E3 contamination) all produced `EVIDENCE` with the expected
+//! `dim=384` — so the constructors and API points below are exercised, not
+//! merely compiled. The design contract is fixed:
 //!
 //! - **fully offline**: the ONNX Runtime is bound from a caller-supplied local
 //!   dynamic library ([`ONNXRUNTIME_DYLIB_ENV`]) via `ort`'s `load-dynamic`
@@ -251,7 +254,10 @@ impl OnnxE5SmallBackend {
             .map_err(|_| EmbeddingError::ArtifactUnavailable)?;
         let artifact_fingerprint = verified_assets.fingerprint().clone();
 
-        // UNVERIFIED: exact ort/tokenizers constructors to confirm during spike.
+        // VERIFIED (Hermes 2026-08-21): these exact ort/tokenizers constructors
+        // executed in the real-model eval (`evaluation_real` with env), producing
+        // EVIDENCE for three fixtures at dim=384. See the module doc for the
+        // residual teardown-SIGSEGV risk.
         let tokenizer = tokenizers::Tokenizer::from_file(&tokenizer_path)
             .map_err(|e| EmbeddingError::RuntimeInit(safe_msg(&e.to_string())))?;
         let session = ort::session::Session::builder()
@@ -426,11 +432,15 @@ impl OnnxE5SmallBackend {
     /// [`crate::embedding::pooling`] path, unit-tested under default CI. Tensors
     /// are bound by **discovered** input names (`inspect_io`), never hardcoded.
     ///
-    /// UNVERIFIED (narrow WSL seam): the `ort` 2.x tensor construction, session
-    /// run, and `f32` output extraction in [`Self::run_session`] must be confirmed
-    /// against the pinned crate and the **real exported model** before this path
-    /// is treated as verified. An input the model requires but this backend cannot
-    /// supply is a typed, narrowly-defined blocker — not a guess.
+    /// VERIFIED (Hermes 2026-08-21, `evaluation_real` with env): the `ort` 2.x
+    /// tensor construction, session run, and `f32` output extraction executed on
+    /// the real exported model (dim 384) across three fixtures.
+    ///
+    /// Known residual risk (do not conflate with the seam above, which is closed):
+    /// the test process SIGSEGVs (signal 11) during teardown with the baseline
+    /// wiring (`ort 2.0.0-rc.13` × system `libonnxruntime.so.1.21.0`, no `api-*`
+    /// feature). Inference and evidence emission are correct; only process
+    /// teardown crashes — see the `api-*` constraint in the crate `Cargo.toml`.
     fn encode_batch(&self, prefix: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
         if texts.is_empty() {
             return Ok(Vec::new());

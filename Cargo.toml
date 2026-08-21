@@ -1,5 +1,6 @@
-# HaremCore — Cargo workspace (B0 engineering baseline)
-# B0 scope: engineering skeleton verification ONLY. No business logic.
+# HaremCore — Cargo workspace.
+# Crate layout: core (runtime input assembly + memory domain), store
+# (persistence), retrieval (embedding + recall), cli (thin shell).
 [workspace]
 resolver = "2"
 members = [

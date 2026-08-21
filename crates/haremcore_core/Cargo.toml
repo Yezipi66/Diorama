@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "HaremCore core library (B0 skeleton: no business logic)"
+description = "HaremCore core library: runtime input assembly and the character memory domain"
 
 [dependencies]
 serde = { workspace = true }

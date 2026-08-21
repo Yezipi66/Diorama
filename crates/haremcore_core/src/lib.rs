@@ -179,7 +179,7 @@ pub fn greeting() -> String {
 /// CLI help text.
 pub fn help_text() -> String {
     format!(
-        "haremcore {VERSION} — B0 engineering baseline
+        "haremcore {VERSION}
 
 USAGE:
   haremcore <COMMAND> [ARGS]
