@@ -7,8 +7,11 @@
 //! - **Real-model run** — gated by `semantic-onnx` + a caller-supplied model
 //!   directory. When the model path is absent it prints an explicit SKIP notice
 //!   and passes; a skipped real-model test can NEVER satisfy the α completion
-//!   gate. α stays `NEEDS REAL-MODEL VERIFICATION` until this runs in the
-//!   authoritative WSL environment and its evidence is recorded.
+//!   gate. The only valid proof that the model actually ran is an `EVIDENCE`
+//!   line in the output: a green test with a `SKIP` line never dlopen'd the
+//!   runtime at all. On 2026-08-21 such a run was observed on Debian (three
+//!   fixtures, dim=384), but the process died with SIGSEGV during teardown, so
+//!   a clean non-zero-free CI exit has not been produced yet.
 
 use haremcore_retrieval::embedding::metadata::BackendKind;
 use haremcore_retrieval::eval::{proposed_baseline, run_fixture};
@@ -65,6 +68,19 @@ fn real_model_eval_e5_small_or_skip() {
                         ev.dimension,
                         ev.score_separation,
                         ev.semantic_order
+                    );
+                    // Absolute similarities and the lexical ordering, recorded
+                    // alongside the separation. `score_separation` is a
+                    // *difference*, so it cannot distinguish a 0.85/0.79 pair
+                    // from a 0.32/0.27 pair; threshold work needs the raw
+                    // values. A re-run costs a full model pass over every
+                    // fixture, so everything the evidence can carry is emitted.
+                    println!(
+                        "EVIDENCE-SIM fixture={} pos={:?} dis={:?} lex_order={:?}",
+                        ev.fixture,
+                        ev.positive_positions,
+                        ev.distractor_positions,
+                        ev.lexical_order
                     );
                 }
             }
