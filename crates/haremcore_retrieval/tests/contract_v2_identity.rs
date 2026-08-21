@@ -5,7 +5,8 @@
 //! * materially different model contracts produce different `ContractId`s;
 //! * Stub cannot share a production `ContractId`;
 //! * compatible implementations can *intentionally* share a compatibility
-//!   identity;
+//!   identity -- i.e. the loader is not an identity input, and the identity is
+//!   addressed by asset *content*, never by asset location;
 //! * incompatible implementations cannot *accidentally* share one;
 //! * irrelevant runtime-environment changes do not invalidate existing cache
 //!   data;
@@ -55,7 +56,9 @@ fn descriptor() -> ContractDescriptorV2 {
 /// Real on-disk assets, because [`VerifiedModelAssets`] is sealed: only files
 /// that were actually read can reach the production constructor.
 struct Assets {
-    _dir: tempfile::TempDir,
+    /// Held for RAII, and read by the location-independence assertion in
+    /// `compatible_implementations_can_intentionally_share_a_compatibility_identity`.
+    dir: tempfile::TempDir,
     verified: VerifiedModelAssets,
 }
 
@@ -70,10 +73,7 @@ fn assets(weights: &[u8]) -> Assets {
         ("tokenizer.json".to_string(), tokenizer),
     ];
     let verified = VerifiedModelAssets::from_files(&files).unwrap();
-    Assets {
-        _dir: dir,
-        verified,
-    }
+    Assets { dir, verified }
 }
 
 fn production(
@@ -197,15 +197,56 @@ fn the_two_class_like_fields_can_never_disagree() {
 
 #[test]
 fn compatible_implementations_can_intentionally_share_a_compatibility_identity() {
-    // Two independent implementations that were reviewed as output-compatible
-    // are moved to the same *registered* profile. Sharing is then a deliberate,
-    // reviewed source change -- not something a runtime string can do.
+    // The "implementation" varied here is the *loader* -- ONNX Runtime today,
+    // Candle or another backend later. A loader is never an input to the
+    // identity, so two loaders reviewed as output-compatible and reading the
+    // same model must land on the same cache. Two independently materialised
+    // asset directories holding identical content model exactly that.
     let onnx = assets(b"weights-v1");
-    let candle = assets(b"weights-v1"); // byte-identical assets, different loader
+    let candle = assets(b"weights-v1"); // identical content, independently staged
 
-    let a = production(&onnx, descriptor()).unwrap().contract_id();
-    let b = production(&candle, descriptor()).unwrap().contract_id();
-    assert_eq!(a, b, "reviewed-compatible implementations must share");
+    // The premise that makes the assertion below non-trivial, checked rather
+    // than assumed: the two directories are at *different* filesystem paths. If
+    // a path, an inode, a handle or a creation time ever leaked into
+    // `ArtifactFingerprint`, the ids would diverge and this test would fail.
+    // Identity is content-addressed, not location-addressed -- that is the
+    // property under test. Without this assertion the fixture could silently
+    // degrade into comparing one directory with itself.
+    assert_ne!(
+        onnx.dir.path(),
+        candle.dir.path(),
+        "fixture is void: both loaders read one directory, so location \
+         independence is not being exercised at all"
+    );
+
+    let a = production(&onnx, descriptor()).unwrap();
+    let b = production(&candle, descriptor()).unwrap();
+    assert_eq!(
+        a.contract_id(),
+        b.contract_id(),
+        "reviewed-compatible implementations must share"
+    );
+
+    // Sharing is deliberate, not incidental: both sit on the same *registered*
+    // profile, which is a reviewed source-level constant. No runtime string can
+    // move a loader onto someone else's identity -- see
+    // `an_arbitrary_runtime_profile_is_rejected_at_construction`.
+    assert_eq!(
+        a.output_compatibility_profile(),
+        OutputCompatibilityProfile::E5DenseF32V1
+    );
+    assert_eq!(
+        a.output_compatibility_profile(),
+        b.output_compatibility_profile()
+    );
+
+    // Deliberately NOT asserted: that two implementations whose weight bytes
+    // *differ* share an identity. That is forbidden by design -- the model
+    // fingerprint is an identity input, and
+    // `materially_different_model_contracts_produce_different_contract_ids`
+    // asserts the opposite for re-quantized weights of the same model. A
+    // fixture built on differing bytes would contradict that test rather than
+    // strengthen this one.
 }
 
 #[test]
