@@ -203,6 +203,118 @@ impl OnnxE5SmallBackend {
         Self::from_dir(Path::new(&dir), Path::new(&dylib))
     }
 
+    /// Build a fresh, uncached instance from the environment.
+    ///
+    /// Prefer [`Self::shared_from_env`] everywhere except tests that must
+    /// deliberately construct a second, independent instance.
+    pub fn from_env_uncached() -> Result<Self, EmbeddingError> {
+        Self::from_env()
+    }
+
+    /// Recompute the content fingerprint of the model assets in `dir` without
+    /// building a session. Used only by the singleton identity guard, and only
+    /// when the environment names a directory other than the initializing one.
+    fn assets_fingerprint(dir: &Path) -> Result<String, EmbeddingError> {
+        let model_path = dir.join("model.onnx");
+        let tokenizer_path = dir.join("tokenizer.json");
+        let config_path = dir.join("config.json");
+        for p in [&model_path, &tokenizer_path] {
+            if !p.exists() {
+                return Err(EmbeddingError::ArtifactUnavailable);
+            }
+        }
+        let mut asset_files: Vec<(String, PathBuf)> = vec![
+            ("model.onnx".to_string(), model_path),
+            ("tokenizer.json".to_string(), tokenizer_path),
+        ];
+        if config_path.exists() {
+            asset_files.push(("config.json".to_string(), config_path));
+        }
+        let verified = VerifiedModelAssets::from_files(&asset_files)
+            .map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+        Ok(verified.fingerprint().0.clone())
+    }
+
+    /// The process-level shared instance of the real backend.
+    ///
+    /// # Why a leaked singleton
+    ///
+    /// The ONNX Runtime `Session` and the global ORT `Environment` have a
+    /// destruction-order conflict that SIGSEGVs at process teardown. Holding
+    /// exactly one intentionally leaked instance for the whole process removes
+    /// the `Session` drop entirely, which closes that crash class at the root
+    /// rather than papering over it. This also matches production reality: the
+    /// backend is inherently long-lived, and rebuilding it per call would
+    /// re-read and re-hash the weights every time.
+    ///
+    /// # Identity guard
+    ///
+    /// A `OnceLock` keyed on nothing would silently hand back the *first*
+    /// model even after the environment is repointed at a different one. That
+    /// would tag vectors with a frozen `ContractId` derived from the wrong
+    /// assets -- silently wrong data, which is strictly worse than a crash.
+    /// So every call re-checks identity and returns a typed
+    /// [`EmbeddingError::RuntimeInit`] on mismatch. It never falls back and
+    /// never rebuilds.
+    ///
+    /// Identity is **content**, not path (O-3): the check compares the
+    /// `ArtifactFingerprint` sealed from the asset bytes, so two different
+    /// paths holding byte-identical assets are correctly accepted as the same
+    /// model.
+    ///
+    /// # Cost
+    ///
+    /// When the environment still names the directory that initialized the
+    /// singleton, the guard is one string comparison and costs nothing. Only a
+    /// *changed* directory triggers a re-hash of the assets. Callers should
+    /// nonetheless hold the returned reference for the lifetime of a session
+    /// rather than re-resolving it on every query.
+    pub fn shared_from_env() -> Result<&'static OnnxE5SmallBackend, EmbeddingError> {
+        struct Shared {
+            backend: &'static OnnxE5SmallBackend,
+            init_fingerprint: String,
+            init_dir: String,
+        }
+
+        static E5_BACKEND: std::sync::OnceLock<Result<Shared, EmbeddingError>> =
+            std::sync::OnceLock::new();
+
+        let cur_dir =
+            std::env::var(E5_SMALL_MODEL_ENV).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+
+        let entry = E5_BACKEND.get_or_init(|| {
+            let backend = OnnxE5SmallBackend::from_env()?;
+            let init_fingerprint = backend.metadata.artifact_fingerprint.0.clone();
+            let init_dir = std::env::var(E5_SMALL_MODEL_ENV)
+                .map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+            // Deliberate, exactly-once-per-process leak: see the note above.
+            // `Box::leak` yields `&'static mut`, which coerces to a shared
+            // `&'static` here; no mutable alias is ever handed out.
+            let backend: &'static OnnxE5SmallBackend = Box::leak(Box::new(backend));
+            Ok(Shared {
+                backend,
+                init_fingerprint,
+                init_dir,
+            })
+        });
+
+        match entry {
+            Err(e) => Err(e.clone()),
+            Ok(shared) => {
+                if cur_dir != shared.init_dir {
+                    let cur_fingerprint = Self::assets_fingerprint(Path::new(&cur_dir))?;
+                    if cur_fingerprint != shared.init_fingerprint {
+                        return Err(EmbeddingError::RuntimeInit(
+                            "singleton model identity mismatch: the environment names a                              different model than the one this process already loaded"
+                                .to_string(),
+                        ));
+                    }
+                }
+                Ok(shared.backend)
+            }
+        }
+    }
+
     /// Load the backend from an explicit caller-provided model directory and a
     /// caller-provided local ONNX Runtime dynamic library.
     ///
@@ -436,11 +548,19 @@ impl OnnxE5SmallBackend {
     /// tensor construction, session run, and `f32` output extraction executed on
     /// the real exported model (dim 384) across three fixtures.
     ///
-    /// Known residual risk (do not conflate with the seam above, which is closed):
-    /// the test process SIGSEGVs (signal 11) during teardown with the baseline
-    /// wiring (`ort 2.0.0-rc.13` × system `libonnxruntime.so.1.21.0`, no `api-*`
-    /// feature). Inference and evidence emission are correct; only process
-    /// teardown crashes — see the `api-*` constraint in the crate `Cargo.toml`.
+    /// Known residual risk, NOW CLOSED by the process-level singleton below:
+    /// the test process used to SIGSEGV (signal 11) during teardown. The root
+    /// cause is ORT object *destruction order* (a per-test `Session` drop racing
+    /// the global ORT `Environment` teardown) -- it is NOT a dylib version
+    /// mismatch and NOT repeated loading, and it is NOT the `api-*` feature
+    /// (that earlier attribution was wrong and is retracted).
+    ///
+    /// Evidence: `docs/Hermes/Notes/probe_ortload_v2_2026-08-22.txt` shows the
+    /// runtime is loaded exactly once (`calling init` = 1) and never unloaded
+    /// (`calling fini` = 0), which rules out both alternatives; and
+    /// `docs/Hermes/Notes/probe_forget_2026-08-22.txt` shows that suppressing the
+    /// drop via `std::mem::forget` makes teardown exit 0. See
+    /// [`OnnxE5SmallBackend::shared_from_env`] for the fix.
     fn encode_batch(&self, prefix: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
         if texts.is_empty() {
             return Ok(Vec::new());

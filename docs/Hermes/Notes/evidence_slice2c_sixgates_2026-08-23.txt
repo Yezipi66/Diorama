@@ -1,0 +1,636 @@
+GATE1-fmt-OK
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+GATE2-check-OK
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+GATE3-build-OK
+    Checking haremcore_retrieval v0.0.0 (/home/surfacepro7/Project/Haremcore/crates/haremcore_retrieval)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s
+GATE4-clippy-OK
+   Compiling haremcore_retrieval v0.0.0 (/home/surfacepro7/Project/Haremcore/crates/haremcore_retrieval)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running unittests src/main.rs (target/debug/deps/haremcore-6d04488888fd92a0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/haremcore_core-329379243bbd4ef0)
+
+running 72 tests
+test projection::tests::after_turns_one_boundary ... ok
+test projection::tests::after_turns_is_not_retired_by_cross_mode_facts ... ok
+test projection::tests::after_turns_three_includes_before_and_omits_at_n ... ok
+test projection::tests::after_turns_zero_is_immediately_expired ... ok
+test projection::tests::cold_start_text_is_present_only_and_ordered ... ok
+test projection::tests::core_summary_is_deterministic ... ok
+test projection::tests::core_summary_is_labelled_and_ordered ... ok
+test projection::tests::core_summary_skips_empty_vec_fields ... ok
+test projection::tests::custom_policy_is_unresolved ... ok
+test projection::tests::disabled_cold_start_omitted_even_if_manual_active ... ok
+test projection::tests::disabled_is_omitted ... ok
+test projection::tests::empty_content_is_omitted ... ok
+test projection::tests::manual_active_includes ... ok
+test projection::tests::manual_active_is_not_retired_by_cross_mode_facts ... ok
+test projection::tests::manual_active_with_empty_content_is_omitted ... ok
+test projection::tests::mode_mismatch_is_unresolved_invalid_configuration ... ok
+test projection::tests::non_after_turns_mode_has_no_hidden_after_turns_fallback ... ok
+test projection::tests::on_first_relationship_memory_isolated ... ok
+test projection::tests::on_leave_initial_state_isolated ... ok
+test projection::tests::project_card_without_cold_start_section ... ok
+test projection::tests::project_includes_cold_start_when_active ... ok
+test projection::tests::project_omits_cold_start_without_diagnostic ... ok
+test projection::tests::project_unresolved_emits_diagnostic_but_keeps_scope ... ok
+test session::tests::active_to_prewarm_is_unsupported ... ok
+test session::tests::after_turns_facts_report_exact_turns ... ok
+test projection::tests::include_when_active ... ok
+test projection::tests::manual_retired_omits ... ok
+test session::tests::back_to_back_completions_without_user_input_each_advance_one ... ok
+test session::tests::an_attempt_cannot_be_finalized_twice ... ok
+test session::tests::begin_while_active_is_output_already_active ... ok
+test session::tests::binding_twice_is_duplicate_binding ... ok
+test session::tests::branch_from_foreign_snapshot_is_parent_mismatch ... ok
+test session::tests::after_turns_zero_is_valid_and_fact_level_immediately_expired ... ok
+test session::tests::branch_inherits_point_state_and_diverges ... ok
+test session::tests::branch_rejects_ledger_with_unknown_owner ... ok
+test session::tests::branch_rejects_self_inconsistent_manual_snapshot ... ok
+test session::tests::complete_advances_and_returns_to_idle ... ok
+test session::tests::continue_after_failure_mints_new_id_and_keeps_prior_record ... ok
+test session::tests::continuous_recording_cursor_start_and_stop ... ok
+test session::tests::distinct_sessions_get_distinct_ids_but_may_share_display_name ... ok
+test session::tests::failed_interrupted_stopped_do_not_advance_but_are_recorded ... ok
+test session::tests::manual_facts_report_state ... ok
+test session::tests::manual_ops_on_non_manual_mode_are_rejected ... ok
+test session::tests::narrator_cannot_own_an_output_no_binding_exists ... ok
+test session::tests::new_session_starts_in_prewarm_with_generated_id ... ok
+test session::tests::operations_on_unbound_character_report_not_bound ... ok
+test session::tests::per_character_turns_advance_independently_a_b_a ... ok
+test session::tests::reactivating_an_active_binding_is_typed_error ... ok
+test session::tests::retire_then_reactivate_preserves_turns_mode_and_phase ... ok
+test session::tests::retiring_an_already_retired_binding_is_typed_error ... ok
+test session::tests::start_transitions_prewarm_to_active_without_advancing_turns ... ok
+test session::tests::system_failure_and_user_stop_are_distinct_reasons_with_zero_count ... ok
+test session::tests::terminal_call_while_idle_is_no_active_output ... ok
+test session::tests::begin_output_in_prewarm_is_invalid_phase ... ok
+test session::tests::unsupported_producers_report_unknown_never_false ... ok
+test session::tests::wrong_id_is_mismatch_and_leaves_state_untouched ... ok
+test tests::dispatch_hello ... ok
+test tests::dispatch_no_args_shows_help ... ok
+test tests::dispatch_parse_surfaces_clear_error_on_bad_json ... ok
+test tests::dispatch_unknown_command_errors ... ok
+test tests::dispatch_version ... ok
+test tests::parse_malformed_json_errors ... ok
+test tests::parse_valid_fixture ... ok
+test tests::version_is_non_empty ... ok
+test turn_render::tests::after_turns_passes_the_count_through_unchanged ... ok
+test turn_render::tests::after_turns_zero_maps_to_zero ... ok
+test turn_render::tests::custom_maps_to_custom_never_faked ... ok
+test turn_render::tests::first_memory_unknown_maps_to_none_never_some ... ok
+test turn_render::tests::leave_initial_unknown_maps_to_none_never_some ... ok
+test turn_render::tests::manual_active_maps_to_manual_active ... ok
+test turn_render::tests::manual_retired_maps_to_manual_retired ... ok
+test session::tests::branch_preserves_the_attempt_ledger_that_explains_turns ... ok
+
+test result: ok. 72 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/character_card.rs (target/debug/deps/character_card-f2c58ce299dfdbe0)
+
+running 9 tests
+test disabled_fixture_keeps_required_expiry_policy ... ok
+test empty_fixture_reserves_without_faking ... ok
+test disabled_matches_golden ... ok
+test empty_matches_golden ... ok
+test disabled_roundtrips ... ok
+test empty_roundtrips ... ok
+test enabled_roundtrips ... ok
+test enabled_fixture_parses ... ok
+test enabled_matches_golden ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cold_start.rs (target/debug/deps/cold_start-b8246a2e3a431b74)
+
+running 10 tests
+test cold_start_annotation_matches_golden ... ok
+test cold_start_ordered_matches_golden ... ok
+test cold_start_sits_between_core_and_memory ... ok
+test cold_start_slot_and_axes_are_static ... ok
+test cold_start_rendered_matches_golden ... ok
+test legacy_empty_projection_deserializes_to_defaults ... ok
+test legacy_empty_projection_is_skipped_by_composer ... ok
+test projected_card_flows_into_composer_with_cold_start ... ok
+test projected_card_omits_cold_start_when_expired ... ok
+test unresolved_policy_propagates_diagnostic_without_blocking ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/composer_ordering.rs (target/debug/deps/composer_ordering-76f41bedf4c5887a)
+
+running 10 tests
+test conflicting_annotation_fails_fast ... ok
+test current_user_input_is_included_at_tail ... ok
+test current_user_input_text_is_copied_verbatim ... ok
+test empty_annotation_matches_golden ... ok
+test empty_and_reserved_placeholders_are_skipped ... ok
+test empty_ordered_matches_golden ... ok
+test minimal_annotation_matches_golden ... ok
+test minimal_fixture_parses_with_generation_policy ... ok
+test minimal_ordered_matches_golden ... ok
+test ordering_is_deterministic ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/golden.rs (target/debug/deps/golden-d2c45fb662ef27d9)
+
+running 1 test
+test rendered_fixture_matches_golden ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/memory.rs (target/debug/deps/memory-bcf18dc4b48fd8e9)
+
+running 38 tests
+test add_revision_appends_to_head_and_extends_lineage ... ok
+test accepted_gate_replay_yields_no_new_memory_or_notification ... ok
+test accepted_gate_decision_promotes_and_links_memory ... ok
+test all_change_event_variants_carry_repository_derived_scope ... ok
+test authority_combinations_are_validated ... ok
+test changes_since_cursor_is_monotonic_and_replayable ... ok
+test content_body_is_preserved_verbatim ... ok
+test force_write_accepts_explicit_intent_confirmed ... ok
+test different_characters_in_same_session_are_isolated ... ok
+test completed_turn_trigger_maps_to_source_ref ... ok
+test force_write_affects_only_its_explicit_scope ... ok
+test force_write_creates_active_memory_with_user_authority ... ok
+test force_write_rejects_lazy_authority_without_mutation ... ok
+test force_write_is_idempotent_and_conflicts_on_divergent_request ... ok
+test insert_proposal_rejects_empty_body_as_unstorable ... ok
+test insert_proposal_rejects_unknown_and_unauthorized_sources ... ok
+test memory_status_transitions_are_guarded ... ok
+test multi_target_force_write_yields_independent_memories ... ok
+test memory_serializes_with_nested_scope_shape ... ok
+test new_session_scope_inherits_no_memory ... ok
+test notifications_carry_scope ... ok
+test old_character_id_only_json_fails_deserialization ... ok
+test promote_after_reject_is_invalid_transition ... ok
+test promote_is_idempotent_and_replays_result ... ok
+test proposal_promotion_preserves_scope ... ok
+test reads_return_owned_snapshots ... ok
+test record_batch_conflict_on_divergent_request ... ok
+test record_batch_is_idempotent_on_identical_request ... ok
+test rejected_gate_decision_records_audit_without_memory ... ok
+test repeated_rollback_distinguishes_archive_labels ... ok
+test records_round_trip_through_serde_json ... ok
+test rollback_to_unknown_revision_is_invalid_target ... ok
+test rollback_preserves_immutable_id_and_reuses_label ... ok
+test same_character_in_different_sessions_is_isolated ... ok
+test same_idempotency_key_with_different_character_conflicts ... ok
+test same_idempotency_key_with_different_session_conflicts ... ok
+test same_text_distinct_keys_and_scopes_create_independent_memories ... ok
+test source_ref_session_does_not_override_target_scope ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/rendered_input.rs (target/debug/deps/rendered_input-ef11744f03cdf55c)
+
+running 8 tests
+test current_user_input_segment_text_is_verbatim ... ok
+test current_user_input_is_own_segment ... ok
+test labels_equal_render_node_paths ... ok
+test empty_rendered_matches_golden ... ok
+test rendering_is_deterministic ... ok
+test minimal_rendered_matches_golden ... ok
+test rendered_input_roundtrips ... ok
+test segment_order_matches_ordered_nodes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/runtime_input.rs (target/debug/deps/runtime_input-5a35bc233afb6327)
+
+running 6 tests
+test current_user_input_axes_are_fixed_at_type_level ... ok
+test minimal_fixture_parses ... ok
+test minimal_axis_report_matches_golden ... ok
+test placeholders_are_reserved_not_faked ... ok
+test minimal_roundtrips ... ok
+test placeholders_roundtrip ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/session_kernel.rs (target/debug/deps/session_kernel-4ef1a33083b43338)
+
+running 9 tests
+test branch_via_public_api_inherits_and_diverges ... ok
+test attempt_record_round_trips_through_json ... ok
+test character_binding_round_trips_through_json ... ok
+test end_to_end_binding_turn_and_cold_start_facts ... ok
+test character_id_is_derived_from_the_card_key ... ok
+test manual_retire_reactivate_via_public_api ... ok
+test failed_output_preserves_ledger_without_advancing_turn ... ok
+test unbound_character_is_typed_error_across_the_api ... ok
+test snapshot_round_trips_through_json ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/smoke_parse.rs (target/debug/deps/smoke_parse-1e7ecbbe1925048b)
+
+running 2 tests
+test parses_bundled_fixture ... ok
+test roundtrips_through_json ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/turn_render.rs (target/debug/deps/turn_render-025eddc5bf145b20)
+
+running 10 tests
+test card_identity_mismatch_is_rejected ... ok
+test active_include_places_the_cold_start_segment ... ok
+test frozen_mode_versus_drifted_card_is_soft_invalid_configuration ... ok
+test omit_expired_drops_cold_start_without_diagnostics ... ok
+test identical_inputs_render_identically ... ok
+test successful_render_advances_no_turn ... ok
+test unbound_character_is_rejected ... ok
+test per_character_isolation_and_diagnostic_attribution ... ok
+test unresolved_missing_runtime_fact_degrades_softly ... ok
+test prewarm_is_rejected_without_projection_or_mutation ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/haremcore_retrieval-b71b6440eeb40f18)
+
+running 60 tests
+test embedding::contract_v2::freeze_tests::frozen_canonical_byte_length ... ok
+test embedding::contract_v2::freeze_tests::frozen_contract_id_v2_matches ... ok
+test embedding::contract_v2::freeze_tests::frozen_preprocessing_id_matches ... ok
+test embedding::contract_v2::freeze_tests::derivation_is_deterministic ... ok
+test embedding::contract_v2::freeze_tests::storage_sees_an_opaque_hex_scalar ... ok
+test embedding::metadata::freeze_tests::frozen_artifact_fingerprint_matches ... ok
+test embedding::contract_v2::freeze_tests::v1_and_v2_preimages_cannot_collide ... ok
+test embedding::metadata::freeze_tests::frozen_config_id_matches ... ok
+test embedding::metadata::freeze_tests::frozen_contract_id_matches ... ok
+test embedding::pooling::tests::l2_normalize_leaves_zero_vector_untouched ... ok
+test embedding::pooling::tests::l2_normalize_yields_unit_rows ... ok
+test embedding::pooling::tests::mean_pool_averages_unmasked_tokens ... ok
+test embedding::pooling::tests::mean_pool_ignores_padding ... ok
+test embedding::pooling::tests::mean_pool_is_batch_size_invariant ... ok
+test embedding::pooling::tests::pool_normalize_validate_end_to_end ... ok
+test embedding::pooling::tests::shape_mismatch_is_rejected ... ok
+test embedding::pooling::tests::split_validated_rejects_non_finite ... ok
+test embedding::pooling::tests::split_validated_rejects_wrong_dimension ... ok
+test embedding::pooling::tests::zero_mask_row_is_an_error ... ok
+test mapping::payload::tests::decode_rejects_bad_domain_tag ... ok
+test mapping::payload::tests::decode_rejects_contract_mismatch ... ok
+test mapping::payload::tests::decode_rejects_dimension_mismatch ... ok
+test mapping::payload::tests::decode_rejects_non_finite_element ... ok
+test mapping::payload::tests::decode_rejects_tampered_body ... ok
+test mapping::payload::tests::decode_rejects_tampered_checksum ... ok
+test mapping::payload::tests::decode_rejects_too_short ... ok
+test mapping::payload::tests::decode_rejects_trailing_bytes ... ok
+test mapping::payload::tests::decode_rejects_truncated_vector ... ok
+test mapping::payload::tests::empty_vector_roundtrips ... ok
+test mapping::payload::tests::decode_rejects_unknown_layout_version ... ok
+test mapping::payload::tests::encode_rejects_length_dimension_mismatch ... ok
+test mapping::payload::tests::encode_rejects_non_finite ... ok
+test mapping::payload::tests::golden_payload_dim4 ... ok
+test mapping::payload::tests::payload_bytes_do_not_contain_ownership_fixtures ... ok
+test mapping::payload::tests::roundtrip_preserves_identity_and_vector ... ok
+test mapping::payload_store::tests::cleanup_message_never_claims_memories_are_deleted ... ok
+test mapping::payload::tests::trailing_checksum_matches_payload_body ... ok
+test mapping::payload_store::tests::every_error_variant_maps_to_the_same_calm_sentence ... ok
+test mapping::payload_store::tests::payload_missing_is_distinct_from_every_other_variant ... ok
+test mapping::payload::tests::golden_payload_dim384 ... ok
+test mapping::payload_store::tests::store_trait_is_object_safe ... ok
+test mapping::payload_store::tests::shard_components_are_a_deterministic_two_level_prefix ... ok
+test mapping::payload_store::tests::user_facing_message_uses_no_internal_terms ... ok
+test mapping::tests::contract_change_changes_vector_key ... ok
+test mapping::tests::golden_content_sha256 ... ok
+test mapping::tests::different_revision_yields_different_mapping_key ... ok
+test mapping::tests::new_derives_key_from_revision_and_contract ... ok
+test mapping::tests::payload_identity_is_minimal_immutable_subset ... ok
+test mapping::tests::semantic_mapping_exposes_minimal_persisted_contract ... ok
+test mapping::tests::stale_is_an_outcome_not_an_error ... ok
+test mapping::tests::store_error_display_is_stable ... ok
+test mapping::tests::store_error_variants_are_programmatically_distinct ... ok
+test mapping::tests::store_trait_is_object_safe ... ok
+test mapping::vector_key::tests::changing_contract_changes_the_key ... ok
+test mapping::vector_key::tests::changing_revision_changes_the_key ... ok
+test mapping::vector_key::tests::from_hex_rejects_malformed ... ok
+test mapping::vector_key::tests::derivation_is_deterministic ... ok
+test mapping::vector_key::tests::golden_vector_key_hex ... ok
+test mapping::vector_key::tests::hex_roundtrips_through_bytes ... ok
+test mapping::vector_key::tests::length_prefix_prevents_boundary_collision ... ok
+
+test result: ok. 60 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/alpha_integration.rs (target/debug/deps/alpha_integration-68bf36d4ff6ff07e)
+
+running 3 tests
+test authority_race_r1_is_never_injected ... ok
+test healthy_alpha_reports_three_views_and_injects_hybrid ... ok
+test semantic_fault_keeps_lexical_and_keeps_rendering ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests/authority_gate.rs (target/debug/deps/authority_gate-bfd650ec8e9592ee)
+
+running 5 tests
+test deprecated_or_missing_candidate_is_omitted ... ok
+test changed_head_r1_to_r2_is_never_injected ... ok
+test read2_failure_is_reported_not_silently_dropped ... ok
+test scope_mismatch_is_an_integrity_failure ... ok
+test unchanged_head_is_authorized_with_read2_body ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/contract_v2_identity.rs (target/debug/deps/contract_v2_identity-fe60a9984792d0d6)
+
+running 11 tests
+test a_test_only_contract_still_refuses_an_empty_fingerprint ... ok
+test an_arbitrary_runtime_profile_is_rejected_at_construction ... ok
+test a_zero_dimension_or_empty_identity_field_is_refused ... ok
+test a_model_switch_moves_the_storage_path_instead_of_colliding_with_it ... ok
+test irrelevant_runtime_environment_changes_do_not_invalidate_cached_vectors ... ok
+test compatible_implementations_can_intentionally_share_a_compatibility_identity ... ok
+test stub_cannot_share_a_production_contract_id ... ok
+test the_storage_contract_id_is_an_opaque_canonical_scalar ... ok
+test unverified_implementations_cannot_accidentally_share_a_compatibility_identity ... ok
+test the_two_class_like_fields_can_never_disagree ... ok
+test materially_different_model_contracts_produce_different_contract_ids ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/degradation_matrix.rs (target/debug/deps/degradation_matrix-3a923c2e00c9d61a)
+
+running 9 tests
+test artifact_unavailable_degrades_to_backend_unavailable ... ok
+test document_embed_failure_degrades_to_invalid_output ... ok
+test healthy_stub_produces_a_universe ... ok
+test non_finite_degrades_to_invalid_output ... ok
+test output_count_mismatch_degrades_to_invalid_output ... ok
+test runtime_init_degrades_to_backend_unavailable ... ok
+test wrong_dimension_degrades_to_contract_mismatch ... ok
+test query_embed_failure_degrades_to_invalid_output ... ok
+test diagnostics_never_expose_backend_detail ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/embedding_metadata.rs (target/debug/deps/embedding_metadata-958dee0a5aa06448)
+
+running 8 tests
+test backend_options_order_does_not_affect_config_id ... ok
+test artifact_fingerprint_is_order_independent ... ok
+test canonical_bytes_match_golden ... ok
+test config_id_matches_golden ... ok
+test changing_any_field_changes_config_id ... ok
+test metadata_constructor_derives_config_id ... ok
+test stub_artifact_fingerprint_is_content_based_and_stable ... ok
+test contract_compat_ignores_backend_kind_but_requires_identity_tuple ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/evaluation_real.rs (target/debug/deps/evaluation_real-1d1785c55a4b127c)
+
+running 2 tests
+test real_model_eval_e5_small_or_skip ... ok
+test stub_eval_runs_proposed_baseline_structurally ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/head_source_parity.rs (target/debug/deps/head_source_parity-3d93aea6aad5f5e3)
+
+running 3 tests
+test empty_scope_reads_no_heads_on_both ... ok
+test active_heads_parity_scope_bound_and_ordered ... ok
+test cross_session_isolation_parity ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/integration.rs (target/debug/deps/integration-943af30b1389657c)
+
+running 4 tests
+test no_match_renders_identically_to_candidate_free_binding ... ok
+test matched_memory_is_projected_and_injected ... ok
+test complete_matched_set_injects_every_match_in_order ... ok
+test empty_scope_is_a_normal_no_match ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests/lexical_unit.rs (target/debug/deps/lexical_unit-364683120e53df36)
+
+running 9 tests
+test empty_query_matches_nothing_without_error ... ok
+test case_is_folded_for_latin ... ok
+test containment_is_query_coverage_not_document_length ... ok
+test grams_never_cross_a_separator ... ok
+test multi_character_query_uses_bigrams ... ok
+test no_shared_bigram_is_no_match ... ok
+test score_desc_orders_higher_coverage_first_via_integer_math ... ok
+test single_character_query_uses_unigram_fallback ... ok
+test whitespace_and_punctuation_only_query_is_unmatchable ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/mapping_store_contract.rs (target/debug/deps/mapping_store_contract-333912bbb68b77d6)
+
+running 4 tests
+test sqlite_backend_satisfies_the_contract_generically ... ok
+test consumers_can_distinguish_stale_from_a_missing_revision ... ok
+test applied_state_is_idempotent_and_immutable ... ok
+test contract_is_usable_as_a_trait_object ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/provisional_order.rs (target/debug/deps/provisional_order-bbd71de76fcda6bd)
+
+running 1 test
+test provisional_order_groups_both_then_semantic_then_lexical ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/semantic_core.rs (target/debug/deps/semantic_core-4bd709175be0e5c2)
+
+running 5 tests
+test embedding_is_batch_size_invariant ... ok
+test cosine_is_finite_and_bounded ... ok
+test matching_doc_outranks_disjoint_doc ... ok
+test identical_docs_tie_break_by_seq_then_memory ... ok
+test ranked_universe_is_complete_and_deterministic ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/suite_eval.rs (target/debug/deps/suite_eval-5c5a86b8e02225c7)
+
+running 2 tests
+test suite_real_model_run_or_skip ... ok
+test suite_structural_run_with_stub_or_skip ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/haremcore_store-7f69b5f6e6966088)
+
+running 5 tests
+test payload::tests::absolute_paths_are_normalized_without_touching_the_filesystem ... ok
+test payload::tests::relative_paths_resolve_against_the_working_directory_once ... ok
+test payload::tests::companion_root_is_a_deterministic_sibling_of_the_database_file ... ok
+test payload::tests::parent_components_never_climb_above_the_root ... ok
+test payload::tests::reserved_directory_names_can_never_be_mistaken_for_a_shard ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/backend_neutrality.rs (target/debug/deps/backend_neutrality-3559c8d796b63c64)
+
+running 2 tests
+test the_matcher_would_actually_catch_a_violation ... ok
+test the_storage_production_code_names_no_embedding_backend ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/contract_coexistence.rs (target/debug/deps/contract_coexistence-4aaac413bdfbbd9d)
+
+running 2 tests
+test old_and_new_model_data_coexist_with_no_schema_change_and_no_content_change ... ok
+test cleaning_up_a_verified_old_contract_retires_only_that_contract ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+     Running tests/deletion_ordering.rs (target/debug/deps/deletion_ordering-fdca55fd4194c10f)
+
+running 3 tests
+test deletion_waits_for_an_active_related_operation ... ok
+test the_database_reference_is_removed_before_the_file ... ok
+test deletion_removes_both_the_database_reference_and_the_file ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+     Running tests/parity.rs (target/debug/deps/parity-c3a369f53e69772d)
+
+running 15 tests
+test empty_content_is_unstorable ... ok
+test changes_cursor_advances_and_drains ... ok
+test batch_idempotency_replay_and_conflict ... ok
+test force_write_reads_back_within_scope ... ok
+test different_characters_same_session_are_isolated ... ok
+test all_six_change_events_carry_repository_derived_scope ... ok
+test apply_gate_decision_routes_promote_and_reject ... ok
+test force_write_idempotency_conflicts_on_scope ... ok
+test lazy_force_write_is_rejected ... ok
+test lifecycle_transitions_and_guards ... ok
+test proposal_promotion_preserves_scope_and_is_idempotent ... ok
+test unknown_ids_are_typed_errors ... ok
+test source_session_does_not_override_target_scope ... ok
+test same_character_different_sessions_are_isolated ... ok
+test revisions_and_rollback ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/path_binding.rs (target/debug/deps/path_binding-9794eaf2318e04f4)
+
+running 3 tests
+test relocating_the_pair_together_is_repaired_because_it_is_unambiguous ... ok
+test the_binding_gate_refuses_an_ambiguous_companion_directory ... ok
+test a_later_chdir_cannot_separate_the_database_from_its_companion_storage ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/payload_publication.rs (target/debug/deps/payload_publication-5110bcc5ccdca4c0)
+
+running 8 tests
+test the_user_facing_conflict_message_names_nothing_internal ... ok
+test a_published_payload_round_trips_through_the_frozen_codec ... ok
+test absent_payloads_are_reported_absent_without_creating_anything ... ok
+test publication_lands_on_the_deterministic_two_level_shard_path ... ok
+test a_mapping_without_its_file_reports_the_missing_state_and_nothing_worse ... ok
+test conflicting_content_preserves_the_published_result_and_isolates_the_incoming_one ... ok
+test a_payload_that_cannot_be_published_never_commits_a_mapping ... ok
+test republishing_identical_content_rewrites_nothing ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running tests/sqlite_mapping.rs (target/debug/deps/sqlite_mapping-920db044019a09ce)
+
+running 27 tests
+test get_does_not_silently_repair_a_tampered_vector_key ... ok
+test absent_mapping_reads_as_none ... ok
+test delete_is_idempotent_and_scoped_to_one_contract ... ok
+test different_dimension_is_conflict_and_preserves_the_original_row ... ok
+test a_second_connection_sees_committed_mappings_and_still_classifies_them ... ok
+test backup_preserves_mappings_and_they_read_back_from_the_copy ... ok
+test get_never_reports_a_corrupt_row_as_absent ... ok
+test identical_row_is_applied_with_no_physical_write ... ok
+test incoming_hash_not_bound_to_authoritative_body_is_invariant_violation ... ok
+test insert_then_read_roundtrips_the_frozen_contract ... ok
+test missing_revision_is_revision_not_found ... ok
+test mapping_state_survives_reopen ... ok
+test missing_revision_and_stale_are_not_interchangeable ... ok
+test revision_with_dangling_memory_is_not_revision_not_found ... ok
+test none_head_backfills_a_historical_revision ... ok
+test none_head_still_enforces_every_other_validation ... ok
+test malformed_stored_fields_are_reported_as_corruption ... ok
+test stale_head_returns_stale_outcome_without_writing ... ok
+test same_revision_under_two_contracts_coexists ... ok
+test vector_key_owned_by_another_identity_is_conflict_not_backend ... ok
+test stored_hash_disagreeing_with_immutable_body_is_corruption_not_conflict ... ok
+test wrong_storage_class_on_write_is_corruption_not_conflict ... ok
+test wrong_storage_class_on_read_is_corruption_not_backend ... ok
+test expected_head_must_equal_the_mapping_revision ... ok
+test concurrent_writers_are_serialized_rather_than_failing_busy ... ok
+test head_moved_by_another_connection_mid_flight_is_stale ... ok
+test head_restored_by_another_connection_mid_flight_is_applied ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+
+     Running tests/sqlite_persistence.rs (target/debug/deps/sqlite_persistence-c1643428bd3dc577)
+
+running 14 tests
+test on_disk_schema_version_is_current ... ok
+test memory_serializes_with_nested_scope_shape ... ok
+test notifications_carry_scope ... ok
+test committed_state_survives_reopen ... ok
+test backup_preserves_the_whole_store ... ok
+test schema_v2::fresh_database_has_unique_key_foreign_key_and_strict_table ... ok
+test schema_v2::failed_v1_to_v2_migration_rolls_back_version_and_table ... ok
+test ids_do_not_collide_across_restart ... ok
+test schema_v2::existing_v1_migrates_to_v2_preserves_data_and_reopen_is_idempotent ... ok
+test schema_v2::unsupported_future_version_is_rejected ... ok
+test proposal_and_promotion_survive_reopen ... ok
+test schema_v2::hash_dimension_and_relational_constraints_are_enforced ... ok
+test schema_v2::lowercase_hex_constraints_accept_canonical_and_reject_malformed_values ... ok
+test schema_v2::fresh_database_initializes_to_v2_and_has_expected_schema ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+
+   Doc-tests haremcore_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests haremcore_retrieval
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests haremcore_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+GATE5-test-OK
+   Compiling haremcore_retrieval v0.0.0 (/home/surfacepro7/Project/Haremcore/crates/haremcore_retrieval)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.42s
+  Executable unittests src/lib.rs (target/debug/deps/haremcore_retrieval-48a214f9af683d66)
+  Executable tests/alpha_integration.rs (target/debug/deps/alpha_integration-89ac5ec78f83ebde)
+  Executable tests/authority_gate.rs (target/debug/deps/authority_gate-15305490f74b6ff9)
+  Executable tests/contract_v2_identity.rs (target/debug/deps/contract_v2_identity-a8bd2e37b645a5cf)
+  Executable tests/degradation_matrix.rs (target/debug/deps/degradation_matrix-322f527d7cc88363)
+  Executable tests/embedding_metadata.rs (target/debug/deps/embedding_metadata-2b6c3cb8b152d1e3)
+  Executable tests/evaluation_real.rs (target/debug/deps/evaluation_real-afb3f82153b060a8)
+  Executable tests/head_source_parity.rs (target/debug/deps/head_source_parity-5b2008dbb03c2e6c)
+  Executable tests/integration.rs (target/debug/deps/integration-93574a93c3eca3c2)
+  Executable tests/lexical_unit.rs (target/debug/deps/lexical_unit-791b301bb645d337)
+  Executable tests/mapping_store_contract.rs (target/debug/deps/mapping_store_contract-abfa6bdc6268ce0d)
+  Executable tests/provisional_order.rs (target/debug/deps/provisional_order-47806b2442b8dc8b)
+  Executable tests/semantic_core.rs (target/debug/deps/semantic_core-ef02d41315d9caf5)
+  Executable tests/suite_eval.rs (target/debug/deps/suite_eval-d0b99c729d847d67)
+GATE6-no-run-OK

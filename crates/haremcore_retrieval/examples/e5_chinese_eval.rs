@@ -349,7 +349,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let b = OnnxE5SmallBackend::from_env().map_err(|e| format!("backend load failed: {e:?}"))?;
+    let b = OnnxE5SmallBackend::shared_from_env()
+        .map_err(|e| format!("singleton load failed: {e:?}"))?;
     println!(
         "\n-- discovered model I/O contract --\n{}",
         b.inspect_io().describe()

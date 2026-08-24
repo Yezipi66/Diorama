@@ -536,8 +536,8 @@ fn suite_real_model_run_or_skip() {
             return;
         }
 
-        let backend = OnnxE5SmallBackend::from_env()
+        let backend = OnnxE5SmallBackend::shared_from_env()
             .expect("model dir configured but backend failed to load");
-        run_suite(&backend, &suite, "e5-small-real");
+        run_suite(&*backend, &suite, "e5-small-real");
     }
 }

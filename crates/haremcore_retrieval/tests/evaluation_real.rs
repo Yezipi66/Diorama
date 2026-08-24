@@ -56,10 +56,10 @@ fn real_model_eval_e5_small_or_skip() {
         let have_runtime = std::env::var(ONNXRUNTIME_DYLIB_ENV).is_ok();
         match (have_model, have_runtime) {
             (true, true) => {
-                let backend = OnnxE5SmallBackend::from_env()
-                    .expect("model dir configured but backend failed to load");
+                let backend = OnnxE5SmallBackend::shared_from_env()
+                    .expect("model dir configured but singleton failed to load");
                 for fixture in proposed_baseline() {
-                    let ev = run_fixture(&backend, &fixture).expect("real-model eval runs");
+                    let ev = run_fixture(backend, &fixture).expect("real-model eval runs");
                     // Record automatic ranking evidence; adequacy is Owner-judged (C-3).
                     println!(
                         "EVIDENCE fixture={} model={} dim={} sep={:?} sem_order={:?}",
