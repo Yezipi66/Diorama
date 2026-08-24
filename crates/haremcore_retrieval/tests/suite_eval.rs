@@ -538,6 +538,9 @@ fn suite_real_model_run_or_skip() {
 
         let backend = OnnxE5SmallBackend::shared_from_env()
             .expect("model dir configured but backend failed to load");
-        run_suite(&*backend, &suite, "e5-small-real");
+        // `backend` is already `&'static OnnxE5SmallBackend`; `&*backend` would
+        // reborrow a reference for nothing (clippy::borrow_deref_ref). It is a
+        // leftover from when `from_env()` handed back an owned value.
+        run_suite(backend, &suite, "e5-small-real");
     }
 }

@@ -1,0 +1,20 @@
+=========== B6C2C SINGLETON REFINEMENT — local pre-delivery ===========
+DATE=2026-08-24 13:37:02 CST
+HEAD=100c7eb
+BRANCH=b6c2-beta-persistence-slice2-planning
+MUTATED=crates/haremcore_retrieval/src/embedding/real/onnx.rs (92 lines diff vs HEAD)
+
+--- cargo fmt --all -- --check ---
+FMT_RC=0
+
+--- cargo build -p haremcore_retrieval --features semantic-onnx --tests ---
+   Compiling haremcore_retrieval v0.0.0 (/home/surfacepro7/Project/Haremcore/crates/haremcore_retrieval)
+   Compiling haremcore_store v0.0.0 (/home/surfacepro7/Project/Haremcore/crates/haremcore_store)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.93s
+BUILD_RC=0
+
+--- cargo test -p haremcore_retrieval --features semantic-onnx --no-run ---
+  Executable tests/semantic_core.rs (target/debug/deps/semantic_core-ef02d41315d9caf5)
+  Executable tests/singleton_identity_guard.rs (target/debug/deps/singleton_identity_guard-2fa884f5ed3b261d)
+  Executable tests/suite_eval.rs (target/debug/deps/suite_eval-d0b99c729d847d67)
+NORUN_RC=0

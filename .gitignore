@@ -22,3 +22,5 @@ models/**
 # Python venvs used by local eval harnesses
 .venv-emb/
 .venv/
+*.pre_b6c2*.bak
+*.orig
