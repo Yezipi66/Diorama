@@ -24,3 +24,9 @@ models/**
 .venv/
 *.pre_b6c2*.bak
 *.orig
+
+# Python bytecode from the local eval harnesses under scripts/bench/.
+# NOTE: harness *outputs* need no rule here — run_bench.sh / run_lab.sh write
+# everything under $ROOT/target/{model_bench,retrieval_lab}, already covered
+# by the `/target` rule at the top of this file.
+__pycache__/
