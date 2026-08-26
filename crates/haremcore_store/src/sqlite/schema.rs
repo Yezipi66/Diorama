@@ -5,8 +5,9 @@ use rusqlite::Connection;
 use super::StoreError;
 
 /// The current on-disk schema version. `0` = empty database, `1` = initial B6b
-/// Character Memory schema, `2` = additive semantic mapping metadata table.
-pub const SCHEMA_VERSION: i64 = 2;
+/// Character Memory schema, `2` = additive semantic mapping metadata table,
+/// `3` = additive retrieval category anchors on content-bearing rows.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -117,20 +118,46 @@ CREATE TABLE semantic_mappings (
 ) STRICT;
 ";
 
+/// Additive v3 schema: retrieval **category anchors** on the two content-bearing
+/// tables.
+///
+/// Anchors are stored space-delimited (`"体质 眷属"`), which is legal because a
+/// category may not itself contain whitespace — the domain type rejects that,
+/// so the encoding is unambiguous without JSON. The empty string means "no
+/// categories", and that is a *real* value, not a null: an unsure writer is
+/// required to assign none, since a wrong category measured worse than no
+/// category at all.
+///
+/// `DEFAULT ''` is what makes this migration free: every pre-existing row
+/// becomes "no categories" with no backfill pass and no rewrite, and because an
+/// empty anchor prefix is the empty string, those rows also embed
+/// byte-identically to how they did before this column existed.
+///
+/// `STRICT` tables accept only `TEXT/INTEGER/REAL/BLOB/ANY`, hence `TEXT`.
+const SCHEMA_V3: &str = "\
+ALTER TABLE proposals ADD COLUMN content_categories TEXT NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN content_categories TEXT NOT NULL DEFAULT '';
+";
+
 /// Ensure the connection's database is migrated to [`SCHEMA_VERSION`].
 ///
-/// Supported paths are `0 -> 2`, `1 -> 2`, and `2 -> 2` (no-op). A fresh
-/// database applies v1 and v2 inside one transaction and is stamped as v2 only
-/// after both stages succeed. Existing v1 databases apply only the additive v2
-/// stage. Any other version is unsupported (no downgrade/legacy support, D4).
+/// Supported paths are `0 -> 3`, `1 -> 3`, `2 -> 3`, and `3 -> 3` (no-op). Stages
+/// are applied **cumulatively** inside one transaction and `user_version` is
+/// stamped only after every stage succeeds, so an interrupted migration leaves
+/// the database at its previous version rather than half-upgraded. Any other
+/// version is unsupported (no downgrade/legacy support, D4).
 pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     let current: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
 
+    // Ranges are expressed against `SCHEMA_VERSION` rather than a literal
+    // `0..=2`: adding a v4 must mean appending one stage below, never editing
+    // these match arms. A literal here would silently exclude v3 databases from
+    // the upgrade path the day `SCHEMA_VERSION` becomes 4.
     match current {
         v if v == SCHEMA_VERSION => Ok(()),
-        0 | 1 => {
+        v if (0..SCHEMA_VERSION).contains(&v) => {
             let tx = conn
                 .transaction()
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -139,21 +166,26 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
             match inner {
-                0 => {
-                    tx.execute_batch(SCHEMA_V1)
-                        .map_err(|e| StoreError::Migration(e.to_string()))?;
-                    tx.execute_batch(SCHEMA_V2)
-                        .map_err(|e| StoreError::Migration(e.to_string()))?;
-                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                        .map_err(|e| StoreError::Migration(e.to_string()))?;
-                }
-                1 => {
-                    tx.execute_batch(SCHEMA_V2)
-                        .map_err(|e| StoreError::Migration(e.to_string()))?;
-                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                        .map_err(|e| StoreError::Migration(e.to_string()))?;
-                }
                 v if v == SCHEMA_VERSION => {}
+                inner if (0..SCHEMA_VERSION).contains(&inner) => {
+                    // Cumulative: each stage runs iff the database predates it.
+                    // Adding a v4 later means appending one line here, not
+                    // editing the arms above.
+                    if inner < 1 {
+                        tx.execute_batch(SCHEMA_V1)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 2 {
+                        tx.execute_batch(SCHEMA_V2)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 3 {
+                        tx.execute_batch(SCHEMA_V3)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
+                }
                 other => {
                     return Err(StoreError::Migration(format!(
                         "unsupported on-disk schema version {other}; expected {SCHEMA_VERSION}"

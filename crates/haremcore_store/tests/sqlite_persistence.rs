@@ -107,7 +107,7 @@ fn on_disk_schema_version_is_current() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn memory_serializes_with_nested_scope_shape() {
     assert_eq!(back, record);
 }
 
-mod schema_v2 {
+mod schema_migrations {
     use std::path::Path;
 
     use haremcore_store::{SqliteCharacterMemoryRepository, StoreError, SCHEMA_VERSION};
@@ -248,6 +248,25 @@ INSERT INTO id_counters(kind, value) VALUES
     ('batch', 0), ('proposal', 0), ('memory', 0), ('revision', 0), ('seq', 0);
 ";
 
+    /// A local copy of the production v2 stage, mirroring `SCHEMA_V1` above.
+    /// Held here (rather than exported) so these tests can build a database at
+    /// a historical version that production code no longer creates directly.
+    const SCHEMA_V2: &str = "\
+CREATE TABLE semantic_mappings (
+    revision_id    TEXT    NOT NULL,
+    contract_id    TEXT    NOT NULL,
+    vector_key     TEXT    NOT NULL UNIQUE,
+    content_sha256 BLOB    NOT NULL,
+    dimension      INTEGER NOT NULL,
+    PRIMARY KEY (revision_id, contract_id),
+    FOREIGN KEY (revision_id) REFERENCES revisions(id) ON DELETE RESTRICT,
+    CHECK (length(contract_id) = 64 AND contract_id NOT GLOB '*[^0-9a-f]*'),
+    CHECK (length(vector_key) = 64 AND vector_key NOT GLOB '*[^0-9a-f]*'),
+    CHECK (typeof(content_sha256) = 'blob' AND length(content_sha256) = 32),
+    CHECK (dimension >= 0 AND dimension <= 4294967295)
+) STRICT;
+";
+
     const CONTRACT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const CONTRACT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const KEY_A: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -258,6 +277,18 @@ INSERT INTO id_counters(kind, value) VALUES
     fn user_version(conn: &Connection) -> i64 {
         conn.pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap()
+    }
+
+    fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        names.iter().any(|n| n == column)
     }
 
     fn object_type(conn: &Connection, name: &str) -> Option<String> {
@@ -278,7 +309,11 @@ INSERT INTO id_counters(kind, value) VALUES
         conn
     }
 
-    fn open_v2(path: &Path) -> Connection {
+    /// Opens through the production entry point, so the database lands on
+    /// whatever `SCHEMA_VERSION` currently is. Deliberately not named after a
+    /// version number: it followed v1 -> v2 -> v3 without edits and must keep
+    /// doing so.
+    fn open_current(path: &Path) -> Connection {
         let _repo = SqliteCharacterMemoryRepository::open(path).unwrap();
         let conn = Connection::open(path).unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -294,10 +329,14 @@ INSERT INTO id_counters(kind, value) VALUES
             [],
         )
         .unwrap();
+        // Columns are named explicitly rather than positionally: `ALTER TABLE
+        // ADD COLUMN` appends, so a bare `VALUES (...)` list silently goes stale
+        // — or starts failing — every time the schema grows.
         conn.execute(
-            "INSERT INTO revisions VALUES (
-                'R-1', 'M-1', 1, NULL, NULL, 'body', 1, 1, 'SlashCommand'
-            )",
+            "INSERT INTO revisions
+                (id, memory, effective_label, archive_label, parent,
+                 content_body, content_schema, seq, authority)
+             VALUES ('R-1', 'M-1', 1, NULL, NULL, 'body', 1, 1, 'SlashCommand')",
             [],
         )
         .unwrap();
@@ -320,16 +359,24 @@ INSERT INTO id_counters(kind, value) VALUES
     }
 
     #[test]
-    fn fresh_database_initializes_to_v2_and_has_expected_schema() {
+    fn fresh_database_initializes_to_current_version_and_has_expected_schema() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
-        let conn = open_v2(&path);
+        let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 2);
-        assert_eq!(user_version(&conn), 2);
+        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(user_version(&conn), 3);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),
             Some("table")
+        );
+        assert!(
+            has_column(&conn, "revisions", "content_categories"),
+            "v3 must add the category anchor column to revisions"
+        );
+        assert!(
+            has_column(&conn, "proposals", "content_categories"),
+            "v3 must add the category anchor column to proposals"
         );
 
         let mut stmt = conn
@@ -363,7 +410,7 @@ INSERT INTO id_counters(kind, value) VALUES
     fn fresh_database_has_unique_key_foreign_key_and_strict_table() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
-        let conn = open_v2(&path);
+        let conn = open_current(&path);
 
         let foreign_key = conn
             .query_row("PRAGMA foreign_key_list(semantic_mappings)", [], |row| {
@@ -409,7 +456,7 @@ INSERT INTO id_counters(kind, value) VALUES
     }
 
     #[test]
-    fn existing_v1_migrates_to_v2_preserves_data_and_reopen_is_idempotent() {
+    fn existing_v1_migrates_to_v3_preserves_data_and_reopen_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
         {
@@ -419,28 +466,51 @@ INSERT INTO id_counters(kind, value) VALUES
             assert_eq!(object_type(&conn, "semantic_mappings"), None);
         }
 
-        let conn = open_v2(&path);
-        assert_eq!(user_version(&conn), 2);
-        let body: String = conn
+        let conn = open_current(&path);
+        assert_eq!(user_version(&conn), 3);
+        let (body, categories): (String, String) = conn
             .query_row(
-                "SELECT content_body FROM revisions WHERE id = 'R-1'",
+                "SELECT content_body, content_categories FROM revisions WHERE id = 'R-1'",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
         assert_eq!(body, "body");
+        // The migration must be free: a pre-existing row becomes "no
+        // categories" with no backfill, and because an empty anchor prefix is
+        // the empty string, it also embeds exactly as it did before.
+        assert_eq!(categories, "");
         drop(conn);
 
         drop(SqliteCharacterMemoryRepository::open(&path).unwrap());
         let conn = Connection::open(path).unwrap();
-        assert_eq!(user_version(&conn), 2);
+        assert_eq!(user_version(&conn), 3);
+    }
+
+    #[test]
+    fn existing_v2_migrates_to_v3_additively() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        {
+            // A v2 database: v1 + the semantic mapping table, stamped as 2.
+            let conn = create_v1(&path);
+            insert_revision(&conn);
+            conn.execute_batch(SCHEMA_V2).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            assert!(!has_column(&conn, "revisions", "content_categories"));
+        }
+
+        let conn = open_current(&path);
+        assert_eq!(user_version(&conn), 3);
+        assert!(has_column(&conn, "revisions", "content_categories"));
+        assert!(has_column(&conn, "proposals", "content_categories"));
     }
 
     #[test]
     fn lowercase_hex_constraints_accept_canonical_and_reject_malformed_values() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
-        let conn = open_v2(&path);
+        let conn = open_current(&path);
         insert_revision(&conn);
 
         insert_mapping(&conn, "R-1", CONTRACT_A, KEY_A, &HASH, 0).unwrap();
@@ -466,7 +536,7 @@ INSERT INTO id_counters(kind, value) VALUES
     fn hash_dimension_and_relational_constraints_are_enforced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
-        let conn = open_v2(&path);
+        let conn = open_current(&path);
         insert_revision(&conn);
 
         insert_mapping(&conn, "R-1", CONTRACT_A, KEY_A, &HASH, 0).unwrap();

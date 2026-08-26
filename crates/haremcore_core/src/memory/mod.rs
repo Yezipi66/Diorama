@@ -36,6 +36,7 @@
 
 pub mod authority;
 pub mod batch;
+pub mod category;
 pub mod change;
 pub mod content;
 pub mod error;
@@ -52,6 +53,7 @@ pub mod write;
 
 pub use authority::{RecipientAuthority, WriteAuthority};
 pub use batch::{RawProposal, RecorderBatchInput, RecorderResult};
+pub use category::{Categories, CategoryError, MAX_CATEGORIES};
 pub use change::{ChangeCursor, MemoryChangeEvent};
 pub use content::MemoryContent;
 pub use error::{MemoryError, MemoryResult};

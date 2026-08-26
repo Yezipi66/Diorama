@@ -67,7 +67,10 @@ impl Fixture {
         )
         .unwrap();
         raw.execute(
-            "INSERT INTO revisions VALUES ('R-1', 'M-1', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
+            "INSERT INTO revisions
+                (id, memory, effective_label, archive_label, parent,
+                 content_body, content_schema, seq, authority)
+             VALUES ('R-1', 'M-1', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
             params![BODY_R1],
         )
         .unwrap();

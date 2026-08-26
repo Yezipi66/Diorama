@@ -75,12 +75,18 @@ impl Fixture {
         )
         .unwrap();
         raw.execute(
-            "INSERT INTO revisions VALUES ('R-1', 'M-1', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
+            "INSERT INTO revisions
+                (id, memory, effective_label, archive_label, parent,
+                 content_body, content_schema, seq, authority)
+             VALUES ('R-1', 'M-1', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
             params![BODY_R1],
         )
         .unwrap();
         raw.execute(
-            "INSERT INTO revisions VALUES ('R-2', 'M-1', NULL, 'a', 'R-1', ?1, 1, 2, 'SlashCommand')",
+            "INSERT INTO revisions
+                (id, memory, effective_label, archive_label, parent,
+                 content_body, content_schema, seq, authority)
+             VALUES ('R-2', 'M-1', NULL, 'a', 'R-1', ?1, 1, 2, 'SlashCommand')",
             params![BODY_R2],
         )
         .unwrap();
@@ -409,7 +415,10 @@ fn revision_with_dangling_memory_is_not_revision_not_found() {
     f.raw.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
     f.raw
         .execute(
-            "INSERT INTO revisions VALUES ('R-8', 'M-GONE', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
+            "INSERT INTO revisions
+                (id, memory, effective_label, archive_label, parent,
+                 content_body, content_schema, seq, authority)
+             VALUES ('R-8', 'M-GONE', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
             params![BODY_R1],
         )
         .unwrap();
@@ -648,7 +657,10 @@ fn mapping_state_survives_reopen() {
         )
         .unwrap();
         raw.execute(
-            "INSERT INTO revisions VALUES ('R-1', 'M-1', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
+            "INSERT INTO revisions
+                (id, memory, effective_label, archive_label, parent,
+                 content_body, content_schema, seq, authority)
+             VALUES ('R-1', 'M-1', 1, NULL, NULL, ?1, 1, 1, 'SlashCommand')",
             params![BODY_R1],
         )
         .unwrap();

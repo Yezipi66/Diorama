@@ -43,8 +43,25 @@ use crate::embedding::metadata::{put_str, put_u16};
 /// Fixed domain-separation tag prefixed to every payload encoding.
 pub const PAYLOAD_DOMAIN_TAG: &[u8] = b"HAREMCORE/EMB_PAYLOAD/v1\x00";
 
-/// Candidate first accepted v1 layout. Bump on any post-freeze layout change.
-pub const PAYLOAD_LAYOUT_VERSION: u16 = 1;
+/// Bump on any post-freeze layout change.
+///
+/// `1` = first accepted layout, where `content_sha256` hashed the Revision
+/// `content_body`.
+///
+/// `2` = `content_sha256` hashes the **exact text that was embedded**, i.e.
+/// `MemoryContent::embedding_text()` — the category anchor included. The byte
+/// layout is unchanged; only the meaning of that field moved.
+///
+/// The version still had to change, because the field is an *integrity* check.
+/// Under v1 semantics, re-categorizing a memory would produce a different vector
+/// while leaving `content_sha256` identical, so the check would pass on a vector
+/// that no longer matched its input — silently validating stale data. Hashing
+/// the embedded text restores the invariant that the hash covers exactly what
+/// the vector was computed from.
+///
+/// For an uncategorized memory the two definitions coincide, since an empty
+/// anchor prefix is the empty string.
+pub const PAYLOAD_LAYOUT_VERSION: u16 = 2;
 
 /// Stable `element_type` code for IEEE-754 `f32` (matches the metadata code).
 pub const ELEMENT_TYPE_F32: u16 = 1;
@@ -59,7 +76,13 @@ pub struct VectorPayload {
     pub contract_id: String,
     /// The immutable Revision the embedding was produced from.
     pub revision_id: String,
-    /// SHA-256 of the exact Revision `content_body` this vector embeds.
+    /// SHA-256 of the exact text that was embedded — the assembled
+    /// `MemoryContent::embedding_text()` (category anchor + body), **not** the
+    /// bare `content_body`.
+    ///
+    /// See [`PAYLOAD_LAYOUT_VERSION`] `2` for why this changed: the hash must
+    /// cover exactly the input the vector was computed from, otherwise
+    /// re-categorizing changes the vector without changing the hash.
     pub content_sha256: [u8; 32],
     /// The declared dimension (equals `element_count` and `vector.len()`).
     pub dimension: u32,
@@ -358,13 +381,22 @@ mod tests {
 
     /// Golden bytes over a small fixed vector (no model needed): any layout or
     /// endianness drift changes this digest and fails CI.
+    ///
+    /// ⭐ Re-pinned when `PAYLOAD_LAYOUT_VERSION` went 1 -> 2 (2026-08-26,
+    /// category anchors). The encoded length is unchanged — the version is a
+    /// fixed-width `u16`, so only its value differs, which is exactly what a
+    /// deliberate version bump should look like. A digest that moves *without*
+    /// an accompanying length change AND an accompanying version bump means the
+    /// encoding drifted by accident; do not re-pin in that case.
+    ///
+    ///   old (layout v1): 9afcfdc76c52000614ee59c5cc61eca70cb91d7a819c64ec3502b63a03d1f6eb
     #[test]
     fn golden_payload_dim4() {
         let bytes = encode4();
         assert_eq!(bytes.len(), 197);
         assert_eq!(
             hex_sha256(&bytes),
-            "9afcfdc76c52000614ee59c5cc61eca70cb91d7a819c64ec3502b63a03d1f6eb"
+            "4e6ccd6169d0dfe9788c8883daa954dbe573c1001a7ce43e3d69093821a5044c"
         );
     }
 
@@ -392,6 +424,11 @@ mod tests {
 
     /// Golden bytes at the frozen dimension 384, using the exact IEEE-754 f32 bit
     /// pattern of `1/sqrt(384)` so the pin is independent of `sqrt` rounding.
+    ///
+    /// ⭐ Re-pinned alongside [`golden_payload_dim4`] for
+    /// `PAYLOAD_LAYOUT_VERSION` 1 -> 2; see that test for the re-pinning rule.
+    ///
+    ///   old (layout v1): 4ff29edfb37ba51d8e99911ddba7a5438e2ca36828ad9bf1d0a02294b17c5526
     #[test]
     fn golden_payload_dim384() {
         let val = f32::from_bits(0x3d51_05ec);
@@ -399,7 +436,7 @@ mod tests {
         assert_eq!(bytes.len(), 1717);
         assert_eq!(
             hex_sha256(&bytes),
-            "4ff29edfb37ba51d8e99911ddba7a5438e2ca36828ad9bf1d0a02294b17c5526"
+            "840c1383c39d327a8092a83b25b01379c4851af1c54238b2b356f4220856fcd9"
         );
     }
 

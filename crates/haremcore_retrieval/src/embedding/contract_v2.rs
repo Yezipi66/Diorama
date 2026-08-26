@@ -77,7 +77,39 @@ pub const CONTRACT_SCHEMA_VERSION_V2: u16 = 2;
 pub const PREPROCESSING_V2_DOMAIN_TAG: &[u8] = b"HAREMCORE/EMB_PREPROC/v2\x00";
 
 /// Preprocessing descriptor schema version.
-pub const PREPROCESSING_SCHEMA_VERSION_V2: u16 = 2;
+///
+/// `3` adds [`DOCUMENT_ASSEMBLY_VERSION`] to the canonical encoding, so every
+/// `PreprocessingId` — and therefore every `ContractId` and every `VectorKey` —
+/// changes when document assembly changes.
+pub const PREPROCESSING_SCHEMA_VERSION_V2: u16 = 3;
+
+/// Version of the **document assembly template** — how a stored memory becomes
+/// the string handed to the embedder.
+///
+/// `1` = `MemoryContent::embedding_text()`: `"[类目1 类目2] " + body`, with the
+/// prefix empty when there are no categories.
+///
+/// # Why this is a constant and not a descriptor field
+///
+/// Assembly is a property of *this build*, not of the backend: every adapter,
+/// stub or ONNX, assembles documents the same way. Making it a field would
+/// force every construction site to repeat the same value and would let two
+/// descriptors disagree about something that cannot actually differ.
+///
+/// # Why it must exist at all
+///
+/// `VectorKey` identity is `(revision_id, contract_id)`. Editing the assembly
+/// template changes the embedded text of **every** memory, but if the template
+/// were not part of the contract identity, `VectorKey` would stay byte-identical
+/// and the system would keep serving vectors built from the *old* template —
+/// silently, with no error and no cache miss. Folding this constant into
+/// [`PreprocessingDescriptorV2::canonical_bytes`] makes that failure impossible:
+/// a template change that forgets this bump is caught by the frozen-identity
+/// tests instead of by wrong answers in production.
+///
+/// ⚠ **Bump this whenever `embedding_text()` or `anchor_prefix()` changes** —
+/// including changes to the brackets or the separator.
+pub const DOCUMENT_ASSEMBLY_VERSION: u16 = 1;
 
 /// A typed failure while constructing a v2 contract.
 ///
@@ -330,6 +362,10 @@ impl PreprocessingDescriptorV2 {
         }
         put_u16(&mut buf, self.truncation.code());
         put_u16(&mut buf, self.padding.code());
+        // Appended last so the v2 field order above stays readable as a diff.
+        // This is what binds the category-anchor template into `ContractId` and
+        // therefore into `VectorKey` — see `DOCUMENT_ASSEMBLY_VERSION`.
+        put_u16(&mut buf, DOCUMENT_ASSEMBLY_VERSION);
         buf
     }
 
@@ -751,11 +787,29 @@ mod freeze_tests {
         .expect("frozen production contract must build")
     }
 
+    // ⭐ Re-pinned when category anchors landed (2026-08-26).
+    //
+    // `PREPROCESSING_SCHEMA_VERSION_V2` went 2 -> 3 and `DOCUMENT_ASSEMBLY_VERSION`
+    // was added to `canonical_bytes()`, so both digests below MUST move. That is
+    // the whole point: the assembly template now participates in
+    // `preprocessing_id` -> `ContractIdV2` -> `VectorKey`, which is what forces
+    // vectors built under the old template to be treated as a different contract
+    // instead of being silently reused.
+    //
+    // ⚠ A moved digest here is only ever acceptable alongside a deliberate
+    // version bump. If one of these fails on a change that did NOT bump a
+    // version, the encoding drifted by accident — re-pinning would destroy the
+    // very guarantee this test exists to provide. Note that the byte-length pin
+    // below did not move, confirming the layout is unchanged and only the
+    // version field's value differs.
+    //
+    //   old preprocessing_id: 60894210bef09dbda520c647d74f221ea14c4240d5a96777f56d48bc16191b24
+    //   old contract_id_v2:   73d8176abe21bcdf417b75a93ddb639be18911db4b0dd48efa956d822f679729
     #[test]
     fn frozen_preprocessing_id_matches() {
         assert_eq!(
             preprocessing().preprocessing_id().0,
-            "60894210bef09dbda520c647d74f221ea14c4240d5a96777f56d48bc16191b24"
+            "b0f03a7e5bc5d3459da778a068417172448b24b94330f52765920e02bb5b0f32"
         );
     }
 
@@ -763,7 +817,7 @@ mod freeze_tests {
     fn frozen_contract_id_v2_matches() {
         assert_eq!(
             frozen_contract().contract_id().0,
-            "73d8176abe21bcdf417b75a93ddb639be18911db4b0dd48efa956d822f679729"
+            "098964f6176c054739a1b65479b08be9af339f0759d7f20058613699036fe5f2"
         );
     }
 

@@ -1,0 +1,44 @@
+[package]
+name = "haremcore_llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HaremCore write-side LLM seam: worth gate + category assignment (transport-agnostic)"
+
+[features]
+# Default is OFFLINE and dependency-light — exactly like `haremcore_retrieval`
+# defaults to the deterministic stub instead of the ONNX runtime. The default
+# build pulls in NO network stack, NO async runtime, and keeps `cargo test`
+# runnable with no egress. All structural verification runs on `stub`.
+default = []
+
+# Compiles the real networked backend (`src/backend/http.rs`).
+#
+# This is the ONLY switch that introduces a network stack + async runtime into
+# the workspace build graph. It is opt-in for the same reason `semantic-onnx`
+# is: the offline default build (D5) must stay intact and CI must not need
+# egress.
+#
+#   $ cargo check -p haremcore_llm --features llm-http
+#   $ cargo test  -p haremcore_llm --features llm-http --no-run
+#
+# ⚠ UNVERIFIED: version pins below are NOT yet resolved against crates.io in an
+# authoritative environment. Treat a green build as necessary, not sufficient.
+llm-http = ["dep:reqwest", "dep:tokio"]
+
+[dependencies]
+haremcore_core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# --- Networked-backend dependencies (feature `llm-http` only) ---
+# `rustls-tls` (not native-tls) keeps us off `openssl-sys`, matching the same
+# offline/no-system-dependency constraint that made `rusqlite` bundled and made
+# `ort` use `load-dynamic` instead of `download-binaries`.
+#
+# `tokio` uses `rt-multi_thread` so the backend can own a private runtime and
+# `block_on` internally — see `backend/http.rs`. This is what keeps `async` from
+# leaking into `haremcore_core`.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread"], optional = true }

@@ -1,12 +1,14 @@
 # HaremCore — Cargo workspace.
 # Crate layout: core (runtime input assembly + memory domain), store
-# (persistence), retrieval (embedding + recall), cli (thin shell).
+# (persistence), retrieval (embedding + recall), llm (write-side model seam),
+# cli (thin shell).
 [workspace]
 resolver = "2"
 members = [
     "crates/haremcore_core",
     "crates/haremcore_store",
     "crates/haremcore_retrieval",
+    "crates/haremcore_llm",
     "crates/haremcore_cli",
 ]
 
@@ -46,3 +48,15 @@ haremcore_core = { path = "crates/haremcore_core" }
 # `ort`/`tokenizers` into the overall build graph. That is a build-graph
 # consequence only; `haremcore_store` uses no ONNX API.
 haremcore_retrieval = { path = "crates/haremcore_retrieval" }
+# Write-side model seam: the missing `GateDecision` producer plus category
+# assignment. Depends on `haremcore_core` only, so the direction stays acyclic:
+#   haremcore_llm -> haremcore_core
+#
+# Feature note (mirrors the R-1 note above): `haremcore_llm` defaults to
+# `default = []`, which compiles ONLY the deterministic stub — no TLS stack, no
+# async runtime, no egress. The networked backend is behind `llm-http`, so the
+# default workspace build stays fully offline (D5) and `cargo test` needs no
+# network. If any target in the resolved graph enables `haremcore_llm/llm-http`,
+# feature unification pulls `reqwest`/`tokio` into the overall build graph — a
+# build-graph consequence only.
+haremcore_llm = { path = "crates/haremcore_llm" }

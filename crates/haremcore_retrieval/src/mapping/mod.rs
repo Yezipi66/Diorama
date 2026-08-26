@@ -45,13 +45,29 @@ use sha2::{Digest, Sha256};
 
 use crate::embedding::metadata::ContractId;
 
-/// SHA-256 of a Revision `content_body`.
+/// SHA-256 of the **assembled document text** a vector was produced from.
 ///
-/// This binds a stored vector to the exact authoritative content it embeds. The
-/// hash covers `content_body` only and is independent of any embedding prefix.
-pub fn content_sha256(content_body: &str) -> [u8; 32] {
+/// This binds a stored vector to the exact input it embeds. Callers must pass
+/// `MemoryContent::embedding_text()` — the category anchor plus the body — not
+/// the bare `content_body`.
+///
+/// # Why not `content_body` (payload layout v1 semantics)
+///
+/// The hash exists to detect a vector that no longer matches its input. Hashing
+/// only the body would break that guarantee the moment anchors exist:
+/// re-categorizing a memory changes the embedded text and therefore the vector,
+/// while leaving the body — and thus the old hash — untouched. The integrity
+/// check would then pass on a stale vector, which is worse than no check.
+///
+/// For an uncategorized memory both definitions agree, because an empty anchor
+/// prefix is the empty string.
+///
+/// The backend's own internal `query_prefix` / `document_prefix` remain outside
+/// this hash: they belong to the *contract*, and the contract is already part of
+/// `VectorKey` identity.
+pub fn content_sha256(embedding_text: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
-    out.copy_from_slice(&Sha256::digest(content_body.as_bytes()));
+    out.copy_from_slice(&Sha256::digest(embedding_text.as_bytes()));
     out
 }
 

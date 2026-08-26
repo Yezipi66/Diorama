@@ -22,9 +22,9 @@ use super::{be, codec, ids, SqliteCharacterMemoryRepository};
 const MEM_COLS: &str = "id, session, character, status, head, write_authority, \
     recipient_authority, origin_kind, origin_ref, sources_json";
 const PROB_COLS: &str = "id, batch, session, character, content_body, content_schema, \
-    cites_json, status_kind, status_memory, status_reason";
+    content_categories, cites_json, status_kind, status_memory, status_reason";
 const REV_COLS: &str = "id, memory, effective_label, archive_label, parent, content_body, \
-    content_schema, seq, authority";
+    content_schema, content_categories, seq, authority";
 
 // ---- Row-writing helpers (used inside a write transaction) ----
 
@@ -54,8 +54,8 @@ fn insert_memory_row(conn: &Connection, rec: &MemoryRecord) -> MemoryResult<()> 
 fn insert_revision_row(conn: &Connection, rev: &Revision) -> MemoryResult<()> {
     conn.execute(
         "INSERT INTO revisions (id, memory, effective_label, archive_label, parent, \
-         content_body, content_schema, seq, authority) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         content_body, content_schema, content_categories, seq, authority) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             rev.id.as_str(),
             rev.memory.as_str(),
@@ -64,6 +64,7 @@ fn insert_revision_row(conn: &Connection, rev: &Revision) -> MemoryResult<()> {
             rev.parent.as_ref().map(|p| p.as_str().to_string()),
             rev.content.body,
             rev.content.schema_version,
+            rev.content.categories.to_storage(),
             rev.seq.0 as i64,
             codec::write_authority_to_str(rev.authority)?,
         ],
@@ -216,8 +217,8 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         let id = ids::next_proposal(&tx, &self.prefix)?;
         tx.execute(
             "INSERT INTO proposals (id, batch, session, character, content_body, content_schema, \
-             cites_json, status_kind, status_memory, status_reason) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'PendingGate', NULL, NULL)",
+             content_categories, cites_json, status_kind, status_memory, status_reason) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'PendingGate', NULL, NULL)",
             params![
                 id.as_str(),
                 proposal.batch.as_str(),
@@ -225,6 +226,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
                 proposal.scope.character().as_str(),
                 proposal.content.body,
                 proposal.content.schema_version,
+                proposal.content.categories.to_storage(),
                 codec::json(&proposal.cites)?,
             ],
         )
@@ -270,10 +272,24 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(be)?;
-        let row: Option<(String, String, String, i64, String, String, Option<String>)> = tx
+        // `content_categories` is selected here, not just in `PROB_COLS`,
+        // because promotion rebuilds the content by hand. Omitting it would
+        // silently drop the anchors at exactly the moment a Proposal becomes a
+        // Memory — the one place they must survive.
+        #[allow(clippy::type_complexity)]
+        let row: Option<(
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+            String,
+            Option<String>,
+        )> = tx
             .query_row(
-                "SELECT session, character, content_body, content_schema, cites_json, \
-                 status_kind, status_memory FROM proposals WHERE id = ?1",
+                "SELECT session, character, content_body, content_schema, content_categories, \
+                 cites_json, status_kind, status_memory FROM proposals WHERE id = ?1",
                 params![id.as_str()],
                 |r| {
                     Ok((
@@ -284,12 +300,22 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(be)?;
-        let Some((session, character, body, schema, cites_json, status_kind, status_memory)) = row
+        let Some((
+            session,
+            character,
+            body,
+            schema,
+            categories,
+            cites_json,
+            status_kind,
+            status_memory,
+        )) = row
         else {
             return Err(MemoryError::UnknownProposal {
                 proposal: id.clone(),
@@ -316,7 +342,11 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             other => return Err(be(format!("unknown proposal status: {other}"))),
         }
 
-        let content = MemoryContent::new(body, schema as u32);
+        let content = MemoryContent::with_categories(
+            body,
+            schema as u32,
+            codec::categories_from_col(&categories)?,
+        );
         let sources: Vec<_> = codec::unjson(&cites_json)?;
         let memory_id = ids::next_memory(&tx, &self.prefix)?;
         let rev_id = ids::next_revision(&tx, &self.prefix)?;
@@ -803,8 +833,10 @@ impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
         scope: &CharacterMemoryScope,
     ) -> MemoryResult<Vec<ActiveMemoryHead>> {
         let conn = self.conn()?;
+        // This is the **only** path by which categories reach retrieval: the
+        // semantic branch reads `ActiveMemoryHead.content`, never a `Revision`.
         let sql = "SELECT m.id, m.head, m.session, m.character, \
-             r.content_body, r.content_schema, r.seq \
+             r.content_body, r.content_schema, r.content_categories, r.seq \
              FROM memories m \
              LEFT JOIN revisions r ON r.id = m.head AND r.memory = m.id \
              WHERE m.session = ?1 AND m.character = ?2 AND m.status = 'Active' \
@@ -822,8 +854,9 @@ impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
                     // revision (dangling/mismatched head, a corruption signal).
                     let body: Option<String> = row.get(4)?;
                     let schema: Option<u32> = row.get(5)?;
-                    let seq: Option<i64> = row.get(6)?;
-                    Ok((id, head, session, character, body, schema, seq))
+                    let categories: Option<String> = row.get(6)?;
+                    let seq: Option<i64> = row.get(7)?;
+                    Ok((id, head, session, character, body, schema, categories, seq))
                 },
             )
             .map_err(be)?
@@ -831,8 +864,14 @@ impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
             .map_err(be)?;
 
         let mut heads = Vec::with_capacity(rows.len());
-        for (id, head, session, character, body, schema, seq) in rows {
-            let (Some(body), Some(schema), Some(seq)) = (body, schema, seq) else {
+        for (id, head, session, character, body, schema, categories, seq) in rows {
+            // `categories` is part of the NULL check: on a dangling head every
+            // joined column is NULL together, and treating a NULL anchor as
+            // "no categories" would let a corrupt head slip through looking
+            // like a legitimately uncategorized memory.
+            let (Some(body), Some(schema), Some(categories), Some(seq)) =
+                (body, schema, categories, seq)
+            else {
                 return Err(MemoryError::Backend(format!(
                     "active memory {id} has no valid current head revision {head}"
                 )));
@@ -841,7 +880,11 @@ impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
                 memory: MemoryId::new(id),
                 head: RevisionId::new(head),
                 scope: codec::scope_from(&session, &character),
-                content: MemoryContent::new(body, schema),
+                content: MemoryContent::with_categories(
+                    body,
+                    schema,
+                    codec::categories_from_col(&categories)?,
+                ),
                 seq: LogicalSeq(seq as u64),
             });
         }

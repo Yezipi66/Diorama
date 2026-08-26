@@ -8,10 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use haremcore_core::memory::{
-    BatchIdempotencyKey, CharacterMemoryScope, ForceWriteIdempotencyKey, MemoryChangeEvent,
-    MemoryContent, MemoryId, MemoryOrigin, MemoryProposalId, MemoryRecord, MemoryResult,
-    MemoryStatus, ProposalRecord, ProposalStatus, RecipientAuthority, RecorderBatchInput,
-    RejectionReason, Revision, RevisionId, RevisionLabel, SourceRef, WriteAuthority,
+    BatchIdempotencyKey, Categories, CharacterMemoryScope, ForceWriteIdempotencyKey,
+    MemoryChangeEvent, MemoryContent, MemoryId, MemoryOrigin, MemoryProposalId, MemoryRecord,
+    MemoryResult, MemoryStatus, ProposalRecord, ProposalStatus, RecipientAuthority,
+    RecorderBatchInput, RejectionReason, Revision, RevisionId, RevisionLabel, SourceRef,
+    WriteAuthority,
 };
 use haremcore_core::session::{CharacterId, SessionId};
 use rusqlite::Row;
@@ -70,6 +71,21 @@ pub(super) fn json<T: Serialize>(value: &T) -> MemoryResult<String> {
 
 pub(super) fn unjson<T: DeserializeOwned>(text: &str) -> MemoryResult<T> {
     serde_json::from_str(text).map_err(be)
+}
+
+// ---- Category anchors <-> `content_categories` column ----
+
+/// Decode the space-delimited `content_categories` column.
+///
+/// A stored value that no longer satisfies the domain invariants is a **decode
+/// error**, not a silent empty set: emptiness is a meaningful value here ("the
+/// writer was unsure"), so quietly substituting it for corruption would forge a
+/// deliberate decision out of a broken row.
+///
+/// Legacy rows hold `''` (the column default) and decode to no categories — the
+/// truthful answer for content written before categories existed.
+pub(super) fn categories_from_col(raw: &str) -> MemoryResult<Categories> {
+    Categories::from_storage(raw).map_err(|e| be(format!("invalid content_categories column: {e}")))
 }
 
 // ---- Scalar enum <-> column text (all core enums are #[non_exhaustive]) ----
@@ -282,6 +298,7 @@ pub(super) struct ProbRaw {
     pub character: String,
     pub body: String,
     pub schema: i64,
+    pub categories: String,
     pub cites_json: String,
     pub status_kind: String,
     pub status_memory: Option<String>,
@@ -296,6 +313,7 @@ pub(super) fn row_to_prob_raw(row: &Row) -> rusqlite::Result<ProbRaw> {
         character: row.get("character")?,
         body: row.get("content_body")?,
         schema: row.get("content_schema")?,
+        categories: row.get("content_categories")?,
         cites_json: row.get("cites_json")?,
         status_kind: row.get("status_kind")?,
         status_memory: row.get("status_memory")?,
@@ -310,7 +328,11 @@ pub(super) fn build_proposal(raw: ProbRaw) -> MemoryResult<ProposalRecord> {
         id: MemoryProposalId::new(raw.id),
         batch: RecorderBatchId::new(raw.batch),
         scope: scope_from(&raw.session, &raw.character),
-        content: MemoryContent::new(raw.body, raw.schema as u32),
+        content: MemoryContent::with_categories(
+            raw.body,
+            raw.schema as u32,
+            categories_from_col(&raw.categories)?,
+        ),
         cites,
         status: proposal_status_from_cols(&raw.status_kind, raw.status_memory, raw.status_reason)?,
     })
@@ -324,6 +346,7 @@ pub(super) struct RevRaw {
     pub parent: Option<String>,
     pub body: String,
     pub schema: i64,
+    pub categories: String,
     pub seq: i64,
     pub authority: String,
 }
@@ -337,6 +360,7 @@ pub(super) fn row_to_rev_raw(row: &Row) -> rusqlite::Result<RevRaw> {
         parent: row.get("parent")?,
         body: row.get("content_body")?,
         schema: row.get("content_schema")?,
+        categories: row.get("content_categories")?,
         seq: row.get("seq")?,
         authority: row.get("authority")?,
     })
@@ -350,7 +374,11 @@ pub(super) fn build_revision(raw: RevRaw) -> MemoryResult<Revision> {
         archive_label: raw.archive_label,
         memory: MemoryId::new(raw.memory),
         parent: raw.parent.map(RevisionId::new),
-        content: MemoryContent::new(raw.body, raw.schema as u32),
+        content: MemoryContent::with_categories(
+            raw.body,
+            raw.schema as u32,
+            categories_from_col(&raw.categories)?,
+        ),
         seq: LogicalSeq(raw.seq as u64),
         authority: write_authority_from_str(&raw.authority)?,
     })

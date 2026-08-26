@@ -47,7 +47,7 @@
 //! cursors, change-log entries for mappings, background synchronization,
 //! generation/health state, and Memory Migration identity semantics.
 
-use haremcore_core::memory::RevisionId;
+use haremcore_core::memory::{Categories, MemoryContent, RevisionId};
 use haremcore_retrieval::embedding::metadata::ContractId;
 use haremcore_retrieval::mapping::{
     content_sha256, MappingStoreError, MappingWriteOutcome, SemanticMapping, SemanticMappingStore,
@@ -220,8 +220,14 @@ impl RawMappingRow {
 /// The authoritative facts a mapping write is validated against, all read inside
 /// the same transaction as the write decision.
 struct Authority {
-    /// Immutable Revision body, the sole source of truth for `content_sha256`.
-    content_body: String,
+    /// The immutable Revision content, the sole source of truth for
+    /// `content_sha256`.
+    ///
+    /// Both the body and its category anchors are held, because the hash is
+    /// taken over the **assembled** embedding text. Reading the body alone would
+    /// recompute a hash for text that was never embedded, and every incoming
+    /// mapping for a categorized memory would be rejected as corrupt.
+    content: MemoryContent,
     /// Active head of the Memory that owns the Revision.
     head: String,
 }
@@ -237,19 +243,19 @@ impl SqliteCharacterMemoryRepository {
         tx: &rusqlite::Transaction<'_>,
         revision: &RevisionId,
     ) -> Result<Authority, MappingStoreError> {
-        let row: Option<(String, String, Option<String>)> = tx
+        let row: Option<(String, u32, String, String, Option<String>)> = tx
             .query_row(
-                "SELECT r.content_body, r.memory, m.head \
+                "SELECT r.content_body, r.content_schema, r.content_categories, r.memory, m.head \
                  FROM revisions r \
                  LEFT JOIN memories m ON m.id = r.memory \
                  WHERE r.id = ?1",
                 params![revision.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(backend)?;
 
-        let Some((content_body, memory, head)) = row else {
+        let Some((content_body, content_schema, content_categories, memory, head)) = row else {
             return Err(MappingStoreError::RevisionNotFound {
                 revision: revision.clone(),
             });
@@ -265,7 +271,17 @@ impl SqliteCharacterMemoryRepository {
             )));
         };
 
-        Ok(Authority { content_body, head })
+        let categories = Categories::from_storage(&content_categories).map_err(|e| {
+            invariant(format!(
+                "revision {} has an invalid content_categories column: {e}",
+                revision.as_str()
+            ))
+        })?;
+
+        Ok(Authority {
+            content: MemoryContent::with_categories(content_body, content_schema, categories),
+            head,
+        })
     }
 
     /// Resolve the current owner of `vector_key`, if any.
@@ -379,10 +395,14 @@ impl SemanticMappingStore for SqliteCharacterMemoryRepository {
         let authority = Self::load_authority(&tx, mapping.revision())?;
 
         // --- Steps 5 & 6: recompute and validate the content binding -----------
-        let authoritative_hash = content_sha256(&authority.content_body);
+        // Hashed over the assembled embedding text (anchor + body), matching
+        // payload layout v2 — the vector was computed from that exact string, so
+        // that is what the binding must cover.
+        let authoritative_hash = content_sha256(&authority.content.embedding_text());
         if mapping.content_sha256() != &authoritative_hash {
             return Err(invariant(format!(
-                "incoming content_sha256 does not bind to the authoritative body of revision {}",
+                "incoming content_sha256 does not bind to the authoritative embedding text of \
+                 revision {}",
                 mapping.revision().as_str()
             )));
         }

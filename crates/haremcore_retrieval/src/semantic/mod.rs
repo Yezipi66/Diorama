@@ -103,8 +103,24 @@ pub fn rank_universe<A: EmbeddingAdapter + ?Sized>(
 ) -> Result<Vec<SemanticHint>, EmbeddingError> {
     let query_vec = adapter.embed_query(query_text).map_err(map_query_err)?;
 
-    let bodies: Vec<&str> = heads.iter().map(|h| h.content.body.as_str()).collect();
-    let doc_vecs = adapter.embed_documents(&bodies).map_err(map_doc_err)?;
+    // ⭐ The single point where category anchors enter the pipeline.
+    //
+    // `embedding_text()` prepends `"[类目…] "`; the visible path
+    // (`rank.rs` lexical scoring, `gate.rs`, the composer) keeps reading
+    // `content.body`, so the roleplay model's input is byte-identical to what
+    // it was before anchors existed. That split is DP5 made structural: derived
+    // keywords help retrieval without ever entering the fiction.
+    //
+    // With no categories `embedding_text()` returns the body unchanged, so
+    // uncategorized memories embed exactly as before — which is what makes this
+    // safe for every pre-existing row.
+    //
+    // ⚠ Because each head is embedded independently and scored by its own
+    // cosine against the query, an anchor on one memory cannot perturb another
+    // memory's score. There is no cross-document pooling here.
+    let documents: Vec<String> = heads.iter().map(|h| h.content.embedding_text()).collect();
+    let doc_refs: Vec<&str> = documents.iter().map(String::as_str).collect();
+    let doc_vecs = adapter.embed_documents(&doc_refs).map_err(map_doc_err)?;
 
     if doc_vecs.len() != heads.len() {
         return Err(EmbeddingError::OutputCountMismatch {
