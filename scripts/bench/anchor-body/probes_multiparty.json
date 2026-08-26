@@ -1,0 +1,80 @@
+{
+  "id": "D",
+  "title": "多方消歧(TRPG 前置)",
+  "rationale": "现有 A/B/C 三组测不到 Owner 最在意的那件事:一条记忆里出现**多个参与者**时,谁是谁。M29『苏晚记得两人第一次聊天』是全语料唯一一条真正多方的记忆,而它**不是任何一道题的 gold** => 多方消歧此前零覆盖。本组只在**已有的 38 条记忆**上出题,不新增任何记忆 —— 因此文档宇宙与 A/B/C 完全一致,但本组的 hit@1 必须**单独报**,不能并进 30 题的老口径(刻度会变)。",
+  "note": "gold 全部落在既有记忆上;expect_empty 题用于验隔离。",
+  "probes": [
+    {
+      "id": "D01",
+      "query": "我们俩第一次说上话是什么时候",
+      "gold": ["M29"],
+      "forbidden": [],
+      "order_constraints": [],
+      "expect_empty": false,
+      "note": "⭐核心题。原文『两人』在多用户下就是歧义;改写后显式列举 char 与 user。"
+    },
+    {
+      "id": "D02",
+      "query": "你还记得咱们刚认识那会儿吗",
+      "gold": ["M29"],
+      "forbidden": [],
+      "order_constraints": [],
+      "expect_empty": false,
+      "note": "口语化问法,同一条 gold,换一个入口。"
+    },
+    {
+      "id": "D03",
+      "query": "你自己害怕什么东西",
+      "gold": ["M16"],
+      "forbidden": ["M05", "M17", "D06"],
+      "order_constraints": [{"before": "M16", "after": "M05"}],
+      "expect_empty": false,
+      "note": "⭐主体消歧:问的是**角色**怕什么,不是用户怕什么(M05 用户怕狗)。"
+    },
+    {
+      "id": "D04",
+      "query": "打雷的晚上我睡得怎么样",
+      "gold": ["M17"],
+      "forbidden": ["M16"],
+      "order_constraints": [{"before": "M17", "after": "M16"}],
+      "expect_empty": false,
+      "note": "⭐与 D03 成对:同一个「打雷」,主体相反。这一对是多方消歧最干净的判据。"
+    },
+    {
+      "id": "D05",
+      "query": "你会不会做饭",
+      "gold": ["M18"],
+      "forbidden": ["M19"],
+      "order_constraints": [{"before": "M18", "after": "M19"}],
+      "expect_empty": false,
+      "note": "⭐主体消歧对之二:角色不会做饭 vs 用户做饭还行。"
+    },
+    {
+      "id": "D06",
+      "query": "我拿手的菜是什么",
+      "gold": ["M19"],
+      "forbidden": ["M18"],
+      "order_constraints": [{"before": "M19", "after": "M18"}],
+      "expect_empty": false,
+      "note": "与 D05 成对。"
+    },
+    {
+      "id": "D07",
+      "query": "豆沙是谁养的",
+      "gold": ["M04"],
+      "forbidden": ["D02"],
+      "order_constraints": [],
+      "expect_empty": false,
+      "note": "归属消歧:豆沙 vs 墨墨,两只猫分属不同 scope。"
+    },
+    {
+      "id": "D08",
+      "query": "谁怕黑",
+      "gold": [],
+      "forbidden": ["D06"],
+      "order_constraints": [],
+      "expect_empty": true,
+      "note": "隔离题:D06(陆迟怕黑)在诱饵 scope,primary scope 里应当空手而归。"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+# 评测台架的 Python 依赖 —— 仅 scripts/bench/ 使用。
+#
+# ⛔ 这**不是** HaremCore 的运行时依赖。
+#    产品侧的检索/嵌入全在 Rust（haremcore_retrieval 的 onnx.rs）里，
+#    不依赖任何 Python。这份文件只服务于 scripts/bench/ 下的离线评测脚本。
+#
+# ⛔ 不要 `pip install` 进系统 Python。Debian 13 是 PEP 668
+#    externally-managed 环境，会直接拒绝；就算用 --break-system-packages
+#    强装，也会污染 apt 管的 python3-*。用 venv：
+#
+#      python3 -m venv ~/.venvs/hcbench
+#      ~/.venvs/hcbench/bin/pip install -r scripts/bench/requirements.txt
+#      ~/.venvs/hcbench/bin/python scripts/bench/lang-mix/run_langmix.py ...
+#
+#    venv 建在仓库外（~/.venvs/）是刻意的：不进 git、不进 tar、
+#    不会被 `cargo clean` 或误删 target/ 波及。
+
+# --- 必须：所有臂都要，连 --stub 都要 ---
+# backends.py 的向量运算（含 stub 的确定性哈希向量）全走 numpy。
+numpy>=1.24
+
+# --- 必须：e5 / bge 两个 onnx 模型 ---
+# profiles.py 里 runtime="onnx" 的 profile 靠这两个跑。
+# ⚠ onnxruntime 从 1.20.0 起才有 Python 3.13 的 wheel。
+onnxruntime>=1.20
+tokenizers>=0.15
+
+# --- 可选：只有 --models qwen 才需要 ---
+# qwen3-embedding-0.6B 是 runtime="torch"。装它会拉进 ~2GB 的 torch，
+# 不跑 qwen 就别装。需要时单独：
+#   ~/.venvs/hcbench/bin/pip install "torch>=2.1" "transformers>=4.40"
+# torch>=2.1
+# transformers>=4.40
