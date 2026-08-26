@@ -25,6 +25,32 @@ stub 那套确定性哈希向量）整体走 numpy，不是"真模型才需要"�
 （`haremcore_retrieval/src/embedding/real/onnx.rs`），一行 Python 都不需要。
 这份 venv 只服务于 `scripts/bench/` 下的离线评测。
 
+### ⚠ 补上 e5 的池化声明
+
+池化闸（`anchor-multi/pooling_gate.py`）拿**盘上的权威声明**核 profile，不信谁的
+记性 —— 因为池化写错是这类实验里最典型的「全绿但全错」：bge 用 `[CLS]`、e5 用
+`mean`，写反了不会报错、不会异常，只会得到一张看起来完全正常而数字全错的表。
+
+目前 e5 报的是 `⚠ 池化**未经验证**`，因为缺这个文件：
+
+```
+models/e5_multilingual_small/1_Pooling/config.json
+```
+
+⛔⛔ **不要自己手写这个文件。** 手写等于让闸门去核对我自己的记忆 —— 那就成了
+同义反复，闸门的全部价值当场归零。它必须来自模型作者发布的那一份
+（sentence-transformers 导出时写的），从 `intfloat/multilingual-e5-small`
+仓库里取 `1_Pooling/config.json` 放进去即可（几百字节）。
+
+⭐ 如果本地只有 ONNX 导出、拿不到原始 ST 仓库：`profiles.py` 支持
+`pooling_dir=` 指向兄弟目录（qwen 就是这么处理的，见 `profiles.py:84`），
+把完整 checkout 放在旁边再指过去。
+
+⛔ 若两条路都走不通，**就让那个 ⚠ 立着**，不要为了变绿造一个文件。
+⭐ 顺带说明现在为什么可以带着这个 ⚠ 读数：e5 精确复现了历史的 43.3 / 66.7，
+而池化选错时数字会整体崩、不可能刚好落回历史值 —— 这是复现本身提供的间接证据。
+⚠ 但这个推理**依赖校准臂存在**；没有校准臂的场合，这个 ⚠ 就是颗哑弹。
+
 ## 1. 跑
 
 ```bash
@@ -212,7 +238,8 @@ M06   C02   的猫    我的猫叫什么
 |---|---|
 | `anchors_v1.py` | 42 条记忆的 v1 锚 + `check()`（**直接解析 `vocab.rs`**，不抄第二份词表） |
 | `corpus_en.py` | 4 条英文记忆的 body（占位符形态）+ 渲染表 + 6 道题 |
-| `corpus_en.json` | 同一份语料的说明文档版（人读，脚本不吃） |
-| `make_langmix.py` | 造 6 份 suite + 自动过防泄漏闸 |
+| `corpus_en.json` | 人读版：散文（rationale / three_questions / how_to_read）**手写**；`memories`/`probes` 两个数组**是生成的，别手改** |
+| `sync_corpus_json.py` | 从 `corpus_en.py` 生成上面那两个数组 + 漂移闸。`--write` 重新生成，不带参数只检查 |
+| `make_langmix.py` | 造 6 份 suite + 自动过防泄漏闸（**第 0 步先验人读版没漂**） |
 | `run_langmix.py` | 跑测驱动 |
 | `verdict_lang.py` | 判读（含 `cross_detail` —— hit@1 看不见的那一半） |

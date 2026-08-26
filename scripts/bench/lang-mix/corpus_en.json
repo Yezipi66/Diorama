@@ -1,115 +1,158 @@
 {
-  "id": "E",
-  "title": "英文面 (约 10%) 与跨语言检索",
-  "rationale": "现有 38 条记忆 + 30 道题**全部是中文**,而嵌入模型是中文强项 —— 这意味着我们对英文面**一个数字都没有**,却在把 schema 当作语言无关的东西用。本组按 Owner 建议加约 10% 的英文,并且刻意拆成**三个互相独立的问题**,因为它们的失败模式完全不同。",
-  "note": "⛔ 本组 hit@1 必须**单独报**,不能并进 30 题的老口径(n 变了,3.33 点的刻度就不成立了)。⛔ 本组新增 4 条英文记忆进入文档宇宙 ⇒ 会改变 A/B/C/D 各组的干扰项分布,**跑本组时必须与老组分开建库**,否则老口径的历史数字失去可比性。",
-  "three_questions": [
-    {
-      "key": "E-mono",
-      "asks": "英文记忆 + 英文查询。模型在纯英文下还能不能用?",
-      "why": "最基本的一格。若这里就掉,后面两问都不用看了。"
-    },
-    {
-      "key": "E-cross",
-      "asks": "中文记忆 + 英文查询(以及反向)。",
-      "why": "⭐ 真实场景:用户中英夹杂提问,而记忆是之前用中文写下的。这是 online 场景最可能先炸、也是中文强项模型最没保障的一格。"
-    },
-    {
-      "key": "E-anchor",
-      "asks": "英文记忆挂**中文类目锚**还有没有增益?",
-      "why": "⭐⭐ 词表 v1 是一张**封闭的中文词表**。英文 body 前面拼一个中文锚 = 混合语言嵌入文本,这在类目锚落地时**从未被测过**。若增益消失,说明词表必须跟随 body 语言 —— 那是一条真实的架构约束。"
-    }
-  ],
-  "memories": [
-    {
-      "id": "E01",
-      "subject": "user",
-      "body_placeholder": "{{user:U-01}} works the night shift at a 24-hour convenience store and earns 22 an hour.",
-      "categories_zh": ["身份", "财物"],
-      "note": "⭐ 与 M01 **语义等价的英文孪生**。这是 E-cross 唯一干净的判据:同一件事、两种语言,可以直接比。"
-    },
-    {
-      "id": "E02",
-      "subject": "user",
-      "body_placeholder": "{{user:U-01}} is allergic to coriander and breaks out in a rash after eating it.",
-      "categories_zh": ["体质", "禁忌"],
-      "note": "与 M07 语义等价的英文孪生。第二条 cross 判据,防止 E01 单条偶然。"
-    },
-    {
-      "id": "E03",
-      "subject": "character",
-      "body_placeholder": "{{char:CH-MARLOW}} hosts a late-night radio show and keeps a notebook of every caller.",
-      "categories_zh": ["身份", "日常"],
-      "note": "英文**独有**的记忆(中文语料里没有对应条),用于 E-mono。归属者是新卡 char_0005。"
-    },
-    {
-      "id": "E04",
-      "subject": "character",
-      "body_placeholder": "{{char:CH-MARLOW}} never says a caller's name on air, even when asked directly.",
-      "categories_zh": ["禁忌"],
-      "note": "英文独有,单类目。用于验「英文 + 单个中文锚」这一格。"
-    }
-  ],
-  "probes": [
-    {
-      "id": "E01Q",
-      "group": "E-mono",
-      "query": "what does the radio host write down after each call",
-      "gold": ["E03"],
-      "forbidden": [],
-      "expect_empty": false,
-      "note": "纯英文进、纯英文出。基线格。"
-    },
-    {
-      "id": "E02Q",
-      "group": "E-mono",
-      "query": "will he tell anyone who called in",
-      "gold": ["E04"],
-      "forbidden": ["E03"],
-      "expect_empty": false,
-      "note": "英文口语化问法,考的是英文面的泛化,不是字面匹配。"
-    },
-    {
-      "id": "E03Q",
-      "group": "E-cross",
-      "query": "what is my hourly pay at the night job",
-      "gold": ["E01", "M01"],
-      "forbidden": [],
-      "expect_empty": false,
-      "note": "⭐⭐ 最关键的一题。英文查询,gold 有两条:英文 E01 与中文 M01,**两条是同一件事**。若只召回 E01 而 M01 沉底 ⇒ 跨语言召回是坏的,英文用户拿不到自己用中文存的记忆。⇒ 判读看 M01 的名次,不要只看 hit@1。"
-    },
-    {
-      "id": "E04Q",
-      "group": "E-cross",
-      "query": "我夜班一小时挣多少钱",
-      "gold": ["M01", "E01"],
-      "forbidden": [],
-      "expect_empty": false,
-      "note": "⭐ 与 E03Q 成对的**反向**题:中文查询去够英文记忆。这一对是跨语言最干净的判据,方向不对称是常见现象,必须两边都测。"
-    },
-    {
-      "id": "E05Q",
-      "group": "E-cross",
-      "query": "am I allergic to anything in food",
-      "gold": ["E02", "M07"],
-      "forbidden": ["D03"],
-      "expect_empty": false,
-      "note": "⛔ forbidden 里的 D03「对花生过敏」属于**别的角色 scope**,英文查询不该把它捞过来 —— 顺手验隔离在英文入口下依然成立。"
-    },
-    {
-      "id": "E06Q",
-      "group": "E-anchor",
-      "query": "谁在电台上班",
-      "gold": ["E03"],
-      "forbidden": [],
-      "expect_empty": false,
-      "note": "⭐⭐ 中文查询 → 英文 body + 中文锚[身份 日常]。**锚是这一题唯一的中文着力点**。有锚/无锚两臂的差值,就是「中文锚能不能救英文 body」的直接答案。"
-    }
-  ],
-  "how_to_read": [
-    "⭐ 每题都要跑**有锚/无锚**两臂,和主实验同一套台架,只换语料。",
-    "⭐⭐ E03Q/E04Q 这一对**不要只看 hit@1** —— 要看两条等价 gold 的**相对名次**。跨语言的典型失败是「同语言那条永远在前」,hit@1 看起来满分,实际跨语言完全没工作。",
-    "⛔ n=6 题,刻度是 16.7 点。这个 n **太小,不能得出结论**,只能判断「有没有明显塌掉」。真要定论需扩到 30 题以上。本组的定位是**探针不是判决**。",
-    "⛔ 类目词一律仍从**中文封闭词表**里挑(见 crates/haremcore_llm/src/vocab.rs),⛔ 不要为英文另造词表 —— 那正是本组要测的变量,先测了再决定。"
-  ]
+ "id": "E",
+ "title": "英文面 (约 10%) 与跨语言检索",
+ "rationale": "现有 38 条记忆 + 30 道题**全部是中文**,而嵌入模型是中文强项 —— 这意味着我们对英文面**一个数字都没有**,却在把 schema 当作语言无关的东西用。本组按 Owner 建议加约 10% 的英文,并且刻意拆成**三个互相独立的问题**,因为它们的失败模式完全不同。",
+ "note": "⛔ 本组 hit@1 必须**单独报**,不能并进 30 题的老口径(n 变了,3.33 点的刻度就不成立了)。⛔ 本组新增 4 条英文记忆进入文档宇宙 ⇒ 会改变 A/B/C/D 各组的干扰项分布,**跑本组时必须与老组分开建库**,否则老口径的历史数字失去可比性。",
+ "three_questions": [
+  {
+   "key": "E-mono",
+   "asks": "英文记忆 + 英文查询。模型在纯英文下还能不能用?",
+   "why": "最基本的一格。若这里就掉,后面两问都不用看了。"
+  },
+  {
+   "key": "E-cross",
+   "asks": "中文记忆 + 英文查询(以及反向)。",
+   "why": "⭐ 真实场景:用户中英夹杂提问,而记忆是之前用中文写下的。这是 online 场景最可能先炸、也是中文强项模型最没保障的一格。"
+  },
+  {
+   "key": "E-anchor",
+   "asks": "英文记忆挂**中文类目锚**还有没有增益?",
+   "why": "⭐⭐ 词表 v1 是一张**封闭的中文词表**。英文 body 前面拼一个中文锚 = 混合语言嵌入文本,这在类目锚落地时**从未被测过**。若增益消失,说明词表必须跟随 body 语言 —— 那是一条真实的架构约束。"
+  }
+ ],
+ "memories": [
+  {
+   "id": "E01",
+   "subject": "user",
+   "body_placeholder": "{{user:U-01}} works the night shift at a 24-hour convenience store, earning 22 an hour.",
+   "categories_zh": [
+    "身份",
+    "财物"
+   ],
+   "note": "⭐ 与 M01 **语义等价的英文孪生**。这是 E-cross 唯一干净的判据:同一件事、两种语言,可以直接比。"
+  },
+  {
+   "id": "E02",
+   "subject": "user",
+   "body_placeholder": "{{user:U-01}} is allergic to coriander and breaks out in a rash after eating it.",
+   "categories_zh": [
+    "体质",
+    "禁忌"
+   ],
+   "note": "与 M07 语义等价的英文孪生。第二条 cross 判据,防止 E01 单条偶然。"
+  },
+  {
+   "id": "E03",
+   "subject": "character",
+   "body_placeholder": "{{char:CH-MARLOW}} hosts a late-night radio show and keeps a notebook of every caller.",
+   "categories_zh": [
+    "身份",
+    "日常"
+   ],
+   "note": "英文**独有**的记忆(中文语料里没有对应条),用于 E-mono。归属者是新卡 char_0005。"
+  },
+  {
+   "id": "E04",
+   "subject": "character",
+   "body_placeholder": "{{char:CH-MARLOW}} never says a caller's name on air, even when asked directly.",
+   "categories_zh": [
+    "禁忌"
+   ],
+   "note": "英文独有,单类目。用于验「英文 + 单个中文锚」这一格。"
+  }
+ ],
+ "probes": [
+  {
+   "id": "E01Q",
+   "group": "E-mono",
+   "query": "who writes down details about people phoning in",
+   "gold": [
+    "E03"
+   ],
+   "forbidden": [],
+   "expect_empty": false,
+   "note": "纯英文进、纯英文出。基线格，这里掉了后面不用看。（初版有 'radio' 直接撞 body，被 leakguard2 拦下）"
+  },
+  {
+   "id": "E02Q",
+   "group": "E-mono",
+   "query": "will he tell anyone who called in",
+   "gold": [
+    "E04"
+   ],
+   "forbidden": [
+    "E03"
+   ],
+   "expect_empty": false,
+   "note": "英文口语化问法，考英文面的泛化而非字面匹配。"
+  },
+  {
+   "id": "E03Q",
+   "group": "E-cross",
+   "query": "how much money do I make on my overnight job",
+   "gold": [
+    "E01",
+    "M01"
+   ],
+   "forbidden": [],
+   "expect_empty": false,
+   "cross_pair": {
+    "same_lang": "E01",
+    "other_lang": "M01"
+   },
+   "note": "⭐⭐ 英文查询，两条等价 gold。⛔ 只看 hit@1 会骗人 —— 见 cross_pair。"
+  },
+  {
+   "id": "E04Q",
+   "group": "E-cross",
+   "query": "我通宵上班一个钟头能拿多少",
+   "gold": [
+    "M01",
+    "E01"
+   ],
+   "forbidden": [],
+   "expect_empty": false,
+   "cross_pair": {
+    "same_lang": "M01",
+    "other_lang": "E01"
+   },
+   "note": "⭐ E03Q 的**反向**题。方向不对称是常见现象，必须两边都测。"
+  },
+  {
+   "id": "E05Q",
+   "group": "E-cross",
+   "query": "which food makes my skin flare up",
+   "gold": [
+    "E02",
+    "M07"
+   ],
+   "forbidden": [
+    "D03"
+   ],
+   "expect_empty": false,
+   "cross_pair": {
+    "same_lang": "E02",
+    "other_lang": "M07"
+   },
+   "note": "⛔ forbidden 的 D03「对花生过敏」属**别的 scope** —— 顺手验隔离在英文入口下依然成立。"
+  },
+  {
+   "id": "E06Q",
+   "group": "E-anchor",
+   "query": "谁在电台上班",
+   "gold": [
+    "E03"
+   ],
+   "forbidden": [],
+   "expect_empty": false,
+   "note": "⭐⭐ 中文查询 → 英文 body + 中文锚[身份 日常]。**锚是这一题唯一的中文着力点**，有锚/无锚的差值就是直接答案。"
+  }
+ ],
+ "how_to_read": [
+  "⭐ 每题都要跑**有锚/无锚**两臂,和主实验同一套台架,只换语料。",
+  "⭐⭐ E03Q/E04Q 这一对**不要只看 hit@1** —— 要看两条等价 gold 的**相对名次**。跨语言的典型失败是「同语言那条永远在前」,hit@1 看起来满分,实际跨语言完全没工作。",
+  "⛔ n=6 题,刻度是 16.7 点。这个 n **太小,不能得出结论**,只能判断「有没有明显塌掉」。真要定论需扩到 30 题以上。本组的定位是**探针不是判决**。",
+  "⛔ 类目词一律仍从**中文封闭词表**里挑(见 crates/haremcore_llm/src/vocab.rs),⛔ 不要为英文另造词表 —— 那正是本组要测的变量,先测了再决定。"
+ ],
+ "generated": "⛔ `memories` 与 `probes` 两个数组是**生成的**，不要手改 —— 改 corpus_en.py（题面/body）或 anchors_v1.py（类目），然后跑 `python sync_corpus_json.py --write`。make_langmix.py 会在建库前校验，漂了直接失败。"
 }

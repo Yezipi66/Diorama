@@ -37,6 +37,7 @@ for p in (HERE, BODY, SYN):
 
 import anchors_v1 as V1                                   # noqa: E402
 import corpus_en as EN                                    # noqa: E402
+import sync_corpus_json as SYNC                           # noqa: E402
 
 V_ARMS = ["v0_none", "v0_anchor", "v1_anchor"]
 L_ARMS = ["l_none", "l_v1", "l_raw"]
@@ -170,6 +171,15 @@ def main():
     for _, sc in base["scopes"].items():
         for m in sc["memories"]:
             ids.add(m["id"])
+
+    # ---- 0. 人读版语料没漂 ---------------------------------------------
+    # corpus_en.json 是人读版，corpus_en.py 是本脚本真正读的那一份。
+    # ⛔ 硬失败不是警告：漂了的人读版读起来完全像真的，会骗看的人。
+    #    （已经发生过一次：4 道题的 json 版本停在被 leakguard2 拦下的初版。）
+    try:
+        SYNC.verify()
+    except AssertionError as e:
+        return err(str(e))
 
     # ---- 1. 先验锚合法 -------------------------------------------------
     print("=== 1/3 锚合法性（对着 vocab.rs 核，不抄第二份词表）===")
