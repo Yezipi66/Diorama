@@ -61,7 +61,7 @@ BENCH_ONLY='bge-noinstr' bash scripts/bench/model-bench/scripts/run_bench.sh
 ## 怎么跑
 
 ```bash
-cd ~/Project/Haremcore
+cd ~/Project/Diorama
 unzip -o bench-env-r4.zip
 cp collect_env.py run_bench.sh scripts/bench/model-bench/scripts/
 

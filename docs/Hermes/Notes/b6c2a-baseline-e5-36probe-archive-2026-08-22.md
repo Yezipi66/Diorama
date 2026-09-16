@@ -1,7 +1,7 @@
 # B6c2-α 真模型基线存档 — e5-small / 36 题 / 2026-08-22
 
-**来源证据**：`docs/Hermes/Notes/evidence_suite36_e5_2026-08-22.txt`（1392 行，Owner 真机 Debian `~/Project/Haremcore`，commit `573a873`）。
-**跑道**：`crates/haremcore_retrieval/tests/suite_eval.rs`（新跑道，`run_suite`），语料 `retrieval_baseline_suite.json`（38 docs / 36 probes / 7 order 约束 / 6 expect_empty）。
+**来源证据**：`docs/Hermes/Notes/evidence_suite36_e5_2026-08-22.txt`（1392 行，Owner 真机 Debian `~/Project/Diorama`，commit `573a873`）。
+**跑道**：`crates/dio_retrieval/tests/suite_eval.rs`（新跑道，`run_suite`），语料 `retrieval_baseline_suite.json`（38 docs / 36 probes / 7 order 约束 / 6 expect_empty）。
 
 ```
 SUITE-BEGIN label=e5-small-real backend=Onnx model=intfloat/multilingual-e5-small dim=384 docs=38 probes=36

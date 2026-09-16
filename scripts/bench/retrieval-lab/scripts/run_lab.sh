@@ -19,15 +19,15 @@ OUT="$ROOT/target/retrieval_lab"          # Rust 默认 gitignore,不污染 git 
 
 # --- env:必须存在,且路径必须真的 resolve ---
 MISS=0
-[ -z "${HAREMCORE_E5_SMALL_MODEL_DIR:-}" ] && { echo "FATAL: HAREMCORE_E5_SMALL_MODEL_DIR 未设" >&2; MISS=1; }
-[ -z "${HAREMCORE_ONNXRUNTIME_DYLIB:-}" ]  && { echo "FATAL: HAREMCORE_ONNXRUNTIME_DYLIB 未设" >&2; MISS=1; }
-if [ -n "${HAREMCORE_E5_SMALL_MODEL_DIR:-}" ] && [ ! -d "$HAREMCORE_E5_SMALL_MODEL_DIR" ]; then
-  echo "FATAL: 模型目录不存在: $HAREMCORE_E5_SMALL_MODEL_DIR" >&2
-  case "$HAREMCORE_E5_SMALL_MODEL_DIR" in /path/to/*) echo "       ^ 这是 README 里的占位符" >&2;; esac
+[ -z "${DIORAMA_E5_SMALL_MODEL_DIR:-}" ] && { echo "FATAL: DIORAMA_E5_SMALL_MODEL_DIR 未设" >&2; MISS=1; }
+[ -z "${DIORAMA_ONNXRUNTIME_DYLIB:-}" ]  && { echo "FATAL: DIORAMA_ONNXRUNTIME_DYLIB 未设" >&2; MISS=1; }
+if [ -n "${DIORAMA_E5_SMALL_MODEL_DIR:-}" ] && [ ! -d "$DIORAMA_E5_SMALL_MODEL_DIR" ]; then
+  echo "FATAL: 模型目录不存在: $DIORAMA_E5_SMALL_MODEL_DIR" >&2
+  case "$DIORAMA_E5_SMALL_MODEL_DIR" in /path/to/*) echo "       ^ 这是 README 里的占位符" >&2;; esac
   MISS=1
 fi
-if [ -n "${HAREMCORE_ONNXRUNTIME_DYLIB:-}" ] && [ ! -r "$HAREMCORE_ONNXRUNTIME_DYLIB" ]; then
-  echo "FATAL: dylib 不可读: $HAREMCORE_ONNXRUNTIME_DYLIB" >&2; MISS=1
+if [ -n "${DIORAMA_ONNXRUNTIME_DYLIB:-}" ] && [ ! -r "$DIORAMA_ONNXRUNTIME_DYLIB" ]; then
+  echo "FATAL: dylib 不可读: $DIORAMA_ONNXRUNTIME_DYLIB" >&2; MISS=1
 fi
 if [ "$MISS" -ne 0 ]; then
   echo "" >&2
@@ -37,7 +37,7 @@ if [ "$MISS" -ne 0 ]; then
 fi
 
 echo "repo root  : $ROOT"
-echo "model dir  : $HAREMCORE_E5_SMALL_MODEL_DIR"
+echo "model dir  : $DIORAMA_E5_SMALL_MODEL_DIR"
 echo "scratch    : $OUT"
 mkdir -p "$OUT/runs"
 
@@ -54,13 +54,13 @@ fi
 
 echo ""
 echo "=== 2/3 预热编译 ==="
-( cd "$ROOT" && cargo test -p haremcore_retrieval --features semantic-onnx --test suite_eval --no-run 2>&1 | tail -3 )
+( cd "$ROOT" && cargo test -p dio_retrieval --features semantic-onnx --test suite_eval --no-run 2>&1 | tail -3 )
 
 for v in w0_base w1_anchor w1_anchor_p; do
   echo ""
   echo "=== run: $v ==="
-  ( cd "$ROOT" && HAREMCORE_EVAL_SUITE_JSON="$OUT/suite_$v.json" \
-      cargo test -p haremcore_retrieval --features semantic-onnx --test suite_eval \
+  ( cd "$ROOT" && DIORAMA_EVAL_SUITE_JSON="$OUT/suite_$v.json" \
+      cargo test -p dio_retrieval --features semantic-onnx --test suite_eval \
       -- --nocapture ) > "$OUT/runs/run_$v.txt" 2>&1
   n=$(grep -c "SUITE-BEGIN" "$OUT/runs/run_$v.txt" || true)
   echo "  SUITE-BEGIN count = $n (必须是 2:stub + real)"

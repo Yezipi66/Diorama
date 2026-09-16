@@ -512,7 +512,7 @@ def emit(args, host, py, rust, models, latency, corpus):
         if tt is not None:
             a(f"- torch 线程数：`{tt}`；`torch.cuda.is_available()` = `{py.get('torch_cuda')}`")
         a("")
-    thr = os.environ.get("OMP_NUM_THREADS") or os.environ.get("HAREMCORE_BENCH_THREADS")
+    thr = os.environ.get("OMP_NUM_THREADS") or os.environ.get("DIORAMA_BENCH_THREADS")
     a(f"- 线程环境变量：`OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS', '(未设置)')}`")
     a("")
 
@@ -710,7 +710,7 @@ def emit(args, host, py, rust, models, latency, corpus):
     a("bash model-bench/scripts/00_setup_venv.sh")
     a("")
     a("# 2) 产生 Rust 侧真值（同时提供词法排序基准）")
-    a("cargo test -p haremcore_retrieval --features semantic-onnx -- --nocapture")
+    a("cargo test -p dio_retrieval --features semantic-onnx -- --nocapture")
     a("")
     a("# 3) 自检 → 校准 → 全 backend 打分 → 分析")
     a("bash model-bench/scripts/run_bench.sh 2>&1 | tee /tmp/run_bench.log")
@@ -769,7 +769,7 @@ def pick_python(repo, explicit):
     cands = []
     if explicit:
         cands.append(explicit)
-    env = os.environ.get("HAREMCORE_PY")
+    env = os.environ.get("DIORAMA_PY")
     if env:
         cands.append(env)
     cands.append(os.path.join(repo, ".venv-emb/bin/python"))

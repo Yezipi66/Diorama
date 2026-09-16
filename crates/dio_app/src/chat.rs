@@ -1,0 +1,1628 @@
+//! `chat` — the conversation loop.
+//!
+//! # What this is the first of
+//!
+//! Two things in the tree had no production caller at all before this module:
+//! [`dio_core::transcript::TranscriptStore`] (written to only by tests) and
+//! [`dio_core::window::windowed_history`] (called only by its own unit tests).
+//! Both existed because something was eventually going to hold a conversation.
+//! This is that something, so both stop being dead code here.
+//!
+//! # A session is a story, not a chat tab
+//!
+//! Omitting `--session` resumes **the most recent story**, it does not start a
+//! new one. That is the opposite of the usual front-end default, and it is
+//! deliberate: a session is a world, memories are addressed by
+//! `(session, character)`, and a session started by accident would quietly take
+//! every following turn *and every memory written in it* somewhere the author
+//! cannot see. Starting a world is therefore an explicit act — `--new`.
+//!
+//! ⚠ A story with **no turns in it does not exist** as far as anything on disk
+//! is concerned; the `turns` table is the only record that a session was ever
+//! spoken in. That is why `--new` mints an id inside this command rather than
+//! there being a separate "create a story" command: a command whose only job
+//! was to create an empty session would produce something nothing else can see.
+//! When sessions become first-class (they must — a story has to record its
+//! cast, or its memories cannot be enumerated), that changes, and
+//! [`resolve_session`] is the one place that has to change with it.
+//!
+//! # Why the window excludes the input it is answering
+//!
+//! The obvious order — record what was said, then read the window — puts the
+//! current input in the window *as well as* in `current_user_input`, so the
+//! model is shown the same sentence twice and the second copy is not marked as
+//! the thing being answered. The window is therefore taken first: it is the
+//! conversation *before* this turn, which is exactly what
+//! `conversation.recent_context` means.
+//!
+//! # Why nothing is recorded until the reply is in hand
+//!
+//! ⭐ This is a **reversal**. Until now the user's turn was appended before the
+//! model was asked, on the reasoning that a failed generation should leave the
+//! transcript saying the true thing: they spoke, nothing answered. Twenty real
+//! turns against a provider showed what that actually produces — an *orphan*:
+//! a user turn with no reply after it, which then enters the window of every
+//! following turn, so the model is shown the same sentence twice, once
+//! answered and once not. Two of twenty turns in the first real session were
+//! orphans.
+//!
+//! The transcript is a record of **what happened in the story**, not of which
+//! keys were pressed. A request that failed in transport did not happen in the
+//! story: nobody heard it, so re-typing it is the whole of the recovery.
+//!
+//! Both turns of an exchange are therefore appended **after** a reply exists,
+//! and a failed exchange appends neither. The turn is still *constructed*
+//! before the model is called, because construction is validation and there is
+//! no point paying a provider for a body [`NewTurn`] will refuse.
+//!
+//! ⚠ The consequence to keep in view: a reply that arrives and then fails to
+//! persist loses both halves rather than one. That is the trade taken
+//! knowingly — a store that cannot be written to is a broken session either
+//! way, whereas orphans were happening on every transient 429.
+//!
+//! # The ways out, and why only some of them can run code
+//!
+//! ⭐⭐ This is the constraint that decides what may live at the end of the
+//! loop, so it is written down here rather than rediscovered.
+//!
+//! | how it ends | what arrives | how much of this file runs |
+//! |---|---|---|
+//! | [`QUIT_COMMAND`] | nothing; the loop returns | **all of it** |
+//! | Ctrl-D / end of a pipe | end of input | **all of it** |
+//! | Ctrl-C **at the prompt** | a cancel, then a confirmation | **all of it** |
+//! | Ctrl-C **once, awaiting a reply** | `SIGINT`, and now a flag is set | **all of it** |
+//! | Ctrl-C **twice, awaiting a reply** | `SIGINT`, with the default put back | **none** |
+//! | the window is closed | `SIGHUP`, same | **none** |
+//! | `kill` | `SIGTERM`, same | **none** |
+//! | `kill -9`, or the power goes out | nothing, or `SIGKILL` | **none** |
+//!
+//! ⚠ Ctrl-C is on three rows because it means three different things depending
+//! on who is holding the terminal and how many times it has been pressed.
+//! Inside `readline` the line editor sees the key and reports it. During the
+//! wait for a reply the kernel sees it, and [`crate::interrupt`] is what stands
+//! there now: the first press sets a flag and the reply is thrown away when it
+//! arrives, the second press finds the default disposition back in place and
+//! ends the process exactly as it always did.
+//!
+//! Four of the eight still run nothing at all, and the conclusion is unchanged:
+//!
+//! > ⛔ **Anything that is only done on the way out is skipped in half the ways
+//! > out. A thing that is only correct if it runs there is not correct.**
+//!
+//! So the exit point exists ([`Leaving`]) and is deliberately a place to put
+//! *optimisations* — work that would have happened anyway, done sooner. The
+//! correctness has to be somewhere both survivable and repeatable: at the
+//! **start** of the next session, which every one of them leads to.
+//!
+//! ⚠ The case against a handler was strong and is worth keeping, because it is
+//! what the design had to answer rather than ignore: a handler that does slow
+//! work (asking a provider anything) makes Ctrl-C appear to hang, which teaches
+//! the user to press it twice — and the second press used to be the one that
+//! killed the process mid-write, so the clean exit would get rarer rather than
+//! commoner. ⭐ The answer is that the handler does no work at all. It sets a
+//! flag and restores the default, so the second press still kills the process,
+//! and the clean exit is not competing with it. See [`crate::interrupt`].
+//!
+//! ⭐ What Ctrl-C at the prompt *does* mean was got wrong once and is worth
+//! recording. It was first written as "abandon the line, never a way out",
+//! because that is what the Python shell, `psql` and `sqlite3` do. But those
+//! are shells, where the way out is a command you already know; the objection
+//! that landed was that somebody pressing Ctrl-C at an empty prompt in a
+//! *conversation* very often does mean to leave, and answering them with a
+//! fresh prompt forever is not respecting a convention, it is refusing to
+//! listen. It is also not true that they always mean it — which is why the
+//! answer is neither "leave" nor "do nothing" but [`LEAVE_CONFIRM_PROMPT`]: the
+//! guess is stated, and one keystroke agrees or declines. Somebody who was only
+//! clearing a half-typed line presses Enter and is back where they were.
+
+use std::io::{BufRead, Write};
+
+use dio_core::axes::Annotated;
+use dio_core::memory::{CharacterMemoryScope, SourceType};
+use dio_core::scope::ConversationScope;
+use dio_core::session::{CharacterId, SessionId};
+use dio_core::transcript::{NewTurn, TranscriptStore};
+use dio_core::window::{
+    older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory,
+};
+use dio_core::CharacterCard;
+use dio_llm::{
+    ChatModel, ChatModelMetadata, ChatRequest, Extraction, ExtractionRequest, Hub, Role,
+};
+use dio_retrieval::{retrieve_and_render, RetrievalQuery};
+
+// Only the offline build names the stub; only the networked build names the
+// thinking policy. Scoping each import to the configuration that uses it,
+// instead of reaching for `allow(unused_imports)`, keeps the dead-code check
+// live in both -- the same narrowing `judge.rs` and `hub::Endpoint` already use.
+#[cfg(feature = "llm-http")]
+use dio_llm::ThinkingPolicy;
+#[cfg(not(feature = "llm-http"))]
+use dio_llm::{StubChatModel, StubWriteModel};
+
+use crate::{cards, memory, store, AppError, Settings};
+
+/// How many past turns reach the prompt when `--window` is not given.
+///
+/// A turn count, not a token budget — see [`ConversationWindow`], which is
+/// explicit that the two are not the same thing. Twenty is enough for a scene
+/// to hold together and small enough that the default cannot quietly become
+/// expensive; `--window` exists for anyone who disagrees, and the choice is not
+/// recorded anywhere, so disagreeing costs nothing later.
+pub const DEFAULT_WINDOW_TURNS: usize = 20;
+
+/// The prefix minted story ids carry.
+pub const SESSION_PREFIX: &str = "story_";
+
+/// What the user types to leave.
+pub const QUIT_COMMAND: &str = "/quit";
+
+/// What is written before each read.
+pub const PROMPT: &str = "> ";
+
+/// What is asked after a Ctrl-C at the prompt.
+///
+/// The capital `N` is load-bearing: it says which way Enter goes, and Enter is
+/// what somebody who was merely clearing a line will press. Leaving is the
+/// answer that has to be typed.
+pub const LEAVE_CONFIRM_PROMPT: &str = "leave? [y/N] ";
+
+/// The answers that mean yes.
+///
+/// A closed list, compared case-insensitively. `""` is not in it — that is the
+/// whole point of the `N` above — and neither is anything clever, because a
+/// prefix rule would make `no` start with... nothing, but `y` sitting inside
+/// `yesterday` is the kind of thing this list exists to not have to think about.
+const YES_ANSWERS: [&str; 2] = ["y", "yes"];
+
+/// Why the conversation loop stopped.
+///
+/// ⭐ The loop used to leave through a bare `break`, twice, and a bare `break`
+/// carries nothing: the code after the loop could not tell "the user typed
+/// `/quit`" from "the input ran out", and — the reason this type exists —
+/// anything that must happen *once, on the way out* had to be written at every
+/// `break` and would be silently missed by the next one somebody adds.
+///
+/// So leaving is a value now. There is exactly one place after the loop where
+/// it is handled, and `check_input.py` refuses a `break` in this function that
+/// does not carry one of these. That is the whole of the change: no behaviour
+/// moves, and the next exit added cannot forget the exit work.
+///
+/// ⚠ This describes only the *clean* ways out. A signal (SIGHUP, SIGTERM, or a
+/// Ctrl-C pressed while a reply is in flight rather than at the prompt) runs
+/// none of this code, and neither does the power going out — which is why
+/// nothing that must be correct may live here. See the module header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leaving {
+    /// The user typed [`QUIT_COMMAND`].
+    Quit,
+    /// The input ended: Ctrl-D at a terminal, or the end of a piped script.
+    EndOfInput,
+    /// The user pressed Ctrl-C at the prompt and confirmed it.
+    ///
+    /// A separate arm from [`Self::Quit`] even though both are "the user meant
+    /// to go", because they are not equally deliberate: `/quit` was typed and
+    /// this was agreed to. Anything that ever wants to treat an abandoned
+    /// session differently from a closed one needs the distinction to still be
+    /// there when it is written, and it cannot be recovered afterwards.
+    Cancelled,
+}
+
+/// What one attempt to read from the user produced.
+///
+/// The three arms are the three things a prompt can end in. [`Self::Cancelled`]
+/// exists because a terminal has a key for "forget what I typed" and a pipe
+/// does not: it is unreachable through [`PipedLines`], and reachable in a test
+/// only because [`LineSource`] is a public trait anyone can implement. That is
+/// the same seam `run_chat_with` opened for a failing model in the step before
+/// this one, for the same reason — the arm that matters most has no other way
+/// to be exercised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spoken {
+    /// The user said something (or pressed Enter on an empty line).
+    Line(String),
+    /// The user pressed Ctrl-C at a terminal.
+    ///
+    /// ⭐ Reports the key, and decides nothing. What it means is the loop's
+    /// business — it asks — and the split matters: a line editor can
+    /// see a keystroke but has no idea whether the session it belongs to is
+    /// worth keeping. This arm said "the user abandoned the line, and this is
+    /// never a way out" when it was written, which was a decision hidden in a
+    /// name — see the module header for why it was the wrong one.
+    Cancelled,
+    /// There is nothing more to read, ever.
+    EndOfInput,
+}
+
+/// Where the next thing the user says comes from.
+///
+/// ⭐ Reading a line looks like it belongs to [`BufRead`], and for a pipe it
+/// does. For a terminal it does not: line editing means the reader must own the
+/// cursor, which means it must draw the prompt itself (it cannot place the
+/// cursor without knowing how wide the prompt is), and it must be able to report
+/// a cancelled line, which no `BufRead` can produce. Both of those are why the
+/// prompt is an argument here rather than something the loop writes before
+/// calling.
+///
+/// The contract on `out`: an implementation that does **not** own the terminal
+/// must write `prompt` to `out` and flush it before reading, so that a piped run
+/// produces the same bytes it always did. An implementation that *does* own the
+/// terminal draws its own prompt and must leave `out` alone — writing to it
+/// would put the same prompt on the screen twice.
+pub trait LineSource {
+    /// Read one line, having shown `prompt`.
+    ///
+    /// `Err` is reserved for the terminal or the pipe actually failing. A user
+    /// who cancels, or input that ends, is `Ok` — those are things that happen,
+    /// not things that go wrong.
+    fn next_line(&mut self, prompt: &str, out: &mut dyn Write) -> Result<Spoken, std::io::Error>;
+}
+
+/// A [`LineSource`] over a stream of bytes: a pipe, a file, a test fixture.
+///
+/// Writes the prompt itself, per the trait's contract, which is what keeps a
+/// scripted conversation byte-identical to the one this crate produced before
+/// [`LineSource`] existed.
+pub struct PipedLines<R: BufRead> {
+    lines: std::io::Lines<R>,
+}
+
+impl<R: BufRead> PipedLines<R> {
+    /// Read the user's side of the conversation from `input`.
+    pub fn new(input: R) -> Self {
+        Self {
+            lines: input.lines(),
+        }
+    }
+}
+
+impl<R: BufRead> LineSource for PipedLines<R> {
+    fn next_line(&mut self, prompt: &str, out: &mut dyn Write) -> Result<Spoken, std::io::Error> {
+        // Written and flushed before the read, or an interactive session shows
+        // the prompt only after the answer it was asking for.
+        write!(out, "{prompt}")?;
+        out.flush()?;
+        // No arm produces `Cancelled`: a pipe has no key to press.
+        match self.lines.next() {
+            None => Ok(Spoken::EndOfInput),
+            Some(line) => Ok(Spoken::Line(line?)),
+        }
+    }
+}
+
+/// The provider name the offline stub reports for itself.
+///
+/// Restated here rather than imported because it is read as *data* — the point
+/// of [`backend_note`] is to describe whatever object turned up, so it must be
+/// able to recognise the stub without being told which build it is in.
+pub const STUB_PROVIDER: &str = "stub";
+
+/// What the terminal is told about which backend answered.
+///
+/// Was a constant, and could not stay one. It previously said that no networked
+/// chat backend existed, which was true and is no longer; but the fix is not to
+/// swap in a `cfg!`, because a `cfg!` describes **the build** and the honest
+/// answer is **the backend**. Those come apart exactly when it matters — a
+/// misconfigured `llm-http` build that fell back, a stub deliberately left in
+/// place — and a header that is wrong only in the interesting cases is worse
+/// than no header.
+///
+/// So this reads [`ChatModelMetadata`] off the object that is about to be asked.
+/// The label cannot drift from the answerer, because it is derived from it.
+///
+/// The base URL is included because a model name alone does not distinguish two
+/// endpoints running the same weights. It is the one part of an endpoint that is
+/// safe to print: credentials live behind `Endpoint::expose_key`, which is
+/// crate-private to `dio_llm`, so no key can reach this string.
+pub fn backend_note(metadata: &ChatModelMetadata, base_url: &str) -> String {
+    if metadata.provider == STUB_PROVIDER {
+        return format!(
+            "{} {} — offline, nothing left this machine \
+             (rebuild with --features llm-http to reach a provider)",
+            metadata.provider, metadata.model
+        );
+    }
+    format!("{} {} @ {}", metadata.provider, metadata.model, base_url)
+}
+
+/// Parsed arguments for the `chat` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatArgs {
+    /// Directory holding the cast.
+    pub cards: String,
+    /// Who is being spoken to.
+    pub character: CharacterId,
+    /// Who is speaking — the human side's own card.
+    pub user: CharacterId,
+    /// Story to resume. `None` means "the most recent one".
+    pub session: Option<String>,
+    /// Start a new story instead of resuming.
+    pub new_story: bool,
+    /// How many past turns reach the prompt.
+    pub window: usize,
+    /// Database path override.
+    pub store: Option<String>,
+    /// Where to append a readable record of every extraction, if anywhere.
+    ///
+    /// ⭐ Off unless asked for. What it writes is a conversation in full,
+    /// so a dump that appeared by default would be a second copy of the
+    /// transcript in a place the user did not choose. See [`crate::dump`] for
+    /// what it does and does not carry.
+    pub dump: Option<String>,
+    /// Where to append the full prompt sent to the chat model, if anywhere.
+    ///
+    /// ⭐ Off unless asked for. This includes character card, memory candidates,
+    /// conversation window, and the user's current input — everything the chat
+    /// model sees. Useful for verifying memory injection and cold start expiry.
+    pub dump_chat: Option<String>,
+}
+
+impl ChatArgs {
+    /// Parse `chat`'s arguments (everything after the subcommand).
+    ///
+    /// `--cards` is required for the same reason `recall` requires it: without
+    /// the cast there is no card to speak as, and no directory to guess that
+    /// would not sometimes be the wrong one.
+    pub fn parse(args: &[String]) -> Result<Self, AppError> {
+        let mut cards: Option<String> = None;
+        let mut character: Option<String> = None;
+        let mut user: Option<String> = None;
+        let mut session: Option<String> = None;
+        let mut new_story = false;
+        let mut window: Option<String> = None;
+        let mut store: Option<String> = None;
+        let mut dump: Option<String> = None;
+        let mut dump_chat: Option<String> = None;
+
+        let mut i = 0;
+        while i < args.len() {
+            let flag = args[i].as_str();
+            match flag {
+                // A pure switch, so it advances by one rather than two. Every
+                // other arm falls through to the shared `i += 2` below.
+                "--new" => {
+                    new_story = true;
+                    i += 1;
+                    continue;
+                }
+                "--cards" => cards = Some(crate::value_after(args, i, "--cards")?),
+                "--character" => character = Some(crate::value_after(args, i, "--character")?),
+                "--user" => user = Some(crate::value_after(args, i, "--user")?),
+                "--session" => session = Some(crate::value_after(args, i, "--session")?),
+                "--window" => window = Some(crate::value_after(args, i, "--window")?),
+                "--store" => store = Some(crate::value_after(args, i, "--store")?),
+                "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
+                "--dump-chat" => dump_chat = Some(crate::value_after(args, i, "--dump-chat")?),
+                other if other.starts_with('-') => {
+                    return Err(AppError::Usage(format!(
+                        "unknown option '{other}' for chat (try --help)"
+                    )))
+                }
+                other => {
+                    return Err(AppError::Usage(format!(
+                        "unexpected argument '{other}': chat takes only flags"
+                    )))
+                }
+            }
+            i += 2;
+        }
+
+        let cards = cards.ok_or_else(|| {
+            AppError::Usage(
+                "chat requires --cards <DIR>: there is nobody to talk to without a cast".to_owned(),
+            )
+        })?;
+
+        let character = character.ok_or_else(|| {
+            AppError::Usage(
+                "chat requires --character <ID>: there is no such thing as a default person"
+                    .to_owned(),
+            )
+        })?;
+        let character = CharacterId::try_new(&character)
+            .map_err(|e| AppError::Usage(format!("--character: {e}")))?;
+
+        let user = user.ok_or_else(|| {
+            AppError::Usage(
+                "chat requires --user <ID>: every turn is filed under whoever spoke it, \
+                 and guessing which of the cards on disk is you would file this whole \
+                 conversation under a stranger"
+                    .to_owned(),
+            )
+        })?;
+        let user =
+            CharacterId::try_new(&user).map_err(|e| AppError::Usage(format!("--user: {e}")))?;
+
+        // ⭐ The namespace *is* the check. `is_user()` is what decides whether a
+        // recorded turn comes back as `TurnSpeaker::User` or as a character
+        // speaking, so a `char_` id passed here would not be rejected anywhere
+        // downstream — it would silently make every sentence the human types
+        // read back as though the cast had said it.
+        if !user.is_user() {
+            return Err(AppError::Usage(format!(
+                "--user {user} is a cast id, not a persona id: the human side is a `user_` \
+                 card (make one with `cards new --user <DIR> ...`), and filing your turns \
+                 under a `char_` id would make everything you type read back later as \
+                 though a character had said it"
+            )));
+        }
+        if character.is_user() {
+            return Err(AppError::Usage(format!(
+                "--character {character} is a persona id: chat talks *to* the cast, \
+                 and a persona has no generation side"
+            )));
+        }
+        if character == user {
+            return Err(AppError::Usage(
+                "--character and --user are the same id: a conversation needs two sides".to_owned(),
+            ));
+        }
+
+        if new_story && session.is_some() {
+            return Err(AppError::Usage(
+                "--new and --session contradict each other: one starts a story, \
+                 the other names one that already exists"
+                    .to_owned(),
+            ));
+        }
+
+        let window = match window {
+            None => DEFAULT_WINDOW_TURNS,
+            Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
+                AppError::Usage(format!(
+                    "--window takes a whole number of turns, not '{raw}'"
+                ))
+            })?,
+        };
+
+        Ok(ChatArgs {
+            cards,
+            character,
+            user,
+            session,
+            new_story,
+            window,
+            store,
+            dump,
+            dump_chat,
+        })
+    }
+}
+
+/// Mint a story id that no recorded session already uses.
+///
+/// Derived from what is on disk rather than from a clock: a timestamp-based id
+/// collides silently when two are minted in the same second, and a collision
+/// here does not fail — it drops the new story into an existing world and mixes
+/// two casts' memories under one scope. That is the same failure
+/// [`cards::mint_character_id`] goes to considerable trouble to prevent, and it
+/// deserves the same answer.
+///
+/// ⚠ Not safe against two processes minting at the same instant, because the
+/// read and the first write are not one transaction. Recorded rather than
+/// hidden: the CLI is one interactive session per person, and the honest fix is
+/// a session table, which is where this moves when a story has to carry its
+/// cast anyway.
+#[must_use]
+pub fn mint_session(existing: &[SessionId]) -> SessionId {
+    let highest = existing
+        .iter()
+        .filter_map(|s| s.as_str().strip_prefix(SESSION_PREFIX))
+        .filter_map(|tail| tail.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    SessionId::new(format!("{SESSION_PREFIX}{:08}", highest.saturating_add(1)))
+}
+
+/// Which story this run is in, and whether it had to be created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSession {
+    /// The story.
+    pub session: SessionId,
+    /// Whether nothing had ever been said in it before this run.
+    pub is_new: bool,
+}
+
+/// Decide which story to enter.
+///
+/// The whole of the `--session` rule lives here:
+///
+/// | given | result |
+/// |---|---|
+/// | `--session ID` | that one, existing or not |
+/// | `--new` | a freshly minted id |
+/// | neither | the most recently spoken-in story, or a fresh one if there are none |
+///
+/// "Most recently spoken in" is answered by [`TranscriptStore::sessions`],
+/// which can answer it because `turns.seq` is store-wide and unique — the
+/// schema says in as many words that this is what that guarantee is for.
+pub fn resolve_session<S>(store: &S, args: &ChatArgs) -> Result<ResolvedSession, AppError>
+where
+    S: TranscriptStore + ?Sized,
+{
+    let known = store
+        .sessions()
+        .map_err(|e| AppError::Memory(format!("cannot read the transcript: {e}")))?;
+
+    if let Some(explicit) = &args.session {
+        if explicit.trim().is_empty() {
+            return Err(AppError::Usage("--session must not be blank".to_owned()));
+        }
+        let session = SessionId::new(explicit.as_str());
+        let is_new = !known.contains(&session);
+        return Ok(ResolvedSession { session, is_new });
+    }
+
+    if args.new_story {
+        return Ok(ResolvedSession {
+            session: mint_session(&known),
+            is_new: true,
+        });
+    }
+
+    match known.first() {
+        Some(latest) => Ok(ResolvedSession {
+            session: latest.clone(),
+            is_new: false,
+        }),
+        None => Ok(ResolvedSession {
+            session: mint_session(&known),
+            is_new: true,
+        }),
+    }
+}
+
+/// Whether an answer to [`LEAVE_CONFIRM_PROMPT`] means yes.
+#[must_use]
+pub fn means_yes(answer: &str) -> bool {
+    let answer = answer.trim().to_ascii_lowercase();
+    YES_ANSWERS.contains(&answer.as_str())
+}
+
+/// Ask whether a Ctrl-C at the prompt meant "leave", and read the answer.
+///
+/// `Some(_)` to leave, `None` to carry on with the conversation.
+///
+/// ⚠ Reads through the same [`LineSource`] as everything else rather than
+/// reaching for the terminal directly. That is what keeps this testable from a
+/// pipe, and it is also the only way the second Ctrl-C below can be seen at
+/// all — a raw read would not report one.
+///
+/// Three answers, and the third is the one that is easy to leave out:
+///
+/// - anything not in [`YES_ANSWERS`], including a bare Enter → stay;
+/// - `y` / `yes` → leave;
+/// - **a second Ctrl-C, or Ctrl-D → leave, without asking again.** Somebody who
+///   presses Ctrl-C twice is not asking to be questioned twice. Without this
+///   arm a confirmation prompt is a trap: the key that got the user here does
+///   nothing here, so pressing it harder does nothing harder, and the only way
+///   out of a dialog about leaving is to type a word. That is precisely the
+///   complaint filed against every tool that has shipped this prompt badly.
+fn confirm_leaving<L>(source: &mut L, out: &mut dyn Write) -> Result<Option<Leaving>, AppError>
+where
+    // Mirrors `run_chat_extracting`'s own bound, `?Sized` included. Taking
+    // `&mut dyn LineSource` instead would compile here and fail at the only
+    // call site, which passes a `&mut L` that is itself allowed to be unsized.
+    L: LineSource + ?Sized,
+{
+    // Ends the row the abandoned text was on, so the question does not share a
+    // line with it.
+    writeln!(out).map_err(io_failed)?;
+    // `&mut *out` rather than `out`: an explicit reborrow, so that `out` is
+    // still usable in the arms below instead of having been moved into the call.
+    let answer = source
+        .next_line(LEAVE_CONFIRM_PROMPT, &mut *out)
+        .map_err(io_failed)?;
+    match answer {
+        Spoken::Line(answer) => {
+            if means_yes(&answer) {
+                Ok(Some(Leaving::Cancelled))
+            } else {
+                Ok(None)
+            }
+        }
+        Spoken::Cancelled => {
+            writeln!(out).map_err(io_failed)?;
+            Ok(Some(Leaving::Cancelled))
+        }
+        Spoken::EndOfInput => {
+            writeln!(out).map_err(io_failed)?;
+            Ok(Some(Leaving::EndOfInput))
+        }
+    }
+}
+
+/// The scaffold input for one turn, with the conversation window in it.
+///
+/// Delegates to the `recall` scaffold rather than carrying a second copy: the
+/// two commands render through the same skeleton, and a second copy would be a
+/// second thing to update when the skeleton changes. The only thing added here
+/// is the conversation scope, which `recall` genuinely has nothing to put in.
+fn turn_inputs(
+    card: &CharacterCard,
+    user_text: &str,
+    history: &WindowedHistory,
+) -> Result<dio_core::turn_render::TurnInputs, AppError> {
+    let mut inputs = memory::scaffold_inputs(card, user_text, true)?;
+    inputs.conversation = Some(ConversationScope {
+        // `recent_context()` yields `None` for an empty window rather than an
+        // empty vector, which is what the Composer wants: an absent slot means
+        // "there is nothing here".
+        recent_context: history.recent_context(),
+        // ⭐ Rolling summary: the summary of turns that fell before the window.
+        // This is the "conversation cue" — it gives the roleplay model a
+        // compressed view of the conversation it is walking into.
+        conversation_cue: history.summary.as_ref().map(|s| {
+            Annotated::new(
+                s.clone(),
+                dio_core::axes::Priority::Middle,
+                dio_core::axes::Compressibility::Compressible,
+            )
+        }),
+    });
+    Ok(inputs)
+}
+
+/// Run the conversation loop.
+///
+/// Reader and writer are injected rather than being `stdin`/`stdout` so a whole
+/// conversation can be played through this function in-process — the habit
+/// `hub_wiring.rs` established of proving the pieces compose through the public
+/// API. It is also the reason this is not another arm of
+/// [`crate::dispatch`]: that signature returns one `String`, which cannot
+/// express a loop that reads.
+///
+/// Returns the number of turns recorded, so a caller (and a test) can tell the
+/// difference between "the conversation ended" and "nothing was ever said".
+pub fn run_chat<R, W>(
+    settings: &Settings,
+    args: &ChatArgs,
+    input: R,
+    out: &mut W,
+) -> Result<usize, AppError>
+where
+    R: BufRead,
+    W: Write,
+{
+    run_chat_source(settings, args, &mut PipedLines::new(input), out)
+}
+
+/// Run the conversation loop, reading through a [`LineSource`].
+///
+/// ⭐ [`run_chat`] is one line over this. The split is what lets the terminal
+/// build swap the reader without touching how the model is built: which
+/// provider answers and which keyboard is typing are two questions, and before
+/// this they were one function. A caller that has a terminal passes
+/// [`crate::rich_input::RichLines`]; a caller that has bytes passes
+/// [`PipedLines`] (or just calls `run_chat`).
+pub fn run_chat_source<L, W>(
+    settings: &Settings,
+    args: &ChatArgs,
+    source: &mut L,
+    out: &mut W,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+{
+    let hub: Hub = settings.build_hub()?;
+    let role = Role::chat();
+    // One handle for the whole conversation, not one per turn: a per-turn model
+    // throws away whatever the backend is holding. The concurrency lease is
+    // still taken per call, inside `Metered` — that is the split `hub::metered`
+    // documents, and there is no way to opt out of it.
+    #[cfg(feature = "llm-http")]
+    let model = hub.http_chat_model(
+        &role,
+        if settings.chat_thinking {
+            ThinkingPolicy::ProviderDefault
+        } else {
+            ThinkingPolicy::Off
+        },
+    )?;
+    #[cfg(not(feature = "llm-http"))]
+    let model = hub.meter(&role, StubChatModel::new())?;
+
+    // A second handle, on the write role, built exactly the way `judge` builds
+    // its own. ⭐ It is a *different* role and not a reuse of the chat one: the
+    // two have different concurrency leases and different failure policies, and
+    // the whole point of `Hub` is that "which model answers a write" is settled
+    // in one place rather than by whichever object happened to be nearby.
+    #[cfg(feature = "llm-http")]
+    let writer = hub.http_write_model(&Role::write())?;
+    #[cfg(not(feature = "llm-http"))]
+    let writer = hub.meter(&Role::write(), StubWriteModel::new())?;
+
+    run_chat_extracting(
+        args,
+        source,
+        out,
+        &model,
+        hub.resolve(&role)?.base_url(),
+        Some(writer),
+    )
+}
+
+/// The conversation loop, against a model the caller supplies.
+///
+/// ⭐ Split out of [`run_chat`] so that **failure** is reachable from a test.
+/// `run_chat` builds its model from [`Settings`], and the model the offline
+/// build gets is a healthy stub — which means the one path that matters most
+/// here, "the provider did not answer", had no way to be exercised through the
+/// public API at all. Everything about a failed exchange (that neither half is
+/// recorded, that the session continues) was unprovable until this seam
+/// existed.
+///
+/// `base_url` is passed rather than re-derived because the header must describe
+/// the same endpoint the model in hand will actually call; deriving it twice is
+/// how a header ends up describing one thing while another answers.
+pub fn run_chat_with<R, W, M>(
+    args: &ChatArgs,
+    input: R,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+) -> Result<usize, AppError>
+where
+    R: BufRead,
+    W: Write,
+    M: ChatModel,
+{
+    run_chat_lines(args, &mut PipedLines::new(input), out, model, base_url)
+}
+
+/// The conversation loop, against a model *and* a reader the caller supplies.
+///
+/// ⭐ [`run_chat_with`] is now one line over this, and deliberately kept: every
+/// test written before [`LineSource`] existed still calls it, unchanged, which
+/// is the evidence that opening this seam moved no behaviour. A pipe reaches
+/// this function through `PipedLines`; a terminal reaches it through a reader
+/// that owns the cursor; a test reaches it through whatever it likes, including
+/// a reader that cancels — the one thing neither of the other two can do on
+/// demand.
+pub fn run_chat_lines<L, W, M>(
+    args: &ChatArgs,
+    source: &mut L,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+    M: ChatModel,
+{
+    run_chat_extracting::<L, W, M, dio_llm::StubWriteModel>(
+        args, source, out, model, base_url, None,
+    )
+}
+
+/// The conversation loop, with the write model that turns it into memories.
+///
+/// ⭐ [`run_chat_lines`] is one line over this and keeps its signature exactly,
+/// for the same reason it kept [`run_chat_with`]'s: every chat test in the tree
+/// calls it unchanged, and a suite that still passes without being edited is the
+/// evidence that adding extraction moved nothing about how a conversation runs.
+///
+/// `writer` is optional, and `None` is not a degraded mode — it is the whole of
+/// the behaviour that existed before this step. A caller with no write model
+/// gets a loop that talks and records turns and remembers nothing, which is what
+/// `dio chat` did up to here.
+///
+/// ⚠ Extraction is **synchronous**: the loop waits for it. That is a real pause
+/// in a conversation, and it is chosen over a background task because the
+/// alternative is a write racing the next turn's read, in a store where "the
+/// memories and the watermark commit together" is the one invariant the design
+/// paid for. The pause is announced rather than hidden — see
+/// [`crate::extract::Observer`].
+pub fn run_chat_extracting<L, W, M, X>(
+    args: &ChatArgs,
+    source: &mut L,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+    writer: Option<X>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+    M: ChatModel,
+    X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
+{
+    let path = store::resolve(args.store.as_deref())?;
+    let mut repo = store::open(&path)?;
+
+    // ⭐ Circuit breaker: track consecutive extraction failures per scope.
+    // State: (consecutive_failure_count, skipped_turns).
+    // After MAX_CONSECUTIVE_FAILURES consecutive Declined outcomes, skip
+    // extraction for SKIP_TURNS_BEFORE_RETRY turns, then force a retry.
+    // This prevents hammering a dead endpoint turn after turn.
+    let mut circuit_breaker: std::collections::HashMap<String, (u32, u32)> =
+        std::collections::HashMap::new();
+    const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+    const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
+
+    // Built once, ahead of the first turn, so the flag is answered at startup
+    // rather than forty turns into a conversation.
+    let dump = args.dump.as_deref().map(crate::dump::Dump::new);
+
+    let library = cards::CardLibrary::load_dir(&args.cards)?;
+    let card = library
+        .get(&args.character)
+        .ok_or_else(|| {
+            AppError::Usage(format!(
+                "no card for {} in {}: chat speaks as a character on file",
+                args.character, args.cards
+            ))
+        })?
+        .card
+        .clone();
+
+    // ⭐ The persona is checked against the same directory even though nothing
+    // in the prompt reads it yet. A `--user` id that is not on file is a typo,
+    // and a typo here is not visible later: it writes turns under a person who
+    // does not exist, in a store where every one of those turns is permanent.
+    let persona = library.get(&args.user).ok_or_else(|| {
+        AppError::Usage(format!(
+            "no card for {} in {}: your own persona is a card like any other \
+             (make one with `cards new --user {} ...`)",
+            args.user, args.cards, args.cards
+        ))
+    })?;
+    let persona_name = persona.card.core.name.clone();
+
+    let resolved = resolve_session(&repo, args)?;
+    let mut kernel = memory::kernel_bound_to(resolved.session.as_str(), &args.character, &card)?;
+    let window = ConversationWindow::new(args.window);
+
+    // Resolved from the backend that is about to be asked, before the first
+    // prompt is printed. Built here rather than inside the header so the header
+    // cannot end up describing one thing while another answers.
+    let note = backend_note(model.metadata(), base_url);
+
+    writeln!(
+        out,
+        "store:      {}\n\
+         session:    {}{}\n\
+         character:  {}  {}\n\
+         user:       {}  {}\n\
+         window:     {} turn{}\n\
+         backend:    {}\n\
+         \n\
+         {} to leave (or end the input).\n",
+        path.display(),
+        resolved.session.as_str(),
+        if resolved.is_new {
+            "  (new story — nothing has been said in it yet)"
+        } else {
+            ""
+        },
+        args.character,
+        card.core.name,
+        args.user,
+        persona_name,
+        args.window,
+        if args.window == 1 { "" } else { "s" },
+        note,
+        QUIT_COMMAND,
+    )
+    .map_err(io_failed)?;
+
+    let mut recorded = 0usize;
+    // Track recently injected memory ids for cooldown-based diversity.
+    // (memory_id, turn_injected) — turn 0 is before the loop starts.
+    let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
+    let cooldown_turns: usize = 5;
+    let penalty_turns: usize = 20;
+
+    // ⭐ Background extraction: runs write_llm in parallel with chat_llm.
+    #[allow(clippy::type_complexity)]
+    let mut bg_extraction: Option<
+        std::thread::JoinHandle<(
+            Result<crate::extract::Extracted, AppError>,
+            Vec<u8>,
+            Option<String>,
+        )>,
+    > = None;
+
+    let leaving = loop {
+        // Re-armed every turn, because the flag is consumed when it is read: a
+        // stale one would discard the *next* reply for a keystroke the user has
+        // already been answered about. See [`crate::interrupt`].
+        crate::interrupt::arm();
+
+        // ⭐ Background extraction: join previous turn's result if it finished.
+        if let Some(handle) = bg_extraction.take() {
+            if handle.is_finished() {
+                match handle.join() {
+                    Ok((Ok(outcome), out_bytes, trouble)) => {
+                        if !out_bytes.is_empty() {
+                            let _ = out.write_all(&out_bytes);
+                        }
+                        if let Some(why) = trouble {
+                            writeln!(out, "!! 提取记录没写成：{why}").map_err(io_failed)?;
+                        }
+                        if let Some(line) = crate::extract::note(&outcome) {
+                            writeln!(out, "{line}").map_err(io_failed)?;
+                        }
+                        if matches!(outcome, crate::extract::Extracted::Committed { .. }) {
+                            if let Err(e) = kernel.notify_relationship_memory(&args.character) {
+                                writeln!(out, "!! 关系记忆通知失败：{e}").map_err(io_failed)?;
+                            }
+                        }
+                    }
+                    Ok((Err(e), out_bytes, trouble)) => {
+                        if !out_bytes.is_empty() {
+                            let _ = out.write_all(&out_bytes);
+                        }
+                        if let Some(why) = trouble {
+                            writeln!(out, "!! 提取记录没写成：{why}").map_err(io_failed)?;
+                        }
+                        writeln!(out, "!! 后台提取失败：{e}").map_err(io_failed)?;
+                    }
+                    Err(_) => {
+                        writeln!(out, "!! 后台提取线程异常").map_err(io_failed)?;
+                    }
+                }
+            } else {
+                bg_extraction = Some(handle);
+            }
+        }
+
+        let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
+            Spoken::Line(line) => line,
+            Spoken::EndOfInput => {
+                // End of input is a way to leave, not a failure. Ending the line
+                // keeps the shell prompt off the end of ours.
+                writeln!(out).map_err(io_failed)?;
+                break Leaving::EndOfInput;
+            }
+            Spoken::Cancelled => {
+                // The line is gone and nothing was written, so there is nothing
+                // to undo either way — the same rollback-by-doing-nothing the
+                // failed-reply arm below relies on. All that is left to decide
+                // is whether the user is still here.
+                match confirm_leaving(&mut *source, &mut *out)? {
+                    Some(reason) => break reason,
+                    None => continue,
+                }
+            }
+        };
+        let said = line.trim();
+
+        if said == QUIT_COMMAND {
+            break Leaving::Quit;
+        }
+        if said.is_empty() {
+            // A stray Enter is not an utterance, and `NewTurn` would refuse it
+            // anyway. Refusing it here means the refusal is not an error
+            // message about a blank body.
+            continue;
+        }
+
+        // The window is the conversation *before* this input, which is exactly
+        // what `conversation.recent_context` means. Since the reversal below,
+        // this input is not in the store yet either — but the read stays here
+        // rather than relying on that, because "the window excludes the current
+        // turn" is a property of the prompt, not a side effect of write order.
+        let history = windowed_history(&repo, &resolved.session, window)
+            .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
+
+        // ⭐ Rolling summary: if there are turns before the window, summarize them.
+        // This gives the roleplay model a compressed view of the conversation
+        // it is walking into. Only runs when a write model is configured and
+        // the window actually dropped history.
+        let history = if let Some(writer) = writer.as_ref() {
+            if history.more_before && history.summary.is_none() {
+                let before_seq = history.first_seq.unwrap_or(0);
+                // Summarize the most recent 20 turns before the window
+                match older_turns_for_summary(&repo, &resolved.session, before_seq, 20) {
+                    Ok(older_turns) => {
+                        let summary = writer.summarize(&older_turns).ok();
+                        WindowedHistory { summary, ..history }
+                    }
+                    Err(_) => history,
+                }
+            } else {
+                history
+            }
+        } else {
+            history
+        };
+
+        // Constructed now, appended later. `NewTurn::new` is where a body is
+        // validated, and validating before the call means a body the store
+        // would refuse never costs a provider request. What it is *not* is a
+        // write — see the module header on orphans.
+        let user_turn = NewTurn::new(
+            resolved.session.clone(),
+            args.user.clone(),
+            SourceType::UserMessage,
+            said,
+        )
+        .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+
+        let inputs = turn_inputs(&card, said, &history)?;
+
+        // Retrieve Character Memory candidates for this turn. The query text is
+        // the current user input verbatim (JI-2: read-only, never rewritten).
+        // Scope is bound to (session, character) so memories never cross roles
+        // or stories. A backend failure degrades to empty candidates — the
+        // conversation continues, the failure is observable, and no turn is
+        // recorded.
+        let memory_scope =
+            CharacterMemoryScope::new(resolved.session.clone(), args.character.clone());
+
+        // Build cooldown and penalty memory id lists from recent injection history.
+        let current_turn = recorded / 2; // Each turn has 2 records (user + character)
+        let cooldown_memory_ids: Vec<String> = recent_memory_ids
+            .iter()
+            .filter(|(_, turn)| current_turn - *turn <= cooldown_turns)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let penalty_memory_ids: Vec<String> = recent_memory_ids
+            .iter()
+            .filter(|(_, turn)| {
+                let age = current_turn - *turn;
+                age > cooldown_turns && age <= penalty_turns
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        let retrieval_query =
+            RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
+
+        // ⭐ Semantic retrieval: use OnnxE5SmallBackend for real semantic matching.
+        // Falls back to lexical-only if ONNX/model is not configured.
+        let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
+        let render = match embedding {
+            Ok(e5) => {
+                let alpha_outcome = dio_retrieval::semantic::orchestrate::retrieve_and_render_alpha(
+                    &repo,
+                    e5,
+                    &retrieval_query,
+                    &kernel,
+                    &args.character,
+                    &card,
+                    inputs.clone(),
+                );
+                match alpha_outcome {
+                    Ok(outcome) => {
+                        // Track injected memory ids for cooldown-based diversity.
+                        for attr in &outcome.semantic_ranked_universe {
+                            recent_memory_ids
+                                .push((attr.memory.as_str().to_string(), current_turn));
+                        }
+                        outcome.render
+                    }
+                    Err(e) => {
+                        writeln!(out, "!! 记忆召回失败：{e}（本轮不带记忆继续）")
+                            .map_err(io_failed)?;
+                        dio_core::turn_render::render_binding_with_memory_candidates(
+                            &kernel,
+                            &args.character,
+                            &card,
+                            inputs,
+                            Vec::new(),
+                        )
+                        .map_err(|e| AppError::Turn(e.to_string()))?
+                    }
+                }
+            }
+            Err(e) => {
+                // ONNX not configured — fall back to lexical-only recall
+                eprintln!("⚠ 语义召回不可用（{e}），降级为词法召回");
+                let outcome = retrieve_and_render(
+                    &repo,
+                    &library,
+                    &retrieval_query,
+                    &kernel,
+                    &args.character,
+                    &card,
+                    inputs,
+                )
+                .map_err(|e| AppError::Turn(e.to_string()))?;
+                outcome.render
+            }
+        };
+
+        // Prune entries older than penalty window to avoid unbounded growth.
+        recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
+
+        // ⭐ Instrument: when DIORAMA_DUMP_RENDER is set, append the fully
+        // assembled prompt that will be sent to the chat model. This is the
+        // "structured language" the user sees — character card, memories,
+        // conversation window, and the user's line — all composed by the
+        // U-shaped pipeline. Like the extraction dump, this is a human-readable
+        // record, not a log: it exists so the assembled context can be read
+        // alongside the reply it produced.
+        if let Ok(dump_path) = std::env::var("DIORAMA_DUMP_RENDER") {
+            use std::io::Write as _;
+            let header = format!(
+                "================ 第 {} 轮 ================\n\
+                 会话  {}\n\
+                 角色  {}\n\
+                 用户输入  {}\n\n",
+                recorded + 1,
+                resolved.session.as_str(),
+                args.character,
+                said
+            );
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&dump_path)
+            {
+                let _ = f.write_all(header.as_bytes());
+                // Dump each segment with its label so the structure is visible:
+                // character card scopes, memory candidates, conversation window,
+                // and the user's current input — all as separate labelled blocks.
+                for seg in &render.rendered.segments {
+                    let _ = writeln!(f, "--- {} ---", seg.label);
+                    let _ = f.write_all(seg.text.as_bytes());
+                    let _ = f.write_all(b"\n\n");
+                }
+            }
+        }
+
+        let request = ChatRequest::new(&render.rendered);
+
+        if let Some(dump_path) = &args.dump_chat {
+            let dump = crate::dump_chat::ChatDump::new(dump_path);
+            if let Err(err) = dump.write(&request) {
+                writeln!(out, "!! chat dump write failed: {err}").map_err(io_failed)?;
+            }
+        }
+
+        let reply = match model.reply(&request) {
+            Ok(reply) => reply,
+            Err(err) => {
+                // `Role::chat()` is `FailurePolicy::Surface`, and the port's own
+                // doc says what that means here: "Surfacing means the caller
+                // must show the failure, not that it must end the session."
+                //
+                // ⭐ Nothing was written, so there is nothing to undo: the
+                // exchange leaves no trace and the next turn's window is the
+                // same one this turn saw. `user_turn` is dropped here, which is
+                // the whole of the rollback.
+                writeln!(out, "!! {err}").map_err(io_failed)?;
+                continue;
+            }
+        };
+
+        // ⭐ Checked *after* the reply arrives and *before* it is shown or
+        // stored — the only place it can be checked, since the whole wait was
+        // spent inside a blocking call. Nothing was written yet, so dropping
+        // `user_turn` is the entire rollback, exactly as in the failure arm
+        // above: the exchange leaves no trace and the next turn sees the same
+        // window this one did.
+        //
+        // ⚠ The wait was not shortened by the keystroke and this is not
+        // pretending it was. What the user gets back is the conversation.
+        if crate::interrupt::taken() {
+            let note = "^C  (reply discarded — the request had already been paid for)";
+            writeln!(out, "{note}").map_err(io_failed)?;
+            continue;
+        }
+
+        writeln!(out, "{}", reply.text).map_err(io_failed)?;
+
+        // Both halves, now that there are both halves. Order matters: the
+        // transcript is read back by `seq`, so the question must land before
+        // the answer to it.
+        repo.append_turn(user_turn)
+            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+        recorded += 1;
+
+        let character_turn = NewTurn::new(
+            resolved.session.clone(),
+            args.character.clone(),
+            SourceType::CharacterMessage,
+            reply.text.as_str(),
+        )
+        .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
+        repo.append_turn(character_turn)
+            .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+        // ⭐ Mirror the completed round-trip into the in-memory kernel so
+        // cold-start evaluators see a live turn count. The kernel's own attempt
+        // lifecycle is bypassed by repo.append_turn, so we advance the counter
+        // manually here — once per round-trip, matching complete_output semantics.
+        kernel
+            .record_turn_for(&args.character)
+            .map_err(|e| AppError::Turn(format!("cannot advance the session clock: {e}")))?;
+        recorded += 1;
+
+        // ⭐ After both halves are on disk, never before. Extraction cites turns
+        // by their recorded identity, so a pass that ran between the two writes
+        // would be reasoning about half an exchange — and would move the
+        // watermark past a question whose answer had not been written yet.
+        if let Some(writer) = writer.as_ref() {
+            let scope_key = format!("{}:{}", resolved.session.as_str(), args.character.as_str());
+
+            // ⭐ Circuit breaker: track consecutive failures with auto-retry.
+            let (failures, skipped) = circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
+
+            if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY {
+                // Skip this turn, increment skipped counter.
+                circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
+                writeln!(
+                    out,
+                    "…回想中（连续 {failures} 次提取失败，{SKIP_TURNS_BEFORE_RETRY} 轮后重试；已跳过 {skipped}）"
+                )
+                .map_err(io_failed)?;
+            } else {
+                // ⭐ Spawn background extraction. The chat model runs in parallel.
+                let repo_clone = repo.clone();
+                let session = resolved.session.clone();
+                let character = args.character.clone();
+                let card_clone = card.clone();
+                let bg_writer = writer.clone();
+                let bg_dump = dump.clone();
+                bg_extraction = Some(std::thread::spawn(move || {
+                    let mut repo = repo_clone;
+                    let mut observer = DumpObserver::new(bg_dump);
+                    let result = crate::extract::extract_if_due(
+                        &mut repo,
+                        &session,
+                        &character,
+                        &bg_writer,
+                        &mut observer,
+                        Some(&card_clone),
+                    );
+                    (result, observer.out, observer.trouble)
+                }));
+            }
+        }
+    };
+
+    // ⭐ Join any remaining background extraction before exiting
+    if let Some(handle) = bg_extraction {
+        match handle.join() {
+            Ok((Ok(outcome), out_bytes, trouble)) => {
+                if !out_bytes.is_empty() {
+                    let _ = out.write_all(&out_bytes);
+                }
+                if let Some(why) = trouble {
+                    let _ = writeln!(out, "!! 提取记录没写成：{why}");
+                }
+                if let Some(line) = crate::extract::note(&outcome) {
+                    let _ = writeln!(out, "{line}");
+                }
+            }
+            Ok((Err(e), out_bytes, trouble)) => {
+                if !out_bytes.is_empty() {
+                    let _ = out.write_all(&out_bytes);
+                }
+                if let Some(why) = trouble {
+                    let _ = writeln!(out, "!! 提取记录没写成：{why}");
+                }
+                let _ = writeln!(out, "!! 后台提取失败：{e}");
+            }
+            Err(_) => {
+                let _ = writeln!(out, "!! 后台提取线程异常");
+            }
+        }
+    }
+
+    // ⭐ The one place leaving is handled. Whatever arrives here must stay
+    // *optional* — four of the eight ways to leave run it and four do not, so
+    // a thing that is only correct if this runs is not correct. See the module
+    // header. Printing is the safe kind of work: a farewell nobody sees costs
+    // a user nothing, which is exactly why it is allowed to live here when the
+    // store writes above are not.
+    match leaving {
+        // `/quit` and Ctrl-D are already unambiguous to the person who pressed
+        // them; saying so again would be noise.
+        Leaving::Quit | Leaving::EndOfInput => {}
+        // Ctrl-C is the one that needs a receipt. It is also the way out that
+        // used to be the kernel killing the process, so a line here is the
+        // difference the user can actually see between then and now.
+        Leaving::Cancelled => {
+            let session = resolved.session.as_str();
+            let plural = if recorded == 1 { "" } else { "s" };
+            writeln!(out, "left {session} — {recorded} turn{plural} recorded")
+                .map_err(io_failed)?;
+        }
+    }
+
+    Ok(recorded)
+}
+
+/// Wraps a [`Dump`] as an [`Observer`] so background extraction can record
+/// what it asked and what it got back.
+///
+/// ⭐ `Dump` is `Clone` — moved into the background thread, no references.
+struct DumpObserver {
+    dump: Option<crate::dump::Dump>,
+    out: Vec<u8>,
+    trouble: Option<String>,
+}
+
+impl DumpObserver {
+    fn new(dump: Option<crate::dump::Dump>) -> Self {
+        Self {
+            dump,
+            out: Vec::new(),
+            trouble: None,
+        }
+    }
+}
+
+impl crate::extract::Observer for DumpObserver {
+    fn asking(&mut self, _request: &ExtractionRequest<'_>) {
+        let _ = writeln!(self.out, "…回想中");
+    }
+
+    fn answered(&mut self, request: &ExtractionRequest<'_>, answer: Result<&Extraction, &str>) {
+        if let Some(dump) = &self.dump {
+            if let Err(err) = dump.write(request, answer) {
+                self.trouble = Some(err.to_string());
+            }
+        }
+    }
+}
+
+/// Terminal or transcript I/O failed.
+fn io_failed(e: std::io::Error) -> AppError {
+    AppError::Io(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn ok_args() -> Vec<String> {
+        argv(&[
+            "--cards",
+            "/tmp/cast",
+            "--character",
+            "char_00000002",
+            "--user",
+            "user_00000001",
+        ])
+    }
+
+    #[test]
+    fn the_human_side_has_to_be_named() {
+        let args = argv(&["--cards", "/tmp/cast", "--character", "char_00000002"]);
+        let err = ChatArgs::parse(&args).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Usage(m) if m.contains("--user")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_cast_id_is_refused_as_the_human_side() {
+        // The failure this prevents is silent: nothing downstream rejects a
+        // `char_` speaker, it just files the human's sentences as the cast's.
+        let mut args = ok_args();
+        args[5] = "char_00000009".to_owned();
+        let err = ChatArgs::parse(&args).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Usage(m) if m.contains("cast id")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_persona_is_refused_as_the_character() {
+        let mut args = ok_args();
+        args[3] = "user_00000007".to_owned();
+        let err = ChatArgs::parse(&args).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Usage(m) if m.contains("persona id")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn starting_a_story_and_naming_one_cannot_both_be_meant() {
+        let mut args = ok_args();
+        args.push("--new".to_owned());
+        args.push("--session".to_owned());
+        args.push("story_00000003".to_owned());
+        let err = ChatArgs::parse(&args).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Usage(m) if m.contains("contradict")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_switch_does_not_swallow_the_flag_after_it() {
+        // `--new` advances by one; every other flag advances by two. Getting
+        // this wrong makes the next flag disappear without any error.
+        let mut args = argv(&["--new"]);
+        args.extend(ok_args());
+        let parsed = ChatArgs::parse(&args).expect("parses");
+        assert!(parsed.new_story);
+        assert_eq!(parsed.cards, "/tmp/cast");
+        assert_eq!(parsed.character.as_str(), "char_00000002");
+        assert_eq!(parsed.user.as_str(), "user_00000001");
+    }
+
+    #[test]
+    fn the_window_defaults_rather_than_being_unbounded() {
+        let parsed = ChatArgs::parse(&ok_args()).expect("parses");
+        assert_eq!(parsed.window, DEFAULT_WINDOW_TURNS);
+    }
+
+    #[test]
+    fn a_zero_window_is_allowed_because_it_is_a_real_choice() {
+        let mut args = ok_args();
+        args.push("--window".to_owned());
+        args.push("0".to_owned());
+        assert_eq!(ChatArgs::parse(&args).expect("parses").window, 0);
+    }
+
+    #[test]
+    fn a_window_that_is_not_a_number_is_a_usage_error_not_a_default() {
+        let mut args = ok_args();
+        args.push("--window".to_owned());
+        args.push("lots".to_owned());
+        assert!(matches!(ChatArgs::parse(&args), Err(AppError::Usage(_))));
+    }
+
+    #[test]
+    fn the_first_story_is_numbered_one() {
+        assert_eq!(mint_session(&[]).as_str(), "story_00000001");
+    }
+
+    #[test]
+    fn a_minted_story_never_reuses_a_recorded_one() {
+        let existing = vec![
+            SessionId::new("story_00000001"),
+            SessionId::new("story_00000007"),
+        ];
+        let minted = mint_session(&existing);
+        assert_eq!(minted.as_str(), "story_00000008");
+        assert!(!existing.contains(&minted));
+    }
+
+    #[test]
+    fn sessions_that_are_not_minted_ids_do_not_disturb_the_counter() {
+        // `S-CLI` is the default session of every other command, and a hand
+        // written `--session` can be anything at all. Neither may be parsed as
+        // a number, and neither may stop a story from being minted.
+        let existing = vec![SessionId::new("S-CLI"), SessionId::new("story_00000002")];
+        assert_eq!(mint_session(&existing).as_str(), "story_00000003");
+    }
+
+    /// A [`LineSource`] that reads from a script instead of a keyboard.
+    ///
+    /// Exists because the thing under test is a *conversation* between the loop
+    /// and the user — "you pressed Ctrl-C, did you mean it, no, carry on" — and
+    /// none of that is reachable through [`PipedLines`], which by construction
+    /// can never produce a [`Spoken::Cancelled`] to start it.
+    struct ScriptedLines {
+        script: std::collections::VecDeque<Spoken>,
+    }
+
+    impl ScriptedLines {
+        fn new(script: Vec<Spoken>) -> Self {
+            Self {
+                script: script.into(),
+            }
+        }
+    }
+
+    impl LineSource for ScriptedLines {
+        fn next_line(
+            &mut self,
+            prompt: &str,
+            out: &mut dyn Write,
+        ) -> Result<Spoken, std::io::Error> {
+            // Does not own a terminal, so it owes the prompt to `out` — the
+            // half of the trait contract that is easy to forget and shows up as
+            // a prompt drawn twice, or not at all.
+            write!(out, "{prompt}")?;
+            out.flush()?;
+            Ok(self.script.pop_front().unwrap_or(Spoken::EndOfInput))
+        }
+    }
+
+    fn line(text: &str) -> Spoken {
+        Spoken::Line(text.to_owned())
+    }
+
+    #[test]
+    fn enter_at_the_confirmation_keeps_the_conversation() {
+        // The whole reason the prompt says `[y/N]`. Somebody who pressed Ctrl-C
+        // to clear a half typed sentence must land back in the conversation
+        // without having agreed to anything.
+        let mut source = ScriptedLines::new(vec![line("")]);
+        let mut out = Vec::new();
+        assert!(confirm_leaving(&mut source, &mut out).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_confirmation_is_actually_asked() {
+        // A confirmation that is not shown is not a confirmation, it is a
+        // silent pause that eats one line of the user's message.
+        let mut source = ScriptedLines::new(vec![line("")]);
+        let mut out = Vec::new();
+        confirm_leaving(&mut source, &mut out).unwrap();
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains(LEAVE_CONFIRM_PROMPT));
+    }
+
+    #[test]
+    fn saying_yes_at_the_confirmation_leaves() {
+        for answer in ["y", "Y", "yes", "YES", " y "] {
+            let mut source = ScriptedLines::new(vec![line(answer)]);
+            let mut out = Vec::new();
+            assert_eq!(
+                confirm_leaving(&mut source, &mut out).unwrap(),
+                Some(Leaving::Cancelled),
+                "{answer:?} should have been taken as yes"
+            );
+        }
+    }
+
+    #[test]
+    fn near_misses_are_not_yes() {
+        // A prefix rule would read every one of these as agreement, and this is
+        // the one prompt where guessing wrong ends the conversation.
+        for answer in ["n", "no", "yesterday", "why", "y y", "", "  "] {
+            let mut source = ScriptedLines::new(vec![line(answer)]);
+            let mut out = Vec::new();
+            assert_eq!(
+                confirm_leaving(&mut source, &mut out).unwrap(),
+                None,
+                "{answer:?} should not have been taken as yes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_ctrl_c_leaves_without_asking_again() {
+        // ⭐ The arm that keeps the confirmation from being a trap. If the key
+        // that raised the question cannot answer it, pressing it harder does
+        // nothing, and the only way out of a dialog about leaving is to type a
+        // word — which is the complaint filed against every tool that has
+        // shipped this prompt badly.
+        let mut source = ScriptedLines::new(vec![Spoken::Cancelled]);
+        let mut out = Vec::new();
+        assert_eq!(
+            confirm_leaving(&mut source, &mut out).unwrap(),
+            Some(Leaving::Cancelled)
+        );
+    }
+
+    #[test]
+    fn ctrl_d_at_the_confirmation_leaves_as_end_of_input() {
+        // Ctrl-D always meant "there is no more input", and a confirmation
+        // prompt is not a reason to start arguing with it. It keeps its own
+        // name on the way out rather than being relabelled a cancellation.
+        let mut source = ScriptedLines::new(vec![Spoken::EndOfInput]);
+        let mut out = Vec::new();
+        assert_eq!(
+            confirm_leaving(&mut source, &mut out).unwrap(),
+            Some(Leaving::EndOfInput)
+        );
+    }
+
+    #[test]
+    fn piped_input_can_never_reach_the_confirmation() {
+        // ⭐ Why every scripted test and every pipe in the tree is unaffected by
+        // this change: there is no key to press, so the arm that calls
+        // `confirm_leaving` is unreachable and the byte for byte behaviour of a
+        // piped conversation is the same as before.
+        let script = "hello\n\nstill here\n";
+        let mut source = PipedLines::new(std::io::BufReader::new(script.as_bytes()));
+        let mut out = Vec::new();
+        loop {
+            match source.next_line(PROMPT, &mut out).unwrap() {
+                Spoken::EndOfInput => break,
+                Spoken::Cancelled => panic!("a pipe produced a cancellation"),
+                Spoken::Line(_) => {}
+            }
+        }
+    }
+}

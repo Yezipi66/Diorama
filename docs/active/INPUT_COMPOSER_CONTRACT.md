@@ -1,4 +1,4 @@
-# HaremCore — Input Composer Contract 规格(A2)
+# Diorama — Input Composer Contract 规格(A2)
 
 > TASK-SALVAGE-A1A2 · 语言无关 · 有主张 · 实现无关 · 日期:2026-07-04
 > 归属:Composer(Scope→Priority/Compressibility→U 形 provider input 的翻译器)

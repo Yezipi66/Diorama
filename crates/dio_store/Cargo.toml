@@ -1,0 +1,24 @@
+[package]
+name = "dio_store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Diorama persistence backend (B6b: SQLite Character Memory store)"
+
+[dependencies]
+dio_core = { workspace = true }
+# Slice 2B: the `SemanticMappingStore` trait, `SemanticMapping`, `VectorKey`,
+# and `content_sha256` contracts live in `dio_retrieval`; this crate
+# implements them on SQLite. Default features only -- no `semantic-onnx`.
+dio_retrieval = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+r2d2 = { workspace = true }
+r2d2_sqlite = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+# 只为一个测试：绕过 store 直接把一行改坏，复现 pre-spec 数据库的样子。
+rusqlite = { workspace = true }

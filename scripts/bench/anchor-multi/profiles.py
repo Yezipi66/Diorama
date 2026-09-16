@@ -2,7 +2,7 @@
 """模型 profile —— 表面约定的唯一真相源。
 
 这份文件同时是 Rust 侧 `ModelProfile` refactor 的草稿:
-`crates/haremcore_retrieval/src/embedding/real/onnx.rs` 现在把
+`crates/dio_retrieval/src/embedding/real/onnx.rs` 现在把
 E5_QUERY_PREFIX / E5_PASSAGE_PREFIX / E5_SMALL_DIMENSION /
 E5_SMALL_MODEL_REVISION 写成文件级常量,文件却叫通用名 `onnx.rs`。
 把这些常量提成一个 profile,adapter 就变成 profile 驱动 = 拔插式。

@@ -1,0 +1,214 @@
+//! SQLite implementation of the frozen [`TranscriptStore`] contract.
+//!
+//! Append-only by construction: this module issues exactly one `INSERT` and
+//! three `SELECT`s, and no `UPDATE` or `DELETE` exists anywhere for `turns`.
+//! That is the property that makes a memory's `source_excerpt` checkable
+//! against the conversation months later.
+//!
+//! Decoding follows the rule the rest of the store already follows: a column
+//! that no longer satisfies its domain type is a **reported backend failure**,
+//! never a silently substituted default. Absence, on the other hand, is a real
+//! value here (`''` = not recorded) and decodes to `None`.
+
+use dio_core::memory::{GameTime, SourceType};
+use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
+use dio_core::transcript::{
+    NewTurn, TranscriptError, TranscriptResult, TranscriptStore, TurnId, TurnRecord,
+};
+use rusqlite::{params, Row, TransactionBehavior};
+
+use super::{ids, SqliteCharacterMemoryRepository};
+
+const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at";
+
+fn bk<E: std::fmt::Display>(e: E) -> TranscriptError {
+    TranscriptError::Backend(e.to_string())
+}
+
+/// Raw `turns` columns, read with nothing but `rusqlite::get` so it is safe to
+/// run inside `query_map`; domain validation happens afterwards in
+/// [`build_turn`], where a failure can be reported rather than swallowed.
+struct TurnRaw {
+    id: String,
+    session: String,
+    speaker: String,
+    kind: String,
+    body: String,
+    attempt: String,
+    seq: i64,
+    created_at: String,
+}
+
+fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
+    Ok(TurnRaw {
+        id: row.get("id")?,
+        session: row.get("session")?,
+        speaker: row.get("speaker")?,
+        kind: row.get("kind")?,
+        body: row.get("body")?,
+        attempt: row.get("attempt")?,
+        seq: row.get("seq")?,
+        created_at: row.get("created_at")?,
+    })
+}
+
+fn build_turn(raw: TurnRaw) -> TranscriptResult<TurnRecord> {
+    let speaker = CharacterId::try_new(&raw.speaker)
+        .map_err(|e| bk(format!("corrupt turns.speaker column: {e}")))?;
+    let kind = SourceType::from_token(&raw.kind)
+        .ok_or_else(|| bk(format!("unknown turns.kind column: {}", raw.kind)))?;
+    // A turn is refused at write time unless it states its kind, so `''` here
+    // is a corrupt row rather than an honest "not recorded".
+    if kind == SourceType::Unspecified {
+        return Err(bk(format!("turn {} has no recorded kind", raw.id)));
+    }
+    let created_at = GameTime::from_storage(&raw.created_at)
+        .map_err(|e| bk(format!("invalid turns.created_at column: {e}")))?;
+    Ok(TurnRecord {
+        id: TurnId::new(raw.id),
+        session: SessionId::new(raw.session),
+        speaker,
+        kind,
+        body: raw.body,
+        attempt: if raw.attempt.is_empty() {
+            None
+        } else {
+            Some(OutputAttemptId::new(raw.attempt))
+        },
+        seq: raw.seq as u64,
+        created_at,
+    })
+}
+
+impl TranscriptStore for SqliteCharacterMemoryRepository {
+    fn sessions(&self) -> TranscriptResult<Vec<SessionId>> {
+        let conn = self.conn().map_err(bk)?;
+        // Grouped rather than `SELECT DISTINCT`, because the order is the
+        // whole point: `MAX(seq)` per session is what "spoken in most
+        // recently" means when `seq` is unique across the store.
+        let mut stmt = conn
+            .prepare(
+                "SELECT session, MAX(seq) AS last_seq FROM turns \
+                 GROUP BY session ORDER BY last_seq DESC",
+            )
+            .map_err(bk)?;
+        let names = stmt
+            .query_map(params![], |row| row.get::<_, String>("session"))
+            .map_err(bk)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(bk)?;
+        // ⭐ Not put through a validating constructor, unlike
+        // `turns.speaker`: a session id is a free-form name (`S-CLI` is
+        // one), so there is no canonical form to check it against and
+        // nothing here that could be reported as corrupt.
+        Ok(names.into_iter().map(SessionId::new).collect())
+    }
+
+    fn append_turn(&mut self, turn: NewTurn) -> TranscriptResult<TurnId> {
+        let mut conn = self.conn().map_err(bk)?;
+        // `IMMEDIATE`: minting the id and writing the row must be one unit, or
+        // a crash between them burns a number and leaves a gap that later reads
+        // would have to explain.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+        // `seq` is the counter value the id was spelled from, not a second
+        // counter, so append order and id order can never disagree.
+        let (id, seq) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        tx.execute(
+            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id.as_str(),
+                turn.session.as_str(),
+                turn.speaker.as_str(),
+                turn.kind.as_token(),
+                turn.body,
+                turn.attempt
+                    .as_ref()
+                    .map(|a| a.as_str().to_string())
+                    .unwrap_or_default(),
+                seq,
+                GameTime::to_storage(turn.created_at.as_ref()),
+            ],
+        )
+        .map_err(bk)?;
+        tx.commit().map_err(bk)?;
+        Ok(id)
+    }
+
+    fn turn(&self, id: &TurnId) -> TranscriptResult<TurnRecord> {
+        let conn = self.conn().map_err(bk)?;
+        let sql = format!("SELECT {TURN_COLS} FROM turns WHERE id = ?1");
+        let mut stmt = conn.prepare(&sql).map_err(bk)?;
+        let raw = stmt
+            .query_row(params![id.as_str()], row_to_turn_raw)
+            .map_err(|e| match e {
+                // A missing row is a broken link, not an infrastructure
+                // failure, and the caller can act on the difference.
+                rusqlite::Error::QueryReturnedNoRows => {
+                    TranscriptError::UnknownTurn { turn: id.clone() }
+                }
+                other => bk(other),
+            })?;
+        build_turn(raw)
+    }
+
+    fn recent_turns(&self, session: &SessionId, limit: usize) -> TranscriptResult<Vec<TurnRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn().map_err(bk)?;
+        // Newest-first with a LIMIT so SQLite can walk `idx_turns_session`
+        // backwards and stop; reversed in memory afterwards because the
+        // contract hands turns back in speaking order.
+        let sql =
+            format!("SELECT {TURN_COLS} FROM turns WHERE session = ?1 ORDER BY seq DESC LIMIT ?2");
+        let mut stmt = conn.prepare(&sql).map_err(bk)?;
+        let raws = stmt
+            .query_map(params![session.as_str(), limit as i64], row_to_turn_raw)
+            .map_err(bk)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(bk)?;
+        let mut out = raws
+            .into_iter()
+            .map(build_turn)
+            .collect::<TranscriptResult<Vec<_>>>()?;
+        out.reverse();
+        Ok(out)
+    }
+
+    fn turns_before(
+        &self,
+        session: &SessionId,
+        before_seq: u64,
+        limit: usize,
+    ) -> TranscriptResult<Vec<TurnRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn().map_err(bk)?;
+        // Oldest first, up to `limit` turns with seq < before_seq
+        let sql = format!(
+            "SELECT {TURN_COLS} FROM turns \
+             WHERE session = ?1 AND seq < ?2 \
+             ORDER BY seq DESC LIMIT ?3"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(bk)?;
+        let raws = stmt
+            .query_map(
+                params![session.as_str(), before_seq as i64, limit as i64],
+                row_to_turn_raw,
+            )
+            .map_err(bk)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(bk)?;
+        let mut out = raws
+            .into_iter()
+            .map(build_turn)
+            .collect::<TranscriptResult<Vec<_>>>()?;
+        // Reverse to oldest-first order (we fetched newest-first to limit correctly)
+        out.reverse();
+        Ok(out)
+    }
+}

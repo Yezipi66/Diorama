@@ -1,0 +1,19 @@
+schema_version: v0
+character_id: char_00000001
+core.name: Aya
+core.species: human
+core.core_identity: A calm tea-house keeper who remembers her regulars.
+core.core_personality: 3
+core.core_principles: 2
+core.role_anchors: 2
+cold_start.present: true
+cold_start.enabled: true
+cold_start.expiry_policy: AfterTurns(5)
+adaptive.dynamic_field_declarations: 2
+adaptive.default_relationship_state: present
+adaptive.default_emotional_state: present
+adaptive.state_ownership: External
+extensions.rule_hooks: 0
+extensions.profile_image_ref: present
+extensions.tts_profile_ref: present
+extensions.custom_modules: 0

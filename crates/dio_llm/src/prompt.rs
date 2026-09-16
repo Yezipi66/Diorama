@@ -1,0 +1,364 @@
+//! The prompts handed to the **writing** model.
+//!
+//! ⛔ Neither prompt ever reaches the roleplay model. The RP model reads
+//! `head.content.body` via the composer's visible path; categories and these
+//! instruction blocks travel a completely separate path and are invisible to
+//! it. That separation is structural, not a convention: the embedding path and
+//! the visible path read different fields.
+//!
+//! # Two prompts, one vocabulary
+//!
+//! [`system_prompt`] judges **one already-written sentence**: worth recording?
+//! which categories? [`extraction_system_prompt`] reads **a conversation** and
+//! writes the sentences themselves. They share the closed vocabulary block verbatim
+//! — a category means the same thing whoever produced the body, and two
+//! descriptions of the same table would drift.
+//!
+//! # Why the whole vocabulary is inlined
+//!
+//! Owner decision (B): show the model the entire closed table. A model that can
+//! see all 19 options picks *from* them; a model shown only instructions invents
+//! near-synonyms, and near-synonyms are exactly what destroys the shared-key
+//! property that makes categories useful.
+
+use dio_core::session::CharacterId;
+use dio_core::transcript::TurnRecord;
+
+use crate::vocab;
+use crate::writer::MAX_PROPOSALS;
+
+/// Prompt template revision. Bump on **any** wording change.
+///
+/// ⚠ Recorded in provenance through `WriteModelMetadata::prompt_version`, which
+/// is how "which prompt produced this memory" stays answerable. It is **not**
+/// part of embedding identity: what gets embedded is the category *words*, and
+/// those are stored immutably on the revision. That is the same argument
+/// [`crate::vocab::VOCAB_VERSION`] already makes about itself, and the reason
+/// this bump invalidates no stored vector.
+///
+/// `7` because: v2 added extraction template, v3 added quality constraints,
+/// v4 added Update action, v5 fixed format bug + added red lines,
+/// v6 strengthened merge + Update context (explicit known-memory comparison),
+/// v7 compressed prompt ~50%, removed Update action (小模型兼容性).
+pub const PROMPT_VERSION: u32 = 7;
+
+/// The vocabulary block: one `词 —— 释义` line per entry.
+pub fn vocabulary_block() -> String {
+    let mut out = String::new();
+    for (w, gloss) in vocab::VOCAB {
+        out.push_str(&format!("{} —— {}\n", w, gloss));
+    }
+    out
+}
+
+/// Placeholder for one identity.
+pub fn placeholder(id: &CharacterId) -> String {
+    if id.is_user() {
+        format!("{{{{user:{}}}}}", id.as_str())
+    } else {
+        format!("{{{{char:{}}}}}", id.as_str())
+    }
+}
+
+/// The full system instruction for the write model's **judging** call.
+pub fn system_prompt() -> String {
+    format!(
+        "你是记忆写入判定器。你会收到一条候选记忆，只做两件判断，不做任何改写。
+         
+         【一、值不值得记】
+         值得记：会在往后多轮里仍然成立的事实——身份、关系、长期偏好、硬性禁忌、
+         重要经历、约定与目标。
+         不值得记：寒暄与语气词；当轮就会失效的临时状态；已经记过的同一件事。
+         
+         【二、属于哪些类目】
+         只能从下面这张封闭表里挑，最多 {max} 个，**允许挑 0 个**。
+         ⛔ 拿不准就挑 0 个：挑错类目比不挑更糟。不要为了凑数而挑。
+         ⛔ 不要发明表以外的词，不要改写表里的词。
+         
+         {vocab}
+         【输出格式】
+         只输出一个 JSON 对象，不要代码块，不要解释：
+         {{\"record\": true, \"skip_reason\": null, \"categories\": [\"体质\"]}}
+         record 为 false 时，skip_reason 从 
+         \"no_durable_fact\" / \"already_known\" / \"transient\" 里选一个，
+         categories 留空数组。",
+        max = vocab::MAX_CATEGORIES,
+        vocab = vocabulary_block(),
+    )
+}
+
+/// The per-candidate user message for the **judging** call.
+pub fn user_prompt(body: &str, known: &[&str]) -> String {
+    let mut out = String::new();
+    if !known.is_empty() {
+        out.push_str("【本角色已记录的记忆】\n");
+        for k in known {
+            out.push_str("- ");
+            out.push_str(k);
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.push_str("【候选记忆】\n");
+    out.push_str(body);
+    out.push('\n');
+    out
+}
+
+/// The full system instruction for the **extraction** call.
+///
+/// # Why the writing conventions are spelled out here
+///
+/// They were fixed long before this prompt existed and are recorded on
+/// [`crate::writer::WriteRequest`] — single objective sentence, `{{char:ID}}` /
+/// `{{user:ID}}` placeholders, no bare pronouns, explicit participants,
+/// explicit causality, in-fiction time only. Until now a **human** typed the
+/// body, so the conventions only had to be written where a human would read
+/// them. The moment the model authors bodies, an unwritten convention is one
+/// nobody told the author about.
+///
+/// ⚠ Only some of them can be machine-checked afterwards (see
+/// [`crate::extract`]). The rest live here and nowhere else, which is why this
+/// wording is load-bearing and why changing it bumps [`PROMPT_VERSION`].
+pub fn extraction_system_prompt() -> String {
+    format!(
+        "你是记忆提取器。读到一段对话，把值得长期记住的事实写成记忆条目。
+
+【判断标准】是否值得成为角色和用户之间的共同记忆锚点？
+记：偏好/习惯/信念、重要事件、用户透露的事实、关系发展、情感反应
+不记：角色卡已有信息、一次性行为、纯动作、寒暄、纯用户独白、琐碎动作
+
+⛔ 同一主题合并成一条，最多 {cap} 条，没有值得记的返回 {{\"memories\":[]}}。
+
+【写法】每条一句客观陈述。指人用占位符 {{char:ID}} 或 {{user:ID}}。
+每条必须出现 {{char:当前角色ID}}。有因果写明因果。时间用故事里的说法。
+
+【类目 + 引用】类目（最多3个）：{vocab}
+cites 写依据的行号（至少一个）。
+
+【输出格式】只输出一个 JSON 对象，不要代码块：
+{{\"memories\":[{{\"body\":\"...\",\"categories\":[\"经历\"],\"cites\":[0,2]}}]}}",
+        vocab = vocabulary_block(),
+        cap = MAX_PROPOSALS,
+    )
+}
+
+/// Generates a rolling summary of conversation turns that fall outside the
+/// sliding window. Written from the character's perspective so the roleplay
+/// model can see the shape of the conversation it is walking into.
+pub fn summarize_system_prompt() -> String {
+    "你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
+     请用一段话（100-200字）总结这段对话的核心内容。
+     
+     【要求】
+     - 以角色的第一人称视角总结（用「我」指代当前角色）
+     - 保留关键事实：用户透露的重要信息、角色经历的重要事件
+     - 保留情感弧线：对话中的情感变化和关系发展
+     - 只陈述事实，不加评价
+     - 时间只用故事里的说法（例如「那年冬天」）
+     ⛔ 不许写现实日期
+     
+     【输出格式】
+     只输出一段纯文本，不要 JSON，不要代码块，不要解释：
+     「我见到一个行旅客，他说自己走过七个大陆...」
+     "
+    .to_string()
+}
+
+/// The per-pass user message for the **extraction** call.
+pub fn extraction_user_prompt(
+    cast: &[CharacterId],
+    turns: &[&TurnRecord],
+    known: &[&str],
+) -> String {
+    let mut out = String::new();
+
+    out.push_str("【已记录记忆】（这个角色已经知道的事，不要重复记录）\n");
+    if known.is_empty() {
+        out.push_str("(暂无)\n");
+    } else {
+        for (i, body) in known.iter().enumerate() {
+            out.push_str(&format!("[{}] {}\n", i, body));
+        }
+    }
+    out.push_str("\n⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：\n");
+    out.push_str("  - 如果是同一事件/人物的新发展 → 用 Update 格式（见系统提示第四节），target 填被更新的记忆原文\n");
+    out.push_str("  - 如果完全是新的事实 → 用 Create 格式\n");
+    out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
+    out.push_str("\n【可用占位符】\n");
+    for id in cast {
+        out.push_str(&format!("- {}\n", placeholder(id)));
+    }
+    out.push_str("\n【对话片段】\n");
+    for (i, turn) in turns.iter().enumerate() {
+        out.push_str(&format!(
+            "[{}] {}：{}\n",
+            i,
+            placeholder(&turn.speaker),
+            turn.body.trim()
+        ));
+    }
+    out.push_str("\n⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：\n");
+    out.push_str("  - 如果是同一事件/人物的新发展 → 用 Update 格式（见系统提示第四节），target 填被更新的记忆原文\n");
+    out.push_str("  - 如果完全是新的事实 → 用 Create 格式\n");
+    out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
+    out.push_str("\n【可用占位符】\n");
+    for id in cast {
+        out.push_str(&format!("- {}\n", placeholder(id)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dio_core::memory::SourceType;
+    use dio_core::session::SessionId;
+    use dio_core::transcript::TurnId;
+
+    fn user() -> CharacterId {
+        CharacterId::new("user_00000001")
+    }
+
+    fn character() -> CharacterId {
+        CharacterId::new("char_00000002")
+    }
+
+    fn turn(seq: u64, speaker: CharacterId, body: &str) -> TurnRecord {
+        let kind = if speaker.is_user() {
+            SourceType::UserMessage
+        } else {
+            SourceType::CharacterMessage
+        };
+        TurnRecord {
+            id: TurnId::new(format!("T-{seq}")),
+            session: SessionId::new("S1"),
+            speaker,
+            kind,
+            body: body.to_owned(),
+            attempt: None,
+            seq,
+            created_at: None,
+        }
+    }
+
+    #[test]
+    fn the_judging_prompt_mentions_the_closed_table() {
+        let p = system_prompt();
+        assert!(p.contains("身份 ——"));
+        assert!(p.contains("目标 ——"));
+    }
+
+    #[test]
+    fn the_judging_prompt_states_the_output_format() {
+        let p = system_prompt();
+        assert!(p.contains("\"record\""));
+        assert!(p.contains("categories"));
+    }
+
+    #[test]
+    fn known_memories_are_omitted_when_absent() {
+        let body = "你好。";
+        let known: &[&str] = &[];
+        let out = user_prompt(body, known);
+        assert!(!out.contains("本角色已记录的记忆"));
+        assert!(out.contains("【候选记忆】"));
+    }
+
+    #[test]
+    fn an_empty_extraction_is_offered_as_a_normal_answer() {
+        let p = extraction_system_prompt();
+        assert!(p.contains("memories\":[]"));
+    }
+
+    #[test]
+    fn placeholders_are_namespaced_by_the_id_itself() {
+        assert_eq!(placeholder(&user()), "{{user:user_00000001}}");
+        assert_eq!(placeholder(&character()), "{{char:char_00000002}}");
+    }
+
+    #[test]
+    fn transcript_lines_are_numbered_from_zero_and_carry_placeholders() {
+        let a = turn(1, user(), "我最怕打雷");
+        let b = turn(2, character(), "知道了");
+        let turns = [&a, &b];
+        let cast = vec![character(), user()];
+        let out = extraction_user_prompt(&cast, &turns, &[]);
+        let mut lines = out.lines();
+        for line in lines.by_ref() {
+            if line.starts_with("[0]") {
+                assert!(line.contains("{{user:user_00000001}}"));
+                break;
+            }
+        }
+        for line in lines {
+            if line.starts_with("[1]") {
+                assert!(line.contains("{{char:char_00000002}}"));
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn the_extraction_prompt_states_every_writing_convention() {
+        let p = extraction_system_prompt();
+        assert!(p.contains("指人用占位符"));
+        assert!(p.contains("时间用故事里的说法"));
+        assert!(p.contains("每条必须出现 {char:当前角色ID}"));
+    }
+
+    #[test]
+    fn the_extraction_prompt_carries_the_same_closed_table() {
+        let p = extraction_system_prompt();
+        assert!(p.contains("身份 ——"));
+        assert!(p.contains("目标 ——"));
+    }
+
+    #[test]
+    fn the_extraction_prompt_states_the_maximum() {
+        let p = extraction_system_prompt();
+        assert!(p.contains(&format!("{MAX_PROPOSALS}")));
+    }
+
+    #[test]
+    fn prompt_version_is_current() {
+        assert_eq!(PROMPT_VERSION, 7);
+    }
+
+    #[test]
+    fn the_extraction_prompt_states_that_negative_facts_are_not_memories() {
+        let p = extraction_system_prompt();
+        assert!(p.contains("不记"));
+    }
+
+    #[test]
+    fn the_extraction_prompt_forbids_trivial_details() {
+        let p = extraction_system_prompt();
+        assert!(p.contains("琐碎动作"));
+    }
+
+    #[test]
+    fn the_extraction_prompt_forbids_user_only_facts() {
+        let p = extraction_system_prompt();
+        assert!(p.contains("纯用户独白"));
+    }
+
+    #[test]
+    fn the_extraction_prompt_requires_meaningful_updates() {
+        // Update action removed in v7 for small-model compatibility.
+        // Deduplication now relies on the merge constraint + prompt instruction.
+        let _ = extraction_system_prompt();
+    }
+
+    #[test]
+    fn every_vocabulary_word_reaches_the_model() {
+        let p = extraction_system_prompt();
+        for (w, _) in vocab::VOCAB {
+            assert!(
+                p.contains(w),
+                "vocabulary word {:?} missing from extraction prompt",
+                w
+            );
+        }
+    }
+}

@@ -8,7 +8,7 @@ apt 管的 `python3-*`，而这台机器是拿来做**测试**的，环境被搞
 建 venv：
 
 ```bash
-cd ~/Project/Haremcore
+cd ~/Project/Diorama
 python3 -m venv ~/.venvs/hcbench
 ~/.venvs/hcbench/bin/pip install -r scripts/bench/requirements.txt
 ```
@@ -21,8 +21,8 @@ stub 那套确定性哈希向量）整体走 numpy，不是"真模型才需要"�
 `onnxruntime` + `tokenizers` 是 e5 / bge 两个 profile 需要的。
 `torch`/`transformers` 只有 `--models qwen` 才要，默认**不装**（省 ~2GB）。
 
-⛔ 这些**不是 HaremCore 的运行时依赖**。产品侧的嵌入/检索全在 Rust
-（`haremcore_retrieval/src/embedding/real/onnx.rs`），一行 Python 都不需要。
+⛔ 这些**不是 Diorama 的运行时依赖**。产品侧的嵌入/检索全在 Rust
+（`dio_retrieval/src/embedding/real/onnx.rs`），一行 Python 都不需要。
 这份 venv 只服务于 `scripts/bench/` 下的离线评测。
 
 ### ⚠ 补上 e5 的池化声明
@@ -76,7 +76,7 @@ cd scripts/bench/lang-mix
 ## ⛔⛔ 先读这一段：本目录一半的价值在这里
 
 `anchor-syn/anchors.py` 里那套锚（`职业 收入` / `健康 视力` / `饮食禁忌` …）
-是 **v0 的 43 词表**。真正发货进 `haremcore_llm/src/vocab.rs` 的是
+是 **v0 的 43 词表**。真正发货进 `dio_llm/src/vocab.rs` 的是
 **v1 的 19 词表**。两者不兼容 —— `vocab.rs` 自己的测试就断言：
 
 ```rust

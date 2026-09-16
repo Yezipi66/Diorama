@@ -1,9 +1,0 @@
-{
-  "schema_version": "v0",
-  "character_id": "char_0003",
-  "core": {
-    "name": "Kette",
-    "species": "construct",
-    "core_identity": "A caretaker automaton bound to an empty observatory."
-  }
-}

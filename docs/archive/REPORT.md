@@ -10,8 +10,8 @@
 |---|---|---|
 | Cargo workspace | `Cargo.toml` | resolver 2,`workspace.package` + `workspace.dependencies` 集中管理 |
 | toolchain pin | `rust-toolchain.toml` | stable + rustfmt + clippy,保证跨设备复现 |
-| core library | `crates/haremcore_core` | `dispatch` / `parse_smoke` / `SmokeFixture` / `CliError` |
-| cli binary | `crates/haremcore_cli`(bin 名 `haremcore`) | 薄壳,委托 core,映射退出码 |
+| core library | `crates/dio_core` | `dispatch` / `parse_smoke` / `SmokeFixture` / `CliError` |
+| cli binary | `crates/dio_cli`(bin 名 `diorama`) | 薄壳,委托 core,映射退出码 |
 | JSON fixture | `.../tests/fixtures/smoke.json` | 最小 serde 冒烟数据 |
 | golden 基线 | `.../tests/golden/expected_smoke.txt` | 演示 golden/snapshot 方法 |
 
@@ -34,8 +34,8 @@ cargo build
 cargo test          # 期望 11 passed
 cargo fmt --check
 cargo clippy -- -D warnings
-cargo run -p haremcore_cli -- --help
-cargo run -p haremcore_cli -- parse '{ bad'   # error: invalid JSON: ... ; exit 2
+cargo run -p dio_cli -- --help
+cargo run -p dio_cli -- parse '{ bad'   # error: invalid JSON: ... ; exit 2
 ```
 
 ## 3. ⚠️ 未做 / 限制(诚实声明)

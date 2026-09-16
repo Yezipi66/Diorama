@@ -1,4 +1,4 @@
-# HaremCore — RuntimeInput Scope Model(宪法级)
+# Diorama — RuntimeInput Scope Model(宪法级)
 > TASK-SALVAGE-0002 交付物 · 定义 RuntimeInput 的**基础结构** · 语言无关、有主张、实现无关
 > 日期:2026-07-03 · 地位:**高于** ESSENCE_SPEC §3.C(后者降级为本模型之上的"渲染策略")
 

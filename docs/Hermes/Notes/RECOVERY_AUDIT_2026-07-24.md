@@ -1,4 +1,4 @@
-# HaremCore Rust — 项目恢复审计报告
+# Diorama Rust — 项目恢复审计报告
 
 > 审计日期: 2026-07-24 · 审计性质: 只读恢复与状态重建 · 审计员: 秘书代理
 
@@ -8,13 +8,13 @@
 
 | 项目 | 值 | 证据 |
 |---|---|---|
-| 仓库根目录 | `\\wsl.localhost\Ubuntu-24.04\home\surfacepro7\Project\Haremcore` | 目录遍历 |
+| 仓库根目录 | `\\wsl.localhost\Ubuntu-24.04\home\surfacepro7\Project\Diorama` | 目录遍历 |
 | 当前分支 | **master** | `git branch --show-current` |
 | HEAD commit | `633dbb0` — "B3b: Rendered input (A2 Step 5 no-op + Step 6 identity render)" | `git rev-parse HEAD` |
 | 是否 Rust 重写 | **是** — Cargo.toml + rust-toolchain.toml + 全 `.rs` 源文件 | `Cargo.toml`, `rust-toolchain.toml` |
-| Workspace 结构 | `crates/haremcore_core` + `crates/haremcore_cli` | `Cargo.toml` 第 5-8 行 |
+| Workspace 结构 | `crates/dio_core` + `crates/dio_cli` | `Cargo.toml` 第 5-8 行 |
 | 构建系统 | Cargo (workspace resolver "2") | `Cargo.toml` |
-| 主入口 | `crates/haremcore_cli/src/main.rs` → `haremcore_core::dispatch` | `main.rs`, `lib.rs` |
+| 主入口 | `crates/dio_cli/src/main.rs` → `dio_core::dispatch` | `main.rs`, `lib.rs` |
 
 ---
 
@@ -54,7 +54,7 @@ b086ee0 B0: Rust engineering baseline + salvaged docs
 | `docs/instructions/MEMORY_SCOPE_SPEC.md` (v3) | Memory Scope 规格 | **权威** — 双路径写入模型 | ⚠️ 文档已写,但 Rust 代码未实现 Memory 引擎 |
 | `docs/review/Review_B1.md` | B1 代码审查 | **权威** — APPROVED | ✅ 与 `runtime_input.rs` 当前内容一致 |
 | `docs/archive/REPORT.md` | B0 执行报告 | 历史参考 | ✅ B0 已通过 CR |
-| `docs/draft/HaremCore_Vision_Charter_v0.md` | 愿景宪章草稿 | 参考(非最终) | ✅ 仅愿景,无具体实现主张 |
+| `docs/draft/Diorama_Vision_Charter_v0.md` | 愿景宪章草稿 | 参考(非最终) | ✅ 仅愿景,无具体实现主张 |
 
 ### 3.2 文档间冲突检查
 

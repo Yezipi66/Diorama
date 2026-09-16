@@ -1,0 +1,510 @@
+//! The conversation-side model seam: the port, the provider adapter, and their
+//! types.
+//!
+//! # What was actually missing
+//!
+//! This module is **not** a second copy of [`crate::writer`]. The write port
+//! judges one short body and returns a verdict; there was never a question of
+//! how to lay that out on the wire. The conversation port has to answer a
+//! question the tree has been deferring since B3b, in that module's own words:
+//!
+//! > Turning segments into a concrete provider payload (role mapping, message
+//! > envelopes) is a later provider-adapter task.
+//!
+//! [`to_messages`] is that task. `dio_core::render` stops at a provider-neutral
+//! [`RenderedInput`] — an ordered list of labelled segments — and deliberately
+//! refuses to produce "a single prompt blob". Something has to turn that list
+//! into messages, and this is the one place that does it.
+//!
+//! # Why the mapping is not allowed to be clever
+//!
+//! `dio_core::scope::ConversationScope` was reshaped from a flat blob into a
+//! list of turns to obtain three properties, and two of them are this adapter's
+//! to keep or lose:
+//!
+//! - **Real message boundaries**, so provider-side prefix caching can hit.
+//!   Collapsing everything into one string would throw that away again.
+//! - **User text kept out of the system message** — `scope.rs` names this an
+//!   *injection surface*. So [`to_messages`] merges adjacent segments only when
+//!   **both** map to [`ChatRole::System`]; nothing user-authored is ever
+//!   appended to a system message. [`no_user_text_in_system`] states that as a
+//!   checkable predicate rather than a comment.
+//!
+//! # Why an unknown label becomes System instead of being dropped
+//!
+//! The mapping is **total**. A label this adapter has never seen is emitted as
+//! a system message, never skipped. Dropping it would be silent context loss —
+//! precisely what `Compressibility::Forbidden` exists to make impossible, and
+//! the Composer marks `system.handshake_protocol` and
+//! `user.current_user_input` exactly that. An adapter that quietly discards a
+//! segment defeats a guarantee the layer below it went to the trouble of
+//! encoding in the type system.
+//!
+//! # Why this trait is synchronous
+//!
+//! Same reason as [`crate::writer`]: `dio_core` is sync throughout, and making
+//! the port async would propagate a runtime up into the CLI. The async
+//! containment line is drawn inside the networked backend.
+//!
+//! # Not here
+//!
+//! - **Streaming.** [`ChatModel::reply`] returns a whole reply. Streaming is an
+//!   additive method on this same trait when it is wanted; it is deliberately
+//!   not a second trait, which would fork every caller.
+//! - **Prompt authoring.** The prompt is the Composer's product. This port
+//!   receives it and must not edit, reorder, or re-rank it.
+
+use std::fmt;
+
+use dio_core::render::{RenderedInput, RenderedSegment};
+use dio_core::scope::TurnSpeaker;
+
+/// The label the Composer gives the current user input segment.
+///
+/// Restated here rather than imported because it is a *wire* fact from this
+/// adapter's side: the pairing is pinned by a golden-backed test, so if the
+/// Composer ever renames the slot the test fails instead of this constant
+/// silently mapping the user's own words to a system message.
+pub const CURRENT_USER_INPUT_LABEL: &str = "user.current_user_input";
+
+/// What joins two adjacent system segments merged into one message.
+///
+/// A blank line, because the segments are independent statements and running
+/// them together with a single newline reads as one continued sentence.
+pub const SEGMENT_JOIN: &str = "\n\n";
+
+/// Which conversational role a message occupies on the wire.
+///
+/// The three roles every OpenAI-compatible provider agrees on. Provider-specific
+/// extras (`tool`, `function`, `developer`) are absent on purpose: this enum is
+/// the *neutral* vocabulary, and a backend that needs more should translate at
+/// its own edge rather than widening what every caller has to match on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChatRole {
+    /// Instructions and world/character context. Not authored by the human.
+    System,
+    /// Authored by the human.
+    User,
+    /// Authored by a character, i.e. a previous model turn.
+    Assistant,
+}
+
+impl ChatRole {
+    /// The role name as OpenAI-compatible providers spell it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ChatRole::System => "system",
+            ChatRole::User => "user",
+            ChatRole::Assistant => "assistant",
+        }
+    }
+}
+
+impl fmt::Display for ChatRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One message in the payload handed to a conversation backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    /// Who this message is attributed to.
+    pub role: ChatRole,
+    /// The text, verbatim from the rendered segments it came from.
+    pub content: String,
+}
+
+impl ChatMessage {
+    /// A message with the given role and content.
+    pub fn new(role: ChatRole, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+        }
+    }
+}
+
+/// The wire role one rendered segment maps to.
+///
+/// Exhaustive over [`TurnSpeaker`] on purpose. `TurnSpeaker` is not
+/// `#[non_exhaustive]`, so a new speaker kind — a Director, a second human —
+/// becomes a compile error at this line, forcing somebody to decide how it is
+/// attributed instead of letting it inherit `System` by default.
+pub fn role_for(segment: &RenderedSegment) -> ChatRole {
+    match &segment.speaker {
+        // Attribution carried beside the text wins over anything the label says:
+        // it is the only field that records who actually spoke.
+        Some(TurnSpeaker::User) => ChatRole::User,
+        Some(TurnSpeaker::Character { .. }) => ChatRole::Assistant,
+        None if segment.label == CURRENT_USER_INPUT_LABEL => ChatRole::User,
+        None => ChatRole::System,
+    }
+}
+
+/// Turn the Composer's provider-neutral render into a message list.
+///
+/// Pure and total: every segment reaches the output, order is preserved, and
+/// text is copied verbatim. No label, speaker name, or separator is injected
+/// into the content — B3b copies text verbatim and so does this.
+///
+/// Adjacent segments are merged **only** when both map to [`ChatRole::System`].
+/// The merge is what keeps a dozen framing segments from becoming a dozen
+/// system messages (which some providers reject outright); restricting it to
+/// System–System is what keeps user-authored text out of the system message.
+#[must_use]
+pub fn to_messages(input: &RenderedInput) -> Vec<ChatMessage> {
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(input.segments.len());
+    for segment in &input.segments {
+        let role = role_for(segment);
+
+        // Decided against an immutable borrow first, and taken as a mutable one
+        // only after. `match out.last_mut() { .. , _ => out.push(..) }` reads
+        // better and does not compile: the scrutinee's mutable borrow spans the
+        // whole match, so the fallback arm is a second borrow.
+        let extends_previous = role == ChatRole::System
+            && matches!(out.last(), Some(last) if last.role == ChatRole::System);
+
+        if !extends_previous {
+            out.push(ChatMessage::new(role, segment.text.clone()));
+            continue;
+        }
+        if let Some(last) = out.last_mut() {
+            last.content.push_str(SEGMENT_JOIN);
+            last.content.push_str(&segment.text);
+        }
+    }
+    out
+}
+
+/// Whether no user-authored segment ended up inside a system message.
+///
+/// The property `dio_core::scope` calls an *injection surface* if violated,
+/// written as something a test can assert rather than a comment somebody has to
+/// remember. Returns `true` when the mapping is safe.
+#[must_use]
+pub fn no_user_text_in_system(input: &RenderedInput) -> bool {
+    let messages = to_messages(input);
+    input
+        .segments
+        .iter()
+        .filter(|s| role_for(s) == ChatRole::User)
+        .all(|s| {
+            !messages
+                .iter()
+                .any(|m| m.role == ChatRole::System && m.content.contains(&s.text))
+        })
+}
+
+/// Machine-checkable identity of a conversation backend.
+///
+/// Deliberately narrower than [`crate::writer::WriteModelMetadata`], which also
+/// carries `prompt_version` and `vocab_version`. A conversation backend owns
+/// neither: the prompt is the Composer's product and there is no closed
+/// vocabulary on this side. Carrying the fields anyway would invite somebody to
+/// fill them in, and a version number that describes nothing is worse than an
+/// absent one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatModelMetadata {
+    /// Provider family, e.g. `"stub"`, `"openai-compatible"`.
+    pub provider: String,
+    /// Model identifier as the provider names it.
+    pub model: String,
+}
+
+/// What the conversation port is asked to answer.
+///
+/// Carries the Composer's render rather than a prepared message list, so the
+/// role mapping stays inside the backend boundary where [`to_messages`] can be
+/// applied identically by every implementation. A caller that assembled
+/// messages itself could quietly use a different mapping than the one the tests
+/// pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRequest<'a> {
+    /// The composed, provider-neutral input for this turn.
+    pub rendered: &'a RenderedInput,
+}
+
+impl<'a> ChatRequest<'a> {
+    /// A request over one rendered input.
+    pub fn new(rendered: &'a RenderedInput) -> Self {
+        Self { rendered }
+    }
+
+    /// This request as a message list.
+    #[must_use]
+    pub fn messages(&self) -> Vec<ChatMessage> {
+        to_messages(self.rendered)
+    }
+}
+
+/// One reply from a conversation backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatReply {
+    /// The character's utterance, verbatim as the backend produced it.
+    ///
+    /// Not trimmed, not post-processed, not stripped of anything. Cleaning up a
+    /// model's output is a decision with a policy behind it, and silently doing
+    /// it here would make the transcript disagree with what was generated.
+    pub text: String,
+}
+
+impl ChatReply {
+    /// A reply carrying the given text.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
+    }
+}
+
+/// A typed, user-safe conversation failure.
+///
+/// Unlike [`crate::writer::WriteModelError`], these are **not** degradable. A
+/// lost memory write can be re-observed later; a lost reply is the turn the
+/// user is waiting for, which is why `Role::chat()` defaults to
+/// [`crate::FailurePolicy::Surface`]. Surfacing means the caller must show the
+/// failure, not that it must end the session.
+///
+/// String payloads are user-safe — never raw URLs, keys, or stack traces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChatModelError {
+    /// No endpoint/credential configured for a networked backend.
+    NotConfigured,
+    /// Transport failed: DNS, TLS, connect, timeout — the request never came
+    /// back with an HTTP status at all.
+    ///
+    /// A `5xx` is deliberately **not** folded in here. The transport worked
+    /// perfectly; the provider answered, and its answer was "I broke". Calling
+    /// that a transport failure was a convenient lie that happened to produce
+    /// the right retry answer, and convenient lies stop being convenient the
+    /// first time somebody reads one to debug something.
+    Transport(String),
+    /// The provider answered with a non-success HTTP status.
+    ///
+    /// `status` is the code when the rejection arrived over HTTP, and `None`
+    /// when it did not — a stub, or a backend with no wire under it. It is
+    /// carried separately from `message` because the retry decision depends on
+    /// it: see [`crate::hub::chat_retry_advice`]. Grepping a digit out of the
+    /// message would work right up until the day the message changed.
+    Rejected {
+        /// The HTTP status, when there was one.
+        status: Option<u16>,
+        /// User-safe description. Never a raw URL, key, or provider body.
+        message: String,
+    },
+    /// The reply was not the agreed shape and could not be parsed.
+    MalformedReply(String),
+    /// The provider answered successfully with no text in it.
+    ///
+    /// Its own variant rather than an empty [`ChatReply`]: a blank turn is
+    /// indistinguishable from a character choosing silence, and the caller must
+    /// not be made to guess which happened.
+    EmptyReply,
+    /// The provider spent the whole reply on an internal reasoning trace and
+    /// returned no answer.
+    ///
+    /// Split from [`ChatModelError::EmptyReply`] because the two need different
+    /// things from the person reading them. An empty reply is a shrug; this one
+    /// has a known cause and a known fix — a thinking-capable model was left
+    /// thinking. Folding it into `EmptyReply` would hide the only diagnosable
+    /// case inside the undiagnosable one.
+    ReasoningOnly,
+    /// The local concurrency threshold for this role is currently saturated.
+    ///
+    /// Nothing left this machine, no rate limit was consumed, and the condition
+    /// clears as soon as an in-flight call returns. Distinct from
+    /// [`ChatModelError::Rejected`] for the same reason as on the write side.
+    Busy {
+        /// The saturated role.
+        role: String,
+        /// The threshold that was hit.
+        limit: usize,
+    },
+}
+
+impl fmt::Display for ChatModelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChatModelError::NotConfigured => write!(f, "chat model is not configured"),
+            ChatModelError::Transport(m) => write!(f, "chat model transport failed: {m}"),
+            ChatModelError::Rejected {
+                status: Some(s),
+                message,
+            } => write!(f, "chat model rejected the request (HTTP {s}): {message}"),
+            ChatModelError::Rejected {
+                status: None,
+                message,
+            } => write!(f, "chat model rejected the request: {message}"),
+            ChatModelError::MalformedReply(m) => write!(f, "chat model reply malformed: {m}"),
+            ChatModelError::EmptyReply => write!(f, "chat model returned an empty reply"),
+            ChatModelError::ReasoningOnly => write!(
+                f,
+                "chat model returned only its internal reasoning and no reply \
+                 (its thinking was not turned off)"
+            ),
+            ChatModelError::Busy { role, limit } => write!(
+                f,
+                "chat model for role `{role}` is at its local concurrency threshold ({limit})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChatModelError {}
+
+/// The minimal conversation-side model capability.
+///
+/// Implementations are constructed by the **caller** with locally-supplied
+/// configuration. The trait never reads environment variables, opens a socket at
+/// construction time, or hardcodes an endpoint.
+///
+/// Deliberately **not** unified with [`crate::writer::WriteModel`]. The two
+/// answer different questions with different failure semantics — one degradable
+/// and background, one surfaced and user-visible — and a shared supertrait would
+/// only be a name for the fact that both talk to a provider.
+pub trait ChatModel {
+    /// Identity + configuration of this backend.
+    fn metadata(&self) -> &ChatModelMetadata;
+
+    /// Produce one reply for a composed turn.
+    ///
+    /// Implementations must be **total**: any transport or protocol problem is
+    /// reported as [`ChatModelError`], never a panic.
+    fn reply(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dio_core::session::CharacterId;
+
+    fn seg(label: &str, text: &str) -> RenderedSegment {
+        RenderedSegment {
+            label: label.to_owned(),
+            text: text.to_owned(),
+            speaker: None,
+        }
+    }
+
+    fn spoken(label: &str, text: &str, speaker: TurnSpeaker) -> RenderedSegment {
+        RenderedSegment {
+            label: label.to_owned(),
+            text: text.to_owned(),
+            speaker: Some(speaker),
+        }
+    }
+
+    fn a_character() -> CharacterId {
+        // The id the composer golden already carries, so this fixture cannot
+        // drift away from the shape the rest of the tree renders.
+        CharacterId::new("char_00000001")
+    }
+
+    #[test]
+    fn framing_segments_merge_into_one_system_message() {
+        let input = RenderedInput {
+            segments: vec![
+                seg("system.handshake_protocol", "one"),
+                seg("system.rp_system_contract", "two"),
+                seg("world.world_canon", "three"),
+            ],
+        };
+        let messages = to_messages(&input);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert_eq!(messages[0].role, ChatRole::System);
+        assert_eq!(messages[0].content, "one\n\ntwo\n\nthree");
+    }
+
+    #[test]
+    fn turns_become_their_own_messages_by_speaker() {
+        let input = RenderedInput {
+            segments: vec![
+                spoken(
+                    "conversation.recent_context[0]",
+                    "it rained",
+                    TurnSpeaker::User,
+                ),
+                spoken(
+                    "conversation.recent_context[1]",
+                    "take the umbrella",
+                    TurnSpeaker::Character { id: a_character() },
+                ),
+            ],
+        };
+        let messages = to_messages(&input);
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0].role, ChatRole::User);
+        assert_eq!(messages[1].role, ChatRole::Assistant);
+    }
+
+    #[test]
+    fn current_user_input_is_a_user_message_even_without_a_speaker() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
+        };
+        let messages = to_messages(&input);
+        assert_eq!(messages, vec![ChatMessage::new(ChatRole::User, "hello")]);
+    }
+
+    #[test]
+    fn an_unknown_label_is_kept_as_system_not_dropped() {
+        let input = RenderedInput {
+            segments: vec![seg("something.invented_later", "keep me")],
+        };
+        let messages = to_messages(&input);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, ChatRole::System);
+        assert_eq!(messages[0].content, "keep me");
+    }
+
+    #[test]
+    fn user_text_is_never_merged_into_a_system_message() {
+        let input = RenderedInput {
+            segments: vec![
+                seg("system.handshake_protocol", "framing"),
+                seg(CURRENT_USER_INPUT_LABEL, "user words"),
+                seg("generation_policy", "trailing framing"),
+            ],
+        };
+        let messages = to_messages(&input);
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert_eq!(messages[1].role, ChatRole::User);
+        assert!(no_user_text_in_system(&input));
+    }
+
+    #[test]
+    fn every_segment_survives_the_mapping() {
+        let input = RenderedInput {
+            segments: vec![
+                seg("system.handshake_protocol", "a"),
+                spoken("conversation.recent_context[0]", "b", TurnSpeaker::User),
+                seg("generation_policy", "c"),
+            ],
+        };
+        let joined = to_messages(&input)
+            .into_iter()
+            .map(|m| m.content)
+            .collect::<Vec<_>>()
+            .join("|");
+        for segment in &input.segments {
+            assert!(
+                joined.contains(&segment.text),
+                "{} was dropped",
+                segment.label
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_render_produces_no_messages() {
+        let input = RenderedInput { segments: vec![] };
+        assert!(to_messages(&input).is_empty());
+    }
+
+    #[test]
+    fn role_names_match_the_openai_vocabulary() {
+        assert_eq!(ChatRole::System.as_str(), "system");
+        assert_eq!(ChatRole::User.as_str(), "user");
+        assert_eq!(ChatRole::Assistant.as_str(), "assistant");
+    }
+}

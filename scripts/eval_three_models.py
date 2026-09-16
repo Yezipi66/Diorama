@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline embedding comparison harness for HaremCore B6c2 runtime spike.
+"""Offline embedding comparison harness for Diorama B6c2 runtime spike.
 
 Loads three local embedding models and scores a fixed set of Chinese
 query↔document pairs that stress the abstract↔concrete recall gap the

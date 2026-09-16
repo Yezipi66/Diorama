@@ -12,9 +12,17 @@ docs/Hermes/*
 # snapshots, and must be reviewable and diffable like any other doc.
 !docs/Hermes/Notes/
 !docs/Hermes/Notes/**
+# ...but that exemption re-admitted evidence dumps through the back door, which
+# is how a file the gate rewrites on every run came to be tracked: every green
+# run dirtied the tree, and verify_all.sh had to check it back out again.
+# Evidence is machine output. It is never hand-edited and its diff is noise.
+# The seven files already tracked here stay tracked -- they are one-shot
+# archives cited by name from the notes, not logs. Archiving a new one is a
+# deliberate act, and `git add -f` is where you say so out loud.
+docs/Hermes/Notes/evidence_*.txt
 
 # Local ML model weights / runtimes — large binary artifacts, not tracked.
-# Models are provisioned per-environment (see HAREMCORE_E5_SMALL_MODEL_DIR).
+# Models are provisioned per-environment (see DIORAMA_E5_SMALL_MODEL_DIR).
 models/
 models/**
 !models/.gitkeep
@@ -30,3 +38,14 @@ models/**
 # everything under $ROOT/target/{model_bench,retrieval_lab}, already covered
 # by the `/target` rule at the top of this file.
 __pycache__/
+
+# subject-ref writes its generated suites beside the harness rather
+# than under target/; they are regenerable from make_subj.py.
+scripts/bench/subject-ref/out/
+scripts/bench/subject-ref/report.md
+
+# Installer backups: scratch copies my install scripts make before
+# overwriting a file. Regenerable, never referenced, never reviewed.
+.step*-backup/
+test_artifacts
+config/diorama/keys.toml

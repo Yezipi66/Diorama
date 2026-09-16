@@ -21,8 +21,8 @@ def check(label, got, want):
         print(f"  FAIL  {label}\n        got  {got!r}\n        want {want!r}")
 
 
-DOMAIN_TAG = b"HAREMCORE/EMB_PAYLOAD/v1\x00"
-LAYOUT_VERSION = 1
+DOMAIN_TAG = b"DIORAMA/EMB_PAYLOAD/v1\x00"
+LAYOUT_VERSION = 2
 ELEMENT_TYPE_F32 = 1
 
 FROZEN_CONTRACT_ID = "c2c428fc63baf7d5b62d106feb433fae79266c88262c190d6935cb0202b12417"
@@ -57,28 +57,28 @@ def encode_payload(contract_id, revision_id, content_sha256, dimension, vector):
     return bytes(body)
 
 
-print("=== 1. golden dim4 (Rust: len 197) ===")
+print("=== 1. golden dim4 (Rust: len 195) ===")
 b4 = encode_payload(FROZEN_CONTRACT_ID, REVISION_ID, CONTENT_SHA256, 4,
                     [1.0, 0.0, 0.0, 0.0])
-check("dim4 length", len(b4), 197)
+check("dim4 length", len(b4), 195)
 check("dim4 sha256", hashlib.sha256(b4).hexdigest(),
-      "9afcfdc76c52000614ee59c5cc61eca70cb91d7a819c64ec3502b63a03d1f6eb")
+      "6ed139deed11875961e931b9a836991335aaaf0b4c710b184f365f3f72522340")
 
-print("=== 2. golden dim384 (Rust: len 1717) ===")
+print("=== 2. golden dim384 (Rust: len 1715) ===")
 val = struct.unpack(">f", struct.pack(">I", 0x3d5105ec))[0]
 b384 = encode_payload(FROZEN_CONTRACT_ID, REVISION_ID, CONTENT_SHA256, 384,
                       [val] * 384)
-check("dim384 length", len(b384), 1717)
+check("dim384 length", len(b384), 1715)
 check("dim384 sha256", hashlib.sha256(b384).hexdigest(),
-      "4ff29edfb37ba51d8e99911ddba7a5438e2ca36828ad9bf1d0a02294b17c5526")
+      "41a2fdd9d6f1c94d6dafa753ab501b03f931629d997861de7d3be2eb81513833")
 
-print("=== 3. the PLAN's size formula  173 + L + 4*dim ===")
+print("=== 3. the PLAN's size formula  171 + L + 4*dim ===")
 L = len(REVISION_ID)
-for dim, want in ((4, 197), (384, 1717)):
-    check(f"formula at dim={dim}", 173 + L + 4 * dim, want)
+for dim, want in ((4, 195), (384, 1715)):
+    check(f"formula at dim={dim}", 171 + L + 4 * dim, want)
 
 print("=== 4. non-vector overhead, used in the BLOB-vs-file argument ===")
-overhead = 173 + L
+overhead = 171 + L
 check("overhead bytes", overhead, len(b384) - 4 * 384)
 pct = overhead / len(b384) * 100
 print(f"  note  dim384 payload = {len(b384)} B, overhead {overhead} B = {pct:.1f}%")

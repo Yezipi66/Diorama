@@ -1,0 +1,58 @@
+[package]
+name = "dio_app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Diorama orchestration layer: composes core + llm into runnable use cases"
+
+[features]
+# Mirrors `dio_llm`'s switch. The default build stays offline and pulls in no
+# network stack; `judge` still runs end to end against the deterministic stub,
+# which is the point — the chain is provable without a socket.
+default = []
+llm-http = ["dio_llm/llm-http"]
+# Line editing on a real terminal. Off by default for the same reason
+# `llm-http` is: it pulls in a stack the offline build has no use for, and
+# every test in this workspace reads from a pipe, where it would do nothing.
+# `LineSource` — not this switch — is what the loop is written against, so the
+# loop is the same code in both builds.
+#
+# It also carries the SIGINT handler (`interrupt`), for the same reason: a
+# signal is only worth noticing where somebody is present to send one, and the
+# offline build has no terminal to press a key at. Both halves of Ctrl-C —
+# the one `readline` sees and the one the kernel sees — therefore arrive
+# together or not at all.
+rich-input = ["dep:rustyline", "dep:signal-hook"]
+
+[dependencies]
+dio_core = { workspace = true }
+dio_llm = { workspace = true }
+# The read side. This crate's own doc comment says it is "where the layers are
+# finally held at once"; until these two arrived that sentence was true of the
+# write side only, and a turn could be assembled nowhere but a test.
+#
+# Neither is a feature-bearing dependency: `dio_retrieval` stays on its default
+# (lexical, no ONNX) and `dio_store` enables no retrieval feature of its own, so
+# the offline default build is unchanged.
+dio_retrieval = { workspace = true }
+dio_store = { workspace = true }
+# Card files are JSON on disk; the schema itself lives in `dio_core`.
+serde_json = { workspace = true }
+# Optional, and the only dependency in this crate that talks to a device. The
+# surface used is four items (`DefaultEditor::new`, `readline`,
+# `add_history_entry`, and two `ReadlineError` variants) — deliberately small,
+# because it is the one thing here that cannot be swapped for a pipe.
+rustyline = { version = "14", optional = true }
+# Optional, and the reason this crate can install a SIGINT handler while staying
+# `#![forbid(unsafe_code)]`. The alternative was two lines of `libc::signal` in
+# an `unsafe` block, which would have meant weakening that lint to `deny` so one
+# file could opt out of it — changing the guard to admit the code it exists to
+# keep out. The surface used is three items (`flag::register`,
+# `flag::register_conditional_default`, and `low_level::raise` in one test).
+signal-hook = { version = "0.3", optional = true }
+
+[dev-dependencies]
+# Card loading is a directory-shaped question, so its tests need real
+# directories rather than fixtures checked into the tree.
+tempfile = "3"

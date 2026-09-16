@@ -27,27 +27,27 @@ fi
 
 # --- required model environment ---------------------------------------------
 MISSING=0
-if [ -z "${HAREMCORE_E5_SMALL_MODEL_DIR:-}" ]; then
-  echo "FATAL: HAREMCORE_E5_SMALL_MODEL_DIR is not set" >&2
+if [ -z "${DIORAMA_E5_SMALL_MODEL_DIR:-}" ]; then
+  echo "FATAL: DIORAMA_E5_SMALL_MODEL_DIR is not set" >&2
   MISSING=1
 fi
-if [ -z "${HAREMCORE_ONNXRUNTIME_DYLIB:-}" ]; then
-  echo "FATAL: HAREMCORE_ONNXRUNTIME_DYLIB is not set" >&2
+if [ -z "${DIORAMA_ONNXRUNTIME_DYLIB:-}" ]; then
+  echo "FATAL: DIORAMA_ONNXRUNTIME_DYLIB is not set" >&2
   MISSING=1
 fi
 # Set-but-wrong is the dangerous case: the real-model test SKIPs silently and
 # the stub backend produces plausible-looking garbage. Check the paths RESOLVE.
-if [ -n "${HAREMCORE_E5_SMALL_MODEL_DIR:-}" ] && [ ! -d "$HAREMCORE_E5_SMALL_MODEL_DIR" ]; then
-  echo "FATAL: HAREMCORE_E5_SMALL_MODEL_DIR is not a directory:" >&2
-  echo "         $HAREMCORE_E5_SMALL_MODEL_DIR" >&2
-  case "$HAREMCORE_E5_SMALL_MODEL_DIR" in
+if [ -n "${DIORAMA_E5_SMALL_MODEL_DIR:-}" ] && [ ! -d "$DIORAMA_E5_SMALL_MODEL_DIR" ]; then
+  echo "FATAL: DIORAMA_E5_SMALL_MODEL_DIR is not a directory:" >&2
+  echo "         $DIORAMA_E5_SMALL_MODEL_DIR" >&2
+  case "$DIORAMA_E5_SMALL_MODEL_DIR" in
     /path/to/*) echo "       ^ that is the placeholder from the README, not a real path." >&2 ;;
   esac
   MISSING=1
 fi
-if [ -n "${HAREMCORE_ONNXRUNTIME_DYLIB:-}" ] && [ ! -r "$HAREMCORE_ONNXRUNTIME_DYLIB" ]; then
-  echo "FATAL: HAREMCORE_ONNXRUNTIME_DYLIB is not a readable file:" >&2
-  echo "         $HAREMCORE_ONNXRUNTIME_DYLIB" >&2
+if [ -n "${DIORAMA_ONNXRUNTIME_DYLIB:-}" ] && [ ! -r "$DIORAMA_ONNXRUNTIME_DYLIB" ]; then
+  echo "FATAL: DIORAMA_ONNXRUNTIME_DYLIB is not a readable file:" >&2
+  echo "         $DIORAMA_ONNXRUNTIME_DYLIB" >&2
   MISSING=1
 fi
 if [ "$MISSING" -ne 0 ]; then
@@ -60,8 +60,8 @@ if [ "$MISSING" -ne 0 ]; then
   echo "runs. Its numbers look normal and mean nothing. Refusing to proceed." >&2
   exit 1
 fi
-echo "model dir  : $HAREMCORE_E5_SMALL_MODEL_DIR"
-echo "ort dylib  : $HAREMCORE_ONNXRUNTIME_DYLIB"
+echo "model dir  : $DIORAMA_E5_SMALL_MODEL_DIR"
+echo "ort dylib  : $DIORAMA_ONNXRUNTIME_DYLIB"
 
 # --- scratch area (gitignored) ----------------------------------------------
 OUT="$ROOT/target/writegate_probe"
@@ -87,14 +87,14 @@ echo ""
 
 # --- warm the build once so the first run is not timed differently ----------
 echo "=== warming build (this is the slow part) ==="
-cargo test -p haremcore_retrieval --features semantic-onnx --test suite_eval --no-run
+cargo test -p dio_retrieval --features semantic-onnx --test suite_eval --no-run
 echo ""
 
 # --- one run per variant ----------------------------------------------------
 for V in v0_control v1_bracket v2_natural v3_doc2query; do
   echo "=== run: $V ==="
-  HAREMCORE_EVAL_SUITE_JSON="$OUT/suite_$V.json" \
-    cargo test -p haremcore_retrieval --features semantic-onnx \
+  DIORAMA_EVAL_SUITE_JSON="$OUT/suite_$V.json" \
+    cargo test -p dio_retrieval --features semantic-onnx \
     --test suite_eval -- --nocapture \
     > "$OUT/run_$V.txt" 2>&1 || true
 

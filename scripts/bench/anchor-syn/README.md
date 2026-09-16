@@ -87,8 +87,8 @@ ANY 处数单列 —— 判据被放松过这件事必须留在纸面上，
 
 ```bash
 # 解包到仓库任意位置（脚本自己往上找 Cargo.toml）
-export HAREMCORE_E5_SMALL_MODEL_DIR=/真实路径/e5-small
-export HAREMCORE_ONNXRUNTIME_DYLIB=/真实路径/libonnxruntime.so
+export DIORAMA_E5_SMALL_MODEL_DIR=/真实路径/e5-small
+export DIORAMA_ONNXRUNTIME_DYLIB=/真实路径/libonnxruntime.so
 bash anchor-syn/run_syn.sh
 ```
 

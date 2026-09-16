@@ -1,4 +1,4 @@
-# HaremCore 收口操作单 · 2026-08-20
+# Diorama 收口操作单 · 2026-08-20
 
 > ⚠️ **本文件中的所有代码改动均未经编译验证** —— 沙箱内无 Rust 工具链。
 > 请按 `docs/CI_GATES.md` 的顺序在权威环境跑完门禁后再合入。
@@ -116,76 +116,76 @@ git push origin --delete test
 
 | 位置 | 原文 | 保留理由 |
 |---|---|---|
-| `haremcore_core/src/lib.rs:3` | `B0 established the engineering baseline: ...` | **过去时**,是 B0→B6 演进史的第一段,准确 |
-| `haremcore_core/src/lib.rs:158` | `... a throwaway shape for B0 verification.` | **至今仍然属实**,`SmokeFixture` 确实是 B0 遗留 |
+| `dio_core/src/lib.rs:3` | `B0 established the engineering baseline: ...` | **过去时**,是 B0→B6 演进史的第一段,准确 |
+| `dio_core/src/lib.rs:158` | `... a throwaway shape for B0 verification.` | **至今仍然属实**,`SmokeFixture` 确实是 B0 遗留 |
 
 ### 改动 3.1 —— 工作区根 `Cargo.toml`
 
 改前(第 1-2 行):
 
 ```toml
-# HaremCore — Cargo workspace (B0 engineering baseline)
+# Diorama — Cargo workspace (B0 engineering baseline)
 # B0 scope: engineering skeleton verification ONLY. No business logic.
 ```
 
 改后:
 
 ```toml
-# HaremCore — Cargo workspace.
+# Diorama — Cargo workspace.
 # Crate layout: core (runtime input assembly + memory domain), store
 # (persistence), retrieval (embedding + recall), cli (thin shell).
 ```
 
-### 改动 3.2 —— `crates/haremcore_core/Cargo.toml`
+### 改动 3.2 —— `crates/dio_core/Cargo.toml`
 
 改前(第 7 行):
 
 ```toml
-description = "HaremCore core library (B0 skeleton: no business logic)"
+description = "Diorama core library (B0 skeleton: no business logic)"
 ```
 
 改后:
 
 ```toml
-description = "HaremCore core library: runtime input assembly and the character memory domain"
+description = "Diorama core library: runtime input assembly and the character memory domain"
 ```
 
-### 改动 3.3 —— `crates/haremcore_cli/Cargo.toml`
+### 改动 3.3 —— `crates/dio_cli/Cargo.toml`
 
 改前(第 7 行):
 
 ```toml
-description = "HaremCore CLI binary (B0 skeleton: hello / version / parse)"
+description = "Diorama CLI binary (B0 skeleton: hello / version / parse)"
 ```
 
 改后:
 
 ```toml
-description = "HaremCore CLI binary: a thin shell over haremcore_core"
+description = "Diorama CLI binary: a thin shell over dio_core"
 ```
 
 > 说明:原文的 `hello / version / parse` **本身是准确的**,但把命令清单写进
 > 包描述意味着**每加一个命令就要改一次** —— 同样是会过期的写法。
 > 命令清单的单一事实源是 `help_text()`,不复制。
 
-### 改动 3.4 —— `crates/haremcore_cli/src/main.rs`
+### 改动 3.4 —— `crates/dio_cli/src/main.rs`
 
 改前(第 1 行):
 
 ```rust
-//! HaremCore CLI — B0 engineering baseline.
+//! Diorama CLI — B0 engineering baseline.
 ```
 
 改后:
 
 ```rust
-//! HaremCore CLI — the process shell.
+//! Diorama CLI — the process shell.
 ```
 
 > 紧随其后的 `//! Thin shell: collect args, delegate to ...` 那段
 > **完全准确,原样保留**。
 
-### 改动 3.5 —— `crates/haremcore_core/src/lib.rs` 的 CLI banner ⭐
+### 改动 3.5 —— `crates/dio_core/src/lib.rs` 的 CLI banner ⭐
 
 这是**唯一一处用户能直接看见的**陈旧声明。
 
@@ -195,7 +195,7 @@ description = "HaremCore CLI binary: a thin shell over haremcore_core"
 /// CLI help text.
 pub fn help_text() -> String {
     format!(
-        "haremcore {VERSION} — B0 engineering baseline
+        "diorama {VERSION} — B0 engineering baseline
 
 USAGE:
 ```
@@ -206,7 +206,7 @@ USAGE:
 /// CLI help text.
 pub fn help_text() -> String {
     format!(
-        "haremcore {VERSION}
+        "diorama {VERSION}
 
 USAGE:
 ```
@@ -231,12 +231,12 @@ USAGE:
 
 ### 需要满足的两个环境变量
 
-代码里的读取点是 `crates/haremcore_retrieval/src/embedding/real/onnx.rs`:
+代码里的读取点是 `crates/dio_retrieval/src/embedding/real/onnx.rs`:
 
 | 变量 | 出处 | 要求 |
 |---|---|---|
-| `HAREMCORE_E5_SMALL_MODEL_DIR` | `onnx.rs:32` | 目录,**必须同时含** `model.onnx` / `tokenizer.json` / `config.json` |
-| `HAREMCORE_ONNXRUNTIME_DYLIB` | `onnx.rs:37` | 指向 ONNX Runtime 动态库**文件本身**(Linux 上是 `libonnxruntime.so`),不是目录 |
+| `DIORAMA_E5_SMALL_MODEL_DIR` | `onnx.rs:32` | 目录,**必须同时含** `model.onnx` / `tokenizer.json` / `config.json` |
+| `DIORAMA_ONNXRUNTIME_DYLIB` | `onnx.rs:37` | 指向 ONNX Runtime 动态库**文件本身**(Linux 上是 `libonnxruntime.so`),不是目录 |
 
 ⭐ 第二个变量存在是因为 `ort` 走 **load-dynamic** 模式 ——
 它**不会**自己去系统路径找库,必须显式告诉它。这是最常见的配置失败点。
@@ -254,14 +254,14 @@ USAGE:
 
 ```sh
 # ① 只验编译,不需要任何环境变量。失败 = 代码问题,与配置无关
-cargo test -p haremcore_retrieval --features semantic-onnx --no-run
+cargo test -p dio_retrieval --features semantic-onnx --no-run
 
 # ② 确认两个变量都指向真实存在的东西
-ls -l "$HAREMCORE_E5_SMALL_MODEL_DIR"       # 应看到 3 个文件齐全
-ls -l "$HAREMCORE_ONNXRUNTIME_DYLIB"        # 应是一个 .so 文件
+ls -l "$DIORAMA_E5_SMALL_MODEL_DIR"       # 应看到 3 个文件齐全
+ls -l "$DIORAMA_ONNXRUNTIME_DYLIB"        # 应是一个 .so 文件
 
 # ③ 真正运行。⭐ --show-output 不可省
-cargo test -p haremcore_retrieval --features semantic-onnx -- --show-output
+cargo test -p dio_retrieval --features semantic-onnx -- --show-output
 ```
 
 ### ⚠️ 怎么判断它是真跑了还是偷偷跳过了

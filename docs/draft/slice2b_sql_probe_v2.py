@@ -10,7 +10,7 @@ existing rows under a composite identity are IMMUTABLE.
 No Rust toolchain in this sandbox, so this proves the SQL + decision table, not
 the Rust. `VectorKey::derive` is re-implemented here from the frozen encoding
 rules and cross-checked against the Rust golden hex in
-`crates/haremcore_retrieval/src/mapping/vector_key.rs`.
+`crates/dio_retrieval/src/mapping/vector_key.rs`.
 """
 import hashlib
 import os
@@ -18,10 +18,10 @@ import sqlite3
 import struct
 import sys
 
-REL = 'crates/haremcore_store/tests/sqlite_persistence.rs'
+REL = 'crates/dio_store/tests/sqlite_persistence.rs'
 TEST_FILE = sys.argv[1] if len(sys.argv) > 1 else REL
 if not os.path.exists(TEST_FILE):
-    sys.exit('cannot find %s - run from the Haremcore repo root or pass the path as argv[1]' % REL)
+    sys.exit('cannot find %s - run from the Diorama repo root or pass the path as argv[1]' % REL)
 
 _src = open(TEST_FILE, encoding='utf-8').read()
 _start = _src.index('const SCHEMA_V1: &str = "\\\n') + len('const SCHEMA_V1: &str = "\\\n')
@@ -45,7 +45,7 @@ CREATE TABLE semantic_mappings (
 
 # ---------------------------------------------------------------- frozen codec
 
-VECKEY_DOMAIN_TAG = b"HAREMCORE/EMB_VECKEY/v1\x00"
+VECKEY_DOMAIN_TAG = b"DIORAMA/EMB_VECKEY/v1\x00"
 VECKEY_SCHEMA_VERSION = 1
 
 
@@ -224,7 +224,7 @@ def K(rev, contract):
 
 check('VectorKey::derive port matches the Rust golden hex',
       K('rev-0001', 'c2c428fc63baf7d5b62d106feb433fae79266c88262c190d6935cb0202b12417')
-      == 'bda3d13f037b4d6f5fefe88f23743a2cbd29041fbcca70908f7fa2abd43938de')
+      == '2a76233b150bc634bf5ca583d1c2ca2268d07586ad14ea35676b49a48e82851f')
 check('content_sha256 port matches the Rust golden bytes',
       content_sha256(BODY_1).hex()
       == '2c2463446211604 3dbeeb68845089eec6cb3e1f217a3865fae1890414244fcd9'.replace(' ', ''))

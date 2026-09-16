@@ -136,7 +136,7 @@ def main():
         print("The stub backend is a deterministic hash, not an embedding model.")
         print("Its numbers are meaningless. Refusing to print any table.")
         print()
-        print("Almost always this means HAREMCORE_E5_SMALL_MODEL_DIR points at a")
+        print("Almost always this means DIORAMA_E5_SMALL_MODEL_DIR points at a")
         print("path that does not exist (e.g. the placeholder /path/to/models/...).")
         print("Find the real one, then re-run:")
         print("  ls -d ~/*/*e5*small* /opt/*e5*small* 2>/dev/null")

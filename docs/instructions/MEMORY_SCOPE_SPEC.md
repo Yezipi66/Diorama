@@ -1,4 +1,4 @@
-# HaremCore — Memory Scope 规格(修订版 v3)
+# Diorama — Memory Scope 规格(修订版 v3)
 > TASK-SALVAGE-0004 · REVISED · ESSENCE_SPEC §3.D 的正式细化 · 语言无关、有主张、实现无关
 > 日期:2026-07-03 · 归属:Memory Scope(Machinery)· 见 RUNTIME_INPUT_SCOPE_MODEL §2.2/§3
 > v2 修订依据:GPT 评审 NEEDS REVISION(10 点反馈)——核心新增**双路径写入模型**与 **slash forced memory** 正式定位。
@@ -21,7 +21,7 @@ Memory Scope 是 **Machinery Scope(引擎)**:它不直接渲染成大块文本,�
 | **A. Lazy Auto Memory** | 普通对话 | **LLM proposes, system decides.**(懒、严、少写) |
 | **B. User-Forced Slash Memory** | `/mem` `/remember` 等 slash 命令 | **User commands, system structures and records.**(用户主权,默认写入) |
 
-> HaremCore 是 **AI-RP runtime,不是客观事实数据库**。用户应有权通过显式命令**修正、补设定、回溯关系、注入世界事实**。slash memory 代表**用户主权**,不是 LLM proposal。
+> Diorama 是 **AI-RP runtime,不是客观事实数据库**。用户应有权通过显式命令**修正、补设定、回溯关系、注入世界事实**。slash memory 代表**用户主权**,不是 LLM proposal。
 
 **legacy 真实状态一句话**:写侧(extractor→pipeline→store)搭了骨架和防污染护栏,但只跑通最窄一条路(user 命名空间、fact-only、单主体、**仅 Lazy 路径**);读侧选型**从未验证**;关系/角色全局/场景记忆、多主体归因、**slash 强制写入**全部 DISABLED / RESERVED / 未实现。
 
@@ -299,7 +299,7 @@ legacy semantic retrieval **尚未真正完成**(0.022 失败,选型未验证)�
 
 ## 13. 强指导模块定位(补充 · 边界澄清)
 
-- HaremCore 并非完全没有强指导模块;**若需强指导,应放在 System Scope / Handshake Protocol**,不放在 Character Card / Cold Start / Memory。
+- Diorama 并非完全没有强指导模块;**若需强指导,应放在 System Scope / Handshake Protocol**,不放在 Character Card / Cold Start / Memory。
 - 用户本人相对**排斥 SillyTavern 式强 guidance**,默认设计应克制。
 - **Memory 系统不承载强指导**:它只负责**记录、更新、召回、投影**事实/设定/关系连续性。
 

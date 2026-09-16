@@ -1,0 +1,280 @@
+//! B5b integration tests: the stateless, read-only `(Session, Character)` ->
+//! `RenderedInput` glue (`render_binding`).
+//!
+//! Covered: Active-phase precondition (Prewarm rejection, no mutation), unbound
+//! and card-identity preconditions, cold-start Include / normal Omit / soft
+//! `Unresolved` (honest-unknown + policy drift), per-character isolation and
+//! diagnostic attribution, determinism, and read-only behaviour toward B5a.
+//!
+//! NO Provider / record storage / Memory / Relationship / Custom evaluation and
+//! NO B5a state mutation are exercised here (all out of B5b scope).
+
+use dio_core::character_card::{CharacterCard, ExpiryPolicy};
+use dio_core::projection::{DiagnosticSubject, UnresolvedReason};
+use dio_core::turn_render::{render_binding, B5bError, TurnInputs, TurnRender};
+use dio_core::{
+    CharacterId, LifecycleMode, RuntimeInput, SequentialIds, SessionKernel, SessionPhase,
+};
+
+const CARD_ENABLED: &str = include_str!("fixtures/character_card_cold_start_enabled.json");
+const CARD_DISABLED: &str = include_str!("fixtures/character_card_cold_start_disabled.json");
+const RUNTIME_INPUT: &str = include_str!("fixtures/minimal_runtime_input.json");
+
+const COLD_START: &str = "character.cold_start";
+const CORE: &str = "character.character_core";
+
+fn parse_card(src: &str) -> CharacterCard {
+    serde_json::from_str(src).expect("card fixture must parse")
+}
+
+fn cid(raw: &str) -> CharacterId {
+    CharacterId::new(raw)
+}
+
+/// The caller-supplied surrounding scopes (system/user/... — never the character
+/// slot), taken from the shared runtime-input fixture.
+fn inputs() -> TurnInputs {
+    let ri: RuntimeInput = serde_json::from_str(RUNTIME_INPUT).expect("runtime input must parse");
+    TurnInputs::from_runtime_input(ri)
+}
+
+/// Short-receiver wrapper so call sites stay a stable single-line chain.
+fn prep(
+    kernel: &SessionKernel,
+    character: &CharacterId,
+    card: &CharacterCard,
+) -> Result<TurnRender, B5bError> {
+    render_binding(kernel, character, card, inputs())
+}
+
+fn bind(kernel: &mut SessionKernel, character: &CharacterId, mode: LifecycleMode) {
+    let res = kernel.bind_character(character.clone(), mode);
+    res.expect("bind");
+}
+
+/// A started (`Active`) kernel with `character` bound under `mode`. Returns the
+/// id source so a test may advance turns with it.
+fn new_active(character: &CharacterId, mode: LifecycleMode) -> (SessionKernel, SequentialIds) {
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("s", &mut ids);
+    bind(&mut kernel, character, mode);
+    kernel.start().expect("start");
+    (kernel, ids)
+}
+
+fn advance_one_turn(kernel: &mut SessionKernel, character: &CharacterId, ids: &mut SequentialIds) {
+    let id = kernel.begin_output(character.clone(), ids).expect("begin");
+    kernel.complete_output(&id).expect("complete");
+}
+
+fn has_segment(render: &TurnRender, label: &str) -> bool {
+    render.rendered.segments.iter().any(|s| s.label == label)
+}
+
+// ---------------------------------------------------------------------------
+// Include / Omit / Unresolved
+// ---------------------------------------------------------------------------
+
+#[test]
+fn active_include_places_the_cold_start_segment() {
+    let ch = cid("char_00000001");
+    let (kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    let card = parse_card(CARD_ENABLED);
+
+    let out = prep(&kernel, &ch, &card).expect("render ok");
+
+    assert_eq!(out.character, ch);
+    assert!(out.diagnostics.is_empty());
+    assert!(has_segment(&out, COLD_START));
+    assert!(has_segment(&out, CORE));
+}
+
+#[test]
+fn omit_expired_drops_cold_start_without_diagnostics() {
+    let ch = cid("char_00000001");
+    let (mut kernel, mut ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    for _ in 0..5 {
+        advance_one_turn(&mut kernel, &ch, &mut ids);
+    }
+    let card = parse_card(CARD_ENABLED);
+
+    let out = prep(&kernel, &ch, &card).expect("render ok");
+
+    // Normal business omission: no cold-start node, no diagnostics, core stays.
+    assert!(out.diagnostics.is_empty());
+    assert!(!has_segment(&out, COLD_START));
+    assert!(has_segment(&out, CORE));
+}
+
+#[test]
+fn unresolved_missing_runtime_fact_degrades_softly() {
+    let ch = cid("char_00000001");
+    let (kernel, _ids) = new_active(&ch, LifecycleMode::OnFirstRelationshipMemory);
+    // The card selects the same honest-unknown mode; B5a has no memory producer.
+    // Without a producer, we cannot detect the signal, so B4 returns Include
+    // (Manual-compatible) instead of Unresolved.
+    let mut card = parse_card(CARD_ENABLED);
+    let cs = card.cold_start.as_mut().unwrap();
+    cs.expiry_policy = ExpiryPolicy::OnFirstRelationshipMemory;
+
+    let out = prep(&kernel, &ch, &card).expect("render ok");
+
+    assert_eq!(out.diagnostics.len(), 0);
+    // Include: cold start is present (Manual-compatible behavior).
+    assert!(has_segment(&out, COLD_START));
+    assert!(has_segment(&out, CORE));
+}
+
+#[test]
+fn frozen_mode_versus_drifted_card_is_soft_invalid_configuration() {
+    // §17: the binding is frozen to one lifecycle mode while the current card has
+    // drifted to another ExpiryPolicy. This is NOT a hard precondition error and
+    // must NOT mutate the frozen binding — it degrades softly.
+    let ch = cid("char_00000001");
+    let (kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    let mut card = parse_card(CARD_ENABLED);
+    let cs = card.cold_start.as_mut().unwrap();
+    cs.expiry_policy = ExpiryPolicy::Manual;
+
+    let out = prep(&kernel, &ch, &card).expect("render ok");
+
+    assert_eq!(out.diagnostics.len(), 1);
+    let d = &out.diagnostics[0];
+    assert_eq!(d.subject, DiagnosticSubject::ColdStart);
+    assert_eq!(d.reason, UnresolvedReason::InvalidConfiguration);
+    assert!(!has_segment(&out, COLD_START));
+    assert!(has_segment(&out, CORE));
+
+    // The frozen binding is untouched.
+    assert_eq!(kernel.completed_turns(&ch).unwrap(), 0);
+    assert_eq!(kernel.phase(), SessionPhase::Active);
+}
+
+// ---------------------------------------------------------------------------
+// Preconditions (checked before projection/render; never mutate the kernel)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prewarm_is_rejected_without_projection_or_mutation() {
+    let ch = cid("char_00000001");
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("s", &mut ids);
+    bind(&mut kernel, &ch, LifecycleMode::AfterTurns(5));
+    // Deliberately NOT started: still user-editable Prewarm.
+    let card = parse_card(CARD_ENABLED);
+
+    let err = prep(&kernel, &ch, &card).expect_err("must reject");
+
+    match err {
+        B5bError::InvalidSessionPhase { expected, actual } => {
+            assert_eq!(expected, SessionPhase::Active);
+            assert_eq!(actual, SessionPhase::Prewarm);
+        }
+        other => panic!("expected InvalidSessionPhase, got {other:?}"),
+    }
+    // Read-only: no phase flip, no turn advance.
+    assert_eq!(kernel.phase(), SessionPhase::Prewarm);
+    assert_eq!(kernel.completed_turns(&ch).unwrap(), 0);
+}
+
+#[test]
+fn unbound_character_is_rejected() {
+    let ch = cid("char_00000001");
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("s", &mut ids);
+    kernel.start().expect("start");
+    let card = parse_card(CARD_ENABLED);
+
+    let err = prep(&kernel, &ch, &card).expect_err("must reject");
+
+    match err {
+        B5bError::CharacterNotBound { character } => assert_eq!(character, ch),
+        other => panic!("expected CharacterNotBound, got {other:?}"),
+    }
+}
+
+#[test]
+fn card_identity_mismatch_is_rejected() {
+    let ch = cid("char_00000001");
+    let (kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    // Correct target, but a card for a different character.
+    let card = parse_card(CARD_DISABLED);
+
+    let err = prep(&kernel, &ch, &card).expect_err("must reject");
+
+    match err {
+        B5bError::CardBindingMismatch {
+            target,
+            card_character_id,
+        } => {
+            assert_eq!(target, ch);
+            assert_eq!(card_character_id.as_str(), "char_00000006");
+        }
+        other => panic!("expected CardBindingMismatch, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Isolation, attribution, determinism, read-only
+// ---------------------------------------------------------------------------
+
+#[test]
+fn per_character_isolation_and_diagnostic_attribution() {
+    let a = cid("char_00000001");
+    let b = cid("char_00000006");
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("s", &mut ids);
+    bind(&mut kernel, &a, LifecycleMode::AfterTurns(5));
+    bind(&mut kernel, &b, LifecycleMode::OnFirstRelationshipMemory);
+    kernel.start().expect("start");
+
+    let card_a = parse_card(CARD_ENABLED);
+    let mut card_b = parse_card(CARD_DISABLED);
+    {
+        let cs = card_b.cold_start.as_mut().unwrap();
+        cs.enabled = true;
+        cs.expiry_policy = ExpiryPolicy::OnFirstRelationshipMemory;
+    }
+
+    let out_a = prep(&kernel, &a, &card_a).expect("render a");
+    let out_b = prep(&kernel, &b, &card_b).expect("render b");
+
+    // Attribution: each result names its own target.
+    assert_eq!(out_a.character, a);
+    assert_eq!(out_b.character, b);
+    // Independent verdicts; b's missing signal degrades to Include.
+    // But card_b's cold_start content is empty (from CARD_DISABLED), so it's
+    // omitted due to EmptyContent after the Include decision.
+    assert!(out_a.diagnostics.is_empty());
+    assert!(has_segment(&out_a, COLD_START));
+    assert!(out_b.diagnostics.is_empty());
+    assert!(!has_segment(&out_b, COLD_START));
+
+    // Re-rendering a after b is still clean (no cross-call state).
+    let again = prep(&kernel, &a, &card_a).expect("render a again");
+    assert!(again.diagnostics.is_empty());
+}
+
+#[test]
+fn identical_inputs_render_identically() {
+    let ch = cid("char_00000001");
+    let (kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    let card = parse_card(CARD_ENABLED);
+
+    let first = prep(&kernel, &ch, &card).expect("first");
+    let second = prep(&kernel, &ch, &card).expect("second");
+
+    assert_eq!(first.rendered, second.rendered);
+    assert_eq!(first.diagnostics, second.diagnostics);
+}
+
+#[test]
+fn successful_render_advances_no_turn() {
+    let ch = cid("char_00000001");
+    let (kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    let card = parse_card(CARD_ENABLED);
+
+    assert_eq!(kernel.completed_turns(&ch).unwrap(), 0);
+    let _ = prep(&kernel, &ch, &card).expect("render ok");
+    assert_eq!(kernel.completed_turns(&ch).unwrap(), 0);
+}
