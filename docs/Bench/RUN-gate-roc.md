@@ -3,7 +3,7 @@
 **不跑模型**，只重算你已经生成的 transcript。10 秒出结果。
 
 ```bash
-cd ~/Project/Haremcore
+cd ~/Project/Diorama
 cp gate_roc.py scripts/bench/model-bench/scripts/          # lab.py 你已经有了,不用覆盖
 
 .venv-emb/bin/python scripts/bench/model-bench/scripts/gate_roc.py \

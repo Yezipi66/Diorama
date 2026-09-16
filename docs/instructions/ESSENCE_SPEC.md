@@ -1,4 +1,4 @@
-# HaremCore — Legacy 精髓规格 (ESSENCE_SPEC)
+# Diorama — Legacy 精髓规格 (ESSENCE_SPEC)
 > TASK-SALVAGE-0001 交付物 · 语言无关的架构知识抽取,面向 Rust 重写
 > 性质:知识抽取,**非**代码迁移 · 调性:简洁、有主张、实现无关
 > 日期:2026-07-03 · 依据:已冻结的 legacy Python 实现全量通读
@@ -85,9 +85,12 @@ Legacy 项目最值钱的**不是代码,是它撞过的墙**。通读后,真正�
 
 > "重要"和"不可压缩"是两套独立的东西。一个槽位的注意力优先级,与它能否被压缩,互不决定。
 
-| 槽位(示例) | Priority(注意力) | Compressibility(可压缩性) |
+| 槽位 | Priority(注意力) | Compressibility(可压缩性) |
 |---|---|---|
-| System Contract / Handshake | **P0** | 允许压缩 |
+| handshake_protocol | **P0** | **禁止压缩(Forbidden)** |
+| rp_system_contract | **P0** | 允许压缩(Low) |
+| response_policy | **P1** | 允许压缩(Low) |
+| output_format_contract | **P1** | **禁止压缩(Forbidden)** |
 | World Context / World Canon | **P1** | 允许压缩 |
 | Character Core Identity | **P2** | 允许压缩(核心身份宜克制压缩) |
 | **Current User Input** | **第二档(P3 级)** | **禁止压缩(Non-Compressible)** |
@@ -138,7 +141,7 @@ Legacy 项目最值钱的**不是代码,是它撞过的墙**。通读后,真正�
   4.     rule_context            (TRPG 规则,预留)
   5.     world_context_detail    (世界细节,可压缩)
   6.     external_memory_candidates (检索记忆,可压缩/可裁剪)
-  7.     recent_context_summary  (近期对话摘要,可压缩)
+  7.     recent_context          (近期对话轮次,逐字;可压缩)
   8.     runtime_state / visibility_context (状态/可见性摘要,预留,可压缩)
 
 [尾部 · 当前意图与生成控制 · 高注意力]
@@ -153,6 +156,16 @@ Legacy 项目最值钱的**不是代码,是它撞过的墙**。通读后,真正�
 - 大而软的"上下文层"(4-8)放中 → 吸收注意力洼地,且都是可压缩项,压缩省 Token 不伤准确性。
 - 硬而近的"意图+控制层"(9-12)放尾 → 紧贴生成,current_user_input 作为唯一不可压缩项被最强执行。
 - 广播/导演/世界观/规则均以**占位槽位**形式预留(4/8/11),MVP 不实现,但排序已为其留位,未来接入不需重排。
+
+**槽位 7 的两级策略(2026-08-30 勘误):**
+- 该槽位装的是**对话轮次的列表**(`Vec<ConversationTurn>`),**逐字**,不是一段摘要文本。
+  它此前被写作 `recent_context_summary`,把"摘要"焊进了槽位身份里,与实现不符。
+- 第一级 = **verbatim sliding window**:保最近 N 轮原话,更早的直接丢弃。已实现
+  (`dio_core::window`)。丢弃是无声的——被切掉的轮次不在 prompt 里留任何痕迹。
+- 第二级 = **rolling summary**:窗口之外的历史滚动摘要成一段文本。尚未实现。
+  它需要一个压缩模型,且会把多轮揉成一段,故与第一级互补而非替代。
+- 两级都发生在 composer 内,符合 §"composer 是唯一裁剪点"。store 只按窗口推导出的
+  上界执行 LIMIT,不做策略。
 
 ---
 

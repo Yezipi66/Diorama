@@ -38,7 +38,7 @@ e5 是 sentence-similarity 模型,判的是「两句话像不像」,不是「这
 `suite_eval.rs:53` 起,语料路径本来就是运行期配置:
 
 ```rust
-const SUITE_ENV: &str = "HAREMCORE_EVAL_SUITE_JSON";
+const SUITE_ENV: &str = "DIORAMA_EVAL_SUITE_JSON";
 ```
 
 ⇒ 换语料 = 换环境变量。**本包不含任何 `.rs` 文件,不改仓库任何一个字节。**
@@ -77,8 +77,8 @@ cd writegate-probe
 grep -rn E5_SMALL_MODEL_DIR --include=*.sh --include=*.txt --include=*.md . | head
 ls /usr/lib/x86_64-linux-gnu/libonnxruntime.so*
 
-export HAREMCORE_E5_SMALL_MODEL_DIR=<上面查出来的真目录>
-export HAREMCORE_ONNXRUNTIME_DYLIB=<上面查出来的真 .so>
+export DIORAMA_E5_SMALL_MODEL_DIR=<上面查出来的真目录>
+export DIORAMA_ONNXRUNTIME_DYLIB=<上面查出来的真 .so>
 
 bash scripts/run_probe.sh
 ```

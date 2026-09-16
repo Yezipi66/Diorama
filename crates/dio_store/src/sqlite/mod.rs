@@ -1,0 +1,238 @@
+//! SQLite-backed [`CharacterMemoryRepository`] (B6b) and
+//! `SemanticMappingStore` (B6c2-beta Persistence Slice 2B).
+
+mod codec;
+mod ids;
+/// Slice 2B: SQLite implementation of the frozen `SemanticMappingStore`.
+///
+/// Private because the module exposes no new public type -- it only provides a
+/// trait implementation on [`SqliteCharacterMemoryRepository`], which callers
+/// reach through `dio_retrieval::mapping::SemanticMappingStore`.
+mod mapping;
+mod repo;
+mod schema;
+/// v5: SQLite implementation of the frozen `TranscriptStore`.
+///
+/// Private for the same reason as `mapping`: it exposes no new public type,
+/// only a trait implementation on [`SqliteCharacterMemoryRepository`], which
+/// callers reach through `dio_core::transcript::TranscriptStore`.
+mod transcript;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use dio_core::memory::MemoryError;
+use r2d2_sqlite::SqliteConnectionManager;
+use rusqlite::Connection;
+
+use crate::payload::{
+    bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
+    FilesystemVectorPayloadStore,
+};
+
+pub use schema::SCHEMA_VERSION;
+
+/// A pooled SQLite connection.
+pub(crate) type PooledConn = r2d2::PooledConnection<SqliteConnectionManager>;
+
+/// Infrastructure error for the store's non-trait entry points (`open`,
+/// `backup_to`). Trait methods surface failures as
+/// [`MemoryError::Backend`] instead (D1).
+#[derive(Debug)]
+pub enum StoreError {
+    /// Connection-pool construction/checkout failure.
+    Pool(String),
+    /// A SQLite / `rusqlite` failure.
+    Sqlite(String),
+    /// Schema migration failure or an unsupported on-disk schema version.
+    Migration(String),
+    /// The database and its companion vector-payload directory failed their
+    /// open-time binding check (Slice 2C, D-H).
+    ///
+    /// Normal operation must not continue in this state: the alternative is to
+    /// guess which of two databases owns a directory of derived files, and a
+    /// wrong guess would attribute one database's vectors to another. Nothing is
+    /// merged, overwritten, or deleted; the open simply refuses.
+    PayloadBinding(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StoreError::Pool(d) => write!(f, "connection pool error: {d}"),
+            StoreError::Sqlite(d) => write!(f, "sqlite error: {d}"),
+            StoreError::Migration(d) => write!(f, "migration error: {d}"),
+            StoreError::PayloadBinding(d) => write!(f, "payload binding error: {d}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<StoreError> for MemoryError {
+    fn from(e: StoreError) -> Self {
+        MemoryError::Backend(e.to_string())
+    }
+}
+
+/// Map any displayable infrastructure error to a domain
+/// [`MemoryError::Backend`] (D1: honest write-failure surfacing).
+pub(crate) fn be<E: fmt::Display>(e: E) -> MemoryError {
+    MemoryError::Backend(e.to_string())
+}
+
+/// A persistent, embedded-SQLite [`CharacterMemoryRepository`] (B6b).
+///
+/// Behavior-equivalent to
+/// [`dio_core::memory::InMemoryCharacterMemoryRepository`]. The caller
+/// The SQLite-backed memory repository, safe to clone and move across threads.
+/// Cheap to clone: the connection pool is shared via Arc, and the filesystem
+/// payload store was made Clone for this purpose.
+#[derive(Clone)]
+pub struct SqliteCharacterMemoryRepository {
+    pub(crate) pool: r2d2::Pool<SqliteConnectionManager>,
+    /// Deterministic id prefix (empty in production; set in tests to keep
+    /// independent id spaces distinct, mirroring `SequentialMemoryIds`).
+    pub(crate) prefix: String,
+    /// The one stable absolute database path, resolved once at `open`.
+    db_path: PathBuf,
+    /// External vector-payload storage bound to `db_path`'s companion root.
+    payloads: FilesystemVectorPayloadStore,
+    /// Repository-level deletion gate shared with `payloads` (Slice 2C, D-G).
+    pub(crate) gate: DeletionGate,
+}
+
+impl SqliteCharacterMemoryRepository {
+    /// Open (creating if absent) the store at `path`, applying pragmas and
+    /// migrating to the current schema version.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_with_prefix(path, "")
+    }
+
+    /// Open with a deterministic id prefix (test aid, mirrors
+    /// [`dio_core::memory::SequentialMemoryIds::with_prefix`]).
+    pub fn open_with_prefix(
+        path: impl AsRef<Path>,
+        prefix: impl Into<String>,
+    ) -> Result<Self, StoreError> {
+        // --- D-H step 1: resolve ONE stable absolute path, exactly once -------
+        //
+        // Every later use -- the connection manager, schema initialization, each
+        // pooled connection, and the companion payload root -- is derived from
+        // `db_path`. The caller-supplied (possibly relative) path is never
+        // touched again, so a later process `chdir` cannot separate the database
+        // from its derived storage.
+        let db_path = resolve_absolute(path.as_ref())?;
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        }
+
+        // --- steps 3-5: one manager, one schema init, every pooled connection -
+        let manager = SqliteConnectionManager::file(&db_path).with_init(Self::init_connection);
+        let pool = r2d2::Pool::builder()
+            .max_size(8)
+            .build(manager)
+            .map_err(|e| StoreError::Pool(e.to_string()))?;
+        {
+            let mut conn = pool.get().map_err(|e| StoreError::Pool(e.to_string()))?;
+            schema::ensure_schema(&mut conn)?;
+            // --- step 7: actually open and validate before returning success --
+            //
+            // Building a pool is lazy enough that a broken database can survive
+            // until the first query. Force one now so `open` never hands back a
+            // handle that cannot read.
+            conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        }
+
+        // --- step 6 + the open-time consistency gate --------------------------
+        let payload_root = companion_payload_root(&db_path);
+        bind_payload_root(&payload_root, &db_path)?;
+
+        let gate: DeletionGate = Arc::new(RwLock::new(()));
+        let payloads = FilesystemVectorPayloadStore::new(payload_root, Arc::clone(&gate));
+
+        Ok(Self {
+            pool,
+            prefix: prefix.into(),
+            db_path,
+            payloads,
+            gate,
+        })
+    }
+
+    /// The one stable absolute database path this store resolved at `open`.
+    pub fn database_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    /// The companion vector-payload root derived from [`Self::database_path`].
+    pub fn payload_root(&self) -> &Path {
+        self.payloads.root()
+    }
+
+    /// The external vector-payload store bound to this database.
+    ///
+    /// Reached through the frozen
+    /// [`dio_retrieval::mapping::VectorPayloadStore`] trait; the concrete
+    /// type is exposed only so callers can inspect the resolved root.
+    pub fn payload_store(&self) -> &FilesystemVectorPayloadStore {
+        &self.payloads
+    }
+
+    /// The repository-level deletion gate (Slice 2C, D-G).
+    ///
+    /// Readers and publishers take it shared; a deletion takes it exclusively,
+    /// which both refuses new related operations and waits for active ones.
+    pub fn deletion_gate(&self) -> &DeletionGate {
+        &self.gate
+    }
+
+    /// Per-connection configuration (D7): FK enforcement, WAL, busy timeout,
+    /// and a durable-but-fast synchronous level. Runs on every new pooled
+    /// connection.
+    fn init_connection(conn: &mut Connection) -> Result<(), rusqlite::Error> {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;\n\
+             PRAGMA journal_mode = WAL;\n\
+             PRAGMA busy_timeout = 5000;\n\
+             PRAGMA synchronous = NORMAL;",
+        )
+    }
+
+    /// Create a consistent backup of the whole store at `target_path` using the
+    /// SQLite online-backup API (D8), safe with WAL in flight. The target is a
+    /// standalone, fully-consistent database file.
+    ///
+    /// # This is not a complete backup of semantic data (Slice 2C)
+    ///
+    /// `backup_to` copies the database only. Vector payload bytes live in the
+    /// companion directory reported by [`Self::payload_root`] and are **not**
+    /// included. Restoring or moving only the database file, without its
+    /// companion directory, makes every affected semantic read report a missing
+    /// payload.
+    ///
+    /// That state is recoverable and never destructive: payloads are derived,
+    /// rebuildable data. Authoritative Memory and Revision content lives in the
+    /// database and is fully covered here.
+    pub fn backup_to(&self, target_path: impl AsRef<Path>) -> Result<(), StoreError> {
+        let src = self
+            .pool
+            .get()
+            .map_err(|e| StoreError::Pool(e.to_string()))?;
+        let mut dst =
+            Connection::open(target_path).map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let backup = rusqlite::backup::Backup::new(&src, &mut dst)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        backup
+            .run_to_completion(64, std::time::Duration::from_millis(0), None)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Check out a pooled connection as a domain result.
+    pub(crate) fn conn(&self) -> dio_core::memory::MemoryResult<PooledConn> {
+        self.pool.get().map_err(be)
+    }
+}

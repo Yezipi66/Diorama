@@ -1,0 +1,410 @@
+//! Composer ordering pipeline — B3a (A2 Step 3 + Step 4 only).
+//!
+//! B3a turns a [`RuntimeInput`] into an **effective three-axis annotation** and a
+//! deterministic **U-shaped ordered [`RenderNode`] list**. It implements exactly
+//! two steps of the Input Composer Contract (A2):
+//! - Step 3 — resolve the *effective* three-axis annotation from the **static
+//!   default table** (the single source of truth here);
+//! - Step 4 — scatter nodes into the stable U-shape order.
+//!
+//! B3a does NOT render, does NOT compress, does NOT budget/truncate, does NOT
+//! emit any provider input, and does NOT run Director / Memory / Perception /
+//! CharacterCard projection. Those are later tasks (B3b+).
+//!
+//! ## Effective annotation is authoritative, not the input
+//!
+//! Priority / Compressibility are taken from [`static_annotation`], never
+//! blindly copied from the incoming [`Annotated`] wrappers. If a carried
+//! annotation disagrees with the static table, this module **fails fast** with
+//! [`ComposeError::AnnotationConflict`] rather than silently trusting external
+//! data. This keeps future external inputs from polluting the axes.
+//!
+//! ## Ordering key
+//!
+//! Ordering uses [`SortKey`] `(slot, sub_index)`, mapped from the A2 §7 U-shape
+//! table — NOT the [`Priority`] enum (whose six bands are too coarse). `slot` is
+//! the stable table row; `sub_index` disambiguates repeated nodes (e.g. memory
+//! candidate `i`) so that having more than ten candidates can never collide with
+//! the next slot.
+
+use std::fmt;
+
+use crate::axes::{Annotated, Compressibility, Priority};
+use crate::runtime_input::RuntimeInput;
+use crate::scope::{ColdStartMaterial, ConversationTurn, TurnSpeaker};
+
+/// Stable, collision-free ordering key mapped from the A2 §7 U-shape table.
+///
+/// `slot` is the table row (attention position in the final U-shape); `sub_index`
+/// is the stable order *within* a slot for repeated nodes (memory candidate `i`).
+/// Single-valued nodes use `sub_index = 0`. Ordering is `(slot, sub_index)`
+/// ascending; this deliberately avoids a flat `slot + i` index, which could
+/// collide with the next slot once there are more than ten sub-nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SortKey {
+    pub slot: u16,
+    /// Stable order *within* a slot for repeated nodes (memory candidate `i`).
+    ///
+    /// A `usize` because the position originates from `Vec::iter().enumerate()`
+    /// (naturally `usize`) and `SortKey` is an internal, non-persisted, non-wire
+    /// ordering key (no `Serialize`/`Deserialize`). Using `usize` and passing the
+    /// enumeration index directly removes the historical `i as u16` wraparound
+    /// (B6c1 §8): the old lossy cast could repeat a `sub_index` within one slot
+    /// past 65_535 candidates and collide sort keys. Different slots never
+    /// collide because `slot` is compared first and holds distinct table rows.
+    pub sub_index: usize,
+}
+
+/// A single renderable node with its stable order key and *effective* axes.
+///
+/// `text` is a verbatim copy of the node's own content (a `String` node's value,
+/// `character_core.summary`, a memory candidate's `text`, `current_user_input`'s
+/// `text`, ...). B3a performs NO formatting, labelling, or assembly on it — that
+/// is rendering (B3b). `priority` / `compressibility` are the *effective* values
+/// from the static table, not whatever the input happened to carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderNode {
+    pub sort_key: SortKey,
+    pub path: String,
+    pub text: String,
+    pub priority: Priority,
+    pub compressibility: Compressibility,
+    /// Speaker attribution, present only on conversation turns.
+    ///
+    /// `None` for every other node — a system contract or a world fact has no
+    /// speaker, and inventing one would be exactly the kind of fabrication B3a
+    /// refuses elsewhere (JI-8). B3a still performs no formatting: it carries
+    /// the attribution alongside the verbatim text rather than splicing a name
+    /// into it.
+    pub speaker: Option<TurnSpeaker>,
+}
+
+/// Errors from the ordering pipeline.
+///
+/// `#[non_exhaustive]` so later Composer steps can add failure modes (structural
+/// errors, missing projections) without breaking downstream `match` arms. B3a's
+/// only failure mode is a carried annotation disagreeing with the static table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ComposeError {
+    AnnotationConflict {
+        path: String,
+        expected: (Priority, Compressibility),
+        found: (Priority, Compressibility),
+    },
+}
+
+impl fmt::Display for ComposeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ComposeError::AnnotationConflict {
+                path,
+                expected,
+                found,
+            } => write!(
+                f,
+                "annotation conflict at '{path}': static table expects {expected:?} \
+                 but node carries {found:?}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ComposeError {}
+
+/// The static default three-axis table (A2 §7). This is the single source of
+/// truth for effective Priority / Compressibility, keyed by the node's `slot`.
+///
+/// Only MVP-implemented rows are present; reserved rows (character_state,
+/// perception, scene, runtime, director) are skipped at traversal time and never
+/// looked up here.
+fn static_annotation(slot: u16) -> (Priority, Compressibility) {
+    match slot {
+        10 => (Priority::HeadP0, Compressibility::Forbidden), // system.handshake_protocol
+        20 => (Priority::HeadP0, Compressibility::Low),       // system.rp_system_contract
+        30 => (Priority::HeadP1, Compressibility::Low),       // system.response_policy
+        40 => (Priority::HeadP1, Compressibility::Forbidden), // system.output_format_contract
+        50 => (Priority::HeadP1, Compressibility::Compressible), // world.world_canon
+        55 => (Priority::HeadP1, Compressibility::Compressible), // world.world_rules
+        60 => (Priority::HeadP2, Compressibility::Low),       // character.character_core
+        65 => (Priority::HeadP2, Compressibility::Low),       // character.cold_start (DP3)
+        80 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
+        110 => (Priority::Low, Compressibility::Compressible), // conversation.recent_context
+        120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
+        150 => (Priority::Tail, Compressibility::Forbidden),  // user.current_user_input
+        170 => (Priority::Tail, Compressibility::Low),        // generation_policy
+        other => unreachable!("no static annotation for slot {other}"),
+    }
+}
+
+/// Validate a carried annotation against the static table and, on agreement,
+/// push a `RenderNode` with the *effective* (static) axes.
+fn push_annotated<T>(
+    nodes: &mut Vec<RenderNode>,
+    slot: u16,
+    sub_index: usize,
+    path: &str,
+    text: String,
+    annotated: &Annotated<T>,
+) -> Result<(), ComposeError> {
+    let (priority, compressibility) = static_annotation(slot);
+    if annotated.priority != priority || annotated.compressibility != compressibility {
+        return Err(ComposeError::AnnotationConflict {
+            path: path.to_string(),
+            expected: (priority, compressibility),
+            found: (annotated.priority, annotated.compressibility),
+        });
+    }
+    nodes.push(RenderNode {
+        sort_key: SortKey { slot, sub_index },
+        path: path.to_string(),
+        text,
+        priority,
+        compressibility,
+        speaker: None,
+    });
+    Ok(())
+}
+
+/// Push one conversation turn, validating the carried annotation exactly as
+/// [`push_annotated`] does.
+///
+/// The axes come from the enclosing `Annotated<Vec<ConversationTurn>>` — one
+/// annotation covers the whole history, matching the single static row 110.
+/// Per-turn axes are deliberately not accepted: the static table is the source
+/// of truth, so a per-turn value could only ever agree with it or be rejected.
+fn push_turn<T>(
+    nodes: &mut Vec<RenderNode>,
+    slot: u16,
+    sub_index: usize,
+    path: &str,
+    turn: &ConversationTurn,
+    annotated: &Annotated<T>,
+) -> Result<(), ComposeError> {
+    let (priority, compressibility) = static_annotation(slot);
+    if annotated.priority != priority || annotated.compressibility != compressibility {
+        return Err(ComposeError::AnnotationConflict {
+            path: path.to_string(),
+            expected: (priority, compressibility),
+            found: (annotated.priority, annotated.compressibility),
+        });
+    }
+    nodes.push(RenderNode {
+        sort_key: SortKey { slot, sub_index },
+        path: path.to_string(),
+        text: turn.text.clone(),
+        priority,
+        compressibility,
+        speaker: Some(turn.speaker.clone()),
+    });
+    Ok(())
+}
+
+/// Lower a cold-start projection's materials into a single rendered text body.
+///
+/// B4 renders only [`ColdStartMaterial::Text`]. Future/unknown materials fall
+/// through this `if let` and are skipped — never rendered, never faked (addendum
+/// §8.2): the Composer can therefore never pretend to support a material it
+/// cannot render. Multiple `Text` materials join with a newline. Returns an
+/// empty string when there is nothing renderable.
+fn lower_cold_start_text(materials: &[ColdStartMaterial]) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for material in materials {
+        // `ColdStartMaterial` is `#[non_exhaustive]` but currently has only `Text`
+        // in this crate, so this pattern is irrefutable today. Kept as `if let` so
+        // future/unknown variants fall through and are skipped, never faked (§8.2).
+        #[allow(irrefutable_let_patterns)]
+        if let ColdStartMaterial::Text(text) = material {
+            parts.push(text.as_str());
+        }
+    }
+    parts.join("\n")
+}
+
+/// Convenience for single-valued `Annotated<String>` nodes (system / world /
+/// `conversation_cue`).
+fn push_string(
+    nodes: &mut Vec<RenderNode>,
+    slot: u16,
+    path: &str,
+    annotated: &Annotated<String>,
+) -> Result<(), ComposeError> {
+    push_annotated(nodes, slot, 0, path, annotated.node.clone(), annotated)
+}
+
+/// Flatten a `RuntimeInput` into `RenderNode`s in **structural** discovery order.
+///
+/// Inclusion rule (JI-8 / A2 §8): only nodes that carry renderable content are
+/// included. `None` optionals are skipped; present-but-empty placeholders
+/// (character_state, perception, scene, runtime) carry no content and are skipped
+/// too — empty is empty, never faked. `cold_start_projection` is included only
+/// when it lowers to non-empty text; an empty cold-start projection (the legacy
+/// `{}` form, or all-non-Text materials) is skipped so an empty cold-start node
+/// can never enter ordering/rendering.
+fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
+    let mut nodes = Vec::new();
+
+    // System (all four required).
+    push_string(
+        &mut nodes,
+        10,
+        "system.handshake_protocol",
+        &input.system.handshake_protocol,
+    )?;
+    push_string(
+        &mut nodes,
+        20,
+        "system.rp_system_contract",
+        &input.system.rp_system_contract,
+    )?;
+    push_string(
+        &mut nodes,
+        30,
+        "system.response_policy",
+        &input.system.response_policy,
+    )?;
+    push_string(
+        &mut nodes,
+        40,
+        "system.output_format_contract",
+        &input.system.output_format_contract,
+    )?;
+
+    // World (optional).
+    if let Some(world) = &input.world {
+        push_string(&mut nodes, 50, "world.world_canon", &world.world_canon)?;
+        if let Some(rules) = &world.world_rules {
+            push_string(&mut nodes, 55, "world.world_rules", rules)?;
+        }
+    }
+
+    // Character core (required).
+    let core = &input.character.character_core;
+    push_annotated(
+        &mut nodes,
+        60,
+        0,
+        "character.character_core",
+        core.node.summary.clone(),
+        core,
+    )?;
+
+    // character_state: reserved present-but-empty placeholder → skip (JI-8).
+
+    // Cold-start projection (optional). Slot 65 (DP3): head arm, immediately after
+    // character_core (60) and before memory (80). Empty materials → skip (JI-8 /
+    // legacy `{}` compat): an empty cold-start node must never enter ordering.
+    if let Some(cold_start) = &input.character.cold_start_projection {
+        let text = lower_cold_start_text(&cold_start.materials);
+        if !text.is_empty() {
+            let (priority, compressibility) = static_annotation(65);
+            nodes.push(RenderNode {
+                sort_key: SortKey {
+                    slot: 65,
+                    sub_index: 0,
+                },
+                path: "character.cold_start".to_string(),
+                text,
+                priority,
+                compressibility,
+                speaker: None,
+            });
+        }
+    }
+
+    // Character memory candidates: slot 80, sub_index = i (collision-free).
+    // `i` (a `usize` from `enumerate`) is passed directly — no lossy cast — so
+    // the complete matched candidate set injects and orders correctly for any N
+    // (B6c1 §8: removes the old `i as u16` wraparound).
+    for (i, cand) in input
+        .character
+        .character_memory_candidates
+        .iter()
+        .enumerate()
+    {
+        let path = format!("character.character_memory_candidates[{i}]");
+        push_annotated(&mut nodes, 80, i, &path, cand.node.text.clone(), cand)?;
+    }
+
+    // perception: reserved → skip.
+
+    // Conversation (optional).
+    if let Some(conv) = &input.conversation {
+        // Turns: slot 110, sub_index = i (collision-free, exactly like the
+        // memory candidates at slot 80). An empty turn list contributes no
+        // nodes at all rather than one empty node — empty is empty (JI-8).
+        if let Some(rc) = &conv.recent_context {
+            for (i, turn) in rc.node.iter().enumerate() {
+                let path = format!("conversation.recent_context[{i}]");
+                push_turn(&mut nodes, 110, i, &path, turn, rc)?;
+            }
+        }
+        if let Some(cue) = &conv.conversation_cue {
+            push_string(&mut nodes, 120, "conversation.conversation_cue", cue)?;
+        }
+    }
+
+    // Current user input — special inclusion (JI-2). Not `Annotated`; its axes are
+    // fixed at the type level (Tail / Forbidden) and match static row 150. Text is
+    // copied verbatim; B3a never trims / normalizes / rewrites it.
+    nodes.push(RenderNode {
+        sort_key: SortKey {
+            slot: 150,
+            sub_index: 0,
+        },
+        path: "user.current_user_input".to_string(),
+        text: input.user.current_user_input.text.clone(),
+        priority: Priority::Tail,
+        compressibility: Compressibility::Forbidden,
+        speaker: None,
+    });
+
+    // Generation policy (optional tail control position).
+    if let Some(gp) = &input.generation_policy {
+        push_annotated(
+            &mut nodes,
+            170,
+            0,
+            "generation_policy",
+            gp.node.text.clone(),
+            gp,
+        )?;
+    }
+
+    Ok(nodes)
+}
+
+/// Effective three-axis annotation (A2 Step 3), in structural order.
+///
+/// One `path | Priority | Compressibility` line per included node, using the
+/// *effective* (static-table) axes. Structural order — deliberately NOT the
+/// U-shape order (that is [`ordered`]).
+pub fn annotation_table(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> {
+    let nodes = flatten(input)?;
+    Ok(nodes
+        .iter()
+        .map(|n| format!("{} | {:?} | {:?}", n.path, n.priority, n.compressibility))
+        .collect())
+}
+
+/// The deterministic U-shaped ordered node list (A2 Step 4).
+///
+/// Same `RuntimeInput` → same ordered list. Stable sort on `SortKey`
+/// `(slot, sub_index)`.
+pub fn ordered(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
+    let mut nodes = flatten(input)?;
+    nodes.sort_by_key(|n| n.sort_key);
+    Ok(nodes)
+}
+
+/// Golden-friendly view of [`ordered`]: one `slot.sub_index | path` line.
+///
+/// Deliberately omits `text` to avoid overlapping B3b rendering goldens; the
+/// presence of the `user.current_user_input` line proves it is never dropped.
+pub fn ordered_lines(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> {
+    let nodes = ordered(input)?;
+    Ok(nodes
+        .iter()
+        .map(|n| format!("{}.{} | {}", n.sort_key.slot, n.sort_key.sub_index, n.path))
+        .collect())
+}

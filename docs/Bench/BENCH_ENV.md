@@ -50,7 +50,7 @@
 
 ## 5. Python 侧依赖（打分器 `model-bench`）
 
-- 解释器：`/home/surfacepro7/Project/Haremcore/.venv-emb/bin/python`
+- 解释器：`/home/surfacepro7/Project/Diorama/.venv-emb/bin/python`
 - Python：`3.11.16`
 
 | 包 | 版本 |
@@ -154,7 +154,7 @@ python3 scripts/bench/model-bench/scripts/collect_env.py --repo . \
 bash scripts/bench/model-bench/scripts/00_setup_venv.sh
 
 # 2) 产生 Rust 侧真值（同时提供词法排序基准）
-cargo test -p haremcore_retrieval --features semantic-onnx -- --nocapture
+cargo test -p dio_retrieval --features semantic-onnx -- --nocapture
 
 # 3) 自检 → 校准 → 全 backend 打分 → 分析
 bash scripts/bench/model-bench/scripts/run_bench.sh 2>&1 | tee /tmp/run_bench.log

@@ -13,7 +13,7 @@ while [ "$ROOT" != "/" ] && [ ! -f "$ROOT/Cargo.toml" ]; do ROOT="$(dirname "$RO
 #   Debian 上 `python3 -m venv` 可能造出有 bin/python 却没有 pip 的半成品 venv,
 #   而依赖其实早就装在系统里了。硬认 venv 路径会白白卡住。
 PY=""
-for c in "${HAREMCORE_PY:-}" "$ROOT/.venv-emb/bin/python" python3; do
+for c in "${DIORAMA_PY:-}" "$ROOT/.venv-emb/bin/python" python3; do
   [ -n "$c" ] || continue
   command -v "$c" >/dev/null 2>&1 || [ -x "$c" ] || continue
   if "$c" -c "import numpy, onnxruntime, tokenizers" >/dev/null 2>&1; then
@@ -22,7 +22,7 @@ for c in "${HAREMCORE_PY:-}" "$ROOT/.venv-emb/bin/python" python3; do
 done
 if [ -z "$PY" ]; then
   echo "FATAL: 找不到能 import numpy/onnxruntime/tokenizers 的 python。" >&2
-  echo "  跑 bash $SELF/00_setup_venv.sh,或用 HAREMCORE_PY=/path/to/python 指定。" >&2
+  echo "  跑 bash $SELF/00_setup_venv.sh,或用 DIORAMA_PY=/path/to/python 指定。" >&2
   exit 1
 fi
 echo "解释器 : $PY"
@@ -32,7 +32,7 @@ else
   echo "         ⚠ 无 torch/transformers ==> qwen3 会被跳过,e5/bge 不受影响"
 fi
 
-MODELS="${HAREMCORE_MODELS_DIR:-$ROOT/models}"
+MODELS="${DIORAMA_MODELS_DIR:-$ROOT/models}"
 LAB="$ROOT/target/retrieval_lab"
 OUT="$ROOT/target/model_bench"
 SUITE="$LAB/suite_w0_base.json"

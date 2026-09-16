@@ -24,15 +24,15 @@ OUT="$ROOT/target/retrieval_lab_syn"      # Rust 默认 gitignore,不污染 git 
 # ⛔ 这段不是形式主义:没有真模型时 suite 会静默 SKIP,只剩 stub(哈希假向量),
 #    而 stub 的数字看着完全正常 —— 会出一整套自洽但毫无意义的表。
 MISS=0
-[ -z "${HAREMCORE_E5_SMALL_MODEL_DIR:-}" ] && { echo "FATAL: HAREMCORE_E5_SMALL_MODEL_DIR 未设" >&2; MISS=1; }
-[ -z "${HAREMCORE_ONNXRUNTIME_DYLIB:-}" ]  && { echo "FATAL: HAREMCORE_ONNXRUNTIME_DYLIB 未设" >&2; MISS=1; }
-if [ -n "${HAREMCORE_E5_SMALL_MODEL_DIR:-}" ] && [ ! -d "$HAREMCORE_E5_SMALL_MODEL_DIR" ]; then
-  echo "FATAL: 模型目录不存在: $HAREMCORE_E5_SMALL_MODEL_DIR" >&2
-  case "$HAREMCORE_E5_SMALL_MODEL_DIR" in /path/to/*) echo "       ^ 这是 README 里的占位符" >&2;; esac
+[ -z "${DIORAMA_E5_SMALL_MODEL_DIR:-}" ] && { echo "FATAL: DIORAMA_E5_SMALL_MODEL_DIR 未设" >&2; MISS=1; }
+[ -z "${DIORAMA_ONNXRUNTIME_DYLIB:-}" ]  && { echo "FATAL: DIORAMA_ONNXRUNTIME_DYLIB 未设" >&2; MISS=1; }
+if [ -n "${DIORAMA_E5_SMALL_MODEL_DIR:-}" ] && [ ! -d "$DIORAMA_E5_SMALL_MODEL_DIR" ]; then
+  echo "FATAL: 模型目录不存在: $DIORAMA_E5_SMALL_MODEL_DIR" >&2
+  case "$DIORAMA_E5_SMALL_MODEL_DIR" in /path/to/*) echo "       ^ 这是 README 里的占位符" >&2;; esac
   MISS=1
 fi
-if [ -n "${HAREMCORE_ONNXRUNTIME_DYLIB:-}" ] && [ ! -r "$HAREMCORE_ONNXRUNTIME_DYLIB" ]; then
-  echo "FATAL: dylib 不可读: $HAREMCORE_ONNXRUNTIME_DYLIB" >&2; MISS=1
+if [ -n "${DIORAMA_ONNXRUNTIME_DYLIB:-}" ] && [ ! -r "$DIORAMA_ONNXRUNTIME_DYLIB" ]; then
+  echo "FATAL: dylib 不可读: $DIORAMA_ONNXRUNTIME_DYLIB" >&2; MISS=1
 fi
 if [ "$MISS" -ne 0 ]; then
   echo "" >&2
@@ -41,7 +41,7 @@ if [ "$MISS" -ne 0 ]; then
 fi
 
 echo "repo root  : $ROOT"
-echo "model dir  : $HAREMCORE_E5_SMALL_MODEL_DIR"
+echo "model dir  : $DIORAMA_E5_SMALL_MODEL_DIR"
 echo "scratch    : $OUT"
 mkdir -p "$OUT/runs"
 
@@ -63,7 +63,7 @@ fi
 
 echo ""
 echo "=== 3/4 预热编译 ==="
-( cd "$ROOT" && cargo test -p haremcore_retrieval --features semantic-onnx --test suite_eval --no-run 2>&1 | tail -3 )
+( cd "$ROOT" && cargo test -p dio_retrieval --features semantic-onnx --test suite_eval --no-run 2>&1 | tail -3 )
 
 VARIANTS="w0_base w1_anchor w2_synA w2_synB w3_drift w4_wrong"
 BAD=0
@@ -71,8 +71,8 @@ for v in $VARIANTS; do
   echo ""
   echo "=== run: $v ==="
   [ -f "$OUT/suite_$v.json" ] || { echo "  !! 缺 suite_$v.json"; BAD=1; continue; }
-  ( cd "$ROOT" && HAREMCORE_EVAL_SUITE_JSON="$OUT/suite_$v.json" \
-      cargo test -p haremcore_retrieval --features semantic-onnx --test suite_eval \
+  ( cd "$ROOT" && DIORAMA_EVAL_SUITE_JSON="$OUT/suite_$v.json" \
+      cargo test -p dio_retrieval --features semantic-onnx --test suite_eval \
       -- --nocapture ) > "$OUT/runs/run_$v.txt" 2>&1
   n=$(grep -c "SUITE-BEGIN" "$OUT/runs/run_$v.txt" || true)
   echo "  SUITE-BEGIN count = $n (必须是 2:stub + real)"

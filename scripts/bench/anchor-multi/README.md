@@ -37,7 +37,7 @@ anchor-syn 在 **multilingual-e5-small 一个模型上**得到:
 ## 怎么跑
 
 ```bash
-cd ~/Project/Haremcore
+cd ~/Project/Diorama
 bash scripts/bench/anchor-multi/run_multi.sh
 ```
 
@@ -143,7 +143,7 @@ Owner 要的"拔插式、不紧耦合"—— 好消息是**架构本来就是拔
 
 真正的耦合只在 `embedding/real/onnx.rs` 的**文件级常量**:
 `E5_QUERY_PREFIX` / `E5_PASSAGE_PREFIX` / `E5_SMALL_DIMENSION=384` /
-`E5_SMALL_MODEL_REVISION` / `HAREMCORE_E5_SMALL_MODEL_DIR` ——
+`E5_SMALL_MODEL_REVISION` / `DIORAMA_E5_SMALL_MODEL_DIR` ——
 文件叫通用名 `onnx.rs`,内容却是 e5 专属。
 
 把这些提成一个 `ModelProfile{query_prefix, passage_prefix, dim, revision,

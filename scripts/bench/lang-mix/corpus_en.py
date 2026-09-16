@@ -21,7 +21,7 @@ BODIES = {
     "E02": USER + " is allergic to coriander and breaks out in a rash "
                   "after eating it.",
     # E03/E04 是英文**独有**的记忆（中文侧没有对应条），用于 E-mono。
-    # 归属者是新卡 char_0005 Marlow。
+    # 归属者是新卡 char_00000005 Marlow。
     "E03": MARLOW + " hosts a late-night radio show and keeps a notebook "
                     "of every caller.",
     "E04": MARLOW + " never says a caller's name on air, even when asked "

@@ -1,0 +1,1 @@
+SmokeFixture { name: "diorama-b0", value: 42, tags: ["bootstrap", "smoke"] }

@@ -1,4 +1,4 @@
-# HaremCore — Character Card 规格(Cold Start 正式纳入)
+# Diorama — Character Card 规格(Cold Start 正式纳入)
 > TASK-SALVAGE-0003 交付物 · ESSENCE_SPEC §3.A 的正式细化 · 语言无关、有主张、实现无关
 > 日期:2026-07-03 · 归属:Character Scope(见 RUNTIME_INPUT_SCOPE_MODEL §5)
 >

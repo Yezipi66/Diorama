@@ -10,7 +10,7 @@
 ## 0. 为什么绕开 Rust
 
 ```
-crates/haremcore_retrieval/src/embedding/real/onnx.rs
+crates/dio_retrieval/src/embedding/real/onnx.rs
 :40  E5_SMALL_MODEL_ENV                只有这一个 env
 :47  E5_QUERY_PREFIX = "query: "       写死
 :55  E5_SMALL_MODEL_REVISION           写死
@@ -93,7 +93,7 @@ Python 打分器的分词、pooling、归一化、前缀**全是重写的**。�
 ## 3. 跑
 
 ```bash
-cd ~/Project/Haremcore && unzip model-bench.zip
+cd ~/Project/Diorama && unzip model-bench.zip
 
 # 一次性:建 venv(torch 走 CPU-only 源，约 200MB)
 bash scripts/bench/model-bench/scripts/00_setup_venv.sh
@@ -118,7 +118,7 @@ target/retrieval_lab/runs/run_w0_base.txt   Rust 真值 + 词法序
 
 ## 4. CPU 延迟是一等公民
 
-这台机器没有 GPU —— **这正好，因为这就是真实部署形态**。HaremCore 是本地 RP runtime，用户机器绝大多数没有 GPU。
+这台机器没有 GPU —— **这正好，因为这就是真实部署形态**。Diorama 是本地 RP runtime，用户机器绝大多数没有 GPU。
 
 延迟表**已丢弃冷启动**（前两次推理丢掉再取 3 次最小值）。CPU 上首次推理含图优化和线程池启动，不预热的数字全是假的。
 
@@ -235,7 +235,7 @@ tokenizer.eos_token_id = 151645  <|im_end|>      ← Qwen3 chat 继承来的 con
 而依赖其实系统里都装着 —— 所以 bench 照样跑起来了。
 
 修法：`run_bench.sh` 改成**按「能不能 import」挑解释器**，不按路径挑。
-顺序 `$HAREMCORE_PY` → `.venv-emb/bin/python` → `python3`，第一个能 import
+顺序 `$DIORAMA_PY` → `.venv-emb/bin/python` → `python3`，第一个能 import
 `numpy/onnxruntime/tokenizers` 的胜出，并单独报告 torch/transformers 在不在
 （不在就跳过 qwen3，e5/bge 不受影响）。
 `00_setup_venv.sh` 现在会检测 pip 缺失、试 `ensurepip`、失败就打印系统 python3 的实际现状和两条修法。

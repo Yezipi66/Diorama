@@ -19,7 +19,7 @@ Also compile the real semantic feature path, which is excluded from the default
 workspace build and therefore not covered by any command above:
 
 ```sh
-cargo test -p haremcore_retrieval --features semantic-onnx --no-run
+cargo test -p dio_retrieval --features semantic-onnx --no-run
 ```
 
 `--no-run` is deliberate: the real-model tests need a caller-supplied model
@@ -39,7 +39,7 @@ directory and ONNX Runtime library, so the gate proves the feature path
 
 ## Backend neutrality
 
-`crates/haremcore_store/tests/backend_neutrality.rs` fails the gate if the
+`crates/dio_store/tests/backend_neutrality.rs` fails the gate if the
 storage crate's production sources name a concrete embedding runtime, model
 family, or execution provider. Comment-only mentions are printed but do not
 fail; they are the early warning that the boundary is drifting.

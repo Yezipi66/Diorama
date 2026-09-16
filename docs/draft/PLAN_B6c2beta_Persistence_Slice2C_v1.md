@@ -18,7 +18,7 @@ Slice 2C 不是我自己划的范围，是代码里三处注释**主动留下的
 
 现状盘点（已核对代码，非推测）：
 
-- `haremcore_retrieval::mapping::payload` 的**编解码已冻结**：domain tag、layout v1、大端、尾部 SHA-256 校验、golden `dim4` + `dim384` 测试全过。
+- `dio_retrieval::mapping::payload` 的**编解码已冻结**：domain tag、layout v1、大端、尾部 SHA-256 校验、golden `dim4` + `dim384` 测试全过。
 - 但它是 **bytes only, no I/O**（模块首行自己这么写的）。
 - ⚠️ **全仓库没有任何 store trait 引用它**（`grep payload` 除 `payload.rs` 自身外，只剩注释和无关的 core 语义）。
 
@@ -124,7 +124,7 @@ pub struct SqliteCharacterMemoryRepository {
 
 `SemanticMappingStore` 是 **Slice 1 冻结契约**，且刚通过 2B 复审。往里加方法要重开冻结。
 
-倾向**新增独立 trait**（如 `VectorPayloadStore`），与 `SemanticMappingStore` 并列放在 `haremcore_retrieval::mapping`，由同一个 `SqliteCharacterMemoryRepository` 实装。这样 2B 的复审结论零受损。
+倾向**新增独立 trait**（如 `VectorPayloadStore`），与 `SemanticMappingStore` 并列放在 `dio_retrieval::mapping`，由同一个 `SqliteCharacterMemoryRepository` 实装。这样 2B 的复审结论零受损。
 
 ### D-E ❓ 错误变体
 

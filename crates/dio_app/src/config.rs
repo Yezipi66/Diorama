@@ -1,0 +1,350 @@
+//! Turning the ambient environment into a [`Hub`].
+//!
+//! # Why this is a separate layer
+//!
+//! `dio_llm`'s backends are forbidden from reading the environment: their
+//! behaviour must be fully determined by injected configuration, or a test can
+//! pass on one machine and fail on another for reasons nothing in the test
+//! mentions. That rule needs somewhere for the reading to actually happen, and
+//! this is it — the composition root, the one place allowed to look outward.
+//!
+//! # Why [`Settings`] exists instead of just reading env inline
+//!
+//! The process environment is global mutable state, and `cargo test` runs tests
+//! in threads of one process. A test that sets `DIORAMA_WRITE_MODEL` to assert
+//! one thing would corrupt any test reading it concurrently — the classic
+//! intermittent failure that gets "fixed" with `--test-threads=1` and hides
+//! real races forever.
+//!
+//! So the env read is confined to [`Settings::from_env`], and everything below
+//! it takes a plain [`Settings`] value. Tests construct one directly and never
+//! touch the environment at all.
+
+use std::time::Duration;
+
+use dio_llm::hub::ChainKeyStore;
+use dio_llm::{Endpoint, Hub, HubError, Role};
+
+/// Endpoint used when nothing is configured: a local Ollama, OpenAI-compatible.
+///
+/// A local default is deliberate. The write gate should be *runnable* the
+/// moment someone clones the repo and has Ollama up, with no key, no account,
+/// and no traffic leaving the machine.
+pub const DEFAULT_WRITE_ENDPOINT: &str = "http://127.0.0.1:11434/v1";
+
+/// Model used when nothing is configured.
+pub const DEFAULT_WRITE_MODEL: &str = "qwen3:8b";
+
+/// Environment variable overriding [`DEFAULT_WRITE_ENDPOINT`].
+pub const ENV_WRITE_ENDPOINT: &str = "DIORAMA_WRITE_ENDPOINT";
+
+/// Environment variable overriding [`DEFAULT_WRITE_MODEL`].
+pub const ENV_WRITE_MODEL: &str = "DIORAMA_WRITE_MODEL";
+
+/// Environment variable overriding the per-request timeout, in whole seconds.
+pub const ENV_WRITE_TIMEOUT_SECS: &str = "DIORAMA_WRITE_TIMEOUT_SECS";
+
+/// Endpoint used for the conversation role when nothing is configured.
+///
+/// The same local gateway as the write role, and local for the same reason.
+/// It is a **separate setting** rather than a reuse of
+/// [`DEFAULT_WRITE_ENDPOINT`] because these two roles are the first thing
+/// anybody splits: a small fast model judging candidate memories while a
+/// larger one does the talking is the ordinary arrangement, not the exotic
+/// one.
+pub const DEFAULT_CHAT_ENDPOINT: &str = "http://127.0.0.1:11434/v1";
+
+/// Model used for the conversation role when nothing is configured.
+pub const DEFAULT_CHAT_MODEL: &str = "qwen3:8b";
+
+/// Environment variable overriding [`DEFAULT_CHAT_ENDPOINT`].
+pub const ENV_CHAT_ENDPOINT: &str = "DIORAMA_CHAT_ENDPOINT";
+
+/// Environment variable overriding [`DEFAULT_CHAT_MODEL`].
+pub const ENV_CHAT_MODEL: &str = "DIORAMA_CHAT_MODEL";
+
+/// Environment variable overriding the chat role's per-request timeout,
+/// in whole seconds.
+pub const ENV_CHAT_TIMEOUT_SECS: &str = "DIORAMA_CHAT_TIMEOUT_SECS";
+
+/// Per-request timeout for the conversation role when nothing is configured.
+///
+/// Six times the hub's generic `DEFAULT_TIMEOUT`, and the gap is the whole
+/// point. That default was sized for the write role: a background judgment
+/// nobody is waiting on, which may be abandoned without any visible loss. A
+/// reply is the opposite — somebody is sitting in front of the terminal — and
+/// the endpoint this workspace ships pointing at is a **local** model, where the
+/// first request of a session also pays to load the weights off disk.
+///
+/// Twenty seconds is long enough to look reasonable and short enough to fire on
+/// a perfectly healthy setup, and a timeout that fires on success is worse than
+/// no timeout at all: it teaches the user that the feature is broken.
+pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Environment variable choosing whether the conversation model may think.
+///
+/// `on` leaves the provider's own behaviour alone; anything else, including
+/// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
+pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
+
+/// Resolved configuration for the roles this layer can reach.
+///
+/// A plain value with no I/O in it, so every layer above can be tested by
+/// constructing one.
+///
+/// The two roles are configured separately all the way down rather than sharing
+/// one endpoint. Splitting them is the first thing anybody does -- a small local
+/// model judging candidate memories while a larger one does the talking -- and a
+/// shared field would have to be split later by every caller at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// OpenAI-compatible base URL for the write role.
+    pub write_endpoint: String,
+    /// Model name for the write role, as the provider spells it.
+    pub write_model: String,
+    /// Per-request timeout for the write role, or `None` for the endpoint's.
+    pub write_timeout: Option<Duration>,
+    /// OpenAI-compatible base URL for the conversation role.
+    pub chat_endpoint: String,
+    /// Model name for the conversation role, as the provider spells it.
+    pub chat_model: String,
+    /// Per-request timeout for the conversation role, or `None` for the
+    /// endpoint's.
+    ///
+    /// Unlike [`Settings::write_timeout`] this is `Some` by default -- see
+    /// [`DEFAULT_CHAT_TIMEOUT`] for why the generic endpoint default is the
+    /// wrong length for a reply somebody is waiting on.
+    pub chat_timeout: Option<Duration>,
+    /// Whether the conversation model is allowed to produce a reasoning trace.
+    ///
+    /// `false` by default, which asks the provider to skip it.
+    ///
+    /// ⭐ This is a *request* setting and never a post-processing one. A reply is
+    /// stored exactly as it was generated -- `ChatReply` is explicit that
+    /// quietly cleaning up model output makes the transcript disagree with what
+    /// the model actually said -- so the only honest moment to decline paying
+    /// for a hidden reasoning trace is before it is produced.
+    pub chat_thinking: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            write_endpoint: DEFAULT_WRITE_ENDPOINT.to_owned(),
+            write_model: DEFAULT_WRITE_MODEL.to_owned(),
+            write_timeout: None,
+            chat_endpoint: DEFAULT_CHAT_ENDPOINT.to_owned(),
+            chat_model: DEFAULT_CHAT_MODEL.to_owned(),
+            chat_timeout: Some(DEFAULT_CHAT_TIMEOUT),
+            chat_thinking: false,
+        }
+    }
+}
+
+impl Settings {
+    /// Read overrides from the process environment, falling back to defaults.
+    ///
+    /// The **only** function in this crate that reads the environment. An
+    /// unparseable or zero timeout is ignored rather than fatal: a typo in an
+    /// optional tuning knob should not stop the program from running, and the
+    /// value it would have replaced is a sane default anyway.
+    pub fn from_env() -> Self {
+        let d = Settings::default();
+        Settings {
+            write_endpoint: non_empty_var(ENV_WRITE_ENDPOINT).unwrap_or(d.write_endpoint),
+            write_model: non_empty_var(ENV_WRITE_MODEL).unwrap_or(d.write_model),
+            write_timeout: non_empty_var(ENV_WRITE_TIMEOUT_SECS)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
+            chat_endpoint: non_empty_var(ENV_CHAT_ENDPOINT).unwrap_or(d.chat_endpoint),
+            chat_model: non_empty_var(ENV_CHAT_MODEL).unwrap_or(d.chat_model),
+            chat_timeout: non_empty_var(ENV_CHAT_TIMEOUT_SECS)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs)
+                // ⚠ Not present on the write arm above, and not symmetry that
+                // was missed. There, a rejected override falls through to
+                // `None`, which *is* the default. Here the default is
+                // `Some(DEFAULT_CHAT_TIMEOUT)`, so without this a typo in the
+                // override would silently drop the conversation role back onto
+                // the 20s endpoint default -- the exact value this crate went
+                // out of its way not to use.
+                .or(d.chat_timeout),
+            chat_thinking: non_empty_var(ENV_CHAT_THINKING)
+                .is_some_and(|v| v.eq_ignore_ascii_case("on")),
+        }
+    }
+
+    /// Build a hub with the `write` and `chat` roles registered.
+    ///
+    /// Concurrency and failure policy are left unset so the role defaults apply
+    /// — this layer decides *where* to talk, not *how hard*. The defaults are
+    /// not the same for the two roles, and must not be made the same: `write`
+    /// degrades, `chat` surfaces. A chat failure that degraded would put
+    /// invented text in a character's mouth.
+    ///
+    /// ⭐ `chat` is registered **unconditionally**, including in a build that
+    /// has no networked chat backend at all. `Hub::acquire` refuses a role it
+    /// has never been told about, so an unregistered `chat` would make even the
+    /// offline stub unreachable — metering is not optional, and a role that
+    /// cannot take a lease cannot be metered. An endpoint that is never dialled
+    /// costs nothing; a role that cannot be leased costs the whole command.
+    ///
+    /// Key lookup uses [`ChainKeyStore::standard`] (environment, then key
+    /// file). Keys are **not required**: a local gateway legitimately needs
+    /// none, and demanding one would make the default configuration fail.
+    pub fn build_hub(&self) -> Result<Hub, HubError> {
+        let mut write = Endpoint::new(self.write_endpoint.clone(), self.write_model.clone());
+        if let Some(t) = self.write_timeout {
+            write = write.with_timeout(t);
+        }
+        let mut chat = Endpoint::new(self.chat_endpoint.clone(), self.chat_model.clone());
+        if let Some(t) = self.chat_timeout {
+            chat = chat.with_timeout(t);
+        }
+
+        Hub::builder()
+            .key_store(Box::new(ChainKeyStore::standard()))
+            .register(Role::write(), write)
+            .register(Role::chat(), chat)
+            .build()
+    }
+}
+
+/// A set, non-empty environment variable.
+///
+/// Empty is treated as unset. `FOO=` in a shell profile is how people disable
+/// an override, and taking it literally would configure an endpoint of `""`.
+fn non_empty_var(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_point_at_a_local_endpoint() {
+        let s = Settings::default();
+        assert!(
+            s.write_endpoint.starts_with("http://127.0.0.1"),
+            "the default must not send anybody's text off the machine: {}",
+            s.write_endpoint
+        );
+        assert_eq!(s.write_model, DEFAULT_WRITE_MODEL);
+        assert_eq!(s.write_timeout, None);
+    }
+
+    #[test]
+    fn a_hub_builds_offline_from_defaults() {
+        // `build_hub` must not need a socket: it is called before anybody has
+        // decided whether to make a request.
+        let hub = Settings::default().build_hub().expect("offline build");
+        let ep = hub.resolve(&Role::write()).expect("write is registered");
+        assert_eq!(ep.base_url(), DEFAULT_WRITE_ENDPOINT);
+        assert_eq!(ep.model(), DEFAULT_WRITE_MODEL);
+    }
+
+    #[test]
+    fn the_role_default_concurrency_survives_registration() {
+        // This layer must not silently widen the write threshold.
+        let hub = Settings::default().build_hub().unwrap();
+        let ep = hub.resolve(&Role::write()).unwrap();
+        assert_eq!(ep.max_concurrency(), Role::write().default_concurrency());
+    }
+
+    #[test]
+    fn the_conversation_role_is_registered_even_with_no_backend_to_reach() {
+        // The default build has no networked chat backend, and `chat` is
+        // registered anyway: `Hub::acquire` refuses an unknown role, so leaving
+        // it out would make the offline stub unreachable through the hub, which
+        // is the only path to it.
+        let hub = Settings::default().build_hub().expect("offline build");
+        let ep = hub.resolve(&Role::chat()).expect("chat is registered");
+        assert_eq!(ep.base_url(), DEFAULT_CHAT_ENDPOINT);
+        assert_eq!(ep.model(), DEFAULT_CHAT_MODEL);
+    }
+
+    #[test]
+    fn the_conversation_role_gets_a_longer_timeout_than_the_write_role() {
+        // The generic endpoint default is sized for a background write. A person
+        // waiting on a local model that is still loading its weights is the case
+        // it would break, so this layer must override it -- and must keep
+        // overriding it.
+        let hub = Settings::default().build_hub().expect("offline build");
+        let chat = hub.resolve(&Role::chat()).expect("chat is registered");
+        let write = hub.resolve(&Role::write()).expect("write is registered");
+        assert_eq!(chat.timeout(), DEFAULT_CHAT_TIMEOUT);
+        assert!(
+            chat.timeout() > write.timeout(),
+            "a reply is waited on, a write is not: chat={:?} write={:?}",
+            chat.timeout(),
+            write.timeout()
+        );
+    }
+
+    #[test]
+    fn an_explicit_none_still_defers_to_the_endpoint() {
+        // The override is a default, not a floor. Setting the field to `None`
+        // must still hand the decision back to the endpoint, or the escape
+        // hatch quietly stops existing.
+        //
+        // ⚠ Named for what it actually asserts. The neighbouring behaviour --
+        // `from_env` treating an unparseable DIORAMA_CHAT_TIMEOUT_SECS as
+        // absent and landing on 120s rather than 20s -- is NOT covered here,
+        // because exercising it means mutating process-global environment
+        // state while the rest of this suite runs in parallel. It is held by
+        // the `.or(d.chat_timeout)` line in `from_env` and by the static check
+        // that the line is still there.
+        let s = Settings {
+            chat_timeout: None,
+            ..Settings::default()
+        };
+        let hub = s.build_hub().unwrap();
+        assert_ne!(
+            hub.resolve(&Role::chat()).unwrap().timeout(),
+            DEFAULT_CHAT_TIMEOUT,
+            "an explicit None must not be overridden back to the chat default"
+        );
+    }
+
+    #[test]
+    fn thinking_is_off_unless_it_is_asked_for() {
+        assert!(
+            !Settings::default().chat_thinking,
+            "a hidden reasoning trace must not be the default cost of a line of dialogue"
+        );
+    }
+
+    #[test]
+    fn the_two_roles_keep_their_own_failure_policies() {
+        // Registering both from one place must not make them one thing.
+        assert_ne!(
+            Role::write().default_failure_policy(),
+            Role::chat().default_failure_policy()
+        );
+    }
+
+    #[test]
+    fn settings_are_carried_through_to_the_endpoint() {
+        // `..default()` rather than naming every field: this test is about the
+        // write role, and it should not have to be edited every time another
+        // role is added -- an edit it cannot compile without, which is how a
+        // test about one thing quietly becomes a test about all of them.
+        let s = Settings {
+            write_endpoint: "http://example.invalid/v1".to_owned(),
+            write_model: "tiny".to_owned(),
+            write_timeout: Some(Duration::from_secs(7)),
+            ..Settings::default()
+        };
+        let hub = s.build_hub().unwrap();
+        let ep = hub.resolve(&Role::write()).unwrap();
+        assert_eq!(ep.base_url(), "http://example.invalid/v1");
+        assert_eq!(ep.model(), "tiny");
+        assert_eq!(ep.timeout(), Duration::from_secs(7));
+    }
+}

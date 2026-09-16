@@ -37,7 +37,7 @@ python3 scripts/bench/model-bench/scripts/collect_env.py --repo . --latency-from
 | `--repo` | 仓库根，默认 `.` |
 | `--models` | 模型目录，默认 `<repo>/models` |
 | `--latency-from` | `run_bench.sh` 的输出日志；不给则延迟表留空并登记为未采集 |
-| `--python` | 指定解释器；默认按「能不能 import」自动挑（`$HAREMCORE_PY` → `.venv-emb/bin/python` → 当前） |
+| `--python` | 指定解释器；默认按「能不能 import」自动挑（`$DIORAMA_PY` → `.venv-emb/bin/python` → 当前） |
 | `--out` | 输出路径 |
 
 ⚠️ 会对每个模型的主权重做 sha256，qwen3 那 1.2G 要几十秒，属正常。

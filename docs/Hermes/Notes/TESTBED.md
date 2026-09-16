@@ -1,4 +1,4 @@
-# HaremCore 测试环境维护
+# Diorama 测试环境维护
 
 > 长期测试床分支：`test` (origin/test)
 > 用途：CR 验证、overlay 测试、回归检查
@@ -10,7 +10,7 @@
 
 | 位置 | 用途 | 说明 |
 |---|---|---|
-| WSL `/home/surfacepro7/testbed/haremcore` | 长期测试环境 | 独立 clone，保留 target 缓存加速 |
+| WSL `/home/surfacepro7/testbed/diorama` | 长期测试环境 | 独立 clone，保留 target 缓存加速 |
 | 分支 `test` | 专用测试分支 | 与 master 隔离，所有 overlay 先提 test |
 | `scripts/testbed.sh` | 维护脚本 | clone/apply/run/status/clean 五命令 |
 
@@ -58,7 +58,7 @@ bash scripts/testbed.sh clean    # 清除 /tmp 临时目录
 |---|---|
 | 分支 | `test` @ `6a3901b` |
 | 最近验证 | B4 overlay_v4 (75/75 tests pass) |
-| origin | `git@github.com:Yezipi66/Haremcore.git` |
+| origin | `git@github.com:Yezipi66/Diorama.git` |
 
 ---
 

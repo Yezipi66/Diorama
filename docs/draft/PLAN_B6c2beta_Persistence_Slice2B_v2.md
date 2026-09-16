@@ -16,27 +16,27 @@
 生产依赖方向：**`store -> retrieval -> core`**。
 
 ### 1.1 `Cargo.toml`（workspace 根）
-`[workspace.dependencies]` 增加一行，与既有 `haremcore_core` 同风格：
+`[workspace.dependencies]` 增加一行，与既有 `dio_core` 同风格：
 ```toml
-haremcore_retrieval = { path = "crates/haremcore_retrieval" }
+dio_retrieval = { path = "crates/dio_retrieval" }
 ```
 
-### 1.2 `crates/haremcore_store/Cargo.toml`
+### 1.2 `crates/dio_store/Cargo.toml`
 `[dependencies]` 增加：
 ```toml
-haremcore_retrieval = { workspace = true }
+dio_retrieval = { workspace = true }
 ```
 **不启用任何 feature**。retrieval 的 `default = []`，因此 store 只吃到 `sha2` + `unicode-normalization` + `unicode-general-category` 三个轻依赖，`ort` / `tokenizers` 一个都不进来。
 
-### 1.3 `crates/haremcore_retrieval/Cargo.toml`
-**不改**。既有的 `[dev-dependencies] haremcore_store = { path = "../haremcore_store" }` 原样保留（`tests/{alpha_integration,head_source_parity,integration}.rs` 三个测试在用），它构成 Owner 已验证的 dev 反向边。
+### 1.3 `crates/dio_retrieval/Cargo.toml`
+**不改**。既有的 `[dev-dependencies] dio_store = { path = "../dio_store" }` 原样保留（`tests/{alpha_integration,head_source_parity,integration}.rs` 三个测试在用），它构成 Owner 已验证的 dev 反向边。
 
 ### 1.4 明确不做
 不加 retrieval `persistence` feature、不加 retrieval→store 正式依赖、不建 adapter newtype、不建新 crate、不搬 trait、不复制 mapping DTO、不公开 SQLite 连接池。
 
 ### 1.5 需要在复审时留意的两条后果（非阻塞，但要写进记录）
-- **R-1 特性统一**：任何 consumer 一旦开 `haremcore_retrieval/semantic-onnx`，Cargo 特性统一会让 `haremcore_store` 的编译也带上 `ort`/`tokenizers`。store 自身不启用它，但**同一 workspace 内的一次 `cargo test --features semantic-onnx` 会把持久化 crate 也拖进 ONNX 构建路径**。建议接受，但需在 store crate 文档头注明。
-- **R-2 dev 环的构建顺序**：`cargo test -p haremcore_retrieval` 现在会先构建 store（正式依赖 retrieval lib）。Cargo 允许 dev 环，Owner 已验证；此处只记录 CI 时长会略增。
+- **R-1 特性统一**：任何 consumer 一旦开 `dio_retrieval/semantic-onnx`，Cargo 特性统一会让 `dio_store` 的编译也带上 `ort`/`tokenizers`。store 自身不启用它，但**同一 workspace 内的一次 `cargo test --features semantic-onnx` 会把持久化 crate 也拖进 ONNX 构建路径**。建议接受，但需在 store crate 文档头注明。
+- **R-2 dev 环的构建顺序**：`cargo test -p dio_retrieval` 现在会先构建 store（正式依赖 retrieval lib）。Cargo 允许 dev 环，Owner 已验证；此处只记录 CI 时长会略增。
 
 ---
 
@@ -44,22 +44,22 @@ haremcore_retrieval = { workspace = true }
 
 | 文件 | 动作 | 内容 |
 |---|---|---|
-| `Cargo.toml` | 改 | `[workspace.dependencies]` 加 `haremcore_retrieval` |
-| `crates/haremcore_store/Cargo.toml` | 改 | `[dependencies]` 加 `haremcore_retrieval = { workspace = true }` |
-| `crates/haremcore_store/src/sqlite/mapping.rs` | **新增** | `impl SemanticMappingStore for SqliteCharacterMemoryRepository` + 行编解码 + 分类逻辑 |
-| `crates/haremcore_store/src/sqlite/mod.rs` | 改 | `mod mapping;`（无新公开导出，trait 由 retrieval 提供） |
-| `crates/haremcore_store/src/lib.rs` | 改 | crate 文档头补一节：B6c2-beta 映射持久化 + R-1 特性统一说明 |
-| `crates/haremcore_retrieval/src/mapping/mod.rs` | 改 | `MappingStoreError` 变体扩展（见 §3）+ trait 方法文档订正（去掉 "Slice 1 不实现" 的过期措辞，改为指向 store 实现） |
-| `crates/haremcore_store/tests/sqlite_mapping.rs` | **新增** | 行为测试矩阵（见 §8） |
-| `crates/haremcore_retrieval/tests/mapping_store_contract.rs` | **新增** | 经 trait 的契约测试（dev-dep 走既有反向边） |
+| `Cargo.toml` | 改 | `[workspace.dependencies]` 加 `dio_retrieval` |
+| `crates/dio_store/Cargo.toml` | 改 | `[dependencies]` 加 `dio_retrieval = { workspace = true }` |
+| `crates/dio_store/src/sqlite/mapping.rs` | **新增** | `impl SemanticMappingStore for SqliteCharacterMemoryRepository` + 行编解码 + 分类逻辑 |
+| `crates/dio_store/src/sqlite/mod.rs` | 改 | `mod mapping;`（无新公开导出，trait 由 retrieval 提供） |
+| `crates/dio_store/src/lib.rs` | 改 | crate 文档头补一节：B6c2-beta 映射持久化 + R-1 特性统一说明 |
+| `crates/dio_retrieval/src/mapping/mod.rs` | 改 | `MappingStoreError` 变体扩展（见 §3）+ trait 方法文档订正（去掉 "Slice 1 不实现" 的过期措辞，改为指向 store 实现） |
+| `crates/dio_store/tests/sqlite_mapping.rs` | **新增** | 行为测试矩阵（见 §8） |
+| `crates/dio_retrieval/tests/mapping_store_contract.rs` | **新增** | 经 trait 的契约测试（dev-dep 走既有反向边） |
 
-`crates/haremcore_store/src/sqlite/schema.rs` **不改**（2A 的 schema 已足够，本 slice 不动 `SCHEMA_VERSION`）。
+`crates/dio_store/src/sqlite/schema.rs` **不改**（2A 的 schema 已足够，本 slice 不动 `SCHEMA_VERSION`）。
 
 ---
 
 ## 3. 类型化错误变更（D-C + 批准的最小错误模型）
 
-`crates/haremcore_retrieval/src/mapping/mod.rs`，`MappingStoreError` 已带 `#[non_exhaustive]`，加变体不是 breaking：
+`crates/dio_retrieval/src/mapping/mod.rs`，`MappingStoreError` 已带 `#[non_exhaustive]`，加变体不是 breaking：
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,7 +161,7 @@ COMMIT
 
 ## 8. 测试矩阵（2B 实装时写，本轮不写）
 
-`crates/haremcore_store/tests/sqlite_mapping.rs`：
+`crates/dio_store/tests/sqlite_mapping.rs`：
 1. head 匹配 → `Applied` 且行落库；
 2. 非 head revision + `Some` → `Stale` 且零写入；
 3. 缺失 revision → `RevisionNotFound`，与 2 的结果类型不同（**同一断言里对比两者**）；
@@ -178,7 +178,7 @@ COMMIT
 14. 并发：两连接各自 `Immediate`，一个 move head 一个写映射 → 结果只能是 `Applied` 或 `Stale`，**不可能按旧 head 写成功**；
 15. 拒绝路径（4/5/6/9/10/11）事务提交后数据库状态与操作前逐字节一致。
 
-`crates/haremcore_retrieval/tests/mapping_store_contract.rs`（经 trait，走既有 dev-dep）：
+`crates/dio_retrieval/tests/mapping_store_contract.rs`（经 trait，走既有 dev-dep）：
 16. `SemanticMapping` round-trip，读回的 `key()` 与 `derive` 一致；
 17. `get_mapping` 缺失 → `Ok(None)`；
 18. 五个错误变体的 `Display` golden；

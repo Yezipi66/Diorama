@@ -1,0 +1,12 @@
+system.handshake_protocol | HeadP0 | Forbidden
+system.rp_system_contract | HeadP0 | Low
+system.response_policy | HeadP1 | Low
+system.output_format_contract | HeadP1 | Forbidden
+world.world_canon | HeadP1 | Compressible
+character.character_core | HeadP2 | Low
+character.character_memory_candidates[0] | Middle | Summarizable
+conversation.recent_context[0] | Low | Compressible
+conversation.recent_context[1] | Low | Compressible
+conversation.conversation_cue | Middle | Compressible
+user.current_user_input | Tail | Forbidden
+generation_policy | Tail | Low

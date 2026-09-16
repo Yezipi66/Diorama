@@ -58,7 +58,7 @@
 **此前的记录说「scope 过滤可带来 +10～13.3 点 hit@1，已五次复现，应落地」。
 该结论作废，对应工作项撤销。**
 
-`crates/haremcore_retrieval/tests/suite_eval.rs` 模块注释（第 20–32 行）写明：
+`crates/dio_retrieval/tests/suite_eval.rs` 模块注释（第 20–32 行）写明：
 
 > `InMemoryHeadSource::from_fixture` 给**每一篇**文档盖上 fixture 的那个唯一
 > scope，所以一个 fixture 天然就是一个 scope。本 harness 因此**故意**把 decoy
@@ -132,11 +132,11 @@ r3 及更早的 `run_bench.sh` 用 `for f in "$OUT"/py_*.txt` 无条件遍历**�
 ## 6. 待办
 
 - [ ] **换 bge-noinstr**（唯一确定能落地产品收益的一条）。需改 Rust：
-      `crates/haremcore_retrieval/src/semantic/onnx.rs` 里
+      `crates/dio_retrieval/src/semantic/onnx.rs` 里
       `E5_SMALL_MODEL_ENV`(:40)、`E5_QUERY_PREFIX`(:47)、`E5_PASSAGE_PREFIX`(:48)、
       `E5_SMALL_MODEL_REVISION`(:55)、`E5_SMALL_DIMENSION = 384`(:66)
       目前全是写死的 const，需提成「模型名片」；另需适配 FPGUARD 指纹守卫。
-      ⛔ 雷：`crates/haremcore_retrieval/Cargo.toml:55` 的
+      ⛔ 雷：`crates/dio_retrieval/Cargo.toml:55` 的
       `features = ["load-dynamic","std"]` —— 加 `api-24`/`api-28` 能编译过、运行期炸。
 - [ ] **adjacent 14 道 + A01 逐题拆解**。A01 四个模型全救不了
       （e5 排 35 / bge-noinstr 排 28 / qwen3 排 12）。

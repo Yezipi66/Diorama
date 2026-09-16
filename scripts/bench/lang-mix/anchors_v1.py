@@ -4,7 +4,7 @@
 ⛔⛔ 这个文件存在的理由是一个**必须先说清的事实**：
 
     `anchor-syn/anchors.py` 里那套锚（`职业 收入` / `健康 视力` / `饮食禁忌` …）
-    是 **v0 的 43 词表**。而**真正发货进 `haremcore_llm/src/vocab.rs` 的是
+    是 **v0 的 43 词表**。而**真正发货进 `dio_llm/src/vocab.rs` 的是
     v1 的 19 词表**，两者不兼容 —— `vocab.rs` 的测试甚至专门断言
     `assert!(!is_known("饮食禁忌"), "a v0 word must not survive as-is")`。
 
@@ -85,12 +85,12 @@ ANCHORS_V1 = {
 
 
 def load_vocab_from_rust(root):
-    """直接从 `haremcore_llm/src/vocab.rs` 解析 v1 词表。
+    """直接从 `dio_llm/src/vocab.rs` 解析 v1 词表。
 
     ⭐ 故意不在 Python 里存第二份词表 —— 两份词表必然漂移，而漂移的那天
        这个检查会安静地放行错误的词。
     """
-    p = os.path.join(root, "crates", "haremcore_llm", "src", "vocab.rs")
+    p = os.path.join(root, "crates", "dio_llm", "src", "vocab.rs")
     with open(p, encoding="utf-8") as f:
         src = f.read()
     # 表项形如：    ("身份", "职业、头衔、所属势力、社会位置"),

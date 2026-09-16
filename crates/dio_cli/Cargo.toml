@@ -1,0 +1,25 @@
+[package]
+name = "dio_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Diorama CLI binary: a thin shell over dio_app"
+
+[[bin]]
+name = "diorama"
+path = "src/main.rs"
+
+[features]
+# Passed straight through to `dio_app` -> `dio_llm`. Without it the binary
+# still runs `judge`, answered by the offline stub, and says so in its own
+# output.
+default = []
+llm-http = ["dio_app/llm-http"]
+# Passed straight through to `dio_app`. Without it `chat` still runs and still
+# reads what you type; what it loses is the arrow keys, and Ctrl-C goes back to
+# being the kernel ending the process.
+rich-input = ["dio_app/rich-input"]
+
+[dependencies]
+dio_app = { workspace = true }

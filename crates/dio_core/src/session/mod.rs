@@ -1,0 +1,391 @@
+//! B5a — Session and per-character turn runtime kernel.
+//!
+//! This module owns the authoritative, in-memory runtime state that B4 assumed
+//! but nothing produced: session identity and phase, `(Session, Character)`
+//! bindings, per-character completed turns, the output-attempt lifecycle with
+//! atomic finalization, frozen cold-start lifecycle modes, manual state, the
+//! branch snapshot/provenance contract, and the minimal continuous-recording
+//! cursor a branch must inherit.
+//!
+//! It deliberately does **not**: derive [`crate::projection::ColdStartRuntime`],
+//! assemble a [`crate::runtime_input::RuntimeInput`], invoke projection/Composer,
+//! store any message/chunk text, run Memory/Relationship/Custom evaluators, or
+//! schedule concurrent multi-character output. Those are B5b or later tasks.
+//!
+//! ## Ownership
+//!
+//! The completed-turn counter lives only inside [`CharacterBinding`]; there is
+//! no session-global character counter. Only [`SessionKernel::complete_output`]
+//! advances it, and nothing decrements it.
+//!
+//! ## Scheduling scope
+//!
+//! The kernel holds a single [`OutputState`], so only one character-output
+//! attempt is in flight per session at a time. This is an intentional B5a
+//! *limitation* to keep the state machine deterministic — not a claim that the
+//! product can never run concurrent multi-character outputs. A future keyed
+//! output map can lift it without disturbing the per-binding turn/ledger
+//! contract.
+
+pub mod binding;
+pub mod branch;
+pub mod error;
+pub mod ids;
+pub mod lifecycle;
+pub mod output;
+pub mod phase;
+pub mod recording;
+
+use std::collections::BTreeMap;
+
+pub use binding::{CharacterBinding, ColdStartFacts};
+pub use branch::{BranchProvenance, SessionSnapshot};
+pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
+pub use ids::{
+    ChapterNodeId, CharacterId, CharacterIdError, IdSource, OutputAttemptId, SequentialIds,
+    SessionId,
+};
+pub use lifecycle::{LifecycleMode, ManualRuntime};
+pub use output::{AttemptRecord, FailureReason, OutputOutcome, OutputState};
+pub use phase::SessionPhase;
+pub use recording::ContinuousRecordingState;
+
+/// The authoritative runtime-state kernel for a single session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionKernel {
+    id: SessionId,
+    display_name: String,
+    phase: SessionPhase,
+    bindings: BTreeMap<CharacterId, CharacterBinding>,
+    output: OutputState,
+    recording: ContinuousRecordingState,
+    provenance: Option<BranchProvenance>,
+}
+
+impl SessionKernel {
+    /// Create a new session in the `Prewarm` phase with a system-generated id.
+    pub fn new(display_name: impl Into<String>, ids: &mut impl IdSource) -> Self {
+        Self {
+            id: ids.next_session(),
+            display_name: display_name.into(),
+            phase: SessionPhase::Prewarm,
+            bindings: BTreeMap::new(),
+            output: OutputState::Idle,
+            recording: ContinuousRecordingState::Inactive,
+            provenance: None,
+        }
+    }
+
+    /// The stable internal session id.
+    pub fn id(&self) -> &SessionId {
+        &self.id
+    }
+
+    /// The editable display name (may duplicate another session's).
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    /// Rename the session's display name.
+    pub fn rename(&mut self, name: impl Into<String>) {
+        self.display_name = name.into();
+    }
+
+    /// The current phase.
+    pub fn phase(&self) -> SessionPhase {
+        self.phase
+    }
+
+    /// Branch provenance, if this session is a branch.
+    pub fn provenance(&self) -> Option<&BranchProvenance> {
+        self.provenance.as_ref()
+    }
+
+    /// The current output-attempt state.
+    pub fn output_state(&self) -> &OutputState {
+        &self.output
+    }
+
+    /// The current continuous-recording cursor.
+    pub fn recording(&self) -> &ContinuousRecordingState {
+        &self.recording
+    }
+
+    /// Whether a character is bound to this session.
+    pub fn is_bound(&self, character: &CharacterId) -> bool {
+        self.bindings.contains_key(character)
+    }
+
+    /// Iterate bound characters in deterministic order.
+    pub fn bound_characters(&self) -> impl Iterator<Item = &CharacterId> {
+        self.bindings.keys()
+    }
+
+    /// Bind a character with a frozen lifecycle mode. Errors if already bound.
+    pub fn bind_character(
+        &mut self,
+        character: CharacterId,
+        mode: LifecycleMode,
+    ) -> SessionResult<()> {
+        if self.bindings.contains_key(&character) {
+            return Err(SessionError::DuplicateBinding { character });
+        }
+        let binding = CharacterBinding::new(character.clone(), mode);
+        self.bindings.insert(character, binding);
+        Ok(())
+    }
+
+    /// Perform the single explicit `Prewarm -> Active` transition. Entering
+    /// `Active` advances no turn.
+    pub fn start(&mut self) -> SessionResult<()> {
+        match self.phase {
+            SessionPhase::Prewarm => {
+                self.phase = SessionPhase::Active;
+                Ok(())
+            }
+            SessionPhase::Active => Err(SessionError::InvalidPhase {
+                expected: SessionPhase::Prewarm,
+                actual: SessionPhase::Active,
+            }),
+        }
+    }
+
+    /// Begin a new output attempt owned by `owner`. Requires the `Active` phase,
+    /// a bound owner, and no attempt already in flight. Returns the new id.
+    pub fn begin_output(
+        &mut self,
+        owner: CharacterId,
+        ids: &mut impl IdSource,
+    ) -> SessionResult<OutputAttemptId> {
+        if self.phase != SessionPhase::Active {
+            return Err(SessionError::InvalidPhase {
+                expected: SessionPhase::Active,
+                actual: self.phase,
+            });
+        }
+        if let OutputState::Active { id, .. } = &self.output {
+            return Err(SessionError::OutputAlreadyActive {
+                active_id: id.clone(),
+            });
+        }
+        if !self.bindings.contains_key(&owner) {
+            return Err(SessionError::CharacterNotBound { character: owner });
+        }
+        let id = ids.next_output();
+        self.output = OutputState::Active {
+            id: id.clone(),
+            owner,
+        };
+        Ok(id)
+    }
+
+    /// Finalize the active attempt as `Completed`: atomically append the
+    /// immutable record, advance the owner by one turn, and return to `Idle`.
+    pub fn complete_output(&mut self, id: &OutputAttemptId) -> SessionResult<()> {
+        self.finalize(id, OutputOutcome::Completed)
+    }
+
+    /// Finalize the active attempt as `Failed(reason)`: append the record,
+    /// advance no turn, return to `Idle`.
+    pub fn fail_output(
+        &mut self,
+        id: &OutputAttemptId,
+        reason: FailureReason,
+    ) -> SessionResult<()> {
+        self.finalize(id, OutputOutcome::Failed(reason))
+    }
+
+    /// Finalize the active attempt as `Interrupted`: append the record, advance
+    /// no turn, return to `Idle`.
+    pub fn interrupt_output(&mut self, id: &OutputAttemptId) -> SessionResult<()> {
+        self.finalize(id, OutputOutcome::Interrupted)
+    }
+
+    /// Finalize the active attempt as `UserStopped`: append the record, advance
+    /// no turn, return to `Idle`.
+    pub fn stop_output(&mut self, id: &OutputAttemptId) -> SessionResult<()> {
+        self.finalize(id, OutputOutcome::UserStopped)
+    }
+
+    /// Atomic finalization: validate fully *before* any mutation, so no partial
+    /// state can remain observable and no attempt is finalized twice (once
+    /// `Idle` is restored, a repeat call sees `NoActiveOutput`).
+    fn finalize(&mut self, id: &OutputAttemptId, outcome: OutputOutcome) -> SessionResult<()> {
+        let (active_id, owner) = match &self.output {
+            OutputState::Active { id, owner } => (id.clone(), owner.clone()),
+            OutputState::Idle => return Err(SessionError::NoActiveOutput),
+        };
+        if &active_id != id {
+            return Err(SessionError::OutputIdMismatch {
+                expected: active_id,
+                provided: id.clone(),
+            });
+        }
+        // All checks passed; the mutations below are infallible.
+        let binding = self
+            .bindings
+            .get_mut(&owner)
+            .expect("owner is bound: enforced at begin_output and bindings are never removed");
+        if outcome.advances_turn() {
+            binding.completed_turns += 1;
+        }
+        binding.attempts.push(AttemptRecord {
+            id: active_id,
+            owner: owner.clone(),
+            outcome,
+        });
+        self.output = OutputState::Idle;
+        Ok(())
+    }
+
+    /// Manually advance a character's completed-turn count by one.
+    /// ⭐ Used by the chat loop, which writes turns via `repo.append_turn`
+    /// (bypassing the kernel's attempt lifecycle) but still needs the kernel's
+    /// cold-start evaluator to see an accurate turn count.
+    pub fn record_turn_for(&mut self, character: &CharacterId) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.completed_turns = binding.completed_turns.saturating_add(1);
+        Ok(())
+    }
+
+    /// The owning character's completed-turn count.
+    pub fn completed_turns(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.completed_turns)
+    }
+
+    /// The immutable attempt ledger for a character.
+    pub fn attempts(&self, character: &CharacterId) -> SessionResult<&[AttemptRecord]> {
+        self.binding(character).map(|b| b.attempts.as_slice())
+    }
+
+    /// The honest cold-start facts for a character (the B5b boundary read).
+    pub fn cold_start_facts(&self, character: &CharacterId) -> SessionResult<ColdStartFacts> {
+        self.binding(character).map(|b| b.cold_start_facts())
+    }
+
+    /// Notify the kernel that a relationship memory has been recorded for a
+    /// character. Transitions `OnFirstRelationshipMemory` bindings from
+    /// `formed: false` to `formed: true`, which causes the cold-start evaluator
+    /// to return `Omit(Expired)` on the next render.
+    pub fn notify_relationship_memory(&mut self, character: &CharacterId) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        if binding.mode.is_on_first_relationship_memory() {
+            binding.relationship_memory_formed = Some(true);
+        }
+        Ok(())
+    }
+
+    /// Explicitly retire a `Manual` binding (`Active -> Retired`), stopping cold
+    /// start. Errors if the mode is not `Manual` or it is already retired.
+    pub fn retire_manual(&mut self, character: &CharacterId) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        match binding.manual {
+            None => Err(SessionError::InvalidManualOperation {
+                character: character.clone(),
+                reason: ManualOpError::NotManualMode,
+            }),
+            Some(ManualRuntime::Retired) => Err(SessionError::InvalidManualOperation {
+                character: character.clone(),
+                reason: ManualOpError::AlreadyRetired,
+            }),
+            Some(ManualRuntime::Active) => {
+                binding.manual = Some(ManualRuntime::Retired);
+                Ok(())
+            }
+        }
+    }
+
+    /// Experimental, auditable reactivation of a retired `Manual` binding
+    /// (`Retired -> Active`). It does not reset history, turns, or mode, and
+    /// does not return the session to `Prewarm`.
+    pub fn reactivate_manual(&mut self, character: &CharacterId) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        match binding.manual {
+            None => Err(SessionError::InvalidManualOperation {
+                character: character.clone(),
+                reason: ManualOpError::NotManualMode,
+            }),
+            Some(ManualRuntime::Active) => Err(SessionError::InvalidManualOperation {
+                character: character.clone(),
+                reason: ManualOpError::AlreadyActive,
+            }),
+            Some(ManualRuntime::Retired) => {
+                binding.manual = Some(ManualRuntime::Active);
+                Ok(())
+            }
+        }
+    }
+
+    /// Start (or retarget) continuous recording into `target`.
+    pub fn start_continuous_recording(&mut self, target: ChapterNodeId) {
+        self.recording = ContinuousRecordingState::Active { target };
+    }
+
+    /// Stop continuous recording.
+    pub fn stop_continuous_recording(&mut self) {
+        self.recording = ContinuousRecordingState::Inactive;
+    }
+
+    /// Capture the current inheritable state as a snapshot for branching/audit.
+    pub fn snapshot(&self) -> SessionSnapshot {
+        SessionSnapshot {
+            source_session: self.id.clone(),
+            display_name: self.display_name.clone(),
+            phase: self.phase,
+            bindings: self.bindings.values().cloned().collect(),
+            recording: self.recording.clone(),
+        }
+    }
+
+    /// Construct a branch from a *trusted* snapshot of `parent`.
+    ///
+    /// Validates self-consistency and parent identity (it cannot prove genuine
+    /// history — see [`branch`]). The branch gets a new session id and
+    /// provenance, deep-copies the branch-point state, and starts with no
+    /// attempt in flight. Parent and branch evolve independently.
+    pub fn branch(
+        parent: &SessionKernel,
+        snapshot: SessionSnapshot,
+        branch_point_label: Option<String>,
+        ids: &mut impl IdSource,
+    ) -> SessionResult<SessionKernel> {
+        snapshot.validate_against(parent.id())?;
+        let mut bindings = BTreeMap::new();
+        for binding in snapshot.bindings {
+            bindings.insert(binding.character.clone(), binding);
+        }
+        Ok(SessionKernel {
+            id: ids.next_session(),
+            display_name: snapshot.display_name,
+            phase: snapshot.phase,
+            bindings,
+            output: OutputState::Idle,
+            recording: snapshot.recording,
+            provenance: Some(BranchProvenance {
+                parent: parent.id().clone(),
+                branch_point_label,
+            }),
+        })
+    }
+
+    fn binding(&self, character: &CharacterId) -> SessionResult<&CharacterBinding> {
+        match self.bindings.get(character) {
+            Some(b) => Ok(b),
+            None => Err(SessionError::CharacterNotBound {
+                character: character.clone(),
+            }),
+        }
+    }
+
+    fn binding_mut(&mut self, character: &CharacterId) -> SessionResult<&mut CharacterBinding> {
+        match self.bindings.get_mut(character) {
+            Some(b) => Ok(b),
+            None => Err(SessionError::CharacterNotBound {
+                character: character.clone(),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

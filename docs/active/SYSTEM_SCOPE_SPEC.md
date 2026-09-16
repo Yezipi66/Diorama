@@ -1,4 +1,4 @@
-# HaremCore — System Scope / Handshake Protocol 规格(A1)
+# Diorama — System Scope / Handshake Protocol 规格(A1)
 
 > TASK-SALVAGE-A1A2 · 语言无关 · 有主张 · 实现无关 · 日期:2026-07-04
 > 归属:System Scope(Meta,非虚构)· 见 RUNTIME_INPUT_SCOPE_MODEL §5 行 140-144
@@ -21,7 +21,7 @@ System Scope 回答:"我们在玩什么游戏、按什么协议通信、系统�
 `handshake_protocol` / `rp_system_contract` / `response_policy` / `output_format_contract`。
 
 **最关键的主张:强指导只归此处,且 MVP 默认克制。**
-HaremCore 并非完全没有强指导,但强指导**只能**归 System Scope / Handshake,不归 Character Card / Cold Start / Memory。用户本人排斥 SillyTavern 式强 guidance,因此 MVP 默认**最小、显式、克制**。
+Diorama 并非完全没有强指导,但强指导**只能**归 System Scope / Handshake,不归 Character Card / Cold Start / Memory。用户本人排斥 SillyTavern 式强 guidance,因此 MVP 默认**最小、显式、克制**。
 
 ---
 

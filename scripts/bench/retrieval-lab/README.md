@@ -1,7 +1,7 @@
 # retrieval-lab
 
-一套针对 HaremCore 检索侧的测试。**零 Rust 改动** —— 语料路径本来就是运行期
-env(`suite_eval.rs:53` `SUITE_ENV = "HAREMCORE_EVAL_SUITE_JSON"`)。
+一套针对 Diorama 检索侧的测试。**零 Rust 改动** —— 语料路径本来就是运行期
+env(`suite_eval.rs:53` `SUITE_ENV = "DIORAMA_EVAL_SUITE_JSON"`)。
 
 ---
 
@@ -139,9 +139,9 @@ leak 非空 -> 拒绝生成
 ## 3. 跑
 
 ```bash
-cd ~/Project/Haremcore
-export HAREMCORE_E5_SMALL_MODEL_DIR=$HOME/Project/Haremcore/models/e5_multilingual_small
-export HAREMCORE_ONNXRUNTIME_DYLIB=/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.21.0
+cd ~/Project/Diorama
+export DIORAMA_E5_SMALL_MODEL_DIR=$HOME/Project/Diorama/models/e5_multilingual_small
+export DIORAMA_ONNXRUNTIME_DYLIB=/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.21.0
 bash scripts/bench/retrieval-lab/scripts/run_lab.sh
 ```
 

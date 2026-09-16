@@ -1,0 +1,30 @@
+{
+  "schema_version": "v0",
+  "character_id": "user_00000001",
+  "core": {
+    "name": "旅人",
+    "species": "人类",
+    "core_identity": "在这座城市短住的外地人,作息颠倒,养了一只叫豆沙的猫。",
+    "core_personality": [
+      "随和",
+      "怕生"
+    ],
+    "core_principles": [],
+    "role_anchors": [
+      "玩家",
+      "住客"
+    ]
+  },
+  "adaptive_interface": {
+    "dynamic_field_declarations": [],
+    "default_relationship_state": null,
+    "default_emotional_state": null,
+    "state_ownership": "External"
+  },
+  "extensions": {
+    "rule_hooks": [],
+    "profile_image_ref": null,
+    "tts_profile_ref": null,
+    "custom_modules": []
+  }
+}

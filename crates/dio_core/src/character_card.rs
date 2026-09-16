@@ -1,0 +1,328 @@
+//! Character Card authoring asset schema — B2.
+//!
+//! # Highest boundary (do not violate)
+//!
+//! [`CharacterCard`] is an **authoring-time asset**. It is NOT a runtime input.
+//! [`crate::scope::CharacterScope`] is the **runtime input projection view**.
+//! A `CharacterCard` is only *one source* of a `CharacterScope`, never the whole
+//! of it, and never a replacement for `RuntimeInput`.
+//!
+//! Consequently, this module deliberately does **not**:
+//! - carry [`crate::axes::Annotated`] on any asset type (priority /
+//!   compressibility are runtime rendering metadata, attached only *after*
+//!   `CharacterCard -> CharacterScope` projection — which is B3, not B2);
+//! - implement `CharacterCard -> CharacterScope` projection;
+//! - implement cold-start `is_cold_start` / include / omit decisions;
+//! - evaluate `adaptive_interface` runtime state (real values live off-card);
+//! - carry any long-term Memory / runtime state (a card is not a memory
+//!   container).
+//!
+//! Suggested default projection axes (documentation only, NOT executed here):
+//! - `card.core -> CharacterScope.character_core -> HeadP2 / Low`
+//! - `cold_start if included -> Middle / Compressible or Summarizable`
+//!
+//! B2 is **types + serde only**: schema normalization is tested, runtime
+//! behavior is not.
+
+use serde::{Deserialize, Serialize};
+
+use crate::session::ids::CharacterId;
+
+/// The `schema_version` a newly written card declares.
+///
+/// Named here, next to the schema it describes, rather than spelled at each
+/// writer: a card whose version string disagrees with the shape it was actually
+/// written in is worse than a card with no version at all, because the
+/// disagreement is invisible until something tries to migrate it.
+pub const CARD_SCHEMA_VERSION: &str = "v0";
+
+/// A Character Card authoring asset.
+///
+/// Top-level shape is fixed at four sections plus self-describing metadata
+/// (`schema_version`, `character_id`). `schema_version` lets the asset format
+/// describe its own version so future schema evolution is less painful; B2 does
+/// NOT implement schema migration.
+///
+/// A card is not a memory container: there are deliberately no
+/// `long_term_memory` / `relationship_memory` / `scene_memory` / `history` /
+/// `conversation_log` / `runtime_memory` / runtime `character_state` fields.
+///
+/// NOTE: only `PartialEq` (not `Eq`) is derived, because [`ExpiryPolicy`]'s
+/// structured `Custom.params` may hold a `serde_json::Value`, which is not `Eq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterCard {
+    /// Self-describing schema version. MVP is `"v0"`. NOT a migration engine.
+    pub schema_version: String,
+    /// Stable unique character identity key. Top-level metadata — never hidden
+    /// inside [`Extensions`]. Aligns with MEMORY_SCOPE_SPEC_v3 per-character
+    /// isolation: card, scope, and (future) character memory share this key.
+    ///
+    /// Typed rather than `String` so that **parsing a card is the gate**: a
+    /// card carrying a malformed or foreign-spelled id fails to deserialize
+    /// instead of being admitted and discovered later. A card is the main road
+    /// by which an id reaches this system from outside, and the previous
+    /// `String` let every one of them in unchecked.
+    pub character_id: CharacterId,
+    /// Immutable core identity (§3.1).
+    pub core: CharacterCore,
+    /// Authoring-time initialization material (§3.2). Optional: a card may have
+    /// no cold start at all. But if the section is present, it MUST declare an
+    /// [`ExpiryPolicy`] (that field is required, not optional) so cold start can
+    /// never silently degrade into a permanent pseudo-memory.
+    #[serde(default)]
+    pub cold_start: Option<ColdStart>,
+    /// Declarations + defaults for mutable fields (§3.3). Declares only; the real
+    /// runtime values live off-card.
+    #[serde(default)]
+    pub adaptive_interface: AdaptiveInterface,
+    /// References / declarations for future systems (§3.4). References only —
+    /// never inlined heavy assets.
+    #[serde(default)]
+    pub extensions: Extensions,
+}
+
+/// Immutable core identity.
+///
+/// NOTE: these are **MVP schema v0** fields, not a permanent frozen field set.
+/// Field names and sub-structure may still evolve in later schema versions
+/// (`schema_version` exists precisely to track that). Core must never carry
+/// runtime-mutable data or cold-start material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterCore {
+    pub name: String,
+    pub species: String,
+    pub core_identity: String,
+    #[serde(default)]
+    pub core_personality: Vec<String>,
+    #[serde(default)]
+    pub core_principles: Vec<String>,
+    #[serde(default)]
+    pub role_anchors: Vec<String>,
+}
+
+/// Cold Start — authoring-time relationship/scene initialization material.
+///
+/// It is NOT memory, NOT recent context, NOT runtime state. Whether it is ever
+/// rendered is a Runtime/Composer decision (B3); B2 only stores it.
+///
+/// Only `PartialEq` is derived (see [`CharacterCard`] / [`ExpiryPolicy`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColdStart {
+    /// Whether cold start is enabled by default. `false` does NOT waive the
+    /// requirement for an [`ExpiryPolicy`]; it only means "not enabled by
+    /// default".
+    pub enabled: bool,
+    #[serde(default)]
+    pub relationship_premise: Option<String>,
+    #[serde(default)]
+    pub first_meeting_context: Option<String>,
+    #[serde(default)]
+    pub initial_scene_hint: Option<String>,
+    #[serde(default)]
+    pub initial_user_assumption: Option<String>,
+    #[serde(default)]
+    pub opening_behavior_guidance: Option<String>,
+    /// Required whenever a cold-start section exists. Parsed but NOT evaluated in
+    /// B2; the expiry mechanism prevents cold start from degrading into a
+    /// permanent pseudo-memory.
+    pub expiry_policy: ExpiryPolicy,
+}
+
+/// How/when cold start retires. Parsed but never evaluated in B2 (evaluation is
+/// B3 / Runtime / Composer).
+///
+/// `#[non_exhaustive]` + a structured `Custom` variant keeps future strategies
+/// open without weakening the type into a bare string.
+///
+/// Only `PartialEq` is derived: `Custom.params` may hold a `serde_json::Value`,
+/// which is `PartialEq` but not `Eq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ExpiryPolicy {
+    /// Retire after N conversation turns.
+    AfterTurns(u32),
+    /// Retire once the first relationship memory is formed.
+    OnFirstRelationshipMemory,
+    /// Retire once relationship state leaves the initial/unknown state.
+    OnLeaveInitialState,
+    /// Retire only by explicit runtime/authoring action.
+    Manual,
+    /// Structured escape hatch for future strategies: a named kind plus optional
+    /// free-form parameters. B2 parses only; it never interprets `params`.
+    Custom {
+        kind: String,
+        #[serde(default)]
+        params: Option<serde_json::Value>,
+    },
+}
+
+impl ExpiryPolicy {
+    fn label(&self) -> String {
+        match self {
+            ExpiryPolicy::AfterTurns(n) => format!("AfterTurns({n})"),
+            ExpiryPolicy::OnFirstRelationshipMemory => "OnFirstRelationshipMemory".to_string(),
+            ExpiryPolicy::OnLeaveInitialState => "OnLeaveInitialState".to_string(),
+            ExpiryPolicy::Manual => "Manual".to_string(),
+            ExpiryPolicy::Custom { kind, .. } => format!("Custom({kind})"),
+        }
+    }
+}
+
+/// Adaptive Interface — declares which fields are mutable, their default values,
+/// and who owns the runtime state. It stores NO runtime truth.
+///
+/// Field names are chosen to read as `default`/`declaration`, never as current
+/// runtime state: **defaults are authoring-time initial declarations, not
+/// runtime state.**
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptiveInterface {
+    /// Names of the fields declared mutable at runtime (declaration only).
+    #[serde(default)]
+    pub dynamic_field_declarations: Vec<String>,
+    /// Authoring-time initial default for the relationship state (NOT the live
+    /// value).
+    #[serde(default)]
+    pub default_relationship_state: Option<String>,
+    /// Authoring-time initial default for the emotional state (NOT the live
+    /// value).
+    #[serde(default)]
+    pub default_emotional_state: Option<String>,
+    /// Declares where the runtime truth lives — always off-card.
+    #[serde(default)]
+    pub state_ownership: StateOwnership,
+}
+
+/// Where the runtime truth for adaptive fields is owned. There is deliberately
+/// no `InCard` option: runtime truth must live off-card.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StateOwnership {
+    /// Generic off-card ownership. MVP default.
+    #[default]
+    External,
+    /// Owned by the runtime state subsystem.
+    ExternalRuntimeState,
+    /// Owned by the memory subsystem.
+    ExternalMemory,
+    /// Owned by some external system.
+    ExternalSystem,
+    /// Named off-card owner (escape hatch).
+    CustomExternal(String),
+}
+
+impl StateOwnership {
+    fn label(&self) -> String {
+        match self {
+            StateOwnership::External => "External".to_string(),
+            StateOwnership::ExternalRuntimeState => "ExternalRuntimeState".to_string(),
+            StateOwnership::ExternalMemory => "ExternalMemory".to_string(),
+            StateOwnership::ExternalSystem => "ExternalSystem".to_string(),
+            StateOwnership::CustomExternal(s) => format!("CustomExternal({s})"),
+        }
+    }
+}
+
+/// Extensions — references/declarations for future systems only. Never inline
+/// heavy asset bodies (images, audio, plugin implementations, large runtime
+/// configuration).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Extensions {
+    /// Declarations / hook references for a future rule system.
+    #[serde(default)]
+    pub rule_hooks: Vec<String>,
+    /// Reference to a character profile image (a ref string, not the image).
+    #[serde(default)]
+    pub profile_image_ref: Option<String>,
+    /// Reference to a TTS voice profile (a ref string, not the audio).
+    #[serde(default)]
+    pub tts_profile_ref: Option<String>,
+    /// References to custom modules (declarations only, no runtime objects).
+    #[serde(default)]
+    pub custom_modules: Vec<String>,
+}
+
+fn presence(o: &Option<String>) -> &'static str {
+    if o.is_some() {
+        "present"
+    } else {
+        "absent"
+    }
+}
+
+impl CharacterCard {
+    /// A deterministic, structural normalization of the card for golden tests.
+    ///
+    /// This is **schema normalization only** — it reports structure/presence in a
+    /// fixed order. It is NOT a Composer rendering, NOT U-shape ordering, and NOT
+    /// a projection into `CharacterScope`. No runtime behavior is exercised.
+    #[must_use]
+    #[allow(clippy::vec_init_then_push)] // structural line list; readability over vec! macro
+    pub fn normalized_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        out.push(format!("schema_version: {}", self.schema_version));
+        out.push(format!("character_id: {}", self.character_id));
+
+        out.push(format!("core.name: {}", self.core.name));
+        out.push(format!("core.species: {}", self.core.species));
+        out.push(format!("core.core_identity: {}", self.core.core_identity));
+        out.push(format!(
+            "core.core_personality: {}",
+            self.core.core_personality.len()
+        ));
+        out.push(format!(
+            "core.core_principles: {}",
+            self.core.core_principles.len()
+        ));
+        out.push(format!(
+            "core.role_anchors: {}",
+            self.core.role_anchors.len()
+        ));
+
+        match &self.cold_start {
+            Some(cs) => {
+                out.push("cold_start.present: true".to_string());
+                out.push(format!("cold_start.enabled: {}", cs.enabled));
+                out.push(format!(
+                    "cold_start.expiry_policy: {}",
+                    cs.expiry_policy.label()
+                ));
+            }
+            None => out.push("cold_start.present: false".to_string()),
+        }
+
+        let ai = &self.adaptive_interface;
+        out.push(format!(
+            "adaptive.dynamic_field_declarations: {}",
+            ai.dynamic_field_declarations.len()
+        ));
+        out.push(format!(
+            "adaptive.default_relationship_state: {}",
+            presence(&ai.default_relationship_state)
+        ));
+        out.push(format!(
+            "adaptive.default_emotional_state: {}",
+            presence(&ai.default_emotional_state)
+        ));
+        out.push(format!(
+            "adaptive.state_ownership: {}",
+            ai.state_ownership.label()
+        ));
+
+        let ext = &self.extensions;
+        out.push(format!("extensions.rule_hooks: {}", ext.rule_hooks.len()));
+        out.push(format!(
+            "extensions.profile_image_ref: {}",
+            presence(&ext.profile_image_ref)
+        ));
+        out.push(format!(
+            "extensions.tts_profile_ref: {}",
+            presence(&ext.tts_profile_ref)
+        ));
+        out.push(format!(
+            "extensions.custom_modules: {}",
+            ext.custom_modules.len()
+        ));
+
+        out
+    }
+}

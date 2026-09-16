@@ -1,0 +1,366 @@
+//! Schema definition and hand-managed `PRAGMA user_version` migration (D4).
+
+use rusqlite::Connection;
+
+use super::StoreError;
+
+/// The current on-disk schema version. `0` = empty database, `1` = initial B6b
+/// Character Memory schema, `2` = additive semantic mapping metadata table,
+/// `3` = additive retrieval category anchors on content-bearing rows,
+/// `4` = additive memory-layer subject reference plus version-layer audit
+/// provenance, `5` = additive verbatim turn transcript plus the memory-to-turn
+/// provenance link, `6` = additive per-scope extraction watermark.
+pub const SCHEMA_VERSION: i64 = 6;
+
+/// Initial (v1) schema. Structured columns for identity/content/status (D6);
+/// nested collections and idempotency replay evidence held as canonical JSON.
+/// `ON DELETE RESTRICT` everywhere — B6b never hard-deletes (soft-delete only).
+const SCHEMA_V1: &str = "\
+CREATE TABLE id_counters (
+    kind  TEXT NOT NULL PRIMARY KEY,
+    value INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE batches (
+    id              TEXT NOT NULL PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    input_json      TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE proposals (
+    id             TEXT NOT NULL PRIMARY KEY,
+    batch          TEXT NOT NULL REFERENCES batches(id) ON DELETE RESTRICT,
+    session        TEXT NOT NULL,
+    character      TEXT NOT NULL,
+    content_body   TEXT NOT NULL,
+    content_schema INTEGER NOT NULL,
+    cites_json     TEXT NOT NULL,
+    status_kind    TEXT NOT NULL,
+    status_memory  TEXT,
+    status_reason  TEXT
+) STRICT;
+CREATE INDEX idx_proposals_scope ON proposals(session, character);
+CREATE INDEX idx_proposals_batch ON proposals(batch);
+
+CREATE TABLE memories (
+    id                  TEXT NOT NULL PRIMARY KEY,
+    session             TEXT NOT NULL,
+    character           TEXT NOT NULL,
+    status              TEXT NOT NULL,
+    head                TEXT NOT NULL,
+    write_authority     TEXT NOT NULL,
+    recipient_authority TEXT NOT NULL,
+    origin_kind         TEXT NOT NULL,
+    origin_ref          TEXT NOT NULL,
+    sources_json        TEXT NOT NULL
+) STRICT;
+CREATE INDEX idx_memories_scope ON memories(session, character);
+
+CREATE TABLE revisions (
+    id              TEXT NOT NULL PRIMARY KEY,
+    memory          TEXT NOT NULL REFERENCES memories(id) ON DELETE RESTRICT,
+    effective_label INTEGER,
+    archive_label   TEXT,
+    parent          TEXT,
+    content_body    TEXT NOT NULL,
+    content_schema  INTEGER NOT NULL,
+    seq             INTEGER NOT NULL,
+    authority       TEXT NOT NULL
+) STRICT;
+CREATE INDEX idx_revisions_memory ON revisions(memory);
+
+CREATE TABLE force_keys (
+    key          TEXT NOT NULL PRIMARY KEY,
+    request_json TEXT NOT NULL,
+    result_json  TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE archive_counts (
+    memory TEXT NOT NULL,
+    label  INTEGER NOT NULL,
+    count  INTEGER NOT NULL,
+    PRIMARY KEY (memory, label)
+) STRICT;
+
+CREATE TABLE changes (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    session    TEXT NOT NULL,
+    character  TEXT NOT NULL,
+    event_json TEXT NOT NULL
+) STRICT;
+
+INSERT INTO id_counters(kind, value) VALUES
+    ('batch', 0), ('proposal', 0), ('memory', 0), ('revision', 0), ('seq', 0);
+";
+
+/// Additive v2 schema for the frozen Persistence Slice 1 semantic mapping
+/// metadata contract. Ownership, provenance, active state, timestamps, payload
+/// paths, and vector bytes remain outside this table.
+const SCHEMA_V2: &str = "\
+CREATE TABLE semantic_mappings (
+    revision_id    TEXT    NOT NULL,
+    contract_id    TEXT    NOT NULL,
+    vector_key     TEXT    NOT NULL UNIQUE,
+    content_sha256 BLOB    NOT NULL,
+    dimension      INTEGER NOT NULL,
+    PRIMARY KEY (revision_id, contract_id),
+    FOREIGN KEY (revision_id) REFERENCES revisions(id) ON DELETE RESTRICT,
+    CHECK (
+        length(contract_id) = 64
+        AND contract_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    CHECK (
+        length(vector_key) = 64
+        AND vector_key NOT GLOB '*[^0-9a-f]*'
+    ),
+    CHECK (
+        typeof(content_sha256) = 'blob'
+        AND length(content_sha256) = 32
+    ),
+    CHECK (dimension >= 0 AND dimension <= 4294967295)
+) STRICT;
+";
+
+/// Additive v3 schema: retrieval **category anchors** on the two content-bearing
+/// tables.
+///
+/// Anchors are stored space-delimited (`"体质 眷属"`), which is legal because a
+/// category may not itself contain whitespace — the domain type rejects that,
+/// so the encoding is unambiguous without JSON. The empty string means "no
+/// categories", and that is a *real* value, not a null: an unsure writer is
+/// required to assign none, since a wrong category measured worse than no
+/// category at all.
+///
+/// `DEFAULT ''` is what makes this migration free: every pre-existing row
+/// becomes "no categories" with no backfill pass and no rewrite, and because an
+/// empty anchor prefix is the empty string, those rows also embed
+/// byte-identically to how they did before this column existed.
+///
+/// `STRICT` tables accept only `TEXT/INTEGER/REAL/BLOB/ANY`, hence `TEXT`.
+const SCHEMA_V3: &str = "\
+ALTER TABLE proposals ADD COLUMN content_categories TEXT NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN content_categories TEXT NOT NULL DEFAULT '';
+";
+
+/// Additive v4 schema: the **subject** a memory is about, plus the seven audit
+/// provenance fields.
+///
+/// # The split these columns encode
+///
+/// `subject_ref` is a **memory-layer** field: it rides on `MemoryContent`, so it
+/// comes back with every recall and a future MCP "what is known about X" query
+/// reaches it in one hop. The other seven are **version-layer** audit data with
+/// no read-path consumer at all — retrieval never loads a `Revision`.
+///
+/// Both sets are added to `proposals` as well as `revisions`, because a Lazy
+/// write records them at intake and must carry them across the pending-gate hop;
+/// reconstructing provenance at promotion time would be exactly the after-the
+/// -fact guessing that `created_at` exists to forbid.
+///
+/// # Why this migration is free
+///
+/// `DEFAULT ''` / `DEFAULT 0` means every pre-existing row becomes "not
+/// recorded" with no backfill pass and no rewrite. More importantly,
+/// **`subject_ref` does not enter `MemoryContent::embedding_text()`** (a
+/// measured `NO_EFFECT` on both shipped models — see
+/// `dio_core::memory::subject`), so every existing row still embeds
+/// byte-identically, `PREPROCESSING_SCHEMA_VERSION_V2` does not move, and **no
+/// stored vector is invalidated by v4**.
+///
+/// # Encoding
+///
+/// Empty string means "not recorded" for every `TEXT` column here, and `0` means
+/// "not recorded" for the two version counters. That is unambiguous because a
+/// blank subject, a blank in-world timestamp, and version `0` are all rejected
+/// by the domain types, so an empty column can only have come from "absent".
+///
+/// `STRICT` tables accept only `TEXT/INTEGER/REAL/BLOB/ANY`, hence `TEXT` for
+/// the enum tokens rather than a CHECK-constrained domain.
+const SCHEMA_V4: &str = "\
+ALTER TABLE proposals ADD COLUMN subject_ref     TEXT    NOT NULL DEFAULT '';
+ALTER TABLE proposals ADD COLUMN source_excerpt  TEXT    NOT NULL DEFAULT '';
+ALTER TABLE proposals ADD COLUMN source_type     TEXT    NOT NULL DEFAULT '';
+ALTER TABLE proposals ADD COLUMN write_mode      TEXT    NOT NULL DEFAULT '';
+ALTER TABLE proposals ADD COLUMN write_reason    TEXT    NOT NULL DEFAULT '';
+ALTER TABLE proposals ADD COLUMN created_at      TEXT    NOT NULL DEFAULT '';
+ALTER TABLE proposals ADD COLUMN vocab_version   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE proposals ADD COLUMN prompt_version  INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE revisions ADD COLUMN subject_ref     TEXT    NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN source_excerpt  TEXT    NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN source_type     TEXT    NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN write_mode      TEXT    NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN write_reason    TEXT    NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN created_at      TEXT    NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN vocab_version   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE revisions ADD COLUMN prompt_version  INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX idx_revisions_subject ON revisions(subject_ref);
+";
+
+/// Additive v5 schema: the **transcript** — what was actually said — plus the
+/// provenance link from a memory back to the turn it came out of.
+///
+/// # Why a table for this at all
+///
+/// The session ledger records that a generation happened and how it ended; it
+/// stores no text, and says so deliberately. Until now nothing did. That is why
+/// "it remembers what I just said" was unimplementable while every other piece
+/// of the memory system was in place: `ConversationScope::recent_context` has
+/// been a `Vec<ConversationTurn>` since B1 with **no producer behind it**, and
+/// `turns` is that producer.
+///
+/// # Why the link is a turn id and not an attempt id
+///
+/// `source_turn` could not have been an `OutputAttemptId`. An attempt is a
+/// *generation*; a `/remember` is a **user** turn and generates nothing, so the
+/// most deliberate writes in the system — the ones a player asked for out loud
+/// — would have been exactly the unattributable ones. A turn id covers both
+/// speakers because both speak.
+///
+/// It sits beside `source_excerpt` rather than replacing it. The excerpt is
+/// captured bytes and cannot rot; the link can, and is worth having anyway
+/// because only the link can be followed to what surrounded the utterance.
+/// Kept on `proposals` as well as `revisions`, for the v4 reason: a Lazy write
+/// learns this at intake and must carry it across the pending-gate hop.
+///
+/// # Why this migration is free
+///
+/// `CREATE TABLE` touches nothing existing, and `DEFAULT ''` makes every
+/// pre-v5 row read back as "no turn recorded" — the truth about them — with no
+/// backfill. As with v4, **nothing here enters
+/// `MemoryContent::embedding_text()`**: `source_turn` is version-layer audit
+/// data, so `PREPROCESSING_SCHEMA_VERSION_V2` does not move and **no stored
+/// vector is invalidated by v5**.
+///
+/// # Encoding
+///
+/// `''` means "not recorded" in every `TEXT` column here, the same convention
+/// v4 established. It is unambiguous for the same reason: a blank turn body, a
+/// blank id and a blank in-world timestamp are all rejected by the domain
+/// types, so an empty column can only have come from "absent".
+///
+/// `seq` is store-wide and `UNIQUE`, not per-session, so two sessions can never
+/// claim one stamp and ordering never has to fall back on `created_at` — which
+/// is blank by policy today.
+const SCHEMA_V5: &str = "\
+CREATE TABLE turns (
+    id         TEXT    NOT NULL PRIMARY KEY,
+    session    TEXT    NOT NULL,
+    speaker    TEXT    NOT NULL,
+    kind       TEXT    NOT NULL,
+    body       TEXT    NOT NULL,
+    attempt    TEXT    NOT NULL DEFAULT '',
+    seq        INTEGER NOT NULL UNIQUE,
+    created_at TEXT    NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX idx_turns_session ON turns(session, seq);
+
+ALTER TABLE proposals ADD COLUMN source_turn TEXT NOT NULL DEFAULT '';
+ALTER TABLE revisions ADD COLUMN source_turn TEXT NOT NULL DEFAULT '';
+
+INSERT INTO id_counters(kind, value) VALUES ('turn', 0);
+";
+
+/// v6: how far memory extraction has run, one row per `(session, character)`.
+///
+/// One row per scope and nothing else — this table records what is **done**,
+/// never what is owed. The arrears are recomputed from `turns` against this
+/// number every time they are wanted, so there is no queue here to fall out of
+/// step with reality and no repair path to get wrong. A crash writes nothing,
+/// which is exactly the state "these turns are still unextracted".
+///
+/// The primary key is `(session, character)` and not `session` because that is
+/// how `memories` and `proposals` are already keyed. A per-session watermark
+/// would speak for characters that were not in the story yet, silently marking
+/// their entire backlog as already extracted the moment they were added.
+///
+/// `through` is a `turns.seq` stamp — a **position**, not a count. `seq` is
+/// store-wide and `UNIQUE`, so the number is unambiguous on its own.
+///
+/// No index: the primary key is the only access path this table has, and every
+/// read of it is a point lookup by full scope.
+const SCHEMA_V6: &str = "\
+CREATE TABLE extraction_watermarks (
+    session   TEXT    NOT NULL,
+    character TEXT    NOT NULL,
+    through   INTEGER NOT NULL,
+    PRIMARY KEY (session, character)
+) STRICT;
+";
+
+/// Ensure the connection's database is migrated to [`SCHEMA_VERSION`].
+///
+/// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
+/// are applied **cumulatively** inside one transaction and `user_version` is
+/// stamped only after every stage succeeds, so an interrupted migration leaves
+/// the database at its previous version rather than half-upgraded. Any other
+/// version is unsupported (no downgrade/legacy support, D4).
+pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
+    let current: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+    // Ranges are expressed against `SCHEMA_VERSION` rather than a literal
+    // `0..=5`: adding a v7 must mean appending one stage below, never editing
+    // these match arms. A literal here would silently exclude v6 databases from
+    // the upgrade path the day `SCHEMA_VERSION` becomes 7. The v5 -> v6 bump is
+    // the third consecutive proof: the constant moved and four lines were
+    // appended, and no arm here was touched.
+    match current {
+        v if v == SCHEMA_VERSION => Ok(()),
+        v if (0..SCHEMA_VERSION).contains(&v) => {
+            let tx = conn
+                .transaction()
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            // Re-check inside the write transaction to avoid a migration race.
+            let inner: i64 = tx
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            match inner {
+                v if v == SCHEMA_VERSION => {}
+                inner if (0..SCHEMA_VERSION).contains(&inner) => {
+                    // Cumulative: each stage runs iff the database predates it.
+                    // Adding a v7 later means appending one block here, not
+                    // editing the arms above.
+                    if inner < 1 {
+                        tx.execute_batch(SCHEMA_V1)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 2 {
+                        tx.execute_batch(SCHEMA_V2)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 3 {
+                        tx.execute_batch(SCHEMA_V3)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 4 {
+                        tx.execute_batch(SCHEMA_V4)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 5 {
+                        tx.execute_batch(SCHEMA_V5)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 6 {
+                        tx.execute_batch(SCHEMA_V6)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
+                }
+                other => {
+                    return Err(StoreError::Migration(format!(
+                        "unsupported on-disk schema version {other}; expected {SCHEMA_VERSION}"
+                    )));
+                }
+            }
+            tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            Ok(())
+        }
+        other => Err(StoreError::Migration(format!(
+            "unsupported on-disk schema version {other}; expected {SCHEMA_VERSION}"
+        ))),
+    }
+}

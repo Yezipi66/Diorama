@@ -34,7 +34,7 @@
 | 组件 | 版本 | 来源 |
 |---|---|---|
 | onnxruntime | **1.21.0** | 系统 `/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.21.0` |
-| 模型目录 | — | `HAREMCORE_E5_SMALL_MODEL_DIR=$PWD/models/e5_multilingual_small` |
+| 模型目录 | — | `DIORAMA_E5_SMALL_MODEL_DIR=$PWD/models/e5_multilingual_small` |
 
 ### Python 侧（`.venv-emb`，py3.11，只做离线对比台架）
 

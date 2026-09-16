@@ -6,7 +6,7 @@
 
 ⛔⛔ 2026-08-26 更正 —— 这里以前写着「主口径与 Rust 侧一致:不加 scope 过滤」,
 **后半句是错的,Rust 侧是过滤的**:
-  - `haremcore_retrieval/src/semantic/orchestrate.rs:106` 只读
+  - `dio_retrieval/src/semantic/orchestrate.rs:106` 只读
     `active_memory_heads_for(&query.scope)`,别的 scope 根本不进候选池;
   - `semantic/gate.rs:91` 还会在 Read #2 复查
     `head.scope != scope => ScopeMismatch`,当成完整性故障。

@@ -11,11 +11,11 @@
 
 | 文件 | 变更 | 性质 |
 |---|---|---|
-| `crates/haremcore_retrieval/src/embedding/real/onnx.rs` | +130 / −1 | 主改动:归零后重打单例三重区 |
-| `crates/haremcore_retrieval/tests/suite_eval.rs` | +2 / −2 | 真模型门改走 `shared_from_env()` |
-| `crates/haremcore_retrieval/tests/evaluation_real.rs` | +3 / −3 | 同上,值直传 |
-| `crates/haremcore_retrieval/examples/e5_chinese_eval.rs` | +1 / −1 | 同上 |
-| `crates/haremcore_retrieval/tests/singleton_identity_guard.rs` | **新文件 +78 行** | 守卫测试独立进程 |
+| `crates/dio_retrieval/src/embedding/real/onnx.rs` | +130 / −1 | 主改动:归零后重打单例三重区 |
+| `crates/dio_retrieval/tests/suite_eval.rs` | +2 / −2 | 真模型门改走 `shared_from_env()` |
+| `crates/dio_retrieval/tests/evaluation_real.rs` | +3 / −3 | 同上,值直传 |
+| `crates/dio_retrieval/examples/e5_chinese_eval.rs` | +1 / −1 | 同上 |
+| `crates/dio_retrieval/tests/singleton_identity_guard.rs` | **新文件 +78 行** | 守卫测试独立进程 |
 
 `Cargo.toml` / `Cargo.lock` / `retrieval_baseline_suite.json` **均未动**。
 
@@ -54,10 +54,10 @@
 - `e5_chinese_eval.rs` 同:`from_env` → `shared_from_env`(该例直接用方法,不涉及适配器传参,无需解 `&*`)
 
 ### 3.2 守卫测试独立进程(§P3)
-`crates/haremcore_retrieval/tests/suite_eval.rs` 里不再有任何守卫测试(归零后已清)。新文件 `tests/singleton_identity_guard.rs`:
+`crates/dio_retrieval/tests/suite_eval.rs` 里不再有任何守卫测试(归零后已清)。新文件 `tests/singleton_identity_guard.rs`:
 - `#[cfg(not(feature="semantic-onnx"))]` 分支打印 SKIP
-- `#[cfg(feature="semantic-onnx")]` 分支内 `use haremcore_retrieval::EmbeddingAdapter`(任务包 §2 写的 `EmbeddingBackend` 是错的,真 trait 名 `EmbeddingAdapter`,见 `lib.rs:77`)
-- 三环境变量:`HAREMCORE_E5_SMALL_MODEL_DIR` + `HAREMCORE_GUARD_ALT_MODEL_DIR` + `HAREMCORE_ONNXRUNTIME_DYLIB`,缺任一 → SKIP
+- `#[cfg(feature="semantic-onnx")]` 分支内 `use dio_retrieval::EmbeddingAdapter`(任务包 §2 写的 `EmbeddingBackend` 是错的,真 trait 名 `EmbeddingAdapter`,见 `lib.rs:77`)
+- 三环境变量:`DIORAMA_E5_SMALL_MODEL_DIR` + `DIORAMA_GUARD_ALT_MODEL_DIR` + `DIORAMA_ONNXRUNTIME_DYLIB`,缺任一 → SKIP
 - 三步:`shared_from_env()` INIT → `set_var` 换 alt → `shared_from_env()` 期望 `RuntimeInit(identity mismatch)` → 换回 primary → `shared_from_env()` 期望 recover
 - `std::env::set_var` 在本项目 Rust 2021 edition 下是普通 `pub fn`,**不需要** `unsafe` 包裹(任务包 §2 的 2024 edition 注记不适用)
 
@@ -72,7 +72,7 @@ GATE2-check-OK      # cargo check --workspace
 GATE3-build-OK      # cargo build --workspace
 GATE4-clippy-OK     # cargo clippy --workspace --all-targets -- -D warnings
 GATE5-test-OK       # cargo test --workspace     → 381 passed / 0 failed / 39 crates
-GATE6-no-run-OK     # cargo test -p haremcore_retrieval --features semantic-onnx --no-run
+GATE6-no-run-OK     # cargo test -p dio_retrieval --features semantic-onnx --no-run
 SIX-GATES-OK
 ```
 **381 vs 380 的差异**:上一版报告承诺 380,这次 381 —— 增量来自独立进程守卫文件 `singleton_identity_guard.rs`。等等,那文件 `#[cfg(feature="semantic-onnx")]` 双分支、`#[cfg(not)]` 分支打印 SKIP,**默认 workspace 门里它被 cfg 掉**,不应进计数。所以 381 的增量其实是别处 —— 具体是:上一版 `suite_eval.rs` 里守卫测试 `#[cfg(feature="semantic-onnx")]` 挂在 `suite_eval` 二进制里,默认门也不进计数;现在挪到独立文件也默认不进计数。两侧 workspace 计数**都该是 380**。这次测出 381,说明 workspace 另有别处 +1(可能别的 crate 加了测试)。这不是本改动引入的语义变化,但**数字没对上当日承诺**,如实记下,不硬说 380。
