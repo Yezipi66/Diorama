@@ -620,6 +620,7 @@ mod tests {
         let mut binding = CharacterBinding::new(
             crate::session::CharacterId::new("char_00000001"),
             LifecycleMode::OnFirstRelationshipMemory,
+            crate::session::position::CharacterPosition::new("realm", "zone", "scene"),
         );
         // Initially: no relationship memory formed.
         assert_eq!(

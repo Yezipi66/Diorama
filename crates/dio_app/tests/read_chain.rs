@@ -44,7 +44,11 @@ fn kernel_bound_to(character: &CharacterId) -> SessionKernel {
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new(SESSION, &mut ids);
     kernel
-        .bind_character(character.clone(), LifecycleMode::AfterTurns(5))
+        .bind_character(
+            character.clone(),
+            LifecycleMode::AfterTurns(5),
+            dio_core::session::position::CharacterPosition::new("realm", "zone", "scene"),
+        )
         .expect("bind");
     kernel.start().expect("start");
     kernel

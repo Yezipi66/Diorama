@@ -12,7 +12,8 @@ fn cid(s: &str) -> CharacterId {
 }
 
 fn bind(k: &mut SessionKernel, c: &str, mode: LifecycleMode) {
-    k.bind_character(cid(c), mode).unwrap();
+    let pos = CharacterPosition::new("realm", "zone", "scene");
+    k.bind_character(cid(c), mode, pos).unwrap();
 }
 
 /// A session already transitioned to `Active` with `alice` + `bob` bound under
@@ -84,7 +85,8 @@ fn binding_twice_is_duplicate_binding() {
     let mut ids = SequentialIds::new();
     let mut k = SessionKernel::new("a", &mut ids);
     bind(&mut k, "char_00000101", LifecycleMode::AfterTurns(1));
-    let dup = k.bind_character(cid("char_00000101"), LifecycleMode::Manual);
+    let pos = CharacterPosition::new("realm", "zone", "scene");
+    let dup = k.bind_character(cid("char_00000101"), LifecycleMode::Manual, pos);
     assert!(matches!(dup, Err(SessionError::DuplicateBinding { .. })));
 }
 
@@ -463,6 +465,10 @@ fn branch_rejects_self_inconsistent_manual_snapshot() {
         manual: Some(ManualRuntime::Active),
         relationship_memory_formed: None,
         attempts: Vec::new(),
+        position: CharacterPosition::new("realm", "zone", "scene"),
+        health: HealthStatus::Normal,
+        relation_depth: 0,
+        interaction_count: 0,
     });
     let err = SessionKernel::branch(&parent, snap, None, &mut ids).unwrap_err();
     match branch_reason(err) {

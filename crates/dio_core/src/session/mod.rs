@@ -34,6 +34,8 @@ pub mod ids;
 pub mod lifecycle;
 pub mod output;
 pub mod phase;
+pub mod position;
+pub use position::{CharacterPosition, HealthStatus};
 pub mod recording;
 
 use std::collections::BTreeMap;
@@ -126,11 +128,12 @@ impl SessionKernel {
         &mut self,
         character: CharacterId,
         mode: LifecycleMode,
+        position: CharacterPosition,
     ) -> SessionResult<()> {
         if self.bindings.contains_key(&character) {
             return Err(SessionError::DuplicateBinding { character });
         }
-        let binding = CharacterBinding::new(character.clone(), mode);
+        let binding = CharacterBinding::new(character.clone(), mode, position);
         self.bindings.insert(character, binding);
         Ok(())
     }

@@ -489,7 +489,11 @@ pub(crate) fn kernel_bound_to(
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new(session, &mut ids);
     kernel
-        .bind_character(character.clone(), mode)
+        .bind_character(
+            character.clone(),
+            mode,
+            dio_core::session::position::CharacterPosition::new("realm", "zone", "scene"),
+        )
         .map_err(|e| AppError::Turn(format!("cannot bind {character}: {e}")))?;
     kernel
         .start()
