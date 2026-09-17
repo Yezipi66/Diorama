@@ -180,18 +180,18 @@ pub struct ProjectionOutput {
 /// context, so each segment must be self-identifying.
 #[must_use]
 #[allow(clippy::vec_init_then_push)] // fixed label list; readability over vec! macro
-pub fn core_summary(core: &CharacterCore) -> String {
+pub fn core_summary(core: &CharacterCore, visibility_depth: u32) -> String {
     let mut lines = Vec::new();
     lines.push(format!("Name: {}", core.name));
     lines.push(format!("Species: {}", core.species));
     lines.push(format!("Identity: {}", core.core_identity));
-    if !core.core_personality.is_empty() {
+    if visibility_depth >= 1 && !core.core_personality.is_empty() {
         lines.push(format!("Personality: {}", core.core_personality.join(", ")));
     }
-    if !core.core_principles.is_empty() {
+    if visibility_depth >= 2 && !core.core_principles.is_empty() {
         lines.push(format!("Principles: {}", core.core_principles.join(", ")));
     }
-    if !core.role_anchors.is_empty() {
+    if visibility_depth >= 2 && !core.role_anchors.is_empty() {
         lines.push(format!("Role anchors: {}", core.role_anchors.join(", ")));
     }
     lines.join("\n")
@@ -349,7 +349,7 @@ fn unresolved_message(reason: UnresolvedReason) -> String {
 pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> ProjectionOutput {
     let character_core = Annotated::new(
         CharacterCoreMinimal {
-            summary: core_summary(&card.core),
+            summary: core_summary(&card.core, 2),
         },
         Priority::HeadP2,
         Compressibility::Low,
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn core_summary_is_labelled_and_ordered() {
-        let s = core_summary(&core());
+        let s = core_summary(&core(), 2);
         assert_eq!(
             s,
             "Name: Aya\n\
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn core_summary_skips_empty_vec_fields() {
-        let s = core_summary(&core_minimal());
+        let s = core_summary(&core_minimal(), 0);
         assert_eq!(
             s,
             "Name: Kette\nSpecies: construct\nIdentity: A caretaker automaton."
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn core_summary_is_deterministic() {
-        assert_eq!(core_summary(&core()), core_summary(&core()));
+        assert_eq!(core_summary(&core(), 2), core_summary(&core(), 2));
     }
 
     #[test]
@@ -716,7 +716,10 @@ mod tests {
             out.scope.character_core.compressibility,
             Compressibility::Low
         );
-        assert_eq!(out.scope.character_core.node.summary, core_summary(&core()));
+        assert_eq!(
+            out.scope.character_core.node.summary,
+            core_summary(&core(), 2)
+        );
         let projected = out.scope.cold_start_projection;
         let cs = projected.expect("cold start included");
         assert_eq!(cs.source, crate::scope::ColdStartSource::CharacterCard);
@@ -746,7 +749,10 @@ mod tests {
         let out = project_character(&c, &ColdStartRuntime::Custom);
         assert!(out.scope.cold_start_projection.is_none());
         // Rest of the scope still projected.
-        assert_eq!(out.scope.character_core.node.summary, core_summary(&core()));
+        assert_eq!(
+            out.scope.character_core.node.summary,
+            core_summary(&core(), 2)
+        );
         assert_eq!(out.diagnostics.len(), 1);
         let d = &out.diagnostics[0];
         assert_eq!(d.subject, DiagnosticSubject::ColdStart);

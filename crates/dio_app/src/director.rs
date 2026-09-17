@@ -1,3 +1,5 @@
+//! Director system: decides which character responds to user input.
+
 use std::collections::HashMap;
 
 use dio_core::session::CharacterId;
@@ -5,7 +7,9 @@ use dio_core::session::CharacterId;
 /// A parsed mention from user input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mention {
+    /// Raw name after `@`. Can be display name ("药师") or char ID ("char_00000123").
     pub name: String,
+    /// The raw text that was matched (e.g., "@药师" or "@char_00000123").
     pub raw: String,
 }
 
@@ -54,21 +58,35 @@ pub fn parse_mentions(input: &str) -> Vec<Mention> {
 /// Director decision for who responds next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirectorDecision {
-    CharacterResponse { character: CharacterId },
-    RequireUserInput { reason: String },
+    /// Specific character responds (from @mention or round-robin).
+    CharacterResponse {
+        /// The character that should respond.
+        character: CharacterId,
+    },
+    /// Force user input (interaction limiter triggered).
+    RequireUserInput {
+        /// The reason why user input is required.
+        reason: String,
+    },
 }
 
 /// Director state: tracks round-robin position and interaction counts.
 #[derive(Debug, Clone)]
 pub struct DirectorState {
+    /// Characters in round-robin order.
     rotation: Vec<CharacterId>,
+    /// Current position in rotation.
     current_index: usize,
+    /// Recent character-to-character interaction counts.
     interaction_counts: HashMap<CharacterId, u32>,
+    /// Total turns since last user input.
     turns_since_user_input: u32,
+    /// Threshold for interaction limiter (0.0 - 1.0).
     interaction_threshold: f64,
 }
 
 impl DirectorState {
+    /// Create a new director with the given characters.
     pub fn new(characters: Vec<CharacterId>) -> Self {
         Self {
             rotation: characters,
@@ -79,12 +97,14 @@ impl DirectorState {
         }
     }
 
+    /// Set the interaction threshold (default 0.3 = 30%).
     #[must_use]
     pub fn with_threshold(mut self, threshold: f64) -> Self {
         self.interaction_threshold = threshold.clamp(0.0, 1.0);
         self
     }
 
+    /// Decide who responds next.
     pub fn decide(
         &self,
         mentions: &[Mention],
@@ -99,7 +119,7 @@ impl DirectorState {
                         .iter()
                         .find(|(_, n)| n.eq_ignore_ascii_case(&mention.name))
                         .map(|(id, _)| id.clone())
-                        .unwrap_or_else(|| CharacterId::new(&format!("char_{}", mention.name)))
+                        .unwrap_or_else(|| CharacterId::new(format!("char_{}", mention.name)))
                 };
             return DirectorDecision::CharacterResponse { character };
         }
@@ -127,14 +147,19 @@ impl DirectorState {
         }
     }
 
+    /// Record that a character responded (advances round-robin + counter).
     pub fn record_response(&mut self, character: &CharacterId) {
         self.turns_since_user_input += 1;
-        *self.interaction_counts.entry(character.clone()).or_insert(0) += 1;
+        *self
+            .interaction_counts
+            .entry(character.clone())
+            .or_insert(0) += 1;
         if let Some(pos) = self.rotation.iter().position(|c| c == character) {
             self.current_index = (pos + 1) % self.rotation.len();
         }
     }
 
+    /// Record user input (resets turn counter).
     pub fn record_user_input(&mut self) {
         self.turns_since_user_input = 0;
     }
@@ -185,43 +210,69 @@ mod tests {
 
     #[test]
     fn director_round_robin() {
-        let chars = vec![cid("char_00000001"), cid("char_00000002"), cid("char_00000003")];
+        let chars = vec![
+            cid("char_00000001"),
+            cid("char_00000002"),
+            cid("char_00000003"),
+        ];
         let known = vec![
             (cid("char_00000001"), "药师".into()),
             (cid("char_00000002"), "渔翁".into()),
             (cid("char_00000003"), "画师".into()),
         ];
         let mut d = DirectorState::new(chars);
-        assert!(matches!(d.decide(&[], &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000001"));
+        assert!(
+            matches!(d.decide(&[], &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000001")
+        );
         d.record_response(&cid("char_00000001"));
-        assert!(matches!(d.decide(&[], &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000002"));
+        assert!(
+            matches!(d.decide(&[], &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000002")
+        );
     }
 
     #[test]
     fn director_mention_overrides_by_name() {
         let chars = vec![cid("char_00000001"), cid("char_00000002")];
-        let known = vec![(cid("char_00000001"), "药师".into()), (cid("char_00000002"), "渔翁".into())];
+        let known = vec![
+            (cid("char_00000001"), "药师".into()),
+            (cid("char_00000002"), "渔翁".into()),
+        ];
         let d = DirectorState::new(chars);
         let mentions = parse_mentions("@渔翁 你好");
-        assert!(matches!(d.decide(&mentions, &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000002"));
+        assert!(
+            matches!(d.decide(&mentions, &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000002")
+        );
     }
 
     #[test]
     fn director_mention_overrides_by_char_id() {
         let chars = vec![cid("char_00000001"), cid("char_00000002")];
-        let known = vec![(cid("char_00000001"), "药师".into()), (cid("char_00000002"), "渔翁".into())];
+        let known = vec![
+            (cid("char_00000001"), "药师".into()),
+            (cid("char_00000002"), "渔翁".into()),
+        ];
         let d = DirectorState::new(chars);
         let mentions = parse_mentions("@char_00000002 你好");
-        assert!(matches!(d.decide(&mentions, &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000002"));
+        assert!(
+            matches!(d.decide(&mentions, &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000002")
+        );
     }
 
     #[test]
     fn director_interaction_limiter() {
         let chars = vec![cid("char_00000001"), cid("char_00000002")];
-        let known = vec![(cid("char_00000001"), "药师".into()), (cid("char_00000002"), "渔翁".into())];
+        let known = vec![
+            (cid("char_00000001"), "药师".into()),
+            (cid("char_00000002"), "渔翁".into()),
+        ];
         let mut d = DirectorState::new(chars).with_threshold(0.3);
-        for _ in 0..10 { d.record_response(&cid("char_00000001")); }
-        assert!(matches!(d.decide(&[], &known), DirectorDecision::RequireUserInput { .. }));
+        for _ in 0..10 {
+            d.record_response(&cid("char_00000001"));
+        }
+        assert!(matches!(
+            d.decide(&[], &known),
+            DirectorDecision::RequireUserInput { .. }
+        ));
     }
 
     #[test]
@@ -229,8 +280,13 @@ mod tests {
         let chars = vec![cid("char_00000001")];
         let known = vec![(cid("char_00000001"), "药师".into())];
         let mut d = DirectorState::new(chars);
-        for _ in 0..10 { d.record_response(&cid("char_00000001")); }
+        for _ in 0..10 {
+            d.record_response(&cid("char_00000001"));
+        }
         d.record_user_input();
-        assert!(matches!(d.decide(&[], &known), DirectorDecision::CharacterResponse { .. }));
+        assert!(matches!(
+            d.decide(&[], &known),
+            DirectorDecision::CharacterResponse { .. }
+        ));
     }
 }
