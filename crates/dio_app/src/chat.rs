@@ -120,7 +120,7 @@ use std::io::{BufRead, Write};
 use dio_core::axes::Annotated;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::ConversationScope;
-use dio_core::session::{CharacterId, SessionId};
+use dio_core::session::{CharacterId, LifecycleMode, SessionId};
 use dio_core::transcript::{NewTurn, TranscriptStore};
 use dio_core::window::{
     older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory,
@@ -140,7 +140,10 @@ use dio_llm::ThinkingPolicy;
 #[cfg(not(feature = "llm-http"))]
 use dio_llm::{StubChatModel, StubWriteModel};
 
+use crate::director::parse_mentions;
+use crate::multi_char::MultiCharDirector;
 use crate::{cards, memory, store, AppError, Settings};
+use dio_core::session::position::CharacterPosition;
 
 /// How many past turns reach the prompt when `--window` is not given.
 ///
@@ -1365,6 +1368,378 @@ impl crate::extract::Observer for DumpObserver {
 /// Terminal or transcript I/O failed.
 fn io_failed(e: std::io::Error) -> AppError {
     AppError::Io(e.to_string())
+}
+
+/// Multi-character conversation loop.
+///
+/// Runs a conversation where multiple characters share the same session.
+/// The director decides who responds next based on:
+/// 1. @-mention (explicit user choice)
+/// 2. Round-robin rotation
+/// 3. Interaction limiter (force user input if characters interact too much)
+pub fn run_chat_multi_char<L, W, M, X>(
+    args: &ChatArgs,
+    source: &mut L,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+    writer: Option<X>,
+    characters: Vec<(CharacterId, CharacterCard, CharacterPosition)>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+    M: ChatModel,
+    X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
+{
+    #[allow(unused_variables)]
+    let _base_url = base_url;
+    let path = store::resolve(args.store.as_deref())?;
+    let mut repo = store::open(&path)?;
+
+    let library = cards::CardLibrary::load_dir(&args.cards)?;
+    let persona = library.get(&args.user).ok_or_else(|| {
+        AppError::Usage(format!(
+            "no card for {} in {}: your own persona is a card like any other",
+            args.user, args.cards
+        ))
+    })?;
+    let persona_name = persona.card.core.name.clone();
+
+    let resolved = resolve_session(&repo, args)?;
+    let mut kernel =
+        memory::kernel_bound_to(resolved.session.as_str(), &args.character, &characters[0].1)?;
+
+    // Bind all characters
+    for (id, card, position) in &characters {
+        let pos = position.clone();
+        kernel
+            .bind_character(
+                id.clone(),
+                card.cold_start
+                    .as_ref()
+                    .map(|cs| LifecycleMode::from_expiry_policy(&cs.expiry_policy))
+                    .unwrap_or(LifecycleMode::Manual),
+                pos,
+            )
+            .map_err(|e| AppError::Turn(format!("cannot bind {id}: {e}")))?;
+    }
+
+    let window = ConversationWindow::new(args.window);
+    let dump = args.dump.as_deref().map(crate::dump::Dump::new);
+
+    let mut director =
+        MultiCharDirector::new(characters.iter().map(|(id, _, _)| id.clone()).collect());
+    let known: Vec<(CharacterId, String)> = characters
+        .iter()
+        .map(|(id, card, _)| (id.clone(), card.core.name.clone()))
+        .collect();
+
+    writeln!(
+        out,
+        "store:      {}\n\
+         session:    {}{}\n\
+         characters: {}\n\
+         user:       {}  {}\n\
+         window:     {} turns\n\
+         \n\
+         {} to leave (or end the input).\n",
+        path.display(),
+        resolved.session.as_str(),
+        if resolved.is_new { "  (new story)" } else { "" },
+        characters
+            .iter()
+            .map(|(_, c, _)| c.core.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        args.user,
+        persona_name,
+        args.window,
+        QUIT_COMMAND,
+    )
+    .map_err(io_failed)?;
+
+    let mut recorded = 0usize;
+    let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
+    let cooldown_turns: usize = 5;
+    let penalty_turns: usize = 20;
+    let mut circuit_breaker: std::collections::HashMap<String, (u32, u32)> =
+        std::collections::HashMap::new();
+    const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+    const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
+
+    // ⭐ Background extraction: runs write_llm in parallel with chat_llm.
+    #[allow(clippy::type_complexity)]
+    let mut bg_extraction: Option<
+        std::thread::JoinHandle<(
+            Result<crate::extract::Extracted, AppError>,
+            Vec<u8>,
+            Option<String>,
+        )>,
+    > = None;
+
+    let leaving = loop {
+        crate::interrupt::arm();
+
+        if let Some(handle) = bg_extraction.take() {
+            if handle.is_finished() {
+                match handle.join() {
+                    Ok((Ok(outcome), out_bytes, trouble)) => {
+                        if !out_bytes.is_empty() {
+                            let _ = out.write_all(&out_bytes);
+                        }
+                        if let Some(why) = trouble {
+                            let _ = writeln!(out, "!! 提取记录没写成：{why}");
+                        }
+                        if let Some(line) = crate::extract::note(&outcome) {
+                            let _ = writeln!(out, "{line}");
+                        }
+                    }
+                    Ok((Err(e), _, _)) => {
+                        let _ = writeln!(out, "!! 后台提取失败：{e}");
+                    }
+                    Err(_) => {
+                        let _ = writeln!(out, "!! 后台提取线程异常");
+                    }
+                }
+            } else {
+                bg_extraction = Some(handle);
+            }
+        }
+
+        let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
+            Spoken::Line(line) => line,
+            Spoken::EndOfInput => {
+                writeln!(out).map_err(io_failed)?;
+                break Leaving::EndOfInput;
+            }
+            Spoken::Cancelled => match confirm_leaving(&mut *source, &mut *out)? {
+                Some(reason) => break reason,
+                None => continue,
+            },
+        };
+        let said = line.trim();
+
+        if said == QUIT_COMMAND {
+            break Leaving::Quit;
+        }
+        if said.is_empty() {
+            continue;
+        }
+
+        // Parse @mentions
+        let mentions = parse_mentions(said);
+
+        // Decide who responds
+        let target_character = match director.decide_responder(&mentions, &known) {
+            Some(ch) => ch,
+            None => {
+                writeln!(out, "…（角色互动频繁，等待用户输入）").map_err(io_failed)?;
+                continue;
+            }
+        };
+
+        let card = characters
+            .iter()
+            .find(|(id, _, _)| id == &target_character)
+            .map(|(_, c, _)| c.clone())
+            .unwrap_or_else(|| characters[0].1.clone());
+
+        director.record_speaker(&target_character);
+
+        let history = windowed_history(&repo, &resolved.session, window)
+            .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
+
+        let history = if let Some(writer) = writer.as_ref() {
+            if history.more_before && history.summary.is_none() {
+                let before_seq = history.first_seq.unwrap_or(0);
+                match older_turns_for_summary(&repo, &resolved.session, before_seq, 20) {
+                    Ok(older_turns) => {
+                        let summary = writer.summarize(&older_turns).ok();
+                        WindowedHistory { summary, ..history }
+                    }
+                    Err(_) => history,
+                }
+            } else {
+                history
+            }
+        } else {
+            history
+        };
+
+        let user_turn = NewTurn::new(
+            resolved.session.clone(),
+            args.user.clone(),
+            SourceType::UserMessage,
+            said,
+        )
+        .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+
+        let inputs = turn_inputs(&card, said, &history)?;
+
+        let memory_scope =
+            CharacterMemoryScope::new(resolved.session.clone(), target_character.clone());
+        let current_turn = recorded / 2;
+        let cooldown_memory_ids: Vec<String> = recent_memory_ids
+            .iter()
+            .filter(|(_, turn)| current_turn - *turn <= cooldown_turns)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let penalty_memory_ids: Vec<String> = recent_memory_ids
+            .iter()
+            .filter(|(_, turn)| {
+                let age = current_turn - *turn;
+                age > cooldown_turns && age <= penalty_turns
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        let retrieval_query =
+            RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
+
+        let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
+        let render = match embedding {
+            Ok(e5) => {
+                let alpha_outcome = dio_retrieval::semantic::orchestrate::retrieve_and_render_alpha(
+                    &repo,
+                    e5,
+                    &retrieval_query,
+                    &kernel,
+                    &target_character,
+                    &card,
+                    inputs.clone(),
+                );
+                match alpha_outcome {
+                    Ok(outcome) => {
+                        for attr in &outcome.semantic_ranked_universe {
+                            recent_memory_ids
+                                .push((attr.memory.as_str().to_string(), current_turn));
+                        }
+                        outcome.render
+                    }
+                    Err(e) => {
+                        writeln!(out, "!! 记忆召回失败：{e}").map_err(io_failed)?;
+                        dio_core::turn_render::render_binding_with_memory_candidates(
+                            &kernel,
+                            &target_character,
+                            &card,
+                            inputs,
+                            Vec::new(),
+                        )
+                        .map_err(|e| AppError::Turn(e.to_string()))?
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("⚠ 语义召回不可用（{e}），降级为词法召回");
+                let outcome = retrieve_and_render(
+                    &repo,
+                    &library,
+                    &retrieval_query,
+                    &kernel,
+                    &target_character,
+                    &card,
+                    inputs,
+                )
+                .map_err(|e| AppError::Turn(e.to_string()))?;
+                outcome.render
+            }
+        };
+
+        recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
+
+        let request = ChatRequest::new(&render.rendered);
+
+        let reply = match model.reply(&request) {
+            Ok(reply) => reply,
+            Err(err) => {
+                writeln!(out, "!! {err}").map_err(io_failed)?;
+                continue;
+            }
+        };
+
+        if crate::interrupt::taken() {
+            writeln!(out, "^C  (reply discarded)").map_err(io_failed)?;
+            continue;
+        }
+
+        writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+
+        repo.append_turn(user_turn)
+            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+        recorded += 1;
+
+        let character_turn = NewTurn::new(
+            resolved.session.clone(),
+            target_character.clone(),
+            SourceType::CharacterMessage,
+            reply.text.as_str(),
+        )
+        .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
+        repo.append_turn(character_turn)
+            .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+        kernel
+            .record_turn_for(&target_character)
+            .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
+        recorded += 1;
+
+        if let Some(writer) = writer.as_ref() {
+            let scope_key = format!(
+                "{}:{}",
+                resolved.session.as_str(),
+                target_character.as_str()
+            );
+            let (failures, skipped) = circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
+
+            if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY {
+                circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
+                writeln!(
+                    out,
+                    "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
+                )
+                .map_err(io_failed)?;
+            } else {
+                let repo_clone = repo.clone();
+                let session = resolved.session.clone();
+                let character = target_character.clone();
+                let card_clone = card.clone();
+                let bg_writer = writer.clone();
+                let bg_dump = dump.clone();
+                bg_extraction = Some(std::thread::spawn(move || {
+                    let mut repo = repo_clone;
+                    let mut observer = DumpObserver::new(bg_dump);
+                    let result = crate::extract::extract_if_due(
+                        &mut repo,
+                        &session,
+                        &character,
+                        &bg_writer,
+                        &mut observer,
+                        Some(&card_clone),
+                    );
+                    (result, observer.out, observer.trouble)
+                }));
+            }
+        }
+    };
+
+    if let Some(handle) = bg_extraction {
+        let _ = handle.join();
+    }
+
+    match leaving {
+        Leaving::Quit | Leaving::EndOfInput => {}
+        Leaving::Cancelled => {
+            let plural = if recorded == 1 { "" } else { "s" };
+            writeln!(
+                out,
+                "left {} — {recorded} turn{plural} recorded",
+                resolved.session.as_str()
+            )
+            .map_err(io_failed)?;
+        }
+    }
+
+    Ok(recorded)
 }
 
 #[cfg(test)]
