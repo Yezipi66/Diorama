@@ -5,23 +5,112 @@ use std::collections::HashMap;
 use dio_core::session::position::{filter_witness_view, CharacterPosition};
 use dio_core::session::CharacterId;
 
-/// Hard ceiling: characters may respond at most this many consecutive turns
+/// Hard ceiling: characters may respond at most this many consecutive responses
 /// before the director *must* hand the conversation back to the user.
-const HARD_CAP: u32 = 8;
+const DEFAULT_HARD_CAP: u32 = 8;
 
-/// After each character turn (without user input), the probability that
-/// *another* character turn is allowed decays by this factor.
-/// Combined with the hard cap, this produces a "long tail" distribution:
-/// turns 1-2 likely, turns 3-4 possible, turns 5+ increasingly rare.
-const DECAY_FACTOR: f64 = 0.7;
+/// Decay function presets for the interaction limiter.
+///
+/// Each function maps `n` (consecutive character responses since the last user
+/// turn) to the probability that *another* character response is allowed.
+///
+/// - `n = 0`: first character response after user input (should be ≈ 1.0)
+/// - `n = 1, 2, 3, ...`: subsequent character responses (probability decays)
+///
+/// The function should be monotonically decreasing and approach 0 as n grows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecayFunction {
+    /// Geometric decay: `q^n` (default q=0.7).
+    ///
+    /// Smooth exponential falloff. Each additional character response makes
+    /// the next one 70% as likely.
+    ///
+    /// n=0: 1.00, n=1: 0.70, n=2: 0.49, n=3: 0.34, n=4: 0.24, n=5: 0.17
+    Geometric,
+
+    /// Power law (gentle): `1 / sqrt(n + 1)`.
+    ///
+    /// Slow decay. Allows more character-to-character interactions before
+    /// forcing user input. Good for ensemble casts that should banter.
+    ///
+    /// n=0: 1.00, n=1: 0.71, n=2: 0.58, n=3: 0.50, n=4: 0.45, n=5: 0.41
+    PowerLawGentle,
+
+    /// Power law (steep): `1 / (n + 1)`.
+    ///
+    /// Faster decay. Characters get fewer exchanges before the conversation
+    /// returns to the user. Good for duologues or serious scenes.
+    ///
+    /// n=0: 1.00, n=1: 0.50, n=2: 0.33, n=3: 0.25, n=4: 0.20, n=5: 0.17
+    PowerLawSteep,
+
+    /// Sigmoid step: `1 / (1 + exp((n - 3)))`.
+    ///
+    /// Stays high for the first few responses, then drops sharply around n=3.
+    /// Good for scenes where characters should exchange 2-3 lines before
+    /// returning control to the user.
+    ///
+    /// n=0: 0.95, n=1: 0.88, n=2: 0.73, n=3: 0.50, n=4: 0.27, n=5: 0.12
+    Sigmoid,
+
+    /// Linear: `max(0, 1 - 0.15 * n)`.
+    ///
+    /// Predictable linear decrease. Each response reduces probability by 15%.
+    ///
+    /// n=0: 1.00, n=1: 0.85, n=2: 0.70, n=3: 0.55, n=4: 0.40, n=5: 0.25
+    Linear,
+
+    /// Step function: 1.0 for first N responses, then 0.0.
+    ///
+    /// Allows exactly `threshold` character responses before forcing user
+    /// input. Deterministic — no randomness.
+    ///
+    /// With threshold=4: n=0..3: 1.0, n≥4: 0.0
+    Step,
+}
+
+impl DecayFunction {
+    /// Evaluate the decay function at `n` (consecutive character responses
+    /// since last user turn). Returns probability in [0, 1].
+    pub fn evaluate(&self, n: u32) -> f64 {
+        match self {
+            Self::Geometric => 0.7f64.powi(n as i32),
+            Self::PowerLawGentle => 1.0 / ((n + 1) as f64).sqrt(),
+            Self::PowerLawSteep => 1.0 / (n + 1) as f64,
+            Self::Sigmoid => 1.0 / (1.0 + ((n as f64 - 3.0).exp())),
+            Self::Linear => (1.0 - 0.15 * n as f64).max(0.0),
+            Self::Step => 1.0, // threshold handled separately
+        }
+    }
+
+    /// For Step function: evaluate with explicit threshold.
+    pub fn evaluate_with_threshold(&self, n: u32, threshold: u32) -> f64 {
+        match self {
+            Self::Step => {
+                if n < threshold {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            _ => self.evaluate(n),
+        }
+    }
+}
 
 /// Multi-character director state.
 #[derive(Debug)]
 pub struct MultiCharDirector {
     characters: Vec<CharacterId>,
     positions: HashMap<CharacterId, CharacterPosition>,
-    /// Consecutive character turns since the last user input.
-    consecutive_character_turns: u32,
+    /// Consecutive character responses since the last user turn.
+    consecutive_responses: u32,
+    /// Selected decay function for interaction limiting.
+    decay: DecayFunction,
+    /// Hard ceiling for consecutive character responses.
+    hard_cap: u32,
+    /// For Step function: the threshold.
+    step_threshold: u32,
 }
 
 impl MultiCharDirector {
@@ -30,8 +119,32 @@ impl MultiCharDirector {
         Self {
             characters,
             positions: HashMap::new(),
-            consecutive_character_turns: 0,
+            consecutive_responses: 0,
+            decay: DecayFunction::Geometric,
+            hard_cap: DEFAULT_HARD_CAP,
+            step_threshold: 4,
         }
+    }
+
+    /// Set the decay function for interaction limiting.
+    #[must_use]
+    pub fn with_decay(mut self, decay: DecayFunction) -> Self {
+        self.decay = decay;
+        self
+    }
+
+    /// Set the hard ceiling for consecutive character responses.
+    #[must_use]
+    pub fn with_hard_cap(mut self, cap: u32) -> Self {
+        self.hard_cap = cap;
+        self
+    }
+
+    /// Set the step threshold (only used with DecayFunction::Step).
+    #[must_use]
+    pub fn with_step_threshold(mut self, threshold: u32) -> Self {
+        self.step_threshold = threshold;
+        self
     }
 
     /// Set a character's current position.
@@ -51,9 +164,9 @@ impl MultiCharDirector {
     ///
     /// Decision logic (in order):
     /// 1. `@mention` → that character speaks (bypasses all checks)
-    /// 2. Hard cap (`HARD_CAP` consecutive turns) → force user input
-    /// 3. Decay probability → with probability `DECAY_FACTOR^n`, allow another
-    ///    character turn; otherwise force user input
+    /// 2. Hard cap (`hard_cap` consecutive responses) → force user input
+    /// 3. Decay probability → with probability `f(n)`, allow another
+    ///    character response; otherwise force user input
     /// 4. Round-robin → pick the next character after the last speaker
     pub fn decide_responder(
         &self,
@@ -75,39 +188,39 @@ impl MultiCharDirector {
             return Some(id);
         }
 
-        // Hard ceiling: always force user input after HARD_CAP consecutive turns
-        if self.consecutive_character_turns >= HARD_CAP {
+        // Hard ceiling: always force user input after hard_cap consecutive responses
+        if self.consecutive_responses >= self.hard_cap {
             return None;
         }
 
-        // Decay-based probability: each additional character turn makes the
-        // next one less likely. Produces a long-tail distribution where
-        // turns 1-2 are likely, turns 3-4 are possible, turns 5+ are rare.
-        if self.consecutive_character_turns > 0 {
-            let probability = DECAY_FACTOR.powi(self.consecutive_character_turns as i32);
+        // Decay-based probability: each additional character response makes the
+        // next one less likely according to the selected decay function.
+        if self.consecutive_responses > 0 {
+            let probability = self
+                .decay
+                .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
             if rng.gen::<f64>() > probability {
                 return None;
             }
         }
 
-        // Round-robin: pick the next character after the last
-        // (simplified — alternate between characters)
-        let idx = if self.consecutive_character_turns as usize >= self.characters.len() {
-            self.consecutive_character_turns as usize % self.characters.len()
+        // Round-robin: pick the next character
+        let idx = if self.consecutive_responses as usize >= self.characters.len() {
+            self.consecutive_responses as usize % self.characters.len()
         } else {
-            self.consecutive_character_turns as usize
+            self.consecutive_responses as usize
         };
         self.characters.get(idx).cloned()
     }
 
     /// Record that a character spoke (increments consecutive counter).
     pub fn record_speaker(&mut self, _character: &CharacterId) {
-        self.consecutive_character_turns += 1;
+        self.consecutive_responses += 1;
     }
 
     /// Record that the user spoke (resets consecutive counter + decay).
     pub fn record_user_input(&mut self) {
-        self.consecutive_character_turns = 0;
+        self.consecutive_responses = 0;
     }
 
     /// Filter transcript text based on witness position.
@@ -129,7 +242,10 @@ impl Clone for MultiCharDirector {
         Self {
             characters: self.characters.clone(),
             positions: self.positions.clone(),
-            consecutive_character_turns: self.consecutive_character_turns,
+            consecutive_responses: self.consecutive_responses,
+            decay: self.decay,
+            hard_cap: self.hard_cap,
+            step_threshold: self.step_threshold,
         }
     }
 }
@@ -216,6 +332,37 @@ mod tests {
             responder.is_none(),
             "Should require user input after hard cap"
         );
+    }
+
+    #[test]
+    fn decay_function_geometric() {
+        use super::DecayFunction;
+        let f = DecayFunction::Geometric;
+        assert!((f.evaluate(0) - 1.0).abs() < 0.01);
+        assert!((f.evaluate(1) - 0.7).abs() < 0.01);
+        assert!((f.evaluate(2) - 0.49).abs() < 0.01);
+        assert!((f.evaluate(3) - 0.34).abs() < 0.01);
+        assert!(f.evaluate(10) < 0.05);
+    }
+
+    #[test]
+    fn decay_function_step() {
+        use super::DecayFunction;
+        let f = DecayFunction::Step;
+        assert!((f.evaluate_with_threshold(0, 3) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(2, 3) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(3, 3) - 0.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(10, 3) - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn director_with_decay_function() {
+        let chars = vec![cid("char_00000001"), cid("char_00000002")];
+        let d = MultiCharDirector::new(chars)
+            .with_decay(DecayFunction::PowerLawGentle)
+            .with_hard_cap(12);
+        assert_eq!(d.hard_cap, 12);
+        assert_eq!(d.decay, DecayFunction::PowerLawGentle);
     }
 
     #[test]
