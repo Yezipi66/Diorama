@@ -358,6 +358,20 @@ pub struct ChatArgs {
     /// conversation window, and the user's current input — everything the chat
     /// model sees. Useful for verifying memory injection and cold start expiry.
     pub dump_chat: Option<String>,
+    /// Characters to engage in the conversation (multi-character mode).
+    ///
+    /// When provided, the conversation uses the multi-character director
+    /// instead of single-character mode.
+    pub characters: Vec<MultiCharSpec>,
+}
+
+/// Specification for a character in multi-character mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiCharSpec {
+    /// The character's ID.
+    pub character_id: CharacterId,
+    /// The character's current position in the world.
+    pub position: CharacterPosition,
 }
 
 impl ChatArgs {
@@ -376,6 +390,7 @@ impl ChatArgs {
         let mut store: Option<String> = None;
         let mut dump: Option<String> = None;
         let mut dump_chat: Option<String> = None;
+        let mut characters: Vec<MultiCharSpec> = Vec::new();
 
         let mut i = 0;
         while i < args.len() {
@@ -395,15 +410,46 @@ impl ChatArgs {
                 "--window" => window = Some(crate::value_after(args, i, "--window")?),
                 "--store" => store = Some(crate::value_after(args, i, "--store")?),
                 "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
-                "--dump-chat" => dump_chat = Some(crate::value_after(args, i, "--dump-chat")?),
-                other if other.starts_with('-') => {
-                    return Err(AppError::Usage(format!(
-                        "unknown option '{other}' for chat (try --help)"
-                    )))
+                "--dump-chat" => {
+                    dump_chat = Some(crate::value_after(args, i, "--dump-chat")?);
+                    i += 2;
+                }
+                "--characters" => {
+                    let raw = crate::value_after(args, i, "--characters")?;
+                    let mut specs = Vec::new();
+                    for spec in raw.split(',') {
+                        let spec = spec.trim();
+                        if spec.is_empty() {
+                            continue;
+                        }
+                        let parts: Vec<&str> = spec.splitn(2, '@').collect();
+                        let character_id = CharacterId::try_new(parts[0])
+                            .map_err(|e| AppError::Usage(format!("--characters: {e}")))?;
+                        let position = if parts.len() == 2 && !parts[1].is_empty() {
+                            let pos_parts: Vec<&str> = parts[1].splitn(4, ':').collect();
+                            let mut pos = CharacterPosition::new(
+                                pos_parts.first().copied().unwrap_or(""),
+                                pos_parts.get(1).copied().unwrap_or(""),
+                                pos_parts.get(2).copied().unwrap_or(""),
+                            );
+                            if let Some(d) = pos_parts.get(3) {
+                                pos = pos.with_detail(*d);
+                            }
+                            pos
+                        } else {
+                            CharacterPosition::new("", "", "")
+                        };
+                        specs.push(MultiCharSpec {
+                            character_id,
+                            position,
+                        });
+                    }
+                    characters = specs;
+                    i += 2;
                 }
                 other => {
                     return Err(AppError::Usage(format!(
-                        "unexpected argument '{other}': chat takes only flags"
+                        "unknown option '{other}' for chat (try --help)"
                     )))
                 }
             }
@@ -416,14 +462,16 @@ impl ChatArgs {
             )
         })?;
 
-        let character = character.ok_or_else(|| {
-            AppError::Usage(
-                "chat requires --character <ID>: there is no such thing as a default person"
-                    .to_owned(),
-            )
-        })?;
-        let character = CharacterId::try_new(&character)
-            .map_err(|e| AppError::Usage(format!("--character: {e}")))?;
+        let character = match character {
+            Some(c) => CharacterId::try_new(&c)
+                .map_err(|e| AppError::Usage(format!("--character: {e}")))?,
+            None if !characters.is_empty() => characters[0].character_id.clone(),
+            None => {
+                return Err(AppError::Usage(
+                    "chat requires --character <ID> or --characters <specs>".to_owned(),
+                ))
+            }
+        };
 
         let user = user.ok_or_else(|| {
             AppError::Usage(
@@ -488,6 +536,7 @@ impl ChatArgs {
             store,
             dump,
             dump_chat,
+            characters,
         })
     }
 }
@@ -699,6 +748,61 @@ where
 /// [`crate::rich_input::RichLines`]; a caller that has bytes passes
 /// [`PipedLines`] (or just calls `run_chat`).
 pub fn run_chat_source<L, W>(
+    settings: &Settings,
+    args: &ChatArgs,
+    source: &mut L,
+    out: &mut W,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+{
+    if args.characters.len() > 1 {
+        let hub: Hub = settings.build_hub()?;
+        let role = Role::chat();
+        #[cfg(feature = "llm-http")]
+        let model = hub.http_chat_model(
+            &role,
+            if settings.chat_thinking {
+                ThinkingPolicy::ProviderDefault
+            } else {
+                ThinkingPolicy::Off
+            },
+        )?;
+        #[cfg(not(feature = "llm-http"))]
+        let model = hub.meter(&role, StubChatModel::new())?;
+
+        let library = cards::CardLibrary::load_dir(&args.cards)?;
+        let mut all_cards = Vec::new();
+        for spec in &args.characters {
+            let card = library.get(&spec.character_id).ok_or_else(|| {
+                AppError::Usage(format!(
+                    "no card for {} in {}",
+                    spec.character_id, args.cards
+                ))
+            })?;
+            all_cards.push((
+                spec.character_id.clone(),
+                card.card.clone(),
+                spec.position.clone(),
+            ));
+        }
+
+        #[cfg(feature = "llm-http")]
+        let w_model = Some(hub.http_write_model(&Role::write())?);
+        #[cfg(not(feature = "llm-http"))]
+        let w_model = Some(hub.meter(&Role::write(), StubWriteModel::new())?);
+
+        return run_chat_multi_char::<L, W, _, _>(
+            args, source, out, &model, "", w_model, all_cards,
+        );
+    }
+
+    run_chat_single(settings, args, source, out)
+}
+
+/// Run single-character mode (original implementation).
+fn run_chat_single<L, W>(
     settings: &Settings,
     args: &ChatArgs,
     source: &mut L,

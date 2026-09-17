@@ -78,8 +78,8 @@ pub mod store;
 
 pub use cards::{CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
 pub use chat::{
-    run_chat, run_chat_extracting, run_chat_source, ChatArgs, Leaving, LineSource, PipedLines,
-    Spoken,
+    run_chat, run_chat_extracting, run_chat_multi_char, run_chat_source, ChatArgs, Leaving,
+    LineSource, PipedLines, Spoken,
 };
 pub use config::Settings;
 pub use dump::Dump;
