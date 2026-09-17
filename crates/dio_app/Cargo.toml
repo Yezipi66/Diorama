@@ -51,6 +51,7 @@ rustyline = { version = "14", optional = true }
 # keep out. The surface used is three items (`flag::register`,
 # `flag::register_conditional_default`, and `low_level::raise` in one test).
 signal-hook = { version = "0.3", optional = true }
+rand = "0.8"
 
 [dev-dependencies]
 # Card loading is a directory-shaped question, so its tests need real

@@ -120,7 +120,7 @@ use std::io::{BufRead, Write};
 use dio_core::axes::Annotated;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::ConversationScope;
-use dio_core::session::{CharacterId, LifecycleMode, SessionId};
+use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, TranscriptStore};
 use dio_core::window::{
     older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory,
@@ -412,7 +412,6 @@ impl ChatArgs {
                 "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
                 "--dump-chat" => {
                     dump_chat = Some(crate::value_after(args, i, "--dump-chat")?);
-                    i += 2;
                 }
                 "--characters" => {
                     let raw = crate::value_after(args, i, "--characters")?;
@@ -445,7 +444,6 @@ impl ChatArgs {
                         });
                     }
                     characters = specs;
-                    i += 2;
                 }
                 other => {
                     return Err(AppError::Usage(format!(
@@ -1511,8 +1509,11 @@ where
     let persona_name = persona.card.core.name.clone();
 
     let resolved = resolve_session(&repo, args)?;
-    let mut kernel =
-        memory::kernel_bound_to(resolved.session.as_str(), &args.character, &characters[0].1)?;
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new(resolved.session.as_str(), &mut ids);
+    kernel
+        .start()
+        .map_err(|e| AppError::Turn(format!("cannot start the session: {e}")))?;
 
     // Bind all characters
     for (id, card, position) in &characters {
@@ -1538,6 +1539,9 @@ where
         .iter()
         .map(|(id, card, _)| (id.clone(), card.core.name.clone()))
         .collect();
+
+    // RNG for director's probabilistic decisions
+    let mut rng = rand::thread_rng();
 
     writeln!(
         out,
@@ -1631,11 +1635,14 @@ where
             continue;
         }
 
+        // User spoke — reset the decay so characters can respond again
+        director.record_user_input();
+
         // Parse @mentions
         let mentions = parse_mentions(said);
 
         // Decide who responds
-        let target_character = match director.decide_responder(&mentions, &known) {
+        let target_character = match director.decide_responder(&mentions, &known, &mut rng) {
             Some(ch) => ch,
             None => {
                 writeln!(out, "…（角色互动频繁，等待用户输入）").map_err(io_failed)?;
