@@ -1014,8 +1014,10 @@ where
     .map_err(io_failed)?;
 
     let mut recorded = 0usize;
+    // ⭐ 轮次计数器：只在用户有效输入时递增（排除角色互动）
+    let mut user_turn_count: usize = 0;
     // Track recently injected memory ids for cooldown-based diversity.
-    // (memory_id, turn_injected) — turn 0 is before the loop starts.
+    // (memory_id, user_turn_injected) — turn 0 is before the loop starts.
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
@@ -1105,6 +1107,9 @@ where
             continue;
         }
 
+        // ⭐ User spoke — increment the strict turn counter (excludes interactions)
+        user_turn_count += 1;
+
         // The window is the conversation *before* this input, which is exactly
         // what `conversation.recent_context` means. Since the reversal below,
         // this input is not in the store yet either — but the read stays here
@@ -1159,7 +1164,8 @@ where
             CharacterMemoryScope::new(resolved.session.clone(), args.character.clone());
 
         // Build cooldown and penalty memory id lists from recent injection history.
-        let current_turn = recorded / 2; // Each turn has 2 records (user + character)
+        // ⭐ 使用 user_turn_count（轮次），不是 recorded/2（被互动污染）
+        let current_turn = user_turn_count;
         let cooldown_memory_ids: Vec<String> = recent_memory_ids
             .iter()
             .filter(|(_, turn)| current_turn - *turn <= cooldown_turns)
@@ -1568,6 +1574,9 @@ where
     .map_err(io_failed)?;
 
     let mut recorded = 0usize;
+    let mut user_turn_count: usize = 0;
+    // ⭐ 互动计数器：一轮内角色连续回应次数，每轮重置
+    let mut interaction_count: u32 = 0;
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
@@ -1637,6 +1646,8 @@ where
 
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
+        user_turn_count += 1;
+        interaction_count = 0;
 
         // Parse @mentions
         let mentions = parse_mentions(said);
@@ -1690,7 +1701,8 @@ where
 
         let memory_scope =
             CharacterMemoryScope::new(resolved.session.clone(), target_character.clone());
-        let current_turn = recorded / 2;
+        // ⭐ 使用 user_turn_count（轮次），不是 recorded/2（被互动污染）
+        let current_turn = user_turn_count;
         let cooldown_memory_ids: Vec<String> = recent_memory_ids
             .iter()
             .filter(|(_, turn)| current_turn - *turn <= cooldown_turns)
@@ -1793,6 +1805,7 @@ where
             .record_turn_for(&target_character)
             .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
         recorded += 1;
+        interaction_count += 1;
 
         if let Some(writer) = writer.as_ref() {
             let scope_key = format!(
