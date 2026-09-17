@@ -59,6 +59,7 @@ use dio_core::session::CharacterId;
 pub mod cards;
 pub mod chat;
 pub mod config;
+pub mod director;
 pub mod dump;
 pub mod dump_chat;
 pub mod extract;
