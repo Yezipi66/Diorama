@@ -1107,7 +1107,10 @@ where
             continue;
         }
 
-        // ⭐ User spoke — increment the strict turn counter (excludes interactions)
+        // ⭐ User spoke — tentatively increment the turn counter.
+        // If the director forces user input (circuit break), this input
+        // doesn't count as a turn — we roll back.
+        let prev_turn_count = user_turn_count;
         user_turn_count += 1;
 
         // The window is the conversation *before* this input, which is exactly
@@ -1644,6 +1647,11 @@ where
             continue;
         }
 
+        // ⭐ User spoke — tentatively increment the turn counter.
+        // If the director forces user input (circuit break), this input
+        // doesn't count as a turn — we roll back.
+        let prev_turn_count = user_turn_count;
+
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
         user_turn_count += 1;
@@ -1656,6 +1664,9 @@ where
         let target_character = match director.decide_responder(&mentions, &known, &mut rng) {
             Some(ch) => ch,
             None => {
+                // Director forced user input — this turn was rejected.
+                // Roll back the tentative counter increment.
+                user_turn_count = prev_turn_count;
                 writeln!(out, "…（角色互动频繁，等待用户输入）").map_err(io_failed)?;
                 continue;
             }
