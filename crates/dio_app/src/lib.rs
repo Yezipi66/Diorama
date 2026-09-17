@@ -69,6 +69,7 @@ pub mod extract;
 pub mod interrupt;
 pub mod judge;
 pub mod memory;
+pub mod multi_char;
 /// Terminal line editing. Present only in a `rich-input` build; a build without
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]
