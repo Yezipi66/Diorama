@@ -199,4 +199,80 @@ mod tests {
         let p = CharacterPosition::new("r", "z", "s");
         assert_eq!(p.to_string(), "r/z/s");
     }
+
+    #[test]
+    fn witness_filter_visible_when_same_scene() {
+        let a = default();
+        let b = default();
+        let text = "你好*看看四周*（挥了挥手）";
+        let filtered = filter_witness_view(text, &a, &b);
+        assert_eq!(filtered, "你好*看看四周*（挥了挥手）");
+    }
+
+    #[test]
+    fn witness_filter_hidden_when_different_scene() {
+        let a = default();
+        let b = CharacterPosition::new("other", "zone", "scene");
+        let text = "你好*看看四周*（挥了挥手）";
+        let filtered = filter_witness_view(text, &a, &b);
+        assert_eq!(filtered, "你好");
+    }
+
+    #[test]
+    fn witness_filter_hidden_when_different_zone() {
+        let a = default();
+        let b = CharacterPosition::new("realm", "other", "scene");
+        let text = "你好*看看四周*（挥了挥手）";
+        let filtered = filter_witness_view(text, &a, &b);
+        assert_eq!(filtered, "你好");
+    }
+}
+
+/// Filter text for witness visibility based on positions.
+///
+/// - Same scene (L1/L2/L3 match): full visibility, text unchanged
+/// - Different scene: remove `*...*` (environment) and `()` / `（）` (actions/expressions)
+///
+/// `speaker_pos` is the position of whoever produced the text.
+/// `observer_pos` is the position of the character receiving the text.
+pub fn filter_witness_view(text: &str, speaker_pos: &CharacterPosition, observer_pos: &CharacterPosition) -> String {
+    if speaker_pos.shares_scene(observer_pos) {
+        return text.to_string();
+    }
+
+    // Observer is in a different scene — strip visual/perceptual content
+    let mut result = String::new();
+    let mut chars = text.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => {
+                // Skip until closing *
+                while let Some(next) = chars.next() {
+                    if next == '*' {
+                        break;
+                    }
+                }
+            }
+            '(' => {
+                // Skip until closing )
+                while let Some(next) = chars.next() {
+                    if next == ')' {
+                        break;
+                    }
+                }
+            }
+            '（' => {
+                // Skip until closing ）
+                while let Some(next) = chars.next() {
+                    if next == '）' {
+                        break;
+                    }
+                }
+            }
+            _ => result.push(c),
+        }
+    }
+
+    result
 }
