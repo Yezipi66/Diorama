@@ -4,22 +4,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum HealthStatus {
-    /// Fully functional.
     Normal,
-    /// Injured but conscious — can participate in dialogue.
     Injured,
-    /// Unconscious — cannot participate.
     Unconscious,
-    /// Dead.
     Dead,
-    /// Asleep — present but cannot interact until woken.
     Sleeping,
-    /// Not in the current scene (alive but elsewhere).
     Absent,
 }
 
-/// Highest tier of the world hierarchy. Not tied to modern nations — can be
-/// fantasy realms, planets, dimensions.
+/// Highest tier of the world hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RealmId(String);
 
@@ -57,7 +50,7 @@ impl std::fmt::Display for ZoneId {
     }
 }
 
-/// Third tier: a specific scene within a zone (floor, building, room).
+/// Third tier: a specific scene within a zone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SceneId(String);
 
@@ -76,7 +69,7 @@ impl std::fmt::Display for SceneId {
     }
 }
 
-/// Fourth tier: user-custom detail ("under the bed", "behind the tapestry").
+/// Fourth tier: user-custom detail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PositionDetail(String);
 
@@ -96,10 +89,6 @@ impl std::fmt::Display for PositionDetail {
 }
 
 /// A character's current position in the world.
-///
-/// Four-tier hierarchy: Realm → Zone → Scene → Detail (user-custom).
-/// Only the first three tiers are matched for witness filtering; Detail is
-/// free-form and not used for presence checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharacterPosition {
     pub realm: RealmId,
@@ -109,7 +98,6 @@ pub struct CharacterPosition {
 }
 
 impl CharacterPosition {
-    /// Create a position without detail.
     pub fn new(
         realm: impl Into<String>,
         zone: impl Into<String>,
@@ -123,20 +111,16 @@ impl CharacterPosition {
         }
     }
 
-    /// Add a detail tier to the position.
     #[must_use]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(PositionDetail::new(detail));
         self
     }
 
-    /// Whether two positions share the same realm, zone, and scene
-    /// (close enough for full perceptual access).
     pub fn shares_scene(&self, other: &Self) -> bool {
         self.realm == other.realm && self.zone == other.zone && self.scene == other.scene
     }
 
-    /// Whether two positions share at least realm and zone.
     pub fn shares_zone(&self, other: &Self) -> bool {
         self.realm == other.realm && self.zone == other.zone
     }
@@ -150,6 +134,59 @@ impl std::fmt::Display for CharacterPosition {
         }
         Ok(())
     }
+}
+
+/// Filter text for witness visibility based on positions.
+pub fn filter_witness_view(
+    text: &str,
+    speaker_pos: &CharacterPosition,
+    observer_pos: &CharacterPosition,
+) -> String {
+    if speaker_pos.shares_scene(observer_pos) {
+        return text.to_string();
+    }
+
+    let mut result = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '*' {
+                    i += 1;
+                }
+                if i < chars.len() {
+                    i += 1; // skip closing *
+                }
+            }
+            '(' => {
+                i += 1;
+                while i < chars.len() && chars[i] != ')' {
+                    i += 1;
+                }
+                if i < chars.len() {
+                    i += 1; // skip closing )
+                }
+            }
+            '（' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '）' {
+                    i += 1;
+                }
+                if i < chars.len() {
+                    i += 1; // skip closing ）
+                }
+            }
+            c => {
+                result.push(c);
+                i += 1;
+            }
+        }
+    }
+
+    result
 }
 
 #[cfg(test)]
@@ -226,53 +263,4 @@ mod tests {
         let filtered = filter_witness_view(text, &a, &b);
         assert_eq!(filtered, "你好");
     }
-}
-
-/// Filter text for witness visibility based on positions.
-///
-/// - Same scene (L1/L2/L3 match): full visibility, text unchanged
-/// - Different scene: remove `*...*` (environment) and `()` / `（）` (actions/expressions)
-///
-/// `speaker_pos` is the position of whoever produced the text.
-/// `observer_pos` is the position of the character receiving the text.
-pub fn filter_witness_view(text: &str, speaker_pos: &CharacterPosition, observer_pos: &CharacterPosition) -> String {
-    if speaker_pos.shares_scene(observer_pos) {
-        return text.to_string();
-    }
-
-    // Observer is in a different scene — strip visual/perceptual content
-    let mut result = String::new();
-    let mut chars = text.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match c {
-            '*' => {
-                // Skip until closing *
-                while let Some(next) = chars.next() {
-                    if next == '*' {
-                        break;
-                    }
-                }
-            }
-            '(' => {
-                // Skip until closing )
-                while let Some(next) = chars.next() {
-                    if next == ')' {
-                        break;
-                    }
-                }
-            }
-            '（' => {
-                // Skip until closing ）
-                while let Some(next) = chars.next() {
-                    if next == '）' {
-                        break;
-                    }
-                }
-            }
-            _ => result.push(c),
-        }
-    }
-
-    result
 }
