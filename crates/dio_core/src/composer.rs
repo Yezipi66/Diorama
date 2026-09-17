@@ -32,6 +32,7 @@ use std::fmt;
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::runtime_input::RuntimeInput;
 use crate::scope::{ColdStartMaterial, ConversationTurn, TurnSpeaker};
+use crate::session::position::{filter_witness_view, CharacterPosition};
 
 /// Stable, collision-free ordering key mapped from the A2 §7 U-shape table.
 ///
@@ -234,14 +235,21 @@ fn push_string(
 
 /// Flatten a `RuntimeInput` into `RenderNode`s in **structural** discovery order.
 ///
-/// Inclusion rule (JI-8 / A2 §8): only nodes that carry renderable content are
-/// included. `None` optionals are skipped; present-but-empty placeholders
-/// (character_state, perception, scene, runtime) carry no content and are skipped
-/// too — empty is empty, never faked. `cold_start_projection` is included only
-/// when it lowers to non-empty text; an empty cold-start projection (the legacy
-/// `{}` form, or all-non-Text materials) is skipped so an empty cold-start node
-/// can never enter ordering/rendering.
-fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
+/// Speaker positions map (if provided) enables witness filtering: when the target
+/// character is in a different scene from a speaker, visual content (`*...*`,
+/// `()`, `（）`) is stripped from that speaker's turns.
+///
+/// # Parameters
+/// - `input`: the runtime input scope tree
+/// - `target_position`: position of the character whose prompt is being assembled
+/// - `speaker_positions`: map of character positions (for witness filtering)
+pub fn flatten_with_positions(
+    input: &RuntimeInput,
+    target_position: Option<&CharacterPosition>,
+    speaker_positions: Option<
+        &std::collections::HashMap<crate::session::ids::CharacterId, CharacterPosition>,
+    >,
+) -> Result<Vec<RenderNode>, ComposeError> {
     let mut nodes = Vec::new();
 
     // System (all four required).
@@ -336,7 +344,23 @@ fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
         if let Some(rc) = &conv.recent_context {
             for (i, turn) in rc.node.iter().enumerate() {
                 let path = format!("conversation.recent_context[{i}]");
-                push_turn(&mut nodes, 110, i, &path, turn, rc)?;
+                // Apply witness filtering if positions are provided
+                let text = if let (Some(speaker_pos), Some(target_pos)) = (
+                    match &turn.speaker {
+                        TurnSpeaker::Character { id } => speaker_positions.and_then(|m| m.get(id)),
+                        _ => None,
+                    },
+                    target_position,
+                ) {
+                    filter_witness_view(&turn.text, speaker_pos, target_pos)
+                } else {
+                    turn.text.clone()
+                };
+                let turn_filtered = ConversationTurn {
+                    speaker: turn.speaker.clone(),
+                    text,
+                };
+                push_turn(&mut nodes, 110, i, &path, &turn_filtered, rc)?;
             }
         }
         if let Some(cue) = &conv.conversation_cue {
@@ -380,7 +404,7 @@ fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
 /// *effective* (static-table) axes. Structural order — deliberately NOT the
 /// U-shape order (that is [`ordered`]).
 pub fn annotation_table(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> {
-    let nodes = flatten(input)?;
+    let nodes = flatten_with_positions(input, None, None)?;
     Ok(nodes
         .iter()
         .map(|n| format!("{} | {:?} | {:?}", n.path, n.priority, n.compressibility))
@@ -392,7 +416,7 @@ pub fn annotation_table(input: &RuntimeInput) -> Result<Vec<String>, ComposeErro
 /// Same `RuntimeInput` → same ordered list. Stable sort on `SortKey`
 /// `(slot, sub_index)`.
 pub fn ordered(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
-    let mut nodes = flatten(input)?;
+    let mut nodes = flatten_with_positions(input, None, None)?;
     nodes.sort_by_key(|n| n.sort_key);
     Ok(nodes)
 }
@@ -407,4 +431,9 @@ pub fn ordered_lines(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> 
         .iter()
         .map(|n| format!("{}.{} | {}", n.sort_key.slot, n.sort_key.sub_index, n.path))
         .collect())
+}
+
+/// Backward-compatible wrapper: flatten without witness filtering.
+pub fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
+    flatten_with_positions(input, None, None)
 }
