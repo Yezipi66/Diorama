@@ -35,6 +35,14 @@ pub struct CharacterBinding {
     pub interaction_count: u32,
 }
 
+pub fn relation_depth_to_visibility_depth(relation_depth: u32) -> u32 {
+    match relation_depth {
+        0 => 0, // Stranger: name + species + identity only
+        1 => 1, // Acquaintance: + personality
+        _ => 2, // Close: full disclosure (principles, role anchors)
+    }
+}
+
 impl CharacterBinding {
     pub fn new(character: CharacterId, mode: LifecycleMode, position: CharacterPosition) -> Self {
         let manual = if mode.is_manual() {

@@ -346,10 +346,14 @@ fn unresolved_message(reason: UnresolvedReason) -> String {
 /// - `character_state` / `perception` stay `None` and `character_memory_candidates`
 ///   stays empty (their truth lives off-card; not B4, JI-8).
 #[must_use]
-pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> ProjectionOutput {
+pub fn project_character_with_depth(
+    card: &CharacterCard,
+    runtime: &ColdStartRuntime,
+    visibility_depth: u32,
+) -> ProjectionOutput {
     let character_core = Annotated::new(
         CharacterCoreMinimal {
-            summary: core_summary(&card.core, 2),
+            summary: core_summary(&card.core, visibility_depth),
         },
         Priority::HeadP2,
         Compressibility::Low,
@@ -360,8 +364,6 @@ pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> Pr
         Some(cold) => match evaluate_cold_start(cold, runtime) {
             ColdStartDecision::Include => {
                 let text = render_cold_start_text(cold);
-                // Include already implies non-empty (layer 5), but stay defensive:
-                // never emit an empty projection.
                 if text.is_empty() {
                     None
                 } else {
@@ -392,6 +394,11 @@ pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> Pr
     };
 
     ProjectionOutput { scope, diagnostics }
+}
+
+#[must_use]
+pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> ProjectionOutput {
+    project_character_with_depth(card, runtime, 2)
 }
 
 #[cfg(test)]

@@ -40,7 +40,7 @@ pub mod recording;
 
 use std::collections::BTreeMap;
 
-pub use binding::{CharacterBinding, ColdStartFacts};
+pub use binding::{relation_depth_to_visibility_depth, CharacterBinding, ColdStartFacts};
 pub use branch::{BranchProvenance, SessionSnapshot};
 pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
 pub use ids::{
@@ -296,6 +296,11 @@ impl SessionKernel {
                 Ok(())
             }
         }
+    }
+
+    /// Get a character's relation depth (controls card visibility).
+    pub fn relation_depth(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.relation_depth)
     }
 
     /// Experimental, auditable reactivation of a retired `Manual` binding
