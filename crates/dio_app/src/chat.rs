@@ -143,7 +143,7 @@ use dio_llm::{StubChatModel, StubWriteModel};
 use crate::director::parse_mentions;
 use crate::multi_char::MultiCharDirector;
 use crate::{cards, memory, store, AppError, Settings};
-use dio_core::session::position::CharacterPosition;
+use dio_core::session::position::{CharacterPosition, HealthStatus};
 
 /// How many past turns reach the prompt when `--window` is not given.
 ///
@@ -372,6 +372,8 @@ pub struct MultiCharSpec {
     pub character_id: CharacterId,
     /// The character's current position in the world.
     pub position: CharacterPosition,
+    /// The character's current health status.
+    pub health: HealthStatus,
 }
 
 impl ChatArgs {
@@ -425,7 +427,7 @@ impl ChatArgs {
                         let character_id = CharacterId::try_new(parts[0])
                             .map_err(|e| AppError::Usage(format!("--characters: {e}")))?;
                         let position = if parts.len() == 2 && !parts[1].is_empty() {
-                            let pos_parts: Vec<&str> = parts[1].splitn(4, ':').collect();
+                            let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
                             let mut pos = CharacterPosition::new(
                                 pos_parts.first().copied().unwrap_or(""),
                                 pos_parts.get(1).copied().unwrap_or(""),
@@ -438,9 +440,29 @@ impl ChatArgs {
                         } else {
                             CharacterPosition::new("", "", "")
                         };
+                        // Optional health field (5th colon-separated value)
+                        let health = if parts.len() == 2 {
+                            let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
+                            if let Some(h) = pos_parts.get(4) {
+                                match &**h {
+                                    "正常" | "normal" => HealthStatus::Normal,
+                                    "受伤" | "injured" => HealthStatus::Injured,
+                                    "昏迷" | "unconscious" => HealthStatus::Unconscious,
+                                    "死亡" | "dead" => HealthStatus::Dead,
+                                    "睡眠" | "sleeping" => HealthStatus::Sleeping,
+                                    "缺席" | "absent" => HealthStatus::Absent,
+                                    _ => HealthStatus::Normal,
+                                }
+                            } else {
+                                HealthStatus::Normal
+                            }
+                        } else {
+                            HealthStatus::Normal
+                        };
                         specs.push(MultiCharSpec {
                             character_id,
                             position,
+                            health,
                         });
                     }
                     characters = specs;
@@ -783,6 +805,7 @@ where
                 spec.character_id.clone(),
                 card.card.clone(),
                 spec.position.clone(),
+                spec.health,
             ));
         }
 
@@ -1492,7 +1515,7 @@ pub fn run_chat_multi_char<L, W, M, X>(
     model: &M,
     base_url: &str,
     writer: Option<X>,
-    characters: Vec<(CharacterId, CharacterCard, CharacterPosition)>,
+    characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 ) -> Result<usize, AppError>
 where
     L: LineSource + ?Sized,
@@ -1522,8 +1545,9 @@ where
         .map_err(|e| AppError::Turn(format!("cannot start the session: {e}")))?;
 
     // Bind all characters
-    for (id, card, position) in &characters {
+    for (id, card, position, health) in &characters {
         let pos = position.clone();
+        let h = health.clone();
         kernel
             .bind_character(
                 id.clone(),
@@ -1534,6 +1558,10 @@ where
                 pos,
             )
             .map_err(|e| AppError::Turn(format!("cannot bind {id}: {e}")))?;
+        // Update health after binding
+        kernel
+            .set_health(id, h)
+            .map_err(|e| AppError::Turn(format!("cannot set health for {id}: {e}")))?;
     }
 
     let window = ConversationWindow::new(args.window);
@@ -1542,17 +1570,17 @@ where
     let mut director = MultiCharDirector::new(
         characters
             .iter()
-            .filter(|(id, _, _)| {
+            .filter(|(id, _, _, _)| {
                 kernel.binding(id).ok().map_or(true, |b| {
                     dio_core::session::position::is_communicative(b.health)
                 })
             })
-            .map(|(id, _, _)| id.clone())
+            .map(|(id, _, _, _)| id.clone())
             .collect(),
     );
     let known: Vec<(CharacterId, String)> = characters
         .iter()
-        .map(|(id, card, _)| (id.clone(), card.core.name.clone()))
+        .map(|(id, card, _, _)| (id.clone(), card.core.name.clone()))
         .collect();
 
     // RNG for director's probabilistic decisions
@@ -1572,7 +1600,7 @@ where
         if resolved.is_new { "  (new story)" } else { "" },
         characters
             .iter()
-            .map(|(_, c, _)| c.core.name.as_str())
+            .map(|(_, c, _, _)| c.core.name.as_str())
             .collect::<Vec<_>>()
             .join(", "),
         args.user,
@@ -1669,8 +1697,8 @@ where
 
         let card = characters
             .iter()
-            .find(|(id, _, _)| id == &target_character)
-            .map(|(_, c, _)| c.clone())
+            .find(|(id, _, _, _)| id == &target_character)
+            .map(|(_, c, _, _)| c.clone())
             .unwrap_or_else(|| characters[0].1.clone());
 
         director.record_speaker(&target_character);
@@ -1778,6 +1806,13 @@ where
         recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
         let request = ChatRequest::new(&render.rendered);
+
+        if let Some(dump_path) = &args.dump_chat {
+            let dump = crate::dump_chat::ChatDump::new(dump_path);
+            if let Err(err) = dump.write(&request) {
+                writeln!(out, "!! chat dump write failed: {err}").map_err(io_failed)?;
+            }
+        }
 
         let reply = match model.reply(&request) {
             Ok(reply) => reply,

@@ -1,0 +1,128 @@
+全部测试完成。以下是完整测试过程报告。
+完整测试过程报告
+环境信息
+项目	值
+日期	2026-09-18 21:06 CST
+工作目录	/home/surfacepro7/Project/Diorama
+二进制	./target/release/diorama (10.5MB, 构建于 20:58)
+测试卡目录	/home/surfacepro7/diorama_tests/2026-09-14_multi_char_v7/
+角色卡	画师(char_00000101), 药师(char_00000123), 渔翁(char_00000117)
+用户卡	user_00000001 (旅人)
+LLM 模式	offline stub (deterministic-echo)
+测试 1: HealthStatus D0 可见性
+目标: 验证 HealthStatus 在 visibility_depth=0 下始终可见，而 Personality/Principles/Role anchors 不可见。
+命令:
+./target/release/diorama chat \
+  --cards /home/surfacepro7/diorama_tests/2026-09-14_multi_char_v7 \
+  --characters "char_00000101@世界:长安:酒馆,char_00000123@世界:长安:酒馆" \
+  --user user_00000001 --new --dump-chat /tmp/test_health_d0.txt \
+  <<< '你好，你们好。'
+输出:
+store:      /home/surfacepro7/.diorama/memory.db
+session:    story_00000019  (new story)
+characters: 画师, 药师
+user:       user_00000001  旅人
+window:     20 turns
+> [画师] [stub] 2 条消息;最后一句用户输入是「你好，你们好。」。
+dump-chat 关键内容:
+--- character.character_core ---
+Name: 画师
+Species: 人族
+Identity: 云游各地的画师,以画笔记录世间百态,唯独画不出自己的脸。
+Health: 正常
+验证结果:
+✅ Health: 正常 可见 (D0 始终可见)
+✅ Personality 不可见 (depth ≥ 1 才显示)
+✅ Principles 不可见 (depth ≥ 2 才显示)
+✅ Role anchors 不可见 (depth ≥ 2 才显示)
+结论: core_summary_with_health() 正确实现 — HealthStatus 是 D0，不受 visibility_depth 限制。
+测试 2: 导演过滤非 communicative 角色
+目标: 验证 Dead 状态角色被排除在轮次调度之外，但 @-mention 可绕过健康过滤。
+2a. 死亡角色被过滤
+命令:
+./target/release/diorama chat \
+  --cards /home/surfacepro7/diorama_tests/2026-09-14_multi_char_v7 \
+  --characters "char_00000101@世界:长安:酒馆::死亡,char_00000123@世界:长安:酒馆" \
+  --user user_00000001 --new --dump-chat /tmp/test_director_filter.txt \
+  <<< '大家好，我想找个人聊聊天。'
+输出:
+> [药师] [stub] 2 条消息;最后一句用户输入是「大家好，我想找个人聊聊天。」。
+dump-chat 验证:
+--- character.character_core ---
+Name: 药师
+只有药师的角色卡被渲染，画师（死亡）被过滤。
+2b. @-mention 绕过健康过滤
+命令:
+./target/release/diorama chat \
+  --cards /home/surfacepro7/diorama_tests/2026-09-14_multi_char_v7 \
+  --characters "char_00000101@世界:长安:酒馆::死亡,char_00000123@世界:长安:酒馆" \
+  --user user_00000001 --new --dump-chat /tmp/test_mention_dead.txt \
+  <<< '@画师 你在吗？'
+输出:
+> [画师] [stub] 2 条消息;最后一句用户输入是「@画师 你在吗？」。
+dump-chat 验证:
+--- character.character_core ---
+Name: 画师
+验证结果:
+✅ 普通输入 → 药师回复，画师（死亡）被排除
+✅ @画师 → 画师回复，@-mention 绕过健康过滤
+结论: is_communicative() + 导演过滤 + @-mention 路由三者协同正确。
+测试 3: 端到端多角色对话回归
+目标: 验证多轮对话中轮次调度、@-mention 路由、消息累积均正常。
+命令:
+printf '你们好，我找个人问问这附近有什么好玩的。\n@药师 你有什么好推荐吗？\n@画师 你经常来这里吗？\n好的，那我们一起去喝酒。\n' | \
+./target/release/diorama chat \
+  --cards /home/surfacepro7/diorama_tests/2026-09-14_multi_char_v7 \
+  --characters "char_00000101@世界:长安:酒馆,char_00000123@世界:长安:酒馆" \
+  --user user_00000001 --new --dump-chat /tmp/test_e2e_regression.txt
+完整输出:
+session:    story_00000022  (new story)
+characters: 画师, 药师
+> [画师] [stub] 2 条消息;最后...「你们好，我找个人问问这附近有什么好玩的。」。
+> [药师] [stub] 4 条消息;最后...「@药师 你有什么好推荐吗？」。
+> [画师] [stub] 6 条消息;最后...「@画师 你经常来这里吗？」。
+> [画师] [stub] 8 条消息;最后...「好的，那我们一起去喝酒。」。
+轮次分析:
+轮次	输入	回复者	路由逻辑
+1	普通输入	画师	round-robin 初始
+2	@药师	药师	@-mention 路由
+3	@画师	画师	@-mention 路由
+4	普通输入	画师	round-robin 继续
+消息计数递增: 2 → 4 → 6 → 8 (验证多轮累积)
+dump-chat 验证:
+每轮渲染对应角色的 character_core (含 Health: 正常)
+药师和画师的摘要均包含 Health 字段
+对话历史正确累积
+验证结果:
+✅ 轮次调度正常工作 (round-robin)
+✅ @-mention 正确路由到指定角色
+✅ 消息计数正确递增
+✅ 角色卡摘要包含 Health 字段
+✅ dump-chat 正确输出每轮渲染内容
+单元测试: 34 个 E2E 验证测试
+cargo test -p dio_app --test multi_char_e2e --release -- --test-threads=1
+结果: 34 passed; 0 failed
+模块	测试数	状态
+CharacterPosition 4 层结构	2	✅
+HealthStatus 6 状态	1	✅
+CharacterBinding 扩展字段	2	✅
+filter_witness_view 视角过滤	5	✅
+visibility_depth 3 层过滤	4	✅
+relation_depth → visibility_depth 映射	1	✅
+project_character_with_depth	2	✅
+MultiCharDirector (轮次/@-mention/衰减/上限)	6	✅
+parse_mentions 提取	5	✅
+DirectorState (轮次/交互阈值)	4	✅
+SessionKernel 内存隔离	1	✅
+汇总测试	1	✅
+其他测试套件
+套件	结果	备注
+dio_core (10 tests)	✅ 全部通过	
+dio_app (排除 extraction)	✅ 全部通过	
+extraction_wire	❌ 预存失败	需要 LLM provider，offline stub 不支持
+总结
+测试	结果	关键发现
+HealthStatus D0 可见性	✅ 通过	core_summary_with_health() 正确实现，Health 始终可见
+导演过滤非 communicative	✅ 通过	is_communicative() 正确过滤，@-mention 可绕过
+端到端回归	✅ 通过	轮次/@-mention/消息累积/Health 均正常
+34 个 E2E 单元测试	✅ 全部通过	覆盖 Phase 1-2-3 所有组件

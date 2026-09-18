@@ -251,6 +251,18 @@ impl SessionKernel {
         Ok(())
     }
 
+    /// Set a character's health status. Used by the multi-character chat loop
+    /// to initialize health from CLI arguments.
+    pub fn set_health(
+        &mut self,
+        character: &CharacterId,
+        health: HealthStatus,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.health = health;
+        Ok(())
+    }
+
     /// The owning character's completed-turn count.
     pub fn completed_turns(&self, character: &CharacterId) -> SessionResult<u32> {
         self.binding(character).map(|b| b.completed_turns)
