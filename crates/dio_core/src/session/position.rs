@@ -12,6 +12,24 @@ pub enum HealthStatus {
     Absent,
 }
 
+impl std::fmt::Display for HealthStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Normal => write!(f, "正常"),
+            Self::Injured => write!(f, "受伤"),
+            Self::Unconscious => write!(f, "昏迷"),
+            Self::Dead => write!(f, "死亡"),
+            Self::Sleeping => write!(f, "沉睡"),
+            Self::Absent => write!(f, "缺席"),
+        }
+    }
+}
+
+/// Characters that can speak (not dead/unconscious/sleeping/absent).
+pub fn is_communicative(health: HealthStatus) -> bool {
+    matches!(health, HealthStatus::Normal | HealthStatus::Injured)
+}
+
 /// Highest tier of the world hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RealmId(String);
@@ -31,7 +49,6 @@ impl std::fmt::Display for RealmId {
     }
 }
 
-/// Second tier: a city/town/dungeon/major landmark within a realm.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ZoneId(String);
 
@@ -50,7 +67,6 @@ impl std::fmt::Display for ZoneId {
     }
 }
 
-/// Third tier: a specific scene within a zone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SceneId(String);
 
@@ -69,7 +85,6 @@ impl std::fmt::Display for SceneId {
     }
 }
 
-/// Fourth tier: user-custom detail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PositionDetail(String);
 
@@ -88,7 +103,6 @@ impl std::fmt::Display for PositionDetail {
     }
 }
 
-/// A character's current position in the world.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharacterPosition {
     pub realm: RealmId,
@@ -136,7 +150,6 @@ impl std::fmt::Display for CharacterPosition {
     }
 }
 
-/// Filter text for witness visibility based on positions.
 pub fn filter_witness_view(
     text: &str,
     speaker_pos: &CharacterPosition,
@@ -158,7 +171,7 @@ pub fn filter_witness_view(
                     i += 1;
                 }
                 if i < chars.len() {
-                    i += 1; // skip closing *
+                    i += 1;
                 }
             }
             '(' => {
@@ -167,7 +180,7 @@ pub fn filter_witness_view(
                     i += 1;
                 }
                 if i < chars.len() {
-                    i += 1; // skip closing )
+                    i += 1;
                 }
             }
             '（' => {
@@ -176,7 +189,7 @@ pub fn filter_witness_view(
                     i += 1;
                 }
                 if i < chars.len() {
-                    i += 1; // skip closing ）
+                    i += 1;
                 }
             }
             c => {
@@ -235,6 +248,23 @@ mod tests {
     fn display_without_detail() {
         let p = CharacterPosition::new("r", "z", "s");
         assert_eq!(p.to_string(), "r/z/s");
+    }
+
+    #[test]
+    fn health_status_display() {
+        assert_eq!(format!("{}", HealthStatus::Normal), "正常");
+        assert_eq!(format!("{}", HealthStatus::Injured), "受伤");
+        assert_eq!(format!("{}", HealthStatus::Dead), "死亡");
+    }
+
+    #[test]
+    fn is_communicative_filters_correctly() {
+        assert!(is_communicative(HealthStatus::Normal));
+        assert!(is_communicative(HealthStatus::Injured));
+        assert!(!is_communicative(HealthStatus::Unconscious));
+        assert!(!is_communicative(HealthStatus::Dead));
+        assert!(!is_communicative(HealthStatus::Sleeping));
+        assert!(!is_communicative(HealthStatus::Absent));
     }
 
     #[test]

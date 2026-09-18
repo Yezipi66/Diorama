@@ -126,6 +126,18 @@ impl MultiCharDirector {
         }
     }
 
+    /// Remove a character from rotation (e.g., Dead/Unconscious/Sleeping/Absent).
+    pub fn remove_character(&mut self, character: &CharacterId) {
+        self.characters.retain(|c| c != character);
+    }
+
+    /// Re-add a character to rotation (e.g., recovered from injury).
+    pub fn add_character(&mut self, character: CharacterId) {
+        if !self.characters.contains(&character) {
+            self.characters.push(character);
+        }
+    }
+
     /// Set the decay function for interaction limiting.
     #[must_use]
     pub fn with_decay(mut self, decay: DecayFunction) -> Self {

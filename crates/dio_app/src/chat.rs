@@ -1107,10 +1107,7 @@ where
             continue;
         }
 
-        // ⭐ User spoke — tentatively increment the turn counter.
-        // If the director forces user input (circuit break), this input
-        // doesn't count as a turn — we roll back.
-        let prev_turn_count = user_turn_count;
+        // ⭐ User spoke — increment the strict turn counter
         user_turn_count += 1;
 
         // The window is the conversation *before* this input, which is exactly
@@ -1542,8 +1539,17 @@ where
     let window = ConversationWindow::new(args.window);
     let dump = args.dump.as_deref().map(crate::dump::Dump::new);
 
-    let mut director =
-        MultiCharDirector::new(characters.iter().map(|(id, _, _)| id.clone()).collect());
+    let mut director = MultiCharDirector::new(
+        characters
+            .iter()
+            .filter(|(id, _, _)| {
+                kernel.binding(id).ok().map_or(true, |b| {
+                    dio_core::session::position::is_communicative(b.health)
+                })
+            })
+            .map(|(id, _, _)| id.clone())
+            .collect(),
+    );
     let known: Vec<(CharacterId, String)> = characters
         .iter()
         .map(|(id, card, _)| (id.clone(), card.core.name.clone()))
@@ -1578,8 +1584,6 @@ where
 
     let mut recorded = 0usize;
     let mut user_turn_count: usize = 0;
-    // ⭐ 互动计数器：一轮内角色连续回应次数，每轮重置
-    let mut interaction_count: u32 = 0;
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
@@ -1647,15 +1651,9 @@ where
             continue;
         }
 
-        // ⭐ User spoke — tentatively increment the turn counter.
-        // If the director forces user input (circuit break), this input
-        // doesn't count as a turn — we roll back.
-        let prev_turn_count = user_turn_count;
-
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
         user_turn_count += 1;
-        interaction_count = 0;
 
         // Parse @mentions
         let mentions = parse_mentions(said);
@@ -1664,9 +1662,6 @@ where
         let target_character = match director.decide_responder(&mentions, &known, &mut rng) {
             Some(ch) => ch,
             None => {
-                // Director forced user input — this turn was rejected.
-                // Roll back the tentative counter increment.
-                user_turn_count = prev_turn_count;
                 writeln!(out, "…（角色互动频繁，等待用户输入）").map_err(io_failed)?;
                 continue;
             }
@@ -1816,7 +1811,6 @@ where
             .record_turn_for(&target_character)
             .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
         recorded += 1;
-        interaction_count += 1;
 
         if let Some(writer) = writer.as_ref() {
             let scope_key = format!(

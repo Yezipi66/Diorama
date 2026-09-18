@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::character_card::{CharacterCard, CharacterCore, ColdStart, ExpiryPolicy};
 use crate::scope::{CharacterCoreMinimal, CharacterScope, ColdStartProjection};
+use crate::session::HealthStatus;
 
 /// Live manual-lifecycle state — meaningful **only** under the `Manual` mode
 /// ([`ColdStartRuntime::Manual`]).
@@ -181,10 +182,24 @@ pub struct ProjectionOutput {
 #[must_use]
 #[allow(clippy::vec_init_then_push)] // fixed label list; readability over vec! macro
 pub fn core_summary(core: &CharacterCore, visibility_depth: u32) -> String {
+    core_summary_with_health(core, visibility_depth, None)
+}
+
+/// Render core summary with optional health override (D0 — always visible).
+/// When `health` is provided, it is shown regardless of visibility_depth.
+pub fn core_summary_with_health(
+    core: &CharacterCore,
+    visibility_depth: u32,
+    health: Option<&HealthStatus>,
+) -> String {
     let mut lines = Vec::new();
     lines.push(format!("Name: {}", core.name));
     lines.push(format!("Species: {}", core.species));
     lines.push(format!("Identity: {}", core.core_identity));
+    // ⭐ HealthStatus is D0 — always visible (may be feigned via MCP对抗 later)
+    if let Some(h) = health {
+        lines.push(format!("Health: {}", h));
+    }
     if visibility_depth >= 1 && !core.core_personality.is_empty() {
         lines.push(format!("Personality: {}", core.core_personality.join(", ")));
     }
@@ -351,9 +366,27 @@ pub fn project_character_with_depth(
     runtime: &ColdStartRuntime,
     visibility_depth: u32,
 ) -> ProjectionOutput {
+    project_character_full(card, runtime, visibility_depth, None)
+}
+
+pub fn project_character_with_depth_and_health(
+    card: &CharacterCard,
+    runtime: &ColdStartRuntime,
+    visibility_depth: u32,
+    health: Option<&HealthStatus>,
+) -> ProjectionOutput {
+    project_character_full(card, runtime, visibility_depth, health)
+}
+
+fn project_character_full(
+    card: &CharacterCard,
+    runtime: &ColdStartRuntime,
+    visibility_depth: u32,
+    health: Option<&HealthStatus>,
+) -> ProjectionOutput {
     let character_core = Annotated::new(
         CharacterCoreMinimal {
-            summary: core_summary(&card.core, visibility_depth),
+            summary: core_summary_with_health(&card.core, visibility_depth, health),
         },
         Priority::HeadP2,
         Compressibility::Low,

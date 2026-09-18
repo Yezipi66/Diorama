@@ -376,7 +376,8 @@ impl SessionKernel {
         })
     }
 
-    fn binding(&self, character: &CharacterId) -> SessionResult<&CharacterBinding> {
+    /// Get a character's binding (for turn_render).
+    pub fn binding(&self, character: &CharacterId) -> SessionResult<&CharacterBinding> {
         match self.bindings.get(character) {
             Some(b) => Ok(b),
             None => Err(SessionError::CharacterNotBound {
