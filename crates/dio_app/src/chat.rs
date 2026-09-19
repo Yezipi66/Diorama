@@ -1722,6 +1722,89 @@ where
         if said == QUIT_COMMAND {
             break Leaving::Quit;
         }
+
+        // Director commands (multi-char mode only)
+        if characters.len() > 1 {
+            if said == "/status" {
+                writeln!(out, "=== 角色状态 ===").map_err(io_failed)?;
+                for (id, card, _, _) in &characters {
+                    let pos = kernel.position(id).ok();
+                    let health = kernel.health(id).ok();
+                    writeln!(
+                        out,
+                        "{} ({}) | 位置: {} | 状态: {}",
+                        card.core.name,
+                        id,
+                        pos.map(|p| format!("{}:{}:{}", p.realm, p.zone, p.scene))
+                            .unwrap_or_else(|| "未知".into()),
+                        health
+                            .map(|h| h.to_string())
+                            .unwrap_or_else(|| "未知".into()),
+                    )
+                    .map_err(io_failed)?;
+                }
+                continue;
+            }
+
+            if let Some(rest) = said.strip_prefix("/move ") {
+                let parts: Vec<&str> = rest.splitn(2, ' ').collect();
+                if parts.len() == 2 {
+                    if let Ok(target) = CharacterId::try_new(parts[0]) {
+                        let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
+                        let mut pos = CharacterPosition::new(
+                            pos_parts.first().copied().unwrap_or(""),
+                            pos_parts.get(1).copied().unwrap_or(""),
+                            pos_parts.get(2).copied().unwrap_or(""),
+                        );
+                        if let Some(d) = pos_parts.get(3) {
+                            pos = pos.with_detail(*d);
+                        }
+                        kernel
+                            .set_position(&target, pos)
+                            .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
+                        writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
+                    } else {
+                        writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+                    }
+                } else {
+                    writeln!(out, "⚠ 用法: /move <角色ID> <realm:zone:scene:detail>")
+                        .map_err(io_failed)?;
+                }
+                continue;
+            }
+
+            if let Some(rest) = said.strip_prefix("/heal ") {
+                let parts: Vec<&str> = rest.splitn(2, ' ').collect();
+                if parts.len() == 2 {
+                    if let Ok(target) = CharacterId::try_new(parts[0]) {
+                        let health = match &*parts[1].to_lowercase() {
+                            "正常" | "normal" => HealthStatus::Normal,
+                            "受伤" | "injured" => HealthStatus::Injured,
+                            "昏迷" | "unconscious" => HealthStatus::Unconscious,
+                            "死亡" | "dead" => HealthStatus::Dead,
+                            "沉睡" | "sleeping" => HealthStatus::Sleeping,
+                            "缺席" | "absent" => HealthStatus::Absent,
+                            _ => {
+                                writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
+                                    .map_err(io_failed)?;
+                                continue;
+                            }
+                        };
+                        kernel
+                            .set_health(&target, health)
+                            .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
+                        writeln!(out, "→ {} 状态已更新为 {}", parts[0], health)
+                            .map_err(io_failed)?;
+                    } else {
+                        writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+                    }
+                } else {
+                    writeln!(out, "⚠ 用法: /heal <角色ID> <状态>").map_err(io_failed)?;
+                }
+                continue;
+            }
+        }
+
         if said.is_empty() {
             continue;
         }

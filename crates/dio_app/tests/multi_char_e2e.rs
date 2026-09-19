@@ -781,3 +781,90 @@ fn e2e_summary_all_components() {
     assert_eq!(kernel.completed_turns(&cid("char_00000001")).unwrap(), 1);
     assert_eq!(kernel.completed_turns(&cid("char_00000002")).unwrap(), 0);
 }
+
+#[test]
+fn session_kernel_set_position_updates_binding() {
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("test", &mut ids);
+    kernel.start().unwrap();
+    kernel
+        .bind_character(
+            cid("char_00000001"),
+            LifecycleMode::Manual,
+            position("Earth", "Paris", "Cafe"),
+        )
+        .unwrap();
+
+    // Update position
+    kernel
+        .set_position(
+            &cid("char_00000001"),
+            position("Earth", "London", "Station"),
+        )
+        .unwrap();
+
+    let pos = kernel.position(&cid("char_00000001")).unwrap();
+    assert_eq!(pos.realm.as_str(), "Earth");
+    assert_eq!(pos.zone.as_str(), "London");
+    assert_eq!(pos.scene.as_str(), "Station");
+}
+
+#[test]
+fn session_kernel_set_health_updates_binding() {
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("test", &mut ids);
+    kernel.start().unwrap();
+    kernel
+        .bind_character(
+            cid("char_00000001"),
+            LifecycleMode::Manual,
+            position("Earth", "Paris", "Cafe"),
+        )
+        .unwrap();
+
+    assert_eq!(
+        kernel.health(&cid("char_00000001")).unwrap(),
+        HealthStatus::Normal
+    );
+
+    kernel
+        .set_health(&cid("char_00000001"), HealthStatus::Dead)
+        .unwrap();
+
+    assert_eq!(
+        kernel.health(&cid("char_00000001")).unwrap(),
+        HealthStatus::Dead
+    );
+}
+
+#[test]
+fn session_kernel_character_positions_returns_all() {
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("test", &mut ids);
+    kernel.start().unwrap();
+    kernel
+        .bind_character(
+            cid("char_00000001"),
+            LifecycleMode::Manual,
+            position("Earth", "Paris", "Cafe"),
+        )
+        .unwrap();
+    kernel
+        .bind_character(
+            cid("char_00000002"),
+            LifecycleMode::Manual,
+            position("Earth", "London", "Station"),
+        )
+        .unwrap();
+
+    let positions = kernel.character_positions();
+    assert_eq!(positions.len(), 2);
+    assert_eq!(
+        positions.get(&cid("char_00000001")).unwrap().zone.as_str(),
+        "Paris"
+    );
+    assert_eq!(
+        positions.get(&cid("char_00000002")).unwrap().zone.as_str(),
+        "London"
+    );
+}

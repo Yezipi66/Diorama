@@ -263,6 +263,36 @@ impl SessionKernel {
         Ok(())
     }
 
+    /// Set a character's position. Used by the multi-character chat loop
+    /// to update position dynamically (e.g., via /move command).
+    pub fn set_position(
+        &mut self,
+        character: &CharacterId,
+        position: CharacterPosition,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.position = position;
+        Ok(())
+    }
+
+    /// Get a character's position.
+    pub fn position(&self, character: &CharacterId) -> SessionResult<CharacterPosition> {
+        self.binding(character).map(|b| b.position.clone())
+    }
+
+    /// Get a character's health.
+    pub fn health(&self, character: &CharacterId) -> SessionResult<HealthStatus> {
+        self.binding(character).map(|b| b.health)
+    }
+
+    /// Get all character positions as a HashMap (for composer witness filtering).
+    pub fn character_positions(&self) -> std::collections::HashMap<CharacterId, CharacterPosition> {
+        self.bindings
+            .iter()
+            .map(|(id, b)| (id.clone(), b.position.clone()))
+            .collect()
+    }
+
     /// The owning character's completed-turn count.
     pub fn completed_turns(&self, character: &CharacterId) -> SessionResult<u32> {
         self.binding(character).map(|b| b.completed_turns)
