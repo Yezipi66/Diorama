@@ -120,7 +120,6 @@ use std::io::{BufRead, Write};
 use dio_core::axes::Annotated;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
-use dio_core::session::position::filter_witness_view;
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, TranscriptStore};
 use dio_core::window::{
@@ -144,7 +143,7 @@ use dio_llm::{StubChatModel, StubWriteModel};
 use crate::director::parse_mentions;
 use crate::multi_char::MultiCharDirector;
 use crate::{cards, memory, store, AppError, Settings};
-use dio_core::session::position::{CharacterPosition, HealthStatus};
+use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
 
 /// How many past turns reach the prompt when `--window` is not given.
 ///
@@ -815,8 +814,33 @@ where
         #[cfg(not(feature = "llm-http"))]
         let w_model = Some(hub.meter(&Role::write(), StubWriteModel::new())?);
 
+        // ⭐ Phase 3: Director LLM is required for multi-character mode
+        #[cfg(feature = "llm-http")]
+        let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> =
+            if settings.director_endpoint.is_some() && settings.director_model.is_some() {
+                match settings.build_hub() {
+                    Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
+                        Ok(metered) => Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered))),
+                        Err(_) => {
+                            writeln!(out, "⚠ 导演 LLM 不可用，回退到 round-robin 模式")
+                                .map_err(io_failed)?;
+                            None
+                        }
+                    },
+                    Err(e) => {
+                        writeln!(out, "⚠ 无法构建导演 Hub: {e}，回退到 round-robin 模式")
+                            .map_err(io_failed)?;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+        #[cfg(not(feature = "llm-http"))]
+        let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> = None;
+
         return run_chat_multi_char::<L, W, _, _>(
-            args, settings, source, out, &model, "", w_model, all_cards,
+            args, settings, source, out, &model, "", w_model, director_llm, all_cards,
         );
     }
 
@@ -1519,6 +1543,7 @@ pub fn run_chat_multi_char<L, W, M, X>(
     model: &M,
     base_url: &str,
     writer: Option<X>,
+    director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
     characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 ) -> Result<usize, AppError>
 where
@@ -1590,31 +1615,8 @@ where
     // RNG for director's probabilistic decisions
     let mut rng = rand::thread_rng();
 
-    // Build director LLM if configured (via [director] section in keys.toml or env)
-    #[cfg(feature = "llm-http")]
-    let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> =
-        if settings.director_endpoint.is_some() && settings.director_model.is_some() {
-            match settings.build_hub() {
-                Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
-                    Ok(metered) => Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered))),
-                    Err(_) => {
-                        writeln!(out, "⚠ 导演 LLM 不可用，回退到 round-robin 模式")
-                            .map_err(io_failed)?;
-                        None
-                    }
-                },
-                Err(e) => {
-                    writeln!(out, "⚠ 无法构建导演 Hub: {e}，回退到 round-robin 模式")
-                        .map_err(io_failed)?;
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-    #[cfg(not(feature = "llm-http"))]
-    let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> = None;
+    // Director LLM was passed in from caller
+    // (built in run_chat_source to avoid duplicate construction)
 
     writeln!(
         out,
@@ -1648,6 +1650,8 @@ where
 
     let mut recorded = 0usize;
     let mut user_turn_count: usize = 0;
+    let mut interaction_count: u32 = 0;
+    let mut participating: std::collections::HashSet<CharacterId> = std::collections::HashSet::new();
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
@@ -1808,72 +1812,73 @@ where
         director.record_user_input();
         user_turn_count += 1;
 
-        // Parse @mentions
-        let mentions = parse_mentions(said);
+        // ⭐ Inner director loop: multiple characters can respond per user input
+        //    Architecture: User input → Director → Chat LLM → Director → Chat LLM → ... → back to user
+        loop {
+            // Parse @mentions (only relevant for first iteration)
+            let mentions = parse_mentions(said);
 
-        // Decide who responds: @-mention → director_llm → round-robin
-        let target_character: Option<CharacterId> = if !mentions.is_empty() {
-            // @-mention always takes precedence
-            director.decide_responder(&mentions, &known, &mut rng)
-        } else if let Some(llm) = director_llm.as_ref() {
-            // Try director LLM — fall back to round-robin on failure
-            let candidates: Vec<_> = characters
-                .iter()
-                .filter(|(id, _, _, _)| {
-                    kernel.binding(id).ok().map_or(true, |b| {
-                        dio_core::session::position::is_communicative(b.health)
+            // Decide who responds: @-mention → director_llm → round-robin
+            let target_character: Option<CharacterId> = if !mentions.is_empty() {
+                // @-mention always takes precedence
+                director.decide_responder(&mentions, &known, &mut rng)
+            } else if let Some(llm) = director_llm.as_ref() {
+                // Try director LLM — fall back to round-robin on failure
+                let candidates: Vec<_> = characters
+                    .iter()
+                    .filter(|(id, _, _, _)| {
+                        kernel.binding(id).ok().map_or(true, |b| {
+                            dio_core::session::position::is_communicative(b.health)
+                        })
                     })
-                })
-                .map(|(id, card, _, health)| {
-                    let depth = kernel.relation_depth(id).ok().unwrap_or(0);
-                    (id.clone(), card.clone(), *health, depth)
-                })
-                .collect();
-            let recent_turns: Vec<String> = repo
-                .recent_turns(&resolved.session, 5)
-                .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?
-                .iter()
-                .map(|t| format!("{}: {}", t.speaker, t.body))
-                .collect();
-            match llm.decide(&candidates, &recent_turns, said) {
-                Ok(id) => Some(id),
-                Err(_) => {
-                    writeln!(out, "⚠ 导演 LLM 失败，回退到 round-robin").map_err(io_failed)?;
-                    director.decide_responder(&[], &known, &mut rng)
+                    .map(|(id, card, _, health)| {
+                        let depth = kernel.relation_depth(id).ok().unwrap_or(0);
+                        (id.clone(), card.clone(), *health, depth)
+                    })
+                    .collect();
+                let recent_turns: Vec<String> = repo
+                    .recent_turns(&resolved.session, 5)
+                    .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?
+                    .iter()
+                    .map(|t| format!("{}: {}", t.speaker, t.body))
+                    .collect();
+                match llm.decide(&candidates, &recent_turns, said) {
+                    Ok(id) => Some(id),
+                    Err(_) => {
+                        writeln!(out, "⚠ 导演 LLM 失败，回退到 round-robin").map_err(io_failed)?;
+                        director.decide_responder(&[], &known, &mut rng)
+                    }
                 }
-            }
-        } else {
-            // No director LLM — use rule-based round-robin
-            director.decide_responder(&[], &known, &mut rng)
-        };
+            } else {
+                // No director LLM — use rule-based round-robin
+                director.decide_responder(&[], &known, &mut rng)
+            };
 
-        let target_character = match target_character {
-            Some(ch) => ch,
-            None => {
-                writeln!(out, "…（角色互动频繁，等待用户输入）").map_err(io_failed)?;
-                continue;
-            }
-        };
+            let target_character = match target_character {
+                Some(ch) => ch,
+                None => {
+                    // Decay triggered or hard cap — back to user input
+                    break;
+                }
+            };
 
-        let card = characters
-            .iter()
-            .find(|(id, _, _, _)| id == &target_character)
-            .map(|(_, c, _, _)| c.clone())
-            .unwrap_or_else(|| characters[0].1.clone());
-
-        director.record_speaker(&target_character);
-
-        let history = windowed_history(&repo, &resolved.session, window)
-            .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
-
-        // ⭐ 视角过滤：每个角色只能看到同场其他角色的对话
-        // （不同场景时，括号/斜体内容被移除）
-        let history = WindowedHistory {
-            turns: history
-                .turns
+            let card = characters
                 .iter()
-                .map(|turn| {
-                    match &turn.speaker {
+                .find(|(id, _, _, _)| id == &target_character)
+                .map(|(_, c, _, _)| c.clone())
+                .unwrap_or_else(|| characters[0].1.clone());
+
+            director.record_speaker(&target_character);
+
+            let history = windowed_history(&repo, &resolved.session, window)
+                .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
+
+            // ⭐ 视角过滤：每个角色只能看到同场其他角色的对话
+            let history = WindowedHistory {
+                turns: history
+                    .turns
+                    .iter()
+                    .map(|turn| match &turn.speaker {
                         TurnSpeaker::User => turn.clone(),
                         TurnSpeaker::Character { id } => {
                             let sp = kernel.character_positions().get(id).cloned();
@@ -1889,190 +1894,241 @@ where
                                 _ => turn.clone(),
                             }
                         }
-                    }
-                })
-                .collect(),
-            ..history
-        };
+                    })
+                    .collect(),
+                ..history
+            };
 
-        let history = if let Some(writer) = writer.as_ref() {
-            if history.more_before && history.summary.is_none() {
-                let before_seq = history.first_seq.unwrap_or(0);
-                match older_turns_for_summary(&repo, &resolved.session, before_seq, 20) {
-                    Ok(older_turns) => {
-                        let summary = writer.summarize(&older_turns).ok();
-                        WindowedHistory { summary, ..history }
+            let history = if let Some(writer) = writer.as_ref() {
+                if history.more_before && history.summary.is_none() {
+                    let before_seq = history.first_seq.unwrap_or(0);
+                    match older_turns_for_summary(&repo, &resolved.session, before_seq, 20) {
+                        Ok(older_turns) => {
+                            let summary = writer.summarize(&older_turns).ok();
+                            WindowedHistory { summary, ..history }
+                        }
+                        Err(_) => history,
                     }
-                    Err(_) => history,
+                } else {
+                    history
                 }
             } else {
                 history
-            }
-        } else {
-            history
-        };
+            };
 
-        let user_turn = NewTurn::new(
-            resolved.session.clone(),
-            args.user.clone(),
-            SourceType::UserMessage,
-            said,
-        )
-        .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+            let user_turn = NewTurn::new(
+                resolved.session.clone(),
+                args.user.clone(),
+                SourceType::UserMessage,
+                said,
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
 
-        let inputs = turn_inputs(&card, said, &history)?;
+            let inputs = turn_inputs(&card, said, &history)?;
 
-        let memory_scope =
-            CharacterMemoryScope::new(resolved.session.clone(), target_character.clone());
-        // ⭐ 使用 user_turn_count（轮次），不是 recorded/2（被互动污染）
-        let current_turn = user_turn_count;
-        let cooldown_memory_ids: Vec<String> = recent_memory_ids
-            .iter()
-            .filter(|(_, turn)| current_turn - *turn <= cooldown_turns)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let penalty_memory_ids: Vec<String> = recent_memory_ids
-            .iter()
-            .filter(|(_, turn)| {
-                let age = current_turn - *turn;
-                age > cooldown_turns && age <= penalty_turns
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+            let memory_scope =
+                CharacterMemoryScope::new(resolved.session.clone(), target_character.clone());
+            let current_turn = user_turn_count;
+            let cooldown_memory_ids: Vec<String> = recent_memory_ids
+                .iter()
+                .filter(|(_, turn)| current_turn - *turn <= cooldown_turns)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let penalty_memory_ids: Vec<String> = recent_memory_ids
+                .iter()
+                .filter(|(_, turn)| {
+                    let age = current_turn - *turn;
+                    age > cooldown_turns && age <= penalty_turns
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
 
-        let retrieval_query =
-            RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
+            let retrieval_query =
+                RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
 
-        let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
-        let render = match embedding {
-            Ok(e5) => {
-                let alpha_outcome = dio_retrieval::semantic::orchestrate::retrieve_and_render_alpha(
-                    &repo,
-                    e5,
-                    &retrieval_query,
-                    &kernel,
-                    &target_character,
-                    &card,
-                    inputs.clone(),
-                );
-                match alpha_outcome {
-                    Ok(outcome) => {
-                        for attr in &outcome.semantic_ranked_universe {
-                            recent_memory_ids
-                                .push((attr.memory.as_str().to_string(), current_turn));
+            let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
+            let render = match embedding {
+                Ok(e5) => {
+                    let alpha_outcome = dio_retrieval::semantic::orchestrate::retrieve_and_render_alpha(
+                        &repo,
+                        e5,
+                        &retrieval_query,
+                        &kernel,
+                        &target_character,
+                        &card,
+                        inputs.clone(),
+                    );
+                    match alpha_outcome {
+                        Ok(outcome) => {
+                            for attr in &outcome.semantic_ranked_universe {
+                                recent_memory_ids
+                                    .push((attr.memory.as_str().to_string(), current_turn));
+                            }
+                            outcome.render
                         }
-                        outcome.render
-                    }
-                    Err(e) => {
-                        writeln!(out, "!! 记忆召回失败：{e}").map_err(io_failed)?;
-                        dio_core::turn_render::render_binding_with_memory_candidates(
-                            &kernel,
-                            &target_character,
-                            &card,
-                            inputs,
-                            Vec::new(),
-                        )
-                        .map_err(|e| AppError::Turn(e.to_string()))?
+                        Err(e) => {
+                            writeln!(out, "!! 记忆召回失败：{e}").map_err(io_failed)?;
+                            dio_core::turn_render::render_binding_with_memory_candidates(
+                                &kernel,
+                                &target_character,
+                                &card,
+                                inputs,
+                                Vec::new(),
+                            )
+                            .map_err(|e| AppError::Turn(e.to_string()))?
+                        }
                     }
                 }
+                Err(e) => {
+                    eprintln!("⚠ 语义召回不可用（{e}），降级为词法召回");
+                    let outcome = retrieve_and_render(
+                        &repo,
+                        &library,
+                        &retrieval_query,
+                        &kernel,
+                        &target_character,
+                        &card,
+                        inputs,
+                    )
+                    .map_err(|e| AppError::Turn(e.to_string()))?;
+                    outcome.render
+                }
+            };
+
+            recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
+
+            let request = ChatRequest::new(&render.rendered);
+
+            if let Some(dump_path) = &args.dump_chat {
+                let dump = crate::dump_chat::ChatDump::new(dump_path);
+                if let Err(err) = dump.write(&request) {
+                    writeln!(out, "!! chat dump write failed: {err}").map_err(io_failed)?;
+                }
             }
-            Err(e) => {
-                eprintln!("⚠ 语义召回不可用（{e}），降级为词法召回");
-                let outcome = retrieve_and_render(
-                    &repo,
-                    &library,
-                    &retrieval_query,
-                    &kernel,
-                    &target_character,
-                    &card,
-                    inputs,
-                )
-                .map_err(|e| AppError::Turn(e.to_string()))?;
-                outcome.render
-            }
-        };
 
-        recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
+            let reply = match model.reply(&request) {
+                Ok(reply) => reply,
+                Err(err) => {
+                    writeln!(out, "!! {err}").map_err(io_failed)?;
+                    continue;
+                }
+            };
 
-        let request = ChatRequest::new(&render.rendered);
-
-        if let Some(dump_path) = &args.dump_chat {
-            let dump = crate::dump_chat::ChatDump::new(dump_path);
-            if let Err(err) = dump.write(&request) {
-                writeln!(out, "!! chat dump write failed: {err}").map_err(io_failed)?;
-            }
-        }
-
-        let reply = match model.reply(&request) {
-            Ok(reply) => reply,
-            Err(err) => {
-                writeln!(out, "!! {err}").map_err(io_failed)?;
+            if crate::interrupt::taken() {
+                writeln!(out, "^C  (reply discarded)").map_err(io_failed)?;
                 continue;
             }
-        };
 
-        if crate::interrupt::taken() {
-            writeln!(out, "^C  (reply discarded)").map_err(io_failed)?;
-            continue;
-        }
+            writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
 
-        writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+            repo.append_turn(user_turn)
+                .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+            recorded += 1;
 
-        repo.append_turn(user_turn)
-            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
-        recorded += 1;
+            let character_turn = NewTurn::new(
+                resolved.session.clone(),
+                target_character.clone(),
+                SourceType::CharacterMessage,
+                reply.text.as_str(),
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
+            repo.append_turn(character_turn)
+                .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            kernel
+                .record_turn_for(&target_character)
+                .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
+            recorded += 1;
 
-        let character_turn = NewTurn::new(
-            resolved.session.clone(),
-            target_character.clone(),
-            SourceType::CharacterMessage,
-            reply.text.as_str(),
-        )
-        .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
-        repo.append_turn(character_turn)
-            .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
-        kernel
-            .record_turn_for(&target_character)
-            .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
-        recorded += 1;
+            // ⭐ Phase 2: Track participation for dual-trigger write
+            interaction_count += 1;
+            participating.insert(target_character.clone());
 
-        if let Some(writer) = writer.as_ref() {
-            let scope_key = format!(
-                "{}:{}",
-                resolved.session.as_str(),
-                target_character.as_str()
-            );
-            let (failures, skipped) = circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
+            // ⭐ Dual-trigger: every 5 user rounds OR every 20 interactions
+            let should_write = user_turn_count % 5 == 0 || interaction_count >= 20;
+            if should_write && !participating.is_empty() {
+                // Trigger write for all participating characters
+                if let Some(writer) = writer.as_ref() {
+                    for character in participating.iter() {
+                        let scope_key = format!(
+                            "{}:{}",
+                            resolved.session.as_str(),
+                            character.as_str()
+                        );
+                        let (failures, skipped) = circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
 
-            if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY {
-                circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
-                writeln!(
-                    out,
-                    "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
-                )
-                .map_err(io_failed)?;
-            } else {
-                let repo_clone = repo.clone();
-                let session = resolved.session.clone();
-                let character = target_character.clone();
-                let card_clone = card.clone();
-                let bg_writer = writer.clone();
-                let bg_dump = dump.clone();
-                bg_extraction = Some(std::thread::spawn(move || {
-                    let mut repo = repo_clone;
-                    let mut observer = DumpObserver::new(bg_dump);
-                    let result = crate::extract::extract_if_due(
-                        &mut repo,
-                        &session,
-                        &character,
-                        &bg_writer,
-                        &mut observer,
-                        Some(&card_clone),
-                    );
-                    (result, observer.out, observer.trouble)
-                }));
+                        if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY {
+                            circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
+                            writeln!(
+                                out,
+                                "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
+                            )
+                            .map_err(io_failed)?;
+                        } else {
+                            let repo_clone = repo.clone();
+                            let session = resolved.session.clone();
+                            let character = character.clone();
+                            let card_clone = card.clone();
+                            let bg_writer = writer.clone();
+                            let bg_dump = dump.clone();
+                            bg_extraction = Some(std::thread::spawn(move || {
+                                let mut repo = repo_clone;
+                                let mut observer = DumpObserver::new(bg_dump);
+                                let result = crate::extract::extract_if_due(
+                                    &mut repo,
+                                    &session,
+                                    &character,
+                                    &bg_writer,
+                                    &mut observer,
+                                    Some(&card_clone),
+                                );
+                                (result, observer.out, observer.trouble)
+                            }));
+                        }
+                    }
+                }
+                // Reset dual-trigger counters
+                interaction_count = 0;
+                participating.clear();
             }
-        }
+
+            if let Some(writer) = writer.as_ref() {
+                let scope_key = format!(
+                    "{}:{}",
+                    resolved.session.as_str(),
+                    target_character.as_str()
+                );
+                let (failures, skipped) = circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
+
+                if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY {
+                    circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
+                    writeln!(
+                        out,
+                        "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
+                    )
+                    .map_err(io_failed)?;
+                } else {
+                    let repo_clone = repo.clone();
+                    let session = resolved.session.clone();
+                    let character = target_character.clone();
+                    let card_clone = card.clone();
+                    let bg_writer = writer.clone();
+                    let bg_dump = dump.clone();
+                    bg_extraction = Some(std::thread::spawn(move || {
+                        let mut repo = repo_clone;
+                        let mut observer = DumpObserver::new(bg_dump);
+                        let result = crate::extract::extract_if_due(
+                            &mut repo,
+                            &session,
+                            &character,
+                            &bg_writer,
+                            &mut observer,
+                            Some(&card_clone),
+                        );
+                        (result, observer.out, observer.trouble)
+                    }));
+                }
+            }
+        } // end inner director loop
     };
 
     if let Some(handle) = bg_extraction {

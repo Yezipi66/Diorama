@@ -105,6 +105,7 @@ pub struct MultiCharDirector {
     positions: HashMap<CharacterId, CharacterPosition>,
     /// Consecutive character responses since the last user turn.
     consecutive_responses: u32,
+    round_robin_index: usize,
     /// Selected decay function for interaction limiting.
     decay: DecayFunction,
     /// Hard ceiling for consecutive character responses.
@@ -120,6 +121,7 @@ impl MultiCharDirector {
             characters,
             positions: HashMap::new(),
             consecutive_responses: 0,
+            round_robin_index: 0,
             decay: DecayFunction::Geometric,
             hard_cap: DEFAULT_HARD_CAP,
             step_threshold: 4,
@@ -216,21 +218,19 @@ impl MultiCharDirector {
             }
         }
 
-        // Round-robin: pick the next character
-        let idx = if self.consecutive_responses as usize >= self.characters.len() {
-            self.consecutive_responses as usize % self.characters.len()
-        } else {
-            self.consecutive_responses as usize
-        };
+        // Round-robin: pick the next character using round_robin_index
+        let idx = self.round_robin_index % self.characters.len();
         self.characters.get(idx).cloned()
     }
 
-    /// Record that a character spoke (increments consecutive counter).
+    /// Record that a character spoke (increments consecutive counter + round_robin_index).
     pub fn record_speaker(&mut self, _character: &CharacterId) {
         self.consecutive_responses += 1;
+        self.round_robin_index += 1;
     }
 
-    /// Record that the user spoke (resets consecutive counter + decay).
+    /// Record that the user spoke (resets consecutive counter + decay,
+    /// but NOT round_robin_index — rotation continues across user turns).
     pub fn record_user_input(&mut self) {
         self.consecutive_responses = 0;
     }
@@ -255,6 +255,7 @@ impl Clone for MultiCharDirector {
             characters: self.characters.clone(),
             positions: self.positions.clone(),
             consecutive_responses: self.consecutive_responses,
+            round_robin_index: self.round_robin_index,
             decay: self.decay,
             hard_cap: self.hard_cap,
             step_threshold: self.step_threshold,

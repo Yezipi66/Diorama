@@ -894,10 +894,9 @@ fn heal_director_sync_removes_non_communicative() {
     let initial: Vec<CharacterId> = kernel
         .bound_characters()
         .filter(|id| {
-            kernel
-                .binding(id)
-                .ok()
-                .map_or(true, |b| dio_core::session::position::is_communicative(b.health))
+            kernel.binding(id).ok().map_or(true, |b| {
+                dio_core::session::position::is_communicative(b.health)
+            })
         })
         .cloned()
         .collect();
@@ -912,10 +911,9 @@ fn heal_director_sync_removes_non_communicative() {
     let after: Vec<CharacterId> = kernel
         .bound_characters()
         .filter(|id| {
-            kernel
-                .binding(id)
-                .ok()
-                .map_or(true, |b| dio_core::session::position::is_communicative(b.health))
+            kernel.binding(id).ok().map_or(true, |b| {
+                dio_core::session::position::is_communicative(b.health)
+            })
         })
         .cloned()
         .collect();
@@ -950,10 +948,9 @@ fn heal_director_sync_adds_back_communicative() {
     let after: Vec<CharacterId> = kernel
         .bound_characters()
         .filter(|id| {
-            kernel
-                .binding(id)
-                .ok()
-                .map_or(true, |b| dio_core::session::position::is_communicative(b.health))
+            kernel.binding(id).ok().map_or(true, |b| {
+                dio_core::session::position::is_communicative(b.health)
+            })
         })
         .cloned()
         .collect();
