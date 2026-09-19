@@ -2052,9 +2052,22 @@ mod tests {
     }
 
     #[test]
+    fn director_model_is_optional() {
+        let parsed = ChatArgs::parse(&ok_args()).expect("parses");
+        assert!(parsed.director_model.is_none());
+    }
+
+    #[test]
+    fn director_model_takes_a_value() {
+        let mut args = ok_args();
+        args.push("--director-model".to_owned());
+        args.push("gpt-4o-mini".to_owned());
+        let parsed = ChatArgs::parse(&args).expect("parses");
+        assert_eq!(parsed.director_model.as_deref(), Some("gpt-4o-mini"));
+    }
+
+    #[test]
     fn the_switch_does_not_swallow_the_flag_after_it() {
-        // `--new` advances by one; every other flag advances by two. Getting
-        // this wrong makes the next flag disappear without any error.
         let mut args = argv(&["--new"]);
         args.extend(ok_args());
         let parsed = ChatArgs::parse(&args).expect("parses");
