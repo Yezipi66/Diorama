@@ -119,7 +119,8 @@ use std::io::{BufRead, Write};
 
 use dio_core::axes::Annotated;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
-use dio_core::scope::ConversationScope;
+use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
+use dio_core::session::position::filter_witness_view;
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, TranscriptStore};
 use dio_core::window::{
@@ -1864,6 +1865,35 @@ where
 
         let history = windowed_history(&repo, &resolved.session, window)
             .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
+
+        // ⭐ 视角过滤：每个角色只能看到同场其他角色的对话
+        // （不同场景时，括号/斜体内容被移除）
+        let history = WindowedHistory {
+            turns: history
+                .turns
+                .iter()
+                .map(|turn| {
+                    match &turn.speaker {
+                        TurnSpeaker::User => turn.clone(),
+                        TurnSpeaker::Character { id } => {
+                            let sp = kernel.character_positions().get(id).cloned();
+                            let op = kernel.position(&target_character).ok();
+                            match (sp, op) {
+                                (Some(sp), Some(op)) => {
+                                    let filtered = filter_witness_view(&turn.text, &sp, &op);
+                                    ConversationTurn {
+                                        speaker: turn.speaker.clone(),
+                                        text: filtered,
+                                    }
+                                }
+                                _ => turn.clone(),
+                            }
+                        }
+                    }
+                })
+                .collect(),
+            ..history
+        };
 
         let history = if let Some(writer) = writer.as_ref() {
             if history.more_before && history.summary.is_none() {

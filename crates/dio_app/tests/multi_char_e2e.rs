@@ -868,3 +868,95 @@ fn session_kernel_character_positions_returns_all() {
         "London"
     );
 }
+
+#[test]
+fn heal_director_sync_removes_non_communicative() {
+    // Bug 1 fix: /heal 死亡 → director 移出该角色
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("test", &mut ids);
+    kernel.start().unwrap();
+    kernel
+        .bind_character(
+            cid("char_00000001"),
+            LifecycleMode::Manual,
+            position("Earth", "Paris", "Cafe"),
+        )
+        .unwrap();
+    kernel
+        .bind_character(
+            cid("char_00000002"),
+            LifecycleMode::Manual,
+            position("Earth", "Paris", "Cafe"),
+        )
+        .unwrap();
+
+    // Simulate director initialization: filter communicative
+    let initial: Vec<CharacterId> = kernel
+        .bound_characters()
+        .filter(|id| {
+            kernel
+                .binding(id)
+                .ok()
+                .map_or(true, |b| dio_core::session::position::is_communicative(b.health))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(initial.len(), 2);
+
+    // Simulate /heal: set char_00000001 to Dead
+    kernel
+        .set_health(&cid("char_00000001"), HealthStatus::Dead)
+        .unwrap();
+
+    // After heal, char_00000001 should not be in director rotation
+    let after: Vec<CharacterId> = kernel
+        .bound_characters()
+        .filter(|id| {
+            kernel
+                .binding(id)
+                .ok()
+                .map_or(true, |b| dio_core::session::position::is_communicative(b.health))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].as_str(), "char_00000002");
+}
+
+#[test]
+fn heal_director_sync_adds_back_communicative() {
+    // Bug 1 fix: /heal 正常 → director 加回该角色
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("test", &mut ids);
+    kernel.start().unwrap();
+    kernel
+        .bind_character(
+            cid("char_00000001"),
+            LifecycleMode::Manual,
+            position("Earth", "Paris", "Cafe"),
+        )
+        .unwrap();
+
+    // Set to Dead
+    kernel
+        .set_health(&cid("char_00000001"), HealthStatus::Dead)
+        .unwrap();
+
+    // Set back to Normal
+    kernel
+        .set_health(&cid("char_00000001"), HealthStatus::Normal)
+        .unwrap();
+
+    let after: Vec<CharacterId> = kernel
+        .bound_characters()
+        .filter(|id| {
+            kernel
+                .binding(id)
+                .ok()
+                .map_or(true, |b| dio_core::session::position::is_communicative(b.health))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].as_str(), "char_00000001");
+}
