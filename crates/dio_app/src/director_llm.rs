@@ -20,7 +20,7 @@ pub trait DirectorLlm: Send + Sync {
     /// Returns `Err` on any failure — the caller should fall back to round-robin.
     fn decide(
         &self,
-        candidates: &[(CharacterId, CharacterCard, HealthStatus)],
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         recent_turns: &[String],
         user_input: &str,
     ) -> Result<CharacterId, DirectorError>;
@@ -57,20 +57,20 @@ pub struct StubDirectorLlm;
 impl DirectorLlm for StubDirectorLlm {
     fn decide(
         &self,
-        candidates: &[(CharacterId, CharacterCard, HealthStatus)],
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
     ) -> Result<CharacterId, DirectorError> {
         candidates
             .first()
-            .map(|(id, _, _)| id.clone())
+            .map(|(id, _, _, _)| id.clone())
             .ok_or(DirectorError::NoCandidates)
     }
 }
 
 /// Build the director decision prompt.
 fn build_director_prompt(
-    candidates: &[(CharacterId, CharacterCard, HealthStatus)],
+    candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
     recent_turns: &[String],
     user_input: &str,
 ) -> String {
@@ -82,13 +82,13 @@ fn build_director_prompt(
 
     // Character roster
     prompt.push_str("## Characters in scene\n");
-    for (id, card, health) in candidates {
+    for (id, card, health, relation_depth) in candidates {
         prompt.push_str(&format!(
             "- {} ({}): health={}, depth={}\n",
             id.as_str(),
             card.core.name,
             health,
-            0 // relation_depth placeholder
+            relation_depth,
         ));
         if !card.core.core_personality.is_empty() {
             prompt.push_str(&format!(
@@ -131,7 +131,7 @@ impl<M: ChatModel> HttpDirectorLlm<M> {
 impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
     fn decide(
         &self,
-        candidates: &[(CharacterId, CharacterCard, HealthStatus)],
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         recent_turns: &[String],
         user_input: &str,
     ) -> Result<CharacterId, DirectorError> {
@@ -163,7 +163,7 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             .map_err(|_| DirectorError::InvalidResponse(text.to_string()))?;
 
         // Verify the ID is in candidates
-        if !candidates.iter().any(|(cid, _, _)| cid == &id) {
+        if !candidates.iter().any(|(cid, _, _, _)| cid == &id) {
             return Err(DirectorError::InvalidResponse(text.to_string()));
         }
 
@@ -220,6 +220,7 @@ mod tests {
             CharacterId::new("char_00000001"),
             card,
             HealthStatus::Normal,
+            2,
         )];
 
         let prompt = build_director_prompt(&candidates, &[], "hello");
@@ -272,11 +273,13 @@ mod tests {
                 CharacterId::new("char_00000001"),
                 card1,
                 HealthStatus::Normal,
+                0,
             ),
             (
                 CharacterId::new("char_00000002"),
                 card2,
                 HealthStatus::Normal,
+                1,
             ),
         ];
 
@@ -312,6 +315,7 @@ mod tests {
             CharacterId::new("char_00000001"),
             card,
             HealthStatus::Normal,
+            0,
         )];
 
         let result = director.decide(&candidates, &[], "hello");
@@ -345,6 +349,7 @@ mod tests {
             CharacterId::new("char_00000001"),
             card,
             HealthStatus::Normal,
+            0,
         )];
 
         let result = director.decide(&candidates, &[], "hello");

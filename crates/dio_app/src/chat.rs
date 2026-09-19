@@ -358,11 +358,6 @@ pub struct ChatArgs {
     /// conversation window, and the user's current input — everything the chat
     /// model sees. Useful for verifying memory injection and cold start expiry.
     pub dump_chat: Option<String>,
-    /// Model override for the director LLM decision layer.
-    ///
-    /// When provided, the director will ask an LLM which character responds.
-    /// When absent, falls back to round-robin + probabilistic decay.
-    pub director_model: Option<String>,
     /// Characters to engage in the conversation (multi-character mode).
     ///
     /// When provided, the conversation uses the multi-character director
@@ -396,7 +391,6 @@ impl ChatArgs {
         let mut window: Option<String> = None;
         let mut store: Option<String> = None;
         let mut dump: Option<String> = None;
-        let mut director_model: Option<String> = None;
         let mut dump_chat: Option<String> = None;
         let mut characters: Vec<MultiCharSpec> = Vec::new();
 
@@ -420,9 +414,6 @@ impl ChatArgs {
                 "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
                 "--dump-chat" => {
                     dump_chat = Some(crate::value_after(args, i, "--dump-chat")?);
-                }
-                "--director-model" => {
-                    director_model = Some(crate::value_after(args, i, "--director-model")?);
                 }
                 "--characters" => {
                     let raw = crate::value_after(args, i, "--characters")?;
@@ -458,7 +449,7 @@ impl ChatArgs {
                                     "受伤" | "injured" => HealthStatus::Injured,
                                     "昏迷" | "unconscious" => HealthStatus::Unconscious,
                                     "死亡" | "dead" => HealthStatus::Dead,
-                                    "睡眠" | "sleeping" => HealthStatus::Sleeping,
+                                    "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
                                     "缺席" | "absent" => HealthStatus::Absent,
                                     _ => HealthStatus::Normal,
                                 }
@@ -565,7 +556,6 @@ impl ChatArgs {
             store,
             dump,
             dump_chat,
-            director_model,
             characters,
         })
     }
@@ -1599,15 +1589,13 @@ where
     // RNG for director's probabilistic decisions
     let mut rng = rand::thread_rng();
 
-    // Build the director LLM if configured (requires llm-http feature)
+    // Build director LLM if configured (via [director] section in keys.toml or env)
     #[cfg(feature = "llm-http")]
     let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> =
-        if let Some(_director_model) = &args.director_model {
+        if settings.director_endpoint.is_some() && settings.director_model.is_some() {
             match settings.build_hub() {
                 Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
-                    Ok(metered) => {
-                        Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered)))
-                    }
+                    Ok(metered) => Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered))),
                     Err(_) => {
                         writeln!(out, "⚠ 导演 LLM 不可用，回退到 round-robin 模式")
                             .map_err(io_failed)?;
@@ -1615,7 +1603,7 @@ where
                     }
                 },
                 Err(e) => {
-                    writeln!(out, "⚠ 无法构建 Hub: {e}，回退到 round-robin 模式")
+                    writeln!(out, "⚠ 无法构建导演 Hub: {e}，回退到 round-robin 模式")
                         .map_err(io_failed)?;
                     None
                 }
@@ -1782,7 +1770,7 @@ where
                             "受伤" | "injured" => HealthStatus::Injured,
                             "昏迷" | "unconscious" => HealthStatus::Unconscious,
                             "死亡" | "dead" => HealthStatus::Dead,
-                            "沉睡" | "sleeping" => HealthStatus::Sleeping,
+                            "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
                             "缺席" | "absent" => HealthStatus::Absent,
                             _ => {
                                 writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
@@ -1793,6 +1781,12 @@ where
                         kernel
                             .set_health(&target, health)
                             .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
+                        // 同步导演轮次：非 communicative 角色移出，communicative 角色加回
+                        if dio_core::session::position::is_communicative(health) {
+                            director.add_character(target.clone());
+                        } else {
+                            director.remove_character(&target);
+                        }
                         writeln!(out, "→ {} 状态已更新为 {}", parts[0], health)
                             .map_err(io_failed)?;
                     } else {
@@ -1829,7 +1823,10 @@ where
                         dio_core::session::position::is_communicative(b.health)
                     })
                 })
-                .map(|(id, card, _, health)| (id.clone(), card.clone(), *health))
+                .map(|(id, card, _, health)| {
+                    let depth = kernel.relation_depth(id).ok().unwrap_or(0);
+                    (id.clone(), card.clone(), *health, depth)
+                })
                 .collect();
             let recent_turns: Vec<String> = repo
                 .recent_turns(&resolved.session, 5)
@@ -2132,21 +2129,6 @@ mod tests {
             matches!(&err, AppError::Usage(m) if m.contains("contradict")),
             "{err}"
         );
-    }
-
-    #[test]
-    fn director_model_is_optional() {
-        let parsed = ChatArgs::parse(&ok_args()).expect("parses");
-        assert!(parsed.director_model.is_none());
-    }
-
-    #[test]
-    fn director_model_takes_a_value() {
-        let mut args = ok_args();
-        args.push("--director-model".to_owned());
-        args.push("gpt-4o-mini".to_owned());
-        let parsed = ChatArgs::parse(&args).expect("parses");
-        assert_eq!(parsed.director_model.as_deref(), Some("gpt-4o-mini"));
     }
 
     #[test]
