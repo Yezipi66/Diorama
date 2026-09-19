@@ -125,6 +125,14 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// Optional endpoint for the director LLM role. When `Some`, the director
+    /// role is registered in the hub and the director LLM decision layer is
+    /// available in multi-character mode.
+    pub director_endpoint: Option<String>,
+    /// Model name for the director role, as the provider spells it.
+    pub director_model: Option<String>,
+    /// Per-request timeout for the director role.
+    pub director_timeout: Option<Duration>,
 }
 
 impl Default for Settings {
@@ -137,6 +145,9 @@ impl Default for Settings {
             chat_model: DEFAULT_CHAT_MODEL.to_owned(),
             chat_timeout: Some(DEFAULT_CHAT_TIMEOUT),
             chat_thinking: false,
+            director_endpoint: None,
+            director_model: None,
+            director_timeout: None,
         }
     }
 }
@@ -173,6 +184,12 @@ impl Settings {
                 .or(d.chat_timeout),
             chat_thinking: non_empty_var(ENV_CHAT_THINKING)
                 .is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            director_endpoint: non_empty_var("DIORAMA_DIRECTOR_ENDPOINT"),
+            director_model: non_empty_var("DIORAMA_DIRECTOR_MODEL"),
+            director_timeout: non_empty_var("DIORAMA_DIRECTOR_TIMEOUT_SECS")
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
         }
     }
 
@@ -204,11 +221,23 @@ impl Settings {
             chat = chat.with_timeout(t);
         }
 
-        Hub::builder()
+        let mut hub = Hub::builder()
             .key_store(Box::new(ChainKeyStore::standard()))
             .register(Role::write(), write)
-            .register(Role::chat(), chat)
-            .build()
+            .register(Role::chat(), chat);
+
+        // Optional director role: only when the user explicitly configured it.
+        // This is the "decision layer" for multi-character mode — without it,
+        // the system falls back to round-robin + probabilistic decay.
+        if let (Some(endpoint), Some(model)) = (&self.director_endpoint, &self.director_model) {
+            let mut director_ep = Endpoint::new(endpoint.clone(), model.clone());
+            if let Some(t) = self.director_timeout {
+                director_ep = director_ep.with_timeout(t);
+            }
+            hub = hub.register(Role::director(), director_ep);
+        }
+
+        hub.build()
     }
 }
 

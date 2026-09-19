@@ -66,7 +66,7 @@ fn position_shares_scene_and_zone() {
 
 #[test]
 fn health_status_six_states() {
-    let statuses = vec![
+    let statuses = [
         HealthStatus::Normal,
         HealthStatus::Injured,
         HealthStatus::Unconscious,
@@ -378,7 +378,7 @@ fn multi_char_director_mention_overrides_round_robin() {
         cid("char_00000002"),
         cid("char_00000003"),
     ];
-    let mut director = MultiCharDirector::new(chars.clone());
+    let director = MultiCharDirector::new(chars.clone());
 
     let known: Vec<(CharacterId, String)> = vec![
         (cid("char_00000001"), "药师".to_string()),
@@ -718,7 +718,7 @@ fn e2e_summary_all_components() {
     assert_eq!(mentions.len(), 2);
 
     let chars = vec![cid("char_00000001"), cid("char_00000002")];
-    let mut director = MultiCharDirector::new(chars.clone());
+    let director = MultiCharDirector::new(chars.clone());
     let known = vec![
         (cid("char_00000001"), "药师".to_string()),
         (cid("char_00000002"), "画师".to_string()),

@@ -358,6 +358,11 @@ pub struct ChatArgs {
     /// conversation window, and the user's current input — everything the chat
     /// model sees. Useful for verifying memory injection and cold start expiry.
     pub dump_chat: Option<String>,
+    /// Model override for the director LLM decision layer.
+    ///
+    /// When provided, the director will ask an LLM which character responds.
+    /// When absent, falls back to round-robin + probabilistic decay.
+    pub director_model: Option<String>,
     /// Characters to engage in the conversation (multi-character mode).
     ///
     /// When provided, the conversation uses the multi-character director
@@ -391,6 +396,7 @@ impl ChatArgs {
         let mut window: Option<String> = None;
         let mut store: Option<String> = None;
         let mut dump: Option<String> = None;
+        let mut director_model: Option<String> = None;
         let mut dump_chat: Option<String> = None;
         let mut characters: Vec<MultiCharSpec> = Vec::new();
 
@@ -414,6 +420,9 @@ impl ChatArgs {
                 "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
                 "--dump-chat" => {
                     dump_chat = Some(crate::value_after(args, i, "--dump-chat")?);
+                }
+                "--director-model" => {
+                    director_model = Some(crate::value_after(args, i, "--director-model")?);
                 }
                 "--characters" => {
                     let raw = crate::value_after(args, i, "--characters")?;
@@ -556,6 +565,7 @@ impl ChatArgs {
             store,
             dump,
             dump_chat,
+            director_model,
             characters,
         })
     }
@@ -815,7 +825,7 @@ where
         let w_model = Some(hub.meter(&Role::write(), StubWriteModel::new())?);
 
         return run_chat_multi_char::<L, W, _, _>(
-            args, source, out, &model, "", w_model, all_cards,
+            args, settings, source, out, &model, "", w_model, all_cards,
         );
     }
 
@@ -1508,8 +1518,11 @@ fn io_failed(e: std::io::Error) -> AppError {
 /// 1. @-mention (explicit user choice)
 /// 2. Round-robin rotation
 /// 3. Interaction limiter (force user input if characters interact too much)
+#[allow(clippy::too_many_arguments)]
+#[allow(unused_variables)]
 pub fn run_chat_multi_char<L, W, M, X>(
     args: &ChatArgs,
+    settings: &crate::Settings,
     source: &mut L,
     out: &mut W,
     model: &M,
@@ -1547,7 +1560,7 @@ where
     // Bind all characters
     for (id, card, position, health) in &characters {
         let pos = position.clone();
-        let h = health.clone();
+        let h = *health;
         kernel
             .bind_character(
                 id.clone(),
@@ -1586,6 +1599,34 @@ where
     // RNG for director's probabilistic decisions
     let mut rng = rand::thread_rng();
 
+    // Build the director LLM if configured (requires llm-http feature)
+    #[cfg(feature = "llm-http")]
+    let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> =
+        if let Some(_director_model) = &args.director_model {
+            match settings.build_hub() {
+                Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
+                    Ok(metered) => {
+                        Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered)))
+                    }
+                    Err(_) => {
+                        writeln!(out, "⚠ 导演 LLM 不可用，回退到 round-robin 模式")
+                            .map_err(io_failed)?;
+                        None
+                    }
+                },
+                Err(e) => {
+                    writeln!(out, "⚠ 无法构建 Hub: {e}，回退到 round-robin 模式")
+                        .map_err(io_failed)?;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+    #[cfg(not(feature = "llm-http"))]
+    let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> = None;
+
     writeln!(
         out,
         "store:      {}\n\
@@ -1593,6 +1634,7 @@ where
          characters: {}\n\
          user:       {}  {}\n\
          window:     {} turns\n\
+         director:   {}\n\
          \n\
          {} to leave (or end the input).\n",
         path.display(),
@@ -1606,6 +1648,11 @@ where
         args.user,
         persona_name,
         args.window,
+        if director_llm.is_some() {
+            "llm"
+        } else {
+            "round-robin"
+        },
         QUIT_COMMAND,
     )
     .map_err(io_failed)?;
@@ -1686,8 +1733,40 @@ where
         // Parse @mentions
         let mentions = parse_mentions(said);
 
-        // Decide who responds
-        let target_character = match director.decide_responder(&mentions, &known, &mut rng) {
+        // Decide who responds: @-mention → director_llm → round-robin
+        let target_character: Option<CharacterId> = if !mentions.is_empty() {
+            // @-mention always takes precedence
+            director.decide_responder(&mentions, &known, &mut rng)
+        } else if let Some(llm) = director_llm.as_ref() {
+            // Try director LLM — fall back to round-robin on failure
+            let candidates: Vec<_> = characters
+                .iter()
+                .filter(|(id, _, _, _)| {
+                    kernel.binding(id).ok().map_or(true, |b| {
+                        dio_core::session::position::is_communicative(b.health)
+                    })
+                })
+                .map(|(id, card, _, health)| (id.clone(), card.clone(), *health))
+                .collect();
+            let recent_turns: Vec<String> = repo
+                .recent_turns(&resolved.session, 5)
+                .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?
+                .iter()
+                .map(|t| format!("{}: {}", t.speaker, t.body))
+                .collect();
+            match llm.decide(&candidates, &recent_turns, said) {
+                Ok(id) => Some(id),
+                Err(_) => {
+                    writeln!(out, "⚠ 导演 LLM 失败，回退到 round-robin").map_err(io_failed)?;
+                    director.decide_responder(&[], &known, &mut rng)
+                }
+            }
+        } else {
+            // No director LLM — use rule-based round-robin
+            director.decide_responder(&[], &known, &mut rng)
+        };
+
+        let target_character = match target_character {
             Some(ch) => ch,
             None => {
                 writeln!(out, "…（角色互动频繁，等待用户输入）").map_err(io_failed)?;

@@ -10,6 +10,10 @@ use dio_core::session::CharacterId;
 use dio_llm::{ChatModel, ChatRequest};
 
 /// A director LLM decides which character responds next.
+///
+/// This is an optional decision layer on top of the round-robin scheduler.
+/// When configured, the director LLM receives a compact scene summary and
+/// picks the most appropriate character to respond next.
 pub trait DirectorLlm: Send + Sync {
     /// Given the current scene context and candidate characters, decide who responds.
     ///
@@ -22,10 +26,14 @@ pub trait DirectorLlm: Send + Sync {
     ) -> Result<CharacterId, DirectorError>;
 }
 
+/// Errors that can occur during the director's decision process.
 #[derive(Debug, Clone)]
 pub enum DirectorError {
+    /// LLM call failed (transport, timeout, etc.)
     LlmFailed(String),
+    /// LLM response could not be parsed or is not a valid character ID
     InvalidResponse(String),
+    /// No candidates available to choose from
     NoCandidates,
 }
 
@@ -33,7 +41,9 @@ impl std::fmt::Display for DirectorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DirectorError::LlmFailed(msg) => write!(f, "LLM call failed: {}", msg),
-            DirectorError::InvalidResponse(msg) => write!(f, "invalid character id in response: {}", msg),
+            DirectorError::InvalidResponse(msg) => {
+                write!(f, "invalid character id in response: {}", msg)
+            }
             DirectorError::NoCandidates => write!(f, "no candidates available"),
         }
     }
@@ -112,6 +122,7 @@ pub struct HttpDirectorLlm<M: ChatModel> {
 }
 
 impl<M: ChatModel> HttpDirectorLlm<M> {
+    /// Create a new HttpDirectorLlm from a ChatModel backend.
     pub fn new(model: M) -> Self {
         Self { model }
     }
