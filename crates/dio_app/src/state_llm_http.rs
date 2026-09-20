@@ -261,7 +261,7 @@ mod tests {
                     },
                     cold_start: None,
                     adaptive_interface: Default::default(),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
                 HealthStatus::Normal,
                 "Earth:Paris:Cafe".into(),

@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn state_change_worker_spawns_and_evaluates() {
-        let llm: Arc<dyn StateLlm> = Arc::new(StubStateLlm);
+        let llm: Box<dyn StateLlm> = Box::new(StubStateLlm);
         let worker = StateEvalWorker::spawn(llm);
 
         let (tx, rx) = channel();
