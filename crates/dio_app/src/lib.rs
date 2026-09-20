@@ -73,6 +73,7 @@ pub mod memory;
 pub mod multi_char;
 pub mod session;
 pub mod state_llm;
+pub mod state_llm_http;
 /// Terminal line editing. Present only in a `rich-input` build; a build without
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]

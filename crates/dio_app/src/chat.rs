@@ -839,8 +839,33 @@ where
         #[cfg(not(feature = "llm-http"))]
         let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> = None;
 
+        // ⭐ Phase 4: State LLM for world/character state evolution
+        #[cfg(feature = "llm-http")]
+        let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
+            if settings.state_endpoint.is_some() && settings.state_model.is_some() {
+                match settings.build_hub() {
+                    Ok(hub) => match hub.http_chat_model(&Role::state(), ThinkingPolicy::Off) {
+                        Ok(metered) => Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered))),
+                        Err(_) => {
+                            writeln!(out, "⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发")
+                                .map_err(io_failed)?;
+                            None
+                        }
+                    },
+                    Err(e) => {
+                        writeln!(out, "⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
+                            .map_err(io_failed)?;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+        #[cfg(not(feature = "llm-http"))]
+        let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
+
         return run_chat_multi_char::<L, W, _, _>(
-            args, settings, source, out, &model, "", w_model, director_llm, all_cards,
+            args, settings, source, out, &model, "", w_model, director_llm, state_llm, all_cards,
         );
     }
 
@@ -1544,6 +1569,7 @@ pub fn run_chat_multi_char<L, W, M, X>(
     base_url: &str,
     writer: Option<X>,
     mut director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
+    state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
     characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 ) -> Result<usize, AppError>
 where
@@ -1816,6 +1842,41 @@ where
         director.record_user_input();
         user_turn_count += 1;
         write_triggered_this_turn = false;  // reset for this turn
+
+        // ⭐ Phase 4: Evaluate state changes (after user input, before character responses)
+        if let Some(ref state) = state_llm {
+            let state_characters: Vec<_> = characters
+                .iter()
+                .map(|(id, card, position, health)| {
+                    let pos_str = format!("{}:{}:{}", position.realm, position.zone, position.scene);
+                    (id.clone(), card.clone(), *health, pos_str)
+                })
+                .collect();
+            let recent_turns: Vec<String> = repo
+                .recent_turns(&resolved.session, 5)
+                .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?
+                .iter()
+                .map(|t| format!("{}: {}", t.speaker, t.body))
+                .collect();
+
+            match state.evaluate_state(&state_characters[..], recent_turns.as_slice()) {
+                Ok(changes) if !changes.is_empty() => {
+                    writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+                    match crate::state_llm::apply_state_changes(&mut kernel, changes) {
+                        Ok(applied) => {
+                            writeln!(out, "→ {} 项状态变更已应用", applied).map_err(io_failed)?;
+                        }
+                        Err(e) => {
+                            writeln!(out, "⚠ 状态变更失败: {e}").map_err(io_failed)?;
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    writeln!(out, "⚠ 状态评估失败: {e}").map_err(io_failed)?;
+                }
+            }
+        }
 
         // ⭐ Inner director loop: multiple characters can respond per user input
         //    Architecture: User input → Director → Chat LLM → Director → Chat LLM → ... → back to user

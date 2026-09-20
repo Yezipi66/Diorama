@@ -142,6 +142,20 @@ pub struct Settings {
     /// Base delay for the first retry. Each subsequent retry doubles this value
     /// (capped at 8s, with ±25% jitter).
     pub director_retry_base_delay: Duration,
+    /// Optional endpoint for the state LLM role. When `Some`, the state
+    /// role is registered in the hub and the state LLM decision layer is
+    /// available in multi-character mode.
+    pub state_endpoint: Option<String>,
+    /// Model name for the state role, as the provider spells it.
+    pub state_model: Option<String>,
+    /// Per-request timeout for the state role.
+    pub state_timeout: Option<Duration>,
+    /// Maximum retry attempts for the state LLM before falling back to
+    /// rule-based round-robin.
+    pub state_max_retries: u32,
+    /// Base delay for the first retry. Each subsequent retry doubles this value
+    /// (capped at 8s, with ±25% jitter).
+    pub state_retry_base_delay: Duration,
 }
 
 impl Default for Settings {
@@ -159,6 +173,11 @@ impl Default for Settings {
             director_timeout: None,
             director_max_retries: 3,
             director_retry_base_delay: Duration::from_millis(500),
+            state_endpoint: None,
+            state_model: None,
+            state_timeout: None,
+            state_max_retries: 3,
+            state_retry_base_delay: Duration::from_millis(500),
         }
     }
 }
@@ -208,6 +227,19 @@ impl Settings {
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(Duration::from_millis)
                 .unwrap_or(d.director_retry_base_delay),
+            state_endpoint: non_empty_var("DIORAMA_STATE_ENDPOINT"),
+            state_model: non_empty_var("DIORAMA_STATE_MODEL"),
+            state_timeout: non_empty_var("DIORAMA_STATE_TIMEOUT_SECS")
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
+            state_max_retries: non_empty_var("DIORAMA_STATE_MAX_RETRIES")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(d.state_max_retries),
+            state_retry_base_delay: non_empty_var("DIORAMA_STATE_RETRY_DELAY_MS")
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(Duration::from_millis)
+                .unwrap_or(d.state_retry_base_delay),
         }
     }
 
@@ -253,6 +285,17 @@ impl Settings {
                 director_ep = director_ep.with_timeout(t);
             }
             hub = hub.register(Role::director(), director_ep);
+        }
+
+        // Optional state role: only when the user explicitly configured it.
+        // This is the "world evolution layer" — decides when character/world
+        // state should change (health, position, card mutations, scene events).
+        if let (Some(endpoint), Some(model)) = (&self.state_endpoint, &self.state_model) {
+            let mut state_ep = Endpoint::new(endpoint.clone(), model.clone());
+            if let Some(t) = self.state_timeout {
+                state_ep = state_ep.with_timeout(t);
+            }
+            hub = hub.register(Role::state(), state_ep);
         }
 
         hub.build()
