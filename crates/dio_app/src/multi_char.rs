@@ -171,6 +171,38 @@ impl MultiCharDirector {
         self.positions.get(character)
     }
 
+    /// Check whether another character response should be allowed.
+    ///
+    /// Returns `true` if the conversation can continue (another character may
+    /// speak), `false` if it should return to the user.
+    ///
+    /// This is the decay check extracted from [`decide_responder`] so it can be
+    /// applied BEFORE the director LLM is consulted. Without this, the director
+    /// LLM path would bypass decay entirely and the inner loop would never stop.
+    ///
+    /// @mention handling is NOT included here — it is a hard bypass that should
+    /// be checked separately.
+    pub fn should_continue(&self, rng: &mut impl rand::Rng) -> bool {
+        // Hard ceiling: always stop after hard_cap consecutive responses
+        if self.consecutive_responses >= self.hard_cap {
+            return false;
+        }
+        // First response after user input: always allowed
+        if self.consecutive_responses == 0 {
+            return true;
+        }
+        // Decay-based probability for subsequent responses
+        let probability = self
+            .decay
+            .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
+        rng.gen::<f64>() <= probability
+    }
+
+    /// Peek at the current round-robin index (for fallback pickers).
+    pub fn round_robin_index(&self) -> usize {
+        self.round_robin_index
+    }
+
     /// Decide who should respond next.
     ///
     /// Returns `None` if characters have been talking too long without

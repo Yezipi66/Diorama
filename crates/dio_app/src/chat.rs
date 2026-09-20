@@ -1652,6 +1652,10 @@ where
     let mut user_turn_count: usize = 0;
     let mut interaction_count: u32 = 0;
     let mut participating: std::collections::HashSet<CharacterId> = std::collections::HashSet::new();
+    // Flag to prevent the 5-round trigger from firing on every reply within
+    // the same turn (regression: user_turn_count % 5 == 0 stays true for all
+    // replies in turn 5, causing 4 write calls instead of 1).
+    let mut write_triggered_this_turn = false;
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
@@ -1811,19 +1815,29 @@ where
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
         user_turn_count += 1;
+        write_triggered_this_turn = false;  // reset for this turn
 
         // ⭐ Inner director loop: multiple characters can respond per user input
         //    Architecture: User input → Director → Chat LLM → Director → Chat LLM → ... → back to user
+        let initial_mentions = parse_mentions(said);
+        let mut mentions = initial_mentions;
         loop {
-            // Parse @mentions (only relevant for first iteration)
-            let mentions = parse_mentions(said);
+            // @mentions only apply to the first iteration; clear after
+            let current_mentions = std::mem::take(&mut mentions);
 
             // Decide who responds: @-mention → director_llm → round-robin
-            let target_character: Option<CharacterId> = if !mentions.is_empty() {
-                // @-mention always takes precedence
-                director.decide_responder(&mentions, &known, &mut rng)
+            //
+            // ⭐ Decay is checked BEFORE the director LLM so the inner loop can
+            // actually stop. Without this, the LLM path would bypass decay
+            // entirely and run forever (regression: 20k+ calls per user turn).
+            let target_character: Option<CharacterId> = if !current_mentions.is_empty() {
+                // @-mention always takes precedence (hard bypass, no decay)
+                director.decide_responder(&current_mentions, &known, &mut rng)
+            } else if !director.should_continue(&mut rng) {
+                // Decay says stop → hand the mic back to the user
+                None
             } else if let Some(llm) = director_llm.as_ref() {
-                // Try director LLM — fall back to round-robin on failure
+                // Decay allows another response → ask the director LLM
                 let candidates: Vec<_> = characters
                     .iter()
                     .filter(|(id, _, _, _)| {
@@ -1846,11 +1860,13 @@ where
                     Ok(id) => Some(id),
                     Err(_) => {
                         writeln!(out, "⚠ 导演 LLM 失败，回退到 round-robin").map_err(io_failed)?;
-                        director.decide_responder(&[], &known, &mut rng)
+                        // Decay was already checked; just pick the next character.
+                        let idx = director.round_robin_index() % known.len();
+                        known.get(idx).map(|(id, _)| id.clone())
                     }
                 }
             } else {
-                // No director LLM — use rule-based round-robin
+                // No director LLM — use rule-based round-robin (includes decay)
                 director.decide_responder(&[], &known, &mut rng)
             };
 
@@ -2044,8 +2060,12 @@ where
             participating.insert(target_character.clone());
 
             // ⭐ Dual-trigger: every 5 user rounds OR every 20 interactions
-            let should_write = user_turn_count % 5 == 0 || interaction_count >= 20;
-            if should_write && !participating.is_empty() {
+            // Guard with `write_triggered_this_turn` so the 5-round condition
+            // doesn't fire on every reply inside the same turn.
+            let should_write = (user_turn_count % 5 == 0 || interaction_count >= 20)
+                && !participating.is_empty()
+                && !write_triggered_this_turn;
+            if should_write {
                 // Trigger write for all participating characters
                 if let Some(writer) = writer.as_ref() {
                     for character in participating.iter() {
@@ -2089,6 +2109,7 @@ where
                 // Reset dual-trigger counters
                 interaction_count = 0;
                 participating.clear();
+                write_triggered_this_turn = true;  // prevent re-trigger in same turn
             }
 
             if let Some(writer) = writer.as_ref() {
