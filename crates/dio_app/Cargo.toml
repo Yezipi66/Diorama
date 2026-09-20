@@ -37,6 +37,7 @@ dio_llm = { workspace = true }
 # the offline default build is unchanged.
 dio_retrieval = { workspace = true }
 dio_store = { workspace = true }
+dio_bg_queue = { path = "../dio_bg_queue" }
 # Card files are JSON on disk; the schema itself lives in `dio_core`.
 serde_json = { workspace = true }
 # Optional, and the only dependency in this crate that talks to a device. The

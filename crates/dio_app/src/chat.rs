@@ -116,6 +116,7 @@
 //! clearing a half-typed line presses Enter and is back where they were.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use dio_core::axes::Annotated;
@@ -1088,65 +1089,36 @@ where
     .map_err(io_failed)?;
 
     let mut recorded = 0usize;
-    // ⭐ 轮次计数器：只在用户有效输入时递增（排除角色互动）
     let mut user_turn_count: usize = 0;
-    // Track recently injected memory ids for cooldown-based diversity.
-    // (memory_id, user_turn_injected) — turn 0 is before the loop starts.
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
 
-    // ⭐ Background extraction: runs write_llm in parallel with chat_llm.
-    #[allow(clippy::type_complexity)]
-    let mut bg_extraction: Option<
-        std::thread::JoinHandle<(
-            Result<crate::extract::Extracted, AppError>,
-            Vec<u8>,
-            Option<String>,
-        )>,
-    > = None;
+    // ⭐ Background job queue for write_llm (SQLite-backed, FIFO, retry)
+    let mut bg_queue: Option<dio_bg_queue::Queue> = None;
+    if writer.is_some() {
+        let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
+        if let Some(path) = queue_path {
+            let queue_config = dio_bg_queue::QueueConfig {
+                db_path: path,
+                ..Default::default()
+            };
+            bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
+        }
+    }
 
     let leaving = loop {
-        // Re-armed every turn, because the flag is consumed when it is read: a
-        // stale one would discard the *next* reply for a keystroke the user has
-        // already been answered about. See [`crate::interrupt`].
         crate::interrupt::arm();
 
-        // ⭐ Background extraction: join previous turn's result if it finished.
-        if let Some(handle) = bg_extraction.take() {
-            if handle.is_finished() {
-                match handle.join() {
-                    Ok((Ok(outcome), out_bytes, trouble)) => {
-                        if !out_bytes.is_empty() {
-                            let _ = out.write_all(&out_bytes);
-                        }
-                        if let Some(why) = trouble {
-                            writeln!(out, "!! 提取记录没写成：{why}").map_err(io_failed)?;
-                        }
-                        if let Some(line) = crate::extract::note(&outcome) {
-                            writeln!(out, "{line}").map_err(io_failed)?;
-                        }
-                        if matches!(outcome, crate::extract::Extracted::Committed { .. }) {
-                            if let Err(e) = kernel.notify_relationship_memory(&args.character) {
-                                writeln!(out, "!! 关系记忆通知失败：{e}").map_err(io_failed)?;
-                            }
-                        }
-                    }
-                    Ok((Err(e), out_bytes, trouble)) => {
-                        if !out_bytes.is_empty() {
-                            let _ = out.write_all(&out_bytes);
-                        }
-                        if let Some(why) = trouble {
-                            writeln!(out, "!! 提取记录没写成：{why}").map_err(io_failed)?;
-                        }
-                        writeln!(out, "!! 后台提取失败：{e}").map_err(io_failed)?;
-                    }
-                    Err(_) => {
-                        writeln!(out, "!! 后台提取线程异常").map_err(io_failed)?;
-                    }
-                }
-            } else {
-                bg_extraction = Some(handle);
+        // ⭐ Submit write_llm jobs to background queue (if due)
+        if let Some(ref mut queue) = bg_queue {
+            if let Some(ref writer) = writer {
+                let payload = serde_json::json!({
+                    "session_id": resolved.session.as_str(),
+                    "character_id": args.character.as_str(),
+                    "db_path": store::resolve(args.store.as_deref()).ok(),
+                });
+                let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
             }
         }
 
@@ -1417,6 +1389,18 @@ where
             .map_err(|e| AppError::Turn(format!("cannot advance the session clock: {e}")))?;
         recorded += 1;
 
+        // ⭐ Phase 4: Submit write_llm job to background queue (SQLite-backed, FIFO, retry)
+        if let Some(ref mut queue) = bg_queue {
+            if let Some(ref writer) = writer {
+                let payload = serde_json::json!({
+                    "session_id": resolved.session.as_str(),
+                    "character_id": args.character.as_str(),
+                    "db_path": store::resolve(args.store.as_deref()).ok(),
+                });
+                let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
+            }
+        }
+
         // ⭐ After both halves are on disk, never before. Extraction cites turns
         // by their recorded identity, so a pass that ran between the two writes
         // would be reasoning about half an exchange — and would move the
@@ -1443,7 +1427,7 @@ where
                 let card_clone = card.clone();
                 let bg_writer = writer.clone();
                 let bg_dump = dump.clone();
-                bg_extraction = Some(std::thread::spawn(move || {
+                let bg_extraction_handle = std::thread::spawn(move || {
                     let mut repo = repo_clone;
                     let mut observer = DumpObserver::new(bg_dump);
                     let result = crate::extract::extract_if_due(
@@ -1455,39 +1439,11 @@ where
                         Some(&card_clone),
                     );
                     (result, observer.out, observer.trouble)
-                }));
+                });
+                let _ = bg_extraction_handle.join();
             }
         }
     };
-
-    // ⭐ Join any remaining background extraction before exiting
-    if let Some(handle) = bg_extraction {
-        match handle.join() {
-            Ok((Ok(outcome), out_bytes, trouble)) => {
-                if !out_bytes.is_empty() {
-                    let _ = out.write_all(&out_bytes);
-                }
-                if let Some(why) = trouble {
-                    let _ = writeln!(out, "!! 提取记录没写成：{why}");
-                }
-                if let Some(line) = crate::extract::note(&outcome) {
-                    let _ = writeln!(out, "{line}");
-                }
-            }
-            Ok((Err(e), out_bytes, trouble)) => {
-                if !out_bytes.is_empty() {
-                    let _ = out.write_all(&out_bytes);
-                }
-                if let Some(why) = trouble {
-                    let _ = writeln!(out, "!! 提取记录没写成：{why}");
-                }
-                let _ = writeln!(out, "!! 后台提取失败：{e}");
-            }
-            Err(_) => {
-                let _ = writeln!(out, "!! 后台提取线程异常");
-            }
-        }
-    }
 
     // ⭐ The one place leaving is handled. Whatever arrives here must stay
     // *optional* — four of the eight ways to leave run it and four do not, so
@@ -1736,51 +1692,21 @@ where
     const MAX_CONSECUTIVE_FAILURES: u32 = 3;
     const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
 
-    // ⭐ Phase 4: Background state evaluation (async, per-character)
-    let mut state_worker: Option<crate::state_llm::StateEvalWorker> = None;
-    let mut state_response_rx: Option<std::sync::mpsc::Receiver<Vec<crate::state_llm::StateChange>>> = None;
-    if let Some(state_llm) = state_llm {
-        state_worker = Some(crate::state_llm::StateEvalWorker::spawn(state_llm));
+    // ⭐ Phase 4: Background job queue for state_llm + write_llm (SQLite-backed, FIFO, retry)
+    let mut bg_queue: Option<dio_bg_queue::Queue> = None;
+    if writer.is_some() || state_llm.is_some() {
+        let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
+        if let Some(path) = queue_path {
+            let queue_config = dio_bg_queue::QueueConfig {
+                db_path: path,
+                ..Default::default()
+            };
+            bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
+        }
     }
-
-    // ⭐ Background extraction: runs write_llm in parallel with chat_llm.
-    #[allow(clippy::type_complexity)]
-    let mut bg_extraction: Option<
-        std::thread::JoinHandle<(
-            Result<crate::extract::Extracted, AppError>,
-            Vec<u8>,
-            Option<String>,
-        )>,
-    > = None;
 
     let leaving = loop {
         crate::interrupt::arm();
-
-        if let Some(handle) = bg_extraction.take() {
-            if handle.is_finished() {
-                match handle.join() {
-                    Ok((Ok(outcome), out_bytes, trouble)) => {
-                        if !out_bytes.is_empty() {
-                            let _ = out.write_all(&out_bytes);
-                        }
-                        if let Some(why) = trouble {
-                            let _ = writeln!(out, "!! 提取记录没写成：{why}");
-                        }
-                        if let Some(line) = crate::extract::note(&outcome) {
-                            let _ = writeln!(out, "{line}");
-                        }
-                    }
-                    Ok((Err(e), _, _)) => {
-                        let _ = writeln!(out, "!! 后台提取失败：{e}");
-                    }
-                    Err(_) => {
-                        let _ = writeln!(out, "!! 后台提取线程异常");
-                    }
-                }
-            } else {
-                bg_extraction = Some(handle);
-            }
-        }
 
         let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
             Spoken::Line(line) => line,
@@ -1896,33 +1822,10 @@ where
         user_turn_count += 1;
         write_triggered_this_turn = false;  // reset for this turn
 
-        // ⭐ Phase 4: Background state evaluation (event-driven, per-character)
-        // Check for completed state evaluations from previous turn
-        if let Some(rx) = &state_response_rx {
-            if let Ok(changes) = rx.try_recv() {
-                if !changes.is_empty() {
-                    let changes = crate::state_llm::deduplicate_changes(changes);
-                    match crate::state_llm::apply_state_changes(&mut kernel, changes) {
-                        Ok(applied) => {
-                            writeln!(out, "→ {} 项状态变更已应用", applied).map_err(io_failed)?;
-                        }
-                        Err(e) => {
-                            writeln!(out, "⚠ 状态变更失败: {e}").map_err(io_failed)?;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Extract state-changing keywords from user input
-        if let Some(ref worker) = state_worker {
+        // ⭐ Phase 4: State LLM — submit to background queue (event-driven, per-character)
+        if let Some(ref mut queue) = bg_queue {
             let triggers = crate::state_llm::extract_state_triggers(said, &args.user);
             if !triggers.is_empty() {
-                // Build per-character visible turns (Witness Log filtering)
-                let visible_turns = build_per_char_visible_turns(
-                    &repo, &resolved.session, &characters, &kernel, window,
-                )?;
-
                 let state_characters: Vec<_> = characters
                     .iter()
                     .map(|(id, card, position, health)| {
@@ -1931,16 +1834,12 @@ where
                     })
                     .collect();
 
-                let (response_tx, response_rx) = std::sync::mpsc::channel();
-                state_response_rx = Some(response_rx);
-
-                worker.submit(crate::state_llm::StateEvalRequest {
-                    trigger: triggers[0].clone(),
-                    characters: state_characters,
-                    visible_turns,
-                    response_tx,
+                let payload = serde_json::json!({
+                    "session_id": resolved.session.as_str(),
+                    "characters": state_characters,
+                    "trigger": format!("{:?}", triggers[0]),
                 });
-
+                let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, Some(3));
                 writeln!(out, "…世界正在变化...").map_err(io_failed)?;
             }
         }
@@ -2257,14 +2156,26 @@ where
                                 "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
                             )
                             .map_err(io_failed)?;
+                        } else if let Some(ref mut queue) = bg_queue {
+                            // ⭐ Submit to background queue instead of spawning thread
+                            let payload = serde_json::json!({
+                                "session_id": resolved.session.as_str(),
+                                "character_id": character.as_str(),
+                                "db_path": store::resolve(args.store.as_deref()).ok(),
+                                "card": card.clone(),
+                                "dump_path": args.dump.clone(),
+                            });
+                            let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
+                            writeln!(out, "…回想中").map_err(io_failed)?;
                         } else {
+                            // Fallback: spawn thread if queue unavailable
                             let repo_clone = repo.clone();
                             let session = resolved.session.clone();
                             let character = character.clone();
                             let card_clone = card.clone();
                             let bg_writer = writer.clone();
                             let bg_dump = dump.clone();
-                            bg_extraction = Some(std::thread::spawn(move || {
+                            let handle = std::thread::spawn(move || {
                                 let mut repo = repo_clone;
                                 let mut observer = DumpObserver::new(bg_dump);
                                 let result = crate::extract::extract_if_due(
@@ -2276,59 +2187,52 @@ where
                                     Some(&card_clone),
                                 );
                                 (result, observer.out, observer.trouble)
-                            }));
+                            });
+                            let _ = handle.join();
                         }
                     }
                 }
                 // Reset dual-trigger counters
                 interaction_count = 0;
                 participating.clear();
-                write_triggered_this_turn = true;  // prevent re-trigger in same turn
+                write_triggered_this_turn = true;
             }
 
-            if let Some(writer) = writer.as_ref() {
-                let scope_key = format!(
-                    "{}:{}",
-                    resolved.session.as_str(),
-                    target_character.as_str()
-                );
-                let (failures, skipped) = circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
-
-                if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY {
-                    circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
-                    writeln!(
-                        out,
-                        "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
-                    )
-                    .map_err(io_failed)?;
-                } else {
-                    let repo_clone = repo.clone();
-                    let session = resolved.session.clone();
-                    let character = target_character.clone();
-                    let card_clone = card.clone();
-                    let bg_writer = writer.clone();
-                    let bg_dump = dump.clone();
-                    bg_extraction = Some(std::thread::spawn(move || {
-                        let mut repo = repo_clone;
-                        let mut observer = DumpObserver::new(bg_dump);
-                        let result = crate::extract::extract_if_due(
-                            &mut repo,
-                            &session,
-                            &character,
-                            &bg_writer,
-                            &mut observer,
-                            Some(&card_clone),
-                        );
-                        (result, observer.out, observer.trouble)
-                    }));
-                }
+            // ⭐ Per-character write (existing single-char path)
+            if let Some(ref mut queue) = bg_queue {
+                let payload = serde_json::json!({
+                    "session_id": resolved.session.as_str(),
+                    "character_id": target_character.as_str(),
+                    "db_path": store::resolve(args.store.as_deref()).ok(),
+                    "card": card.clone(),
+                    "dump_path": args.dump.clone(),
+                });
+                let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
+                writeln!(out, "…回想中").map_err(io_failed)?;
+            } else if let Some(writer) = writer.as_ref() {
+                let repo_clone = repo.clone();
+                let session = resolved.session.clone();
+                let character = target_character.clone();
+                let card_clone = card.clone();
+                let bg_writer = writer.clone();
+                let bg_dump = dump.clone();
+                let handle = std::thread::spawn(move || {
+                    let mut repo = repo_clone;
+                    let mut observer = DumpObserver::new(bg_dump);
+                    let result = crate::extract::extract_if_due(
+                        &mut repo,
+                        &session,
+                        &character,
+                        &bg_writer,
+                        &mut observer,
+                        Some(&card_clone),
+                    );
+                    (result, observer.out, observer.trouble)
+                });
+                let _ = handle.join();
             }
         } // end inner director loop
     };
-
-    if let Some(handle) = bg_extraction {
-        let _ = handle.join();
-    }
 
     match leaving {
         Leaving::Quit | Leaving::EndOfInput => {}
