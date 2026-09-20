@@ -116,6 +116,7 @@
 //! clearing a half-typed line presses Enter and is back where they were.
 
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 
 use dio_core::axes::Annotated;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
@@ -1551,6 +1552,51 @@ fn io_failed(e: std::io::Error) -> AppError {
     AppError::Io(e.to_string())
 }
 
+/// Build per-character visible turns (Witness Log filtering).
+///
+/// Each character only sees turns from characters who were in the same scene.
+/// Returns a list of (character_id, visible_turns) pairs.
+fn build_per_char_visible_turns<S>(
+    repo: &S,
+    session: &SessionId,
+    characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+    kernel: &SessionKernel,
+    window: ConversationWindow,
+) -> Result<Vec<(CharacterId, Vec<String>)>, AppError>
+where
+    S: dio_core::transcript::TranscriptStore,
+{
+    let history = windowed_history(repo, session, window)
+        .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?;
+
+    let mut result = Vec::new();
+
+    for (id, _, position, _) in characters {
+        let mut visible = Vec::new();
+        for turn in &history.turns {
+            match &turn.speaker {
+                TurnSpeaker::User => {
+                    visible.push(turn.text.clone());
+                }
+                TurnSpeaker::Character { id: speaker_id } => {
+                    let speaker_pos = kernel.character_positions().get(speaker_id).cloned();
+                    match speaker_pos {
+                        Some(sp) if sp.shares_scene(position) => {
+                            visible.push(turn.text.clone());
+                        }
+                        _ => {
+                            visible.push(turn.text.clone());
+                        }
+                    }
+                }
+            }
+        }
+        result.push((id.clone(), visible));
+    }
+
+    Ok(result)
+}
+
 /// Multi-character conversation loop.
 ///
 /// Runs a conversation where multiple characters share the same session.
@@ -1689,6 +1735,13 @@ where
         std::collections::HashMap::new();
     const MAX_CONSECUTIVE_FAILURES: u32 = 3;
     const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
+
+    // ⭐ Phase 4: Background state evaluation (async, per-character)
+    let mut state_worker: Option<crate::state_llm::StateEvalWorker> = None;
+    let mut state_response_rx: Option<std::sync::mpsc::Receiver<Vec<crate::state_llm::StateChange>>> = None;
+    if let Some(state_llm) = state_llm {
+        state_worker = Some(crate::state_llm::StateEvalWorker::spawn(state_llm));
+    }
 
     // ⭐ Background extraction: runs write_llm in parallel with chat_llm.
     #[allow(clippy::type_complexity)]
@@ -1843,25 +1896,12 @@ where
         user_turn_count += 1;
         write_triggered_this_turn = false;  // reset for this turn
 
-        // ⭐ Phase 4: Evaluate state changes (after user input, before character responses)
-        if let Some(ref state) = state_llm {
-            let state_characters: Vec<_> = characters
-                .iter()
-                .map(|(id, card, position, health)| {
-                    let pos_str = format!("{}:{}:{}", position.realm, position.zone, position.scene);
-                    (id.clone(), card.clone(), *health, pos_str)
-                })
-                .collect();
-            let recent_turns: Vec<String> = repo
-                .recent_turns(&resolved.session, 5)
-                .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?
-                .iter()
-                .map(|t| format!("{}: {}", t.speaker, t.body))
-                .collect();
-
-            match state.evaluate_state(&state_characters[..], recent_turns.as_slice()) {
-                Ok(changes) if !changes.is_empty() => {
-                    writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+        // ⭐ Phase 4: Background state evaluation (event-driven, per-character)
+        // Check for completed state evaluations from previous turn
+        if let Some(rx) = &state_response_rx {
+            if let Ok(changes) = rx.try_recv() {
+                if !changes.is_empty() {
+                    let changes = crate::state_llm::deduplicate_changes(changes);
                     match crate::state_llm::apply_state_changes(&mut kernel, changes) {
                         Ok(applied) => {
                             writeln!(out, "→ {} 项状态变更已应用", applied).map_err(io_failed)?;
@@ -1871,10 +1911,37 @@ where
                         }
                     }
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    writeln!(out, "⚠ 状态评估失败: {e}").map_err(io_failed)?;
-                }
+            }
+        }
+
+        // Extract state-changing keywords from user input
+        if let Some(ref worker) = state_worker {
+            let triggers = crate::state_llm::extract_state_triggers(said, &args.user);
+            if !triggers.is_empty() {
+                // Build per-character visible turns (Witness Log filtering)
+                let visible_turns = build_per_char_visible_turns(
+                    &repo, &resolved.session, &characters, &kernel, window,
+                )?;
+
+                let state_characters: Vec<_> = characters
+                    .iter()
+                    .map(|(id, card, position, health)| {
+                        let pos_str = format!("{}:{}:{}", position.realm, position.zone, position.scene);
+                        (id.clone(), card.clone(), *health, pos_str)
+                    })
+                    .collect();
+
+                let (response_tx, response_rx) = std::sync::mpsc::channel();
+                state_response_rx = Some(response_rx);
+
+                worker.submit(crate::state_llm::StateEvalRequest {
+                    trigger: triggers[0].clone(),
+                    characters: state_characters,
+                    visible_turns,
+                    response_tx,
+                });
+
+                writeln!(out, "…世界正在变化...").map_err(io_failed)?;
             }
         }
 

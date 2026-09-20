@@ -4,6 +4,7 @@
 //! health transitions, position shifts, card mutations, scene transitions.
 
 use dio_core::character_card::CharacterCard;
+use dio_core::character_card::CharacterCore;
 use dio_core::session::position::HealthStatus;
 use dio_core::session::CharacterId;
 use dio_llm::{ChatModel, ChatRequest};
@@ -137,14 +138,25 @@ fn extract_json_string<'a>(text: &'a str, key: &str) -> Option<String> {
 impl<M: ChatModel + Send + Sync> StateLlm for HttpStateLlm<M> {
     fn evaluate_state(
         &self,
+        observer: &CharacterId,
         characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
-        recent_turns: &[String],
+        visible_turns: &[String],
     ) -> Result<Vec<StateChange>, StateError> {
-        if characters.is_empty() {
+        if characters.is_empty() || visible_turns.is_empty() {
             return Ok(Vec::new());
         }
 
-        let prompt = build_state_prompt(characters, recent_turns);
+        // Only include the observer character's info (per-character perspective)
+        let observer_info = characters.iter().find(|(id, _, _, _)| id == observer);
+        let (_, observer_card, observer_health, observer_pos) = match observer_info {
+            Some(info) => info,
+            None => return Ok(Vec::new()),
+        };
+
+        let prompt = build_state_prompt(
+            &[(observer.clone(), observer_card.clone(), *observer_health, observer_pos.clone())],
+            visible_turns,
+        );
 
         let rendered = dio_core::render::RenderedInput {
             segments: vec![dio_core::render::RenderedSegment {
@@ -233,9 +245,24 @@ mod tests {
         };
         let llm = HttpStateLlm::new(model);
         let result = llm.evaluate_state(
+            &CharacterId::new("char_00000001"),
             &[(
                 CharacterId::new("char_00000001"),
-                CharacterCard::default(),
+                CharacterCard {
+                    schema_version: "v0".into(),
+                    character_id: CharacterId::new("char_00000001"),
+                    core: CharacterCore {
+                        name: "test".into(),
+                        species: "human".into(),
+                        core_identity: "test_identity".into(),
+                        core_personality: vec![],
+                        core_principles: vec![],
+                        role_anchors: vec![],
+                    },
+                    cold_start: None,
+                    adaptive_interface: Default::default(),
+                    extensions: None,
+                },
                 HealthStatus::Normal,
                 "Earth:Paris:Cafe".into(),
             )],
