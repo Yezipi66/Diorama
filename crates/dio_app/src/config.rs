@@ -133,6 +133,15 @@ pub struct Settings {
     pub director_model: Option<String>,
     /// Per-request timeout for the director role.
     pub director_timeout: Option<Duration>,
+    /// Maximum retry attempts for the director LLM before falling back to
+    /// rule-based round-robin.
+    ///
+    /// ⭐ Exponential backoff with jitter is applied between attempts, capped at
+    /// 8 seconds. The schedule matches `dio_llm::hub::backoff_delay`.
+    pub director_max_retries: u32,
+    /// Base delay for the first retry. Each subsequent retry doubles this value
+    /// (capped at 8s, with ±25% jitter).
+    pub director_retry_base_delay: Duration,
 }
 
 impl Default for Settings {
@@ -148,6 +157,8 @@ impl Default for Settings {
             director_endpoint: None,
             director_model: None,
             director_timeout: None,
+            director_max_retries: 3,
+            director_retry_base_delay: Duration::from_millis(500),
         }
     }
 }
@@ -190,6 +201,13 @@ impl Settings {
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs),
+            director_max_retries: non_empty_var("DIORAMA_DIRECTOR_MAX_RETRIES")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(d.director_max_retries),
+            director_retry_base_delay: non_empty_var("DIORAMA_DIRECTOR_RETRY_DELAY_MS")
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(Duration::from_millis)
+                .unwrap_or(d.director_retry_base_delay),
         }
     }
 

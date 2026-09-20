@@ -1543,7 +1543,7 @@ pub fn run_chat_multi_char<L, W, M, X>(
     model: &M,
     base_url: &str,
     writer: Option<X>,
-    director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
+    mut director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
     characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 ) -> Result<usize, AppError>
 where
@@ -1830,6 +1830,7 @@ where
             // ⭐ Decay is checked BEFORE the director LLM so the inner loop can
             // actually stop. Without this, the LLM path would bypass decay
             // entirely and run forever (regression: 20k+ calls per user turn).
+            let mut director_result: Option<CharacterId> = None;
             let target_character: Option<CharacterId> = if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay)
                 director.decide_responder(&current_mentions, &known, &mut rng)
@@ -1856,19 +1857,64 @@ where
                     .iter()
                     .map(|t| format!("{}: {}", t.speaker, t.body))
                     .collect();
-                match llm.decide(&candidates, &recent_turns, said) {
-                    Ok(id) => Some(id),
-                    Err(_) => {
-                        writeln!(out, "⚠ 导演 LLM 失败，回退到 round-robin").map_err(io_failed)?;
-                        // Decay was already checked; just pick the next character.
-                        let idx = director.round_robin_index() % known.len();
-                        known.get(idx).map(|(id, _)| id.clone())
+
+                // ⭐ Retry with exponential backoff. If all attempts fail,
+                // silently fall back to round-robin for the remainder of this turn.
+                let max_retries = settings.director_max_retries;
+                let base_delay = settings.director_retry_base_delay;
+                let mut last_err_msg = String::new();
+                for attempt in 0..max_retries {
+                    match llm.decide(&candidates, &recent_turns, said) {
+                        Ok(id) => {
+                            director_result = Some(id);
+                            // Success after retry — notify user recovery
+                            if attempt > 0 {
+                                writeln!(out, "⚠ 导演 LLM 恢复（第 {} 次重试成功）", attempt + 1)
+                                    .map_err(io_failed)?;
+                            }
+                            break;
+                        }
+                        Err(e) => {
+                            last_err_msg = e.to_string();
+                            if attempt + 1 < max_retries {
+                                // Exponential backoff: base_delay * 2^attempt, capped at 8s
+                                let delay_ms = (base_delay.as_millis() as u64)
+                                    .saturating_mul(2u64.saturating_pow(attempt))
+                                    .min(8000);
+                                writeln!(
+                                    out,
+                                    "⚠ 导演 LLM 失败（第 {}/{} 次），{}ms 后重试: {}",
+                                    attempt + 1,
+                                    max_retries,
+                                    delay_ms,
+                                    last_err_msg
+                                )
+                                .map_err(io_failed)?;
+                                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                            }
+                        }
                     }
+                }
+
+                if director_result.is_some() {
+                    director_result.clone()
+                } else {
+                    writeln!(out, "⚠ 导演 LLM 持续失败（{} 次），本轮降级 round-robin", max_retries)
+                        .map_err(io_failed)?;
+                    // Decay was already checked; just pick the next character.
+                    let idx = director.round_robin_index() % known.len();
+                    known.get(idx).map(|(id, _)| id.clone())
                 }
             } else {
                 // No director LLM — use rule-based round-robin (includes decay)
                 director.decide_responder(&[], &known, &mut rng)
             };
+
+            // ⭐ If director LLM just failed and we're now using round-robin,
+            // don't retry the LLM until the next user turn.
+            if director_llm.is_some() && director_result.is_none() {
+                director_llm = None;
+            }
 
             let target_character = match target_character {
                 Some(ch) => ch,
