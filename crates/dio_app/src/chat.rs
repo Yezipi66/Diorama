@@ -1646,6 +1646,13 @@ where
     // Director LLM was passed in from caller
     // (built in run_chat_source to avoid duplicate construction)
 
+    // ⭐ BUG-1 fix: keep a backup of the director LLM so a failed/degraded
+    // turn can be re-armed on the next user input. `director_llm` is the
+    // ACTIVE instance; `director_llm_backup` holds it while degraded.
+    let mut director_llm_backup = director_llm.take();
+    director_llm = director_llm_backup.take();
+    let mut director_degraded_this_session = false;
+
     writeln!(
         out,
         "store:      {}\n\
@@ -1820,7 +1827,18 @@ where
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
         user_turn_count += 1;
-        write_triggered_this_turn = false;  // reset for this turn
+        write_triggered_this_turn = false; // reset for this turn
+
+        // ⭐ BUG-1 fix: a new user turn re-arms the director LLM if it was
+        // degraded by failures in a PREVIOUS turn. Degradation is per-turn:
+        // "don't retry within the same turn", not "silence it forever".
+        if director_llm.is_none() && director_degraded_this_session {
+            director_llm = director_llm_backup.take();
+            if director_llm.is_some() {
+                writeln!(out, "⚠ 导演 LLM 重新启用（新的一轮）").map_err(io_failed)?;
+            }
+            director_degraded_this_session = false;
+        }
 
         // ⭐ Phase 4: State LLM — submit to background queue (event-driven, per-character)
         if let Some(ref mut queue) = bg_queue {
@@ -1858,6 +1876,10 @@ where
             // actually stop. Without this, the LLM path would bypass decay
             // entirely and run forever (regression: 20k+ calls per user turn).
             let mut director_result: Option<CharacterId> = None;
+            // ⭐ BUG-1 fix: set true on every path where the director LLM was
+            // actually asked (i.e. every path except mention-bypass and decay).
+            // Only then does a `None` result mean "the LLM failed".
+            let mut director_should_have_decided = false;
             let target_character: Option<CharacterId> = if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay)
                 director.decide_responder(&current_mentions, &known, &mut rng)
@@ -1865,6 +1887,7 @@ where
                 // Decay says stop → hand the mic back to the user
                 None
             } else if let Some(llm) = director_llm.as_ref() {
+                director_should_have_decided = true;
                 // Decay allows another response → ask the director LLM
                 let candidates: Vec<_> = characters
                     .iter()
@@ -1937,10 +1960,24 @@ where
                 director.decide_responder(&[], &known, &mut rng)
             };
 
-            // ⭐ If director LLM just failed and we're now using round-robin,
-            // don't retry the LLM until the next user turn.
-            if director_llm.is_some() && director_result.is_none() {
+            // ⭐ BUG-1 fix: distinguish "decay stopped the loop" (a normal,
+            // expected end — the director LLM stays armed for the next user
+            // turn) from "the director LLM failed all retries" (degrade to
+            // round-robin for the REST OF THIS user turn only).
+            //
+            // The old code set `director_llm = None` whenever
+            // `director_result.is_none()`, which also fires on the decay path
+            // (which never calls the LLM at all) — so the first time decay
+            // ended the inner loop, the director LLM was permanently silenced
+            // for the whole session.
+            let director_llm_failed = director_llm.is_some()
+                && director_result.is_none()
+                && current_mentions.is_empty()
+                && director_should_have_decided;
+            if director_llm_failed {
                 director_llm = None;
+                // Remember that we degraded, so the next user turn can re-arm.
+                director_degraded_this_session = true;
             }
 
             let target_character = match target_character {
