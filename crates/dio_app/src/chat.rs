@@ -144,6 +144,7 @@ use dio_llm::{StubChatModel, StubWriteModel};
 
 use crate::director::parse_mentions;
 use crate::multi_char::MultiCharDirector;
+use crate::extract::Extracted;
 use crate::{cards, memory, store, AppError, Settings};
 use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
 
@@ -1571,7 +1572,7 @@ pub fn run_chat_multi_char<L, W, M, X>(
     base_url: &str,
     writer: Option<X>,
     mut director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
-    state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
+    mut state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
     characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 ) -> Result<usize, AppError>
 where
@@ -1699,16 +1700,32 @@ where
     const MAX_CONSECUTIVE_FAILURES: u32 = 3;
     const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
 
-    // ⭐ Phase 4: Background job queue for state_llm + write_llm (SQLite-backed, FIFO, retry)
+    // ⭐ Phase 4: Background job queue for state_llm + write_llm (SQLite-backed, FIFO, retry).
+    //
+    // BUG-3 fix: the chat process CONSUMES its own queue. A BgJobRunner thread
+    // polls the same SQLite file this loop submits to, so write_llm passes and
+    // state_llm evaluations actually run without any external worker binary.
+    // The state LLM is moved into the runner — after this point the main loop
+    // only submits jobs.
     let mut bg_queue: Option<dio_bg_queue::Queue> = None;
+    let mut bg_runner: Option<crate::bg_jobs::BgJobRunner> = None;
     if writer.is_some() || state_llm.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
             let queue_config = dio_bg_queue::QueueConfig {
-                db_path: path,
+                db_path: path.clone(),
                 ..Default::default()
             };
             bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
+            // The runner owns the state LLM from here on (BUG-3: state jobs
+            // must be consumed in-process, not by an external binary).
+            bg_runner = Some(crate::bg_jobs::BgJobRunner::spawn(
+                path,
+                repo.clone(),
+                writer.clone(),
+                state_llm.take(),
+                std::time::Duration::from_millis(100),
+            ));
         }
     }
 
@@ -1838,6 +1855,62 @@ where
                 writeln!(out, "⚠ 导演 LLM 重新启用（新的一轮）").map_err(io_failed)?;
             }
             director_degraded_this_session = false;
+        }
+
+        // ⭐ BUG-3 fix: collect finished background jobs. State changes are
+        // applied to the kernel HERE (main thread — the kernel never crosses
+        // a thread boundary); write results are just reported.
+        if let Some(runner) = bg_runner.as_ref() {
+            for outcome in runner.drain() {
+                match outcome {
+                    crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
+                        match result {
+                            Extracted::Committed { promoted, .. } => {
+                                writeln!(out, "…{character} 记住了 {promoted} 条")
+                                    .map_err(io_failed)?;
+                            }
+                            Extracted::Declined(why) => {
+                                writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）")
+                                    .map_err(io_failed)?;
+                            }
+                            Extracted::NotDue | Extracted::Stale => {}
+                            other => {
+                                writeln!(out, "…{character} 回想: {other:?}")
+                                    .map_err(io_failed)?;
+                            }
+                        }
+                    }
+                    crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                        writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
+                            .map_err(io_failed)?;
+                    }
+                    crate::bg_jobs::BgJobOutcome::StateEvaluated { changes } => {
+                        if !changes.is_empty() {
+                            let applied = crate::state_llm::apply_state_changes(&mut kernel, changes)
+                                .unwrap_or(0);
+                            if applied > 0 {
+                                // Keep the director's rotation in sync with
+                                // any health changes the state LLM made.
+                                for (id, _, _, _) in &characters {
+                                    if let Ok(h) = kernel.health(id) {
+                                        if dio_core::session::position::is_communicative(h) {
+                                            director.add_character(id.clone());
+                                        } else {
+                                            director.remove_character(id);
+                                        }
+                                    }
+                                }
+                                writeln!(out, "（世界变化了：{applied} 项状态已更新）")
+                                    .map_err(io_failed)?;
+                            }
+                        }
+                    }
+                    crate::bg_jobs::BgJobOutcome::StateTrouble { error } => {
+                        writeln!(out, "…世界变化检测失败（将重试）: {error}")
+                            .map_err(io_failed)?;
+                    }
+                }
+            }
         }
 
         // ⭐ Phase 4: State LLM — submit to background queue (event-driven, per-character)

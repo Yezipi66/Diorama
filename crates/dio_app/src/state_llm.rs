@@ -228,7 +228,7 @@ pub struct StateEvalRequest {
 /// Background state evaluator — runs in a separate thread, receives triggers
 /// via channel, evaluates state per-character, sends results back.
 pub struct StateEvalWorker {
-    request_tx: Sender<StateEvalRequest>,
+    request_tx: Option<Sender<StateEvalRequest>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -270,19 +270,26 @@ impl StateEvalWorker {
         });
 
         Self {
-            request_tx,
+            request_tx: Some(request_tx),
             handle: Some(handle),
         }
     }
 
     /// Submit a state evaluation request asynchronously.
     pub fn submit(&self, request: StateEvalRequest) {
-        let _ = self.request_tx.send(request);
+        if let Some(tx) = &self.request_tx {
+            let _ = tx.send(request);
+        }
     }
 }
 
 impl Drop for StateEvalWorker {
     fn drop(&mut self) {
+        // ⭐ Dropping the sender closes the channel: the worker's `recv()`
+        // returns Err and the thread exits on its own. Joining WITHOUT this
+        // deadlocks forever — `recv()` blocks with no sender left alive
+        // (this is what hung the lib test suite).
+        drop(self.request_tx.take());
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -355,7 +362,9 @@ mod tests {
     #[test]
     fn stub_state_llm_proposes_nothing() {
         let llm = StubStateLlm;
-        let result = llm.evaluate_state(&CharacterId::new("test"), &[], &[]).unwrap();
+        let result = llm
+            .evaluate_state(&CharacterId::new("char_00000001"), &[], &[])
+            .unwrap();
         assert!(result.is_empty());
     }
 

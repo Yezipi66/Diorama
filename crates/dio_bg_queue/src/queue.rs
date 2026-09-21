@@ -446,7 +446,9 @@ mod tests {
         assert!(job.is_none(), "first retry should still be in backoff");
 
         // ...and after the deadline has passed it becomes fetchable again.
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        // ⭐ Backoff is 500ms ±25% jitter (375–625ms); 800ms covers the
+        // worst case so this is not timing-flaky.
+        std::thread::sleep(std::time::Duration::from_millis(800));
         let job = q.fetch_next().unwrap().unwrap();
         assert_eq!(job.retry_count, 1);
     }
