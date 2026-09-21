@@ -508,3 +508,35 @@ fn narrator_cannot_own_an_output_no_binding_exists() {
     let err = k.begin_output(cid("char_0000010A"), &mut ids).unwrap_err();
     assert!(matches!(err, SessionError::CharacterNotBound { .. }));
 }
+
+// ---- relation depth deepening (BUG-2) ---------------------------------------
+
+#[test]
+fn relation_depth_deepens_every_ten_interactions_and_caps_at_two() {
+    let (mut k, _ids) = active_session();
+    let c = cid("char_00000101");
+    assert_eq!(k.relation_depth(&c).unwrap(), 0);
+
+    // 9 interactions: still a stranger.
+    for _ in 0..9 {
+        k.record_interaction_for(&c).unwrap();
+    }
+    assert_eq!(k.relation_depth(&c).unwrap(), 0);
+
+    // 10th: acquaintance.
+    k.record_interaction_for(&c).unwrap();
+    assert_eq!(k.relation_depth(&c).unwrap(), 1);
+
+    // 20th: close — full card visibility.
+    for _ in 10..20 {
+        k.record_interaction_for(&c).unwrap();
+    }
+    assert_eq!(k.relation_depth(&c).unwrap(), 2);
+
+    // Depth is capped at 2 no matter how many more interactions arrive.
+    for _ in 20..45 {
+        k.record_interaction_for(&c).unwrap();
+    }
+    assert_eq!(k.relation_depth(&c).unwrap(), 2);
+    assert_eq!(k.binding(&c).unwrap().interaction_count, 45);
+}

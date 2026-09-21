@@ -251,6 +251,30 @@ impl SessionKernel {
         Ok(())
     }
 
+    /// Record one interaction (a character reply) and deepen the relation when
+    /// enough have accumulated.
+    ///
+    /// ⭐ BUG-2 fix: `relation_depth` used to be written only at construction
+    /// (`= 0`), so characters stayed Strangers forever and the chat LLM could
+    /// never see personality/principles. Rule: pure counting — every
+    /// `INTERACTIONS_PER_DEPTH` interactions (replies by this character in
+    /// this session) deepen the relation by one step, capped at
+    /// `MAX_RELATION_DEPTH`. Deterministic, no LLM in the loop, testable.
+    pub fn record_interaction_for(&mut self, character: &CharacterId) -> SessionResult<()> {
+        /// Interactions (character replies) needed to deepen one step.
+        pub const INTERACTIONS_PER_DEPTH: u32 = 10;
+        /// Ceiling for relation depth (2 = "close": full card visibility).
+        pub const MAX_RELATION_DEPTH: u32 = 2;
+        let binding = self.binding_mut(character)?;
+        binding.interaction_count = binding.interaction_count.saturating_add(1);
+        if binding.interaction_count % INTERACTIONS_PER_DEPTH == 0
+            && binding.relation_depth < MAX_RELATION_DEPTH
+        {
+            binding.relation_depth += 1;
+        }
+        Ok(())
+    }
+
     /// Set a character's health status. Used by the multi-character chat loop
     /// to initialize health from CLI arguments.
     pub fn set_health(

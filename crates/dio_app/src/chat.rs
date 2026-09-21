@@ -2163,6 +2163,13 @@ where
             kernel
                 .record_turn_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
+            // ⭐ BUG-2 fix: relation depth deepens by pure counting — every
+            // 10th reply by this character moves them one step closer
+            // (Stranger → Acquaintance → Close), so the chat LLM gradually
+            // gets to see personality and principles.
+            kernel.record_interaction_for(&target_character).map_err(|e| {
+                AppError::Turn(format!("cannot advance relation depth: {e}"))
+            })?;
             recorded += 1;
 
             // ⭐ Phase 2: Track participation for dual-trigger write
