@@ -185,7 +185,11 @@ impl Queue {
     ///
     /// Returns `None` if no jobs are ready to process.
     pub fn fetch_next(&mut self) -> Result<Option<Job>, QueueError> {
-        let now = Utc::now().timestamp();
+        // ⭐ BUG-4 fix: compare in milliseconds. `next_retry_at` is written by
+        // `mark_failed` as a millisecond deadline (see there); jobs created
+        // before that migration carry second-granularity values, which are
+        // still smaller than any ms deadline and simply read as "ready".
+        let now_ms = Utc::now().timestamp_millis();
 
         // Find the oldest pending job that's ready for retry
         let job: Option<Job> = self
@@ -198,7 +202,7 @@ impl Queue {
                    AND (next_retry_at IS NULL OR next_retry_at <= ?1)
                  ORDER BY created_at ASC
                  LIMIT 1",
-                [now],
+                [now_ms],
                 |row| {
                     let kind_str: String = row.get(1)?;
                     let kind = match kind_str.as_str() {
@@ -233,7 +237,7 @@ impl Queue {
             // Mark as running
             self.conn.execute(
                 "UPDATE background_jobs SET status = 'running', updated_at = ?1 WHERE id = ?2",
-                params![now, &j.id],
+                params![Utc::now().timestamp(), &j.id],
             )?;
         }
 
@@ -279,15 +283,19 @@ impl Queue {
             }
         }
 
-        // Calculate next retry time with exponential backoff + jitter
+        // Calculate next retry time with exponential backoff + jitter.
+        // ⭐ BUG-4 fix: store millisecond precision in `next_retry_at_ms`.
+        // The old `now + (delay_ms / 1000)` truncated sub-second backoffs to
+        // zero, making the first retry (500ms) fire immediately. `created_at` /
+        // `updated_at` stay in seconds; only the retry deadline is in ms.
         let delay_ms = self.calculate_backoff(new_retry_count);
-        let next_retry_at = now + (delay_ms / 1000) as i64;
+        let next_retry_at_ms = now.saturating_mul(1000) + (delay_ms as i64);
 
         self.conn.execute(
             "UPDATE background_jobs SET status = 'pending', retry_count = ?1,
              next_retry_at = ?2, updated_at = ?3
              WHERE id = ?4",
-            params![new_retry_count, next_retry_at, now, id],
+            params![new_retry_count, next_retry_at_ms, now, id],
         )?;
 
         Ok(true)
@@ -431,6 +439,14 @@ mod tests {
         let will_retry = q.mark_failed(&id, "timeout").unwrap();
         assert!(will_retry);
 
+        // ⭐ BUG-4: the 500ms backoff must NOT have expired yet (sub-second
+        // precision). Before the fix, `delay_ms / 1000` truncated to 0 and
+        // the job was immediately fetchable again.
+        let job = q.fetch_next().unwrap();
+        assert!(job.is_none(), "first retry should still be in backoff");
+
+        // ...and after the deadline has passed it becomes fetchable again.
+        std::thread::sleep(std::time::Duration::from_millis(600));
         let job = q.fetch_next().unwrap().unwrap();
         assert_eq!(job.retry_count, 1);
     }
