@@ -290,6 +290,19 @@ fn handle_write<X: WriteModel>(
         }
     }
 
+    // ⭐ feat/llm-tools Phase 7: pre-load this scope's unconsumed chat marks.
+    let pending = repo
+        .pending_marks_for(&session, &character, 8)
+        .unwrap_or_default();
+    let mark_ids: Vec<i64> = pending.iter().map(|m| m.id).collect();
+    let marks: Vec<dio_llm::MarkedSpan> = pending
+        .into_iter()
+        .map(|m| dio_llm::MarkedSpan {
+            text: m.body,
+            reason: m.reason,
+        })
+        .collect();
+
     let dump_path = job
         .payload
         .get("dump_path")
@@ -298,7 +311,7 @@ fn handle_write<X: WriteModel>(
     let mut observer: Option<DumpObserver> =
         dump_path.map(|p| DumpObserver::new(Some(Dump::new(p))));
     if let Some(ref mut obs) = observer {
-        match extract_if_due(
+        let result = extract_if_due(
             &mut repo,
             &session,
             &character,
@@ -306,7 +319,14 @@ fn handle_write<X: WriteModel>(
             obs,
             card.as_ref(),
             &positions,
-        ) {
+            &marks,
+        );
+        // ⭐ Consume marks only on a commit: Declined/NotDue/Stale leave them
+        // pending so the next pass sees them again.
+        if matches!(result, Ok(Extracted::Committed { .. })) {
+            let _ = repo.mark_consumed(&mark_ids);
+        }
+        match result {
             Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
             Err(e) => Err((
                 BgJobOutcome::WriteTrouble {
@@ -317,7 +337,7 @@ fn handle_write<X: WriteModel>(
             )),
         }
     } else {
-        match extract_if_due(
+        let result = extract_if_due(
             &mut repo,
             &session,
             &character,
@@ -325,7 +345,12 @@ fn handle_write<X: WriteModel>(
             &mut (),
             card.as_ref(),
             &positions,
-        ) {
+            &marks,
+        );
+        if matches!(result, Ok(Extracted::Committed { .. })) {
+            let _ = repo.mark_consumed(&mark_ids);
+        }
+        match result {
             Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
             Err(e) => Err((
                 BgJobOutcome::WriteTrouble {

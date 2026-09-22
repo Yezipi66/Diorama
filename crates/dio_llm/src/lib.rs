@@ -81,8 +81,9 @@ pub use chat::{
 };
 pub use hub::{Endpoint, FailurePolicy, Hub, HubBuilder, HubError, Metered, Role};
 pub use writer::{
-    Extraction, ExtractionRequest, ProposalAction, ProposedMemory, SkipReason, WorthVerdict,
-    WriteJudgment, WriteModel, WriteModelError, WriteModelMetadata, WriteRequest, MAX_PROPOSALS,
+    Extraction, ExtractionRequest, MarkedSpan, ProposalAction, ProposedMemory, SkipReason,
+    WorthVerdict, WriteJudgment, WriteModel, WriteModelError, WriteModelMetadata, WriteRequest,
+    MAX_PROPOSALS,
 };
 
 #[cfg(feature = "llm-http")]

@@ -501,6 +501,7 @@ pub fn extract_if_due<S, M, O>(
     observer: &mut O,
     card: Option<&CharacterCard>,
     positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
+    marks: &[dio_llm::MarkedSpan],
 ) -> Result<Extracted, AppError>
 where
     S: CharacterMemoryRepository + ActiveMemoryHeadSource + TranscriptStore,
@@ -530,11 +531,15 @@ where
     // Step 3: ask.
     let known = known_bodies(repo, &scope)?;
     let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
+    // ⭐ feat/llm-tools Phase 7: the caller supplies this scope's unconsumed
+    // chat marks (the generic `S` has no marks store; the concrete SQLite
+    // path pre-loads them). They travel into the request below.
     let request = ExtractionRequest {
         scope: &scope,
         turns: &segment,
         known: &known_refs,
         card,
+        marks,
     };
 
     let (prompt_version, vocab_version) = {
@@ -612,6 +617,10 @@ where
         promoted += 1;
     }
 
+    // ⭐ feat/llm-tools Phase 7: the pass committed — report the delivered
+    // mark count back through `Committed` so the CALLER (which owns the
+    // concrete marks store) can flip them to consumed. Declined / NotDue
+    // return above leave them pending for the next pass.
     Ok(Extracted::Committed {
         proposed,
         promoted,

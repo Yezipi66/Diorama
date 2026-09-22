@@ -174,6 +174,20 @@ pub struct ExtractionRequest<'a> {
     /// compare extracted facts against the card and emit `card_suggestions`
     /// for any conflicts.
     pub card: Option<&'a CharacterCard>,
+    /// ⭐ feat/llm-tools Phase 7: spans the chat LLM marked as worth
+    /// remembering. A mark is a **hint**: the write model weighs it, but the
+    /// final judgement stays here. May be empty; every backend must tolerate
+    /// that.
+    pub marks: &'a [MarkedSpan],
+}
+
+/// One chat-LLM memory mark, as the write model sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedSpan {
+    /// The marked text, verbatim.
+    pub text: String,
+    /// Why the chat LLM thought it mattered.
+    pub reason: String,
 }
 
 impl ExtractionRequest<'_> {

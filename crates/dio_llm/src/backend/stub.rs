@@ -351,6 +351,7 @@ mod tests {
                 turns,
                 known,
                 card: None,
+                marks: &[],
             })
             .expect("stub is healthy")
     }
@@ -430,6 +431,7 @@ mod tests {
                     turns: &[&a],
                     known: &[],
                     card: None,
+                    marks: &[],
                 })
                 .is_err());
         }

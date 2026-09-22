@@ -36,11 +36,13 @@ use crate::writer::MAX_PROPOSALS;
 /// [`crate::vocab::VOCAB_VERSION`] already makes about itself, and the reason
 /// this bump invalidates no stored vector.
 ///
-/// `7` because: v2 added extraction template, v3 added quality constraints,
+/// `8` because: v2 added extraction template, v3 added quality constraints,
 /// v4 added Update action, v5 fixed format bug + added red lines,
 /// v6 strengthened merge + Update context (explicit known-memory comparison),
-/// v7 compressed prompt ~50%, removed Update action (小模型兼容性).
-pub const PROMPT_VERSION: u32 = 7;
+/// v7 compressed prompt ~50%, removed Update action (小模型兼容性),
+/// v8 added chat-LLM marks section (feat/llm-tools Phase 7) and removed a
+/// duplicated instruction block the v7 compression left behind.
+pub const PROMPT_VERSION: u32 = 8;
 
 /// The vocabulary block: one `词 —— 释义` line per entry.
 pub fn vocabulary_block() -> String {
@@ -166,10 +168,15 @@ pub fn summarize_system_prompt() -> String {
 }
 
 /// The per-pass user message for the **extraction** call.
+///
+/// ⭐ feat/llm-tools Phase 7: `marks` carries the chat LLM's "worth
+/// remembering" hints. They are presented as leads to weigh, never as facts
+/// to record — the write model still applies the same standard to them.
 pub fn extraction_user_prompt(
     cast: &[CharacterId],
     turns: &[&TurnRecord],
     known: &[&str],
+    marks: &[crate::writer::MarkedSpan],
 ) -> String {
     let mut out = String::new();
 
@@ -181,9 +188,18 @@ pub fn extraction_user_prompt(
             out.push_str(&format!("[{}] {}\n", i, body));
         }
     }
+
+    // ⭐ feat/llm-tools Phase 7: the chat LLM's marks, as leads.
+    if !marks.is_empty() {
+        out.push_str("\n【角色扮演时标记的重点】（扮演模型认为值得记，仍由你按判断标准评估）\n");
+        for m in marks {
+            out.push_str(&format!("- {}（理由：{}）\n", m.text, m.reason));
+        }
+    }
+
     out.push_str("\n⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：\n");
-    out.push_str("  - 如果是同一事件/人物的新发展 → 用 Update 格式（见系统提示第四节），target 填被更新的记忆原文\n");
-    out.push_str("  - 如果完全是新的事实 → 用 Create 格式\n");
+    out.push_str("  - 如果是同一事件/人物的新发展 → 合并进同一条，不要另开新条\n");
+    out.push_str("  - 如果完全是新的事实 → 单独成条\n");
     out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
     out.push_str("\n【可用占位符】\n");
     for id in cast {
@@ -197,14 +213,6 @@ pub fn extraction_user_prompt(
             placeholder(&turn.speaker),
             turn.body.trim()
         ));
-    }
-    out.push_str("\n⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：\n");
-    out.push_str("  - 如果是同一事件/人物的新发展 → 用 Update 格式（见系统提示第四节），target 填被更新的记忆原文\n");
-    out.push_str("  - 如果完全是新的事实 → 用 Create 格式\n");
-    out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
-    out.push_str("\n【可用占位符】\n");
-    for id in cast {
-        out.push_str(&format!("- {}\n", placeholder(id)));
     }
     out
 }

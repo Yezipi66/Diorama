@@ -2467,6 +2467,17 @@ where
                             let bg_dump = dump.clone();
                             let handle = std::thread::spawn(move || {
                                 let mut repo = repo_clone;
+                                let pending = repo
+                                    .pending_marks_for(&session, &character, 8)
+                                    .unwrap_or_default();
+                                let mark_ids: Vec<i64> = pending.iter().map(|m| m.id).collect();
+                                let marks: Vec<dio_llm::MarkedSpan> = pending
+                                    .into_iter()
+                                    .map(|m| dio_llm::MarkedSpan {
+                                        text: m.body,
+                                        reason: m.reason,
+                                    })
+                                    .collect();
                                 let mut observer = DumpObserver::new(bg_dump);
                                 let result = crate::extract::extract_if_due(
                                     &mut repo,
@@ -2476,7 +2487,11 @@ where
                                     &mut observer,
                                     Some(&card_clone),
                                     &positions,
+                                    &marks,
                                 );
+                                if matches!(result, Ok(Extracted::Committed { .. })) {
+                                    let _ = repo.mark_consumed(&mark_ids);
+                                }
                                 (result, observer.out, observer.trouble)
                             });
                             let _ = handle.join();
