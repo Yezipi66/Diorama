@@ -1821,20 +1821,16 @@ where
             }
 
             // ⭐ /set 命令：手动修改状态 + 可选对话注入
-            // 用法: /set <角色名或ID> <状态> （可选的对话文本）
-            // 示例: /set 画家 injured （一刀捅向他，他虽然躲闪，但是还是受伤了）
+            // 用法: /set <角色ID> <状态> （可选对话文本）
+            // 示例: /set char_00000101 injured （一刀捅向他，他虽然躲闪，但是还是受伤了）
+            // 先用 /status 查看角色 ID
             if let Some(rest) = said.strip_prefix("/set ") {
-                // 解析：先提取状态（最后一个括号前的词），再提取角色名（第一个词）
-                // 支持两种格式：
-                //   /set 角色名 状态
-                //   /set 角色名 状态 （对话文本）
                 let text = rest.trim();
                 
                 // 先检查是否有括号内的对话文本
                 let (main_part, inject_text) = if let Some(paren_start) = text.find('（') {
                     let (main, paren) = text.split_at(paren_start);
                     let paren = paren.trim();
-                    // 去掉括号
                     let paren_content = paren.trim_start_matches('（').trim_end_matches('）').trim();
                     (main.trim(), if paren_content.is_empty() { None } else { Some(paren_content.to_string()) })
                 } else if let Some(paren_start) = text.find('(') {
@@ -1846,10 +1842,10 @@ where
                     (text, None)
                 };
                 
-                // 现在解析 main_part: <角色名> <状态>
+                // 解析 main_part: <角色ID> <状态>
                 let parts: Vec<&str> = main_part.splitn(3, ' ').collect();
                 if parts.len() >= 2 {
-                    let target_name = parts[0];
+                    let target_id_str = parts[0];
                     let status_str = parts[1].to_lowercase();
                     
                     // 解析状态
@@ -1867,50 +1863,50 @@ where
                         }
                     };
                     
-                    // 查找角色：先尝试 ID，再尝试名字
-                    let target_id = if let Ok(id) = CharacterId::try_new(target_name) {
-                        Some(id)
-                    } else {
-                        // 按名字反查 ID
-                        characters.iter().find(|(_, card, _, _)| card.core.name == target_name).map(|(id, _, _, _)| id.clone())
-                    };
-                    
-                    if let Some(target) = target_id {
-                        // 修改状态
-                        kernel.set_health(&target, health).map_err(|e| {
-                            AppError::Turn(format!("cannot set health for {target}: {e}"))
-                        })?;
+                    // 查找角色：必须用 ID
+                    if let Ok(target) = CharacterId::try_new(target_id_str) {
+                        // 检查角色是否存在
+                        let found = characters.iter().any(|(id, _, _, _)| id == &target);
+                        if found {
+                            // 修改状态
+                            kernel.set_health(&target, health).map_err(|e| {
+                                AppError::Turn(format!("cannot set health for {target}: {e}"))
+                            })?;
 
-                        // ⭐ 持久化到 DB
-                        if let Err(e) = repo.save_character_state(
-                            &resolved.session,
-                            &target,
-                            None,
-                            Some(health),
-                        ) {
-                            eprintln!("⚠ 无法持久化状态到数据库: {e}");
-                        }
-                        
-                        // 同步导演轮次
-                        if dio_core::session::position::is_communicative(health) {
-                            director.add_character(target.clone());
+                            // ⭐ 持久化到 DB
+                            if let Err(e) = repo.save_character_state(
+                                &resolved.session,
+                                &target,
+                                None,
+                                Some(health),
+                            ) {
+                                eprintln!("⚠ 无法持久化状态到数据库: {e}");
+                            }
+                            
+                            // 同步导演轮次
+                            if dio_core::session::position::is_communicative(health) {
+                                director.add_character(target.clone());
+                            } else {
+                                director.remove_character(&target);
+                            }
+                            
+                            writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
+                                .map_err(io_failed)?;
+                            
+                            // 如果有注入文本，作为用户输入送入 Chat LLM
+                            if let Some(inject) = inject_text {
+                                writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
+                            }
                         } else {
-                            director.remove_character(&target);
-                        }
-                        
-                        writeln!(out, "→ {} 状态已更新为 {}", target_name, health)
-                            .map_err(io_failed)?;
-                        
-                        // 如果有注入文本，作为用户输入送入 Chat LLM
-                        if let Some(inject) = inject_text {
-                            writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
+                            writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str).map_err(io_failed)?;
                         }
                     } else {
-                        writeln!(out, "⚠ 找不到角色: {}", target_name).map_err(io_failed)?;
+                        writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
                     }
                 } else {
-                    writeln!(out, "⚠ 用法: /set <角色名或ID> <状态> （可选对话文本）")
-                        .map_err(io_failed)?;
+                    writeln!(out, "⚠ 用法: /set <角色ID> <状态> （可选对话文本）").map_err(io_failed)?;
+                    writeln!(out, "  示例: /set char_00000101 injured （一刀捅向他）").map_err(io_failed)?;
+                    writeln!(out, "  提示: 用 /status 查看角色 ID").map_err(io_failed)?;
                 }
                 continue;
             }
