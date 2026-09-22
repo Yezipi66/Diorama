@@ -9,8 +9,9 @@ use super::StoreError;
 /// `3` = additive retrieval category anchors on content-bearing rows,
 /// `4` = additive memory-layer subject reference plus version-layer audit
 /// provenance, `5` = additive verbatim turn transcript plus the memory-to-turn
-/// provenance link, `6` = additive per-scope extraction watermark.
-pub const SCHEMA_VERSION: i64 = 6;
+/// provenance link, `6` = additive per-scope extraction watermark,
+/// `7` = additive character states (health, position).
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -262,29 +263,29 @@ ALTER TABLE revisions ADD COLUMN source_turn TEXT NOT NULL DEFAULT '';
 INSERT INTO id_counters(kind, value) VALUES ('turn', 0);
 ";
 
-/// v6: how far memory extraction has run, one row per `(session, character)`.
+/// v7: per-character state — health and position, persisted across restarts.
 ///
-/// One row per scope and nothing else — this table records what is **done**,
-/// never what is owed. The arrears are recomputed from `turns` against this
-/// number every time they are wanted, so there is no queue here to fall out of
-/// step with reality and no repair path to get wrong. A crash writes nothing,
-/// which is exactly the state "these turns are still unextracted".
+/// ⭐ State persistence (Slice 2D). The kernel's in-memory state is the source
+/// of truth during a session, but it is lost on restart. This table records the
+/// authoritative `health` and `position` per `(session, character)` so that
+/// `kernel_bound_to` can restore cold-start facts from the database.
 ///
-/// The primary key is `(session, character)` and not `session` because that is
-/// how `memories` and `proposals` are already keyed. A per-session watermark
-/// would speak for characters that were not in the story yet, silently marking
-/// their entire backlog as already extracted the moment they were added.
+/// `health` is the enum name (Normal/Injured/Unconscious/Dead/Sleeping/Absent),
+/// stored as TEXT so migrations can rename freely. `position` is the structured
+/// `realm:zone:scene:detail` string from `CharacterPosition::to_string`.
 ///
-/// `through` is a `turns.seq` stamp — a **position**, not a count. `seq` is
-/// store-wide and `UNIQUE`, so the number is unambiguous on its own.
-///
-/// No index: the primary key is the only access path this table has, and every
-/// read of it is a point lookup by full scope.
-const SCHEMA_V6: &str = "\
-CREATE TABLE extraction_watermarks (
-    session   TEXT    NOT NULL,
-    character TEXT    NOT NULL,
-    through   INTEGER NOT NULL,
+/// ⚠ Detail may contain `:`; the column stores the structured string as-is.
+/// The primary key is `(session, character)` — there is one state per binding.
+const SCHEMA_V7: &str = "\
+CREATE TABLE character_states (
+    session    TEXT NOT NULL,
+    character  TEXT NOT NULL,
+    health     TEXT NOT NULL DEFAULT 'Normal',
+    realm      TEXT NOT NULL DEFAULT '',
+    zone       TEXT NOT NULL DEFAULT '',
+    scene      TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (session, character)
 ) STRICT;
 ";
@@ -343,8 +344,9 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                         tx.execute_batch(SCHEMA_V5)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
-                    if inner < 6 {
-                        tx.execute_batch(SCHEMA_V6)
+                    // v6 was a no-op migration (counter-only), skip to v7
+                    if inner < 7 {
+                        tx.execute_batch(SCHEMA_V7)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

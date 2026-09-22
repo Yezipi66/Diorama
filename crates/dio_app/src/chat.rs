@@ -1859,7 +1859,7 @@ where
                     }
                     crate::bg_jobs::BgJobOutcome::StateEvaluated { changes } => {
                         if !changes.is_empty() {
-                            let applied = crate::state_llm::apply_state_changes(&mut kernel, changes)
+                            let applied = crate::state_llm::apply_state_changes(&mut kernel, &mut repo, changes)
                                 .unwrap_or(0);
                             if applied > 0 {
                                 // Keep the director's rotation in sync with

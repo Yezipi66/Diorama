@@ -24,7 +24,7 @@ use std::sync::{Arc, RwLock};
 
 use dio_core::memory::MemoryError;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::payload::{
     bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
@@ -235,4 +235,144 @@ impl SqliteCharacterMemoryRepository {
     pub(crate) fn conn(&self) -> dio_core::memory::MemoryResult<PooledConn> {
         self.pool.get().map_err(be)
     }
+}
+
+// ⭐ State persistence (Slice 2D): character_states table CRUD.
+impl SqliteCharacterMemoryRepository {
+    /// Save (upsert) a character's state (health and/or position) to the database.
+    pub fn save_character_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        position: Option<&dio_core::session::position::CharacterPosition>,
+        health: Option<dio_core::session::position::HealthStatus>,
+    ) -> Result<(), StoreError> {
+        if position.is_none() && health.is_none() {
+            return Ok(());
+        }
+
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+
+        // Read current state from DB to merge partial updates
+        let existing: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT health, realm, zone, scene, detail FROM character_states WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let (health_str, realm, zone, scene, detail) = match existing {
+            Some((h, r, z, s, d)) => (
+                health.map(health_to_str).unwrap_or(h),
+                position.map(|p| p.realm.to_string()).unwrap_or(r),
+                position.map(|p| p.zone.to_string()).unwrap_or(z),
+                position.map(|p| p.scene.to_string()).unwrap_or(s),
+                position
+                    .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
+                    .unwrap_or(d),
+            ),
+            None => (
+                health
+                    .map(health_to_str)
+                    .unwrap_or_else(|| "Normal".to_string()),
+                position.map(|p| p.realm.to_string()).unwrap_or_default(),
+                position.map(|p| p.zone.to_string()).unwrap_or_default(),
+                position.map(|p| p.scene.to_string()).unwrap_or_default(),
+                position
+                    .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
+                    .unwrap_or_default(),
+            ),
+        };
+
+        conn.execute(
+            "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(session, character) DO UPDATE SET
+               health = excluded.health,
+               realm = excluded.realm,
+               zone = excluded.zone,
+               scene = excluded.scene,
+               detail = excluded.detail,
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                health_str,
+                realm,
+                zone,
+                scene,
+                detail,
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Load a character's state from the database.
+    /// Returns (health, position) if a row exists, None otherwise.
+    pub fn load_character_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<
+        Option<(
+            dio_core::session::position::HealthStatus,
+            dio_core::session::position::CharacterPosition,
+        )>,
+        StoreError,
+    > {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT health, realm, zone, scene, detail FROM character_states WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        match row {
+            Some((health_str, realm, zone, scene, detail)) => {
+                let health = match health_str.as_str() {
+                    "Normal" => dio_core::session::position::HealthStatus::Normal,
+                    "Injured" => dio_core::session::position::HealthStatus::Injured,
+                    "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
+                    "Dead" => dio_core::session::position::HealthStatus::Dead,
+                    "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
+                    "Absent" => dio_core::session::position::HealthStatus::Absent,
+                    _ => dio_core::session::position::HealthStatus::Normal,
+                };
+                let mut pos = dio_core::session::position::CharacterPosition::new(
+                    if realm.is_empty() { "realm" } else { &realm },
+                    if zone.is_empty() { "zone" } else { &zone },
+                    if scene.is_empty() { "scene" } else { &scene },
+                );
+                if !detail.is_empty() {
+                    pos = pos.with_detail(detail);
+                }
+                Ok(Some((health, pos)))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
+    match health {
+        dio_core::session::position::HealthStatus::Normal => "Normal",
+        dio_core::session::position::HealthStatus::Injured => "Injured",
+        dio_core::session::position::HealthStatus::Unconscious => "Unconscious",
+        dio_core::session::position::HealthStatus::Dead => "Dead",
+        dio_core::session::position::HealthStatus::Sleeping => "Sleeping",
+        dio_core::session::position::HealthStatus::Absent => "Absent",
+        _ => "Unknown",
+    }
+    .to_string()
 }

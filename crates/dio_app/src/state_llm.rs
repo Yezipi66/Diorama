@@ -172,6 +172,7 @@ impl StateLlm for StubStateLlm {
 /// Apply a batch of state changes to the kernel.
 pub fn apply_state_changes(
     kernel: &mut dio_core::session::SessionKernel,
+    repo: &mut dio_store::sqlite::SqliteCharacterMemoryRepository,
     changes: Vec<StateChange>,
 ) -> Result<usize, String> {
     let mut applied = 0;
@@ -180,7 +181,13 @@ pub fn apply_state_changes(
         match change {
             StateChange::SetHealth { character, health } => {
                 match kernel.set_health(&character, health) {
-                    Ok(()) => applied += 1,
+                    Ok(()) => {
+                        // ⭐ Persist to DB so state survives restart
+                        if let Err(e) = repo.save_character_state(kernel.id(), &character, None, Some(health)) {
+                            eprintln!("⚠ failed to persist health state: {e}");
+                        }
+                        applied += 1;
+                    }
                     Err(e) => eprintln!("skip health change for {character}: {e}"),
                 }
             }
@@ -198,8 +205,14 @@ pub fn apply_state_changes(
                 } else {
                     pos
                 };
-                match kernel.set_position(&character, pos) {
-                    Ok(()) => applied += 1,
+                match kernel.set_position(&character, pos.clone()) {
+                    Ok(()) => {
+                        // ⭐ Persist to DB so state survives restart
+                        if let Err(e) = repo.save_character_state(kernel.id(), &character, Some(&pos), None) {
+                            eprintln!("⚠ failed to persist position state: {e}");
+                        }
+                        applied += 1;
+                    }
                     Err(e) => eprintln!("skip position change for {character}: {e}"),
                 }
             }
@@ -318,6 +331,15 @@ pub fn extract_state_triggers(text: &str) -> Vec<StateTrigger> {
 
     // Position-related keywords
     let position_keywords = ["前往", "离开", "到达", "移动"];
+
+    for kw in &position_keywords {
+        if lower.contains(&kw.to_lowercase()) {
+            triggers.push(StateTrigger::KeywordTrigger {
+                keyword: kw.to_string(),
+            });
+            break;
+        }
+    }
 
     triggers
 }
