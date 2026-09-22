@@ -81,21 +81,13 @@ impl std::fmt::Display for CardField {
 #[derive(Debug, Clone)]
 pub enum StateTrigger {
     /// User input contains state-changing keywords
-    KeywordTrigger {
-        keyword: String,
-    },
+    KeywordTrigger { keyword: String },
     /// Round-based polling (fallback)
-    RoundTrigger {
-        round_number: u32,
-    },
+    RoundTrigger { round_number: u32 },
     /// MCP/harness signal (future extension)
-    HarnessSignal {
-        signal: HarnessSignal,
-    },
+    HarnessSignal { signal: HarnessSignal },
     /// Manual trigger from CLI
-    ManualTrigger {
-        character: CharacterId,
-    },
+    ManualTrigger { character: CharacterId },
 }
 
 /// Signal from MCP/harness 在场感知 system.
@@ -183,7 +175,9 @@ pub fn apply_state_changes(
                 match kernel.set_health(&character, health) {
                     Ok(()) => {
                         // ⭐ Persist to DB so state survives restart
-                        if let Err(e) = repo.save_character_state(kernel.id(), &character, None, Some(health)) {
+                        if let Err(e) =
+                            repo.save_character_state(kernel.id(), &character, None, Some(health))
+                        {
                             eprintln!("⚠ failed to persist health state: {e}");
                         }
                         applied += 1;
@@ -208,7 +202,9 @@ pub fn apply_state_changes(
                 match kernel.set_position(&character, pos.clone()) {
                     Ok(()) => {
                         // ⭐ Persist to DB so state survives restart
-                        if let Err(e) = repo.save_character_state(kernel.id(), &character, Some(&pos), None) {
+                        if let Err(e) =
+                            repo.save_character_state(kernel.id(), &character, Some(&pos), None)
+                        {
                             eprintln!("⚠ failed to persist position state: {e}");
                         }
                         applied += 1;

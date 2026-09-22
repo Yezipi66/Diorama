@@ -51,8 +51,8 @@ use std::path::{Path, PathBuf};
 use dio_llm::prompt;
 use dio_llm::{Extraction, ExtractionRequest};
 
-use crate::AppError;
 use crate::extract::Observer;
+use crate::AppError;
 
 /// Where extraction dumps are appended.
 #[derive(Debug, Clone)]
@@ -185,11 +185,7 @@ impl Observer for DumpObserver {
         let _ = writeln!(self.out, "…回想中");
     }
 
-    fn answered(
-        &mut self,
-        request: &ExtractionRequest<'_>,
-        answer: Result<&Extraction, &str>,
-    ) {
+    fn answered(&mut self, request: &ExtractionRequest<'_>, answer: Result<&Extraction, &str>) {
         if let Some(dump) = &self.dump {
             if let Err(err) = dump.write(request, answer) {
                 self.trouble = Some(err.to_string());

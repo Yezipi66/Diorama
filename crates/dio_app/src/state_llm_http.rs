@@ -174,7 +174,12 @@ impl<M: ChatModel + Send + Sync> StateLlm for HttpStateLlm<M> {
         };
 
         let prompt = build_state_prompt(
-            &[(observer.clone(), observer_card.clone(), *observer_health, observer_pos.clone())],
+            &[(
+                observer.clone(),
+                observer_card.clone(),
+                *observer_health,
+                observer_pos.clone(),
+            )],
             visible_turns,
         );
 
@@ -280,7 +285,8 @@ mod tests {
     #[test]
     fn http_state_llm_returns_change() {
         let model = EchoModel {
-            response: r#"{"type": "set_health", "character": "char_00000001", "health": "Dead"}"#.into(),
+            response: r#"{"type": "set_health", "character": "char_00000001", "health": "Dead"}"#
+                .into(),
         };
         let llm = HttpStateLlm::new(model);
         let result = llm.evaluate_state(

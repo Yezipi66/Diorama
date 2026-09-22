@@ -44,8 +44,8 @@ use dio_core::CharacterCard;
 use dio_llm::WriteModel;
 use dio_store::SqliteCharacterMemoryRepository;
 
-use crate::extract::{extract_if_due, Extracted};
 use crate::dump::{Dump, DumpObserver};
+use crate::extract::{extract_if_due, Extracted};
 use crate::state_llm::{StateChange, StateLlm};
 
 /// What a finished background job reports back to the chat loop.
@@ -213,7 +213,8 @@ impl BgJobRunner {
 
 impl Drop for BgJobRunner {
     fn drop(&mut self) {
-        self.stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop_flag
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         for handle in self.handles.drain(..) {
             let _ = handle.join();
         }
@@ -226,12 +227,7 @@ type Handled = Result<BgJobOutcome, (BgJobOutcome, String)>;
 
 /// Commit a finished job: mark done on success, mark failed (retry path) on
 /// trouble, and forward the outcome to the chat loop either way.
-fn finish(
-    queue: &mut Queue,
-    job: &Job,
-    outcome: Handled,
-    tx: &Sender<BgJobOutcome>,
-) {
+fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutcome>) {
     match outcome {
         Ok(o) => {
             let _ = queue.mark_done(&job.id);
@@ -253,24 +249,14 @@ fn handle_write<X: WriteModel>(
     repo: &SqliteCharacterMemoryRepository,
     writer: &X,
 ) -> Handled {
-    let session = match job
-        .payload
-        .get("session_id")
-        .and_then(|v| v.as_str())
-    {
+    let session = match job.payload.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s,
         None => return Err(trouble_no_retry("missing session_id in job payload")),
     };
-    let character = match job
-        .payload
-        .get("character_id")
-        .and_then(|v| v.as_str())
-    {
+    let character = match job.payload.get("character_id").and_then(|v| v.as_str()) {
         Some(c) => match CharacterId::try_new(c) {
             Ok(id) => id,
-            Err(e) => {
-                return Err(trouble_no_retry(&format!("bad character_id: {e}")))
-            }
+            Err(e) => return Err(trouble_no_retry(&format!("bad character_id: {e}"))),
         },
         None => return Err(trouble_no_retry("missing character_id in job payload")),
     };
@@ -290,25 +276,62 @@ fn handle_write<X: WriteModel>(
     // DumpObserver; otherwise fall back to the no-op unit observer.
     // The old code always passed &mut () so --dump was silently ignored
     // on the queue path.
+    // ⭐ feat/llm-tools Phase 1: build the current position map from
+    // character_states so extraction filters by character perspective.
+    // Missing rows (single-character sessions never write them) simply
+    // stay absent → visible_turns fails open → old behaviour preserved.
+    let mut positions: std::collections::HashMap<
+        CharacterId,
+        dio_core::session::position::CharacterPosition,
+    > = std::collections::HashMap::new();
+    if let Ok(rows) = repo.all_character_states(&session) {
+        for (id, _health, pos) in rows {
+            positions.insert(id, pos);
+        }
+    }
+
     let dump_path = job
         .payload
         .get("dump_path")
         .and_then(|v| v.as_str())
         .map(std::path::PathBuf::from);
-    let mut observer: Option<DumpObserver> = dump_path.map(|p| DumpObserver::new(Some(Dump::new(p))));
+    let mut observer: Option<DumpObserver> =
+        dump_path.map(|p| DumpObserver::new(Some(Dump::new(p))));
     if let Some(ref mut obs) = observer {
-        match extract_if_due(&mut repo, &session, &character, writer, obs, card.as_ref()) {
+        match extract_if_due(
+            &mut repo,
+            &session,
+            &character,
+            writer,
+            obs,
+            card.as_ref(),
+            &positions,
+        ) {
             Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
             Err(e) => Err((
-                BgJobOutcome::WriteTrouble { character, error: e.to_string() },
+                BgJobOutcome::WriteTrouble {
+                    character,
+                    error: e.to_string(),
+                },
                 e.to_string(),
             )),
         }
     } else {
-        match extract_if_due(&mut repo, &session, &character, writer, &mut (), card.as_ref()) {
+        match extract_if_due(
+            &mut repo,
+            &session,
+            &character,
+            writer,
+            &mut (),
+            card.as_ref(),
+            &positions,
+        ) {
             Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
             Err(e) => Err((
-                BgJobOutcome::WriteTrouble { character, error: e.to_string() },
+                BgJobOutcome::WriteTrouble {
+                    character,
+                    error: e.to_string(),
+                },
                 e.to_string(),
             )),
         }
@@ -342,11 +365,7 @@ fn handle_state(
     repo: &SqliteCharacterMemoryRepository,
     state_llm: &Arc<dyn StateLlm>,
 ) -> Handled {
-    let session = match job
-        .payload
-        .get("session_id")
-        .and_then(|v| v.as_str())
-    {
+    let session = match job.payload.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s,
         None => {
             return Err((
@@ -357,30 +376,28 @@ fn handle_state(
             ))
         }
     };
-    let characters: Vec<(CharacterId, CharacterCard, HealthStatus, String)> = match job
-        .payload
-        .get("characters")
-    {
-        Some(v) => match serde_json::from_value(v.clone()) {
-            Ok(c) => c,
-            Err(e) => {
+    let characters: Vec<(CharacterId, CharacterCard, HealthStatus, String)> =
+        match job.payload.get("characters") {
+            Some(v) => match serde_json::from_value(v.clone()) {
+                Ok(c) => c,
+                Err(e) => {
+                    return Err((
+                        BgJobOutcome::StateTrouble {
+                            error: format!("bad characters: {e}"),
+                        },
+                        format!("bad characters payload: {e}"),
+                    ))
+                }
+            },
+            None => {
                 return Err((
                     BgJobOutcome::StateTrouble {
-                        error: format!("bad characters: {e}"),
+                        error: "missing characters".into(),
                     },
-                    format!("bad characters payload: {e}"),
+                    "missing characters in job payload".into(),
                 ))
             }
-        },
-        None => {
-            return Err((
-                BgJobOutcome::StateTrouble {
-                    error: "missing characters".into(),
-                },
-                "missing characters in job payload".into(),
-            ))
-        }
-    };
+        };
 
     // ⭐ God's-eye view: all recent turns, unfiltered. State does not depend
     // on who witnessed it.
@@ -398,7 +415,9 @@ fn handle_state(
     let visible: Vec<String> = turns.iter().map(|t| t.body.clone()).collect();
 
     if visible.is_empty() {
-        return Ok(BgJobOutcome::StateEvaluated { changes: Vec::new() });
+        return Ok(BgJobOutcome::StateEvaluated {
+            changes: Vec::new(),
+        });
     }
 
     // One evaluation for the whole roster. The observer id is a formality of

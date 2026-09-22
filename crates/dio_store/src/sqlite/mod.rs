@@ -24,7 +24,7 @@ use std::sync::{Arc, RwLock};
 
 use dio_core::memory::MemoryError;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::payload::{
     bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
@@ -361,6 +361,68 @@ impl SqliteCharacterMemoryRepository {
             }
             None => Ok(None),
         }
+    }
+
+    /// All persisted character states for one session (feat/llm-tools Phase 1).
+    ///
+    /// Used by the write lane to build the position map for perspective
+    /// filtering. Characters with no row are simply absent from the result —
+    /// `visible_turns` fails open for them, which keeps single-character
+    /// sessions (which never write a row) on their old all-visible behaviour.
+    pub fn all_character_states(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<
+        Vec<(
+            dio_core::session::CharacterId,
+            dio_core::session::position::HealthStatus,
+            dio_core::session::position::CharacterPosition,
+        )>,
+        StoreError,
+    > {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character, health, realm, zone, scene, detail FROM character_states WHERE session = ?1",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (character, health_str, realm, zone, scene, detail) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let health = match health_str.as_str() {
+                "Normal" => dio_core::session::position::HealthStatus::Normal,
+                "Injured" => dio_core::session::position::HealthStatus::Injured,
+                "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
+                "Dead" => dio_core::session::position::HealthStatus::Dead,
+                "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
+                "Absent" => dio_core::session::position::HealthStatus::Absent,
+                _ => dio_core::session::position::HealthStatus::Normal,
+            };
+            let mut pos = dio_core::session::position::CharacterPosition::new(
+                if realm.is_empty() { "realm" } else { &realm },
+                if zone.is_empty() { "zone" } else { &zone },
+                if scene.is_empty() { "scene" } else { &scene },
+            );
+            if !detail.is_empty() {
+                pos = pos.with_detail(detail);
+            }
+            out.push((dio_core::session::CharacterId::new(character), health, pos));
+        }
+        Ok(out)
     }
 }
 
