@@ -263,6 +263,18 @@ ALTER TABLE revisions ADD COLUMN source_turn TEXT NOT NULL DEFAULT '';
 INSERT INTO id_counters(kind, value) VALUES ('turn', 0);
 ";
 
+/// v6: per-scope extraction watermark — the highest `seq` a write has been
+/// extracted for `(session, character)`. Prevents re-extracting the same
+/// turns on every cold start.
+const SCHEMA_V6: &str = "\
+CREATE TABLE extraction_watermarks (
+    session   TEXT    NOT NULL,
+    character TEXT    NOT NULL,
+    through   INTEGER NOT NULL,
+    PRIMARY KEY (session, character)
+) STRICT;
+";
+
 /// v7: per-character state — health and position, persisted across restarts.
 ///
 /// ⭐ State persistence (Slice 2D). The kernel's in-memory state is the source
@@ -344,7 +356,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                         tx.execute_batch(SCHEMA_V5)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
-                    // v6 was a no-op migration (counter-only), skip to v7
+                    if inner < 6 {
+                        tx.execute_batch(SCHEMA_V6)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
                     if inner < 7 {
                         tx.execute_batch(SCHEMA_V7)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
