@@ -1054,7 +1054,7 @@ where
     let persona_name = persona.card.core.name.clone();
 
     let resolved = resolve_session(&repo, args)?;
-    let mut kernel = memory::kernel_bound_to(resolved.session.as_str(), &args.character, &card)?;
+    let mut kernel = memory::kernel_bound_to(resolved.session.as_str(), &args.character, &card, &mut repo)?;
     let window = ConversationWindow::new(args.window);
 
     // Resolved from the backend that is about to be asked, before the first
@@ -1576,10 +1576,19 @@ where
         .start()
         .map_err(|e| AppError::Turn(format!("cannot start the session: {e}")))?;
 
-    // Bind all characters
+    // Bind all characters, restoring state from DB if available
     for (id, card, position, health) in &characters {
-        let pos = position.clone();
-        let h = *health;
+        // ⭐ Restore state from DB if it exists (persistence across restarts)
+        let saved_state = repo
+            .load_character_state(&resolved.session, id)
+            .map_err(|e| AppError::Turn(format!("cannot load state for {id}: {e}")))?;
+
+        let (health, position) = if let Some((h, p)) = saved_state {
+            (h, p)
+        } else {
+            (*health, position.clone())
+        };
+
         kernel
             .bind_character(
                 id.clone(),
@@ -1587,12 +1596,12 @@ where
                     .as_ref()
                     .map(|cs| LifecycleMode::from_expiry_policy(&cs.expiry_policy))
                     .unwrap_or(LifecycleMode::Manual),
-                pos,
+                position,
             )
             .map_err(|e| AppError::Turn(format!("cannot bind {id}: {e}")))?;
         // Update health after binding
         kernel
-            .set_health(id, h)
+            .set_health(id, health)
             .map_err(|e| AppError::Turn(format!("cannot set health for {id}: {e}")))?;
     }
 
