@@ -143,8 +143,9 @@ use dio_llm::ThinkingPolicy;
 use dio_llm::{StubChatModel, StubWriteModel};
 
 use crate::director::parse_mentions;
-use crate::multi_char::MultiCharDirector;
+use crate::dump::DumpObserver;
 use crate::extract::Extracted;
+use crate::multi_char::MultiCharDirector;
 use crate::{cards, memory, store, AppError, Settings};
 use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
 
@@ -1126,18 +1127,6 @@ where
     let leaving = loop {
         crate::interrupt::arm();
 
-        // ⭐ Submit write_llm jobs to background queue (if due)
-        if let Some(ref mut queue) = bg_queue {
-            if let Some(ref writer) = writer {
-                let payload = serde_json::json!({
-                    "session_id": resolved.session.as_str(),
-                    "character_id": args.character.as_str(),
-                    "db_path": store::resolve(args.store.as_deref()).ok(),
-                });
-                let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
-            }
-        }
-
         let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
             Spoken::Line(line) => line,
             Spoken::EndOfInput => {
@@ -1425,6 +1414,7 @@ where
                         "session_id": resolved.session.as_str(),
                         "character_id": args.character.as_str(),
                         "db_path": store::resolve(args.store.as_deref()).ok(),
+                        "dump_path": args.dump.clone(),
                     });
                     // max_retries = None: transient failures retry forever
                     // (backoff cap 5min is the breaker).
@@ -1486,40 +1476,6 @@ where
     }
 
     Ok(recorded)
-}
-
-/// Wraps a [`Dump`] as an [`Observer`] so background extraction can record
-/// what it asked and what it got back.
-///
-/// ⭐ `Dump` is `Clone` — moved into the background thread, no references.
-struct DumpObserver {
-    dump: Option<crate::dump::Dump>,
-    out: Vec<u8>,
-    trouble: Option<String>,
-}
-
-impl DumpObserver {
-    fn new(dump: Option<crate::dump::Dump>) -> Self {
-        Self {
-            dump,
-            out: Vec::new(),
-            trouble: None,
-        }
-    }
-}
-
-impl crate::extract::Observer for DumpObserver {
-    fn asking(&mut self, _request: &ExtractionRequest<'_>) {
-        let _ = writeln!(self.out, "…回想中");
-    }
-
-    fn answered(&mut self, request: &ExtractionRequest<'_>, answer: Result<&Extraction, &str>) {
-        if let Some(dump) = &self.dump {
-            if let Err(err) = dump.write(request, answer) {
-                self.trouble = Some(err.to_string());
-            }
-        }
-    }
 }
 
 /// Terminal or transcript I/O failed.
@@ -2307,7 +2263,7 @@ where
                                 "card": card.clone(),
                                 "dump_path": args.dump.clone(),
                             });
-                            let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
+                            let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None);
                             writeln!(out, "…回想中").map_err(io_failed)?;
                         } else {
                             // Fallback: spawn thread if queue unavailable

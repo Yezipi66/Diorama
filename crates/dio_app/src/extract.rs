@@ -545,7 +545,12 @@ where
         Err(err) => {
             let why = classify_extract_error(&err);
             observer.answered(&request, Err(why.as_str()));
-            return Ok(Extracted::Declined(why));
+            // ⭐ BUG-13 fix: transport-level errors (503, timeout, DNS) must
+            // propagate as Err so the queue's retry mechanism fires. The
+            // old code wrapped everything in Ok(Declined), which made the
+            // queue mark the job done — "write model unreachable" became
+            // "nothing worth remembering" and was never retried.
+            return Err(AppError::Io(format!("write model transport error: {err}")));
         }
     };
 

@@ -45,6 +45,7 @@ use dio_llm::WriteModel;
 use dio_store::SqliteCharacterMemoryRepository;
 
 use crate::extract::{extract_if_due, Extracted};
+use crate::dump::{Dump, DumpObserver};
 use crate::state_llm::{StateChange, StateLlm};
 
 /// What a finished background job reports back to the chat loop.
@@ -285,15 +286,32 @@ fn handle_write<X: WriteModel>(
     // and safe alongside the main thread's repo.
     let mut repo = repo.clone();
     let session = SessionId::new(session);
-    match extract_if_due(&mut repo, &session, &character, writer, &mut (), card.as_ref()) {
-        Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
-        Err(e) => Err((
-            BgJobOutcome::WriteTrouble {
-                character,
-                error: e.to_string(),
-            },
-            e.to_string(),
-        )),
+    // ⭐ BUG-14 fix: if the payload carries a dump_path, use a real
+    // DumpObserver; otherwise fall back to the no-op unit observer.
+    // The old code always passed &mut () so --dump was silently ignored
+    // on the queue path.
+    let dump_path = job
+        .payload
+        .get("dump_path")
+        .and_then(|v| v.as_str())
+        .map(std::path::PathBuf::from);
+    let mut observer: Option<DumpObserver> = dump_path.map(|p| DumpObserver::new(Some(Dump::new(p))));
+    if let Some(ref mut obs) = observer {
+        match extract_if_due(&mut repo, &session, &character, writer, obs, card.as_ref()) {
+            Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
+            Err(e) => Err((
+                BgJobOutcome::WriteTrouble { character, error: e.to_string() },
+                e.to_string(),
+            )),
+        }
+    } else {
+        match extract_if_due(&mut repo, &session, &character, writer, &mut (), card.as_ref()) {
+            Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
+            Err(e) => Err((
+                BgJobOutcome::WriteTrouble { character, error: e.to_string() },
+                e.to_string(),
+            )),
+        }
     }
 }
 

@@ -87,7 +87,7 @@ pub use chat::{
     LineSource, PipedLines, Spoken,
 };
 pub use config::Settings;
-pub use dump::Dump;
+pub use dump::{Dump, DumpObserver};
 pub use extract::{extract_if_due, Extracted, Observer};
 pub use judge::{Backend, Judged};
 pub use memory::{RecallArgs, RememberArgs};
