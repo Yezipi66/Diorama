@@ -1819,6 +1819,101 @@ where
                 }
                 continue;
             }
+
+            // ⭐ /set 命令：手动修改状态 + 可选对话注入
+            // 用法: /set <角色名或ID> <状态> （可选的对话文本）
+            // 示例: /set 画家 injured （一刀捅向他，他虽然躲闪，但是还是受伤了）
+            if let Some(rest) = said.strip_prefix("/set ") {
+                // 解析：先提取状态（最后一个括号前的词），再提取角色名（第一个词）
+                // 支持两种格式：
+                //   /set 角色名 状态
+                //   /set 角色名 状态 （对话文本）
+                let text = rest.trim();
+                
+                // 先检查是否有括号内的对话文本
+                let (main_part, inject_text) = if let Some(paren_start) = text.find('（') {
+                    let (main, paren) = text.split_at(paren_start);
+                    let paren = paren.trim();
+                    // 去掉括号
+                    let paren_content = paren.trim_start_matches('（').trim_end_matches('）').trim();
+                    (main.trim(), if paren_content.is_empty() { None } else { Some(paren_content.to_string()) })
+                } else if let Some(paren_start) = text.find('(') {
+                    let (main, paren) = text.split_at(paren_start);
+                    let paren = paren.trim();
+                    let paren_content = paren.trim_start_matches('(').trim_end_matches(')').trim();
+                    (main.trim(), if paren_content.is_empty() { None } else { Some(paren_content.to_string()) })
+                } else {
+                    (text, None)
+                };
+                
+                // 现在解析 main_part: <角色名> <状态>
+                let parts: Vec<&str> = main_part.splitn(3, ' ').collect();
+                if parts.len() >= 2 {
+                    let target_name = parts[0];
+                    let status_str = parts[1].to_lowercase();
+                    
+                    // 解析状态
+                    let health = match &*status_str {
+                        "正常" | "normal" => HealthStatus::Normal,
+                        "受伤" | "injured" => HealthStatus::Injured,
+                        "昏迷" | "unconscious" => HealthStatus::Unconscious,
+                        "死亡" | "dead" => HealthStatus::Dead,
+                        "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
+                        "缺席" | "absent" => HealthStatus::Absent,
+                        _ => {
+                            writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
+                                .map_err(io_failed)?;
+                            continue;
+                        }
+                    };
+                    
+                    // 查找角色：先尝试 ID，再尝试名字
+                    let target_id = if let Ok(id) = CharacterId::try_new(target_name) {
+                        Some(id)
+                    } else {
+                        // 按名字反查 ID
+                        characters.iter().find(|(_, card, _, _)| card.core.name == target_name).map(|(id, _, _, _)| id.clone())
+                    };
+                    
+                    if let Some(target) = target_id {
+                        // 修改状态
+                        kernel.set_health(&target, health).map_err(|e| {
+                            AppError::Turn(format!("cannot set health for {target}: {e}"))
+                        })?;
+
+                        // ⭐ 持久化到 DB
+                        if let Err(e) = repo.save_character_state(
+                            &resolved.session,
+                            &target,
+                            None,
+                            Some(health),
+                        ) {
+                            eprintln!("⚠ 无法持久化状态到数据库: {e}");
+                        }
+                        
+                        // 同步导演轮次
+                        if dio_core::session::position::is_communicative(health) {
+                            director.add_character(target.clone());
+                        } else {
+                            director.remove_character(&target);
+                        }
+                        
+                        writeln!(out, "→ {} 状态已更新为 {}", target_name, health)
+                            .map_err(io_failed)?;
+                        
+                        // 如果有注入文本，作为用户输入送入 Chat LLM
+                        if let Some(inject) = inject_text {
+                            writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
+                        }
+                    } else {
+                        writeln!(out, "⚠ 找不到角色: {}", target_name).map_err(io_failed)?;
+                    }
+                } else {
+                    writeln!(out, "⚠ 用法: /set <角色名或ID> <状态> （可选对话文本）")
+                        .map_err(io_failed)?;
+                }
+                continue;
+            }
         }
 
         if said.is_empty() {
