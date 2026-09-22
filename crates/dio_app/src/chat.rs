@@ -1824,6 +1824,12 @@ where
             // 用法: /set <角色ID> <状态> （可选对话文本）
             // 示例: /set char_00000101 injured （一刀捅向他，他虽然躲闪，但是还是受伤了）
             // 先用 /status 查看角色 ID
+            if said == "/set" {
+                writeln!(out, "用法: /set <角色ID> <状态> （可选对话文本）").map_err(io_failed)?;
+                writeln!(out, "示例: /set char_00000101 injured （一刀捅向他）").map_err(io_failed)?;
+                writeln!(out, "提示: 用 /status 查看角色 ID").map_err(io_failed)?;
+                continue;
+            }
             if let Some(rest) = said.strip_prefix("/set ") {
                 let text = rest.trim();
                 
