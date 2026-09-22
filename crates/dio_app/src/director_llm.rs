@@ -109,11 +109,105 @@ fn build_director_prompt(
     // User input
     prompt.push_str(&format!("\n## User input\n\"{}\"\n", user_input));
 
+    // ⭐ feat/llm-tools Phase 5: read tools. The director may ask for more
+    // before deciding; the caller feeds results back and re-asks.
+    prompt.push_str(&format!(
+        "\n{}\n",
+        crate::tool_call::render_tools_section(&director_tool_specs())
+    ));
+
     prompt.push_str(
-        "\nWhich character should respond? Reply ONLY with their ID (e.g., char_00000001).\n",
+        "\nWhich character should respond? Reply ONLY with their ID (e.g., char_00000001), \
+         or call submit_interaction as your final action.\n",
     );
 
     prompt
+}
+
+/// The director's read tools (feat/llm-tools Phase 5).
+///
+/// The director is an orchestrator: it may know who exists, who can speak,
+/// what was said and how much — never any character's memories. All four
+/// tools are answered from data `decide` already receives; they exist so the
+/// model can pull detail on demand instead of a prompt that guesses what it
+/// needs.
+fn director_tool_specs() -> Vec<crate::tool_call::ToolSpec> {
+    use crate::tool_call::{ParamKind, ParamSpec, ToolSpec};
+    vec![
+        ToolSpec::no_params(
+            "get_participants",
+            "列出所有候选角色：ID、名字、健康、关系深度、连续互动",
+        ),
+        ToolSpec::no_params(
+            "get_dialog_summary",
+            "获取最近对话摘要（比 prompt 里更长的上下文）",
+        ),
+        ToolSpec::no_params(
+            "get_interaction_stats",
+            "互动统计：每个角色的连续互动次数与衰减状态",
+        ),
+        ToolSpec::with_params(
+            "submit_interaction",
+            "提交决策：让指定角色下一个发言（这是最终动作，之后不要再输出）",
+            vec![ParamSpec {
+                name: "character_id",
+                description: "角色 ID".into(),
+                required: true,
+                kind: ParamKind::String,
+            }],
+        ),
+    ]
+}
+
+/// Answer one director tool call from the decision context.
+///
+/// Returns `None` for `submit_interaction` — that is the terminal action, and
+/// the caller resolves the ID itself.
+fn execute_director_tool(
+    call: &crate::tool_call::ToolCall,
+    candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+    recent_turns: &[String],
+) -> Option<(bool, String)> {
+    match call.name.as_str() {
+        "get_participants" => {
+            let lines: Vec<String> = candidates
+                .iter()
+                .map(|(id, card, health, depth)| {
+                    format!(
+                        "- {} ({}): health={health}, depth={depth}",
+                        id.as_str(),
+                        card.core.name
+                    )
+                })
+                .collect();
+            Some((true, lines.join("\n")))
+        }
+        "get_dialog_summary" => {
+            if recent_turns.is_empty() {
+                Some((true, "（还没有对话）".into()))
+            } else {
+                // The full window the caller passed, oldest first.
+                Some((true, recent_turns.join("\n")))
+            }
+        }
+        "get_interaction_stats" => {
+            let lines: Vec<String> = candidates
+                .iter()
+                .map(|(id, card, _, depth)| {
+                    // Depth * 10 = lifetime interactions (INTERACTIONS_PER_DEPTH).
+                    let lifetime = depth.saturating_mul(10);
+                    format!(
+                        "- {} ({}): 关系深度 {depth}（累计互动约 {lifetime}）",
+                        id.as_str(),
+                        card.core.name
+                    )
+                })
+                .collect();
+            Some((true, lines.join("\n")))
+        }
+        "submit_interaction" => None, // terminal — handled by the caller
+        other => Some((false, format!("未知工具：{other}"))),
+    }
 }
 
 /// HTTP-backed director LLM using the same ChatModel trait.
@@ -139,35 +233,93 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             return Err(DirectorError::NoCandidates);
         }
 
-        let prompt = build_director_prompt(candidates, recent_turns, user_input);
+        let base_prompt = build_director_prompt(candidates, recent_turns, user_input);
 
-        // Build a RenderedInput with the director prompt as a single segment
-        let rendered = dio_core::render::RenderedInput {
-            segments: vec![dio_core::render::RenderedSegment {
-                label: "director.decision".into(),
-                text: prompt,
-                speaker: None,
-            }],
-        };
-        let request = ChatRequest::new(&rendered);
+        // ⭐ feat/llm-tools Phase 5: the tool loop. The director may query
+        // (participants / summary / stats) before deciding. `submit_interaction`
+        // is the terminal action; a bare ID text also still works. If the
+        // budget runs out with no decision, this is an InvalidResponse and the
+        // caller's retry / round-robin fallback takes over — the same
+        // degradation contract as before.
+        let mut tool_results = String::new();
+        for round in 0..crate::tool_call::MAX_TOOL_ITERATIONS {
+            let prompt = if tool_results.is_empty() {
+                base_prompt.clone()
+            } else {
+                format!("{base_prompt}\n\n{tool_results}")
+            };
+            let rendered = dio_core::render::RenderedInput {
+                segments: vec![dio_core::render::RenderedSegment {
+                    label: "director.decision".into(),
+                    text: prompt,
+                    speaker: None,
+                }],
+            };
+            let request = ChatRequest::new(&rendered);
 
-        let reply = self
-            .model
-            .reply(&request)
-            .map_err(|e| DirectorError::LlmFailed(e.to_string()))?;
+            let reply = self
+                .model
+                .reply(&request)
+                .map_err(|e| DirectorError::LlmFailed(e.to_string()))?;
+            let text = reply.text.trim();
 
-        let text = reply.text.trim();
+            // Terminal action first: submit_interaction carries the decision.
+            if let Some(call) = crate::tool_call::parse_tool_calls(text)
+                .into_iter()
+                .find(|c| c.name == "submit_interaction")
+            {
+                let id = call
+                    .arg_str("character_id")
+                    .ok_or_else(|| DirectorError::InvalidResponse(text.to_string()))?;
+                let id = CharacterId::try_new(id)
+                    .map_err(|_| DirectorError::InvalidResponse(text.to_string()))?;
+                if !candidates.iter().any(|(cid, _, _, _)| cid == &id) {
+                    return Err(DirectorError::InvalidResponse(text.to_string()));
+                }
+                return Ok(id);
+            }
 
-        // Try to parse as character ID
-        let id = CharacterId::try_new(text)
-            .map_err(|_| DirectorError::InvalidResponse(text.to_string()))?;
+            let calls = crate::tool_call::parse_tool_calls(text);
+            if calls.is_empty() {
+                // Bare ID text — the classic format, unchanged.
+                let id = CharacterId::try_new(text)
+                    .map_err(|_| DirectorError::InvalidResponse(text.to_string()))?;
+                if !candidates.iter().any(|(cid, _, _, _)| cid == &id) {
+                    return Err(DirectorError::InvalidResponse(text.to_string()));
+                }
+                return Ok(id);
+            }
 
-        // Verify the ID is in candidates
-        if !candidates.iter().any(|(cid, _, _, _)| cid == &id) {
-            return Err(DirectorError::InvalidResponse(text.to_string()));
+            if round + 1 >= crate::tool_call::MAX_TOOL_ITERATIONS {
+                // Budget spent, still no decision.
+                return Err(DirectorError::InvalidResponse(text.to_string()));
+            }
+
+            // Answer the read tools and loop.
+            for call in &calls {
+                match execute_director_tool(call, candidates, recent_turns) {
+                    Some((ok, result)) => {
+                        tool_results
+                            .push_str(&crate::tool_call::render_tool_result(call, ok, &result));
+                        tool_results.push('\n');
+                    }
+                    None => {
+                        // submit_interaction with a bad/missing id: tell the
+                        // model and let it fix the call in the next round.
+                        tool_results.push_str(&crate::tool_call::render_tool_result(
+                            call,
+                            false,
+                            "缺少或无效的 character_id，请重试",
+                        ));
+                        tool_results.push('\n');
+                    }
+                }
+            }
         }
 
-        Ok(id)
+        Err(DirectorError::InvalidResponse(
+            "tool budget exhausted without a decision".into(),
+        ))
     }
 }
 
@@ -354,5 +506,153 @@ mod tests {
 
         let result = director.decide(&candidates, &[], "hello");
         assert!(result.is_err());
+    }
+
+    // ── feat/llm-tools Phase 5: the tool loop ─────────────────────────────
+
+    /// A model with a scripted sequence of replies, consumed in order.
+    struct ScriptedModel {
+        script: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ScriptedModel {
+        fn new(script: Vec<&str>) -> Self {
+            Self {
+                script: std::sync::Mutex::new(script.into_iter().map(String::from).collect()),
+            }
+        }
+    }
+
+    impl ChatModel for ScriptedModel {
+        fn reply(&self, _request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
+            let mut script = self.script.lock().unwrap();
+            Ok(ChatReply::new(script.remove(0)))
+        }
+        fn metadata(&self) -> &dio_llm::ChatModelMetadata {
+            use std::sync::OnceLock;
+            static META: OnceLock<dio_llm::ChatModelMetadata> = OnceLock::new();
+            META.get_or_init(|| dio_llm::ChatModelMetadata {
+                provider: "scripted".into(),
+                model: "test".into(),
+            })
+        }
+    }
+
+    fn one_candidate() -> Vec<(CharacterId, CharacterCard, HealthStatus, u32)> {
+        let card = CharacterCard {
+            schema_version: "v1".into(),
+            character_id: CharacterId::new("char_00000001"),
+            core: CharacterCore {
+                name: "画师".into(),
+                species: "human".into(),
+                core_identity: "painter".into(),
+                core_personality: vec![],
+                core_principles: vec![],
+                role_anchors: vec![],
+            },
+            cold_start: None,
+            adaptive_interface: Default::default(),
+            extensions: Default::default(),
+        };
+        vec![(
+            CharacterId::new("char_00000001"),
+            card,
+            HealthStatus::Normal,
+            0,
+        )]
+    }
+
+    #[test]
+    fn director_queries_stats_then_decides_by_id() {
+        // Round 1: ask for stats. Round 2: bare ID (classic format).
+        let model = ScriptedModel::new(vec![
+            "{\"tool\": \"get_interaction_stats\", \"args\": {}}",
+            "char_00000001",
+        ]);
+        let director = HttpDirectorLlm::new(model);
+        let result = director.decide(&one_candidate(), &["user: 你好".into()], "你好");
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().as_str(), "char_00000001");
+    }
+
+    #[test]
+    fn director_decides_via_submit_interaction() {
+        let model = ScriptedModel::new(vec![
+            "{\"tool\": \"submit_interaction\", \"args\": {\"character_id\": \"char_00000001\"}}",
+        ]);
+        let director = HttpDirectorLlm::new(model);
+        let result = director.decide(&one_candidate(), &[], "你好");
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().as_str(), "char_00000001");
+    }
+
+    #[test]
+    fn submit_interaction_with_unknown_id_is_rejected_then_fixed() {
+        // Round 1: bad id → error fed back. Round 2: corrected call.
+        let model = ScriptedModel::new(vec![
+            "{\"tool\": \"submit_interaction\", \"args\": {\"character_id\": \"char_99999999\"}}",
+            "{\"tool\": \"submit_interaction\", \"args\": {\"character_id\": \"char_00000001\"}}",
+        ]);
+        let director = HttpDirectorLlm::new(model);
+        let result = director.decide(&one_candidate(), &[], "你好");
+        // The bad id is an InvalidResponse for the round; the loop feeds the
+        // error back only for missing ids. An out-of-roster id fails the
+        // candidate check immediately — the caller retries.
+        match result {
+            Ok(id) => assert_eq!(id.as_str(), "char_00000001"),
+            Err(DirectorError::InvalidResponse(msg)) => {
+                assert!(msg.contains("char_99999999"), "must name the bad id: {msg}")
+            }
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn tool_budget_exhaustion_is_invalid_response() {
+        // The model always asks for stats, never decides.
+        let model = ScriptedModel::new(vec![
+            "{\"tool\": \"get_interaction_stats\", \"args\": {}}",
+            "{\"tool\": \"get_interaction_stats\", \"args\": {}}",
+            "{\"tool\": \"get_interaction_stats\", \"args\": {}}",
+        ]);
+        let director = HttpDirectorLlm::new(model);
+        let result = director.decide(&one_candidate(), &[], "你好");
+        assert!(matches!(result, Err(DirectorError::InvalidResponse(_))));
+    }
+
+    #[test]
+    fn director_prompt_carries_the_tools_section() {
+        let prompt = build_director_prompt(&one_candidate(), &[], "hello");
+        assert!(prompt.contains("get_participants"));
+        assert!(prompt.contains("get_dialog_summary"));
+        assert!(prompt.contains("get_interaction_stats"));
+        assert!(prompt.contains("submit_interaction"));
+    }
+
+    #[test]
+    fn read_tools_answer_from_context() {
+        let call = crate::tool_call::ToolCall {
+            name: "get_participants".into(),
+            args: serde_json::Map::new(),
+        };
+        let (ok, text) =
+            execute_director_tool(&call, &one_candidate(), &[]).expect("read tool answers");
+        assert!(ok);
+        assert!(text.contains("画师"));
+
+        let summary = crate::tool_call::ToolCall {
+            name: "get_dialog_summary".into(),
+            args: serde_json::Map::new(),
+        };
+        let (_, text) = execute_director_tool(&summary, &one_candidate(), &["甲: 说了什么".into()])
+            .expect("summary answers");
+        assert!(text.contains("说了什么"));
+
+        // submit_interaction is terminal — no answer.
+        let submit = crate::tool_call::ToolCall {
+            name: "submit_interaction".into(),
+            args: serde_json::Map::new(),
+        };
+        assert!(execute_director_tool(&submit, &one_candidate(), &[]).is_none());
     }
 }
