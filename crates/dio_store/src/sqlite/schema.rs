@@ -10,8 +10,9 @@ use super::StoreError;
 /// `4` = additive memory-layer subject reference plus version-layer audit
 /// provenance, `5` = additive verbatim turn transcript plus the memory-to-turn
 /// provenance link, `6` = additive per-scope extraction watermark,
-/// `7` = additive character states (health, position).
-pub const SCHEMA_VERSION: i64 = 7;
+/// `7` = additive character states (health, position),
+/// `8` = additive marked memories plus state history.
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -302,6 +303,50 @@ CREATE TABLE character_states (
 ) STRICT;
 ";
 
+/// v8: Chat→Memory marks and the state-LLM audit trail (feat/llm-tools).
+///
+/// ⭐ `marked_memories` is the Chat LLM's "this is worth remembering" channel:
+/// the chat LLM marks a span during play, the write LLM sees the marks in its
+/// next extraction pass and weighs them (final judgement stays with the write
+/// LLM — a mark is a hint, never an order). `consumed` flips when a pass has
+/// seen the mark, so marks are delivered exactly once.
+///
+/// ⭐ `state_history` is the append-only log behind `character_states`: every
+/// applied state change (keyword trigger, chat proposal, manual `/set`) appends
+/// a row with its reason. The state LLM reads it back via `get_state_history`
+/// so "heal" decisions can see what the character has been through, and users
+/// can audit why a state moved.
+///
+/// ⚠ Append-only on purpose — no UPDATE path. History that can be rewritten
+/// is not history.
+const SCHEMA_V8: &str = "\
+CREATE TABLE marked_memories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session    TEXT    NOT NULL,
+    character  TEXT    NOT NULL,
+    body       TEXT    NOT NULL,
+    reason     TEXT    NOT NULL,
+    turn_seq   INTEGER NOT NULL,
+    created_at TEXT    NOT NULL,
+    consumed   INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX idx_marked_scope ON marked_memories(session, character, consumed);
+
+CREATE TABLE state_history (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session    TEXT    NOT NULL,
+    character  TEXT    NOT NULL,
+    health     TEXT    NOT NULL,
+    realm      TEXT    NOT NULL,
+    zone       TEXT    NOT NULL,
+    scene      TEXT    NOT NULL,
+    detail     TEXT    NOT NULL DEFAULT '',
+    reason     TEXT    NOT NULL DEFAULT '',
+    changed_at TEXT    NOT NULL
+) STRICT;
+CREATE INDEX idx_state_history_scope ON state_history(session, character);
+";
+
 /// Ensure the connection's database is migrated to [`SCHEMA_VERSION`].
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
@@ -362,6 +407,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 7 {
                         tx.execute_batch(SCHEMA_V7)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 8 {
+                        tx.execute_batch(SCHEMA_V8)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

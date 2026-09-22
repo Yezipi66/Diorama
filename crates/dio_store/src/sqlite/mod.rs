@@ -424,6 +424,194 @@ impl SqliteCharacterMemoryRepository {
         }
         Ok(out)
     }
+
+    /// Save one Chat→Memory mark (feat/llm-tools Phase 3).
+    ///
+    /// The chat LLM's "worth remembering" hint. Delivered to the write LLM at
+    /// most once: [`Self::pending_marks_for`] returns only `consumed = 0` rows
+    /// and [`Self::mark_consumed`] flips them after a pass has seen them.
+    pub fn save_marked_memory(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        body: &str,
+        reason: &str,
+        turn_seq: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO marked_memories (session, character, body, reason, turn_seq, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                session.as_str(),
+                character.as_str(),
+                body,
+                reason,
+                turn_seq,
+                now
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The unconsumed marks for one scope, oldest first, at most `limit`.
+    pub fn pending_marks_for(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        limit: usize,
+    ) -> Result<Vec<MarkedMemory>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, body, reason, turn_seq FROM marked_memories \
+                 WHERE session = ?1 AND character = ?2 AND consumed = 0 \
+                 ORDER BY id LIMIT ?3",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![session.as_str(), character.as_str(), (limit as i64)],
+                |r| {
+                    Ok(MarkedMemory {
+                        id: r.get(0)?,
+                        body: r.get(1)?,
+                        reason: r.get(2)?,
+                        turn_seq: r.get(3)?,
+                    })
+                },
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Flip marks to consumed after a pass has seen them.
+    pub fn mark_consumed(&self, ids: &[i64]) -> Result<(), StoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // ids come from our own SELECT; they are integers, never user text.
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let sql = format!("UPDATE marked_memories SET consumed = 1 WHERE id IN ({placeholders})");
+        let params: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        conn.execute(&sql, params.as_slice())
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Append one state-history row (feat/llm-tools Phase 3).
+    ///
+    /// Append-only: there is no UPDATE path, and the current `character_states`
+    /// row and this log are written together by the caller so the log can be
+    /// replayed to verify the present.
+    pub fn append_state_history(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        health: dio_core::session::position::HealthStatus,
+        position: &dio_core::session::position::CharacterPosition,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO state_history \
+             (session, character, health, realm, zone, scene, detail, reason, changed_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                session.as_str(),
+                character.as_str(),
+                health_to_str(health),
+                position.realm.as_str(),
+                position.zone.as_str(),
+                position.scene.as_str(),
+                position.detail.as_ref().map(|d| d.as_str()).unwrap_or(""),
+                reason,
+                now
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The most recent `limit` state-history rows for one character, newest first.
+    pub fn state_history_for(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        limit: usize,
+    ) -> Result<Vec<StateHistoryEntry>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT health, realm, zone, scene, detail, reason, changed_at FROM state_history \
+                 WHERE session = ?1 AND character = ?2 \
+                 ORDER BY id DESC LIMIT ?3",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![session.as_str(), character.as_str(), (limit as i64)],
+                |r| {
+                    Ok(StateHistoryEntry {
+                        health: r.get(0)?,
+                        realm: r.get(1)?,
+                        zone: r.get(2)?,
+                        scene: r.get(3)?,
+                        detail: r.get(4)?,
+                        reason: r.get(5)?,
+                        changed_at: r.get(6)?,
+                    })
+                },
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+}
+
+/// One Chat→Memory mark, as the write LLM sees it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MarkedMemory {
+    /// Row id — what [`SqliteCharacterMemoryRepository::mark_consumed`] wants.
+    pub id: i64,
+    /// The marked span, verbatim.
+    pub body: String,
+    /// Why the chat LLM thought it mattered.
+    pub reason: String,
+    /// The turn the mark was made against.
+    pub turn_seq: u64,
+}
+
+/// One state-history row, as the state LLM / user audit sees it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StateHistoryEntry {
+    pub health: String,
+    pub realm: String,
+    pub zone: String,
+    pub scene: String,
+    pub detail: String,
+    pub reason: String,
+    pub changed_at: String,
 }
 
 fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
