@@ -59,6 +59,7 @@ use dio_core::session::CharacterId;
 pub mod bg_jobs;
 pub mod cards;
 pub mod chat;
+pub mod chat_tools;
 pub mod config;
 pub mod director;
 pub mod director_llm;

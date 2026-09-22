@@ -2292,11 +2292,91 @@ where
                 }
             }
 
-            let reply = match model.reply(&request) {
-                Ok(reply) => reply,
-                Err(err) => {
-                    writeln!(out, "!! {err}").map_err(io_failed)?;
-                    continue;
+            // ⭐ feat/llm-tools Phase 4: the tool loop. The chat LLM may spend
+            // up to MAX_TOOL_ITERATIONS rounds asking tools for facts before
+            // its final answer; intermediate replies are never recorded. The
+            // tools section is injected as an extra system segment on every
+            // iteration, and tool results accumulate as further segments.
+            let tools_enabled = characters.len() > 1;
+            let tools_section = if tools_enabled {
+                Some(crate::tool_call::render_tools_section(
+                    &crate::chat_tools::chat_tool_specs(),
+                ))
+            } else {
+                None
+            };
+
+            let reply = {
+                let mut iterations = 0usize;
+                let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
+                let mut final_reply: Option<dio_llm::ChatReply> = None;
+
+                loop {
+                    let rendered = if tools_section.is_some() {
+                        let mut segments = render.rendered.segments.clone();
+                        segments.extend(tool_segments.drain(..));
+                        if let Some(section) = &tools_section {
+                            segments.push(dio_core::render::RenderedSegment {
+                                label: "tools.available".into(),
+                                text: section.clone(),
+                                speaker: None,
+                            });
+                        }
+                        dio_core::render::RenderedInput { segments }
+                    } else {
+                        render.rendered.clone()
+                    };
+                    let request = ChatRequest::new(&rendered);
+
+                    let reply = match model.reply(&request) {
+                        Ok(r) => r,
+                        Err(err) => {
+                            writeln!(out, "!! {err}").map_err(io_failed)?;
+                            break;
+                        }
+                    };
+
+                    if !tools_enabled {
+                        final_reply = Some(reply);
+                        break;
+                    }
+
+                    let calls = crate::tool_call::parse_tool_calls(&reply.text);
+                    if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
+                        // No calls, or the budget is spent: this is the answer.
+                        let cleaned =
+                            crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
+                        final_reply = Some(dio_llm::ChatReply::new(cleaned));
+                        break;
+                    }
+
+                    iterations += 1;
+                    // NewTurn has no seq until append; anchor the mark to the
+                    // number of turns recorded so far, which is monotonic
+                    // within the session and good enough for ordering marks.
+                    let current_seq = recorded as u64 + 1;
+                    let mut ctx = crate::chat_tools::ChatToolContext {
+                        session: &resolved.session,
+                        self_id: &target_character,
+                        roster: &characters,
+                        kernel: &kernel,
+                        repo: &repo,
+                        queue: bg_queue.as_mut(),
+                        current_seq,
+                    };
+                    for call in &calls {
+                        let (ok, result) = crate::chat_tools::execute_chat_tool(&mut ctx, call);
+                        tool_segments.push(dio_core::render::RenderedSegment {
+                            label: "tools.result".into(),
+                            text: crate::tool_call::render_tool_result(call, ok, &result),
+                            speaker: None,
+                        });
+                    }
+                }
+
+                match final_reply {
+                    Some(r) => r,
+                    None => continue,
                 }
             };
 
