@@ -80,6 +80,7 @@ pub mod session;
 pub mod state_llm;
 pub mod state_llm_http;
 pub mod store;
+pub mod tool_call;
 
 pub use cards::{CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
 pub use chat::{
