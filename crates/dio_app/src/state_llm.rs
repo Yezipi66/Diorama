@@ -304,20 +304,11 @@ pub fn extract_state_triggers(text: &str) -> Vec<StateTrigger> {
     let lower = text.to_lowercase();
 
     // Health-related keywords
-    let health_keywords = [
-        "受伤", "injury", "injured",
-        "死亡", "dead", "die",
-        "昏迷", "unconscious",
-        "睡眠", "sleep", "沉睡",
-        "治愈", "heal",
-        "中毒", "poison",
-        "流血", "bleed",
-    ];
+    // ⭐ 轻量触发器：只回答"有没有发生状态变更"，具体伤多重由 State LLM 判断
+    let health_keywords = ["受伤", "死亡", "昏迷", "睡眠", "治愈", "中毒"];
 
     for kw in &health_keywords {
         if lower.contains(&kw.to_lowercase()) {
-            // ⭐ BUG-7: no `character` field — keyword extraction cannot know
-            // WHO is affected; the god's-eye state LLM decides that.
             triggers.push(StateTrigger::KeywordTrigger {
                 keyword: kw.to_string(),
             });
@@ -326,21 +317,7 @@ pub fn extract_state_triggers(text: &str) -> Vec<StateTrigger> {
     }
 
     // Position-related keywords
-    let position_keywords = [
-        "前往", "去", "走", "移动",
-        "move", "go to", "travel",
-        "离开", "leave",
-        "到达", "arrive",
-    ];
-
-    for kw in &position_keywords {
-        if lower.contains(&kw.to_lowercase()) {
-            triggers.push(StateTrigger::KeywordTrigger {
-                keyword: kw.to_string(),
-            });
-            break;
-        }
-    }
+    let position_keywords = ["前往", "离开", "到达", "移动"];
 
     triggers
 }
