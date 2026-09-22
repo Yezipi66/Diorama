@@ -83,7 +83,6 @@ pub enum StateTrigger {
     /// User input contains state-changing keywords
     KeywordTrigger {
         keyword: String,
-        character: CharacterId,
     },
     /// Round-based polling (fallback)
     RoundTrigger {
@@ -300,7 +299,7 @@ impl Drop for StateEvalWorker {
 ///
 /// Current implementation: simple keyword matching.
 /// Future: use embedding-based semantic matching.
-pub fn extract_state_triggers(text: &str, speaker: &CharacterId) -> Vec<StateTrigger> {
+pub fn extract_state_triggers(text: &str) -> Vec<StateTrigger> {
     let mut triggers = Vec::new();
     let lower = text.to_lowercase();
 
@@ -317,9 +316,10 @@ pub fn extract_state_triggers(text: &str, speaker: &CharacterId) -> Vec<StateTri
 
     for kw in &health_keywords {
         if lower.contains(&kw.to_lowercase()) {
+            // ⭐ BUG-7: no `character` field — keyword extraction cannot know
+            // WHO is affected; the god's-eye state LLM decides that.
             triggers.push(StateTrigger::KeywordTrigger {
                 keyword: kw.to_string(),
-                character: speaker.clone(),
             });
             break;
         }
@@ -337,7 +337,6 @@ pub fn extract_state_triggers(text: &str, speaker: &CharacterId) -> Vec<StateTri
         if lower.contains(&kw.to_lowercase()) {
             triggers.push(StateTrigger::KeywordTrigger {
                 keyword: kw.to_string(),
-                character: speaker.clone(),
             });
             break;
         }
@@ -377,10 +376,10 @@ mod tests {
 
     #[test]
     fn extract_health_trigger() {
-        let triggers = extract_state_triggers("画师受伤了", &CharacterId::new("char_00000101"));
+        let triggers = extract_state_triggers("画师受伤了");
         assert_eq!(triggers.len(), 1);
         match &triggers[0] {
-            StateTrigger::KeywordTrigger { keyword, .. } => {
+            StateTrigger::KeywordTrigger { keyword } => {
                 assert_eq!(keyword, "受伤");
             }
             _ => panic!("expected keyword trigger"),
@@ -389,13 +388,13 @@ mod tests {
 
     #[test]
     fn extract_position_trigger() {
-        let triggers = extract_state_triggers("前往酒馆", &CharacterId::new("char_00000101"));
+        let triggers = extract_state_triggers("前往酒馆");
         assert!(!triggers.is_empty());
     }
 
     #[test]
     fn no_trigger_for_neutral_text() {
-        let triggers = extract_state_triggers("今天天气真好", &CharacterId::new("char_00000101"));
+        let triggers = extract_state_triggers("今天天气真好");
         assert!(triggers.is_empty());
     }
 

@@ -1388,6 +1388,14 @@ where
         kernel
             .record_turn_for(&args.character)
             .map_err(|e| AppError::Turn(format!("cannot advance the session clock: {e}")))?;
+        // ⭐ BUG-8 fix: single-character mode deepens relations too. The
+        // counter used to live only in the multi-char loop, so a 1-on-1
+        // conversation stayed at Stranger depth forever — personality and
+        // principles were never shown to the chat LLM. Same rule as
+        // multi-char: every 10 replies deepen one step, capped at 2.
+        kernel
+            .record_interaction_for(&args.character)
+            .map_err(|e| AppError::Turn(format!("cannot advance relation depth: {e}")))?;
         recorded += 1;
 
         // ⭐ Phase 4: Submit write_llm job to background queue (SQLite-backed, FIFO, retry)
@@ -1647,12 +1655,13 @@ where
     // Director LLM was passed in from caller
     // (built in run_chat_source to avoid duplicate construction)
 
-    // ⭐ BUG-1 fix: keep a backup of the director LLM so a failed/degraded
-    // turn can be re-armed on the next user input. `director_llm` is the
-    // ACTIVE instance; `director_llm_backup` holds it while degraded.
-    let mut director_llm_backup = director_llm.take();
-    director_llm = director_llm_backup.take();
-    let mut director_degraded_this_session = false;
+    // ⭐ BUG-9 fix: the director LLM Box NEVER moves after construction.
+    // The old take/backup dance dropped the Box on degradation and the
+    // re-arm branch was dead code (double take() emptied the backup in the
+    // same breath). Degradation is now a plain flag: the Box stays put,
+    // `director_llm.is_some()` stays truthful (the banner never lies), and
+    // the decision point skips the LLM call while the flag is set.
+    let mut director_degraded_this_turn = false;
 
     writeln!(
         out,
@@ -1846,15 +1855,13 @@ where
         user_turn_count += 1;
         write_triggered_this_turn = false; // reset for this turn
 
-        // ⭐ BUG-1 fix: a new user turn re-arms the director LLM if it was
-        // degraded by failures in a PREVIOUS turn. Degradation is per-turn:
-        // "don't retry within the same turn", not "silence it forever".
-        if director_llm.is_none() && director_degraded_this_session {
-            director_llm = director_llm_backup.take();
-            if director_llm.is_some() {
-                writeln!(out, "⚠ 导演 LLM 重新启用（新的一轮）").map_err(io_failed)?;
-            }
-            director_degraded_this_session = false;
+        // ⭐ BUG-9 fix: degradation is per-turn. A new user turn clears the
+        // flag, so the director LLM (which never moved out of its Option)
+        // gets retried on the very next decision. "Don't retry within the
+        // same turn" — not "silence it forever".
+        if director_degraded_this_turn {
+            director_degraded_this_turn = false;
+            writeln!(out, "⚠ 导演 LLM 重新启用（新的一轮）").map_err(io_failed)?;
         }
 
         // ⭐ BUG-3 fix: collect finished background jobs. State changes are
@@ -1913,9 +1920,14 @@ where
             }
         }
 
-        // ⭐ Phase 4: State LLM — submit to background queue (event-driven, per-character)
+        // ⭐ Phase 4: State LLM — submit to background queue (event-driven).
+        // BUG-7: the trigger's `character` field was removed — keyword
+        // extraction cannot know WHO is affected ("画师受伤" names a
+        // character, "有人受伤" doesn't); that judgement is the state LLM's
+        // job. The payload carries the full roster; the god's-eye evaluation
+        // decides who (if anyone) changes.
         if let Some(ref mut queue) = bg_queue {
-            let triggers = crate::state_llm::extract_state_triggers(said, &args.user);
+            let triggers = crate::state_llm::extract_state_triggers(said);
             if !triggers.is_empty() {
                 let state_characters: Vec<_> = characters
                     .iter()
@@ -1928,9 +1940,10 @@ where
                 let payload = serde_json::json!({
                     "session_id": resolved.session.as_str(),
                     "characters": state_characters,
-                    "trigger": format!("{:?}", triggers[0]),
                 });
-                let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, Some(3));
+                // ⭐ max_retries = None: no dead letter. Transient failures
+                // retry forever (backoff cap 5min is the breaker).
+                let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
                 writeln!(out, "…世界正在变化...").map_err(io_failed)?;
             }
         }
@@ -1959,7 +1972,9 @@ where
             } else if !director.should_continue(&mut rng) {
                 // Decay says stop → hand the mic back to the user
                 None
-            } else if let Some(llm) = director_llm.as_ref() {
+            } else if let Some(llm) = director_llm.as_ref().filter(|_| !director_degraded_this_turn) {
+                // ⭐ BUG-9: skip the LLM call while degraded THIS TURN — the
+                // Box stays in its Option, the flag clears on next user turn.
                 director_should_have_decided = true;
                 // Decay allows another response → ask the director LLM
                 let candidates: Vec<_> = characters
@@ -2048,9 +2063,9 @@ where
                 && current_mentions.is_empty()
                 && director_should_have_decided;
             if director_llm_failed {
-                director_llm = None;
-                // Remember that we degraded, so the next user turn can re-arm.
-                director_degraded_this_session = true;
+                // ⭐ BUG-9: set the flag, DON'T drop the Box. The LLM instance
+                // survives; the next user turn clears the flag and retries.
+                director_degraded_this_turn = true;
             }
 
             let target_character = match target_character {
@@ -2315,39 +2330,13 @@ where
                 write_triggered_this_turn = true;
             }
 
-            // ⭐ Per-character write (existing single-char path)
-            if let Some(ref mut queue) = bg_queue {
-                let payload = serde_json::json!({
-                    "session_id": resolved.session.as_str(),
-                    "character_id": target_character.as_str(),
-                    "db_path": store::resolve(args.store.as_deref()).ok(),
-                    "card": card.clone(),
-                    "dump_path": args.dump.clone(),
-                });
-                let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
-                writeln!(out, "…回想中").map_err(io_failed)?;
-            } else if let Some(writer) = writer.as_ref() {
-                let repo_clone = repo.clone();
-                let session = resolved.session.clone();
-                let character = target_character.clone();
-                let card_clone = card.clone();
-                let bg_writer = writer.clone();
-                let bg_dump = dump.clone();
-                let handle = std::thread::spawn(move || {
-                    let mut repo = repo_clone;
-                    let mut observer = DumpObserver::new(bg_dump);
-                    let result = crate::extract::extract_if_due(
-                        &mut repo,
-                        &session,
-                        &character,
-                        &bg_writer,
-                        &mut observer,
-                        Some(&card_clone),
-                    );
-                    (result, observer.out, observer.trouble)
-                });
-                let _ = handle.join();
-            }
+            // ⭐ BUG-5 fix: the old "per-character write" block that ran on
+            // EVERY reply was removed. The dual-trigger block above is the
+            // single submission path: `participating` accumulates every
+            // speaker across the cycle, and the 5-turn / 20-interaction
+            // trigger flushes for ALL of them. The queue's watermark makes
+            // extra jobs harmless (NotDue), but they polluted job counts and
+            // printed "…回想中" noise every turn.
         } // end inner director loop
     };
 

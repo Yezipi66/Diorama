@@ -1,23 +1,33 @@
-//! In-process consumer for the SQLite background job queue (BUG-3 fix).
+//! In-process consumer for the SQLite background job queue (BUG-3/5/7 fixes).
 //!
-//! The chat process is the queue's *only* consumer in the normal case: jobs
-//! submitted by the chat loop are processed by a thread spawned right here,
+//! The chat process is the queue's *only* consumer in the normal case. Jobs
+//! submitted by the chat loop are processed by threads spawned right here,
 //! so memories and state changes actually happen without any external worker
-//! binary. The separate `dio_bg_worker` binary remains as an operator tool
-//! for draining a queue while no chat is running.
+//! binary. The separate `dio_bg_worker` binary remains as an operator tool.
+//!
+//! ⭐ BUG-5 lane design: two consumer threads share one SQLite file but each
+//! fetches only its own kind, so a slow write job never delays a state job:
+//!
+//! ```text
+//! background_jobs.db (one file, two lanes by `kind`)
+//!   ├── state lane: strict temporal order, 50ms poll  ← soft-real-time
+//!   └── write lane: watermark-serialized,   100ms poll ← batch
+//! ```
+//!
+//! ⭐ BUG-7 god's-eye view: the state LLM evaluates the FULL conversation
+//! once per job — state is objective world fact (if the painter is injured,
+//! he is injured whether or not the apothecary saw it), unlike memory which
+//! is per-character witness. One LLM call replaces N per-character calls.
 //!
 //! Results flow back over an mpsc channel; the chat loop drains them at the
-//! top of each user turn ([`BgJobRunner::drain`]). State changes are applied
-//! to the kernel on the main thread — the kernel never crosses a thread
-//! boundary.
+//! top of each user turn. State changes are applied to the kernel on the
+//! main thread — the kernel never crosses a thread boundary.
 //!
-//! Failure contract (matches the queue rules: no dead-letter, everything is
-//! processed):
-//! - A job whose *store* broke returns `Err` from its handler, so the queue
-//!   schedules an exponential-backoff retry. Nothing is dropped.
-//! - A model refusal (`Extracted::Declined`) is a *successful* job: the
-//!   watermark did not move, and the next trigger re-reads the same segment.
-//! - A state-LLM failure returns `Err` and is retried by the queue.
+//! Failure contract (no dead letter, everything is processed):
+//! - Store/model transport errors return `Err` → the queue schedules an
+//!   exponential-backoff retry (capped at 5min; the cap IS the breaker).
+//! - `max_retries = None` for LLM work: transient failures retry forever.
+//! - A model refusal (`Extracted::Declined`) is a *successful* job.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -26,9 +36,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dio_bg_queue::queue::Job;
-use dio_bg_queue::worker::{Worker, WorkerConfig};
 use dio_bg_queue::{JobKind, Queue, QueueConfig};
-use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
+use dio_core::session::position::HealthStatus;
 use dio_core::session::{CharacterId, SessionId};
 use dio_core::transcript::TranscriptStore;
 use dio_core::CharacterCard;
@@ -68,22 +77,22 @@ pub enum BgJobOutcome {
     },
 }
 
-/// The in-process queue consumer. Drop it to stop the thread (in-flight jobs
-/// finish first; anything left `running` is recovered on the next open).
+/// The in-process queue consumer. Drop it to stop both lane threads
+/// (in-flight jobs finish first; anything left `running` is recovered by the
+/// next `Queue::open`).
 pub struct BgJobRunner {
     result_rx: Receiver<BgJobOutcome>,
-    stop_tx: Sender<()>,
-    handle: Option<JoinHandle<()>>,
+    stop_flag: Arc<std::sync::atomic::AtomicBool>,
+    handles: Vec<JoinHandle<()>>,
 }
 
 impl BgJobRunner {
-    /// Spawn the consumer thread.
+    /// Spawn the lane consumers.
     ///
-    /// `queue_path` is the same SQLite file the chat loop submits to; SQLite
-    /// admits multiple connections, so the runner opens its own. `repo` is
-    /// cloned (the r2d2 pool is shared — the same pattern the old background
-    /// extraction thread used). `state_llm` is moved in: after this point the
-    /// main loop only *submits* state jobs, it never calls the model itself.
+    /// `poll_interval` is the write lane's poll; the state lane polls at
+    /// half that (soft-real-time). `repo` is cloned per lane (the r2d2 pool
+    /// is shared). `state_llm` is moved into the state lane: after this
+    /// point the main loop only *submits* state jobs.
     pub fn spawn<X>(
         queue_path: PathBuf,
         repo: SqliteCharacterMemoryRepository,
@@ -94,64 +103,88 @@ impl BgJobRunner {
     where
         X: WriteModel + Send + Sync + Clone + 'static,
     {
-        let queue = match Queue::open(QueueConfig {
-            db_path: queue_path,
-            ..Default::default()
-        }) {
-            Ok(q) => q,
-            Err(e) => {
-                // ⭐ Bilingual-ready: runner unavailable means jobs stay
-                // pending on disk — nothing is lost, but nothing progresses
-                // until the next chat starts (or dio_bg_worker is run).
-                eprintln!("⚠ 后台队列消费者启动失败（任务将保留在队列中）: {e}");
-                return Self::broken();
-            }
-        };
-
         let (result_tx, result_rx) = channel::<BgJobOutcome>();
-        let (stop_tx, stop_rx) = channel::<()>();
+        // mpsc Receiver is not Clone — use a shared stop flag instead.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut handles = Vec::new();
+        let mut any_lane = false;
 
-        let mut worker = Worker::new(
-            queue,
-            WorkerConfig {
-                poll_interval,
-                max_concurrent: 1,
-            },
-        );
-
-        if let Some(w) = writer {
-            let write_repo = repo.clone();
-            let write_tx = result_tx.clone();
-            worker.register_handler(JobKind::WriteLlm, Arc::new(move |job| {
-                handle_write(job, &write_repo, &w, &write_tx)
-            }));
-        }
+        // ⭐ State lane: strict temporal order — an "injure" must never be
+        // applied after a later "heal". Faster poll (soft-real-time).
         if let Some(state) = state_llm {
-            let state_arc: Arc<dyn StateLlm> = Arc::from(state);
-            let state_repo = repo.clone();
-            let state_tx = result_tx.clone();
-            worker.register_handler(JobKind::StateLlm, Arc::new(move |job| {
-                handle_state(job, &state_repo, &state_arc, &state_tx)
-            }));
-        }
-
-        let handle = std::thread::spawn(move || {
-            loop {
-                if stop_rx.try_recv().is_ok() {
-                    break;
+            match Queue::open(QueueConfig {
+                db_path: queue_path.clone(),
+                ..Default::default()
+            }) {
+                Ok(mut queue) => {
+                    let state_arc: Arc<dyn StateLlm> = Arc::from(state);
+                    let state_repo = repo.clone();
+                    let state_tx = result_tx.clone();
+                    let state_stop = stop.clone();
+                    let state_poll = poll_interval / 2;
+                    handles.push(std::thread::spawn(move || {
+                        while !state_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            match queue.fetch_next_of(JobKind::StateLlm, true) {
+                                Ok(Some(job)) => {
+                                    let outcome = handle_state(&job, &state_repo, &state_arc);
+                                    finish(&mut queue, &job, outcome, &state_tx);
+                                }
+                                Ok(None) => std::thread::sleep(state_poll),
+                                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                            }
+                        }
+                    }));
+                    any_lane = true;
                 }
-                match worker.poll_once() {
-                    Ok(0) => std::thread::sleep(poll_interval),
-                    Ok(_) => {}
-                    Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                Err(e) => {
+                    // ⭐ Bilingual-ready: lane unavailable means its jobs stay
+                    // pending on disk — nothing is lost, but nothing progresses
+                    // until the next chat starts (or dio_bg_worker is run).
+                    eprintln!("⚠ 后台队列 state 道启动失败（任务将保留在队列中）: {e}");
                 }
             }
-        });
+        }
+
+        // ⭐ Write lane: no strict order — the extraction watermark naturally
+        // serializes passes (a later pass covers an earlier un-extracted
+        // segment; the earlier job then returns Stale).
+        if let Some(w) = writer {
+            match Queue::open(QueueConfig {
+                db_path: queue_path,
+                ..Default::default()
+            }) {
+                Ok(mut queue) => {
+                    let write_repo = repo;
+                    let write_tx = result_tx;
+                    let write_stop = stop.clone();
+                    handles.push(std::thread::spawn(move || {
+                        while !write_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            match queue.fetch_next_of(JobKind::WriteLlm, false) {
+                                Ok(Some(job)) => {
+                                    let outcome = handle_write(&job, &write_repo, &w);
+                                    finish(&mut queue, &job, outcome, &write_tx);
+                                }
+                                Ok(None) => std::thread::sleep(poll_interval),
+                                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                            }
+                        }
+                    }));
+                    any_lane = true;
+                }
+                Err(e) => {
+                    eprintln!("⚠ 后台队列 write 道启动失败（任务将保留在队列中）: {e}");
+                }
+            }
+        }
+
+        if !any_lane {
+            return Self::broken();
+        }
 
         Self {
             result_rx,
-            stop_tx,
-            handle: Some(handle),
+            stop_flag: stop,
+            handles,
         }
     }
 
@@ -164,26 +197,51 @@ impl BgJobRunner {
         out
     }
 
-    /// A runner whose thread could not start. `drain` always returns empty;
+    /// A runner whose threads could not start. `drain` always returns empty;
     /// jobs stay queued on disk.
     fn broken() -> Self {
         let (tx, rx) = channel::<BgJobOutcome>();
         drop(tx);
-        let (stop_tx, stop_rx) = channel::<()>();
-        drop(stop_rx);
         Self {
             result_rx: rx,
-            stop_tx,
-            handle: None,
+            stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            handles: Vec::new(),
         }
     }
 }
 
 impl Drop for BgJobRunner {
     fn drop(&mut self) {
-        let _ = self.stop_tx.send(());
-        if let Some(handle) = self.handle.take() {
+        self.stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        for handle in self.handles.drain(..) {
             let _ = handle.join();
+        }
+    }
+}
+
+/// Outcome of one handler run: `Ok` = job succeeded (even "nothing to do"),
+/// `Err` carries the user-facing outcome plus the retry reason.
+type Handled = Result<BgJobOutcome, (BgJobOutcome, String)>;
+
+/// Commit a finished job: mark done on success, mark failed (retry path) on
+/// trouble, and forward the outcome to the chat loop either way.
+fn finish(
+    queue: &mut Queue,
+    job: &Job,
+    outcome: Handled,
+    tx: &Sender<BgJobOutcome>,
+) {
+    match outcome {
+        Ok(o) => {
+            let _ = queue.mark_done(&job.id);
+            let _ = tx.send(o);
+        }
+        Err((o, why)) => {
+            // ⭐ Transient trouble → the queue retries (backoff cap 5min is
+            // the breaker). max_retries=None on our submissions means this
+            // never parks.
+            let _ = queue.mark_failed(&job.id, &why);
+            let _ = tx.send(o);
         }
     }
 }
@@ -193,141 +251,166 @@ fn handle_write<X: WriteModel>(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     writer: &X,
-    tx: &Sender<BgJobOutcome>,
-) -> Result<(), String> {
-    let session = job
+) -> Handled {
+    let session = match job
         .payload
         .get("session_id")
         .and_then(|v| v.as_str())
-        .ok_or("missing session_id")?;
-    let character = job
+    {
+        Some(s) => s,
+        None => return Err(trouble_no_retry("missing session_id in job payload")),
+    };
+    let character = match job
         .payload
         .get("character_id")
         .and_then(|v| v.as_str())
-        .ok_or("missing character_id")?;
-    let character =
-        CharacterId::try_new(character).map_err(|e| format!("bad character_id: {e}"))?;
+    {
+        Some(c) => match CharacterId::try_new(c) {
+            Ok(id) => id,
+            Err(e) => {
+                return Err(trouble_no_retry(&format!("bad character_id: {e}")))
+            }
+        },
+        None => return Err(trouble_no_retry("missing character_id in job payload")),
+    };
     let card: Option<CharacterCard> = match job.payload.get("card") {
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("bad card: {e}"))?,
+        Some(v) => match serde_json::from_value(v.clone()) {
+            Ok(c) => Some(c),
+            Err(e) => return Err(trouble_no_retry(&format!("bad card: {e}"))),
+        },
         None => None,
     };
 
-    // A fresh clone per attempt: the handler is `Fn`, and the r2d2 pool is
-    // shared, so this is cheap and safe alongside the main thread's repo.
+    // A fresh clone per attempt: the r2d2 pool is shared, so this is cheap
+    // and safe alongside the main thread's repo.
     let mut repo = repo.clone();
     let session = SessionId::new(session);
     match extract_if_due(&mut repo, &session, &character, writer, &mut (), card.as_ref()) {
-        Ok(result) => {
-            let _ = tx.send(BgJobOutcome::WriteDone { character, result });
-            Ok(())
-        }
-        Err(e) => {
-            let _ = tx.send(BgJobOutcome::WriteTrouble {
+        Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
+        Err(e) => Err((
+            BgJobOutcome::WriteTrouble {
                 character,
                 error: e.to_string(),
-            });
-            Err(e.to_string())
-        }
+            },
+            e.to_string(),
+        )),
     }
 }
 
-/// Process one StateLlm job: evaluate from every character's perspective and
-/// report confirmed changes back.
+/// A malformed payload is OUR bug, not a transient failure. We still surface
+/// it through the trouble channel (visible, not silent) and let the queue
+/// retry it — parse failures are instant (no LLM call), so retrying until a
+/// code fix lands costs nothing.
+fn trouble_no_retry(why: &str) -> (BgJobOutcome, String) {
+    let why = why.to_owned();
+    (
+        BgJobOutcome::WriteTrouble {
+            character: CharacterId::new("char_00000000"),
+            error: why.clone(),
+        },
+        why,
+    )
+}
+
+/// Process one StateLlm job (BUG-7: god's-eye view).
+///
+/// The FULL recent conversation goes to the state LLM in ONE call — state is
+/// objective world fact, not per-character witness. The prompt itself
+/// carries the conservative rule: only change state on conclusive evidence;
+/// when in doubt, change nothing (killing a healthy character by mistake is
+/// the state-domain version of "a wrong recall is far worse than no recall").
 fn handle_state(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     state_llm: &Arc<dyn StateLlm>,
-    tx: &Sender<BgJobOutcome>,
-) -> Result<(), String> {
-    let session = job
+) -> Handled {
+    let session = match job
         .payload
         .get("session_id")
         .and_then(|v| v.as_str())
-        .ok_or("missing session_id")?;
+    {
+        Some(s) => s,
+        None => {
+            return Err((
+                BgJobOutcome::StateTrouble {
+                    error: "missing session_id".into(),
+                },
+                "missing session_id in job payload".into(),
+            ))
+        }
+    };
     let characters: Vec<(CharacterId, CharacterCard, HealthStatus, String)> = match job
         .payload
         .get("characters")
     {
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("bad characters: {e}"))?,
-        None => return Err("missing characters".into()),
+        Some(v) => match serde_json::from_value(v.clone()) {
+            Ok(c) => c,
+            Err(e) => {
+                return Err((
+                    BgJobOutcome::StateTrouble {
+                        error: format!("bad characters: {e}"),
+                    },
+                    format!("bad characters payload: {e}"),
+                ))
+            }
+        },
+        None => {
+            return Err((
+                BgJobOutcome::StateTrouble {
+                    error: "missing characters".into(),
+                },
+                "missing characters in job payload".into(),
+            ))
+        }
     };
 
-    let turns = repo
-        .recent_turns(&SessionId::new(session), 20)
-        .map_err(|e| format!("cannot read turns: {e}"))?;
-
-    let mut all_changes = Vec::new();
-    for (id, _card, _health, pos_str) in &characters {
-        let observer_pos = parse_position(pos_str);
-        // ⭐ Witness Log: each observer sees user speech and their own speech
-        // verbatim; other characters' speech is filtered by co-presence.
-        let visible: Vec<String> = turns
-            .iter()
-            .map(|t| {
-                if t.speaker.is_user() || t.speaker == *id {
-                    t.body.clone()
-                } else {
-                    let speaker_pos = characters
-                        .iter()
-                        .find(|(cid, _, _, _)| cid == &t.speaker)
-                        .map(|(_, _, _, p)| parse_position(p));
-                    match speaker_pos {
-                        Some(sp) => filter_witness_view(&t.body, &sp, &observer_pos),
-                        None => t.body.clone(),
-                    }
-                }
-            })
-            .collect();
-
-        match state_llm.evaluate_state(id, &characters, &visible) {
-            Ok(changes) => {
-                for change in changes {
-                    if state_llm.confirm_state_change(&change).unwrap_or(false) {
-                        all_changes.push(change);
-                    }
-                }
-            }
-            Err(e) => {
-                let _ = tx.send(BgJobOutcome::StateTrouble {
-                    error: e.to_string(),
-                });
-                return Err(e.to_string());
-            }
+    // ⭐ God's-eye view: all recent turns, unfiltered. State does not depend
+    // on who witnessed it.
+    let turns = match repo.recent_turns(&SessionId::new(session), 20) {
+        Ok(t) => t,
+        Err(e) => {
+            return Err((
+                BgJobOutcome::StateTrouble {
+                    error: format!("cannot read turns: {e}"),
+                },
+                format!("cannot read turns: {e}"),
+            ))
         }
+    };
+    let visible: Vec<String> = turns.iter().map(|t| t.body.clone()).collect();
+
+    if visible.is_empty() {
+        return Ok(BgJobOutcome::StateEvaluated { changes: Vec::new() });
     }
 
-    let _ = tx.send(BgJobOutcome::StateEvaluated { changes: all_changes });
-    Ok(())
-}
-
-/// Parse a `realm:zone:scene` payload string back into a position.
-fn parse_position(s: &str) -> CharacterPosition {
-    let parts: Vec<&str> = s.splitn(3, ':').collect();
-    CharacterPosition::new(
-        parts.first().copied().unwrap_or(""),
-        parts.get(1).copied().unwrap_or(""),
-        parts.get(2).copied().unwrap_or(""),
-    )
+    // One evaluation for the whole roster. The observer id is a formality of
+    // the trait signature (`StateLlm::evaluate_state` predates the god's-eye
+    // design); the implementation ignores it.
+    let observer = characters
+        .first()
+        .map(|(id, _, _, _)| id.clone())
+        .unwrap_or_else(|| CharacterId::new("char_00000000"));
+    match state_llm.evaluate_state(&observer, &characters, &visible) {
+        Ok(changes) => {
+            // Two-phase commit: confirm each change before applying.
+            let confirmed: Vec<StateChange> = changes
+                .into_iter()
+                .filter(|c| state_llm.confirm_state_change(c).unwrap_or(false))
+                .collect();
+            Ok(BgJobOutcome::StateEvaluated { changes: confirmed })
+        }
+        Err(e) => Err((
+            BgJobOutcome::StateTrouble {
+                error: e.to_string(),
+            },
+            e.to_string(),
+        )),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn position_round_trips_through_the_payload_form() {
-        let pos = parse_position("世界:长安:酒馆");
-        assert_eq!(pos.realm.as_str(), "世界");
-        assert_eq!(pos.zone.as_str(), "长安");
-        assert_eq!(pos.scene.as_str(), "酒馆");
-    }
-
-    #[test]
-    fn a_malformed_position_still_parses_without_panicking() {
-        let pos = parse_position("no-colons-here");
-        assert_eq!(pos.realm.as_str(), "no-colons-here");
-        assert_eq!(pos.zone.as_str(), "");
-    }
 
     #[test]
     fn a_broken_runner_drains_nothing() {
