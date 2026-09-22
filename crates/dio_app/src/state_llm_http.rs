@@ -28,6 +28,17 @@ fn build_state_prompt(
     characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
     recent_turns: &[String],
 ) -> String {
+    build_state_prompt_with_proposal(characters, recent_turns, None)
+}
+
+/// Build the state evaluation prompt, optionally carrying a chat-LLM proposal
+/// (feat/llm-tools Phase 6). The proposal is framed as a claim to VERIFY, not
+/// an order to execute — the same "非必要不变更" rule applies to it.
+fn build_state_prompt_with_proposal(
+    characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+    recent_turns: &[String],
+    proposal: Option<&crate::state_llm::StateProposal>,
+) -> String {
     let mut prompt = String::new();
 
     prompt.push_str(
@@ -60,6 +71,24 @@ fn build_state_prompt(
         }
     }
 
+    // ⭐ feat/llm-tools Phase 6: the chat LLM's proposal, framed as a claim.
+    if let Some(p) = proposal {
+        prompt.push_str(&format!(
+            "\n## Claim to verify\n\
+             A participant proposed: set {} to health '{}', reason: {}.\n\
+             Scan the conversation for direct evidence. Apply it ONLY if the \
+             conversation clearly supports it; otherwise reply \
+             {{\"type\": \"none\"}}. The proposal is an opinion, not an order.\n",
+            p.target, p.status, p.reason
+        ));
+    }
+
+    // ⭐ feat/llm-tools Phase 6: read tools.
+    prompt.push_str(&format!(
+        "\n{}\n",
+        crate::tool_call::render_tools_section(&state_tool_specs())
+    ));
+
     // ⭐ BUG-12 fix: multiple-choice prompt. State changes are high-stakes
     // (killing a healthy character by mistake is the state-domain version of
     // "a wrong recall is far worse than no recall"). The LLM must pick one
@@ -80,6 +109,95 @@ fn build_state_prompt(
     );
 
     prompt
+}
+
+/// The state LLM's read tools (feat/llm-tools Phase 6).
+///
+/// God's-eye read access: the transcript it was handed, and the append-only
+/// state history. No character memories — state is objective world fact.
+fn state_tool_specs() -> Vec<crate::tool_call::ToolSpec> {
+    use crate::tool_call::{ParamKind, ParamSpec, ToolSpec};
+    vec![
+        ToolSpec::with_params(
+            "scan_dialog",
+            "在对话中搜索关键词，返回匹配的轮次（用于核实证据）",
+            vec![
+                ParamSpec {
+                    name: "keywords",
+                    description: "关键词列表".into(),
+                    required: true,
+                    kind: ParamKind::StringArray,
+                },
+                ParamSpec {
+                    name: "limit",
+                    description: "最多返回几条（默认 10）".into(),
+                    required: false,
+                    kind: ParamKind::Number,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "get_state_history",
+            "查看某角色的状态变更历史（轨迹：受伤→治疗等）",
+            vec![
+                ParamSpec {
+                    name: "character_id",
+                    description: "角色 ID".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "limit",
+                    description: "最多返回几条（默认 10）".into(),
+                    required: false,
+                    kind: ParamKind::Number,
+                },
+            ],
+        ),
+    ]
+}
+
+/// Answer one state tool call. `history` is a closure the caller supplies for
+/// state-history lookups (the HTTP layer has no repo handle of its own).
+fn execute_state_tool<F>(
+    call: &crate::tool_call::ToolCall,
+    turns: &[String],
+    history: &F,
+) -> (bool, String)
+where
+    F: Fn(&str, usize) -> Result<Vec<String>, String>,
+{
+    match call.name.as_str() {
+        "scan_dialog" => {
+            let Some(keywords) = call.arg_str_array("keywords") else {
+                return (false, "缺少 keywords 参数".into());
+            };
+            let limit = call.arg_usize("limit").unwrap_or(10).clamp(1, 20);
+            let hits: Vec<String> = turns
+                .iter()
+                .filter(|t| keywords.iter().any(|k| t.contains(k.as_str())))
+                .take(limit)
+                .cloned()
+                .collect();
+            if hits.is_empty() {
+                (true, "没有匹配的对话。".into())
+            } else {
+                (true, hits.join("\n"))
+            }
+        }
+        "get_state_history" => {
+            let Some(id) = call.arg_str("character_id") else {
+                return (false, "缺少 character_id 参数".into());
+            };
+            let limit = call.arg_usize("limit").unwrap_or(10).clamp(1, 20);
+            match history(id, limit) {
+                Ok(rows) if rows.is_empty() => (true, "该角色没有状态变更记录。".into()),
+                Ok(rows) => (true, rows.join("\n")),
+                Err(e) => (false, format!("读取历史失败：{e}")),
+            }
+        }
+        other => (false, format!("未知工具：{other}")),
+    }
 }
 
 /// Parse a JSON response into a StateChange.
@@ -158,59 +276,98 @@ fn extract_json_string<'a>(text: &'a str, key: &str) -> Option<String> {
 impl<M: ChatModel + Send + Sync> StateLlm for HttpStateLlm<M> {
     fn evaluate_state(
         &self,
-        observer: &CharacterId,
+        _observer: &CharacterId,
         characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
         visible_turns: &[String],
     ) -> Result<Vec<StateChange>, StateError> {
-        if characters.is_empty() || visible_turns.is_empty() {
-            return Ok(Vec::new());
-        }
+        self.evaluate_state_inner(characters, visible_turns, None)
+    }
 
-        // Only include the observer character's info (per-character perspective)
-        let observer_info = characters.iter().find(|(id, _, _, _)| id == observer);
-        let (_, observer_card, observer_health, observer_pos) = match observer_info {
-            Some(info) => info,
-            None => return Ok(Vec::new()),
-        };
-
-        let prompt = build_state_prompt(
-            &[(
-                observer.clone(),
-                observer_card.clone(),
-                *observer_health,
-                observer_pos.clone(),
-            )],
-            visible_turns,
-        );
-
-        let rendered = dio_core::render::RenderedInput {
-            segments: vec![dio_core::render::RenderedSegment {
-                label: "state.evaluation".into(),
-                text: prompt,
-                speaker: None,
-            }],
-        };
-        let request = ChatRequest::new(&rendered);
-
-        let reply = self
-            .model
-            .reply(&request)
-            .map_err(|e| StateError::LlmFailed(e.to_string()))?;
-
-        let change = parse_state_response(&reply.text)?;
-
-        // Return empty vec for no-op
-        if matches!(change, StateChange::SceneEvent { description: ref d, affected: ref a } if d == "no change" && a.is_empty())
-        {
-            return Ok(Vec::new());
-        }
-
-        Ok(vec![change])
+    fn evaluate_state_with_proposal(
+        &self,
+        _observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+        proposal: &crate::state_llm::StateProposal,
+    ) -> Result<Vec<StateChange>, StateError> {
+        self.evaluate_state_inner(characters, visible_turns, Some(proposal))
     }
 
     fn confirm_state_change(&self, _change: &StateChange) -> Result<bool, StateError> {
         // Auto-confirm for now; could add consistency checks later
         Ok(true)
+    }
+}
+
+impl<M: ChatModel> HttpStateLlm<M> {
+    /// The shared evaluation path (feat/llm-tools Phase 6): prompt (with
+    /// optional proposal) → read-tool loop → final JSON verdict. The verdict
+    /// stays the classic single-JSON format, so BUG-12's strict parsing is
+    /// untouched. ⭐ BUG-7 note: the whole roster goes in — god's-eye view;
+    /// the old observer-only prompt was the bug.
+    fn evaluate_state_inner(
+        &self,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+        proposal: Option<&crate::state_llm::StateProposal>,
+    ) -> Result<Vec<StateChange>, StateError> {
+        if characters.is_empty() || visible_turns.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let base_prompt = build_state_prompt_with_proposal(characters, visible_turns, proposal);
+
+        // ⭐ feat/llm-tools Phase 6: the read-tool loop. The state LLM may
+        // search the transcript before its verdict. No history source is
+        // injectable through the trait today, so get_state_history reports
+        // "unavailable" — scan_dialog carries the evidence-finding load.
+        let no_history = |_id: &str, _limit: usize| -> Result<Vec<String>, String> {
+            Err("此环境没有状态历史可读".into())
+        };
+
+        let mut tool_results = String::new();
+        for round in 0..crate::tool_call::MAX_TOOL_ITERATIONS {
+            let prompt = if tool_results.is_empty() {
+                base_prompt.clone()
+            } else {
+                format!("{base_prompt}\n\n{tool_results}")
+            };
+            let rendered = dio_core::render::RenderedInput {
+                segments: vec![dio_core::render::RenderedSegment {
+                    label: "state.evaluation".into(),
+                    text: prompt,
+                    speaker: None,
+                }],
+            };
+            let request = ChatRequest::new(&rendered);
+
+            let reply = self
+                .model
+                .reply(&request)
+                .map_err(|e| StateError::LlmFailed(e.to_string()))?;
+
+            let calls = crate::tool_call::parse_tool_calls(&reply.text);
+            if calls.is_empty() || round + 1 >= crate::tool_call::MAX_TOOL_ITERATIONS {
+                // The verdict — parse with the strict BUG-12 rules.
+                let change = parse_state_response(&reply.text)?;
+                if matches!(
+                    &change,
+                    StateChange::SceneEvent { description: d, affected: a }
+                        if d == "no change" && a.is_empty()
+                ) {
+                    return Ok(Vec::new());
+                }
+                return Ok(vec![change]);
+            }
+
+            for call in &calls {
+                let (ok, result) = execute_state_tool(call, visible_turns, &no_history);
+                tool_results.push_str(&crate::tool_call::render_tool_result(call, ok, &result));
+                tool_results.push('\n');
+            }
+        }
+
+        Ok(Vec::new())
     }
 }
 
@@ -315,5 +472,161 @@ mod tests {
         );
         let changes = result.unwrap();
         assert_eq!(changes.len(), 1);
+    }
+
+    // ── feat/llm-tools Phase 6 ─────────────────────────────────────────────
+
+    /// A model with a scripted sequence of replies, consumed in order.
+    struct ScriptedModel {
+        script: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ScriptedModel {
+        fn new(script: Vec<&str>) -> Self {
+            Self {
+                script: std::sync::Mutex::new(script.into_iter().map(String::from).collect()),
+            }
+        }
+    }
+
+    impl ChatModel for ScriptedModel {
+        fn reply(&self, _request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
+            let mut script = self.script.lock().unwrap();
+            Ok(ChatReply::new(script.remove(0)))
+        }
+        fn metadata(&self) -> &ChatModelMetadata {
+            use std::sync::OnceLock;
+            static META: OnceLock<ChatModelMetadata> = OnceLock::new();
+            META.get_or_init(|| ChatModelMetadata {
+                provider: "scripted".into(),
+                model: "test".into(),
+            })
+        }
+    }
+
+    fn one_char() -> Vec<(CharacterId, CharacterCard, HealthStatus, String)> {
+        vec![(
+            CharacterId::new("char_00000001"),
+            CharacterCard {
+                schema_version: "v0".into(),
+                character_id: CharacterId::new("char_00000001"),
+                core: CharacterCore {
+                    name: "画师".into(),
+                    species: "human".into(),
+                    core_identity: "painter".into(),
+                    core_personality: vec![],
+                    core_principles: vec![],
+                    role_anchors: vec![],
+                },
+                cold_start: None,
+                adaptive_interface: Default::default(),
+                extensions: Default::default(),
+            },
+            HealthStatus::Normal,
+            "Earth:Paris:Cafe".into(),
+        )]
+    }
+
+    #[test]
+    fn state_llm_scans_dialog_then_applies() {
+        // Round 1: search for evidence. Round 2: the verdict.
+        let model = ScriptedModel::new(vec![
+            "{\"tool\": \"scan_dialog\", \"args\": {\"keywords\": [\"捅\"]}}",
+            r#"{"type": "set_health", "character": "char_00000001", "health": "Injured"}"#,
+        ]);
+        let llm = HttpStateLlm::new(model);
+        let turns = vec![
+            "user: （一刀捅向画师）".to_string(),
+            "画师: 啊！".to_string(),
+        ];
+        let result = llm.evaluate_state(&CharacterId::new("char_00000001"), &one_char(), &turns);
+        let changes = result.unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(
+            &changes[0],
+            StateChange::SetHealth {
+                health: HealthStatus::Injured,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn proposal_is_presented_as_a_claim_to_verify() {
+        // A one-shot model that echoes nothing useful; we only assert the
+        // prompt carried the claim. Use a capture model.
+        struct CaptureModel {
+            seen: std::sync::Mutex<Vec<String>>,
+        }
+        impl ChatModel for CaptureModel {
+            fn reply(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(request.rendered.segments[0].text.clone());
+                Ok(ChatReply::new(r#"{"type": "none"}"#))
+            }
+            fn metadata(&self) -> &ChatModelMetadata {
+                use std::sync::OnceLock;
+                static META: OnceLock<ChatModelMetadata> = OnceLock::new();
+                META.get_or_init(|| ChatModelMetadata {
+                    provider: "capture".into(),
+                    model: "test".into(),
+                })
+            }
+        }
+
+        let model = CaptureModel {
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let llm = HttpStateLlm::new(model);
+        let proposal = crate::state_llm::StateProposal {
+            target: "char_00000001".into(),
+            status: "Injured".into(),
+            reason: "被刺了一刀".into(),
+        };
+        let result = llm.evaluate_state_with_proposal(
+            &CharacterId::new("char_00000001"),
+            &one_char(),
+            &["user: 你好".into()],
+            &proposal,
+        );
+        assert!(result.unwrap().is_empty(), "none verdict → no changes");
+        let seen = llm.model.seen.lock().unwrap();
+        assert!(seen[0].contains("Claim to verify"), "claim section present");
+        assert!(seen[0].contains("char_00000001"));
+        assert!(seen[0].contains("Injured"));
+        assert!(
+            !seen[0].contains("被刺了一刀") == false,
+            "the reason travels with the claim"
+        );
+    }
+
+    #[test]
+    fn scan_dialog_finds_keyword_hits() {
+        let call = crate::tool_call::ToolCall {
+            name: "scan_dialog".into(),
+            args: serde_json::json!({"keywords": ["捅"], "limit": 5})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let turns = vec![
+            "user: 你好".to_string(),
+            "user: （一刀捅向画师）".to_string(),
+            "画师: 啊！".to_string(),
+        ];
+        let no_history = |_id: &str, _n: usize| Err("no history".to_string());
+        let (ok, text) = execute_state_tool(&call, &turns, &no_history);
+        assert!(ok);
+        assert!(text.contains("捅向画师"));
+        assert!(!text.contains("你好"));
+    }
+
+    #[test]
+    fn state_prompt_carries_tools_section() {
+        let prompt = build_state_prompt(&one_char(), &["user: hi".into()]);
+        assert!(prompt.contains("scan_dialog"));
+        assert!(prompt.contains("get_state_history"));
     }
 }

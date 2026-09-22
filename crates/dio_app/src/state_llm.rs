@@ -139,8 +139,36 @@ pub trait StateLlm: Send + Sync {
         visible_turns: &[String],
     ) -> Result<Vec<StateChange>, StateError>;
 
+    /// ⭐ feat/llm-tools Phase 6: evaluate with a chat-LLM proposal attached.
+    ///
+    /// The chat LLM may propose a state change through its tool; the state LLM
+    /// — the god's-eye judge — scans the transcript for evidence and only
+    /// applies what the conversation supports. The default implementation
+    /// ignores the proposal, so existing implementations (and tests) keep
+    /// their behaviour.
+    fn evaluate_state_with_proposal(
+        &self,
+        observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+        _proposal: &StateProposal,
+    ) -> Result<Vec<StateChange>, StateError> {
+        self.evaluate_state(observer, characters, visible_turns)
+    }
+
     /// Confirm or reject a proposed state change (two-phase commit).
     fn confirm_state_change(&self, change: &StateChange) -> Result<bool, StateError>;
+}
+
+/// A chat-LLM state proposal, as it travels from the chat tool to the state LLM.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StateProposal {
+    /// Who the proposal is about.
+    pub target: String,
+    /// The proposed health value (already validated to the six-value enum).
+    pub status: String,
+    /// Why the chat LLM thinks it should apply.
+    pub reason: String,
 }
 
 /// Stub state LLM that proposes no changes.
@@ -180,6 +208,18 @@ pub fn apply_state_changes(
                         {
                             eprintln!("⚠ failed to persist health state: {e}");
                         }
+                        // ⭐ feat/llm-tools Phase 6: append-only audit trail.
+                        if let Ok(pos) = kernel.position(&character) {
+                            if let Err(e) = repo.append_state_history(
+                                kernel.id(),
+                                &character,
+                                health,
+                                &pos,
+                                "state_llm 判定",
+                            ) {
+                                eprintln!("⚠ failed to append state history: {e}");
+                            }
+                        }
                         applied += 1;
                     }
                     Err(e) => eprintln!("skip health change for {character}: {e}"),
@@ -206,6 +246,18 @@ pub fn apply_state_changes(
                             repo.save_character_state(kernel.id(), &character, Some(&pos), None)
                         {
                             eprintln!("⚠ failed to persist position state: {e}");
+                        }
+                        // ⭐ feat/llm-tools Phase 6: append-only audit trail.
+                        if let Ok(health) = kernel.health(&character) {
+                            if let Err(e) = repo.append_state_history(
+                                kernel.id(),
+                                &character,
+                                health,
+                                &pos,
+                                "state_llm 判定（位置）",
+                            ) {
+                                eprintln!("⚠ failed to append state history: {e}");
+                            }
                         }
                         applied += 1;
                     }

@@ -400,8 +400,9 @@ fn handle_state(
         };
 
     // ⭐ God's-eye view: all recent turns, unfiltered. State does not depend
-    // on who witnessed it.
-    let turns = match repo.recent_turns(&SessionId::new(session), 20) {
+    // on who witnessed it. (feat/llm-tools Phase 6: 20 → 50 so scan_dialog
+    // has room to find evidence.)
+    let turns = match repo.recent_turns(&SessionId::new(session), 50) {
         Ok(t) => t,
         Err(e) => {
             return Err((
@@ -420,6 +421,14 @@ fn handle_state(
         });
     }
 
+    // ⭐ feat/llm-tools Phase 6: a chat-LLM proposal, if the job carries one,
+    // routes through evaluate_state_with_proposal — the god's-eye judge
+    // verifies the claim against the transcript.
+    let proposal: Option<crate::state_llm::StateProposal> = job
+        .payload
+        .get("proposal")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
     // One evaluation for the whole roster. The observer id is a formality of
     // the trait signature (`StateLlm::evaluate_state` predates the god's-eye
     // design); the implementation ignores it.
@@ -427,7 +436,11 @@ fn handle_state(
         .first()
         .map(|(id, _, _, _)| id.clone())
         .unwrap_or_else(|| CharacterId::new("char_00000000"));
-    match state_llm.evaluate_state(&observer, &characters, &visible) {
+    let evaluated = match &proposal {
+        Some(p) => state_llm.evaluate_state_with_proposal(&observer, &characters, &visible, p),
+        None => state_llm.evaluate_state(&observer, &characters, &visible),
+    };
+    match evaluated {
         Ok(changes) => {
             // Two-phase commit: confirm each change before applying.
             let confirmed: Vec<StateChange> = changes

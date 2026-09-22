@@ -397,6 +397,7 @@ dependencies = [
  "dio_store",
  "rand 0.8.7",
  "rustyline",
+ "serde",
  "serde_json",
  "signal-hook",
  "tempfile",
