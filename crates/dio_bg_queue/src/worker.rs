@@ -121,8 +121,8 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::queue::{JobKind, Queue, QueueConfig};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn test_worker() -> (Worker, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -193,7 +193,7 @@ mod tests {
         );
 
         // Submit a job with short backoff for testing
-        let id = worker
+        let _id = worker
             .queue_mut()
             .submit(JobKind::StateLlm, serde_json::json!({}), Some(5))
             .unwrap();

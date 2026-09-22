@@ -43,19 +43,24 @@ fn main() {
     // Register handlers
     let handlers = Arc::new(JobHandlers::new());
     let write_handlers = handlers.clone();
-    worker.register_handler(JobKind::WriteLlm, Arc::new(move |job| {
-        write_handlers.handle_write_llm(job)
-    }));
+    worker.register_handler(
+        JobKind::WriteLlm,
+        Arc::new(move |job| write_handlers.handle_write_llm(job)),
+    );
     let state_handlers = handlers.clone();
-    worker.register_handler(JobKind::StateLlm, Arc::new(move |job| {
-        state_handlers.handle_state_llm(job)
-    }));
+    worker.register_handler(
+        JobKind::StateLlm,
+        Arc::new(move |job| state_handlers.handle_state_llm(job)),
+    );
 
     // Print initial stats
     if let Ok(stats) = worker.queue().stats() {
         log::info!(
             "Worker started. Queue: {} pending, {} running, {} failed, {} done",
-            stats.pending, stats.running, stats.failed, stats.done
+            stats.pending,
+            stats.running,
+            stats.failed,
+            stats.done
         );
     }
 

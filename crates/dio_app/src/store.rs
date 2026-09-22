@@ -70,6 +70,24 @@ pub fn open(path: &Path) -> Result<SqliteCharacterMemoryRepository, AppError> {
     })
 }
 
+/// Resolve the background job queue database path: `--store`'s directory + `background_jobs.db`.
+///
+/// This is a completely separate file from the memory database to avoid mixing
+/// transient job state with memory data.
+pub fn resolve_bg_queue_path(explicit: Option<&str>) -> Result<PathBuf, AppError> {
+    if let Some(p) = explicit {
+        if p.trim().is_empty() {
+            return Err(AppError::Usage("--store must not be blank".to_owned()));
+        }
+        let store_path = PathBuf::from(p);
+        let parent = store_path.parent().unwrap_or(Path::new(""));
+        return Ok(parent.join("background_jobs.db"));
+    }
+    let store = resolve(None)?;
+    let parent = store.parent().unwrap_or(Path::new(""));
+    Ok(parent.join("background_jobs.db"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,22 +114,4 @@ mod tests {
         let p = resolve_bg_queue_path(None).expect("ok");
         assert!(p.ends_with("background_jobs.db"), "got {:?}", p);
     }
-}
-
-/// Resolve the background job queue database path: `--store`'s directory + `background_jobs.db`.
-///
-/// This is a completely separate file from the memory database to avoid mixing
-/// transient job state with memory data.
-pub fn resolve_bg_queue_path(explicit: Option<&str>) -> Result<PathBuf, AppError> {
-    if let Some(p) = explicit {
-        if p.trim().is_empty() {
-            return Err(AppError::Usage("--store must not be blank".to_owned()));
-        }
-        let store_path = PathBuf::from(p);
-        let parent = store_path.parent().unwrap_or(Path::new(""));
-        return Ok(parent.join("background_jobs.db"));
-    }
-    let store = resolve(None)?;
-    let parent = store.parent().unwrap_or(Path::new(""));
-    Ok(parent.join("background_jobs.db"))
 }

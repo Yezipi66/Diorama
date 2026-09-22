@@ -4,7 +4,6 @@
 //! health transitions, position shifts, card mutations, scene transitions.
 
 use dio_core::character_card::CharacterCard;
-use dio_core::character_card::CharacterCore;
 use dio_core::session::position::HealthStatus;
 use dio_core::session::CharacterId;
 use dio_llm::{ChatModel, ChatRequest};
@@ -23,7 +22,11 @@ impl<M: ChatModel> HttpStateLlm<M> {
     }
 }
 
-/// Build the state evaluation prompt.
+/// Build the state evaluation prompt (no proposal).
+///
+/// Kept for tests and as the no-proposal shape of
+/// [`build_state_prompt_with`]; production goes through the `_with` variant.
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_state_prompt(
     characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
     recent_turns: &[String],
@@ -230,7 +233,7 @@ fn parse_state_response(text: &str) -> Result<StateChange, StateError> {
             "dead" => HealthStatus::Dead,
             "sleeping" => HealthStatus::Sleeping,
             "absent" => HealthStatus::Absent,
-            other => {
+            _other => {
                 return Err(StateError::InvalidResponse(format!(
                     "unknown health value '{}' — expected one of: Normal, Injured, Unconscious, Dead, Sleeping, Absent",
                     health_str.trim()
@@ -264,7 +267,7 @@ fn parse_state_response(text: &str) -> Result<StateChange, StateError> {
 }
 
 /// Extract a string value from a simple JSON snippet.
-fn extract_json_string<'a>(text: &'a str, key: &str) -> Option<String> {
+fn extract_json_string(text: &str, key: &str) -> Option<String> {
     let key_pattern = format!("\"{}\"", key);
     let start = text.find(&key_pattern)? + key_pattern.len();
     let after_colon = text[start..].find(':')? + start + 1;
@@ -373,6 +376,8 @@ impl<M: ChatModel> HttpStateLlm<M> {
 
 #[cfg(test)]
 mod tests {
+    use dio_core::character_card::CharacterCore;
+
     use super::*;
     use dio_llm::{ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
 
@@ -597,7 +602,7 @@ mod tests {
         assert!(seen[0].contains("char_00000001"));
         assert!(seen[0].contains("Injured"));
         assert!(
-            !seen[0].contains("被刺了一刀") == false,
+            seen[0].contains("被刺了一刀"),
             "the reason travels with the claim"
         );
     }

@@ -91,9 +91,13 @@ impl ToolCall {
 /// The shape of one parameter, for prompt rendering only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamKind {
+    /// A plain string.
     String,
+    /// A number.
     Number,
+    /// true/false.
     Bool,
+    /// A list of strings.
     StringArray,
 }
 
@@ -112,17 +116,24 @@ impl ParamKind {
 /// One parameter of a tool.
 #[derive(Debug, Clone)]
 pub struct ParamSpec {
+    /// The parameter name as the model spells it.
     pub name: &'static str,
+    /// One line of what it means.
     pub description: String,
+    /// Whether omitting it is an error.
     pub required: bool,
+    /// The value's shape.
     pub kind: ParamKind,
 }
 
 /// A tool's name, description and parameters — everything the prompt needs.
 #[derive(Debug, Clone)]
 pub struct ToolSpec {
+    /// The tool name as the model spells it.
     pub name: &'static str,
+    /// One line of what it does.
     pub description: String,
+    /// Its parameters.
     pub params: Vec<ParamSpec>,
 }
 

@@ -7,12 +7,12 @@
 //! - No Dead state — failed jobs keep retrying until success or manual intervention
 //! - Independent database file — does not mix with memory.db
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::path::PathBuf;
+use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use rand::Rng;
-use rusqlite::{params, OptionalExtension, ToSql, Transaction};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -129,8 +129,9 @@ impl Queue {
 
     /// Initialize the database schema.
     fn init_schema(&mut self) -> Result<(), QueueError> {
-        self.conn.execute_batch(
-            "
+        self.conn
+            .execute_batch(
+                "
             CREATE TABLE IF NOT EXISTS background_jobs (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -152,17 +153,17 @@ impl Queue {
             
             ALTER TABLE background_jobs ADD COLUMN last_error TEXT;
             ",
-        )
-        .or_else(|e| {
-            // ALTER ADD COLUMN fails once the column exists (schema already
-            // migrated) — that error is expected on every open after the
-            // first, so swallow it specifically.
-            if e.to_string().contains("duplicate column name") {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        })?;
+            )
+            .or_else(|e| {
+                // ALTER ADD COLUMN fails once the column exists (schema already
+                // migrated) — that error is expected on every open after the
+                // first, so swallow it specifically.
+                if e.to_string().contains("duplicate column name") {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })?;
         Ok(())
     }
 
@@ -265,7 +266,11 @@ impl Queue {
     ///
     /// A parked (`failed`) head does NOT block the lane — it is out of the
     /// pending set entirely, waiting for the startup replay.
-    pub fn fetch_next_of(&mut self, kind: JobKind, strict_order: bool) -> Result<Option<Job>, QueueError> {
+    pub fn fetch_next_of(
+        &mut self,
+        kind: JobKind,
+        strict_order: bool,
+    ) -> Result<Option<Job>, QueueError> {
         self.fetch_impl(Some((kind, strict_order)))
     }
 
@@ -296,10 +301,7 @@ impl Queue {
             }
         }
 
-        let (kind_filter, strict) = match lane {
-            Some((kind, strict)) => (Some(kind.to_string()), strict),
-            None => (None, false),
-        };
+        let kind_filter = lane.map(|(kind, _strict)| kind.to_string());
 
         // Find the oldest pending job that's ready for retry
         let mut sql = String::from(
@@ -329,14 +331,13 @@ impl Queue {
                                 std::io::ErrorKind::InvalidData,
                                 format!("unknown job kind: {kind_str}"),
                             )),
-                        ))
+                        ));
                     }
                 };
                 Ok(Job {
                     id: row.get(0)?,
                     kind,
-                    payload: serde_json::from_str(&row.get::<_, String>(2)?)
-                        .unwrap_or_default(),
+                    payload: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
                     status: serde_json::from_str(&row.get::<_, String>(3)?)
                         .unwrap_or(JobStatus::Pending),
                     retry_count: row.get(4)?,
@@ -396,23 +397,23 @@ impl Queue {
         // ⭐ Permanent failure: only when the caller explicitly declared a
         // retry budget AND exhausted it. Jobs submitted with `max_retries =
         // None` (the default for LLM work) retry forever.
-        if let Some(max) = max_retries {
-            if new_retry_count >= max {
-                self.conn.execute(
-                    "UPDATE background_jobs SET status = 'failed', retry_count = ?1,
-                     last_error = ?2, updated_at = ?3
-                     WHERE id = ?4",
-                    params![new_retry_count, error, now, id],
-                )?;
-                // ⭐ Bilingual-ready visibility: a parked job must be loud.
-                // Silent parking violates "no silent failures".
-                eprintln!(
-                    "⚠ 后台任务 {id} 重试 {new_retry_count} 次后搁置（{error}），\
-                     已保留待下次启动重放 / background job {id} parked after \
-                     {new_retry_count} retries, kept for replay on next start"
-                );
-                return Ok(false);
-            }
+        if let Some(max) = max_retries
+            && new_retry_count >= max
+        {
+            self.conn.execute(
+                "UPDATE background_jobs SET status = 'failed', retry_count = ?1,
+                 last_error = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![new_retry_count, error, now, id],
+            )?;
+            // ⭐ Bilingual-ready visibility: a parked job must be loud.
+            // Silent parking violates "no silent failures".
+            eprintln!(
+                "⚠ 后台任务 {id} 重试 {new_retry_count} 次后搁置（{error}），\
+                 已保留待下次启动重放 / background job {id} parked after \
+                 {new_retry_count} retries, kept for replay on next start"
+            );
+            return Ok(false);
         }
 
         // Transient failure path: exponential backoff, retry forever.
@@ -451,44 +452,38 @@ impl Queue {
     fn calculate_backoff(&self, retry_count: u32) -> u64 {
         let base_ms = self.config.base_delay.as_millis() as u64;
         let multiplier = 2u64.saturating_pow(retry_count);
-        let delay_ms = base_ms.saturating_mul(multiplier).min(self.config.max_backoff.as_millis() as u64);
+        let delay_ms = base_ms
+            .saturating_mul(multiplier)
+            .min(self.config.max_backoff.as_millis() as u64);
 
         // Add ±25% jitter
         let jitter_range = (delay_ms / 4) as f64;
-        let jitter = rand::thread_rng().random_range(-jitter_range..=jitter_range);
+        let jitter = rand::rng().random_range(-jitter_range..=jitter_range);
         ((delay_ms as f64 + jitter) as u64).max(base_ms)
     }
 
     /// Get queue statistics.
     pub fn stats(&self) -> Result<QueueStats, QueueError> {
-        let pending: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM background_jobs WHERE status = 'pending'",
-                [],
-                |row| row.get(0),
-            )?;
-        let running: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM background_jobs WHERE status = 'running'",
-                [],
-                |row| row.get(0),
-            )?;
-        let failed: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM background_jobs WHERE status = 'failed'",
-                [],
-                |row| row.get(0),
-            )?;
-        let done: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM background_jobs WHERE status = 'done'",
-                [],
-                |row| row.get(0),
-            )?;
+        let pending: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM background_jobs WHERE status = 'pending'",
+            [],
+            |row| row.get(0),
+        )?;
+        let running: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM background_jobs WHERE status = 'running'",
+            [],
+            |row| row.get(0),
+        )?;
+        let failed: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM background_jobs WHERE status = 'failed'",
+            [],
+            |row| row.get(0),
+        )?;
+        let done: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM background_jobs WHERE status = 'done'",
+            [],
+            |row| row.get(0),
+        )?;
 
         Ok(QueueStats {
             pending: pending as usize,
@@ -572,7 +567,8 @@ mod tests {
         assert!(q.fetch_next_of(JobKind::StateLlm, true).unwrap().is_none());
 
         // A new state job kicks the head back to ready.
-        q.submit(JobKind::StateLlm, serde_json::json!({}), None).unwrap();
+        q.submit(JobKind::StateLlm, serde_json::json!({}), None)
+            .unwrap();
         let kicked = q.fetch_next_of(JobKind::StateLlm, true).unwrap().unwrap();
         assert_eq!(kicked.id, id, "kicked head should be fetched first (FIFO)");
         assert_eq!(kicked.retry_count, 1, "kick must not reset retry_count");
@@ -588,7 +584,8 @@ mod tests {
         q.fetch_next().unwrap();
         q.mark_failed(&id, "timeout").unwrap(); // state head in backoff
 
-        q.submit(JobKind::WriteLlm, serde_json::json!({}), None).unwrap();
+        q.submit(JobKind::WriteLlm, serde_json::json!({}), None)
+            .unwrap();
         assert!(
             q.fetch_next_of(JobKind::StateLlm, true).unwrap().is_none(),
             "write submit must not kick the state lane head"
@@ -679,8 +676,10 @@ mod tests {
     #[test]
     fn lane_fetch_filters_by_kind() {
         let (mut q, _dir) = test_queue();
-        q.submit(JobKind::WriteLlm, serde_json::json!({}), None).unwrap();
-        q.submit(JobKind::StateLlm, serde_json::json!({}), None).unwrap();
+        q.submit(JobKind::WriteLlm, serde_json::json!({}), None)
+            .unwrap();
+        q.submit(JobKind::StateLlm, serde_json::json!({}), None)
+            .unwrap();
 
         let state = q.fetch_next_of(JobKind::StateLlm, true).unwrap().unwrap();
         assert_eq!(state.kind, JobKind::StateLlm);

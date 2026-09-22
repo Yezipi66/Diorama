@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use dio_core::character_card::CharacterCard;
@@ -33,26 +33,38 @@ use dio_core::session::CharacterId;
 pub enum StateChange {
     /// Health transition (Normal → Injured, etc.)
     SetHealth {
+        /// Who the change applies to.
         character: CharacterId,
+        /// The new health status.
         health: HealthStatus,
     },
     /// Position change (moving through the world)
     SetPosition {
+        /// Who moved.
         character: CharacterId,
+        /// L1 realm.
         realm: String,
+        /// L2 zone.
         zone: String,
+        /// L3 scene.
         scene: String,
+        /// L4 free-form detail, if any.
         detail: Option<String>,
     },
     /// Character card mutation (rare, significant events)
     MutateCard {
+        /// Whose card changes.
         character: CharacterId,
+        /// Which field.
         field: CardField,
+        /// The new value.
         value: String,
     },
     /// Scene-level event affecting all present characters
     SceneEvent {
+        /// What happened, in one line.
         description: String,
+        /// Everyone affected.
         affected: Vec<CharacterId>,
     },
 }
@@ -60,9 +72,13 @@ pub enum StateChange {
 /// Fields on a character card that the state LLM can mutate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardField {
+    /// The personality list.
     CorePersonality,
+    /// The current situation blurb.
     CurrentSituation,
+    /// What they are wearing.
     Outfit,
+    /// Any named extension field.
     Custom(String),
 }
 
@@ -81,27 +97,49 @@ impl std::fmt::Display for CardField {
 #[derive(Debug, Clone)]
 pub enum StateTrigger {
     /// User input contains state-changing keywords
-    KeywordTrigger { keyword: String },
+    /// A health/position keyword appeared in the conversation.
+    KeywordTrigger {
+        /// The keyword that fired.
+        keyword: String,
+    },
     /// Round-based polling (fallback)
-    RoundTrigger { round_number: u32 },
+    RoundTrigger {
+        /// Which round tripped it.
+        round_number: u32,
+    },
     /// MCP/harness signal (future extension)
-    HarnessSignal { signal: HarnessSignal },
+    HarnessSignal {
+        /// The signal payload.
+        signal: HarnessSignal,
+    },
     /// Manual trigger from CLI
-    ManualTrigger { character: CharacterId },
+    ManualTrigger {
+        /// Who the manual evaluation is about.
+        character: CharacterId,
+    },
 }
 
 /// Signal from MCP/harness 在场感知 system.
 #[derive(Debug, Clone)]
 pub enum HarnessSignal {
+    /// One character physically acted on another.
     PhysicalInteraction {
+        /// Who acted.
         subject: String,
+        /// On whom.
         object: String,
+        /// What they did.
         action: String,
     },
+    /// Something about the environment changed.
     EnvironmentChange {
+        /// L1 realm.
         realm: String,
+        /// L2 zone.
         zone: String,
+        /// What changed.
         parameter: String,
+        /// To what.
         value: String,
     },
 }
@@ -109,8 +147,11 @@ pub enum HarnessSignal {
 /// Errors that can occur during state evaluation.
 #[derive(Debug, Clone)]
 pub enum StateError {
+    /// The model call itself failed (transport, timeout).
     LlmFailed(String),
+    /// The model answered something we cannot parse.
     InvalidResponse(String),
+    /// The parsed change is not applicable.
     InvalidChange(String),
 }
 
@@ -279,9 +320,13 @@ pub fn apply_state_changes(
 /// Message sent to the state evaluation thread.
 #[derive(Debug)]
 pub struct StateEvalRequest {
+    /// What caused this evaluation.
     pub trigger: StateTrigger,
+    /// The cast with current health and position strings.
     pub characters: Vec<(CharacterId, CharacterCard, HealthStatus, String)>,
-    pub visible_turns: Vec<(CharacterId, Vec<String>)>, // per-character
+    /// Per-character visible turns (legacy shape; the HTTP path re-reads).
+    pub visible_turns: Vec<(CharacterId, Vec<String>)>,
+    /// Where the verdict is sent back.
     pub response_tx: Sender<Vec<StateChange>>,
 }
 

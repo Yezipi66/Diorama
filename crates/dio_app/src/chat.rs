@@ -116,8 +116,6 @@
 //! clearing a half-typed line presses Enter and is back where they were.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use dio_core::axes::Annotated;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
@@ -128,9 +126,7 @@ use dio_core::window::{
     older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory,
 };
 use dio_core::CharacterCard;
-use dio_llm::{
-    ChatModel, ChatModelMetadata, ChatRequest, Extraction, ExtractionRequest, Hub, Role,
-};
+use dio_llm::{ChatModel, ChatModelMetadata, ChatRequest, Hub, Role};
 use dio_retrieval::{retrieve_and_render, RetrievalQuery};
 
 // Only the offline build names the stub; only the networked build names the
@@ -1030,19 +1026,10 @@ where
     let path = store::resolve(args.store.as_deref())?;
     let mut repo = store::open(&path)?;
 
-    // ⭐ Circuit breaker: track consecutive extraction failures per scope.
-    // State: (consecutive_failure_count, skipped_turns).
-    // After MAX_CONSECUTIVE_FAILURES consecutive Declined outcomes, skip
-    // extraction for SKIP_TURNS_BEFORE_RETRY turns, then force a retry.
-    // This prevents hammering a dead endpoint turn after turn.
-    let mut circuit_breaker: std::collections::HashMap<String, (u32, u32)> =
-        std::collections::HashMap::new();
-    const MAX_CONSECUTIVE_FAILURES: u32 = 3;
-    const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
-
     // Built once, ahead of the first turn, so the flag is answered at startup
     // rather than forty turns into a conversation.
-    let dump = args.dump.as_deref().map(crate::dump::Dump::new);
+    // (Retry pacing lives in the background queue's backoff, not here.)
+    let _dump = args.dump.as_deref().map(crate::dump::Dump::new);
 
     let library = cards::CardLibrary::load_dir(&args.cards)?;
     let card = library
@@ -1109,7 +1096,8 @@ where
 
     let mut recorded = 0usize;
     let mut user_turn_count: usize = 0;
-    let mut write_triggered_this_turn = false; // BUG-5: dual-trigger gate
+    // (The single-char path fires at most once per user input; no intra-turn
+    // guard flag is needed here — the multi-char loop keeps its own.)
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
@@ -1177,7 +1165,6 @@ where
 
         // User spoke — increment the strict turn counter
         user_turn_count += 1;
-        write_triggered_this_turn = false; // BUG-5: reset per turn
 
         // The window is the conversation *before* this input, which is exactly
         // what `conversation.recent_context` means. Since the reversal below,
@@ -1424,9 +1411,9 @@ where
         // multi-char — every 5 user rounds OR every 20 interactions, not
         // every turn. The BgJobRunner spawned above (BUG-10) consumes these
         // jobs asynchronously.
-        if user_turn_count % 5 == 0 && !write_triggered_this_turn {
+        if user_turn_count % 5 == 0 {
             if let Some(ref mut queue) = bg_queue {
-                if let Some(ref writer) = writer {
+                if writer.is_some() {
                     let payload = serde_json::json!({
                         "session_id": resolved.session.as_str(),
                         "character_id": args.character.as_str(),
@@ -1436,7 +1423,10 @@ where
                     // max_retries = None: transient failures retry forever
                     // (backoff cap 5min is the breaker).
                     let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None);
-                    write_triggered_this_turn = true;
+                    // ⭐ Same announcement the multi-char path makes: the pass
+                    // is now the queue's promise, and the user should see that
+                    // it was made.
+                    writeln!(out, "…回想中").map_err(io_failed)?;
                 }
             }
         }
@@ -1468,6 +1458,78 @@ where
             }
         }
     };
+
+    // ⭐ Drain-before-exit (feat/llm-tools Phase 8): a submitted write job is a
+    // promise — "this segment will be weighed". Dropping the runner on exit
+    // parks the job in the queue (it replays on next start), but a test — and
+    // a user who quits right after the 5th round — would see the pass never
+    // happen. Poll the runner until the queue is empty or a short deadline
+    // passes, then print whatever landed. The queue's own retry/backoff is the
+    // durability guarantee; this is only about *visibility at exit*.
+    if let Some(runner) = bg_runner.as_ref() {
+        // The same queue file the loop submitted to — never a default path,
+        // which would open a fresh empty database and report a lying "quiet".
+        let exit_queue = store::resolve_bg_queue_path(args.store.as_deref())
+            .ok()
+            .and_then(|p| {
+                dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+                    db_path: p,
+                    ..Default::default()
+                })
+                .ok()
+            });
+        if let Some(queue) = exit_queue {
+            // 15s: generous on purpose. This is exit-time visibility, not a
+            // correctness deadline — the queue replays anything left — but a
+            // deadline that expires the moment the machine is busy defeats
+            // its own purpose (observed failing at 5s under parallel test
+            // load).
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                let drained = runner.drain();
+                for outcome in drained {
+                    match outcome {
+                        crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
+                            match result {
+                                Extracted::Committed { promoted, .. } => {
+                                    writeln!(out, "…{character} 记住了 {promoted} 条")
+                                        .map_err(io_failed)?;
+                                }
+                                Extracted::Declined(why) => {
+                                    writeln!(
+                                        out,
+                                        "…{character} 回想过了，这一段没有值得记的（{why}）"
+                                    )
+                                    .map_err(io_failed)?;
+                                }
+                                Extracted::NotDue | Extracted::Stale => {}
+                                other => {
+                                    writeln!(out, "…{character} 回想: {other:?}")
+                                        .map_err(io_failed)?;
+                                }
+                            }
+                        }
+                        crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                            writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
+                                .map_err(io_failed)?;
+                        }
+                        _ => {}
+                    }
+                }
+                // Quiet means quiet: nothing pending, nothing running, and
+                // nothing new to drain. Only then is the promise kept.
+                let quiet = queue
+                    .stats()
+                    .map(|s| s.pending == 0 && s.running == 0)
+                    .unwrap_or(true)
+                    && runner.drain().is_empty();
+                if quiet || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
 
     // ⭐ The one place leaving is handled. Whatever arrives here must stay
     // *optional* — four of the eight ways to leave run it and four do not, so
@@ -1515,7 +1577,7 @@ pub fn run_chat_multi_char<L, W, M, X>(
     model: &M,
     base_url: &str,
     writer: Option<X>,
-    mut director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
+    director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
     mut state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
     characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 ) -> Result<usize, AppError>
@@ -1573,6 +1635,22 @@ where
         kernel
             .set_health(id, health)
             .map_err(|e| AppError::Turn(format!("cannot set health for {id}: {e}")))?;
+        // ⭐ feat/llm-tools Phase 1: persist the bound state so the write
+        // lane's perspective filter (visible_turns) has a position to filter
+        // with. Without this row the filter fails open and every character
+        // sees every turn — the omniscience Phase 1 exists to remove.
+        if let Err(e) = repo.save_character_state(
+            &resolved.session,
+            id,
+            Some(
+                &kernel
+                    .position(id)
+                    .map_err(|e| AppError::Turn(format!("cannot read position for {id}: {e}")))?,
+            ),
+            Some(health),
+        ) {
+            eprintln!("⚠ 无法持久化角色状态到数据库: {e}");
+        }
     }
 
     let window = ConversationWindow::new(args.window);
@@ -1646,7 +1724,6 @@ where
     // Flag to prevent the 5-round trigger from firing on every reply within
     // the same turn (regression: user_turn_count % 5 == 0 stays true for all
     // replies in turn 5, causing 4 write calls instead of 1).
-    let mut write_triggered_this_turn = false;
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
@@ -1916,7 +1993,9 @@ where
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
         user_turn_count += 1;
-        write_triggered_this_turn = false; // reset for this turn
+        // (write gate flag is born here, false for each new turn)
+        #[allow(unused_assignments)]
+        let mut write_triggered_this_turn = false;
 
         // ⭐ BUG-9 fix: degradation is per-turn. A new user turn clears the
         // flag, so the director LLM (which never moved out of its Option)
@@ -2106,8 +2185,8 @@ where
                 } else {
                     writeln!(
                         out,
-                        "⚠ 导演 LLM 持续失败（{} 次），本轮降级 round-robin",
-                        max_retries
+                        "⚠ 导演 LLM 持续失败（{} 次），本轮降级 round-robin: {}",
+                        max_retries, last_err_msg
                     )
                     .map_err(io_failed)?;
                     // Decay was already checked; just pick the next character.
@@ -2314,7 +2393,7 @@ where
                 loop {
                     let rendered = if tools_section.is_some() {
                         let mut segments = render.rendered.segments.clone();
-                        segments.extend(tool_segments.drain(..));
+                        segments.append(&mut tool_segments);
                         if let Some(section) = &tools_section {
                             segments.push(dio_core::render::RenderedSegment {
                                 label: "tools.available".into(),

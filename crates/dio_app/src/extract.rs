@@ -493,6 +493,7 @@ pub fn segment_for<'a>(
 /// a store that could not be read or written, which is a different kind of
 /// trouble entirely — if the database is unusable the conversation has bigger
 /// problems than a missed memory.
+#[allow(clippy::too_many_arguments)]
 pub fn extract_if_due<S, M, O>(
     repo: &mut S,
     session: &SessionId,

@@ -3,10 +3,7 @@
 //! Each handler takes a job, extracts its payload, and dispatches to the
 //! appropriate async operation.
 
-use std::sync::Arc;
-
 use dio_bg_queue::queue::Job;
-use serde_json::Value;
 
 /// Registered job handlers.
 #[derive(Clone)]

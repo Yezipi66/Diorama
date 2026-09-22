@@ -291,7 +291,7 @@ mod tests {
         let b = turn(2, character(), "知道了");
         let turns = [&a, &b];
         let cast = vec![character(), user()];
-        let out = extraction_user_prompt(&cast, &turns, &[]);
+        let out = extraction_user_prompt(&cast, &turns, &[], &[]);
         let mut lines = out.lines();
         for line in lines.by_ref() {
             if line.starts_with("[0]") {
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn prompt_version_is_current() {
-        assert_eq!(PROMPT_VERSION, 7);
+        assert_eq!(PROMPT_VERSION, 8);
     }
 
     #[test]

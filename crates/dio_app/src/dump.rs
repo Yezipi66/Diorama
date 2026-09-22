@@ -167,11 +167,14 @@ impl Dump {
 #[derive(Debug)]
 pub struct DumpObserver {
     dump: Option<Dump>,
+    /// Everything written, for the caller to relay.
     pub out: Vec<u8>,
+    /// The last trouble line, if any.
     pub trouble: Option<String>,
 }
 
 impl DumpObserver {
+    /// Wrap an optional dump; `None` swallows everything.
     pub fn new(dump: Option<Dump>) -> Self {
         Self {
             dump,

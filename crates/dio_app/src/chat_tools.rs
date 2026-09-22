@@ -25,8 +25,6 @@
 //! applying — the same two-layer filter that keeps a hallucination out of the
 //! permanent store.
 
-use std::collections::HashMap;
-
 use dio_core::memory::ActiveMemoryHeadSource;
 use dio_core::projection::core_summary_with_health;
 use dio_core::session::binding::relation_depth_to_visibility_depth;
@@ -46,12 +44,15 @@ pub const RECALL_LIMIT_MAX: usize = 5;
 /// Everything a chat tool may touch. Borrowed for the duration of one
 /// dispatch — tools are synchronous and side-effect-light by design.
 pub struct ChatToolContext<'a> {
+    /// The story this conversation belongs to.
     pub session: &'a SessionId,
     /// The character whose reply is being generated (the observer).
     pub self_id: &'a CharacterId,
     /// The full roster with current positions and health.
     pub roster: &'a [(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+    /// Live session kernel: positions, health, bindings.
     pub kernel: &'a SessionKernel,
+    /// The store memories are read from / marks are filed into.
     pub repo: &'a SqliteCharacterMemoryRepository,
     /// The background queue; `None` means no state lane is running (the
     /// single-character path), and `propose_state_change` must say so rather
@@ -262,7 +263,7 @@ fn get_character_state(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String
 
 /// Lexical search over the observer's own memories.
 fn recall_memories(ctx: &ChatToolContext<'_>, query: &str, limit: Option<usize>) -> (bool, String) {
-    let limit = limit.unwrap_or(RECALL_LIMIT).min(RECALL_LIMIT_MAX).max(1);
+    let limit = limit.unwrap_or(RECALL_LIMIT).clamp(1, RECALL_LIMIT_MAX);
     let scope =
         dio_core::memory::CharacterMemoryScope::new(ctx.session.clone(), ctx.self_id.clone());
     let heads = match ctx.repo.active_memory_heads_for(&scope) {
@@ -396,13 +397,15 @@ mod tests {
         .unwrap()
     }
 
-    fn setup() -> (
+    type Setup = (
         SqliteCharacterMemoryRepository,
         SessionKernel,
         Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
-    ) {
+    );
+
+    fn setup() -> Setup {
         let dir = tempfile::tempdir().unwrap();
-        let repo = SqliteCharacterMemoryRepository::open(&dir.path().join("m.db")).unwrap();
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).unwrap();
         // The tempdir must outlive the repo's pool; leak it for the test.
         std::mem::forget(dir);
 
