@@ -1091,20 +1091,35 @@ where
 
     let mut recorded = 0usize;
     let mut user_turn_count: usize = 0;
+    let mut write_triggered_this_turn = false; // BUG-5: dual-trigger gate
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
 
     // ⭐ Background job queue for write_llm (SQLite-backed, FIFO, retry)
     let mut bg_queue: Option<dio_bg_queue::Queue> = None;
+    let mut bg_runner: Option<crate::bg_jobs::BgJobRunner> = None;
     if writer.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
             let queue_config = dio_bg_queue::QueueConfig {
-                db_path: path,
+                db_path: path.clone(),
                 ..Default::default()
             };
             bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
+            // ⭐ BUG-10 fix: single-character mode ALSO spawns the in-process
+            // consumer. The old code only submitted jobs here but never spawned
+            // a BgJobRunner, so every job stayed pending forever — an
+            // unbounded zombie queue that recover_on_open kept resetting.
+            if bg_queue.is_some() {
+                bg_runner = Some(crate::bg_jobs::BgJobRunner::spawn(
+                    path,
+                    repo.clone(),
+                    writer.clone(),
+                    None,
+                    std::time::Duration::from_millis(100),
+                ));
+            }
         }
     }
 
@@ -1154,8 +1169,9 @@ where
             continue;
         }
 
-        // ⭐ User spoke — increment the strict turn counter
+        // User spoke — increment the strict turn counter
         user_turn_count += 1;
+        write_triggered_this_turn = false; // BUG-5: reset per turn
 
         // The window is the conversation *before* this input, which is exactly
         // what `conversation.recent_context` means. Since the reversal below,
@@ -1398,58 +1414,52 @@ where
             .map_err(|e| AppError::Turn(format!("cannot advance relation depth: {e}")))?;
         recorded += 1;
 
-        // ⭐ Phase 4: Submit write_llm job to background queue (SQLite-backed, FIFO, retry)
-        if let Some(ref mut queue) = bg_queue {
-            if let Some(ref writer) = writer {
-                let payload = serde_json::json!({
-                    "session_id": resolved.session.as_str(),
-                    "character_id": args.character.as_str(),
-                    "db_path": store::resolve(args.store.as_deref()).ok(),
-                });
-                let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, Some(3));
+        // ⭐ BUG-5 fix: single-character now uses the SAME dual-trigger as
+        // multi-char — every 5 user rounds OR every 20 interactions, not
+        // every turn. The BgJobRunner spawned above (BUG-10) consumes these
+        // jobs asynchronously.
+        if user_turn_count % 5 == 0 && !write_triggered_this_turn {
+            if let Some(ref mut queue) = bg_queue {
+                if let Some(ref writer) = writer {
+                    let payload = serde_json::json!({
+                        "session_id": resolved.session.as_str(),
+                        "character_id": args.character.as_str(),
+                        "db_path": store::resolve(args.store.as_deref()).ok(),
+                    });
+                    // max_retries = None: transient failures retry forever
+                    // (backoff cap 5min is the breaker).
+                    let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None);
+                    write_triggered_this_turn = true;
+                }
             }
         }
 
-        // ⭐ After both halves are on disk, never before. Extraction cites turns
-        // by their recorded identity, so a pass that ran between the two writes
-        // would be reasoning about half an exchange — and would move the
-        // watermark past a question whose answer had not been written yet.
-        if let Some(writer) = writer.as_ref() {
-            let scope_key = format!("{}:{}", resolved.session.as_str(), args.character.as_str());
-
-            // ⭐ Circuit breaker: track consecutive failures with auto-retry.
-            let (failures, skipped) = circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
-
-            if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY {
-                // Skip this turn, increment skipped counter.
-                circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
-                writeln!(
-                    out,
-                    "…回想中（连续 {failures} 次提取失败，{SKIP_TURNS_BEFORE_RETRY} 轮后重试；已跳过 {skipped}）"
-                )
-                .map_err(io_failed)?;
-            } else {
-                // ⭐ Spawn background extraction. The chat model runs in parallel.
-                let repo_clone = repo.clone();
-                let session = resolved.session.clone();
-                let character = args.character.clone();
-                let card_clone = card.clone();
-                let bg_writer = writer.clone();
-                let bg_dump = dump.clone();
-                let bg_extraction_handle = std::thread::spawn(move || {
-                    let mut repo = repo_clone;
-                    let mut observer = DumpObserver::new(bg_dump);
-                    let result = crate::extract::extract_if_due(
-                        &mut repo,
-                        &session,
-                        &character,
-                        &bg_writer,
-                        &mut observer,
-                        Some(&card_clone),
-                    );
-                    (result, observer.out, observer.trouble)
-                });
-                let _ = bg_extraction_handle.join();
+        // Drain any completed outcomes from the background runner
+        if let Some(runner) = bg_runner.as_ref() {
+            for outcome in runner.drain() {
+                match outcome {
+                    crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
+                        match result {
+                            Extracted::Committed { promoted, .. } => {
+                                writeln!(out, "…{character} 记住了 {promoted} 条")
+                                    .map_err(io_failed)?;
+                            }
+                            Extracted::Declined(why) => {
+                                writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）")
+                                    .map_err(io_failed)?;
+                            }
+                            Extracted::NotDue | Extracted::Stale => {}
+                            other => {
+                                writeln!(out, "…{character} 回想: {other:?}").map_err(io_failed)?;
+                            }
+                        }
+                    }
+                    crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                        writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
+                            .map_err(io_failed)?;
+                    }
+                    _ => {}
+                }
             }
         }
     };

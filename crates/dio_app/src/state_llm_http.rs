@@ -60,12 +60,23 @@ fn build_state_prompt(
         }
     }
 
+    // ⭐ BUG-12 fix: multiple-choice prompt. State changes are high-stakes
+    // (killing a healthy character by mistake is the state-domain version of
+    // "a wrong recall is far worse than no recall"). The LLM must pick one
+    // of the enumerated values — no free-form health strings allowed.
     prompt.push_str(
-        "\nShould any state change? Reply with ONE of:\n\
-         - {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"Normal|Injured|Unconscious|Dead|Sleeping|Absent\"}\n\
-         - {\"type\": \"set_position\", \"character\": \"char_xxxx\", \"position\": \"realm:zone:scene:detail\"}\n\
-         - {\"type\": \"scene_event\", \"description\": \"...\", \"affected\": [\"char_xxxx\"]}\n\
-         - {\"type\": \"none\"} if nothing should change.\n",
+        "\n## Decision required\n\
+         Reply with EXACTLY ONE JSON object:\n\n\
+         To change a character's health (choose ONE from the dropdown):\n\
+         {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"<ONE OF: Normal | Injured | Unconscious | Dead | Sleeping | Absent>\"}\n\n\
+         To change a character's position:\n\
+         {\"type\": \"set_position\", \"character\": \"char_xxxx\", \"position\": \"realm:zone:scene:detail\"}\n\n\
+         To describe a scene event:\n\
+         {\"type\": \"scene_event\", \"description\": \"...\", \"affected\": [\"char_xxxx\"]}\n\n\
+         If nothing should change:\n\
+         {\"type\": \"none\"}\n\n\
+         IMPORTANT: the `health` value MUST be one of the six options above. \
+         Do NOT use synonyms like \"Healed\", \"Wounded\", \"Ok\", \"Fine\".\n",
     );
 
     prompt
@@ -90,14 +101,23 @@ fn parse_state_response(text: &str) -> Result<StateChange, StateError> {
         // Extract character and health
         let character = extract_json_string(text, "character").unwrap_or_default();
         let health_str = extract_json_string(text, "health").unwrap_or_default();
-        let health = match health_str.to_lowercase().as_str() {
+        // ⭐ BUG-12 fix: strict matching — unknown values must NOT be
+        // silently mapped to Normal. A character's health is high-stakes
+        // data; if the LLM returns "Healed" or "Wounded" instead of one
+        // of the six valid options, reject it and let the caller know.
+        let health = match health_str.trim().to_lowercase().as_str() {
             "normal" => HealthStatus::Normal,
             "injured" => HealthStatus::Injured,
             "unconscious" => HealthStatus::Unconscious,
             "dead" => HealthStatus::Dead,
             "sleeping" => HealthStatus::Sleeping,
             "absent" => HealthStatus::Absent,
-            _ => HealthStatus::Normal,
+            other => {
+                return Err(StateError::InvalidResponse(format!(
+                    "unknown health value '{}' — expected one of: Normal, Injured, Unconscious, Dead, Sleeping, Absent",
+                    health_str.trim()
+                )));
+            }
         };
         Ok(StateChange::SetHealth {
             character: CharacterId::new(character),
@@ -223,6 +243,25 @@ mod tests {
             }
             _ => panic!("expected SetHealth"),
         }
+    }
+
+    #[test]
+    fn parse_set_health_unknown_variant_rejected() {
+        // ⭐ BUG-12 regression test: "Healed" is NOT a valid health value.
+        // The old code silently mapped it to Normal; the fix must reject it.
+        let json = r#"{"type": "set_health", "character": "char_00000001", "health": "Healed"}"#;
+        let result = parse_state_response(json);
+        assert!(
+            result.is_err(),
+            "BUG-12 regression: unknown health value 'Healed' must be rejected, not silently mapped to Normal"
+        );
+        // Verify the error message mentions the offending value
+        let err = result.unwrap_err();
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("Healed"),
+            "error message should mention the unknown value, got: {msg}"
+        );
     }
 
     #[test]
