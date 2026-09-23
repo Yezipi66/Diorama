@@ -1009,6 +1009,11 @@ where
 /// memories and the watermark commit together" is the one invariant the design
 /// paid for. The pause is announced rather than hidden — see
 /// [`crate::extract::Observer`].
+/// Single-character loop — now a thin wrapper over [`run_chat_multi_char`].
+///
+/// All behaviour lives in the multi-character loop; single-char is just the
+/// one-character case. Kept as a separate public entry point so existing
+/// callers (and tests) don't need to change their signatures.
 pub fn run_chat_extracting<L, W, M, X>(
     args: &ChatArgs,
     source: &mut L,
@@ -1023,14 +1028,7 @@ where
     M: ChatModel,
     X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
 {
-    let path = store::resolve(args.store.as_deref())?;
-    let mut repo = store::open(&path)?;
-
-    // Built once, ahead of the first turn, so the flag is answered at startup
-    // rather than forty turns into a conversation.
-    // (Retry pacing lives in the background queue's backoff, not here.)
-    let _dump = args.dump.as_deref().map(crate::dump::Dump::new);
-
+    // Load the single character's card.
     let library = cards::CardLibrary::load_dir(&args.cards)?;
     let card = library
         .get(&args.character)
@@ -1042,522 +1040,23 @@ where
         })?
         .card
         .clone();
+    let position = CharacterPosition::new("", "", "");
+    let health = HealthStatus::Normal;
+    let one_character = vec![(args.character.clone(), card, position, health)];
 
-    // ⭐ The persona is checked against the same directory even though nothing
-    // in the prompt reads it yet. A `--user` id that is not on file is a typo,
-    // and a typo here is not visible later: it writes turns under a person who
-    // does not exist, in a store where every one of those turns is permanent.
-    let persona = library.get(&args.user).ok_or_else(|| {
-        AppError::Usage(format!(
-            "no card for {} in {}: your own persona is a card like any other \
-             (make one with `cards new --user {} ...`)",
-            args.user, args.cards, args.cards
-        ))
-    })?;
-    let persona_name = persona.card.core.name.clone();
-
-    let resolved = resolve_session(&repo, args)?;
-    let mut kernel =
-        memory::kernel_bound_to(resolved.session.as_str(), &args.character, &card, &mut repo)?;
-    let window = ConversationWindow::new(args.window);
-
-    // Resolved from the backend that is about to be asked, before the first
-    // prompt is printed. Built here rather than inside the header so the header
-    // cannot end up describing one thing while another answers.
-    let note = backend_note(model.metadata(), base_url);
-
-    writeln!(
+    let settings = crate::Settings::default();
+    run_chat_multi_char::<L, W, _, _>(
+        args,
+        &settings,
+        source,
         out,
-        "store:      {}\n\
-         session:    {}{}\n\
-         character:  {}  {}\n\
-         user:       {}  {}\n\
-         window:     {} turn{}\n\
-         backend:    {}\n\
-         \n\
-         {} to leave (or end the input).\n",
-        path.display(),
-        resolved.session.as_str(),
-        if resolved.is_new {
-            "  (new story — nothing has been said in it yet)"
-        } else {
-            ""
-        },
-        args.character,
-        card.core.name,
-        args.user,
-        persona_name,
-        args.window,
-        if args.window == 1 { "" } else { "s" },
-        note,
-        QUIT_COMMAND,
+        model,
+        base_url,
+        writer,
+        None, // director LLM: no director for single-char
+        None, // state LLM: no state LLM for single-char
+        one_character,
     )
-    .map_err(io_failed)?;
-
-    let mut recorded = 0usize;
-    let mut user_turn_count: usize = 0;
-    // (The single-char path fires at most once per user input; no intra-turn
-    // guard flag is needed here — the multi-char loop keeps its own.)
-    let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
-    let cooldown_turns: usize = 5;
-    let penalty_turns: usize = 20;
-
-    // ⭐ Background job queue for write_llm (SQLite-backed, FIFO, retry)
-    let mut bg_queue: Option<dio_bg_queue::Queue> = None;
-    let mut bg_runner: Option<crate::bg_jobs::BgJobRunner> = None;
-    if writer.is_some() {
-        let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
-        if let Some(path) = queue_path {
-            let queue_config = dio_bg_queue::QueueConfig {
-                db_path: path.clone(),
-                ..Default::default()
-            };
-            bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
-            // ⭐ BUG-10 fix: single-character mode ALSO spawns the in-process
-            // consumer. The old code only submitted jobs here but never spawned
-            // a BgJobRunner, so every job stayed pending forever — an
-            // unbounded zombie queue that recover_on_open kept resetting.
-            if bg_queue.is_some() {
-                bg_runner = Some(crate::bg_jobs::BgJobRunner::spawn(
-                    path,
-                    repo.clone(),
-                    writer.clone(),
-                    None,
-                    std::time::Duration::from_millis(100),
-                ));
-            }
-        }
-    }
-
-    let leaving = loop {
-        crate::interrupt::arm();
-
-        let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
-            Spoken::Line(line) => line,
-            Spoken::EndOfInput => {
-                // End of input is a way to leave, not a failure. Ending the line
-                // keeps the shell prompt off the end of ours.
-                writeln!(out).map_err(io_failed)?;
-                break Leaving::EndOfInput;
-            }
-            Spoken::Cancelled => {
-                // The line is gone and nothing was written, so there is nothing
-                // to undo either way — the same rollback-by-doing-nothing the
-                // failed-reply arm below relies on. All that is left to decide
-                // is whether the user is still here.
-                match confirm_leaving(&mut *source, &mut *out)? {
-                    Some(reason) => break reason,
-                    None => continue,
-                }
-            }
-        };
-        let said = line.trim();
-
-        if said == QUIT_COMMAND {
-            break Leaving::Quit;
-        }
-        if said.is_empty() {
-            // A stray Enter is not an utterance, and `NewTurn` would refuse it
-            // anyway. Refusing it here means the refusal is not an error
-            // message about a blank body.
-            continue;
-        }
-
-        // User spoke — increment the strict turn counter
-        user_turn_count += 1;
-
-        // The window is the conversation *before* this input, which is exactly
-        // what `conversation.recent_context` means. Since the reversal below,
-        // this input is not in the store yet either — but the read stays here
-        // rather than relying on that, because "the window excludes the current
-        // turn" is a property of the prompt, not a side effect of write order.
-        let history = windowed_history(&repo, &resolved.session, window)
-            .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
-
-        // ⭐ Rolling summary: if there are turns before the window, summarize them.
-        // This gives the roleplay model a compressed view of the conversation
-        // it is walking into. Only runs when a write model is configured and
-        // the window actually dropped history.
-        let history = if let Some(writer) = writer.as_ref() {
-            if history.more_before && history.summary.is_none() {
-                let before_seq = history.first_seq.unwrap_or(0);
-                // Summarize the most recent 20 turns before the window
-                match older_turns_for_summary(&repo, &resolved.session, before_seq, 20) {
-                    Ok(older_turns) => {
-                        let summary = writer.summarize(&older_turns).ok();
-                        WindowedHistory { summary, ..history }
-                    }
-                    Err(_) => history,
-                }
-            } else {
-                history
-            }
-        } else {
-            history
-        };
-
-        // Constructed now, appended later. `NewTurn::new` is where a body is
-        // validated, and validating before the call means a body the store
-        // would refuse never costs a provider request. What it is *not* is a
-        // write — see the module header on orphans.
-        let user_turn = NewTurn::new(
-            resolved.session.clone(),
-            args.user.clone(),
-            SourceType::UserMessage,
-            said,
-        )
-        .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
-
-        let inputs = turn_inputs(&card, said, &history)?;
-
-        // Retrieve Character Memory candidates for this turn. The query text is
-        // the current user input verbatim (JI-2: read-only, never rewritten).
-        // Scope is bound to (session, character) so memories never cross roles
-        // or stories. A backend failure degrades to empty candidates — the
-        // conversation continues, the failure is observable, and no turn is
-        // recorded.
-        let memory_scope =
-            CharacterMemoryScope::new(resolved.session.clone(), args.character.clone());
-
-        // Build cooldown and penalty memory id lists from recent injection history.
-        // ⭐ 使用 user_turn_count（轮次），不是 recorded/2（被互动污染）
-        let current_turn = user_turn_count;
-        let cooldown_memory_ids: Vec<String> = recent_memory_ids
-            .iter()
-            .filter(|(_, turn)| current_turn - *turn <= cooldown_turns)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let penalty_memory_ids: Vec<String> = recent_memory_ids
-            .iter()
-            .filter(|(_, turn)| {
-                let age = current_turn - *turn;
-                age > cooldown_turns && age <= penalty_turns
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-
-        let retrieval_query =
-            RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
-
-        // ⭐ Semantic retrieval: use OnnxE5SmallBackend for real semantic matching.
-        // Falls back to lexical-only if ONNX/model is not configured.
-        let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
-        let render = match embedding {
-            Ok(e5) => {
-                let alpha_outcome = dio_retrieval::semantic::orchestrate::retrieve_and_render_alpha(
-                    &repo,
-                    e5,
-                    &retrieval_query,
-                    &kernel,
-                    &args.character,
-                    &card,
-                    inputs.clone(),
-                );
-                match alpha_outcome {
-                    Ok(outcome) => {
-                        // Track injected memory ids for cooldown-based diversity.
-                        for attr in &outcome.semantic_ranked_universe {
-                            recent_memory_ids
-                                .push((attr.memory.as_str().to_string(), current_turn));
-                        }
-                        outcome.render
-                    }
-                    Err(e) => {
-                        writeln!(out, "!! 记忆召回失败：{e}（本轮不带记忆继续）")
-                            .map_err(io_failed)?;
-                        dio_core::turn_render::render_binding_with_memory_candidates(
-                            &kernel,
-                            &args.character,
-                            &card,
-                            inputs,
-                            Vec::new(),
-                        )
-                        .map_err(|e| AppError::Turn(e.to_string()))?
-                    }
-                }
-            }
-            Err(e) => {
-                // ONNX not configured — fall back to lexical-only recall
-                eprintln!("⚠ 语义召回不可用（{e}），降级为词法召回");
-                let outcome = retrieve_and_render(
-                    &repo,
-                    &library,
-                    &retrieval_query,
-                    &kernel,
-                    &args.character,
-                    &card,
-                    inputs,
-                )
-                .map_err(|e| AppError::Turn(e.to_string()))?;
-                outcome.render
-            }
-        };
-
-        // Prune entries older than penalty window to avoid unbounded growth.
-        recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
-
-        // ⭐ Instrument: when DIORAMA_DUMP_RENDER is set, append the fully
-        // assembled prompt that will be sent to the chat model. This is the
-        // "structured language" the user sees — character card, memories,
-        // conversation window, and the user's line — all composed by the
-        // U-shaped pipeline. Like the extraction dump, this is a human-readable
-        // record, not a log: it exists so the assembled context can be read
-        // alongside the reply it produced.
-        if let Ok(dump_path) = std::env::var("DIORAMA_DUMP_RENDER") {
-            use std::io::Write as _;
-            let header = format!(
-                "================ 第 {} 轮 ================\n\
-                 会话  {}\n\
-                 角色  {}\n\
-                 用户输入  {}\n\n",
-                recorded + 1,
-                resolved.session.as_str(),
-                args.character,
-                said
-            );
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&dump_path)
-            {
-                let _ = f.write_all(header.as_bytes());
-                // Dump each segment with its label so the structure is visible:
-                // character card scopes, memory candidates, conversation window,
-                // and the user's current input — all as separate labelled blocks.
-                for seg in &render.rendered.segments {
-                    let _ = writeln!(f, "--- {} ---", seg.label);
-                    let _ = f.write_all(seg.text.as_bytes());
-                    let _ = f.write_all(b"\n\n");
-                }
-            }
-        }
-
-        let request = ChatRequest::new(&render.rendered);
-
-        if let Some(dump_path) = &args.dump_chat {
-            let dump = crate::dump_chat::ChatDump::new(dump_path);
-            if let Err(err) = dump.write(&request) {
-                writeln!(out, "!! chat dump write failed: {err}").map_err(io_failed)?;
-            }
-        }
-
-        let reply = match model.reply(&request) {
-            Ok(reply) => reply,
-            Err(err) => {
-                // `Role::chat()` is `FailurePolicy::Surface`, and the port's own
-                // doc says what that means here: "Surfacing means the caller
-                // must show the failure, not that it must end the session."
-                //
-                // ⭐ Nothing was written, so there is nothing to undo: the
-                // exchange leaves no trace and the next turn's window is the
-                // same one this turn saw. `user_turn` is dropped here, which is
-                // the whole of the rollback.
-                writeln!(out, "!! {err}").map_err(io_failed)?;
-                continue;
-            }
-        };
-
-        // ⭐ Checked *after* the reply arrives and *before* it is shown or
-        // stored — the only place it can be checked, since the whole wait was
-        // spent inside a blocking call. Nothing was written yet, so dropping
-        // `user_turn` is the entire rollback, exactly as in the failure arm
-        // above: the exchange leaves no trace and the next turn sees the same
-        // window this one did.
-        //
-        // ⚠ The wait was not shortened by the keystroke and this is not
-        // pretending it was. What the user gets back is the conversation.
-        if crate::interrupt::taken() {
-            let note = "^C  (reply discarded — the request had already been paid for)";
-            writeln!(out, "{note}").map_err(io_failed)?;
-            continue;
-        }
-
-        writeln!(out, "{}", reply.text).map_err(io_failed)?;
-
-        // Both halves, now that there are both halves. Order matters: the
-        // transcript is read back by `seq`, so the question must land before
-        // the answer to it.
-        repo.append_turn(user_turn)
-            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
-        recorded += 1;
-
-        let character_turn = NewTurn::new(
-            resolved.session.clone(),
-            args.character.clone(),
-            SourceType::CharacterMessage,
-            reply.text.as_str(),
-        )
-        .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
-        repo.append_turn(character_turn)
-            .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
-        // ⭐ Mirror the completed round-trip into the in-memory kernel so
-        // cold-start evaluators see a live turn count. The kernel's own attempt
-        // lifecycle is bypassed by repo.append_turn, so we advance the counter
-        // manually here — once per round-trip, matching complete_output semantics.
-        kernel
-            .record_turn_for(&args.character)
-            .map_err(|e| AppError::Turn(format!("cannot advance the session clock: {e}")))?;
-        // ⭐ BUG-8 fix: single-character mode deepens relations too. The
-        // counter used to live only in the multi-char loop, so a 1-on-1
-        // conversation stayed at Stranger depth forever — personality and
-        // principles were never shown to the chat LLM. Same rule as
-        // multi-char: every 10 replies deepen one step, capped at 2.
-        kernel
-            .record_interaction_for(&args.character)
-            .map_err(|e| AppError::Turn(format!("cannot advance relation depth: {e}")))?;
-        recorded += 1;
-
-        // ⭐ BUG-5 fix: single-character now uses the SAME dual-trigger as
-        // multi-char — every 5 user rounds OR every 20 interactions, not
-        // every turn. The BgJobRunner spawned above (BUG-10) consumes these
-        // jobs asynchronously.
-        if user_turn_count % 5 == 0 {
-            if let Some(ref mut queue) = bg_queue {
-                if writer.is_some() {
-                    let payload = serde_json::json!({
-                        "session_id": resolved.session.as_str(),
-                        "character_id": args.character.as_str(),
-                        "db_path": store::resolve(args.store.as_deref()).ok(),
-                        "dump_path": args.dump.clone(),
-                    });
-                    // max_retries = None: transient failures retry forever
-                    // (backoff cap 5min is the breaker).
-                    let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None);
-                    // ⭐ Same announcement the multi-char path makes: the pass
-                    // is now the queue's promise, and the user should see that
-                    // it was made.
-                    writeln!(out, "…回想中").map_err(io_failed)?;
-                }
-            }
-        }
-
-        // Drain any completed outcomes from the background runner
-        if let Some(runner) = bg_runner.as_ref() {
-            for outcome in runner.drain() {
-                match outcome {
-                    crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => match result {
-                        Extracted::Committed { promoted, .. } => {
-                            writeln!(out, "…{character} 记住了 {promoted} 条")
-                                .map_err(io_failed)?;
-                        }
-                        Extracted::Declined(why) => {
-                            writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）")
-                                .map_err(io_failed)?;
-                        }
-                        Extracted::NotDue | Extracted::Stale => {}
-                        other => {
-                            writeln!(out, "…{character} 回想: {other:?}").map_err(io_failed)?;
-                        }
-                    },
-                    crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
-                        writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
-                            .map_err(io_failed)?;
-                    }
-                    _ => {}
-                }
-            }
-        }
-    };
-
-    // ⭐ Drain-before-exit: a submitted write job is a promise — "this
-    // segment will be weighed". Parks the job on exit (it replays next
-    // start), but the drain loop gives visibility.
-    if let Some(runner) = bg_runner.as_ref() {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match runner.recv_timeout(remaining.min(std::time::Duration::from_millis(200))) {
-                Ok(outcome) => {
-                    match outcome {
-                        crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
-                            match result {
-                                Extracted::Committed { promoted, .. } => {
-                                    writeln!(out, "…{character} 记住了 {promoted} 条")
-                                        .map_err(io_failed)?;
-                                }
-                                Extracted::Declined(why) => {
-                                    writeln!(
-                                        out,
-                                        "…{character} 回想过了，这一段没有值得记的（{why}）"
-                                    )
-                                    .map_err(io_failed)?;
-                                }
-                                Extracted::NotDue | Extracted::Stale => {}
-                                other => {
-                                    writeln!(out, "…{character} 回想: {other:?}")
-                                        .map_err(io_failed)?;
-                                }
-                            }
-                        }
-                        crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
-                            writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
-                                .map_err(io_failed)?;
-                        }
-                        _ => {}
-                    }
-                    // After one lands, drain any siblings without waiting.
-                    while let Ok(outcome) = runner.recv_timeout(std::time::Duration::from_millis(1))
-                    {
-                        match outcome {
-                            crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
-                                match result {
-                                    Extracted::Committed { promoted, .. } => {
-                                        writeln!(out, "…{character} 记住了 {promoted} 条")
-                                            .map_err(io_failed)?;
-                                    }
-                                    Extracted::Declined(why) => {
-                                        writeln!(
-                                            out,
-                                            "…{character} 回想过了，这一段没有值得记的（{why}）"
-                                        )
-                                        .map_err(io_failed)?;
-                                    }
-                                    Extracted::NotDue | Extracted::Stale => {}
-                                    other => {
-                                        writeln!(out, "…{character} 回想: {other:?}")
-                                            .map_err(io_failed)?;
-                                    }
-                                }
-                            }
-                            crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
-                                writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
-                                    .map_err(io_failed)?;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            }
-        }
-    }
-
-    // ⭐ The one place leaving is handled. Whatever arrives here must stay
-    // *optional* — four of the eight ways to leave run it and four do not, so
-    // a thing that is only correct if this runs is not correct. See the module
-    // header. Printing is the safe kind of work: a farewell nobody sees costs
-    // a user nothing, which is exactly why it is allowed to live here when the
-    // store writes above are not.
-    match leaving {
-        // `/quit` and Ctrl-D are already unambiguous to the person who pressed
-        // them; saying so again would be noise.
-        Leaving::Quit | Leaving::EndOfInput => {}
-        // Ctrl-C is the one that needs a receipt. It is also the way out that
-        // used to be the kernel killing the process, so a line here is the
-        // difference the user can actually see between then and now.
-        Leaving::Cancelled => {
-            let session = resolved.session.as_str();
-            let plural = if recorded == 1 { "" } else { "s" };
-            writeln!(out, "left {session} — {recorded} turn{plural} recorded")
-                .map_err(io_failed)?;
-        }
-    }
-
-    Ok(recorded)
 }
 
 /// Terminal or transcript I/O failed.
@@ -1690,10 +1189,41 @@ where
     // `director_llm.is_some()` stays truthful (the banner never lies), and
     // the decision point skips the LLM call while the flag is set.
     let mut director_degraded_this_turn = false;
-
-    writeln!(
-        out,
-        "store:      {}\n\
+    if characters.len() == 1 {
+        // Single-character mode: use same header the old loop wrote
+        let card_name = characters[0].1.core.name.as_str();
+        let note = backend_note(model.metadata(), base_url);
+        writeln!(
+            out,
+            "store:      {}\n\
+             session:    {}{}\n\
+             character:  {}  {}\n\
+             user:       {}  {}\n\
+             window:     {} turn{}\n\
+             backend:    {}\n\
+             \n\
+             {} to leave (or end the input).\n",
+            path.display(),
+            resolved.session.as_str(),
+            if resolved.is_new {
+                "  (new story — nothing has been said in it yet)"
+            } else {
+                ""
+            },
+            characters[0].0,
+            card_name,
+            args.user,
+            persona_name,
+            args.window,
+            if args.window == 1 { "" } else { "s" },
+            note,
+            QUIT_COMMAND,
+        )
+        .map_err(io_failed)?;
+    } else {
+        writeln!(
+            out,
+            "store:      {}\n\
          session:    {}{}\n\
          characters: {}\n\
          user:       {}  {}\n\
@@ -1701,25 +1231,26 @@ where
          director:   {}\n\
          \n\
          {} to leave (or end the input).\n",
-        path.display(),
-        resolved.session.as_str(),
-        if resolved.is_new { "  (new story)" } else { "" },
-        characters
-            .iter()
-            .map(|(_, c, _, _)| c.core.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
-        args.user,
-        persona_name,
-        args.window,
-        if director_llm.is_some() {
-            "llm"
-        } else {
-            "round-robin"
-        },
-        QUIT_COMMAND,
-    )
-    .map_err(io_failed)?;
+            path.display(),
+            resolved.session.as_str(),
+            if resolved.is_new { "  (new story)" } else { "" },
+            characters
+                .iter()
+                .map(|(_, c, _, _)| c.core.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            args.user,
+            persona_name,
+            args.window,
+            if director_llm.is_some() {
+                "llm"
+            } else {
+                "round-robin"
+            },
+            QUIT_COMMAND,
+        )
+        .map_err(io_failed)?;
+    }
 
     let mut recorded = 0usize;
     let mut user_turn_count: usize = 0;
@@ -1991,8 +1522,8 @@ where
             }
         }
 
-        // ⭐ Phase 9: 地图变更审批命令（仅多角色模式，此处 Director 命令已 return）
-        if said == "/pending" {
+        // ⭐ Phase 9: 地图变更审批命令（仅多角色模式）
+        if characters.len() != 1 && said == "/pending" {
             let pending = repo
                 .list_pending_map_changes()
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
@@ -2027,7 +1558,7 @@ where
             continue;
         }
 
-        if said == "/approve" {
+        if characters.len() != 1 && said == "/approve" {
             // Always show the usage; hint at /pending if there are any.
             writeln!(out, "用法: /approve <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
@@ -2063,7 +1594,7 @@ where
             continue;
         }
 
-        if said == "/reject" {
+        if characters.len() != 1 && said == "/reject" {
             writeln!(out, "用法: /reject <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
                 .list_pending_map_changes()
@@ -2165,31 +1696,29 @@ where
         }
 
         // ⭐ Phase 4: State LLM — submit to background queue (event-driven).
-        // BUG-7: the trigger's `character` field was removed — keyword
-        // extraction cannot know WHO is affected ("画师受伤" names a
-        // character, "有人受伤" doesn't); that judgement is the state LLM's
-        // job. The payload carries the full roster; the god's-eye evaluation
-        // decides who (if anyone) changes.
-        if let Some(ref mut queue) = bg_queue {
-            let triggers = crate::state_llm::extract_state_triggers(said);
-            if !triggers.is_empty() {
-                let state_characters: Vec<_> = characters
-                    .iter()
-                    .map(|(id, card, position, health)| {
-                        let pos_str =
-                            format!("{}:{}:{}", position.realm, position.zone, position.scene);
-                        (id.clone(), card.clone(), *health, pos_str)
-                    })
-                    .collect();
+        // Only for multi-character mode (single-char has no state_llm).
+        if characters.len() > 1 {
+            if let Some(ref mut queue) = bg_queue {
+                let triggers = crate::state_llm::extract_state_triggers(said);
+                if !triggers.is_empty() {
+                    let state_characters: Vec<_> = characters
+                        .iter()
+                        .map(|(id, card, position, health)| {
+                            let pos_str =
+                                format!("{}:{}:{}", position.realm, position.zone, position.scene);
+                            (id.clone(), card.clone(), *health, pos_str)
+                        })
+                        .collect();
 
-                let payload = serde_json::json!({
-                    "session_id": resolved.session.as_str(),
-                    "characters": state_characters,
-                });
-                // ⭐ max_retries = None: no dead letter. Transient failures
-                // retry forever (backoff cap 5min is the breaker).
-                let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
-                writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+                    let payload = serde_json::json!({
+                        "session_id": resolved.session.as_str(),
+                        "characters": state_characters,
+                    });
+                    // ⭐ max_retries = None: no dead letter. Transient failures
+                    // retry forever (backoff cap 5min is the breaker).
+                    let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
+                    writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+                }
             }
         }
 
@@ -2211,7 +1740,10 @@ where
             // actually asked (i.e. every path except mention-bypass and decay).
             // Only then does a `None` result mean "the LLM failed".
             let mut director_should_have_decided = false;
-            let target_character: Option<CharacterId> = if !current_mentions.is_empty() {
+            let target_character: Option<CharacterId> = if characters.len() == 1 {
+                // ⭐ Single-char: auto-select the only character, no director needed.
+                Some(characters[0].0.clone())
+            } else if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay)
                 director.decide_responder(&current_mentions, &known, &mut rng)
             } else if !director.should_continue(&mut rng) {
@@ -2567,7 +2099,13 @@ where
 
                 match final_reply {
                     Some(r) => r,
-                    None => continue,
+                    None => {
+                        // ⭐ Single-char mode: don't retry, get new user input
+                        if characters.len() == 1 {
+                            break;
+                        }
+                        continue;
+                    }
                 }
             };
 
@@ -2576,7 +2114,11 @@ where
                 continue;
             }
 
-            writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+            if characters.len() == 1 {
+                writeln!(out, "{}", reply.text).map_err(io_failed)?;
+            } else {
+                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+            }
 
             repo.append_turn(user_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
@@ -2641,6 +2183,56 @@ where
                             });
                             let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None);
                             writeln!(out, "…回想中").map_err(io_failed)?;
+                            // ⭐ Single-char mode: drain the queue synchronously so the result
+                            // appears before the next user input (matches old behavior).
+                            if characters.len() == 1 {
+                                if let Some(runner) = bg_runner.as_ref() {
+                                    // Wait for the job to complete (with timeout)
+                                    let deadline = std::time::Instant::now()
+                                        + std::time::Duration::from_secs(5);
+                                    loop {
+                                        let remaining = deadline
+                                            .saturating_duration_since(std::time::Instant::now());
+                                        if remaining.is_zero() {
+                                            break;
+                                        }
+                                        match runner.recv_timeout(
+                                            remaining.min(std::time::Duration::from_millis(100)),
+                                        ) {
+                                            Ok(outcome) => {
+                                                match outcome {
+                                                    crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => match result {
+                                                        Extracted::Committed { promoted, .. } => {
+                                                            writeln!(out, "…{character} 记住了 {promoted} 条")
+                                                                .map_err(io_failed)?;
+                                                        }
+                                                        Extracted::Declined(why) => {
+                                                            writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）")
+                                                                .map_err(io_failed)?;
+                                                        }
+                                                        Extracted::NotDue | Extracted::Stale => {}
+                                                        other => {
+                                                            writeln!(out, "…{character} 回想: {other:?}").map_err(io_failed)?;
+                                                        }
+                                                    },
+                                                    crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                                                        writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
+                                                            .map_err(io_failed)?;
+                                                    }
+                                                    _ => {}
+                                                }
+                                                break;
+                                            }
+                                            Err(
+                                                std::sync::mpsc::RecvTimeoutError::Disconnected,
+                                            ) => break,
+                                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                                continue
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             // Fallback: spawn thread if queue unavailable.
                             // ⭐ feat/llm-tools Phase 1: positions snapshot for
@@ -2702,6 +2294,9 @@ where
             // trigger flushes for ALL of them. The queue's watermark makes
             // extra jobs harmless (NotDue), but they polluted job counts and
             // printed "…回想中" noise every turn.
+            if characters.len() == 1 {
+                break;
+            }
         } // end inner director loop
     };
 
