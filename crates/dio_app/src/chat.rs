@@ -2007,17 +2007,12 @@ where
 
             // ⭐ feat/llm-tools Phase 4: the tool loop. The chat LLM may spend
             // up to MAX_TOOL_ITERATIONS rounds asking tools for facts before
-            // its final answer; intermediate replies are never recorded. The
-            // tools section is injected as an extra system segment on every
-            // iteration, and tool results accumulate as further segments.
-            let tools_enabled = characters.len() > 1;
-            let tools_section = if tools_enabled {
-                Some(crate::tool_call::render_tools_section(
-                    &crate::chat_tools::chat_tool_specs(),
-                ))
-            } else {
-                None
-            };
+            // ⭐ 工具注入 — 始终启用（单角色也是多角色的特例）。
+            // 早期设计限制 characters.len() > 1 才注入工具，
+            // 现在单角色走 run_chat_multi_char(vec![one])，应统一行为。
+            let tools_section = Some(crate::tool_call::render_tools_section(
+                &crate::chat_tools::chat_tool_specs(),
+            ));
 
             let reply = {
                 let mut iterations = 0usize;
@@ -2058,11 +2053,6 @@ where
                             break;
                         }
                     };
-
-                    if !tools_enabled {
-                        final_reply = Some(reply);
-                        break;
-                    }
 
                     let calls = crate::tool_call::parse_tool_calls(&reply.text);
                     if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {

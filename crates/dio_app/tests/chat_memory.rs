@@ -360,11 +360,13 @@ fn the_current_input_appears_only_once_at_the_tail() {
         "current_user_input was rewritten"
     );
 
-    // And it's the last segment (tail of the U-shape).
+    // And it's at the tail of the user input (just before tools.available).
+    // ⭐ 现在 tools 始终注入，current_user_input 倒数第二，tools.available 最后。
+    let last_idx = request.segments.len() - 1;
     assert_eq!(
-        request.segments.last().unwrap().label,
+        request.segments[last_idx - 1].label,
         "user.current_user_input",
-        "current_user_input is not at the tail: {:?}",
+        "current_user_input is not just before tools: {:?}",
         request.segments
     );
 }
