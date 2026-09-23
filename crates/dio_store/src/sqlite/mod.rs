@@ -589,6 +589,227 @@ impl SqliteCharacterMemoryRepository {
     }
 }
 
+// ⭐ Map state persistence (v9): map_states + pending_map_changes.
+impl SqliteCharacterMemoryRepository {
+    pub fn load_map_state(&self, id: &str) -> Result<Option<MapState>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(i64, String, String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT layer, id, parent_id, name, description, status, source FROM map_states WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(
+            |(layer, id, parent_id, name, description, status, source)| MapState {
+                layer,
+                id,
+                parent_id,
+                name,
+                description,
+                status,
+                source,
+            },
+        ))
+    }
+
+    pub fn list_map_children(&self, parent_id: &str) -> Result<Vec<MapState>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT layer, id, parent_id, name, description, status, source FROM map_states WHERE parent_id = ?1 ORDER BY layer, name",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![parent_id], |row| {
+                Ok(MapState {
+                    layer: row.get(0)?,
+                    id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    name: row.get(3)?,
+                    description: row.get(4)?,
+                    status: row.get(5)?,
+                    source: row.get(6)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_map_by_layer(&self, layer: i64) -> Result<Vec<MapState>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT layer, id, parent_id, name, description, status, source FROM map_states WHERE layer = ?1 AND status = 'active' ORDER BY name",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![layer], |row| {
+                Ok(MapState {
+                    layer: row.get(0)?,
+                    id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    name: row.get(3)?,
+                    description: row.get(4)?,
+                    status: row.get(5)?,
+                    source: row.get(6)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn insert_map_state(
+        &self,
+        layer: i64,
+        id: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        description: Option<&str>,
+        source: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO map_states (layer, id, parent_id, name, description, status, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, datetime('now'))
+             ON CONFLICT(id) DO NOTHING",
+            params![layer, id, parent_id.unwrap_or(""), name, description.unwrap_or(""), source],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn seal_map_state(&self, id: &str) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "UPDATE map_states SET status = 'sealed' WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn add_pending_map_change(
+        &self,
+        layer: i64,
+        action: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        reason: Option<&str>,
+    ) -> Result<i64, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO pending_map_changes (layer, action, parent_id, name, reason, proposed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))",
+            params![
+                layer,
+                action,
+                parent_id.unwrap_or(""),
+                name,
+                reason.unwrap_or("")
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_pending_map_changes(&self) -> Result<Vec<PendingMapChange>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, layer, action, parent_id, name, reason, proposed_at FROM pending_map_changes ORDER BY id DESC",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(PendingMapChange {
+                    id: row.get(0)?,
+                    layer: row.get(1)?,
+                    action: row.get(2)?,
+                    parent_id: row.get(3)?,
+                    name: row.get(4)?,
+                    reason: row.get(5)?,
+                    proposed_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn approve_pending_change(&self, id: i64) -> Result<(), StoreError> {
+        let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let pending: Option<(i64, String, String, String)> = tx
+            .query_row(
+                "SELECT layer, action, parent_id, name FROM pending_map_changes WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if let Some((layer, action, parent_id, name)) = pending {
+            if action == "add" {
+                let new_id = format!("map_{:08}", id);
+                tx.execute(
+                    "INSERT INTO map_states (layer, id, parent_id, name, status, source, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 'active', 'state_llm', datetime('now'))",
+                    params![layer, new_id, parent_id, name],
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            }
+            tx.execute("DELETE FROM pending_map_changes WHERE id = ?1", params![id])
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub fn reject_pending_change(&self, id: i64) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute("DELETE FROM pending_map_changes WHERE id = ?1", params![id])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn latest_pending_change(&self) -> Result<Option<PendingMapChange>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(i64, i64, String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT id, layer, action, parent_id, name, reason, proposed_at FROM pending_map_changes ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(
+            |(id, layer, action, parent_id, name, reason, proposed_at)| PendingMapChange {
+                id,
+                layer,
+                action,
+                parent_id,
+                name,
+                reason,
+                proposed_at,
+            },
+        ))
+    }
+}
+
 /// One Chat→Memory mark, as the write LLM sees it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MarkedMemory {
@@ -612,6 +833,30 @@ pub struct StateHistoryEntry {
     pub detail: String,
     pub reason: String,
     pub changed_at: String,
+}
+
+/// One map node (v9).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MapState {
+    pub layer: i64,
+    pub id: String,
+    pub parent_id: String,
+    pub name: String,
+    pub description: String,
+    pub status: String,
+    pub source: String,
+}
+
+/// One pending map change (v9).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingMapChange {
+    pub id: i64,
+    pub layer: i64,
+    pub action: String,
+    pub parent_id: String,
+    pub name: String,
+    pub reason: String,
+    pub proposed_at: String,
 }
 
 fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {

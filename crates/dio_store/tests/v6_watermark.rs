@@ -323,12 +323,12 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         // Everything after v5 must go: a real v5 database has none of these.
-        // Dropping only extraction_watermarks left character_states behind,
-        // which made the v7 stage's CREATE TABLE fail (found while landing v8).
         conn.execute_batch(
             "DROP TABLE IF EXISTS state_history; \
              DROP TABLE IF EXISTS marked_memories; \
              DROP TABLE IF EXISTS character_states; \
+             DROP TABLE IF EXISTS map_states; \
+             DROP TABLE IF EXISTS pending_map_changes; \
              DROP TABLE IF EXISTS extraction_watermarks; \
              PRAGMA user_version = 5;",
         )

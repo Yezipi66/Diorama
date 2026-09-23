@@ -12,7 +12,7 @@ use super::StoreError;
 /// provenance link, `6` = additive per-scope extraction watermark,
 /// `7` = additive character states (health, position),
 /// `8` = additive marked memories plus state history.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -347,7 +347,33 @@ CREATE TABLE state_history (
 CREATE INDEX idx_state_history_scope ON state_history(session, character);
 ";
 
-/// Ensure the connection's database is migrated to [`SCHEMA_VERSION`].
+/// v9 — 地图状态表（L1-L3）+ 待审批地图变更队列。
+///
+/// `map_states` 存地图的层级结构：realm(1) / zone(2) / scene(3)。
+/// `pending_map_changes` 存 State LLM 提出的 L1-L2 变更（需用户审批）。
+const SCHEMA_V9: &str = "\
+CREATE TABLE map_states (
+    layer       INTEGER NOT NULL,
+    id          TEXT PRIMARY KEY,
+    parent_id   TEXT,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'active',
+    source      TEXT NOT NULL DEFAULT 'tmpl',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+CREATE INDEX idx_map_parent ON map_states(parent_id);
+
+CREATE TABLE pending_map_changes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    layer       INTEGER NOT NULL,
+    action      TEXT NOT NULL,
+    parent_id   TEXT,
+    name        TEXT NOT NULL,
+    reason      TEXT,
+    proposed_at TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+";
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -411,6 +437,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 8 {
                         tx.execute_batch(SCHEMA_V8)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 9 {
+                        tx.execute_batch(SCHEMA_V9)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
