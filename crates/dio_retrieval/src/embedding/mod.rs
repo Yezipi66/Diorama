@@ -11,7 +11,11 @@
 //! is part of the backend's configuration identity ([`metadata::ConfigId`]), not
 //! a mutation of caller text (JI-2: input text is read-only).
 
+pub mod assets;
+pub mod compatibility;
+pub mod contract_id;
 pub mod contract_v2;
+pub mod descriptor;
 pub mod metadata;
 pub mod pooling;
 pub mod stub;
@@ -22,6 +26,26 @@ pub mod real;
 use std::fmt;
 
 pub use metadata::EmbeddingMetadata;
+
+// Re-export the contract_v2 types so existing code paths keep working
+pub use assets::VerifiedModelAssets;
+pub use compatibility::OutputCompatibilityProfile;
+pub use contract_id::ContractClass;
+pub use contract_id::ContractIdV2;
+pub use contract_id::UnverifiedRegistration;
+pub use contract_id::CONTRACT_SCHEMA_VERSION_V2;
+pub use contract_id::CONTRACT_V2_DOMAIN_TAG;
+pub use contract_id::DOCUMENT_ASSEMBLY_VERSION;
+pub use contract_id::PREPROCESSING_SCHEMA_VERSION_V2;
+pub use contract_id::PREPROCESSING_V2_DOMAIN_TAG;
+pub use contract_v2::assets_in_dir;
+pub use contract_v2::ContractProvenance;
+pub use contract_v2::ContractV2Error;
+pub use contract_v2::EmbeddingContractProvider;
+pub use descriptor::ContractDescriptorV2;
+pub use descriptor::EffectiveEmbeddingContractV2;
+pub use descriptor::PreprocessingDescriptorV2;
+pub use descriptor::PreprocessingId;
 
 /// A single embedding vector — a retrieval-local newtype over `f32` elements.
 ///

@@ -1,108 +1,16 @@
-//! Background job queue backed by SQLite.
-//!
-//! Design:
-//! - FIFO (First-In-First-Out) ordering — jobs processed by `created_at`
-//! - SQLite persistence — survives crashes/restarts
-//! - Exponential backoff with jitter — failed jobs retry after increasing delays
-//! - No Dead state — failed jobs keep retrying until success or manual intervention
-//! - Independent database file — does not mix with memory.db
+//! Core queue operations: schema management, submission, fetching, lifecycle, stats.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::Utc;
-use rand::Rng;
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Kinds of background jobs we support.
-#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JobKind {
-    /// Write LLM: extract memories from conversation.
-    WriteLlm,
-    /// State LLM: evaluate state changes.
-    StateLlm,
-}
+use crate::recovery::calculate_backoff;
 
-/// Job lifecycle status.
-#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JobStatus {
-    /// Waiting to be processed.
-    Pending,
-    /// Currently being processed by a worker.
-    Running,
-    /// Failed, will be retried after backoff.
-    Failed,
-    /// Successfully completed.
-    Done,
-}
-
-impl std::fmt::Display for JobStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            JobStatus::Pending => write!(f, "pending"),
-            JobStatus::Running => write!(f, "running"),
-            JobStatus::Failed => write!(f, "failed"),
-            JobStatus::Done => write!(f, "done"),
-        }
-    }
-}
-
-impl std::fmt::Display for JobKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            JobKind::WriteLlm => write!(f, "write_llm"),
-            JobKind::StateLlm => write!(f, "state_llm"),
-        }
-    }
-}
-
-/// A background job record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Job {
-    /// Unique job ID (UUID v4).
-    pub id: String,
-    /// What kind of job this is.
-    pub kind: JobKind,
-    /// JSON payload with job-specific data.
-    pub payload: Value,
-    /// Current status.
-    pub status: JobStatus,
-    /// How many times this job has been retried.
-    pub retry_count: u32,
-    /// Maximum retry attempts (None = unlimited).
-    pub max_retries: Option<u32>,
-    /// Earliest time this job can be retried (Unix timestamp, seconds).
-    pub next_retry_at: Option<i64>,
-    /// When this job was created.
-    pub created_at: i64,
-    /// When this job was last updated.
-    pub updated_at: i64,
-}
-
-/// Configuration for the job queue.
-#[derive(Debug, Clone)]
-pub struct QueueConfig {
-    /// Path to the SQLite database file.
-    pub db_path: PathBuf,
-    /// Maximum backoff delay (default: 5 minutes).
-    pub max_backoff: Duration,
-    /// Base delay for exponential backoff (default: 500ms).
-    pub base_delay: Duration,
-}
-
-impl Default for QueueConfig {
-    fn default() -> Self {
-        Self {
-            db_path: PathBuf::from("~/.diorama/background_jobs.db"),
-            max_backoff: Duration::from_secs(300), // 5 minutes
-            base_delay: Duration::from_millis(500),
-        }
-    }
-}
+// Re-export types for backward compatibility (worker.rs + external crates
+// import via `crate::queue::`)
+pub use crate::types::{Job, JobKind, JobStatus, QueueConfig, QueueError, QueueStats};
 
 /// The background job queue.
 pub struct Queue {
@@ -123,7 +31,8 @@ impl Queue {
         let conn = rusqlite::Connection::open(path)?;
         let mut queue = Self { conn, config };
         queue.init_schema()?;
-        queue.recover_on_open()?;
+        let now = Utc::now().timestamp();
+        crate::recovery::recover_on_open(&queue.conn, now)?;
         Ok(queue)
     }
 
@@ -164,33 +73,6 @@ impl Queue {
                     Err(e)
                 }
             })?;
-        Ok(())
-    }
-
-    /// ⭐ Crash recovery + parked-job replay (BUG-6 + failed contract).
-    ///
-    /// On every open:
-    /// - `running` → `pending`: a job caught mid-flight by a crash/kill is
-    ///   re-queued. Safe because every handler is idempotent (write has the
-    ///   watermark gate; state is set-semantics).
-    /// - `failed` → `pending`: parked permanent-failure jobs replay after a
-    ///   restart (the usual fix for a parked job is a code fix, which
-    ///   requires a restart anyway). `next_retry_at` is cleared so replay is
-    ///   immediate.
-    fn recover_on_open(&mut self) -> Result<(), QueueError> {
-        let now = Utc::now().timestamp();
-        let recovered: usize = self.conn.execute(
-            "UPDATE background_jobs
-             SET status = 'pending', next_retry_at = NULL, updated_at = ?1
-             WHERE status IN ('running', 'failed')",
-            [now],
-        )?;
-        if recovered > 0 {
-            eprintln!(
-                "⚠ 队列启动恢复：{recovered} 个中断/搁置任务已重新入队 / \
-                 queue recovery: {recovered} interrupted/parked jobs re-queued"
-            );
-        }
         Ok(())
     }
 
@@ -422,7 +304,7 @@ impl Queue {
         // timestamp by 1000 discards the sub-second part, so a 500ms backoff
         // could shrink to ~0ms depending on where inside the second the
         // failure landed (this is what flaked the kick/worker tests).
-        let delay_ms = self.calculate_backoff(new_retry_count);
+        let delay_ms = calculate_backoff(&self.config, new_retry_count);
         let next_retry_at_ms = Utc::now().timestamp_millis() + (delay_ms as i64);
 
         // ⭐ Circuit-breaker visibility (replaces the old chat-loop breaker):
@@ -443,23 +325,6 @@ impl Queue {
         )?;
 
         Ok(true)
-    }
-
-    /// Calculate backoff delay in milliseconds for the given retry count.
-    ///
-    /// Exponential: base_delay * 2^retry, capped at max_backoff.
-    /// With ±25% jitter.
-    fn calculate_backoff(&self, retry_count: u32) -> u64 {
-        let base_ms = self.config.base_delay.as_millis() as u64;
-        let multiplier = 2u64.saturating_pow(retry_count);
-        let delay_ms = base_ms
-            .saturating_mul(multiplier)
-            .min(self.config.max_backoff.as_millis() as u64);
-
-        // Add ±25% jitter
-        let jitter_range = (delay_ms / 4) as f64;
-        let jitter = rand::rng().random_range(-jitter_range..=jitter_range);
-        ((delay_ms as f64 + jitter) as u64).max(base_ms)
     }
 
     /// Get queue statistics.
@@ -502,28 +367,6 @@ impl Queue {
         )?;
         Ok(rows)
     }
-}
-
-/// Queue statistics.
-#[derive(Debug, Clone)]
-pub struct QueueStats {
-    pub pending: usize,
-    pub running: usize,
-    pub failed: usize,
-    pub done: usize,
-}
-
-/// Errors that can occur when interacting with the queue.
-#[derive(Debug, thiserror::Error)]
-pub enum QueueError {
-    #[error("SQLite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("Job not found: {0}")]
-    NotFound(String),
 }
 
 #[cfg(test)]
