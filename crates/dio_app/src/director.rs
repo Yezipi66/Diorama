@@ -30,7 +30,9 @@ pub fn parse_mentions(input: &str) -> Vec<Mention> {
             let mut name = String::new();
             while i < chars.len() {
                 let c = chars[i];
-                if c.is_alphanumeric() || c == '_' || c > '\u{4e00}' {
+                // ⭐ 只接受：ASCII 字母数字、下划线、CJK 统一汉字区
+                // 排除中文标点（如全角逗号 U+FF0C）和其他非字符
+                if c.is_ascii_alphanumeric() || c == '_' || ('\u{4e00}'..='\u{9fff}').contains(&c) {
                     name.push(c);
                     i += 1;
                 } else {

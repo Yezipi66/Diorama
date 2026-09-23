@@ -1354,8 +1354,11 @@ where
                             pos = pos.with_detail(*d);
                         }
                         kernel
-                            .set_position(&target, pos)
+                            .set_position(&target, pos.clone())
                             .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
+                        // ⭐ 持久化到 DB，否则重启后位置丢失
+                        repo.save_character_state(&resolved.session, &target, Some(&pos), None)
+                            .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
                         writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
                     } else {
                         writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
@@ -1387,6 +1390,9 @@ where
                         kernel
                             .set_health(&target, health)
                             .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
+                        // ⭐ 持久化到 DB
+                        repo.save_character_state(&resolved.session, &target, None, Some(health))
+                            .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
                         // 同步导演轮次：非 communicative 角色移出，communicative 角色加回
                         if dio_core::session::position::is_communicative(health) {
                             director.add_character(target.clone());
@@ -2057,8 +2063,9 @@ where
                     let calls = crate::tool_call::parse_tool_calls(&reply.text);
                     if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
                         // No calls, or the budget is spent: this is the answer.
-                        let cleaned =
-                            crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
+                        let cleaned = crate::tool_call::clean_chat_reply(
+                            &crate::tool_call::strip_tool_lines(reply.text.trim()),
+                        );
                         final_reply = Some(dio_llm::ChatReply::new(cleaned));
                         break;
                     }

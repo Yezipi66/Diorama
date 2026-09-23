@@ -225,6 +225,72 @@ pub fn strip_tool_lines(text: &str) -> String {
         .join("\n")
 }
 
+/// Clean up Chat LLM output to enforce the format contract.
+///
+/// The output_format_contract specifies:
+/// - Dialogue: no quotes
+/// - Actions/expressions: in brackets ()
+/// - Environment: in *italics*
+///
+/// ⭐ Post-processing enforces this contract — the model sometimes violates it
+/// (adding quotes around dialogue, using *italics* for speech manner).
+pub fn clean_chat_reply(text: &str) -> String {
+    // 1. Strip all curly quotes (dialogue markers)
+    // Contract: "说出来的话直接写，不加引号"
+    let text = text.replace(['"', '"'], "");
+
+    // 2. Convert *speech manner* to (speech manner)
+    // If *...* contains speech verbs (说/问/答/喊/叫/念/唱/喃/语/叹/哼/嘲...),
+    // it describes how something was said → use brackets, not italics
+    let speech_verbs = [
+        "说", "问", "答", "喊", "叫", "念", "唱", "喃", "语", "叹", "哼", "嘲", "诉", "讨", "骂",
+        "怒", "惊", "笑", "哭", "叫", "呼",
+    ];
+    let mut result = String::new();
+    let mut chars = text.chars().peekable();
+    let mut c = chars.next();
+    loop {
+        match c {
+            Some('*') => {
+                // Collect until next *
+                let mut inner = String::new();
+                let mut found_close = false;
+                c = chars.next();
+                while let Some(ic) = c {
+                    if ic == '*' {
+                        found_close = true;
+                        c = chars.next();
+                        break;
+                    }
+                    inner.push(ic);
+                    c = chars.next();
+                }
+                if found_close {
+                    let is_speech = speech_verbs.iter().any(|v| inner.contains(v));
+                    if is_speech {
+                        result.push('(');
+                        result.push_str(&inner);
+                        result.push(')');
+                    } else {
+                        result.push('*');
+                        result.push_str(&inner);
+                        result.push('*');
+                    }
+                } else {
+                    result.push('*');
+                    result.push_str(&inner);
+                }
+            }
+            Some(ch) => {
+                result.push(ch);
+                c = chars.next();
+            }
+            None => break,
+        }
+    }
+    result
+}
+
 /// Render the tools section that gets appended to a prompt.
 ///
 /// ⭐ Bilingual-ready: the section is Chinese today; the wording is kept in
