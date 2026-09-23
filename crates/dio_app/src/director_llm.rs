@@ -69,21 +69,30 @@ impl DirectorLlm for StubDirectorLlm {
 }
 
 /// Build the director decision prompt.
+/// Build the director decision prompt as a (system, user) pair.
+///
+/// ⭐ BUG-A fix (feat/llm-tools): providers on the OpenAI-compatible contract
+/// commonly reject a request whose messages are all `system` — sensenova
+/// answers it with HTTP 400 `inference request is invalid`. The whole prompt
+/// used to travel as one system message. It is now split the way the write
+/// backend already splits (`call_with_messages`): the role, the roster and the
+/// tool protocol are the system half; the concrete situation and the question
+/// are the user half.
 fn build_director_prompt(
     candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
     recent_turns: &[String],
     user_input: &str,
-) -> String {
-    let mut prompt = String::new();
+) -> (String, String) {
+    let mut system = String::new();
 
-    prompt.push_str(
+    system.push_str(
         "You are the director of an RPG scene. Decide which character should respond next.\n\n",
     );
 
     // Character roster
-    prompt.push_str("## Characters in scene\n");
+    system.push_str("## Characters in scene\n");
     for (id, card, health, relation_depth) in candidates {
-        prompt.push_str(&format!(
+        system.push_str(&format!(
             "- {} ({}): health={}, depth={}\n",
             id.as_str(),
             card.core.name,
@@ -91,37 +100,35 @@ fn build_director_prompt(
             relation_depth,
         ));
         if !card.core.core_personality.is_empty() {
-            prompt.push_str(&format!(
+            system.push_str(&format!(
                 "  personality: {}\n",
                 card.core.core_personality.join(", ")
             ));
         }
     }
 
-    // Recent conversation context
-    if !recent_turns.is_empty() {
-        prompt.push_str("\n## Recent conversation (oldest first)\n");
-        for turn in recent_turns.iter().rev().take(5) {
-            prompt.push_str(&format!("{}\n", turn));
-        }
-    }
-
-    // User input
-    prompt.push_str(&format!("\n## User input\n\"{}\"\n", user_input));
-
     // ⭐ feat/llm-tools Phase 5: read tools. The director may ask for more
     // before deciding; the caller feeds results back and re-asks.
-    prompt.push_str(&format!(
+    system.push_str(&format!(
         "\n{}\n",
         crate::tool_call::render_tools_section(&director_tool_specs())
     ));
 
-    prompt.push_str(
+    // The user half: the concrete situation and the question.
+    let mut user = String::new();
+    if !recent_turns.is_empty() {
+        user.push_str("## Recent conversation (oldest first)\n");
+        for turn in recent_turns.iter().rev().take(5) {
+            user.push_str(&format!("{}\n", turn));
+        }
+    }
+    user.push_str(&format!("## User input\n\"{}\"\n", user_input));
+    user.push_str(
         "\nWhich character should respond? Reply ONLY with their ID (e.g., char_00000001), \
          or call submit_interaction as your final action.\n",
     );
 
-    prompt
+    (system, user)
 }
 
 /// The director's read tools (feat/llm-tools Phase 5).
@@ -233,7 +240,7 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             return Err(DirectorError::NoCandidates);
         }
 
-        let base_prompt = build_director_prompt(candidates, recent_turns, user_input);
+        let (base_system, base_user) = build_director_prompt(candidates, recent_turns, user_input);
 
         // ⭐ feat/llm-tools Phase 5: the tool loop. The director may query
         // (participants / summary / stats) before deciding. `submit_interaction`
@@ -243,17 +250,28 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
         // degradation contract as before.
         let mut tool_results = String::new();
         for round in 0..crate::tool_call::MAX_TOOL_ITERATIONS {
-            let prompt = if tool_results.is_empty() {
-                base_prompt.clone()
+            // BUG-A: always two messages — system (role+roster+tools) and
+            // user (situation+question, plus any tool results so far). A
+            // system-only request is rejected by strict OpenAI-compatible
+            // providers (sensenova: HTTP 400).
+            let user = if tool_results.is_empty() {
+                base_user.clone()
             } else {
-                format!("{base_prompt}\n\n{tool_results}")
+                format!("{base_user}\n\n{tool_results}")
             };
             let rendered = dio_core::render::RenderedInput {
-                segments: vec![dio_core::render::RenderedSegment {
-                    label: "director.decision".into(),
-                    text: prompt,
-                    speaker: None,
-                }],
+                segments: vec![
+                    dio_core::render::RenderedSegment {
+                        label: "director.decision.system".into(),
+                        text: base_system.clone(),
+                        speaker: None,
+                    },
+                    dio_core::render::RenderedSegment {
+                        label: dio_llm::CURRENT_USER_INPUT_LABEL.into(),
+                        text: user,
+                        speaker: None,
+                    },
+                ],
             };
             let request = ChatRequest::new(&rendered);
 
@@ -375,10 +393,10 @@ mod tests {
             2,
         )];
 
-        let prompt = build_director_prompt(&candidates, &[], "hello");
-        assert!(prompt.contains("画师"));
-        assert!(prompt.contains("char_00000001"));
-        assert!(prompt.contains("hello"));
+        let (system, user) = build_director_prompt(&candidates, &[], "hello");
+        assert!(system.contains("画师"));
+        assert!(system.contains("char_00000001"));
+        assert!(user.contains("hello"));
     }
 
     #[test]
@@ -622,11 +640,11 @@ mod tests {
 
     #[test]
     fn director_prompt_carries_the_tools_section() {
-        let prompt = build_director_prompt(&one_candidate(), &[], "hello");
-        assert!(prompt.contains("get_participants"));
-        assert!(prompt.contains("get_dialog_summary"));
-        assert!(prompt.contains("get_interaction_stats"));
-        assert!(prompt.contains("submit_interaction"));
+        let (system, _user) = build_director_prompt(&one_candidate(), &[], "hello");
+        assert!(system.contains("get_participants"));
+        assert!(system.contains("get_dialog_summary"));
+        assert!(system.contains("get_interaction_stats"));
+        assert!(system.contains("submit_interaction"));
     }
 
     #[test]
