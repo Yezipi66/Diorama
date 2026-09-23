@@ -85,11 +85,12 @@ fn build_director_prompt(
 ) -> (String, String) {
     let mut system = String::new();
 
+    // ⭐ Role — 角色设定，明确任务边界
     system.push_str(
-        "You are the director of an RPG scene. Decide which character should respond next.\n\n",
+        "You are the director of a tabletop RPG scene. Your job is to decide which character should respond next.\n\n",
     );
 
-    // Character roster
+    // ⭐ Character roster — 候选人信息，这是决策的唯一依据
     system.push_str("## Characters in scene\n");
     for (id, card, health, relation_depth) in candidates {
         system.push_str(&format!(
@@ -107,10 +108,23 @@ fn build_director_prompt(
         }
     }
 
-    // ⭐ feat/llm-tools Phase 5: read tools. The director may ask for more
-    // before deciding; the caller feeds results back and re-asks.
+    // ⭐ Response Guidelines — 响应指南，这是最关键的约束
+    // 1. 最终输出必须是角色 ID，不是工具调用，不是 JSON，不是解释
+    // 2. 可以先用工具查信息，但查完必须输出 ID
+    // 3. 如果所有工具都查完了还不确定，就根据已有信息选一个
+    system.push_str(
+        "\n## Response Guidelines\n\
+         - Read the character list and recent conversation carefully.\n\
+         - You may call the read tools below to get more detail (participants, dialog summary, interaction stats).\n\
+         - After gathering information, you MUST output ONLY the character ID (e.g., char_00000001) as your final answer.\n\
+         - Do NOT output tool calls, JSON, explanations, or mixed text.\n\
+         - If you cannot decide after using tools, pick the most fitting character based on personality and context.\n\n",
+    );
+
+    // ⭐ Tools — 工具说明，放在最后，明确是"可选辅助"
     system.push_str(&format!(
-        "\n{}\n",
+        "## Available tools (optional, for reference only)\n\
+         {}\n",
         crate::tool_call::render_tools_section(&director_tool_specs())
     ));
 
@@ -124,8 +138,7 @@ fn build_director_prompt(
     }
     user.push_str(&format!("## User input\n\"{}\"\n", user_input));
     user.push_str(
-        "\nWhich character should respond? Reply ONLY with their ID (e.g., char_00000001), \
-         or call submit_interaction as your final action.\n",
+        "\nWhich character should respond? Use tools if needed, then output ONLY their ID.\n",
     );
 
     (system, user)

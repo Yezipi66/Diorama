@@ -170,6 +170,10 @@ impl ToolSpec {
 ///
 /// At most [`MAX_TOOL_CALLS_PER_ITERATION`] calls are returned; the rest are
 /// dropped.
+/// Parse tool calls from model output text.
+///
+/// At most [`MAX_TOOL_CALLS_PER_ITERATION`] calls are returned; the rest are
+/// dropped.
 pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
     let mut calls = Vec::new();
     for line in text.lines() {

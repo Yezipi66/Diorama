@@ -51,11 +51,24 @@ fn build_state_prompt_with_proposal(
 ) -> (String, String) {
     let mut system = String::new();
 
+    // ⭐ Role — 角色设定，明确决策权限
     system.push_str(
-        "You are the state manager of an RPG world. Evaluate the conversation and decide if any character or world state should change.\n\n",
+        "You are the state manager of an RPG world. Your job is to evaluate the \
+         conversation and decide if any character or world state MUST change right now.\n\n",
     );
 
-    // Character roster
+    // ⭐ Context — 这是角色扮演游戏的客观世界层
+    // 你的决定是最终权威：改错状态比不改代价更大（召回错了远远比没有召回代价大）
+    system.push_str(
+        "## Context\n\
+         - This is an RP session. State changes are HIGH-STAKES: killing a healthy \
+         character by mistake is worse than doing nothing.\n\
+         - You have GOD'S-EYE VIEW: you see objective world facts, never character memories.\n\
+         - The `health` options form a spectrum: Normal → Injured → Unconscious → Dead. \
+         Sleeping and Absent are special states.\n\n",
+    );
+
+    // ⭐ Character roster — 决策依据
     system.push_str("## Characters\n");
     for (id, card, health, position) in characters {
         system.push_str(&format!(
@@ -73,18 +86,26 @@ fn build_state_prompt_with_proposal(
         }
     }
 
-    // ⭐ feat/llm-tools Phase 6: read tools.
+    // ⭐ Tools — 可选辅助工具（放在最后）
     system.push_str(&format!(
         "\n{}\n",
         crate::tool_call::render_tools_section(&state_tool_specs())
     ));
 
-    // ⭐ BUG-12 fix: multiple-choice prompt. State changes are high-stakes
-    // (killing a healthy character by mistake is the state-domain version of
-    // "a wrong recall is far worse than no recall"). The LLM must pick one
-    // of the enumerated values — no free-form health strings allowed.
+    // ⭐ Response Guidelines — 决策规则（最重要的部分）
     system.push_str(
-        "\n## Decision required\n\
+        "\n## Response Guidelines\n\
+         - CONSERVATIVE: If in doubt, do nothing. Direct evidence required.\n\
+         - A character attacking is NOT the same as a character being injured.\n\
+         - Hearsay, rumors, and character opinions are NOT evidence.\n\
+         - 'Fell down' does NOT automatically mean 'Injured' — they might get up.\n\
+         - Only change state when the conversation PROVIDES CLEAR, DIRECT evidence.\n\
+         - If two characters are fighting and both are unharmed, health stays Normal.\n\n",
+    );
+
+    // ⭐ Output Contract — 输出格式（严格枚举，不允许自由文本）
+    system.push_str(
+        "## Decision required\n\
          Reply with EXACTLY ONE JSON object:\n\n\
          To change a character's health (choose ONE from the dropdown):\n\
          {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"<ONE OF: Normal | Injured | Unconscious | Dead | Sleeping | Absent>\"}\n\n\
