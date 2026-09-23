@@ -189,6 +189,15 @@ impl BgJobRunner {
         }
     }
 
+    /// Blocking recv with timeout. Returns `Err(Timeout)` if nothing arrives
+    /// within `timeout`; `Err(Disconnected)` when all senders are dropped.
+    pub fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<BgJobOutcome, std::sync::mpsc::RecvTimeoutError> {
+        self.result_rx.recv_timeout(timeout)
+    }
+
     /// Take every outcome that has arrived so far, without blocking.
     pub fn drain(&self) -> Vec<BgJobOutcome> {
         let mut out = Vec::new();

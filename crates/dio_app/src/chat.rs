@@ -1459,35 +1459,18 @@ where
         }
     };
 
-    // ⭐ Drain-before-exit (feat/llm-tools Phase 8): a submitted write job is a
-    // promise — "this segment will be weighed". Dropping the runner on exit
-    // parks the job in the queue (it replays on next start), but a test — and
-    // a user who quits right after the 5th round — would see the pass never
-    // happen. Poll the runner until the queue is empty or a short deadline
-    // passes, then print whatever landed. The queue's own retry/backoff is the
-    // durability guarantee; this is only about *visibility at exit*.
+    // ⭐ Drain-before-exit: a submitted write job is a promise — "this
+    // segment will be weighed". Parks the job on exit (it replays next
+    // start), but the drain loop gives visibility.
     if let Some(runner) = bg_runner.as_ref() {
-        // The same queue file the loop submitted to — never a default path,
-        // which would open a fresh empty database and report a lying "quiet".
-        let exit_queue = store::resolve_bg_queue_path(args.store.as_deref())
-            .ok()
-            .and_then(|p| {
-                dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
-                    db_path: p,
-                    ..Default::default()
-                })
-                .ok()
-            });
-        if let Some(queue) = exit_queue {
-            // 15s: generous on purpose. This is exit-time visibility, not a
-            // correctness deadline — the queue replays anything left — but a
-            // deadline that expires the moment the machine is busy defeats
-            // its own purpose (observed failing at 5s under parallel test
-            // load).
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            loop {
-                let drained = runner.drain();
-                for outcome in drained {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match runner.recv_timeout(remaining.min(std::time::Duration::from_millis(200))) {
+                Ok(outcome) => {
                     match outcome {
                         crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
                             match result {
@@ -1515,18 +1498,40 @@ where
                         }
                         _ => {}
                     }
+                    // After one lands, drain any siblings without waiting.
+                    while let Ok(outcome) = runner.recv_timeout(std::time::Duration::from_millis(1))
+                    {
+                        match outcome {
+                            crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
+                                match result {
+                                    Extracted::Committed { promoted, .. } => {
+                                        writeln!(out, "…{character} 记住了 {promoted} 条")
+                                            .map_err(io_failed)?;
+                                    }
+                                    Extracted::Declined(why) => {
+                                        writeln!(
+                                            out,
+                                            "…{character} 回想过了，这一段没有值得记的（{why}）"
+                                        )
+                                        .map_err(io_failed)?;
+                                    }
+                                    Extracted::NotDue | Extracted::Stale => {}
+                                    other => {
+                                        writeln!(out, "…{character} 回想: {other:?}")
+                                            .map_err(io_failed)?;
+                                    }
+                                }
+                            }
+                            crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                                writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
+                                    .map_err(io_failed)?;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-                // Quiet means quiet: nothing pending, nothing running, and
-                // nothing new to drain. Only then is the promise kept.
-                let quiet = queue
-                    .stats()
-                    .map(|s| s.pending == 0 && s.running == 0)
-                    .unwrap_or(true)
-                    && runner.drain().is_empty();
-                if quiet || std::time::Instant::now() >= deadline {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             }
         }
     }

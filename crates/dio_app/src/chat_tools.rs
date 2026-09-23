@@ -469,6 +469,9 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         )
     } else if roll <= DIFFICULTY {
         // Fragment: muffled, random redaction.
+        // 被马赛克的字的概率 = (DIFFICULTY - roll) / DIFFICULTY
+        // roll=36 → ~49% 马赛克, roll=70 → 0% 马赛克（接近成功）
+        let redaction_prob = (DIFFICULTY - roll) as f64 / DIFFICULTY as f64;
         let atmosphere = if target_others.iter().any(|(_, _, h)| {
             matches!(
                 h,
@@ -484,7 +487,7 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         let redacted = atmosphere
             .chars()
             .map(|c| {
-                if c.is_ascii_alphanumeric() && rand::thread_rng().gen_bool(0.3) {
+                if c.is_ascii_alphanumeric() && rand::thread_rng().gen_bool(redaction_prob) {
                     '█'
                 } else {
                     c
