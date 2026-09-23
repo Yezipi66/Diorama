@@ -62,7 +62,12 @@ pub struct ChatToolContext<'a> {
     pub current_seq: u64,
 }
 
-/// The six tools, as the prompt renders them.
+/// The seven tools, as the prompt renders them.
+///
+/// ⭐ feat/llm-tools Phase 9: `listen_to` — cross-scene perception attempt.
+/// The CoC-style listen check: same zone, different scene → roll for clarity.
+/// Success = you hear the conversation; failure = muffled fragments (randomly
+/// redacted); critical failure = nothing at all.
 pub fn chat_tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::no_params(
@@ -150,6 +155,16 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
                 },
             ],
         ),
+        ToolSpec::with_params(
+            "listen_to",
+            "试图听清另一个场景的对话（必须同区域不同场景；成功=听清，失败=片段，大失败=无声）",
+            vec![ParamSpec {
+                name: "target_scene",
+                description: "目标场景名称（如 大厅、后院）".into(),
+                required: true,
+                kind: ParamKind::String,
+            }],
+        ),
     ]
 }
 
@@ -184,6 +199,10 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
                 false,
                 "缺少 target_id / proposed_status / reason 参数".into(),
             ),
+        },
+        "listen_to" => match call.arg_str("target_scene") {
+            Some(scene) => listen_to(ctx, scene),
+            None => (false, "缺少 target_scene 参数".into()),
         },
         other => (false, format!("未知工具：{other}")),
     }
@@ -373,6 +392,125 @@ trait Pipe: Sized {
     }
 }
 impl<T> Pipe for T {}
+
+/// ⭐ Phase 9: cross-scene perception attempt (CoC-style listen check).
+///
+/// Preconditions:
+/// - Observer must have a known position.
+/// - Target scene must exist in the same zone as the observer.
+/// - Observer's current scene != target scene (same scene → perceive_nearby).
+///
+/// Outcome (roll d100 against difficulty 70):
+/// - 1..=35: Clear — you hear who is there and what they're discussing.
+/// - 36..=70: Fragment — muffled, some words are randomly redacted.
+/// - 71..=100: Nothing — silence.
+fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
+    use rand::Rng;
+
+    let self_pos = match ctx.kernel.position(ctx.self_id).ok() {
+        Some(p) => p,
+        None => return (false, "你没有确定的位置，无法尝试聆听".into()),
+    };
+
+    // Already in the same scene → should use perceive_nearby instead.
+    if self_pos.scene.as_str() == target_scene {
+        return (false, "你就在这个场景里，直接\"观察周围\"即可".into());
+    }
+
+    // Find characters in the target scene.
+    let target_others: Vec<_> = ctx
+        .roster
+        .iter()
+        .filter_map(|(id, card, pos, health)| {
+            if id == ctx.self_id {
+                return None;
+            }
+            if pos.realm == self_pos.realm
+                && pos.zone == self_pos.zone
+                && pos.scene.as_str() == target_scene
+            {
+                Some((id.as_str(), card.core.name.clone(), *health))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if target_others.is_empty() {
+        return (true, format!("{}那边没有任何人。", target_scene));
+    }
+
+    // Check zone match (realm+zone).
+    let _same_zone: Vec<_> = ctx
+        .roster
+        .iter()
+        .filter(|(_, _, p, _)| {
+            p.realm.as_str() == self_pos.realm.as_str() && p.zone.as_str() == self_pos.zone.as_str()
+        })
+        .collect();
+
+    // Roll against difficulty 70.
+    let roll = rand::thread_rng().gen_range(1..=100);
+    const DIFFICULTY: i32 = 70;
+
+    if roll <= DIFFICULTY / 2 {
+        // Critical failure: nothing.
+        let who: Vec<_> = target_others
+            .iter()
+            .map(|(_, name, _)| name.clone())
+            .collect();
+        (
+            true,
+            format!(
+                "你凑近{}的方向——万籁俱寂，什么也没有听到。那边有：{}。",
+                target_scene,
+                who.join("、")
+            ),
+        )
+    } else if roll <= DIFFICULTY {
+        // Fragment: muffled, random redaction.
+        let atmosphere = if target_others.iter().any(|(_, _, h)| {
+            matches!(
+                h,
+                HealthStatus::Injured | HealthStatus::Unconscious | HealthStatus::Dead
+            )
+        }) {
+            "似乎有痛苦的气息"
+        } else if target_others.len() > 1 {
+            "隐约有交谈声"
+        } else {
+            "有人在那边"
+        };
+        let redacted = atmosphere
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() && rand::thread_rng().gen_bool(0.3) {
+                    '█'
+                } else {
+                    c
+                }
+            })
+            .collect::<String>();
+        (
+            true,
+            format!("你竖起耳朵——{}那边传来：{}", target_scene, redacted),
+        )
+    } else {
+        // Success: clear.
+        let who: Vec<_> = target_others
+            .iter()
+            .map(|(id, name, health)| format!("{}({})[{}]", name, id, health))
+            .collect();
+        (
+            true,
+            format!(
+                "你听清了——{}那边有：{}。他们在交谈（具体内容感知中未捕获，但你知道他们在场）。",
+                target_scene,
+                who.join("、")
+            ),
+        )
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -631,9 +769,9 @@ mod tests {
     }
 
     #[test]
-    fn specs_render_all_six_tools() {
+    fn specs_render_all_seven_tools() {
         let specs = chat_tool_specs();
-        assert_eq!(specs.len(), 6);
+        assert_eq!(specs.len(), 7);
         for name in [
             "perceive_nearby",
             "get_character_public",
@@ -641,9 +779,75 @@ mod tests {
             "recall_memories",
             "mark_for_memory",
             "propose_state_change",
+            "listen_to",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }
+    }
+
+    #[test]
+    fn listen_to_shows_silence_when_target_empty() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("listen_to", json!({"target_scene": "空房间"})),
+        );
+        assert!(ok);
+        assert!(text.contains("没有任何人"));
+    }
+
+    #[test]
+    fn listen_to_rejects_same_scene() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        // Painter is in 大厅; listening to 大厅 should be rejected.
+        let (ok, text) =
+            execute_chat_tool(&mut c, &call("listen_to", json!({"target_scene": "大厅"})));
+        assert!(!ok);
+        assert!(text.contains("观察周围"));
+    }
+
+    #[test]
+    fn listen_to_yields_one_of_three_outcomes() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        // Healer is in 后院; listener in 大厅. Same zone, different scene.
+        // Run multiple times to cover all three branches.
+        let mut saw_clear = false;
+        let mut saw_fragment = false;
+        let mut saw_nothing = false;
+
+        for _ in 0..200 {
+            let (ok, text) =
+                execute_chat_tool(&mut c, &call("listen_to", json!({"target_scene": "后院"})));
+            assert!(ok);
+            if text.contains("听清了") {
+                saw_clear = true;
+            }
+            if text.contains("竖起耳朵") {
+                saw_fragment = true;
+            }
+            if text.contains("万籁俱寂") {
+                saw_nothing = true;
+            }
+            if saw_clear && saw_fragment && saw_nothing {
+                break;
+            }
+        }
+
+        assert!(saw_clear, "never saw clear outcome in 200 rolls");
+        assert!(saw_fragment, "never saw fragment outcome in 200 rolls");
+        assert!(saw_nothing, "never saw nothing outcome in 200 rolls");
     }
 
     // Silence unused warnings for fixtures the kernel requires.

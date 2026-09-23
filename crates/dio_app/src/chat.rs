@@ -1986,6 +1986,103 @@ where
             }
         }
 
+        // ⭐ Phase 9: 地图变更审批命令（仅多角色模式，此处 Director 命令已 return）
+        if said == "/pending" {
+            let pending = repo
+                .list_pending_map_changes()
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            if pending.is_empty() {
+                writeln!(out, "（没有待审批的地图变更）").map_err(io_failed)?;
+            } else {
+                writeln!(out, "━━━ 待审批地图变更 ━━━").map_err(io_failed)?;
+                for p in &pending {
+                    let layer_name = match p.layer {
+                        1 => "realm",
+                        2 => "zone",
+                        3 => "scene",
+                        _ => "?",
+                    };
+                    writeln!(
+                        out,
+                        "  #{} [{}] {} {}（原因：{}）",
+                        p.id,
+                        layer_name,
+                        p.action,
+                        p.name,
+                        if p.reason.is_empty() {
+                            "—"
+                        } else {
+                            &p.reason
+                        }
+                    )
+                    .map_err(io_failed)?;
+                }
+                writeln!(out, "  /approve <id>  批准  |  /reject <id>  驳回").map_err(io_failed)?;
+            }
+            continue;
+        }
+
+        if said == "/approve" {
+            // Always show the usage; hint at /pending if there are any.
+            writeln!(out, "用法: /approve <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
+            let pending = repo
+                .list_pending_map_changes()
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            if pending.is_empty() {
+                writeln!(out, "（当前没有待审批的地图变更）").map_err(io_failed)?;
+            }
+            continue;
+        }
+
+        if let Some(rest) = said.strip_prefix("/approve ") {
+            let id: i64 = match rest.trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    continue;
+                }
+            };
+            repo.approve_pending_change(id)
+                .map_err(|e| AppError::Turn(format!("无法批准: {e}")))?;
+            writeln!(out, "✓ 已批准地图变更 #{}", id).map_err(io_failed)?;
+            let new_id = format!("map_{:08}", id);
+            if let Ok(Some(state)) = repo.load_map_state(&new_id) {
+                let layer_name = match state.layer {
+                    1 => "realm",
+                    2 => "zone",
+                    3 => "scene",
+                    _ => "?",
+                };
+                writeln!(out, "  → 已创建 {}【{}】", layer_name, state.name).map_err(io_failed)?;
+            }
+            continue;
+        }
+
+        if said == "/reject" {
+            writeln!(out, "用法: /reject <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
+            let pending = repo
+                .list_pending_map_changes()
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            if pending.is_empty() {
+                writeln!(out, "（当前没有待审批的地图变更）").map_err(io_failed)?;
+            }
+            continue;
+        }
+
+        if let Some(rest) = said.strip_prefix("/reject ") {
+            let id: i64 = match rest.trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    continue;
+                }
+            };
+            repo.reject_pending_change(id)
+                .map_err(|e| AppError::Turn(format!("无法驳回: {e}")))?;
+            writeln!(out, "✗ 已驳回地图变更 #{}", id).map_err(io_failed)?;
+            continue;
+        }
+
         if said.is_empty() {
             continue;
         }
