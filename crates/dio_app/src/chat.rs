@@ -2364,12 +2364,12 @@ where
 
             let request = ChatRequest::new(&render.rendered);
 
-            if let Some(dump_path) = &args.dump_chat {
-                let dump = crate::dump_chat::ChatDump::new(dump_path);
-                if let Err(err) = dump.write(&request) {
-                    writeln!(out, "!! chat dump write failed: {err}").map_err(io_failed)?;
-                }
-            }
+            // ⭐ feat/llm-tools Phase 8 fix: the dump must capture what the
+            // model is actually asked each tool-loop iteration — the base
+            // prompt alone never shows the tools section or tool results, so
+            // `--dump-chat` could not observe the tool pipeline at all. The
+            // pre-loop write is gone; the loop below dumps every iteration.
+            let dump_chat_path = args.dump_chat.clone();
 
             // ⭐ feat/llm-tools Phase 4: the tool loop. The chat LLM may spend
             // up to MAX_TOOL_ITERATIONS rounds asking tools for facts before
@@ -2406,6 +2406,16 @@ where
                         render.rendered.clone()
                     };
                     let request = ChatRequest::new(&rendered);
+
+                    // ⭐ Dump each iteration's actual prompt (base + tool
+                    // results + tools section), so --dump-chat observes the
+                    // tool pipeline end to end.
+                    if let Some(dump_path) = &dump_chat_path {
+                        let dump = crate::dump_chat::ChatDump::new(dump_path);
+                        if let Err(err) = dump.write(&request) {
+                            writeln!(out, "!! chat dump write failed: {err}").map_err(io_failed)?;
+                        }
+                    }
 
                     let reply = match model.reply(&request) {
                         Ok(r) => r,
