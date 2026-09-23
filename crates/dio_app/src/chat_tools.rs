@@ -417,7 +417,7 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         return (false, "你就在这个场景里，直接\"观察周围\"即可".into());
     }
 
-    // Find characters in the target scene.
+    // Find characters in the target scene (same zone only).
     let target_others: Vec<_> = ctx
         .roster
         .iter()
@@ -437,17 +437,16 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         .collect();
 
     if target_others.is_empty() {
+        // 区分"同 zone 没人"和"不同 zone"：看目标 scene 是否存在于其他 zone
+        let scene_in_other_zone = ctx.roster.iter().any(|(_, _, pos, _)| {
+            pos.scene.as_str() == target_scene
+                && (pos.realm != self_pos.realm || pos.zone != self_pos.zone)
+        });
+        if scene_in_other_zone {
+            return (false, "距离太远，你无法听清那边的情况".into());
+        }
         return (true, format!("{}那边没有任何人。", target_scene));
     }
-
-    // Check zone match (realm+zone).
-    let _same_zone: Vec<_> = ctx
-        .roster
-        .iter()
-        .filter(|(_, _, p, _)| {
-            p.realm.as_str() == self_pos.realm.as_str() && p.zone.as_str() == self_pos.zone.as_str()
-        })
-        .collect();
 
     // Roll against difficulty 70.
     let roll = rand::thread_rng().gen_range(1..=100);
@@ -815,6 +814,48 @@ mod tests {
             execute_chat_tool(&mut c, &call("listen_to", json!({"target_scene": "大厅"})));
         assert!(!ok);
         assert!(text.contains("观察周围"));
+    }
+
+    #[test]
+    fn listen_to_blocks_cross_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).unwrap();
+        std::mem::forget(dir);
+
+        let mut ids = dio_core::session::SequentialIds::new();
+        let mut kernel = SessionKernel::new("s1", &mut ids);
+        kernel.start().unwrap();
+
+        let painter = CharacterId::new("char_00000101");
+        let far_char = CharacterId::new("char_00000102");
+        let home = CharacterPosition::new("长安", "酒馆", "大厅");
+        let far_zone = CharacterPosition::new("洛阳", "客栈", "客房");
+
+        for (id, pos) in [
+            (painter.clone(), home.clone()),
+            (far_char.clone(), far_zone.clone()),
+        ] {
+            kernel
+                .bind_character(id, LifecycleMode::Manual, pos)
+                .unwrap();
+        }
+
+        let roster = vec![
+            (painter.clone(), card("画师"), home, HealthStatus::Normal),
+            (far_char, card("药师"), far_zone, HealthStatus::Normal),
+        ];
+
+        let session = SessionId::new("s1");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        // Target is in 洛阳, self is in 长安 → different zone → blocked
+        let (ok, text) =
+            execute_chat_tool(&mut c, &call("listen_to", json!({"target_scene": "客房"})));
+        assert!(!ok, "cross-zone should be blocked: {text}");
+        assert!(
+            text.contains("距离太远"),
+            "cross-zone should say too far: {text}"
+        );
     }
 
     #[test]
