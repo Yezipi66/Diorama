@@ -2063,9 +2063,8 @@ where
                     let calls = crate::tool_call::parse_tool_calls(&reply.text);
                     if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
                         // No calls, or the budget is spent: this is the answer.
-                        let cleaned = crate::tool_call::clean_chat_reply(
-                            &crate::tool_call::strip_tool_lines(reply.text.trim()),
-                        );
+                        let cleaned =
+                            crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
                         final_reply = Some(dio_llm::ChatReply::new(cleaned));
                         break;
                     }
