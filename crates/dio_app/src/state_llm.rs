@@ -231,25 +231,57 @@ impl StateLlm for StubStateLlm {
 }
 
 /// Apply a batch of state changes to the kernel.
+/// Deduplicates: same character + same change type → later ignored.
 pub fn apply_state_changes(
     kernel: &mut dio_core::session::SessionKernel,
     repo: &mut dio_store::sqlite::SqliteCharacterMemoryRepository,
     changes: Vec<StateChange>,
 ) -> Result<usize, String> {
     let mut applied = 0;
+    let mut seen_health = std::collections::HashSet::<String>::new();
+    let mut seen_position = std::collections::HashSet::<String>::new();
+    let mut seen_card = std::collections::HashSet::<(String, String)>::new();
 
     for change in changes {
+        let (should_apply, desc) = match &change {
+            StateChange::SetHealth { character, .. } => {
+                let apply = seen_health.insert(character.as_str().to_string());
+                (apply, "health")
+            }
+            StateChange::SetPosition { character, .. } => {
+                let apply = seen_position.insert(character.as_str().to_string());
+                (apply, "position")
+            }
+            StateChange::MutateCard { character, field, .. } => {
+                let field_key = match field {
+                    CardField::CorePersonality => "personality".to_string(),
+                    CardField::CurrentSituation => "situation".to_string(),
+                    CardField::Outfit => "outfit".to_string(),
+                    CardField::Custom(n) => format!("custom:{}", n),
+                };
+                let apply = seen_card.insert((character.as_str().to_string(), field_key));
+                (apply, "card")
+            }
+            StateChange::SceneEvent { .. } => {
+                continue;
+            }
+        };
+
+        if !should_apply {
+            // ⭐ Duplicate → ignore
+            continue;
+        }
+        let _ = desc;
+
         match change {
             StateChange::SetHealth { character, health } => {
                 match kernel.set_health(&character, health) {
                     Ok(()) => {
-                        // ⭐ Persist to DB so state survives restart
                         if let Err(e) =
                             repo.save_character_state(kernel.id(), &character, None, Some(health))
                         {
                             eprintln!("⚠ failed to persist health state: {e}");
                         }
-                        // ⭐ feat/llm-tools Phase 6: append-only audit trail.
                         if let Ok(pos) = kernel.position(&character) {
                             if let Err(e) = repo.append_state_history(
                                 kernel.id(),
@@ -266,29 +298,17 @@ pub fn apply_state_changes(
                     Err(e) => eprintln!("skip health change for {character}: {e}"),
                 }
             }
-            StateChange::SetPosition {
-                character,
-                realm,
-                zone,
-                scene,
-                detail,
-            } => {
+            StateChange::SetPosition { character, realm, zone, scene, detail } => {
                 let pos =
                     dio_core::session::position::CharacterPosition::new(&realm, &zone, &scene);
-                let pos = if let Some(d) = detail {
-                    pos.with_detail(d)
-                } else {
-                    pos
-                };
+                let pos = if let Some(d) = detail { pos.with_detail(d) } else { pos };
                 match kernel.set_position(&character, pos.clone()) {
                     Ok(()) => {
-                        // ⭐ Persist to DB so state survives restart
                         if let Err(e) =
                             repo.save_character_state(kernel.id(), &character, Some(&pos), None)
                         {
                             eprintln!("⚠ failed to persist position state: {e}");
                         }
-                        // ⭐ feat/llm-tools Phase 6: append-only audit trail.
                         if let Ok(health) = kernel.health(&character) {
                             if let Err(e) = repo.append_state_history(
                                 kernel.id(),
@@ -306,11 +326,10 @@ pub fn apply_state_changes(
                 }
             }
             StateChange::MutateCard { .. } => {
-                // ⭐ SceneEvent 不写入 DB，也不计入 applied
                 eprintln!("card mutation deferred: not yet implemented");
             }
             StateChange::SceneEvent { .. } => {
-                // ⭐ SceneEvent 不写入 DB，也不计入 applied（无持久化语义）
+                // ⭐ SceneEvent 不写入 DB，也不计入 applied
             }
         }
     }
