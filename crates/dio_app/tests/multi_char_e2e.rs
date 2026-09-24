@@ -450,31 +450,31 @@ fn multi_char_director_user_input_resets_counter() {
 #[test]
 fn multi_char_director_decay_functions() {
     let g = DecayFunction::Geometric;
-    assert!((g.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((g.evaluate(1) - 0.7).abs() < 0.01);
-    assert!((g.evaluate(2) - 0.49).abs() < 0.01);
+    assert!((g.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((g.evaluate(1, 0.7) - 0.7).abs() < 0.01);
+    assert!((g.evaluate(2, 0.7) - 0.49).abs() < 0.01);
 
     let pg = DecayFunction::PowerLawGentle;
-    assert!((pg.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((pg.evaluate(1) - 0.707).abs() < 0.01);
+    assert!((pg.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((pg.evaluate(1, 0.7) - 0.707).abs() < 0.01);
 
     let ps = DecayFunction::PowerLawSteep;
-    assert!((ps.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((ps.evaluate(1) - 0.5).abs() < 0.01);
+    assert!((ps.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((ps.evaluate(1, 0.7) - 0.5).abs() < 0.01);
 
     let sig = DecayFunction::Sigmoid;
-    assert!((sig.evaluate(0) - 0.953).abs() < 0.01);
-    assert!((sig.evaluate(3) - 0.5).abs() < 0.01);
+    assert!((sig.evaluate(0, 0.7) - 0.953).abs() < 0.01);
+    assert!((sig.evaluate(3, 0.7) - 0.5).abs() < 0.01);
 
     let lin = DecayFunction::Linear;
-    assert!((lin.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((lin.evaluate(1) - 0.85).abs() < 0.01);
-    assert!((lin.evaluate(7) - 0.0).abs() < 0.01);
+    assert!((lin.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((lin.evaluate(1, 0.7) - 0.85).abs() < 0.01);
+    assert!((lin.evaluate(7, 0.7) - 0.0).abs() < 0.01);
 
     let step = DecayFunction::Step;
-    assert!((step.evaluate_with_threshold(0, 4) - 1.0).abs() < 0.01);
-    assert!((step.evaluate_with_threshold(3, 4) - 1.0).abs() < 0.01);
-    assert!((step.evaluate_with_threshold(4, 4) - 0.0).abs() < 0.01);
+    assert!((step.evaluate_with_threshold(0, 4, 0.7) - 1.0).abs() < 0.01);
+    assert!((step.evaluate_with_threshold(3, 4, 0.7) - 1.0).abs() < 0.01);
+    assert!((step.evaluate_with_threshold(4, 4, 0.7) - 0.0).abs() < 0.01);
 }
 
 #[test]
