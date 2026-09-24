@@ -1317,151 +1317,63 @@ where
             break Leaving::Quit;
         }
 
-        // Director commands (multi-char mode only)
-        if characters.len() > 1 {
-            if said == "/status" {
-                writeln!(out, "=== 角色状态 ===").map_err(io_failed)?;
-                for (id, card, _, _) in &characters {
-                    let pos = kernel.position(id).ok();
-                    let health = kernel.health(id).ok();
-                    writeln!(
-                        out,
-                        "{} ({}) | 位置: {} | 状态: {}",
-                        card.core.name,
-                        id,
-                        pos.map(|p| format!("{}:{}:{}", p.realm, p.zone, p.scene))
-                            .unwrap_or_else(|| "未知".into()),
-                        health
-                            .map(|h| h.to_string())
-                            .unwrap_or_else(|| "未知".into()),
-                    )
-                    .map_err(io_failed)?;
-                }
-                continue;
+        // ⭐ 命令处理 — 单角色也是多角色特例，命令统一可用
+        if said == "/status" {
+            writeln!(out, "=== 角色状态 ===").map_err(io_failed)?;
+            for (id, card, _, _) in &characters {
+                let pos = kernel.position(id).ok();
+                let health = kernel.health(id).ok();
+                writeln!(
+                    out,
+                    "{} ({}) | 位置: {} | 状态: {}",
+                    card.core.name,
+                    id,
+                    pos.map(|p| format!("{}:{}:{}", p.realm, p.zone, p.scene))
+                        .unwrap_or_else(|| "未知".into()),
+                    health
+                        .map(|h| h.to_string())
+                        .unwrap_or_else(|| "未知".into()),
+                )
+                .map_err(io_failed)?;
             }
+            continue;
+        }
 
-            if let Some(rest) = said.strip_prefix("/move ") {
-                let parts: Vec<&str> = rest.splitn(2, ' ').collect();
-                if parts.len() == 2 {
-                    if let Ok(target) = CharacterId::try_new(parts[0]) {
-                        let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
-                        let mut pos = CharacterPosition::new(
-                            pos_parts.first().copied().unwrap_or(""),
-                            pos_parts.get(1).copied().unwrap_or(""),
-                            pos_parts.get(2).copied().unwrap_or(""),
-                        );
-                        if let Some(d) = pos_parts.get(3) {
-                            pos = pos.with_detail(*d);
-                        }
-                        kernel
-                            .set_position(&target, pos.clone())
-                            .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
-                        // ⭐ 持久化到 DB，否则重启后位置丢失
-                        repo.save_character_state(&resolved.session, &target, Some(&pos), None)
-                            .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
-                        writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
-                    } else {
-                        writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+        if let Some(rest) = said.strip_prefix("/move ") {
+            let parts: Vec<&str> = rest.splitn(2, ' ').collect();
+            if parts.len() == 2 {
+                if let Ok(target) = CharacterId::try_new(parts[0]) {
+                    let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
+                    let mut pos = CharacterPosition::new(
+                        pos_parts.first().copied().unwrap_or(""),
+                        pos_parts.get(1).copied().unwrap_or(""),
+                        pos_parts.get(2).copied().unwrap_or(""),
+                    );
+                    if let Some(d) = pos_parts.get(3) {
+                        pos = pos.with_detail(*d);
                     }
+                    kernel
+                        .set_position(&target, pos.clone())
+                        .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
+                    // ⭐ 持久化到 DB，否则重启后位置丢失
+                    repo.save_character_state(&resolved.session, &target, Some(&pos), None)
+                        .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
+                    writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
                 } else {
-                    writeln!(out, "⚠ 用法: /move <角色ID> <realm:zone:scene:detail>")
-                        .map_err(io_failed)?;
+                    writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
                 }
-                continue;
-            }
-
-            if let Some(rest) = said.strip_prefix("/heal ") {
-                let parts: Vec<&str> = rest.splitn(2, ' ').collect();
-                if parts.len() == 2 {
-                    if let Ok(target) = CharacterId::try_new(parts[0]) {
-                        let health = match &*parts[1].to_lowercase() {
-                            "正常" | "normal" => HealthStatus::Normal,
-                            "受伤" | "injured" => HealthStatus::Injured,
-                            "昏迷" | "unconscious" => HealthStatus::Unconscious,
-                            "死亡" | "dead" => HealthStatus::Dead,
-                            "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                            "缺席" | "absent" => HealthStatus::Absent,
-                            _ => {
-                                writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
-                                    .map_err(io_failed)?;
-                                continue;
-                            }
-                        };
-                        kernel
-                            .set_health(&target, health)
-                            .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
-                        // ⭐ 持久化到 DB
-                        repo.save_character_state(&resolved.session, &target, None, Some(health))
-                            .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
-                        // 同步导演轮次：非 communicative 角色移出，communicative 角色加回
-                        if dio_core::session::position::is_communicative(health) {
-                            director.add_character(target.clone());
-                        } else {
-                            director.remove_character(&target);
-                        }
-                        writeln!(out, "→ {} 状态已更新为 {}", parts[0], health)
-                            .map_err(io_failed)?;
-                    } else {
-                        writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
-                    }
-                } else {
-                    writeln!(out, "⚠ 用法: /heal <角色ID> <状态>").map_err(io_failed)?;
-                }
-                continue;
-            }
-
-            // ⭐ /set 命令：手动修改状态 + 可选对话注入
-            // 用法: /set <角色ID> <状态> （可选对话文本）
-            // 示例: /set char_00000101 injured （一刀捅向他，他虽然躲闪，但是还是受伤了）
-            // 先用 /status 查看角色 ID
-            if said == "/set" {
-                writeln!(out, "用法: /set <角色ID> <状态> （可选对话文本）").map_err(io_failed)?;
-                writeln!(out, "示例: /set char_00000101 injured （一刀捅向他）")
+            } else {
+                writeln!(out, "⚠ 用法: /move <角色ID> <realm:zone:scene:detail>")
                     .map_err(io_failed)?;
-                writeln!(out, "提示: 用 /status 查看角色 ID").map_err(io_failed)?;
-                continue;
             }
-            if let Some(rest) = said.strip_prefix("/set ") {
-                let text = rest.trim();
+            continue;
+        }
 
-                // 先检查是否有括号内的对话文本
-                let (main_part, inject_text) = if let Some(paren_start) = text.find('（') {
-                    let (main, paren) = text.split_at(paren_start);
-                    let paren = paren.trim();
-                    let paren_content =
-                        paren.trim_start_matches('（').trim_end_matches('）').trim();
-                    (
-                        main.trim(),
-                        if paren_content.is_empty() {
-                            None
-                        } else {
-                            Some(paren_content.to_string())
-                        },
-                    )
-                } else if let Some(paren_start) = text.find('(') {
-                    let (main, paren) = text.split_at(paren_start);
-                    let paren = paren.trim();
-                    let paren_content = paren.trim_start_matches('(').trim_end_matches(')').trim();
-                    (
-                        main.trim(),
-                        if paren_content.is_empty() {
-                            None
-                        } else {
-                            Some(paren_content.to_string())
-                        },
-                    )
-                } else {
-                    (text, None)
-                };
-
-                // 解析 main_part: <角色ID> <状态>
-                let parts: Vec<&str> = main_part.splitn(3, ' ').collect();
-                if parts.len() >= 2 {
-                    let target_id_str = parts[0];
-                    let status_str = parts[1].to_lowercase();
-
-                    // 解析状态
-                    let health = match &*status_str {
+        if let Some(rest) = said.strip_prefix("/heal ") {
+            let parts: Vec<&str> = rest.splitn(2, ' ').collect();
+            if parts.len() == 2 {
+                if let Ok(target) = CharacterId::try_new(parts[0]) {
+                    let health = match &*parts[1].to_lowercase() {
                         "正常" | "normal" => HealthStatus::Normal,
                         "受伤" | "injured" => HealthStatus::Injured,
                         "昏迷" | "unconscious" => HealthStatus::Unconscious,
@@ -1474,62 +1386,144 @@ where
                             continue;
                         }
                     };
+                    kernel
+                        .set_health(&target, health)
+                        .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
+                    // ⭐ 持久化到 DB
+                    repo.save_character_state(&resolved.session, &target, None, Some(health))
+                        .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
+                    // 同步导演轮次：非 communicative 角色移出，communicative 角色加回
+                    if dio_core::session::position::is_communicative(health) {
+                        director.add_character(target.clone());
+                    } else {
+                        director.remove_character(&target);
+                    }
+                    writeln!(out, "→ {} 状态已更新为 {}", parts[0], health).map_err(io_failed)?;
+                } else {
+                    writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+                }
+            } else {
+                writeln!(out, "⚠ 用法: /heal <角色ID> <状态>").map_err(io_failed)?;
+            }
+            continue;
+        }
 
-                    // 查找角色：必须用 ID
-                    if let Ok(target) = CharacterId::try_new(target_id_str) {
-                        // 检查角色是否存在
-                        let found = characters.iter().any(|(id, _, _, _)| id == &target);
-                        if found {
-                            // 修改状态
-                            kernel.set_health(&target, health).map_err(|e| {
-                                AppError::Turn(format!("cannot set health for {target}: {e}"))
-                            })?;
+        // ⭐ /set 命令：手动修改状态 + 可选对话注入
+        // 用法: /set <角色ID> <状态> （可选对话文本）
+        // 示例: /set char_00000101 injured （一刀捅向他，他虽然躲闪，但是还是受伤了）
+        // 先用 /status 查看角色 ID
+        if said == "/set" {
+            writeln!(out, "用法: /set <角色ID> <状态> （可选对话文本）").map_err(io_failed)?;
+            writeln!(out, "示例: /set char_00000101 injured （一刀捅向他）").map_err(io_failed)?;
+            writeln!(out, "提示: 用 /status 查看角色 ID").map_err(io_failed)?;
+            continue;
+        }
+        if let Some(rest) = said.strip_prefix("/set ") {
+            let text = rest.trim();
 
-                            // ⭐ 持久化到 DB
-                            if let Err(e) = repo.save_character_state(
-                                &resolved.session,
-                                &target,
-                                None,
-                                Some(health),
-                            ) {
-                                eprintln!("⚠ 无法持久化状态到数据库: {e}");
-                            }
+            // 先检查是否有括号内的对话文本
+            let (main_part, inject_text) = if let Some(paren_start) = text.find('（') {
+                let (main, paren) = text.split_at(paren_start);
+                let paren = paren.trim();
+                let paren_content = paren.trim_start_matches('（').trim_end_matches('）').trim();
+                (
+                    main.trim(),
+                    if paren_content.is_empty() {
+                        None
+                    } else {
+                        Some(paren_content.to_string())
+                    },
+                )
+            } else if let Some(paren_start) = text.find('(') {
+                let (main, paren) = text.split_at(paren_start);
+                let paren = paren.trim();
+                let paren_content = paren.trim_start_matches('(').trim_end_matches(')').trim();
+                (
+                    main.trim(),
+                    if paren_content.is_empty() {
+                        None
+                    } else {
+                        Some(paren_content.to_string())
+                    },
+                )
+            } else {
+                (text, None)
+            };
 
-                            // 同步导演轮次
-                            if dio_core::session::position::is_communicative(health) {
-                                director.add_character(target.clone());
-                            } else {
-                                director.remove_character(&target);
-                            }
+            // 解析 main_part: <角色ID> <状态>
+            let parts: Vec<&str> = main_part.splitn(3, ' ').collect();
+            if parts.len() >= 2 {
+                let target_id_str = parts[0];
+                let status_str = parts[1].to_lowercase();
 
-                            writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
-                                .map_err(io_failed)?;
+                // 解析状态
+                let health = match &*status_str {
+                    "正常" | "normal" => HealthStatus::Normal,
+                    "受伤" | "injured" => HealthStatus::Injured,
+                    "昏迷" | "unconscious" => HealthStatus::Unconscious,
+                    "死亡" | "dead" => HealthStatus::Dead,
+                    "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
+                    "缺席" | "absent" => HealthStatus::Absent,
+                    _ => {
+                        writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
+                            .map_err(io_failed)?;
+                        continue;
+                    }
+                };
 
-                            // 如果有注入文本，作为用户输入送入 Chat LLM
-                            if let Some(inject) = inject_text {
-                                writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
-                            }
+                // 查找角色：必须用 ID
+                if let Ok(target) = CharacterId::try_new(target_id_str) {
+                    // 检查角色是否存在
+                    let found = characters.iter().any(|(id, _, _, _)| id == &target);
+                    if found {
+                        // 修改状态
+                        kernel.set_health(&target, health).map_err(|e| {
+                            AppError::Turn(format!("cannot set health for {target}: {e}"))
+                        })?;
+
+                        // ⭐ 持久化到 DB
+                        if let Err(e) = repo.save_character_state(
+                            &resolved.session,
+                            &target,
+                            None,
+                            Some(health),
+                        ) {
+                            eprintln!("⚠ 无法持久化状态到数据库: {e}");
+                        }
+
+                        // 同步导演轮次
+                        if dio_core::session::position::is_communicative(health) {
+                            director.add_character(target.clone());
                         } else {
-                            writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str)
-                                .map_err(io_failed)?;
+                            director.remove_character(&target);
+                        }
+
+                        writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
+                            .map_err(io_failed)?;
+
+                        // 如果有注入文本，作为用户输入送入 Chat LLM
+                        if let Some(inject) = inject_text {
+                            writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
                         }
                     } else {
-                        writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)")
+                        writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str)
                             .map_err(io_failed)?;
                     }
                 } else {
-                    writeln!(out, "⚠ 用法: /set <角色ID> <状态> （可选对话文本）")
-                        .map_err(io_failed)?;
-                    writeln!(out, "  示例: /set char_00000101 injured （一刀捅向他）")
-                        .map_err(io_failed)?;
-                    writeln!(out, "  提示: 用 /status 查看角色 ID").map_err(io_failed)?;
+                    writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
                 }
-                continue;
+            } else {
+                writeln!(out, "⚠ 用法: /set <角色ID> <状态> （可选对话文本）")
+                    .map_err(io_failed)?;
+                writeln!(out, "  示例: /set char_00000101 injured （一刀捅向他）")
+                    .map_err(io_failed)?;
+                writeln!(out, "  提示: 用 /status 查看角色 ID").map_err(io_failed)?;
             }
+            continue;
         }
 
-        // ⭐ Phase 9: 地图变更审批命令（仅多角色模式）
-        if characters.len() != 1 && said == "/pending" {
+        // ⭐ 地图变更审批命令 — 单角色也是多角色特例，命令统一可用
+        if said == "/pending" {
             let pending = repo
                 .list_pending_map_changes()
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
@@ -1564,7 +1558,7 @@ where
             continue;
         }
 
-        if characters.len() != 1 && said == "/approve" {
+        if said == "/approve" {
             // Always show the usage; hint at /pending if there are any.
             writeln!(out, "用法: /approve <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
@@ -1600,7 +1594,7 @@ where
             continue;
         }
 
-        if characters.len() != 1 && said == "/reject" {
+        if said == "/reject" {
             writeln!(out, "用法: /reject <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
                 .list_pending_map_changes()
