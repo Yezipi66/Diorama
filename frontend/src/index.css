@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #1a1a2e;
+  --bg-card: #16213e;
+  --bg-hover: #0f3460;
+  --fg: #e0e0e0;
+  --fg-muted: #8892b0;
+  --accent: #64ffda;
+  --accent-dim: #4a9b8e;
+  --border: #2a2a4a;
+  --error: #ff6b6b;
+  --warning: #ffd93d;
+  --success: #6bcb77;
+  --idle: #8892b0;
+  --working: #4da6ff;
+  --degraded: #ffd93d;
+  --inactive: #3a3a5a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow: hidden;
+  height: 100vh;
+}
+
+#root {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--bg-hover);
+}
+
+/* Message styling */
+.message-role {
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 2px;
+}
+
+.message-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.message-text .italic {
+  color: var(--fg-muted);
+  font-style: italic;
+}
+
+.message-text .bracket {
+  color: var(--accent-dim);
+}
