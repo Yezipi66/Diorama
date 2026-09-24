@@ -306,10 +306,11 @@ pub fn apply_state_changes(
                 }
             }
             StateChange::MutateCard { .. } => {
+                // ⭐ SceneEvent 不写入 DB，也不计入 applied
                 eprintln!("card mutation deferred: not yet implemented");
             }
             StateChange::SceneEvent { .. } => {
-                applied += 1;
+                // ⭐ SceneEvent 不写入 DB，也不计入 applied（无持久化语义）
             }
         }
     }
