@@ -1368,7 +1368,13 @@ where
                     "{} ({}) | 位置: {} | 状态: {}",
                     card.core.name,
                     id,
-                    pos.map(|p| format!("{}:{}:{}", p.realm, p.zone, p.scene))
+                    pos.map(|p| {
+                        let base = format!("{}:{}:{}", p.realm, p.zone, p.scene);
+                        match &p.detail {
+                            Some(d) => format!("{}:{}", base, d.as_str()),
+                            None => base,
+                        }
+                    })
                         .unwrap_or_else(|| "未知".into()),
                     health
                         .map(|h| h.to_string())
@@ -1665,7 +1671,7 @@ where
 
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
-        user_turn_count += 1;
+        // ⭐ 轮次计数移到内层循环中（首个角色完整回复后）
         // (write gate flag is born here, false for each new turn)
         #[allow(unused_assignments)]
         let mut write_triggered_this_turn = false;
@@ -1737,10 +1743,17 @@ where
 
         // BUGFIX-StateLLM: 移到内层循环结束后提交
 
-        // ⭐ Inner director loop: multiple characters can respond per user input
-        //    Architecture: User input → Director → Chat LLM → Director → Chat LLM → ... → back to user
+        let user_turn = NewTurn::new(
+            resolved.session.clone(),
+            args.user.clone(),
+            SourceType::UserMessage,
+            said,
+        )
+        .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+
         let initial_mentions = parse_mentions(said);
         let mut mentions = initial_mentions;
+        let mut round_counted = false;
         loop {
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
@@ -1928,16 +1941,6 @@ where
             } else {
                 history
             };
-
-            let mut user_turn = Some(
-                NewTurn::new(
-                    resolved.session.clone(),
-                    args.user.clone(),
-                    SourceType::UserMessage,
-                    said,
-                )
-                .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?,
-            );
 
             let inputs = turn_inputs(&card, said, &history)?;
 
@@ -2127,12 +2130,7 @@ where
                 writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
             }
 
-            // BUGFIX-UserTurn: 用户输入只写一次（take() 后 Option 变 None）
-            if let Some(ut) = user_turn.take() {
-                repo.append_turn(ut)
-                    .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
-                recorded += 1;
-            }
+
 
             let character_turn = NewTurn::new(
                 resolved.session.clone(),
@@ -2158,6 +2156,12 @@ where
             // ⭐ Phase 2: Track participation for dual-trigger write
             interaction_count += 1;
             participating.insert(target_character.clone());
+
+            // ⭐ 首个角色完整回复后，轮次 +1 并锁死
+            if !round_counted {
+                user_turn_count += 1;
+                round_counted = true;
+            }
 
             // ⭐ Dual-trigger: every 5 user rounds OR every 20 interactions
             // Guard with `write_triggered_this_turn` so the 5-round condition
@@ -2309,7 +2313,12 @@ where
             }
         } // end inner director loop
 
-        // BUGFIX-StateLLM: 必须在角色回复落库后再提交，否则后台任务读不到新对话
+        // ⭐ BUGFIX-UserTurn: 用户输入只写一次（移到内层循环结束后）
+        repo.append_turn(user_turn)
+            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+        recorded += 1;
+
+        // ⭐ BUGFIX-StateLLM: 必须在角色回复落库后再提交，否则后台任务读不到新对话
         if let Some(ref mut queue) = bg_queue {
             let triggers = crate::state_llm::extract_state_triggers(said);
             if !triggers.is_empty() {
@@ -2330,6 +2339,64 @@ where
                 writeln!(out, "…世界正在变化...").map_err(io_failed)?;
             }
         };
+
+        // ⭐ 退出前 drain 后台任务（防止任务丢失）
+        if let Some(runner) = bg_runner.as_ref() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match runner.recv_timeout(remaining.min(std::time::Duration::from_millis(100))) {
+                    Ok(outcome) => {
+                        match &outcome {
+                            crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
+                                match result {
+                                    Extracted::Committed { promoted, .. } => {
+                                        writeln!(out, "…{character} 记住了 {promoted} 条（尾扫）")
+                                            .map_err(io_failed)?;
+                                    }
+                                    Extracted::Declined(why) => {
+                                        writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）（尾扫）")
+                                            .map_err(io_failed)?;
+                                    }
+                                    Extracted::NotDue | Extracted::Stale => {}
+                                    other => {
+                                        writeln!(out, "…{character} 回想: {other:?}（尾扫）").map_err(io_failed)?;
+                                    }
+                                }
+                            }
+                            crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                                writeln!(out, "…{character} 记忆提取失败（尾扫）: {error}")
+                                    .map_err(io_failed)?;
+                            }
+                            crate::bg_jobs::BgJobOutcome::StateEvaluated { changes } => {
+                                if !changes.is_empty() {
+                                    let applied = crate::state_llm::apply_state_changes(
+                                        &mut kernel,
+                                        &mut repo,
+                                        changes.clone(),
+                                    )
+                                    .unwrap_or(0);
+                                    if applied > 0 {
+                                        writeln!(out, "（世界变化了：{applied} 项状态已更新）（尾扫）")
+                                            .map_err(io_failed)?;
+                                    }
+                                }
+                            }
+                            crate::bg_jobs::BgJobOutcome::StateTrouble { error } => {
+                                writeln!(out, "…世界变化检测失败（尾扫）: {error}")
+                                    .map_err(io_failed)?;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
     };
 
     match leaving {
