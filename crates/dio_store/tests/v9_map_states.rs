@@ -1,0 +1,306 @@
+mod common;
+
+use dio_core::session::{CharacterId, SessionId};
+use dio_store::SqliteCharacterMemoryRepository;
+
+fn open(path: &std::path::Path) -> SqliteCharacterMemoryRepository {
+    SqliteCharacterMemoryRepository::open(path).unwrap()
+}
+
+fn raw_conn(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).unwrap()
+}
+
+fn table_count(conn: &rusqlite::Connection, table: &str) -> i64 {
+    conn.query_row(
+        &format!("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{table}'"),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn session_id() -> SessionId {
+    SessionId::new("s1")
+}
+
+fn char_id() -> CharacterId {
+    CharacterId::new("char_00000001")
+}
+
+#[test]
+fn fresh_database_carries_all_tables_through_v9() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+
+    let repo = open(&path);
+    repo.save_character_state(
+        &session_id(),
+        &char_id(),
+        None,
+        Some(dio_core::session::position::HealthStatus::Normal),
+    )
+    .unwrap();
+
+    let conn = raw_conn(&path);
+
+    // All prior tables still exist.
+    assert_eq!(table_count(&conn, "id_counters"), 1);
+    assert_eq!(table_count(&conn, "memories"), 1);
+    assert_eq!(table_count(&conn, "revisions"), 1);
+    assert_eq!(table_count(&conn, "turns"), 1);
+    assert_eq!(table_count(&conn, "marked_memories"), 1);
+    assert_eq!(table_count(&conn, "state_history"), 1);
+    assert_eq!(table_count(&conn, "character_states"), 1);
+
+    // New v9 tables exist.
+    assert_eq!(table_count(&conn, "map_states"), 1);
+    assert_eq!(table_count(&conn, "pending_map_changes"), 1);
+}
+
+#[test]
+fn v8_to_v9_upgrade_path_preserves_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+
+    // Create a v8 database using cumulative schema up to v8, then stamp version.
+    {
+        let conn = raw_conn(&path);
+        conn.execute_batch(SCHEMA_V8_CUMULATIVE).unwrap();
+        conn.pragma_update(None, "user_version", 8).unwrap();
+        conn.execute(
+            "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, updated_at)
+             VALUES ('s1', 'c1', 'Normal', 'realm', 'zone', 'scene', '', '0')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO marked_memories (session, character, body, reason, turn_seq, created_at, consumed)
+             VALUES ('s1', 'c1', 'body', 'reason', 1, '0', 0)",
+            [],
+        ).unwrap();
+    }
+
+    // Open via repo: should migrate to v9.
+    let repo = open(&path);
+    let conn = raw_conn(&path);
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+
+    // v8 data preserved.
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM marked_memories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // v9 tables exist.
+    assert_eq!(table_count(&conn, "map_states"), 1);
+    assert_eq!(table_count(&conn, "pending_map_changes"), 1);
+
+    // Can use v9 API.
+    repo.insert_map_state(1, "map_test", None, "Test Realm", None, "test")
+        .unwrap();
+    let state = repo.load_map_state("map_test").unwrap().unwrap();
+    assert_eq!(state.name, "Test Realm");
+    assert_eq!(state.layer, 1);
+}
+
+/// Cumulative schema up to v8 (idempotent: safe to re-run).
+const SCHEMA_V8_CUMULATIVE: &str = r#"
+CREATE TABLE IF NOT EXISTS id_counters (
+    kind TEXT NOT NULL PRIMARY KEY,
+    value INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    character TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'committed',
+    head_revision INTEGER,
+    scope TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(session, character);
+
+CREATE TABLE IF NOT EXISTS revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory INTEGER NOT NULL,
+    content_body TEXT NOT NULL,
+    content_categories TEXT NOT NULL DEFAULT '',
+    subject_ref TEXT NOT NULL DEFAULT '',
+    source_kind TEXT NOT NULL DEFAULT '',
+    source_scope TEXT NOT NULL DEFAULT '',
+    written_at TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_revisions_memory ON revisions(memory);
+
+CREATE TABLE IF NOT EXISTS turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    text TEXT NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session);
+
+CREATE TABLE IF NOT EXISTS marked_memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    character TEXT NOT NULL,
+    body TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    turn_seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_marked_scope ON marked_memories(session, character, consumed);
+
+CREATE TABLE IF NOT EXISTS state_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session TEXT NOT NULL,
+    character TEXT NOT NULL,
+    health TEXT NOT NULL,
+    realm TEXT NOT NULL,
+    zone TEXT NOT NULL,
+    scene TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    changed_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_state_history_scope ON state_history(session, character);
+
+CREATE TABLE IF NOT EXISTS character_states (
+    session TEXT NOT NULL,
+    character TEXT NOT NULL,
+    health TEXT NOT NULL DEFAULT 'Normal',
+    realm TEXT NOT NULL DEFAULT '',
+    zone TEXT NOT NULL DEFAULT '',
+    scene TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (session, character)
+) STRICT;
+"#;
+
+#[test]
+fn insert_and_load_map_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let repo = open(&path);
+
+    // Insert hierarchy.
+    repo.insert_map_state(1, "realm_1", None, "江湖", Some("广阔天地"), "tmpl")
+        .unwrap();
+    repo.insert_map_state(2, "zone_1", Some("realm_1"), "长安", Some("都城"), "tmpl")
+        .unwrap();
+    repo.insert_map_state(3, "scene_1", Some("zone_1"), "酒馆", None, "tmpl")
+        .unwrap();
+
+    // Load by id.
+    let realm = repo.load_map_state("realm_1").unwrap().unwrap();
+    assert_eq!(realm.name, "江湖");
+    assert_eq!(realm.layer, 1);
+
+    // List children.
+    let zones = repo.list_map_children("realm_1").unwrap();
+    assert_eq!(zones.len(), 1);
+    assert_eq!(zones[0].name, "长安");
+
+    let scenes = repo.list_map_children("zone_1").unwrap();
+    assert_eq!(scenes.len(), 1);
+    assert_eq!(scenes[0].name, "酒馆");
+
+    // List by layer.
+    let all_realms = repo.list_map_by_layer(1).unwrap();
+    assert_eq!(all_realms.len(), 1);
+
+    // Non-existent.
+    assert!(repo.load_map_state("nonexistent").unwrap().is_none());
+}
+
+#[test]
+fn seal_map_state_soft_deletes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let repo = open(&path);
+
+    repo.insert_map_state(1, "realm_x", None, "X", None, "tmpl")
+        .unwrap();
+    repo.seal_map_state("realm_x").unwrap();
+
+    // Still loadable, but status changes.
+    let state = repo.load_map_state("realm_x").unwrap().unwrap();
+    assert_eq!(state.status, "sealed");
+
+    // list_map_by_layer only returns active.
+    let active = repo.list_map_by_layer(1).unwrap();
+    assert!(active.is_empty());
+}
+
+#[test]
+fn pending_map_change_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let repo = open(&path);
+
+    // Propose a zone.
+    let id = repo
+        .add_pending_map_change(2, "add", Some("realm_1"), "洛阳", Some("第二主城"))
+        .unwrap();
+    assert!(id > 0);
+
+    // List pending.
+    let pending = repo.list_pending_map_changes().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].name, "洛阳");
+    assert_eq!(pending[0].reason, "第二主城");
+
+    // Latest.
+    let latest = repo.latest_pending_change().unwrap().unwrap();
+    assert_eq!(latest.id, id);
+
+    // Approve.
+    repo.approve_pending_change(id).unwrap();
+
+    // No longer pending.
+    assert!(repo.list_pending_map_changes().unwrap().is_empty());
+
+    // Map state exists.
+    let state = repo.load_map_state("map_00000001").unwrap().unwrap();
+    assert_eq!(state.name, "洛阳");
+    assert_eq!(state.parent_id, "realm_1");
+    assert_eq!(state.source, "state_llm");
+}
+
+#[test]
+fn reject_pending_change_deletes_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let repo = open(&path);
+
+    let id = repo
+        .add_pending_map_change(2, "add", Some("realm_1"), "X", None)
+        .unwrap();
+
+    repo.reject_pending_change(id).unwrap();
+
+    assert!(repo.list_pending_map_changes().unwrap().is_empty());
+    assert!(repo.latest_pending_change().unwrap().is_none());
+}
+
+#[test]
+fn idempotent_insert() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let repo = open(&path);
+
+    repo.insert_map_state(1, "realm_y", None, "Y", None, "tmpl")
+        .unwrap();
+    repo.insert_map_state(1, "realm_y", None, "Y-renamed", None, "tmpl")
+        .unwrap(); // conflict, no-op
+
+    let state = repo.load_map_state("realm_y").unwrap().unwrap();
+    assert_eq!(state.name, "Y"); // original name preserved
+}

@@ -49,3 +49,4 @@ scripts/bench/subject-ref/report.md
 .step*-backup/
 test_artifacts
 config/diorama/keys.toml
+diorama-ui/

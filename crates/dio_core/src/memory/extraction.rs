@@ -91,6 +91,7 @@ use super::error::{MemoryError, MemoryResult};
 use super::ids::{MemoryProposalId, RecorderBatchId};
 use super::proposal::NewProposal;
 use super::scope::CharacterMemoryScope;
+use crate::session::position::CharacterPosition;
 use crate::session::CharacterId;
 use crate::transcript::TurnRecord;
 
@@ -226,17 +227,44 @@ pub fn arrears(turns: &[TurnRecord], watermark: Option<TurnSeq>) -> ExtractionAr
 
 /// Which of `turns` `character` is allowed to have extracted into their memory.
 ///
-/// ⚠ **Today: all of them**, and that is not the same as "all of them is
-/// right". See the module header — nothing on disk records who was present, so
-/// there is nothing to filter on, and inventing a filter from the speaker
-/// column would be a guess dressed as a rule.
+/// ⭐ **Character-perspective filtering (feat/llm-tools Phase 1).** A memory is
+/// what the character experienced, not what happened: turns spoken in another
+/// scene are filtered out, user turns are always visible (the user is the
+/// narrator's voice every character can hear), and turns whose speaker has no
+/// recorded position are visible **fail-open** — an absent position means "we
+/// don't know", not "definitely elsewhere", and single-character sessions
+/// (which never write `character_states`) must keep their old behaviour of
+/// seeing everything.
+///
+/// ⚠ **Known approximation**: `TurnRecord` carries no per-turn position
+/// snapshot, so the filter uses the *current* positions of the speakers. A
+/// character who moves and is then extracted will have older turns re-judged
+/// against the new position. The honest fix is a position column on the turn
+/// (or a position-history table); this is deliberately not invented here —
+/// see `docs/active/LLM_TOOLS_STATUS.md` (known limitations).
 ///
 /// It is a function rather than the caller simply not filtering, because a
-/// function is a place the compiler can point at. When `turns` grows an
-/// audience, this body changes and every caller inherits the fix; with no
-/// function there would be nothing to find.
-pub fn visible_turns<'a>(_character: &CharacterId, turns: &'a [TurnRecord]) -> Vec<&'a TurnRecord> {
-    turns.iter().collect()
+/// function is a place the compiler can point at.
+pub fn visible_turns<'a>(
+    character: &CharacterId,
+    turns: &'a [TurnRecord],
+    positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
+) -> Vec<&'a TurnRecord> {
+    let observer_pos = positions.get(character);
+    turns
+        .iter()
+        .filter(|t| {
+            // The user's voice is the scene's narration: always audible.
+            if t.speaker.is_user() {
+                return true;
+            }
+            // No position recorded for the speaker → fail-open (see above).
+            let (Some(observer), Some(speaker)) = (observer_pos, positions.get(&t.speaker)) else {
+                return true;
+            };
+            speaker.shares_scene(observer)
+        })
+        .collect()
 }
 
 /// One extraction pass, offered to the repository as a single unit.

@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::character_card::{CharacterCard, CharacterCore, ColdStart, ExpiryPolicy};
 use crate::scope::{CharacterCoreMinimal, CharacterScope, ColdStartProjection};
+use crate::session::HealthStatus;
 
 /// Live manual-lifecycle state — meaningful **only** under the `Manual` mode
 /// ([`ColdStartRuntime::Manual`]).
@@ -180,18 +181,32 @@ pub struct ProjectionOutput {
 /// context, so each segment must be self-identifying.
 #[must_use]
 #[allow(clippy::vec_init_then_push)] // fixed label list; readability over vec! macro
-pub fn core_summary(core: &CharacterCore) -> String {
+pub fn core_summary(core: &CharacterCore, visibility_depth: u32) -> String {
+    core_summary_with_health(core, visibility_depth, None)
+}
+
+/// Render core summary with optional health override (D0 — always visible).
+/// When `health` is provided, it is shown regardless of visibility_depth.
+pub fn core_summary_with_health(
+    core: &CharacterCore,
+    visibility_depth: u32,
+    health: Option<&HealthStatus>,
+) -> String {
     let mut lines = Vec::new();
     lines.push(format!("Name: {}", core.name));
     lines.push(format!("Species: {}", core.species));
     lines.push(format!("Identity: {}", core.core_identity));
-    if !core.core_personality.is_empty() {
+    // ⭐ HealthStatus is D0 — always visible (may be feigned via MCP对抗 later)
+    if let Some(h) = health {
+        lines.push(format!("Health: {}", h));
+    }
+    if visibility_depth >= 1 && !core.core_personality.is_empty() {
         lines.push(format!("Personality: {}", core.core_personality.join(", ")));
     }
-    if !core.core_principles.is_empty() {
+    if visibility_depth >= 2 && !core.core_principles.is_empty() {
         lines.push(format!("Principles: {}", core.core_principles.join(", ")));
     }
-    if !core.role_anchors.is_empty() {
+    if visibility_depth >= 2 && !core.role_anchors.is_empty() {
         lines.push(format!("Role anchors: {}", core.role_anchors.join(", ")));
     }
     lines.join("\n")
@@ -346,10 +361,32 @@ fn unresolved_message(reason: UnresolvedReason) -> String {
 /// - `character_state` / `perception` stay `None` and `character_memory_candidates`
 ///   stays empty (their truth lives off-card; not B4, JI-8).
 #[must_use]
-pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> ProjectionOutput {
+pub fn project_character_with_depth(
+    card: &CharacterCard,
+    runtime: &ColdStartRuntime,
+    visibility_depth: u32,
+) -> ProjectionOutput {
+    project_character_full(card, runtime, visibility_depth, None)
+}
+
+pub fn project_character_with_depth_and_health(
+    card: &CharacterCard,
+    runtime: &ColdStartRuntime,
+    visibility_depth: u32,
+    health: Option<&HealthStatus>,
+) -> ProjectionOutput {
+    project_character_full(card, runtime, visibility_depth, health)
+}
+
+fn project_character_full(
+    card: &CharacterCard,
+    runtime: &ColdStartRuntime,
+    visibility_depth: u32,
+    health: Option<&HealthStatus>,
+) -> ProjectionOutput {
     let character_core = Annotated::new(
         CharacterCoreMinimal {
-            summary: core_summary(&card.core),
+            summary: core_summary_with_health(&card.core, visibility_depth, health),
         },
         Priority::HeadP2,
         Compressibility::Low,
@@ -360,8 +397,6 @@ pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> Pr
         Some(cold) => match evaluate_cold_start(cold, runtime) {
             ColdStartDecision::Include => {
                 let text = render_cold_start_text(cold);
-                // Include already implies non-empty (layer 5), but stay defensive:
-                // never emit an empty projection.
                 if text.is_empty() {
                     None
                 } else {
@@ -392,6 +427,11 @@ pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> Pr
     };
 
     ProjectionOutput { scope, diagnostics }
+}
+
+#[must_use]
+pub fn project_character(card: &CharacterCard, runtime: &ColdStartRuntime) -> ProjectionOutput {
+    project_character_with_depth(card, runtime, 2)
 }
 
 #[cfg(test)]
@@ -469,7 +509,7 @@ mod tests {
 
     #[test]
     fn core_summary_is_labelled_and_ordered() {
-        let s = core_summary(&core());
+        let s = core_summary(&core(), 2);
         assert_eq!(
             s,
             "Name: Aya\n\
@@ -483,7 +523,7 @@ mod tests {
 
     #[test]
     fn core_summary_skips_empty_vec_fields() {
-        let s = core_summary(&core_minimal());
+        let s = core_summary(&core_minimal(), 0);
         assert_eq!(
             s,
             "Name: Kette\nSpecies: construct\nIdentity: A caretaker automaton."
@@ -495,7 +535,7 @@ mod tests {
 
     #[test]
     fn core_summary_is_deterministic() {
-        assert_eq!(core_summary(&core()), core_summary(&core()));
+        assert_eq!(core_summary(&core(), 2), core_summary(&core(), 2));
     }
 
     #[test]
@@ -620,6 +660,7 @@ mod tests {
         let mut binding = CharacterBinding::new(
             crate::session::CharacterId::new("char_00000001"),
             LifecycleMode::OnFirstRelationshipMemory,
+            crate::session::position::CharacterPosition::new("realm", "zone", "scene"),
         );
         // Initially: no relationship memory formed.
         assert_eq!(
@@ -715,7 +756,10 @@ mod tests {
             out.scope.character_core.compressibility,
             Compressibility::Low
         );
-        assert_eq!(out.scope.character_core.node.summary, core_summary(&core()));
+        assert_eq!(
+            out.scope.character_core.node.summary,
+            core_summary(&core(), 2)
+        );
         let projected = out.scope.cold_start_projection;
         let cs = projected.expect("cold start included");
         assert_eq!(cs.source, crate::scope::ColdStartSource::CharacterCard);
@@ -745,7 +789,10 @@ mod tests {
         let out = project_character(&c, &ColdStartRuntime::Custom);
         assert!(out.scope.cold_start_projection.is_none());
         // Rest of the scope still projected.
-        assert_eq!(out.scope.character_core.node.summary, core_summary(&core()));
+        assert_eq!(
+            out.scope.character_core.node.summary,
+            core_summary(&core(), 2)
+        );
         assert_eq!(out.diagnostics.len(), 1);
         let d = &out.diagnostics[0];
         assert_eq!(d.subject, DiagnosticSubject::ColdStart);

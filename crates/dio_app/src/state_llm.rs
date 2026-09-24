@@ -1,0 +1,525 @@
+//! State LLM: manages dynamic state changes for characters and world.
+//!
+//! Architecture: Event-driven, asynchronous, per-character perspective.
+//!
+//! ```text
+//! User input / Character response
+//!     ↓
+//! Keyword extraction (triggers) ──→ State LLM (background thread)
+//!                                        ↓
+//!                                   Per-character perspective
+//!                                        ↓
+//!                                   Channel ──→ Kernel (apply)
+//! ```
+//!
+//! Key design:
+//! - Non-blocking: evaluation runs in background thread
+//! - Per-character: each character sees only what they could witness (Witness Log)
+//! - Event-driven: keywords, MCP/harness signals, round-based polling
+//! - Circuit breaker: dead endpoints don't block the conversation
+//! - Independent switches: each module can be enabled/disabled via config
+
+use std::collections::HashSet;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use dio_core::character_card::CharacterCard;
+use dio_core::session::position::HealthStatus;
+use dio_core::session::CharacterId;
+
+/// A state change proposal from the state LLM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StateChange {
+    /// Health transition (Normal → Injured, etc.)
+    SetHealth {
+        /// Who the change applies to.
+        character: CharacterId,
+        /// The new health status.
+        health: HealthStatus,
+    },
+    /// Position change (moving through the world)
+    SetPosition {
+        /// Who moved.
+        character: CharacterId,
+        /// L1 realm.
+        realm: String,
+        /// L2 zone.
+        zone: String,
+        /// L3 scene.
+        scene: String,
+        /// L4 free-form detail, if any.
+        detail: Option<String>,
+    },
+    /// Character card mutation (rare, significant events)
+    MutateCard {
+        /// Whose card changes.
+        character: CharacterId,
+        /// Which field.
+        field: CardField,
+        /// The new value.
+        value: String,
+    },
+    /// Scene-level event affecting all present characters
+    SceneEvent {
+        /// What happened, in one line.
+        description: String,
+        /// Everyone affected.
+        affected: Vec<CharacterId>,
+    },
+}
+
+/// Fields on a character card that the state LLM can mutate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardField {
+    /// The personality list.
+    CorePersonality,
+    /// The current situation blurb.
+    CurrentSituation,
+    /// What they are wearing.
+    Outfit,
+    /// Any named extension field.
+    Custom(String),
+}
+
+impl std::fmt::Display for CardField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CardField::CorePersonality => write!(f, "core_personality"),
+            CardField::CurrentSituation => write!(f, "current_situation"),
+            CardField::Outfit => write!(f, "outfit"),
+            CardField::Custom(s) => write!(f, "{}", s),
+        }
+    }
+}
+
+/// Trigger that initiates a state evaluation pass.
+#[derive(Debug, Clone)]
+pub enum StateTrigger {
+    /// User input contains state-changing keywords
+    /// A health/position keyword appeared in the conversation.
+    KeywordTrigger {
+        /// The keyword that fired.
+        keyword: String,
+    },
+    /// Round-based polling (fallback)
+    RoundTrigger {
+        /// Which round tripped it.
+        round_number: u32,
+    },
+    /// MCP/harness signal (future extension)
+    HarnessSignal {
+        /// The signal payload.
+        signal: HarnessSignal,
+    },
+    /// Manual trigger from CLI
+    ManualTrigger {
+        /// Who the manual evaluation is about.
+        character: CharacterId,
+    },
+}
+
+/// Signal from MCP/harness 在场感知 system.
+#[derive(Debug, Clone)]
+pub enum HarnessSignal {
+    /// One character physically acted on another.
+    PhysicalInteraction {
+        /// Who acted.
+        subject: String,
+        /// On whom.
+        object: String,
+        /// What they did.
+        action: String,
+    },
+    /// Something about the environment changed.
+    EnvironmentChange {
+        /// L1 realm.
+        realm: String,
+        /// L2 zone.
+        zone: String,
+        /// What changed.
+        parameter: String,
+        /// To what.
+        value: String,
+    },
+}
+
+/// Errors that can occur during state evaluation.
+#[derive(Debug, Clone)]
+pub enum StateError {
+    /// The model call itself failed (transport, timeout).
+    LlmFailed(String),
+    /// The model answered something we cannot parse.
+    InvalidResponse(String),
+    /// The parsed change is not applicable.
+    InvalidChange(String),
+}
+
+impl std::fmt::Display for StateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StateError::LlmFailed(msg) => write!(f, "state LLM call failed: {}", msg),
+            StateError::InvalidResponse(msg) => write!(f, "invalid state change: {}", msg),
+            StateError::InvalidChange(msg) => write!(f, "rejected: {}", msg),
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+/// The state LLM trait — decides when world/character state evolves.
+pub trait StateLlm: Send + Sync {
+    /// Evaluate current conversation context from ONE character's perspective.
+    ///
+    /// `observer` is the character whose perspective we're evaluating from.
+    /// Returns empty vec when nothing needs to change.
+    fn evaluate_state(
+        &self,
+        observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+    ) -> Result<Vec<StateChange>, StateError>;
+
+    /// ⭐ feat/llm-tools Phase 6: evaluate with a chat-LLM proposal attached.
+    ///
+    /// The chat LLM may propose a state change through its tool; the state LLM
+    /// — the god's-eye judge — scans the transcript for evidence and only
+    /// applies what the conversation supports. The default implementation
+    /// ignores the proposal, so existing implementations (and tests) keep
+    /// their behaviour.
+    fn evaluate_state_with_proposal(
+        &self,
+        observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+        _proposal: &StateProposal,
+    ) -> Result<Vec<StateChange>, StateError> {
+        self.evaluate_state(observer, characters, visible_turns)
+    }
+
+    /// Confirm or reject a proposed state change (two-phase commit).
+    fn confirm_state_change(&self, change: &StateChange) -> Result<bool, StateError>;
+}
+
+/// A chat-LLM state proposal, as it travels from the chat tool to the state LLM.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StateProposal {
+    /// Who the proposal is about.
+    pub target: String,
+    /// The proposed health value (already validated to the six-value enum).
+    pub status: String,
+    /// Why the chat LLM thinks it should apply.
+    pub reason: String,
+}
+
+/// Stub state LLM that proposes no changes.
+pub struct StubStateLlm;
+
+impl StateLlm for StubStateLlm {
+    fn evaluate_state(
+        &self,
+        _observer: &CharacterId,
+        _characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        _visible_turns: &[String],
+    ) -> Result<Vec<StateChange>, StateError> {
+        Ok(Vec::new())
+    }
+
+    fn confirm_state_change(&self, _change: &StateChange) -> Result<bool, StateError> {
+        Ok(false)
+    }
+}
+
+/// Apply a batch of state changes to the kernel.
+pub fn apply_state_changes(
+    kernel: &mut dio_core::session::SessionKernel,
+    repo: &mut dio_store::sqlite::SqliteCharacterMemoryRepository,
+    changes: Vec<StateChange>,
+) -> Result<usize, String> {
+    let mut applied = 0;
+
+    for change in changes {
+        match change {
+            StateChange::SetHealth { character, health } => {
+                match kernel.set_health(&character, health) {
+                    Ok(()) => {
+                        // ⭐ Persist to DB so state survives restart
+                        if let Err(e) =
+                            repo.save_character_state(kernel.id(), &character, None, Some(health))
+                        {
+                            eprintln!("⚠ failed to persist health state: {e}");
+                        }
+                        // ⭐ feat/llm-tools Phase 6: append-only audit trail.
+                        if let Ok(pos) = kernel.position(&character) {
+                            if let Err(e) = repo.append_state_history(
+                                kernel.id(),
+                                &character,
+                                health,
+                                &pos,
+                                "state_llm 判定",
+                            ) {
+                                eprintln!("⚠ failed to append state history: {e}");
+                            }
+                        }
+                        applied += 1;
+                    }
+                    Err(e) => eprintln!("skip health change for {character}: {e}"),
+                }
+            }
+            StateChange::SetPosition {
+                character,
+                realm,
+                zone,
+                scene,
+                detail,
+            } => {
+                let pos =
+                    dio_core::session::position::CharacterPosition::new(&realm, &zone, &scene);
+                let pos = if let Some(d) = detail {
+                    pos.with_detail(d)
+                } else {
+                    pos
+                };
+                match kernel.set_position(&character, pos.clone()) {
+                    Ok(()) => {
+                        // ⭐ Persist to DB so state survives restart
+                        if let Err(e) =
+                            repo.save_character_state(kernel.id(), &character, Some(&pos), None)
+                        {
+                            eprintln!("⚠ failed to persist position state: {e}");
+                        }
+                        // ⭐ feat/llm-tools Phase 6: append-only audit trail.
+                        if let Ok(health) = kernel.health(&character) {
+                            if let Err(e) = repo.append_state_history(
+                                kernel.id(),
+                                &character,
+                                health,
+                                &pos,
+                                "state_llm 判定（位置）",
+                            ) {
+                                eprintln!("⚠ failed to append state history: {e}");
+                            }
+                        }
+                        applied += 1;
+                    }
+                    Err(e) => eprintln!("skip position change for {character}: {e}"),
+                }
+            }
+            StateChange::MutateCard { .. } => {
+                eprintln!("card mutation deferred: not yet implemented");
+            }
+            StateChange::SceneEvent { .. } => {
+                applied += 1;
+            }
+        }
+    }
+
+    Ok(applied)
+}
+
+/// Message sent to the state evaluation thread.
+#[derive(Debug)]
+pub struct StateEvalRequest {
+    /// What caused this evaluation.
+    pub trigger: StateTrigger,
+    /// The cast with current health and position strings.
+    pub characters: Vec<(CharacterId, CharacterCard, HealthStatus, String)>,
+    /// Per-character visible turns (legacy shape; the HTTP path re-reads).
+    pub visible_turns: Vec<(CharacterId, Vec<String>)>,
+    /// Where the verdict is sent back.
+    pub response_tx: Sender<Vec<StateChange>>,
+}
+
+/// Background state evaluator — runs in a separate thread, receives triggers
+/// via channel, evaluates state per-character, sends results back.
+pub struct StateEvalWorker {
+    request_tx: Option<Sender<StateEvalRequest>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl StateEvalWorker {
+    /// Spawn a new background state evaluation worker.
+    pub fn spawn(state_llm: Box<dyn StateLlm>) -> Self {
+        let state_arc: Arc<dyn StateLlm> = Arc::from(state_llm);
+        let (request_tx, request_rx): (Sender<StateEvalRequest>, Receiver<StateEvalRequest>) =
+            channel();
+
+        let handle = std::thread::spawn(move || {
+            while let Ok(request) = request_rx.recv() {
+                let mut all_changes = Vec::new();
+
+                // Evaluate from each character's perspective (per-character, not omniscient)
+                for (character_id, visible_turns) in &request.visible_turns {
+                    if visible_turns.is_empty() {
+                        continue;
+                    }
+
+                    match state_arc.evaluate_state(character_id, &request.characters, visible_turns)
+                    {
+                        Ok(changes) => {
+                            for change in changes {
+                                if state_arc.confirm_state_change(&change).unwrap_or(false) {
+                                    all_changes.push(change);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("⚠ State LLM evaluation failed for {character_id}: {e}");
+                        }
+                    }
+                }
+
+                // Send results back (non-blocking — receiver may have moved on)
+                let _ = request.response_tx.send(all_changes);
+            }
+        });
+
+        Self {
+            request_tx: Some(request_tx),
+            handle: Some(handle),
+        }
+    }
+
+    /// Submit a state evaluation request asynchronously.
+    pub fn submit(&self, request: StateEvalRequest) {
+        if let Some(tx) = &self.request_tx {
+            let _ = tx.send(request);
+        }
+    }
+}
+
+impl Drop for StateEvalWorker {
+    fn drop(&mut self) {
+        // ⭐ Dropping the sender closes the channel: the worker's `recv()`
+        // returns Err and the thread exits on its own. Joining WITHOUT this
+        // deadlocks forever — `recv()` blocks with no sender left alive
+        // (this is what hung the lib test suite).
+        drop(self.request_tx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Extract state-changing keywords from text.
+///
+/// Current implementation: simple keyword matching.
+/// Future: use embedding-based semantic matching.
+pub fn extract_state_triggers(text: &str) -> Vec<StateTrigger> {
+    let mut triggers = Vec::new();
+    let lower = text.to_lowercase();
+
+    // Health-related keywords
+    // ⭐ 轻量触发器：只回答"有没有发生状态变更"，具体伤多重由 State LLM 判断
+    let health_keywords = ["受伤", "死亡", "昏迷", "睡眠", "治愈", "中毒"];
+
+    for kw in &health_keywords {
+        if lower.contains(&kw.to_lowercase()) {
+            triggers.push(StateTrigger::KeywordTrigger {
+                keyword: kw.to_string(),
+            });
+            break;
+        }
+    }
+
+    // Position-related keywords
+    let position_keywords = ["前往", "离开", "到达", "移动"];
+
+    for kw in &position_keywords {
+        if lower.contains(&kw.to_lowercase()) {
+            triggers.push(StateTrigger::KeywordTrigger {
+                keyword: kw.to_string(),
+            });
+            break;
+        }
+    }
+
+    triggers
+}
+
+/// Deduplicate state changes.
+pub fn deduplicate_changes(changes: Vec<StateChange>) -> Vec<StateChange> {
+    let mut seen = HashSet::new();
+    changes
+        .into_iter()
+        .filter(|c| seen.insert(format!("{:?}", c)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_state_llm_proposes_nothing() {
+        let llm = StubStateLlm;
+        let result = llm
+            .evaluate_state(&CharacterId::new("char_00000001"), &[], &[])
+            .unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn card_field_display() {
+        assert_eq!(CardField::CorePersonality.to_string(), "core_personality");
+        assert_eq!(CardField::Outfit.to_string(), "outfit");
+        assert_eq!(CardField::Custom("scars".into()).to_string(), "scars");
+    }
+
+    #[test]
+    fn extract_health_trigger() {
+        let triggers = extract_state_triggers("画师受伤了");
+        assert_eq!(triggers.len(), 1);
+        match &triggers[0] {
+            StateTrigger::KeywordTrigger { keyword } => {
+                assert_eq!(keyword, "受伤");
+            }
+            _ => panic!("expected keyword trigger"),
+        }
+    }
+
+    #[test]
+    fn extract_position_trigger() {
+        let triggers = extract_state_triggers("前往酒馆");
+        assert!(!triggers.is_empty());
+    }
+
+    #[test]
+    fn no_trigger_for_neutral_text() {
+        let triggers = extract_state_triggers("今天天气真好");
+        assert!(triggers.is_empty());
+    }
+
+    #[test]
+    fn deduplicate_changes_removes_duplicates() {
+        let c1 = StateChange::SetHealth {
+            character: CharacterId::new("char_00000001"),
+            health: HealthStatus::Dead,
+        };
+        let c2 = StateChange::SetHealth {
+            character: CharacterId::new("char_00000001"),
+            health: HealthStatus::Dead,
+        };
+        let result = deduplicate_changes(vec![c1.clone(), c2]);
+        assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn state_change_worker_spawns_and_evaluates() {
+        let llm: Box<dyn StateLlm> = Box::new(StubStateLlm);
+        let worker = StateEvalWorker::spawn(llm);
+
+        let (tx, rx) = channel();
+        worker.submit(StateEvalRequest {
+            trigger: StateTrigger::ManualTrigger {
+                character: CharacterId::new("char_00000001"),
+            },
+            characters: vec![],
+            visible_turns: vec![],
+            response_tx: tx,
+        });
+
+        let result = rx.recv().unwrap();
+        assert!(result.is_empty());
+    }
+}

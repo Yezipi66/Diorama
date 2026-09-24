@@ -47,6 +47,10 @@ fn su_wan_says(store: &mut InMemoryTranscript, body: &str) {
     say(store, su_wan(), SourceType::CharacterMessage, body);
 }
 
+fn lin_yue_says(store: &mut InMemoryTranscript, body: &str) {
+    say(store, lin_yue(), SourceType::CharacterMessage, body);
+}
+
 /// Append one turn of `s1`, refusing to paper over a malformed one.
 ///
 /// ⚠ `NewTurn::new` is fallible, and the first cut of this file dropped the
@@ -228,22 +232,99 @@ fn a_character_who_joins_late_owes_the_conversation_that_happened_before_it() {
 }
 
 #[test]
-fn visible_turns_today_hands_back_every_turn_including_ones_the_character_was_absent_for() {
-    // ⚠ Not a property worth having — a description of an account that is open.
-    // Nothing on disk records who was present for a turn, so this cannot yet
-    // distinguish a character who overheard a confession from one who was told
-    // about it later. The test exists so the day the presence column lands,
-    // this file fails loudly instead of the gap being rediscovered from a
-    // character quoting a scene it never attended.
+fn visible_turns_filters_turns_from_another_scene() {
+    // ⭐ feat/llm-tools Phase 1: memory is what the character *experienced*.
+    // Su Wan and Lin Yue are in different scenes; Lin Yue's turns must not
+    // reach Su Wan's extraction, and vice versa.
+    let mut store = InMemoryTranscript::new();
+    user_says(&mut store, "别告诉苏晚");
+    su_wan_says(&mut store, "我什么都没听见。");
+    lin_yue_says(&mut store, "（在隔壁房间低声说）计划继续。");
+    let turns = all_turns(&store);
+
+    let mut positions = std::collections::HashMap::new();
+    positions.insert(
+        su_wan(),
+        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a"),
+    );
+    positions.insert(
+        lin_yue(),
+        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_b"),
+    );
+
+    // Su Wan sees the user turn and her own turn, NOT Lin Yue's.
+    let su_visible = visible_turns(&su_wan(), &turns, &positions);
+    assert_eq!(su_visible.len(), 2, "user + own turn only");
+    assert!(su_visible.iter().all(|t| t.speaker != lin_yue()));
+
+    // Lin Yue sees the user turn and her own turn, NOT Su Wan's.
+    let lin_visible = visible_turns(&lin_yue(), &turns, &positions);
+    assert_eq!(lin_visible.len(), 2);
+    assert!(lin_visible.iter().all(|t| t.speaker != su_wan()));
+}
+
+#[test]
+fn visible_turns_keeps_same_scene_turns() {
+    let mut store = InMemoryTranscript::new();
+    user_says(&mut store, "大家都在。");
+    su_wan_says(&mut store, "嗯。");
+    lin_yue_says(&mut store, "好。");
+    let turns = all_turns(&store);
+
+    let mut positions = std::collections::HashMap::new();
+    let scene = dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a");
+    positions.insert(su_wan(), scene.clone());
+    positions.insert(lin_yue(), scene);
+
+    assert_eq!(visible_turns(&su_wan(), &turns, &positions).len(), 3);
+    assert_eq!(visible_turns(&lin_yue(), &turns, &positions).len(), 3);
+}
+
+#[test]
+fn visible_turns_user_input_is_always_visible() {
+    // Even a character alone in a far scene hears the user (the narrator).
+    let mut store = InMemoryTranscript::new();
+    user_says(&mut store, "旁白声音回荡。");
+    lin_yue_says(&mut store, "（在很远的地方）嗯？");
+    let turns = all_turns(&store);
+
+    let mut positions = std::collections::HashMap::new();
+    positions.insert(
+        su_wan(),
+        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a"),
+    );
+    positions.insert(
+        lin_yue(),
+        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_b"),
+    );
+
+    let visible = visible_turns(&su_wan(), &turns, &positions);
+    assert_eq!(visible.len(), 1, "only the user turn");
+    assert!(visible[0].speaker.is_user());
+}
+
+#[test]
+fn visible_turns_fails_open_when_positions_are_unknown() {
+    // No positions recorded at all (single-character sessions never write
+    // character_states): behaviour must match the old all-visible contract.
     let mut store = InMemoryTranscript::new();
     user_says(&mut store, "别告诉苏晚");
     su_wan_says(&mut store, "我什么都没听见。");
     let turns = all_turns(&store);
 
-    assert_eq!(visible_turns(&su_wan(), &turns).len(), turns.len());
+    let empty = std::collections::HashMap::new();
+    assert_eq!(visible_turns(&su_wan(), &turns, &empty).len(), turns.len());
+    assert_eq!(visible_turns(&lin_yue(), &turns, &empty).len(), turns.len());
+
+    // Observer known, speaker unknown → still fail-open for the speaker.
+    let mut partial = std::collections::HashMap::new();
+    partial.insert(
+        su_wan(),
+        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a"),
+    );
     assert_eq!(
-        visible_turns(&lin_yue(), &turns).len(),
+        visible_turns(&su_wan(), &turns, &partial).len(),
         turns.len(),
-        "Lin Yue was never in this scene, and today that makes no difference"
+        "speaker without a position is treated as present, not absent"
     );
 }

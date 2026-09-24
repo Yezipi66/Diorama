@@ -24,7 +24,7 @@ use std::sync::{Arc, RwLock};
 
 use dio_core::memory::MemoryError;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::payload::{
     bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
@@ -235,4 +235,639 @@ impl SqliteCharacterMemoryRepository {
     pub(crate) fn conn(&self) -> dio_core::memory::MemoryResult<PooledConn> {
         self.pool.get().map_err(be)
     }
+}
+
+// ⭐ State persistence (Slice 2D): character_states table CRUD.
+impl SqliteCharacterMemoryRepository {
+    /// Save (upsert) a character's state (health and/or position) to the database.
+    pub fn save_character_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        position: Option<&dio_core::session::position::CharacterPosition>,
+        health: Option<dio_core::session::position::HealthStatus>,
+    ) -> Result<(), StoreError> {
+        if position.is_none() && health.is_none() {
+            return Ok(());
+        }
+
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+
+        // Read current state from DB to merge partial updates
+        let existing: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT health, realm, zone, scene, detail FROM character_states WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let (health_str, realm, zone, scene, detail) = match existing {
+            Some((h, r, z, s, d)) => (
+                health.map(health_to_str).unwrap_or(h),
+                position.map(|p| p.realm.to_string()).unwrap_or(r),
+                position.map(|p| p.zone.to_string()).unwrap_or(z),
+                position.map(|p| p.scene.to_string()).unwrap_or(s),
+                position
+                    .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
+                    .unwrap_or(d),
+            ),
+            None => (
+                health
+                    .map(health_to_str)
+                    .unwrap_or_else(|| "Normal".to_string()),
+                position.map(|p| p.realm.to_string()).unwrap_or_default(),
+                position.map(|p| p.zone.to_string()).unwrap_or_default(),
+                position.map(|p| p.scene.to_string()).unwrap_or_default(),
+                position
+                    .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
+                    .unwrap_or_default(),
+            ),
+        };
+
+        conn.execute(
+            "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(session, character) DO UPDATE SET
+               health = excluded.health,
+               realm = excluded.realm,
+               zone = excluded.zone,
+               scene = excluded.scene,
+               detail = excluded.detail,
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                health_str,
+                realm,
+                zone,
+                scene,
+                detail,
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Load a character's state from the database.
+    /// Returns (health, position) if a row exists, None otherwise.
+    pub fn load_character_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<
+        Option<(
+            dio_core::session::position::HealthStatus,
+            dio_core::session::position::CharacterPosition,
+        )>,
+        StoreError,
+    > {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT health, realm, zone, scene, detail FROM character_states WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        match row {
+            Some((health_str, realm, zone, scene, detail)) => {
+                let health = match health_str.as_str() {
+                    "Normal" => dio_core::session::position::HealthStatus::Normal,
+                    "Injured" => dio_core::session::position::HealthStatus::Injured,
+                    "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
+                    "Dead" => dio_core::session::position::HealthStatus::Dead,
+                    "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
+                    "Absent" => dio_core::session::position::HealthStatus::Absent,
+                    _ => dio_core::session::position::HealthStatus::Normal,
+                };
+                let mut pos = dio_core::session::position::CharacterPosition::new(
+                    if realm.is_empty() { "realm" } else { &realm },
+                    if zone.is_empty() { "zone" } else { &zone },
+                    if scene.is_empty() { "scene" } else { &scene },
+                );
+                if !detail.is_empty() {
+                    pos = pos.with_detail(detail);
+                }
+                Ok(Some((health, pos)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// All persisted character states for one session (feat/llm-tools Phase 1).
+    ///
+    /// Used by the write lane to build the position map for perspective
+    /// filtering. Characters with no row are simply absent from the result —
+    /// `visible_turns` fails open for them, which keeps single-character
+    /// sessions (which never write a row) on their old all-visible behaviour.
+    pub fn all_character_states(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<
+        Vec<(
+            dio_core::session::CharacterId,
+            dio_core::session::position::HealthStatus,
+            dio_core::session::position::CharacterPosition,
+        )>,
+        StoreError,
+    > {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character, health, realm, zone, scene, detail FROM character_states WHERE session = ?1",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (character, health_str, realm, zone, scene, detail) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let health = match health_str.as_str() {
+                "Normal" => dio_core::session::position::HealthStatus::Normal,
+                "Injured" => dio_core::session::position::HealthStatus::Injured,
+                "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
+                "Dead" => dio_core::session::position::HealthStatus::Dead,
+                "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
+                "Absent" => dio_core::session::position::HealthStatus::Absent,
+                _ => dio_core::session::position::HealthStatus::Normal,
+            };
+            let mut pos = dio_core::session::position::CharacterPosition::new(
+                if realm.is_empty() { "realm" } else { &realm },
+                if zone.is_empty() { "zone" } else { &zone },
+                if scene.is_empty() { "scene" } else { &scene },
+            );
+            if !detail.is_empty() {
+                pos = pos.with_detail(detail);
+            }
+            out.push((dio_core::session::CharacterId::new(character), health, pos));
+        }
+        Ok(out)
+    }
+
+    /// Save one Chat→Memory mark (feat/llm-tools Phase 3).
+    ///
+    /// The chat LLM's "worth remembering" hint. Delivered to the write LLM at
+    /// most once: [`Self::pending_marks_for`] returns only `consumed = 0` rows
+    /// and [`Self::mark_consumed`] flips them after a pass has seen them.
+    pub fn save_marked_memory(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        body: &str,
+        reason: &str,
+        turn_seq: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO marked_memories (session, character, body, reason, turn_seq, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                session.as_str(),
+                character.as_str(),
+                body,
+                reason,
+                turn_seq,
+                now
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The unconsumed marks for one scope, oldest first, at most `limit`.
+    pub fn pending_marks_for(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        limit: usize,
+    ) -> Result<Vec<MarkedMemory>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, body, reason, turn_seq FROM marked_memories \
+                 WHERE session = ?1 AND character = ?2 AND consumed = 0 \
+                 ORDER BY id LIMIT ?3",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![session.as_str(), character.as_str(), (limit as i64)],
+                |r| {
+                    Ok(MarkedMemory {
+                        id: r.get(0)?,
+                        body: r.get(1)?,
+                        reason: r.get(2)?,
+                        turn_seq: r.get(3)?,
+                    })
+                },
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Flip marks to consumed after a pass has seen them.
+    pub fn mark_consumed(&self, ids: &[i64]) -> Result<(), StoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // ids come from our own SELECT; they are integers, never user text.
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let sql = format!("UPDATE marked_memories SET consumed = 1 WHERE id IN ({placeholders})");
+        let params: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        conn.execute(&sql, params.as_slice())
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Append one state-history row (feat/llm-tools Phase 3).
+    ///
+    /// Append-only: there is no UPDATE path, and the current `character_states`
+    /// row and this log are written together by the caller so the log can be
+    /// replayed to verify the present.
+    pub fn append_state_history(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        health: dio_core::session::position::HealthStatus,
+        position: &dio_core::session::position::CharacterPosition,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO state_history \
+             (session, character, health, realm, zone, scene, detail, reason, changed_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                session.as_str(),
+                character.as_str(),
+                health_to_str(health),
+                position.realm.as_str(),
+                position.zone.as_str(),
+                position.scene.as_str(),
+                position.detail.as_ref().map(|d| d.as_str()).unwrap_or(""),
+                reason,
+                now
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The most recent `limit` state-history rows for one character, newest first.
+    pub fn state_history_for(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        limit: usize,
+    ) -> Result<Vec<StateHistoryEntry>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT health, realm, zone, scene, detail, reason, changed_at FROM state_history \
+                 WHERE session = ?1 AND character = ?2 \
+                 ORDER BY id DESC LIMIT ?3",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                params![session.as_str(), character.as_str(), (limit as i64)],
+                |r| {
+                    Ok(StateHistoryEntry {
+                        health: r.get(0)?,
+                        realm: r.get(1)?,
+                        zone: r.get(2)?,
+                        scene: r.get(3)?,
+                        detail: r.get(4)?,
+                        reason: r.get(5)?,
+                        changed_at: r.get(6)?,
+                    })
+                },
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+}
+
+// ⭐ Map state persistence (v9): map_states + pending_map_changes.
+impl SqliteCharacterMemoryRepository {
+    pub fn load_map_state(&self, id: &str) -> Result<Option<MapState>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(i64, String, String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT layer, id, parent_id, name, description, status, source FROM map_states WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(
+            |(layer, id, parent_id, name, description, status, source)| MapState {
+                layer,
+                id,
+                parent_id,
+                name,
+                description,
+                status,
+                source,
+            },
+        ))
+    }
+
+    pub fn list_map_children(&self, parent_id: &str) -> Result<Vec<MapState>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT layer, id, parent_id, name, description, status, source FROM map_states WHERE parent_id = ?1 ORDER BY layer, name",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![parent_id], |row| {
+                Ok(MapState {
+                    layer: row.get(0)?,
+                    id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    name: row.get(3)?,
+                    description: row.get(4)?,
+                    status: row.get(5)?,
+                    source: row.get(6)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_map_by_layer(&self, layer: i64) -> Result<Vec<MapState>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT layer, id, parent_id, name, description, status, source FROM map_states WHERE layer = ?1 AND status = 'active' ORDER BY name",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![layer], |row| {
+                Ok(MapState {
+                    layer: row.get(0)?,
+                    id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    name: row.get(3)?,
+                    description: row.get(4)?,
+                    status: row.get(5)?,
+                    source: row.get(6)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn insert_map_state(
+        &self,
+        layer: i64,
+        id: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        description: Option<&str>,
+        source: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO map_states (layer, id, parent_id, name, description, status, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, datetime('now'))
+             ON CONFLICT(id) DO NOTHING",
+            params![layer, id, parent_id.unwrap_or(""), name, description.unwrap_or(""), source],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn seal_map_state(&self, id: &str) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "UPDATE map_states SET status = 'sealed' WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn add_pending_map_change(
+        &self,
+        layer: i64,
+        action: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        reason: Option<&str>,
+    ) -> Result<i64, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO pending_map_changes (layer, action, parent_id, name, reason, proposed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))",
+            params![
+                layer,
+                action,
+                parent_id.unwrap_or(""),
+                name,
+                reason.unwrap_or("")
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_pending_map_changes(&self) -> Result<Vec<PendingMapChange>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, layer, action, parent_id, name, reason, proposed_at FROM pending_map_changes ORDER BY id DESC",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(PendingMapChange {
+                    id: row.get(0)?,
+                    layer: row.get(1)?,
+                    action: row.get(2)?,
+                    parent_id: row.get(3)?,
+                    name: row.get(4)?,
+                    reason: row.get(5)?,
+                    proposed_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn approve_pending_change(&self, id: i64) -> Result<(), StoreError> {
+        let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let pending: Option<(i64, String, String, String)> = tx
+            .query_row(
+                "SELECT layer, action, parent_id, name FROM pending_map_changes WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if let Some((layer, action, parent_id, name)) = pending {
+            if action == "add" {
+                let new_id = format!("map_{:08}", id);
+                tx.execute(
+                    "INSERT INTO map_states (layer, id, parent_id, name, status, source, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 'active', 'state_llm', datetime('now'))",
+                    params![layer, new_id, parent_id, name],
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            }
+            tx.execute("DELETE FROM pending_map_changes WHERE id = ?1", params![id])
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub fn reject_pending_change(&self, id: i64) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute("DELETE FROM pending_map_changes WHERE id = ?1", params![id])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn latest_pending_change(&self) -> Result<Option<PendingMapChange>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(i64, i64, String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT id, layer, action, parent_id, name, reason, proposed_at FROM pending_map_changes ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(
+            |(id, layer, action, parent_id, name, reason, proposed_at)| PendingMapChange {
+                id,
+                layer,
+                action,
+                parent_id,
+                name,
+                reason,
+                proposed_at,
+            },
+        ))
+    }
+}
+
+/// One Chat→Memory mark, as the write LLM sees it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MarkedMemory {
+    /// Row id — what [`SqliteCharacterMemoryRepository::mark_consumed`] wants.
+    pub id: i64,
+    /// The marked span, verbatim.
+    pub body: String,
+    /// Why the chat LLM thought it mattered.
+    pub reason: String,
+    /// The turn the mark was made against.
+    pub turn_seq: u64,
+}
+
+/// One state-history row, as the state LLM / user audit sees it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StateHistoryEntry {
+    pub health: String,
+    pub realm: String,
+    pub zone: String,
+    pub scene: String,
+    pub detail: String,
+    pub reason: String,
+    pub changed_at: String,
+}
+
+/// One map node (v9).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MapState {
+    pub layer: i64,
+    pub id: String,
+    pub parent_id: String,
+    pub name: String,
+    pub description: String,
+    pub status: String,
+    pub source: String,
+}
+
+/// One pending map change (v9).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingMapChange {
+    pub id: i64,
+    pub layer: i64,
+    pub action: String,
+    pub parent_id: String,
+    pub name: String,
+    pub reason: String,
+    pub proposed_at: String,
+}
+
+fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
+    match health {
+        dio_core::session::position::HealthStatus::Normal => "Normal",
+        dio_core::session::position::HealthStatus::Injured => "Injured",
+        dio_core::session::position::HealthStatus::Unconscious => "Unconscious",
+        dio_core::session::position::HealthStatus::Dead => "Dead",
+        dio_core::session::position::HealthStatus::Sleeping => "Sleeping",
+        dio_core::session::position::HealthStatus::Absent => "Absent",
+        _ => "Unknown",
+    }
+    .to_string()
 }

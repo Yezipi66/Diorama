@@ -48,7 +48,8 @@ fn prep(
 }
 
 fn bind(kernel: &mut SessionKernel, character: &CharacterId, mode: LifecycleMode) {
-    let res = kernel.bind_character(character.clone(), mode);
+    let pos = dio_core::session::position::CharacterPosition::new("realm", "zone", "scene");
+    let res = kernel.bind_character(character.clone(), mode, pos);
     res.expect("bind");
 }
 

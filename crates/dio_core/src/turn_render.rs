@@ -40,9 +40,7 @@ use std::fmt;
 use crate::axes::Annotated;
 use crate::character_card::CharacterCard;
 use crate::composer::ComposeError;
-use crate::projection::{
-    project_character, ColdStartRuntime, ManualState, ProjectionDiagnostic, ProjectionOutput,
-};
+use crate::projection::{ColdStartRuntime, ManualState, ProjectionDiagnostic, ProjectionOutput};
 use crate::render::{rendered, RenderedInput};
 use crate::runtime_input::{
     GenerationPolicy, RuntimeInput, RuntimeScopePlaceholder, SceneScopePlaceholder,
@@ -311,10 +309,18 @@ fn render_binding_impl(
         .cold_start_facts(character)
         .expect("character is bound: checked above");
     let runtime = cold_start_runtime(facts);
+    let binding = kernel.binding(character).expect("character is bound");
+    let visibility_depth =
+        crate::session::binding::relation_depth_to_visibility_depth(binding.relation_depth);
     let ProjectionOutput {
         mut scope,
         diagnostics,
-    } = project_character(card, &runtime);
+    } = crate::projection::project_character_with_depth_and_health(
+        card,
+        &runtime,
+        visibility_depth,
+        Some(&binding.health),
+    );
     scope.character_memory_candidates = candidates;
 
     let runtime_input = inputs.into_runtime_input(scope);

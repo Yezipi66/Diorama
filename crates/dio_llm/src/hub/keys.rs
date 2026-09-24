@@ -235,13 +235,26 @@ impl EnvKeyStore {
 
 impl KeyStore for EnvKeyStore {
     fn lookup(&self, role: &Role) -> Result<Option<SecretKey>, KeyStoreError> {
-        match std::env::var(EnvKeyStore::var_name(role)) {
-            Ok(raw) => {
-                let key = SecretKey::new(raw);
-                Ok(if key.is_empty() { None } else { Some(key) })
+        // ⭐ BUG-C fix (feat/llm-tools): also try `DIORAMA_<ROLE>_API_KEY` as
+        // a fallback, so a user who sets `DIORAMA_CHAT_API_KEY` /
+        // `DIORAMA_STATE_API_KEY` (the naming DIORAMA_*_ENDPOINT/MODEL already
+        // use) does not get a mysterious 401 because only the
+        // `DIORAMA_KEY_<ROLE>` variable was checked.
+        let primary = EnvKeyStore::var_name(role);
+        if let Ok(raw) = std::env::var(&primary) {
+            let key = SecretKey::new(raw);
+            if !key.is_empty() {
+                return Ok(Some(key));
             }
-            Err(_) => Ok(None),
         }
+        let fallback = format!("DIORAMA_{}_API_KEY", role.as_str().to_ascii_uppercase());
+        if let Ok(raw) = std::env::var(&fallback) {
+            let key = SecretKey::new(raw);
+            if !key.is_empty() {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
     }
 }
 

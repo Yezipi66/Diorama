@@ -143,6 +143,7 @@ fn say_with_spy(
     let mut out: Vec<u8> = Vec::new();
     let recorded = run_chat_extracting(
         &parsed(f, extra),
+        &dio_app::config::Settings::default(),
         &mut PipedLines::new(script.as_bytes()),
         &mut out,
         &model,
@@ -260,8 +261,9 @@ fn a_character_cannot_see_another_characters_memories() {
         captured: captured.clone(),
     };
     let mut out: Vec<u8> = Vec::new();
-    run_chat_extracting(
+    let _recorded = run_chat_extracting(
         &args,
+        &dio_app::config::Settings::default(),
         &mut PipedLines::new("木桥很危险\n/quit\n".as_bytes()),
         &mut out,
         &model,
@@ -360,11 +362,13 @@ fn the_current_input_appears_only_once_at_the_tail() {
         "current_user_input was rewritten"
     );
 
-    // And it's the last segment (tail of the U-shape).
+    // And it's at the tail of the user input (just before tools.available).
+    // ⭐ 现在 tools 始终注入，current_user_input 倒数第二，tools.available 最后。
+    let last_idx = request.segments.len() - 1;
     assert_eq!(
-        request.segments.last().unwrap().label,
+        request.segments[last_idx - 1].label,
         "user.current_user_input",
-        "current_user_input is not at the tail: {:?}",
+        "current_user_input is not just before tools: {:?}",
         request.segments
     );
 }

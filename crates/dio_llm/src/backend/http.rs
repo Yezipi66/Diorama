@@ -196,7 +196,7 @@ impl WriteModel for HttpWriteModel {
         };
         let raw = self.send(
             system_prompt,
-            prompt::extraction_user_prompt(&cast, request.turns, request.known),
+            prompt::extraction_user_prompt(&cast, request.turns, request.known, request.marks),
         )?;
         extract::extraction(&raw, request.turns.len(), &cast)
     }

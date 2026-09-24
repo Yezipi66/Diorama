@@ -122,7 +122,10 @@ fn on_disk_schema_version_is_current() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 6);
+    // The literal is deliberate: bumping SCHEMA_VERSION without a migration
+    // stage would pass the line above vacuously. This line forces the author
+    // of v9 to touch this file and re-read the migration contract.
+    assert_eq!(SCHEMA_VERSION, 9);
 }
 
 #[test]
@@ -385,7 +388,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(SCHEMA_VERSION, 9);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),

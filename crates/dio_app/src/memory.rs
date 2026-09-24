@@ -45,6 +45,7 @@ use dio_retrieval::{
 };
 
 use crate::{cards, store, AppError, DEFAULT_SESSION};
+use dio_store::SqliteCharacterMemoryRepository;
 
 /// Content schema version stamped on a memory written from the CLI.
 const CONTENT_SCHEMA_VERSION: u32 = 1;
@@ -376,7 +377,7 @@ impl RecallArgs {
 /// them look decorative.
 pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
     let path = store::resolve(args.store.as_deref())?;
-    let repo = store::open(&path)?;
+    let mut repo = store::open(&path)?;
 
     let library = cards::CardLibrary::load_dir(&args.cards)?;
     let card = library
@@ -395,7 +396,7 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
         SessionId::new(args.session.as_str()),
         args.character.clone(),
     );
-    let kernel = kernel_bound_to(&args.session, &args.character, &card)?;
+    let kernel = kernel_bound_to(&args.session, &args.character, &card, &mut repo)?;
     let query = RetrievalQuery::new(scope, args.query.as_str(), vec![], vec![]);
     let inputs = scaffold_inputs(&card, &args.query, false)?;
 
@@ -481,6 +482,7 @@ pub(crate) fn kernel_bound_to(
     session: &str,
     character: &CharacterId,
     card: &CharacterCard,
+    repo: &mut SqliteCharacterMemoryRepository,
 ) -> Result<SessionKernel, AppError> {
     let mode = match &card.cold_start {
         Some(cs) => LifecycleMode::from_expiry_policy(&cs.expiry_policy),
@@ -488,9 +490,32 @@ pub(crate) fn kernel_bound_to(
     };
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new(session, &mut ids);
+
+    // ⭐ Restore state from DB if it exists (persistence across restarts)
+    let saved_state = repo
+        .load_character_state(&SessionId::new(session), character)
+        .map_err(|e| AppError::Turn(format!("cannot load state for {character}: {e}")))?;
+
+    let (health, position) = if let Some((h, p)) = saved_state {
+        (Some(h), p)
+    } else {
+        (
+            None,
+            dio_core::session::position::CharacterPosition::new("realm", "zone", "scene"),
+        )
+    };
+
     kernel
-        .bind_character(character.clone(), mode)
+        .bind_character(character.clone(), mode, position)
         .map_err(|e| AppError::Turn(format!("cannot bind {character}: {e}")))?;
+
+    // Apply restored health AFTER bind (bind resets to Normal)
+    if let Some(h) = health {
+        kernel
+            .set_health(character, h)
+            .map_err(|e| AppError::Turn(format!("cannot restore health for {character}: {e}")))?;
+    }
+
     kernel
         .start()
         .map_err(|e| AppError::Turn(format!("cannot start the session: {e}")))?;

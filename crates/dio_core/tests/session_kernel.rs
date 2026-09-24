@@ -14,7 +14,8 @@ fn cid(s: &str) -> CharacterId {
 }
 
 fn bind(k: &mut SessionKernel, c: &str, mode: LifecycleMode) {
-    k.bind_character(cid(c), mode).unwrap();
+    let pos = dio_core::session::position::CharacterPosition::new("realm", "zone", "scene");
+    k.bind_character(cid(c), mode, pos).unwrap();
 }
 
 fn after_turns_count(facts: ColdStartFacts) -> Option<u32> {
@@ -55,7 +56,8 @@ fn character_id_is_derived_from_the_card_key() {
 
     let mut ids = SequentialIds::new();
     let mut k = SessionKernel::new("s", &mut ids);
-    let r = k.bind_character(id.clone(), LifecycleMode::AfterTurns(1));
+    let pos = dio_core::session::position::CharacterPosition::new("realm", "zone", "scene");
+    let r = k.bind_character(id.clone(), LifecycleMode::AfterTurns(1), pos);
     assert!(r.is_ok());
     assert!(k.is_bound(&id));
 }
@@ -143,7 +145,11 @@ fn attempt_record_round_trips_through_json() {
 
 #[test]
 fn character_binding_round_trips_through_json() {
-    let binding = CharacterBinding::new(cid("char_00000101"), LifecycleMode::Manual);
+    let binding = CharacterBinding::new(
+        cid("char_00000101"),
+        LifecycleMode::Manual,
+        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene"),
+    );
     let json = serde_json::to_string(&binding).expect("serialize");
     let back: CharacterBinding = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(binding, back);

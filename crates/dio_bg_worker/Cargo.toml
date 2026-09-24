@@ -1,0 +1,20 @@
+[package]
+name = "dio_bg_worker"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "dio_bg_worker"
+path = "src/main.rs"
+
+[dependencies]
+dio_bg_queue = { path = "../dio_bg_queue" }
+dio_core = { path = "../dio_core" }
+dio_llm = { path = "../dio_llm" }
+serde_json = "1"
+env_logger = "0.11"
+log = "0.4"
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"

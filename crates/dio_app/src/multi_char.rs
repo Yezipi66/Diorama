@@ -1,0 +1,430 @@
+//! Multi-character conversation support.
+
+use std::collections::HashMap;
+
+use dio_core::session::position::{filter_witness_view, CharacterPosition};
+use dio_core::session::CharacterId;
+
+/// Hard ceiling: characters may respond at most this many consecutive responses
+/// before the director *must* hand the conversation back to the user.
+const DEFAULT_HARD_CAP: u32 = 8;
+
+/// Decay function presets for the interaction limiter.
+///
+/// Each function maps `n` (consecutive character responses since the last user
+/// turn) to the probability that *another* character response is allowed.
+///
+/// - `n = 0`: first character response after user input (should be ≈ 1.0)
+/// - `n = 1, 2, 3, ...`: subsequent character responses (probability decays)
+///
+/// The function should be monotonically decreasing and approach 0 as n grows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecayFunction {
+    /// Geometric decay: `q^n` (default q=0.7).
+    ///
+    /// Smooth exponential falloff. Each additional character response makes
+    /// the next one 70% as likely.
+    ///
+    /// n=0: 1.00, n=1: 0.70, n=2: 0.49, n=3: 0.34, n=4: 0.24, n=5: 0.17
+    Geometric,
+
+    /// Power law (gentle): `1 / sqrt(n + 1)`.
+    ///
+    /// Slow decay. Allows more character-to-character interactions before
+    /// forcing user input. Good for ensemble casts that should banter.
+    ///
+    /// n=0: 1.00, n=1: 0.71, n=2: 0.58, n=3: 0.50, n=4: 0.45, n=5: 0.41
+    PowerLawGentle,
+
+    /// Power law (steep): `1 / (n + 1)`.
+    ///
+    /// Faster decay. Characters get fewer exchanges before the conversation
+    /// returns to the user. Good for duologues or serious scenes.
+    ///
+    /// n=0: 1.00, n=1: 0.50, n=2: 0.33, n=3: 0.25, n=4: 0.20, n=5: 0.17
+    PowerLawSteep,
+
+    /// Sigmoid step: `1 / (1 + exp((n - 3)))`.
+    ///
+    /// Stays high for the first few responses, then drops sharply around n=3.
+    /// Good for scenes where characters should exchange 2-3 lines before
+    /// returning control to the user.
+    ///
+    /// n=0: 0.95, n=1: 0.88, n=2: 0.73, n=3: 0.50, n=4: 0.27, n=5: 0.12
+    Sigmoid,
+
+    /// Linear: `max(0, 1 - 0.15 * n)`.
+    ///
+    /// Predictable linear decrease. Each response reduces probability by 15%.
+    ///
+    /// n=0: 1.00, n=1: 0.85, n=2: 0.70, n=3: 0.55, n=4: 0.40, n=5: 0.25
+    Linear,
+
+    /// Step function: 1.0 for first N responses, then 0.0.
+    ///
+    /// Allows exactly `threshold` character responses before forcing user
+    /// input. Deterministic — no randomness.
+    ///
+    /// With threshold=4: n=0..3: 1.0, n≥4: 0.0
+    Step,
+}
+
+impl DecayFunction {
+    /// Evaluate the decay function at `n` (consecutive character responses
+    /// since last user turn). Returns probability in [0, 1].
+    pub fn evaluate(&self, n: u32) -> f64 {
+        match self {
+            Self::Geometric => 0.7f64.powi(n as i32),
+            Self::PowerLawGentle => 1.0 / ((n + 1) as f64).sqrt(),
+            Self::PowerLawSteep => 1.0 / (n + 1) as f64,
+            Self::Sigmoid => 1.0 / (1.0 + ((n as f64 - 3.0).exp())),
+            Self::Linear => (1.0 - 0.15 * n as f64).max(0.0),
+            Self::Step => 1.0, // threshold handled separately
+        }
+    }
+
+    /// For Step function: evaluate with explicit threshold.
+    pub fn evaluate_with_threshold(&self, n: u32, threshold: u32) -> f64 {
+        match self {
+            Self::Step => {
+                if n < threshold {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            _ => self.evaluate(n),
+        }
+    }
+}
+
+/// Multi-character director state.
+#[derive(Debug)]
+pub struct MultiCharDirector {
+    characters: Vec<CharacterId>,
+    positions: HashMap<CharacterId, CharacterPosition>,
+    /// Consecutive character responses since the last user turn.
+    consecutive_responses: u32,
+    round_robin_index: usize,
+    /// Selected decay function for interaction limiting.
+    decay: DecayFunction,
+    /// Hard ceiling for consecutive character responses.
+    hard_cap: u32,
+    /// For Step function: the threshold.
+    step_threshold: u32,
+}
+
+impl MultiCharDirector {
+    /// Create a new director with the given characters.
+    pub fn new(characters: Vec<CharacterId>) -> Self {
+        Self {
+            characters,
+            positions: HashMap::new(),
+            consecutive_responses: 0,
+            round_robin_index: 0,
+            decay: DecayFunction::Geometric,
+            hard_cap: DEFAULT_HARD_CAP,
+            step_threshold: 4,
+        }
+    }
+
+    /// Remove a character from rotation (e.g., Dead/Unconscious/Sleeping/Absent).
+    pub fn remove_character(&mut self, character: &CharacterId) {
+        self.characters.retain(|c| c != character);
+    }
+
+    /// Re-add a character to rotation (e.g., recovered from injury).
+    pub fn add_character(&mut self, character: CharacterId) {
+        if !self.characters.contains(&character) {
+            self.characters.push(character);
+        }
+    }
+
+    /// Set the decay function for interaction limiting.
+    #[must_use]
+    pub fn with_decay(mut self, decay: DecayFunction) -> Self {
+        self.decay = decay;
+        self
+    }
+
+    /// Set the hard ceiling for consecutive character responses.
+    #[must_use]
+    pub fn with_hard_cap(mut self, cap: u32) -> Self {
+        self.hard_cap = cap;
+        self
+    }
+
+    /// Set the step threshold (only used with DecayFunction::Step).
+    #[must_use]
+    pub fn with_step_threshold(mut self, threshold: u32) -> Self {
+        self.step_threshold = threshold;
+        self
+    }
+
+    /// Set a character's current position.
+    pub fn set_position(&mut self, character: CharacterId, position: CharacterPosition) {
+        self.positions.insert(character, position);
+    }
+
+    /// Get a character's current position.
+    pub fn position(&self, character: &CharacterId) -> Option<&CharacterPosition> {
+        self.positions.get(character)
+    }
+
+    /// Check whether another character response should be allowed.
+    ///
+    /// Returns `true` if the conversation can continue (another character may
+    /// speak), `false` if it should return to the user.
+    ///
+    /// This is the decay check extracted from [`decide_responder`] so it can be
+    /// applied BEFORE the director LLM is consulted. Without this, the director
+    /// LLM path would bypass decay entirely and the inner loop would never stop.
+    ///
+    /// @mention handling is NOT included here — it is a hard bypass that should
+    /// be checked separately.
+    pub fn should_continue(&self, rng: &mut impl rand::Rng) -> bool {
+        // Hard ceiling: always stop after hard_cap consecutive responses
+        if self.consecutive_responses >= self.hard_cap {
+            return false;
+        }
+        // First response after user input: always allowed
+        if self.consecutive_responses == 0 {
+            return true;
+        }
+        // Decay-based probability for subsequent responses
+        let probability = self
+            .decay
+            .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
+        rng.gen::<f64>() <= probability
+    }
+
+    /// Peek at the current round-robin index (for fallback pickers).
+    pub fn round_robin_index(&self) -> usize {
+        self.round_robin_index
+    }
+
+    /// Decide who should respond next.
+    ///
+    /// Returns `None` if characters have been talking too long without
+    /// user input — the conversation goes back to the user.
+    ///
+    /// Decision logic (in order):
+    /// 1. `@mention` → that character speaks (bypasses all checks)
+    /// 2. Hard cap (`hard_cap` consecutive responses) → force user input
+    /// 3. Decay probability → with probability `f(n)`, allow another
+    ///    character response; otherwise force user input
+    /// 4. Round-robin → pick the next character after the last speaker
+    pub fn decide_responder(
+        &self,
+        mentions: &[crate::director::Mention],
+        known: &[(CharacterId, String)],
+        rng: &mut impl rand::Rng,
+    ) -> Option<CharacterId> {
+        // ⭐ @mention always takes precedence
+        if let Some(mention) = mentions.first() {
+            let id = if mention.name.starts_with("char_") || mention.name.starts_with("user_") {
+                CharacterId::new(&mention.name)
+            } else {
+                known
+                    .iter()
+                    .find(|(_, n)| n.eq_ignore_ascii_case(&mention.name))
+                    .map(|(id, _)| id.clone())
+                    .unwrap_or_else(|| CharacterId::new(format!("char_{}", mention.name)))
+            };
+            return Some(id);
+        }
+
+        // Hard ceiling: always force user input after hard_cap consecutive responses
+        if self.consecutive_responses >= self.hard_cap {
+            return None;
+        }
+
+        // Decay-based probability: each additional character response makes the
+        // next one less likely according to the selected decay function.
+        if self.consecutive_responses > 0 {
+            let probability = self
+                .decay
+                .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
+            if rng.gen::<f64>() > probability {
+                return None;
+            }
+        }
+
+        // Round-robin: pick the next character using round_robin_index
+        let idx = self.round_robin_index % self.characters.len();
+        self.characters.get(idx).cloned()
+    }
+
+    /// Record that a character spoke (increments consecutive counter + round_robin_index).
+    pub fn record_speaker(&mut self, _character: &CharacterId) {
+        self.consecutive_responses += 1;
+        self.round_robin_index += 1;
+    }
+
+    /// Record that the user spoke (resets consecutive counter + decay,
+    /// but NOT round_robin_index — rotation continues across user turns).
+    pub fn record_user_input(&mut self) {
+        self.consecutive_responses = 0;
+    }
+
+    /// Filter transcript text based on witness position.
+    pub fn filter_transcript(
+        &self,
+        text: &str,
+        speaker: &CharacterId,
+        observer: &CharacterId,
+    ) -> String {
+        match (self.positions.get(speaker), self.positions.get(observer)) {
+            (Some(s), Some(o)) => filter_witness_view(text, s, o),
+            _ => text.to_string(),
+        }
+    }
+}
+
+impl Clone for MultiCharDirector {
+    fn clone(&self) -> Self {
+        Self {
+            characters: self.characters.clone(),
+            positions: self.positions.clone(),
+            consecutive_responses: self.consecutive_responses,
+            round_robin_index: self.round_robin_index,
+            decay: self.decay,
+            hard_cap: self.hard_cap,
+            step_threshold: self.step_threshold,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    fn cid(s: &str) -> CharacterId {
+        CharacterId::new(s)
+    }
+
+    #[test]
+    fn director_routes_by_mention() {
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        d.set_position(
+            cid("char_00000001"),
+            CharacterPosition::new("realm", "zone", "scene"),
+        );
+        d.set_position(
+            cid("char_00000002"),
+            CharacterPosition::new("realm", "zone", "scene"),
+        );
+
+        let known = vec![
+            (cid("char_00000001"), "药师".to_string()),
+            (cid("char_00000002"), "渔翁".to_string()),
+        ];
+        let mentions = crate::director::parse_mentions("@渔翁 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000002");
+    }
+
+    #[test]
+    fn witness_filter_strips_content_for_distant_observers() {
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        d.set_position(
+            cid("char_00000001"),
+            CharacterPosition::new("realm", "zone", "scene_a"),
+        );
+        d.set_position(
+            cid("char_00000002"),
+            CharacterPosition::new("other", "zone", "scene_b"),
+        );
+
+        let text = "你好*看看四周*(挥了挥手)";
+        let filtered = d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
+        assert_eq!(filtered, "你好");
+    }
+
+    #[test]
+    fn witness_filter_keeps_content_for_same_scene() {
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        d.set_position(
+            cid("char_00000001"),
+            CharacterPosition::new("realm", "zone", "scene"),
+        );
+        d.set_position(
+            cid("char_00000002"),
+            CharacterPosition::new("realm", "zone", "scene"),
+        );
+
+        let text = "你好*看看四周*(挥了挥手)";
+        let filtered = d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
+        assert_eq!(filtered, "你好*看看四周*(挥了挥手)");
+    }
+
+    #[test]
+    fn hard_cap_forces_user_input() {
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        for _ in 0..10 {
+            d.record_speaker(&cid("char_00000001"));
+        }
+        let known = vec![
+            (cid("char_00000001"), "药师".to_string()),
+            (cid("char_00000002"), "渔翁".to_string()),
+        ];
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&[], &known, &mut rng);
+        assert!(
+            responder.is_none(),
+            "Should require user input after hard cap"
+        );
+    }
+
+    #[test]
+    fn decay_function_geometric() {
+        use super::DecayFunction;
+        let f = DecayFunction::Geometric;
+        assert!((f.evaluate(0) - 1.0).abs() < 0.01);
+        assert!((f.evaluate(1) - 0.7).abs() < 0.01);
+        assert!((f.evaluate(2) - 0.49).abs() < 0.01);
+        assert!((f.evaluate(3) - 0.34).abs() < 0.01);
+        assert!(f.evaluate(10) < 0.05);
+    }
+
+    #[test]
+    fn decay_function_step() {
+        use super::DecayFunction;
+        let f = DecayFunction::Step;
+        assert!((f.evaluate_with_threshold(0, 3) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(2, 3) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(3, 3) - 0.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(10, 3) - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn director_with_decay_function() {
+        let chars = vec![cid("char_00000001"), cid("char_00000002")];
+        let d = MultiCharDirector::new(chars)
+            .with_decay(DecayFunction::PowerLawGentle)
+            .with_hard_cap(12);
+        assert_eq!(d.hard_cap, 12);
+        assert_eq!(d.decay, DecayFunction::PowerLawGentle);
+    }
+
+    #[test]
+    fn user_input_resets_consecutive_counter() {
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        d.record_speaker(&cid("char_00000001"));
+        d.record_speaker(&cid("char_00000002"));
+        d.record_user_input();
+        let known = vec![
+            (cid("char_00000001"), "药师".to_string()),
+            (cid("char_00000002"), "渔翁".to_string()),
+        ];
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&[], &known, &mut rng);
+        assert!(
+            responder.is_some(),
+            "Should allow character response after user input"
+        );
+    }
+}

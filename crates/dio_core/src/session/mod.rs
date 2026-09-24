@@ -34,11 +34,13 @@ pub mod ids;
 pub mod lifecycle;
 pub mod output;
 pub mod phase;
+pub mod position;
+pub use position::{CharacterPosition, HealthStatus};
 pub mod recording;
 
 use std::collections::BTreeMap;
 
-pub use binding::{CharacterBinding, ColdStartFacts};
+pub use binding::{relation_depth_to_visibility_depth, CharacterBinding, ColdStartFacts};
 pub use branch::{BranchProvenance, SessionSnapshot};
 pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
 pub use ids::{
@@ -126,11 +128,12 @@ impl SessionKernel {
         &mut self,
         character: CharacterId,
         mode: LifecycleMode,
+        position: CharacterPosition,
     ) -> SessionResult<()> {
         if self.bindings.contains_key(&character) {
             return Err(SessionError::DuplicateBinding { character });
         }
-        let binding = CharacterBinding::new(character.clone(), mode);
+        let binding = CharacterBinding::new(character.clone(), mode, position);
         self.bindings.insert(character, binding);
         Ok(())
     }
@@ -248,6 +251,72 @@ impl SessionKernel {
         Ok(())
     }
 
+    /// Record one interaction (a character reply) and deepen the relation when
+    /// enough have accumulated.
+    ///
+    /// ⭐ BUG-2 fix: `relation_depth` used to be written only at construction
+    /// (`= 0`), so characters stayed Strangers forever and the chat LLM could
+    /// never see personality/principles. Rule: pure counting — every
+    /// `INTERACTIONS_PER_DEPTH` interactions (replies by this character in
+    /// this session) deepen the relation by one step, capped at
+    /// `MAX_RELATION_DEPTH`. Deterministic, no LLM in the loop, testable.
+    pub fn record_interaction_for(&mut self, character: &CharacterId) -> SessionResult<()> {
+        /// Interactions (character replies) needed to deepen one step.
+        pub const INTERACTIONS_PER_DEPTH: u32 = 10;
+        /// Ceiling for relation depth (2 = "close": full card visibility).
+        pub const MAX_RELATION_DEPTH: u32 = 2;
+        let binding = self.binding_mut(character)?;
+        binding.interaction_count = binding.interaction_count.saturating_add(1);
+        if binding.interaction_count % INTERACTIONS_PER_DEPTH == 0
+            && binding.relation_depth < MAX_RELATION_DEPTH
+        {
+            binding.relation_depth += 1;
+        }
+        Ok(())
+    }
+
+    /// Set a character's health status. Used by the multi-character chat loop
+    /// to initialize health from CLI arguments.
+    pub fn set_health(
+        &mut self,
+        character: &CharacterId,
+        health: HealthStatus,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.health = health;
+        Ok(())
+    }
+
+    /// Set a character's position. Used by the multi-character chat loop
+    /// to update position dynamically (e.g., via /move command).
+    pub fn set_position(
+        &mut self,
+        character: &CharacterId,
+        position: CharacterPosition,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.position = position;
+        Ok(())
+    }
+
+    /// Get a character's position.
+    pub fn position(&self, character: &CharacterId) -> SessionResult<CharacterPosition> {
+        self.binding(character).map(|b| b.position.clone())
+    }
+
+    /// Get a character's health.
+    pub fn health(&self, character: &CharacterId) -> SessionResult<HealthStatus> {
+        self.binding(character).map(|b| b.health)
+    }
+
+    /// Get all character positions as a HashMap (for composer witness filtering).
+    pub fn character_positions(&self) -> std::collections::HashMap<CharacterId, CharacterPosition> {
+        self.bindings
+            .iter()
+            .map(|(id, b)| (id.clone(), b.position.clone()))
+            .collect()
+    }
+
     /// The owning character's completed-turn count.
     pub fn completed_turns(&self, character: &CharacterId) -> SessionResult<u32> {
         self.binding(character).map(|b| b.completed_turns)
@@ -293,6 +362,11 @@ impl SessionKernel {
                 Ok(())
             }
         }
+    }
+
+    /// Get a character's relation depth (controls card visibility).
+    pub fn relation_depth(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.relation_depth)
     }
 
     /// Experimental, auditable reactivation of a retired `Manual` binding
@@ -368,7 +442,8 @@ impl SessionKernel {
         })
     }
 
-    fn binding(&self, character: &CharacterId) -> SessionResult<&CharacterBinding> {
+    /// Get a character's binding (for turn_render).
+    pub fn binding(&self, character: &CharacterId) -> SessionResult<&CharacterBinding> {
         match self.bindings.get(character) {
             Some(b) => Ok(b),
             None => Err(SessionError::CharacterNotBound {

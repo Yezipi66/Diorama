@@ -56,9 +56,13 @@ use std::fmt;
 
 use dio_core::session::CharacterId;
 
+pub mod bg_jobs;
 pub mod cards;
 pub mod chat;
+pub mod chat_tools;
 pub mod config;
+pub mod director;
+pub mod director_llm;
 pub mod dump;
 pub mod dump_chat;
 pub mod extract;
@@ -68,19 +72,24 @@ pub mod extract;
 pub mod interrupt;
 pub mod judge;
 pub mod memory;
+pub mod multi_char;
 /// Terminal line editing. Present only in a `rich-input` build; a build without
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]
 pub mod rich_input;
+pub mod session;
+pub mod state_llm;
+pub mod state_llm_http;
 pub mod store;
+pub mod tool_call;
 
 pub use cards::{CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
 pub use chat::{
-    run_chat, run_chat_extracting, run_chat_source, ChatArgs, Leaving, LineSource, PipedLines,
-    Spoken,
+    run_chat, run_chat_extracting, run_chat_multi_char, run_chat_source, ChatArgs, Leaving,
+    LineSource, PipedLines, Spoken,
 };
 pub use config::Settings;
-pub use dump::Dump;
+pub use dump::{Dump, DumpObserver};
 pub use extract::{extract_if_due, Extracted, Observer};
 pub use judge::{Backend, Judged};
 pub use memory::{RecallArgs, RememberArgs};

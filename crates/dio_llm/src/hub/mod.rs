@@ -177,6 +177,13 @@ impl Role {
         Role::new("director")
     }
 
+    /// The state role. Decides when world/character state should evolve:
+    /// health transitions, position shifts, card mutations, scene transitions.
+    /// Falls back to rule-based commands when unavailable.
+    pub fn state() -> Self {
+        Role::new("state")
+    }
+
     /// The role name as configured.
     pub fn as_str(&self) -> &str {
         &self.0
