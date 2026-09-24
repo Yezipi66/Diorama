@@ -929,6 +929,7 @@ where
 
     run_chat_extracting(
         args,
+        settings,
         source,
         out,
         &model,
@@ -962,7 +963,15 @@ where
     W: Write,
     M: ChatModel,
 {
-    run_chat_lines(args, &mut PipedLines::new(input), out, model, base_url)
+    let settings = crate::Settings::default();
+    run_chat_lines(
+        args,
+        &mut PipedLines::new(input),
+        out,
+        model,
+        base_url,
+        &settings,
+    )
 }
 
 /// The conversation loop, against a model *and* a reader the caller supplies.
@@ -980,6 +989,7 @@ pub fn run_chat_lines<L, W, M>(
     out: &mut W,
     model: &M,
     base_url: &str,
+    settings: &crate::Settings,
 ) -> Result<usize, AppError>
 where
     L: LineSource + ?Sized,
@@ -987,7 +997,7 @@ where
     M: ChatModel,
 {
     run_chat_extracting::<L, W, M, dio_llm::StubWriteModel>(
-        args, source, out, model, base_url, None,
+        args, settings, source, out, model, base_url, None,
     )
 }
 
@@ -1016,6 +1026,7 @@ where
 /// callers (and tests) don't need to change their signatures.
 pub fn run_chat_extracting<L, W, M, X>(
     args: &ChatArgs,
+    settings: &Settings,
     source: &mut L,
     out: &mut W,
     model: &M,
@@ -1044,17 +1055,46 @@ where
     let health = HealthStatus::Normal;
     let one_character = vec![(args.character.clone(), card, position, health)];
 
-    let settings = crate::Settings::default();
+    // ⭐ State LLM — 单角色也是多角色特例，状态变更同样需要评估
+    #[cfg(feature = "llm-http")]
+    let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
+        if settings.state_endpoint.is_some() && settings.state_model.is_some() {
+            match settings.build_hub() {
+                Ok(hub) => match hub.http_chat_model(&Role::state(), ThinkingPolicy::Off) {
+                    Ok(metered) => {
+                        Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered)))
+                    }
+                    Err(_) => {
+                        writeln!(
+                            out,
+                            "⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
+                        )
+                        .map_err(io_failed)?;
+                        None
+                    }
+                },
+                Err(e) => {
+                    writeln!(out, "⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
+                        .map_err(io_failed)?;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+    #[cfg(not(feature = "llm-http"))]
+    let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
+
     run_chat_multi_char::<L, W, _, _>(
         args,
-        &settings,
+        settings,
         source,
         out,
         model,
         base_url,
         writer,
         None, // director LLM: no director for single-char
-        None, // state LLM: no state LLM for single-char
+        state_llm,
         one_character,
     )
 }
@@ -1696,29 +1736,27 @@ where
         }
 
         // ⭐ Phase 4: State LLM — submit to background queue (event-driven).
-        // Only for multi-character mode (single-char has no state_llm).
-        if characters.len() > 1 {
-            if let Some(ref mut queue) = bg_queue {
-                let triggers = crate::state_llm::extract_state_triggers(said);
-                if !triggers.is_empty() {
-                    let state_characters: Vec<_> = characters
-                        .iter()
-                        .map(|(id, card, position, health)| {
-                            let pos_str =
-                                format!("{}:{}:{}", position.realm, position.zone, position.scene);
-                            (id.clone(), card.clone(), *health, pos_str)
-                        })
-                        .collect();
+        // 单角色也是多角色特例，状态变更同样需要评估。
+        if let Some(ref mut queue) = bg_queue {
+            let triggers = crate::state_llm::extract_state_triggers(said);
+            if !triggers.is_empty() {
+                let state_characters: Vec<_> = characters
+                    .iter()
+                    .map(|(id, card, position, health)| {
+                        let pos_str =
+                            format!("{}:{}:{}", position.realm, position.zone, position.scene);
+                        (id.clone(), card.clone(), *health, pos_str)
+                    })
+                    .collect();
 
-                    let payload = serde_json::json!({
-                        "session_id": resolved.session.as_str(),
-                        "characters": state_characters,
-                    });
-                    // ⭐ max_retries = None: no dead letter. Transient failures
-                    // retry forever (backoff cap 5min is the breaker).
-                    let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
-                    writeln!(out, "…世界正在变化...").map_err(io_failed)?;
-                }
+                let payload = serde_json::json!({
+                    "session_id": resolved.session.as_str(),
+                    "characters": state_characters,
+                });
+                // ⭐ max_retries = None: no dead letter. Transient failures
+                // retry forever (backoff cap 5min is the breaker).
+                let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
+                writeln!(out, "…世界正在变化...").map_err(io_failed)?;
             }
         }
 

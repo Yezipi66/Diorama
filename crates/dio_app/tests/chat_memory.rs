@@ -143,6 +143,7 @@ fn say_with_spy(
     let mut out: Vec<u8> = Vec::new();
     let recorded = run_chat_extracting(
         &parsed(f, extra),
+        &dio_app::config::Settings::default(),
         &mut PipedLines::new(script.as_bytes()),
         &mut out,
         &model,
@@ -260,8 +261,9 @@ fn a_character_cannot_see_another_characters_memories() {
         captured: captured.clone(),
     };
     let mut out: Vec<u8> = Vec::new();
-    run_chat_extracting(
+    let _recorded = run_chat_extracting(
         &args,
+        &dio_app::config::Settings::default(),
         &mut PipedLines::new("木桥很危险\n/quit\n".as_bytes()),
         &mut out,
         &model,

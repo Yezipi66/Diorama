@@ -90,6 +90,7 @@ fn say(f: &Fixture, extra: &[&str], script: &str) -> (usize, String) {
     let mut out: Vec<u8> = Vec::new();
     let recorded = run_chat_extracting(
         &parsed(f, extra),
+        &dio_app::config::Settings::default(),
         &mut PipedLines::new(script.as_bytes()),
         &mut out,
         &dio_llm::StubChatModel::new(),
@@ -284,6 +285,7 @@ fn a_persona_that_is_not_on_file_is_refused_before_a_turn_is_recorded() {
     let mut out: Vec<u8> = Vec::new();
     let err = run_chat_extracting(
         &args,
+        &dio_app::config::Settings::default(),
         &mut PipedLines::new(&b"hello?\n"[..]),
         &mut out,
         &dio_llm::StubChatModel::new(),
@@ -575,6 +577,7 @@ fn typed<M: ChatModel>(f: &Fixture, script: Vec<Spoken>, model: &M) -> (usize, S
         &mut out,
         model,
         "stub://offline",
+        &dio_app::config::Settings::default(),
     )
     .expect("the conversation runs");
     (recorded, String::from_utf8(out).expect("output is utf-8"))
