@@ -49,4 +49,8 @@ scripts/bench/subject-ref/report.md
 .step*-backup/
 test_artifacts
 config/diorama/keys.toml
-diorama-ui/
+# Tauri frontend — tracked, but ignore build artifacts
+diorama-ui/node_modules/
+diorama-ui/dist/
+diorama-ui/src-tauri/target/
+diorama-ui/.vite/

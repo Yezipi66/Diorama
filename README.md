@@ -71,4 +71,4 @@ target/release/diorama chat --cards <cards_dir> --user user_00000001 \
 
 ## License
 
-TBD
+[GNU AGPL-3.0](LICENSE)

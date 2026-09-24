@@ -57,6 +57,76 @@ pub struct ChatOutput {
     pub character_name: Option<String>,
 }
 
+// --- Settings passed to/from frontend ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    // API keys
+    pub chat_api_key: String,
+    pub write_api_key: String,
+    pub director_api_key: String,
+    pub state_api_key: String,
+    // Endpoints & models
+    pub chat_endpoint: String,
+    pub chat_model: String,
+    pub write_endpoint: String,
+    pub write_model: String,
+    pub director_endpoint: String,
+    pub director_model: String,
+    pub state_endpoint: String,
+    pub state_model: String,
+    // Timeouts (seconds, None = default)
+    pub chat_timeout_secs: Option<u64>,
+    pub write_timeout_secs: Option<u64>,
+    pub director_timeout_secs: Option<u64>,
+    pub state_timeout_secs: Option<u64>,
+    // Retries
+    pub director_max_retries: u32,
+    pub state_max_retries: u32,
+    pub director_retry_delay_ms: u64,
+    pub state_retry_delay_ms: u64,
+    // Thinking
+    pub chat_thinking: bool,
+    // Tool budget
+    pub max_tool_iterations: u32,
+    pub max_tool_calls_per_iteration: u32,
+    // Multi-char
+    pub hard_cap: u32,
+    pub decay_factor: f64,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            chat_api_key: String::new(),
+            write_api_key: String::new(),
+            director_api_key: String::new(),
+            state_api_key: String::new(),
+            chat_endpoint: String::new(),
+            chat_model: String::new(),
+            write_endpoint: String::new(),
+            write_model: String::new(),
+            director_endpoint: String::new(),
+            director_model: String::new(),
+            state_endpoint: String::new(),
+            state_model: String::new(),
+            chat_timeout_secs: Some(120),
+            write_timeout_secs: None,
+            director_timeout_secs: None,
+            state_timeout_secs: None,
+            director_max_retries: 3,
+            state_max_retries: 3,
+            director_retry_delay_ms: 500,
+            state_retry_delay_ms: 500,
+            chat_thinking: false,
+            max_tool_iterations: 3,
+            max_tool_calls_per_iteration: 4,
+            hard_cap: 8,
+            decay_factor: 0.7,
+        }
+    }
+}
+
 // --- State ---
 
 pub struct AppState {
@@ -86,14 +156,12 @@ fn load_keys() -> KeysToml {
     }
 }
 
-pub fn save_keys(keys: &KeysToml) -> Result<(), String> {
+fn save_keys(keys: &KeysToml) -> Result<(), String> {
     let path =
         PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/keys.toml");
-    // Ensure parent directory exists
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {}", e))?;
     }
-    // Build TOML content manually to preserve order and format
     let mut content = String::new();
     if let Some(ref chat) = keys.chat {
         content.push_str(&format!("chat = {:?}\n", chat));
@@ -111,7 +179,7 @@ pub fn save_keys(keys: &KeysToml) -> Result<(), String> {
     Ok(())
 }
 
-/// Read ~/.config/diorama/env.conf (shell export statements) into key-value pairs.
+/// Read ~/.config/diorama/env.conf into key-value pairs.
 fn read_env_conf() -> Vec<(String, String)> {
     let path =
         PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/env.conf");
@@ -140,57 +208,105 @@ fn read_env_conf() -> Vec<(String, String)> {
 fn build_env() -> Vec<(String, String)> {
     let mut envs = Vec::new();
     let keys = load_keys();
+    let env_vars = read_env_conf();
 
-    // Chat
+    let get_env = |name: &str| -> Option<String> {
+        env_vars
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+
+    // API keys from keys.toml
     if let Some(key) = keys.chat {
         envs.push(("DIORAMA_KEY_CHAT".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_CHAT_ENDPOINT") {
-        envs.push(("DIORAMA_CHAT_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_CHAT_MODEL") {
-        envs.push(("DIORAMA_CHAT_MODEL".to_string(), m));
-    }
-
-    // Write
     if let Some(key) = keys.write {
         envs.push(("DIORAMA_KEY_WRITE".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_WRITE_ENDPOINT") {
-        envs.push(("DIORAMA_WRITE_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_WRITE_MODEL") {
-        envs.push(("DIORAMA_WRITE_MODEL".to_string(), m));
-    }
-
-    // Director
     if let Some(key) = keys.director {
         envs.push(("DIORAMA_KEY_DIRECTOR".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_DIRECTOR_ENDPOINT") {
-        envs.push(("DIORAMA_DIRECTOR_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_DIRECTOR_MODEL") {
-        envs.push(("DIORAMA_DIRECTOR_MODEL".to_string(), m));
-    }
-
-    // State
     if let Some(key) = keys.state {
         envs.push(("DIORAMA_KEY_STATE".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_STATE_ENDPOINT") {
-        envs.push(("DIORAMA_STATE_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_STATE_MODEL") {
-        envs.push(("DIORAMA_STATE_MODEL".to_string(), m));
+
+    // Endpoints/models (env vars first, then env.conf fallback)
+    for (env_key, prefix) in [
+        ("DIORAMA_CHAT_ENDPOINT", "chat"),
+        ("DIORAMA_CHAT_MODEL", "chat"),
+        ("DIORAMA_WRITE_ENDPOINT", "write"),
+        ("DIORAMA_WRITE_MODEL", "write"),
+        ("DIORAMA_DIRECTOR_ENDPOINT", "director"),
+        ("DIORAMA_DIRECTOR_MODEL", "director"),
+        ("DIORAMA_STATE_ENDPOINT", "state"),
+        ("DIORAMA_STATE_MODEL", "state"),
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
+        }
+        let _ = prefix;
     }
 
-    // Fallback: read from env.conf for any env vars not set in actual environment
-    for (key, value) in read_env_conf() {
-        let actual_key = key.as_str();
-        let already_set = envs.iter().any(|(k, _)| k == actual_key);
-        if !already_set && !value.is_empty() {
-            envs.push((key, value));
+    // Timeouts
+    for env_key in [
+        "DIORAMA_CHAT_TIMEOUT_SECS",
+        "DIORAMA_WRITE_TIMEOUT_SECS",
+        "DIORAMA_DIRECTOR_TIMEOUT_SECS",
+        "DIORAMA_STATE_TIMEOUT_SECS",
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
+        }
+    }
+
+    // Retries
+    for env_key in [
+        "DIORAMA_DIRECTOR_MAX_RETRIES",
+        "DIORAMA_STATE_MAX_RETRIES",
+        "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
+        "DIORAMA_STATE_RETRY_DELAY_MS",
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
+        }
+    }
+
+    // Thinking
+    if let Ok(v) = std::env::var("DIORAMA_CHAT_THINKING") {
+        if !v.is_empty() {
+            envs.push(("DIORAMA_CHAT_THINKING".to_string(), v));
+        }
+    } else if let Some(v) = get_env("DIORAMA_CHAT_THINKING") {
+        envs.push(("DIORAMA_CHAT_THINKING".to_string(), v));
+    }
+
+    // Tool budget
+    for env_key in [
+        "DIORAMA_MAX_TOOL_ITERATIONS",
+        "DIORAMA_MAX_TOOL_CALLS",
+        "DIORAMA_HARD_CAP",
+        "DIORAMA_DECAY_FACTOR",
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
         }
     }
 
@@ -227,12 +343,12 @@ fn parse_llm_status(line: &str) -> Option<LLMStatus> {
 }
 
 fn parse_world_state(output: &str) -> Option<WorldState> {
-    // Find the LAST occurrence of the marker to avoid accumulating stale entries
-    let Some(marker_pos) = output.rfind("=== 角色状态 ===") else {
-        return None;
-    };
+    // Find the LAST occurrence of the marker to avoid stale entries
+    let marker_pos = output.rfind("=== 角色状态 ===")?;
     let after_marker = &output[marker_pos..];
     let mut characters = Vec::new();
+    let mut scene = String::new();
+
     for line in after_marker.lines() {
         let line = line.trim();
         if line.contains("位置:") && line.contains("状态:") && line.contains("|") {
@@ -243,6 +359,17 @@ fn parse_world_state(output: &str) -> Option<WorldState> {
                 let health_part = parts[2].trim();
                 let location = pos_part.replace("位置:", "").trim().to_string();
                 let health = health_part.replace("状态:", "").trim().to_string();
+
+                // Infer scene from first character's position (format: realm:zone:scene:detail)
+                if scene.is_empty() && !location.is_empty() {
+                    let loc_parts: Vec<&str> = location.split(':').collect();
+                    if loc_parts.len() >= 3 {
+                        scene = loc_parts[2].to_string();
+                    } else {
+                        scene = location.clone();
+                    }
+                }
+
                 characters.push(WorldCharacter {
                     name: id,
                     location,
@@ -251,12 +378,14 @@ fn parse_world_state(output: &str) -> Option<WorldState> {
             }
         }
     }
+
     if characters.is_empty() {
         return None;
     }
+
     Some(WorldState {
-        scene: "未知".to_string(),
-        chapter: "未知".to_string(),
+        scene,
+        chapter: String::new(),
         characters,
     })
 }
@@ -318,7 +447,6 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
                     accumulated.push_str(&line);
                     accumulated.push('\n');
 
-                    // Parse LLM status
                     if let Some(status) = parse_llm_status(&line) {
                         let mut statuses = llm_statuses.lock().unwrap();
                         if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
@@ -328,12 +456,10 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
                         }
                     }
 
-                    // Parse world state
                     if let Some(world) = parse_world_state(&accumulated) {
                         *world_state.lock().unwrap() = Some(world);
                     }
 
-                    // Parse character output (lines starting with [角色名])
                     if line.starts_with('[') && line.contains(']') {
                         if let Some(end) = line.find(']') {
                             let name = line[1..end].to_string();
@@ -377,11 +503,16 @@ fn get_llm_status(state: tauri::State<'_, AppState>) -> Result<Vec<LLMStatus>, S
 
 #[tauri::command]
 fn get_world_state(state: tauri::State<'_, AppState>) -> Result<WorldState, String> {
-    Ok(state.world_state.lock().unwrap().clone().unwrap_or(WorldState {
-        scene: "未知".to_string(),
-        chapter: "未知".to_string(),
-        characters: vec![],
-    }))
+    Ok(state
+        .world_state
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or(WorldState {
+            scene: String::new(),
+            chapter: String::new(),
+            characters: vec![],
+        }))
 }
 
 #[tauri::command]
@@ -398,100 +529,143 @@ fn stop_chat(state: tauri::State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn get_settings() -> Result<serde_json::Value, String> {
+fn get_settings() -> Result<AppSettings, String> {
     let keys = load_keys();
     let env_vars = read_env_conf();
+
     let get_env = |name: &str| -> String {
-        env_vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default()
+        env_vars
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
     };
-    Ok(serde_json::json!({
-        "chat_api_key": keys.chat.unwrap_or_default(),
-        "write_api_key": keys.write.unwrap_or_default(),
-        "director_api_key": keys.director.unwrap_or_default(),
-        "state_api_key": keys.state.unwrap_or_default(),
-        "chat_endpoint": get_env("DIORAMA_CHAT_ENDPOINT"),
-        "chat_model": get_env("DIORAMA_CHAT_MODEL"),
-        "write_endpoint": get_env("DIORAMA_WRITE_ENDPOINT"),
-        "write_model": get_env("DIORAMA_WRITE_MODEL"),
-        "director_endpoint": get_env("DIORAMA_DIRECTOR_ENDPOINT"),
-        "director_model": get_env("DIORAMA_DIRECTOR_MODEL"),
-        "state_endpoint": get_env("DIORAMA_STATE_ENDPOINT"),
-        "state_model": get_env("DIORAMA_STATE_MODEL"),
-    }))
+
+    let parse_u64 = |s: &str| -> Option<u64> {
+        if s.is_empty() {
+            None
+        } else {
+            s.parse::<u64>().ok()
+        }
+    };
+
+    let parse_u32 = |s: &str| -> u32 {
+        s.parse::<u32>().unwrap_or_default()
+    };
+
+    let parse_f64 = |s: &str| -> f64 {
+        s.parse::<f64>().unwrap_or_default()
+    };
+
+    let chat_timeout_str = get_env("DIORAMA_CHAT_TIMEOUT_SECS");
+    let write_timeout_str = get_env("DIORAMA_WRITE_TIMEOUT_SECS");
+    let director_timeout_str = get_env("DIORAMA_DIRECTOR_TIMEOUT_SECS");
+    let state_timeout_str = get_env("DIORAMA_STATE_TIMEOUT_SECS");
+
+    Ok(AppSettings {
+        chat_api_key: keys.chat.unwrap_or_default(),
+        write_api_key: keys.write.unwrap_or_default(),
+        director_api_key: keys.director.unwrap_or_default(),
+        state_api_key: keys.state.unwrap_or_default(),
+
+        chat_endpoint: get_env("DIORAMA_CHAT_ENDPOINT"),
+        chat_model: get_env("DIORAMA_CHAT_MODEL"),
+        write_endpoint: get_env("DIORAMA_WRITE_ENDPOINT"),
+        write_model: get_env("DIORAMA_WRITE_MODEL"),
+        director_endpoint: get_env("DIORAMA_DIRECTOR_ENDPOINT"),
+        director_model: get_env("DIORAMA_DIRECTOR_MODEL"),
+        state_endpoint: get_env("DIORAMA_STATE_ENDPOINT"),
+        state_model: get_env("DIORAMA_STATE_MODEL"),
+
+        chat_timeout_secs: parse_u64(&chat_timeout_str),
+        write_timeout_secs: parse_u64(&write_timeout_str),
+        director_timeout_secs: parse_u64(&director_timeout_str),
+        state_timeout_secs: parse_u64(&state_timeout_str),
+
+        director_max_retries: parse_u32(&get_env("DIORAMA_DIRECTOR_MAX_RETRIES")),
+        state_max_retries: parse_u32(&get_env("DIORAMA_STATE_MAX_RETRIES")),
+        director_retry_delay_ms: parse_u64(&get_env("DIORAMA_DIRECTOR_RETRY_DELAY_MS")).unwrap_or(500),
+        state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
+
+        chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
+
+        max_tool_iterations: parse_u32(&get_env("DIORAMA_MAX_TOOL_ITERATIONS")),
+        max_tool_calls_per_iteration: parse_u32(&get_env("DIORAMA_MAX_TOOL_CALLS")),
+        hard_cap: parse_u32(&get_env("DIORAMA_HARD_CAP")),
+        decay_factor: parse_f64(&get_env("DIORAMA_DECAY_FACTOR")),
+    })
 }
 
 #[tauri::command]
-fn save_settings(
-    chat_api_key: Option<String>,
-    write_api_key: Option<String>,
-    director_api_key: Option<String>,
-    state_api_key: Option<String>,
-    chat_endpoint: Option<String>,
-    chat_model: Option<String>,
-    write_endpoint: Option<String>,
-    write_model: Option<String>,
-    director_endpoint: Option<String>,
-    director_model: Option<String>,
-    state_endpoint: Option<String>,
-    state_model: Option<String>,
-) -> Result<(), String> {
+fn save_settings(settings: AppSettings) -> Result<(), String> {
     // Save API keys to keys.toml
     let keys = KeysToml {
-        chat: chat_api_key,
-        write: write_api_key,
-        director: director_api_key,
-        state: state_api_key,
+        chat: if settings.chat_api_key.is_empty() { None } else { Some(settings.chat_api_key) },
+        write: if settings.write_api_key.is_empty() { None } else { Some(settings.write_api_key) },
+        director: if settings.director_api_key.is_empty() { None } else { Some(settings.director_api_key) },
+        state: if settings.state_api_key.is_empty() { None } else { Some(settings.state_api_key) },
     };
     save_keys(&keys)?;
 
-    // Save endpoints/models to env.conf
+    // Save everything else to env.conf
     let env_path = PathBuf::from(std::env::var("HOME").unwrap_or_default())
         .join(".config/diorama/env.conf");
     if let Some(parent) = env_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut env_content = String::new();
-    if let Some(v) = chat_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_CHAT_ENDPOINT=\"{}\"\n", v));
+
+    let mut lines: Vec<String> = Vec::new();
+
+    let push = |lines: &mut Vec<String>, key: &str, value: &str| {
+        if !value.is_empty() {
+            lines.push(format!("export {}=\"{}\"", key, value));
         }
+    };
+
+    // Endpoints & models
+    push(&mut lines, "DIORAMA_CHAT_ENDPOINT", &settings.chat_endpoint);
+    push(&mut lines, "DIORAMA_CHAT_MODEL", &settings.chat_model);
+    push(&mut lines, "DIORAMA_WRITE_ENDPOINT", &settings.write_endpoint);
+    push(&mut lines, "DIORAMA_WRITE_MODEL", &settings.write_model);
+    push(&mut lines, "DIORAMA_DIRECTOR_ENDPOINT", &settings.director_endpoint);
+    push(&mut lines, "DIORAMA_DIRECTOR_MODEL", &settings.director_model);
+    push(&mut lines, "DIORAMA_STATE_ENDPOINT", &settings.state_endpoint);
+    push(&mut lines, "DIORAMA_STATE_MODEL", &settings.state_model);
+
+    // Timeouts
+    if let Some(v) = settings.chat_timeout_secs {
+        push(&mut lines, "DIORAMA_CHAT_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = chat_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_CHAT_MODEL=\"{}\"\n", v));
-        }
+    if let Some(v) = settings.write_timeout_secs {
+        push(&mut lines, "DIORAMA_WRITE_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = write_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_WRITE_ENDPOINT=\"{}\"\n", v));
-        }
+    if let Some(v) = settings.director_timeout_secs {
+        push(&mut lines, "DIORAMA_DIRECTOR_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = write_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_WRITE_MODEL=\"{}\"\n", v));
-        }
+    if let Some(v) = settings.state_timeout_secs {
+        push(&mut lines, "DIORAMA_STATE_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = director_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_DIRECTOR_ENDPOINT=\"{}\"\n", v));
-        }
+
+    // Retries
+    push(&mut lines, "DIORAMA_DIRECTOR_MAX_RETRIES", &settings.director_max_retries.to_string());
+    push(&mut lines, "DIORAMA_STATE_MAX_RETRIES", &settings.state_max_retries.to_string());
+    push(&mut lines, "DIORAMA_DIRECTOR_RETRY_DELAY_MS", &settings.director_retry_delay_ms.to_string());
+    push(&mut lines, "DIORAMA_STATE_RETRY_DELAY_MS", &settings.state_retry_delay_ms.to_string());
+
+    // Thinking
+    if settings.chat_thinking {
+        push(&mut lines, "DIORAMA_CHAT_THINKING", "on");
     }
-    if let Some(v) = director_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_DIRECTOR_MODEL=\"{}\"\n", v));
-        }
-    }
-    if let Some(v) = state_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_STATE_ENDPOINT=\"{}\"\n", v));
-        }
-    }
-    if let Some(v) = state_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_STATE_MODEL=\"{}\"\n", v));
-        }
-    }
-    fs::write(&env_path, env_content).map_err(|e| format!("Failed to write env.conf: {}", e))?;
+
+    // Tool budget
+    push(&mut lines, "DIORAMA_MAX_TOOL_ITERATIONS", &settings.max_tool_iterations.to_string());
+    push(&mut lines, "DIORAMA_MAX_TOOL_CALLS", &settings.max_tool_calls_per_iteration.to_string());
+    push(&mut lines, "DIORAMA_HARD_CAP", &settings.hard_cap.to_string());
+    push(&mut lines, "DIORAMA_DECAY_FACTOR", &settings.decay_factor.to_string());
+
+    fs::write(&env_path, lines.join("\n") + "\n")
+        .map_err(|e| format!("Failed to write env.conf: {}", e))?;
+
     Ok(())
 }
 
@@ -513,15 +687,18 @@ fn list_pending_changes(
     repo.list_pending_map_changes()
         .map_err(|e| format!("Failed to list pending changes: {}", e))
         .map(|changes| {
-            changes.into_iter().map(|c| PendingMapChange {
-                id: c.id,
-                layer: c.layer,
-                action: c.action,
-                parent_id: c.parent_id,
-                name: c.name,
-                reason: c.reason,
-                proposed_at: c.proposed_at,
-            }).collect()
+            changes
+                .into_iter()
+                .map(|c| PendingMapChange {
+                    id: c.id,
+                    layer: c.layer,
+                    action: c.action,
+                    parent_id: c.parent_id,
+                    name: c.name,
+                    reason: c.reason,
+                    proposed_at: c.proposed_at,
+                })
+                .collect()
         })
 }
 
@@ -565,7 +742,10 @@ fn summon_character(
 
     if let Some(ref mut child) = *process_guard {
         if let Some(ref mut stdin) = child.stdin {
-            let cmd = format!("/move {} {}:{}:{}", character_id, target_realm, target_zone, target_scene);
+            let cmd = format!(
+                "/move {} {}:{}:{}",
+                character_id, target_realm, target_zone, target_scene
+            );
             writeln!(stdin, "{}", cmd).map_err(|e| format!("Failed to write: {}", e))?;
             stdin.flush().map_err(|e| format!("Failed to flush: {}", e))?;
             Ok(format!(" summon command sent: {}", cmd))
@@ -585,8 +765,8 @@ fn get_character_card(
     let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
-    let card: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse card JSON: {}", e))?;
+    let card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
     Ok(card)
 }
 
@@ -603,8 +783,8 @@ fn add_character_to_session(
     }
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read card file: {}", e))?;
-    let _card: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Invalid card JSON: {}", e))?;
+    let _card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Invalid card JSON: {}", e))?;
 
     // Get current config and add character
     let mut config_guard = state.config.lock().unwrap();
@@ -666,7 +846,9 @@ fn add_character_to_session(
 
                             if let Some(status) = parse_llm_status(&line) {
                                 let mut statuses = llm_statuses.lock().unwrap();
-                                if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
+                                if let Some(existing) =
+                                    statuses.iter_mut().find(|s| s.name == status.name)
+                                {
                                     *existing = status;
                                 } else {
                                     statuses.push(status);
@@ -703,15 +885,35 @@ fn add_character_to_session(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
+    let initial_statuses = vec![
+        LLMStatus {
+            name: "Chat LLM".into(),
+            status: "idle".into(),
+            queue_depth: 0,
+            last_call: None,
+            error_count: 0,
+        },
+        LLMStatus {
+            name: "Director".into(),
+            status: "inactive".into(),
+            queue_depth: 0,
+            last_call: None,
+            error_count: 0,
+        },
+        LLMStatus {
+            name: "State".into(),
+            status: "idle".into(),
+            queue_depth: 0,
+            last_call: None,
+            error_count: 0,
+        },
+    ];
+
     let state = AppState {
         chat_process: Arc::new(Mutex::new(None)),
         config: Arc::new(Mutex::new(None)),
-        llm_statuses: Arc::new(Mutex::new(vec![
-            LLMStatus { name: "Chat LLM".into(), status: "idle".into(), queue_depth: 0, last_call: None, error_count: 0 },
-            LLMStatus { name: "Director".into(), status: "inactive".into(), queue_depth: 0, last_call: None, error_count: 0 },
-            LLMStatus { name: "State".into(), status: "idle".into(), queue_depth: 0, last_call: None, error_count: 0 },
-            LLMStatus { name: "Memory".into(), status: "idle".into(), queue_depth: 0, last_call: None, error_count: 0 },
-        ])),
+        llm_statuses: Arc::new(Mutex::new(initial_statuses)),
         world_state: Arc::new(Mutex::new(None)),
         output_buffer: Arc::new(Mutex::new(Vec::new())),
     };

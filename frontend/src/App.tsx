@@ -62,7 +62,7 @@ interface PendingMapChange {
   proposed_at: string;
 }
 
-interface Settings {
+interface AppSettings {
   chat_api_key: string;
   write_api_key: string;
   director_api_key: string;
@@ -75,31 +75,48 @@ interface Settings {
   director_model: string;
   state_endpoint: string;
   state_model: string;
+  chat_timeout_secs: number | null;
+  write_timeout_secs: number | null;
+  director_timeout_secs: number | null;
+  state_timeout_secs: number | null;
+  director_max_retries: number;
+  state_max_retries: number;
+  director_retry_delay_ms: number;
+  state_retry_delay_ms: number;
+  chat_thinking: boolean;
+  max_tool_iterations: number;
+  max_tool_calls_per_iteration: number;
+  hard_cap: number;
+  decay_factor: number;
 }
 
-// --- Mock Data (fallback) ---
-
-const currentLocation: WorldLocation = {
-  realm: "世界",
-  zone: "长安",
-  scene: "酒馆",
-  detail: "大厅",
+const defaultSettings: AppSettings = {
+  chat_api_key: "",
+  write_api_key: "",
+  director_api_key: "",
+  state_api_key: "",
+  chat_endpoint: "",
+  chat_model: "",
+  write_endpoint: "",
+  write_model: "",
+  director_endpoint: "",
+  director_model: "",
+  state_endpoint: "",
+  state_model: "",
+  chat_timeout_secs: 120,
+  write_timeout_secs: null,
+  director_timeout_secs: null,
+  state_timeout_secs: null,
+  director_max_retries: 3,
+  state_max_retries: 3,
+  director_retry_delay_ms: 500,
+  state_retry_delay_ms: 500,
+  chat_thinking: false,
+  max_tool_iterations: 3,
+  max_tool_calls_per_iteration: 4,
+  hard_cap: 8,
+  decay_factor: 0.7,
 };
-
-const initialCharacters: Character[] = [
-  { id: "char_00000113", name: "狐妖", active: true, health: "健康", location: "大厅" },
-  { id: "char_00000125", name: "剑修", active: false, health: "受伤", location: "后院" },
-  { id: "char_00000130", name: "云锦", active: false, health: "健康", location: "后院" },
-];
-
-
-
-const defaultLLMs: LLMStatus[] = [
-  { name: "Chat LLM", status: "idle", queueDepth: 0, lastCall: "3s 前", errorCount: 0 },
-  { name: "Director", status: "inactive", queueDepth: 0, errorCount: 0 },
-  { name: "State", status: "idle", queueDepth: 0, lastCall: "1m 前", errorCount: 0 },
-  { name: "Memory", status: "working", queueDepth: 2, lastCall: "刚刚", errorCount: 0 },
-];
 
 // --- Resizable Sidebar Hooks ---
 
@@ -179,10 +196,12 @@ function CollapsibleSection({ title, children, defaultOpen = true, className = "
 
 // --- Components ---
 
-function TopBar({ sessionName, onNewStory, onOpenSettings }: {
+function TopBar({ sessionName, onNewStory, onOpenSettings, onStop, chatStarted }: {
   sessionName?: string;
   onNewStory: () => void;
   onOpenSettings: () => void;
+  onStop: () => void;
+  chatStarted: boolean;
 }) {
   return (
     <header className="flex items-center justify-between px-4 py-2 border-b border-[var(--border)] bg-[var(--bg-card)]">
@@ -196,6 +215,14 @@ function TopBar({ sessionName, onNewStory, onOpenSettings }: {
         )}
       </div>
       <div className="flex gap-2">
+        {chatStarted && (
+          <button
+            onClick={onStop}
+            className="px-3 py-1 rounded bg-[var(--error)]/20 hover:bg-[var(--error)]/30 text-[var(--error)] text-sm transition-colors"
+          >
+            ■ 停止
+          </button>
+        )}
         <button
           onClick={onNewStory}
           className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
@@ -300,26 +327,32 @@ function CharacterList({ characters, onHover, cardsDir }: {
           </div>
         </div>
         <div className="flex-1 overflow-y-auto">
-          {characters.map((c) => (
-            <div
-              key={c.id}
-              className={`flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors ${
-                c.active ? "bg-[var(--bg-hover)]" : ""
-              }`}
-              onMouseEnter={() => onHover(c)}
-              onMouseLeave={() => onHover(null)}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  c.active ? "bg-[var(--success)]" : "bg-[var(--idle)]"
-                }`}
-              />
-              <span>{c.name}</span>
-              <span className="ml-auto text-[10px] text-[var(--fg-muted)]">
-                {c.location}
-              </span>
+          {characters.length === 0 ? (
+            <div className="px-3 py-4 text-xs text-[var(--fg-muted)] text-center">
+              暂无角色<br />点击「新建故事」开始
             </div>
-          ))}
+          ) : (
+            characters.map((c) => (
+              <div
+                key={c.id}
+                className={`flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors ${
+                  c.active ? "bg-[var(--bg-hover)]" : ""
+                }`}
+                onMouseEnter={() => onHover(c)}
+                onMouseLeave={() => onHover(null)}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    c.active ? "bg-[var(--success)]" : "bg-[var(--idle)]"
+                  }`}
+                />
+                <span>{c.name}</span>
+                <span className="ml-auto text-[10px] text-[var(--fg-muted)]">
+                  {c.location}
+                </span>
+              </div>
+            ))
+          )}
         </div>
       </aside>
       <div
@@ -432,7 +465,7 @@ function ChatArea({ messages, input, onInputChange, onSend }: {
   );
 }
 
-function LLMStatusPanel({ llms }: { llms: LLMStatus[] }) {
+function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSettings }) {
   const [expanded, setExpanded] = useState<string | null>(null);
 
   const statusColor = (s: LLMStatus["status"]) => {
@@ -455,19 +488,33 @@ function LLMStatusPanel({ llms }: { llms: LLMStatus[] }) {
     }
   };
 
+  const isConfigured = (name: string): boolean => {
+    const n = name.toLowerCase();
+    if (n.includes("chat")) return !!settings.chat_endpoint;
+    if (n.includes("director")) return !!settings.director_endpoint;
+    if (n.includes("state") || n === "write") return !!settings.state_endpoint;
+    return false;
+  };
+
   return (
     <div className="space-y-1">
-      {llms.map((llm) => (
-        <div
-          key={llm.name}
-          className="flex items-center gap-1.5 px-2 py-1 rounded bg-[var(--bg-card)] cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
-          onClick={() => setExpanded(expanded === llm.name ? null : llm.name)}
-        >
-          <span className={`w-2 h-2 rounded-full ${statusColor(llm.status)}`} />
-          <span className="text-xs">{llm.name}</span>
-          <span className="text-xs text-[var(--fg-muted)] ml-auto">{statusLabel(llm.status)}</span>
-        </div>
-      ))}
+      {llms.map((llm) => {
+        const configured = isConfigured(llm.name);
+        return (
+          <div
+            key={llm.name}
+            className="flex items-center gap-1.5 px-2 py-1 rounded bg-[var(--bg-card)] cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
+            onClick={() => setExpanded(expanded === llm.name ? null : llm.name)}
+          >
+            <span className={`w-2 h-2 rounded-full ${configured ? statusColor(llm.status) : "bg-[var(--inactive)]"}`} />
+            <span className="text-xs">{llm.name}</span>
+            {!configured && (
+              <span className="text-[10px] text-[var(--inactive)]">●</span>
+            )}
+            <span className="text-xs text-[var(--fg-muted)] ml-auto">{configured ? statusLabel(llm.status) : "未配置"}</span>
+          </div>
+        );
+      })}
       {expanded && (
         <div className="mt-2 p-2 bg-[var(--bg-card)] border border-[var(--border)] rounded text-xs space-y-1">
           <div>状态: {statusLabel(llms.find(l => l.name === expanded)?.status || "idle")}</div>
@@ -476,14 +523,38 @@ function LLMStatusPanel({ llms }: { llms: LLMStatus[] }) {
             <div>最近: {llms.find(l => l.name === expanded)?.lastCall}</div>
           )}
           <div>错误: {llms.find(l => l.name === expanded)?.errorCount} 次</div>
+          <div className="text-[var(--fg-muted)]">
+            端点: {(() => {
+              const n = expanded.toLowerCase();
+              if (n.includes("chat")) return settings.chat_endpoint || "(未设置)";
+              if (n.includes("director")) return settings.director_endpoint || "(未设置)";
+              if (n.includes("state")) return settings.state_endpoint || "(未设置)";
+              return "(未知)";
+            })()}
+          </div>
+          <div className="text-[var(--fg-muted)]">
+            模型: {(() => {
+              const n = expanded.toLowerCase();
+              if (n.includes("chat")) return settings.chat_model || "(未设置)";
+              if (n.includes("director")) return settings.director_model || "(未设置)";
+              if (n.includes("state")) return settings.state_model || "(未设置)";
+              return "(未知)";
+            })()}
+          </div>
         </div>
       )}
     </div>
   );
 }
 
-function WorldPanel({ location, characters }: { location: WorldLocation; characters: Character[] }) {
+function WorldPanel({ location, characters }: { location: WorldLocation | null; characters: Character[] }) {
   const presentChars = characters.filter(c => c.active);
+
+  if (!location) {
+    return (
+      <div className="text-xs text-[var(--fg-muted)]">暂无场景信息</div>
+    );
+  }
 
   return (
     <div className="space-y-2 text-xs">
@@ -627,7 +698,7 @@ function MapApprovalPanel() {
 
 // --- Right Sidebar ---
 
-function RightSidebar({ characters, llms }: { characters: Character[]; llms: LLMStatus[] }) {
+function RightSidebar({ characters, llms, worldLocation, settings }: { characters: Character[]; llms: LLMStatus[]; worldLocation: WorldLocation | null; settings: AppSettings }) {
   const { width, collapsed, setCollapsed, onMouseDown, containerRef } = useRightResizableSidebar(256, 200, 480);
 
   const statusColor = (s: LLMStatus["status"]) => {
@@ -641,6 +712,7 @@ function RightSidebar({ characters, llms }: { characters: Character[]; llms: LLM
   };
 
   if (collapsed) {
+    const displayLocation = worldLocation;
     return (
       <div className="w-10 border-l border-[var(--border)] bg-[var(--bg-card)] flex flex-col items-center py-2 gap-2">
         <button
@@ -651,7 +723,7 @@ function RightSidebar({ characters, llms }: { characters: Character[]; llms: LLM
           ◀
         </button>
         <div className="text-[10px] text-[var(--fg-muted)]" style={{ writingMode: "vertical-rl" }}>
-          {currentLocation.realm}·{currentLocation.zone}·{currentLocation.scene}·{currentLocation.detail}
+          {displayLocation ? `${displayLocation.realm}·${displayLocation.zone}·${displayLocation.scene}·${displayLocation.detail}` : "未连接"}
         </div>
         <div className="mt-auto flex flex-col items-center gap-2 pb-2">
           <div className="w-6 border-t border-[var(--border)]" />
@@ -680,7 +752,7 @@ function RightSidebar({ characters, llms }: { characters: Character[]; llms: LLM
           </button>
         </div>
         <CollapsibleSection title="当前场景">
-          <WorldPanel location={currentLocation} characters={characters} />
+          <WorldPanel location={worldLocation} characters={characters} />
         </CollapsibleSection>
         <CollapsibleSection title="在场人物">
           <div className="space-y-1 text-xs">
@@ -693,7 +765,7 @@ function RightSidebar({ characters, llms }: { characters: Character[]; llms: LLM
           <MapApprovalPanel />
         </CollapsibleSection>
         <CollapsibleSection title="后台任务" className="mt-auto">
-          <LLMStatusPanel llms={llms} />
+          <LLMStatusPanel llms={llms} settings={settings} />
         </CollapsibleSection>
       </aside>
     </div>
@@ -813,11 +885,11 @@ function NewStoryDialog({ onClose, onStart }: {
     window: number;
   }) => void;
 }) {
-  const [store, setStore] = useState("/tmp/diorama_story.db");
+  const [store, setStore] = useState("");
   const [session, setSession] = useState("");
   const [user, setUser] = useState("user_00000001");
-  const [cardsDir, setCardsDir] = useState("/home/surfacepro7/diorama_tests/2026-09-13_multi_char_v3/cards");
-  const [charInput, setCharInput] = useState("char_00000113");
+  const [cardsDir, setCardsDir] = useState("");
+  const [charInput, setCharInput] = useState("");
   const [windowSize, setWindowSize] = useState(20);
 
   const handleStart = () => {
@@ -860,6 +932,7 @@ function NewStoryDialog({ onClose, onStart }: {
             <input
               value={store}
               onChange={(e) => setStore(e.target.value)}
+              placeholder="留空使用默认路径"
               className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
@@ -868,6 +941,7 @@ function NewStoryDialog({ onClose, onStart }: {
             <input
               value={cardsDir}
               onChange={(e) => setCardsDir(e.target.value)}
+              placeholder="留空使用默认路径"
               className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
@@ -922,32 +996,19 @@ function NewStoryDialog({ onClose, onStart }: {
 
 function SettingsPage({ onClose, onSave }: {
   onClose: () => void;
-  onSave: (settings: Settings) => void;
+  onSave: (settings: AppSettings) => void;
 }) {
-  const [settings, setSettings] = useState<Settings>({
-    chat_api_key: "",
-    write_api_key: "",
-    director_api_key: "",
-    state_api_key: "",
-    chat_endpoint: "",
-    chat_model: "",
-    write_endpoint: "",
-    write_model: "",
-    director_endpoint: "",
-    director_model: "",
-    state_endpoint: "",
-    state_model: "",
-  });
+  const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    invoke("get_settings").then((s) => {
-      setSettings(s as Settings);
+    invoke<AppSettings>("get_settings").then((s) => {
+      setSettings(s);
       setLoading(false);
     }).catch(() => setLoading(false));
   }, []);
 
-  const update = (key: keyof Settings, value: string) => {
+  const update = (key: keyof AppSettings, value: string | number | boolean | null) => {
     setSettings(prev => ({ ...prev, [key]: value }));
   };
 
@@ -966,7 +1027,7 @@ function SettingsPage({ onClose, onSave }: {
 
   return (
     <div className="fixed inset-0 bg-[var(--bg)] z-50 overflow-y-auto">
-      <div className="max-w-2xl mx-auto py-8 px-4">
+      <div className="max-w-3xl mx-auto py-8 px-4">
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-xl font-bold text-[var(--accent)]">设置</h2>
           <button
@@ -978,139 +1039,73 @@ function SettingsPage({ onClose, onSave }: {
         </div>
 
         <div className="space-y-6">
+          {/* Chat LLM */}
           <section>
             <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Chat LLM</h3>
             <div className="space-y-3">
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Endpoint</label>
-                <input
-                  value={settings.chat_endpoint}
-                  onChange={(e) => update("chat_endpoint", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="https://…"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Model</label>
-                <input
-                  value={settings.chat_model}
-                  onChange={(e) => update("chat_model", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="model-name"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">API Key</label>
-                <input
-                  type="password"
-                  value={settings.chat_api_key}
-                  onChange={(e) => update("chat_api_key", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="sk-…"
-                />
+              <Field label="Endpoint" value={settings.chat_endpoint} onChange={(v) => update("chat_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+              <Field label="Model" value={settings.chat_model} onChange={(v) => update("chat_model", v)} placeholder="gpt-4o" />
+              <Field label="API Key" value={settings.chat_api_key} onChange={(v) => update("chat_api_key", v)} placeholder="sk-..." password />
+              <Field label="Timeout (secs)" value={settings.chat_timeout_secs} onChange={(v) => update("chat_timeout_secs", v === "" ? null : parseInt(v))} placeholder="120" type="number" />
+              <div className="flex items-center gap-2">
+                <input type="checkbox" checked={settings.chat_thinking} onChange={(e) => update("chat_thinking", e.target.checked)} className="rounded" />
+                <label className="text-xs text-[var(--fg-muted)]">启用思考模式 (chat_thinking)</label>
               </div>
             </div>
           </section>
 
+          {/* Write LLM */}
           <section>
             <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Write LLM</h3>
             <div className="space-y-3">
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Endpoint</label>
-                <input
-                  value={settings.write_endpoint}
-                  onChange={(e) => update("write_endpoint", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="https://…"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Model</label>
-                <input
-                  value={settings.write_model}
-                  onChange={(e) => update("write_model", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="model-name"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">API Key</label>
-                <input
-                  type="password"
-                  value={settings.write_api_key}
-                  onChange={(e) => update("write_api_key", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="sk-…"
-                />
-              </div>
+              <Field label="Endpoint" value={settings.write_endpoint} onChange={(v) => update("write_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+              <Field label="Model" value={settings.write_model} onChange={(v) => update("write_model", v)} placeholder="gpt-4o" />
+              <Field label="API Key" value={settings.write_api_key} onChange={(v) => update("write_api_key", v)} placeholder="sk-..." password />
+              <Field label="Timeout (secs)" value={settings.write_timeout_secs} onChange={(v) => update("write_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
             </div>
           </section>
 
+          {/* Director LLM */}
           <section>
             <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Director LLM</h3>
             <div className="space-y-3">
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Endpoint</label>
-                <input
-                  value={settings.director_endpoint}
-                  onChange={(e) => update("director_endpoint", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="https://…"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Model</label>
-                <input
-                  value={settings.director_model}
-                  onChange={(e) => update("director_model", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="model-name"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">API Key</label>
-                <input
-                  type="password"
-                  value={settings.director_api_key}
-                  onChange={(e) => update("director_api_key", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="sk-…"
-                />
-              </div>
+              <Field label="Endpoint" value={settings.director_endpoint} onChange={(v) => update("director_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+              <Field label="Model" value={settings.director_model} onChange={(v) => update("director_model", v)} placeholder="gpt-4o" />
+              <Field label="API Key" value={settings.director_api_key} onChange={(v) => update("director_api_key", v)} placeholder="sk-..." password />
+              <Field label="Timeout (secs)" value={settings.director_timeout_secs} onChange={(v) => update("director_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
+              <Field label="Max Retries" value={settings.director_max_retries} onChange={(v) => update("director_max_retries", parseInt(v) || 0)} type="number" />
+              <Field label="Retry Delay (ms)" value={settings.director_retry_delay_ms} onChange={(v) => update("director_retry_delay_ms", parseInt(v) || 0)} type="number" />
             </div>
           </section>
 
+          {/* State LLM */}
           <section>
             <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">State LLM</h3>
             <div className="space-y-3">
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Endpoint</label>
-                <input
-                  value={settings.state_endpoint}
-                  onChange={(e) => update("state_endpoint", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="https://…"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">Model</label>
-                <input
-                  value={settings.state_model}
-                  onChange={(e) => update("state_model", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="model-name"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--fg-muted)] mb-1">API Key</label>
-                <input
-                  type="password"
-                  value={settings.state_api_key}
-                  onChange={(e) => update("state_api_key", e.target.value)}
-                  className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
-                  placeholder="sk-…"
-                />
-              </div>
+              <Field label="Endpoint" value={settings.state_endpoint} onChange={(v) => update("state_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+              <Field label="Model" value={settings.state_model} onChange={(v) => update("state_model", v)} placeholder="gpt-4o" />
+              <Field label="API Key" value={settings.state_api_key} onChange={(v) => update("state_api_key", v)} placeholder="sk-..." password />
+              <Field label="Timeout (secs)" value={settings.state_timeout_secs} onChange={(v) => update("state_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
+              <Field label="Max Retries" value={settings.state_max_retries} onChange={(v) => update("state_max_retries", parseInt(v) || 0)} type="number" />
+              <Field label="Retry Delay (ms)" value={settings.state_retry_delay_ms} onChange={(v) => update("state_retry_delay_ms", parseInt(v) || 0)} type="number" />
+            </div>
+          </section>
+
+          {/* Tool Budget */}
+          <section>
+            <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">工具预算 (Tool Budget)</h3>
+            <div className="space-y-3">
+              <Field label="Max Tool Iterations" value={settings.max_tool_iterations} onChange={(v) => update("max_tool_iterations", parseInt(v) || 0)} type="number" />
+              <Field label="Max Tool Calls / Iteration" value={settings.max_tool_calls_per_iteration} onChange={(v) => update("max_tool_calls_per_iteration", parseInt(v) || 0)} type="number" />
+            </div>
+          </section>
+
+          {/* Multi-char */}
+          <section>
+            <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">多角色 (Multi-Char)</h3>
+            <div className="space-y-3">
+              <Field label="Hard Cap" value={settings.hard_cap} onChange={(v) => update("hard_cap", parseInt(v) || 0)} type="number" />
+              <Field label="Decay Factor" value={settings.decay_factor} onChange={(v) => update("decay_factor", parseFloat(v) || 0)} type="number" step="0.1" />
             </div>
           </section>
         </div>
@@ -1134,21 +1129,59 @@ function SettingsPage({ onClose, onSave }: {
   );
 }
 
+function Field({ label, value, onChange, placeholder, type = "text", password = false, step }: {
+  label: string;
+  value: string | number | boolean | null;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  type?: string;
+  password?: boolean;
+  step?: string;
+}) {
+  const displayValue = value === null || value === undefined ? "" : String(value);
+  return (
+    <div>
+      <label className="block text-xs text-[var(--fg-muted)] mb-1">{label}</label>
+      <input
+        type={password ? "password" : type}
+        step={step}
+        value={displayValue}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
+      />
+    </div>
+  );
+}
+
 // --- Main App ---
 
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [characters, setCharacters] = useState<Character[]>(initialCharacters);
-  const [llms, setLlms] = useState<LLMStatus[]>(defaultLLMs);
+  const [characters, setCharacters] = useState<Character[]>([]);
+  const [llms, setLlms] = useState<LLMStatus[]>([
+    { name: "Chat LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
+    { name: "Director", status: "inactive", queueDepth: 0, errorCount: 0 },
+    { name: "State", status: "inactive", queueDepth: 0, errorCount: 0 },
+  ]);
   const [input, setInput] = useState("");
   const [showSettings, setShowSettings] = useState(false);
   const [showNewStory, setShowNewStory] = useState(false);
   const [hoveredChar, setHoveredChar] = useState<Character | null>(null);
   const [chatStarted, setChatStarted] = useState(false);
   const [sessionName, setSessionName] = useState<string | undefined>();
-  const [cardsDir, setCardsDir] = useState<string>("/home/surfacepro7/diorama_tests/2026-09-13_multi_char_v3/cards");
+  const [cardsDir, setCardsDir] = useState<string>("");
   const [showCardModal, setShowCardModal] = useState<Character | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(defaultSettings);
+  const [worldLocation, setWorldLocation] = useState<WorldLocation | null>(null);
   const consumedCount = useRef(0);
+
+  // Load settings on mount
+  useEffect(() => {
+    invoke<AppSettings>("get_settings").then((s) => {
+      setSettings(s);
+    }).catch(() => {});
+  }, []);
 
   // Poll LLM status and world state
   useEffect(() => {
@@ -1168,6 +1201,19 @@ export default function App() {
             health: c.health,
             location: c.location,
           })));
+          // Derive world location from first character
+          const firstChar = world.characters[0];
+          if (firstChar.location && firstChar.location.includes(":")) {
+            const parts = firstChar.location.split(":");
+            if (parts.length >= 4) {
+              setWorldLocation({
+                realm: parts[0],
+                zone: parts[1],
+                scene: parts[2],
+                detail: parts[3],
+              });
+            }
+          }
         }
       } catch {}
     }, 1000);
@@ -1234,18 +1280,31 @@ export default function App() {
       setChatStarted(true);
       setShowNewStory(false);
       setMessages([]);
+      consumedCount.current = 0;
     } catch (e) {
       console.error("Start chat failed:", e);
     }
   };
 
+  const handleStopChat = async () => {
+    try {
+      await invoke("stop_chat");
+      setChatStarted(false);
+      setMessages([]);
+      consumedCount.current = 0;
+    } catch (e) {
+      console.error("Stop chat failed:", e);
+    }
+  };
+
   const handleSummon = async (char: Character) => {
+    if (!worldLocation) return;
     try {
       await invoke("summon_character", {
         characterId: char.id,
-        targetRealm: currentLocation.realm,
-        targetZone: currentLocation.zone,
-        targetScene: currentLocation.scene,
+        targetRealm: worldLocation.realm,
+        targetZone: worldLocation.zone,
+        targetScene: worldLocation.scene,
       });
     } catch (e) {
       console.error("Summon failed:", e);
@@ -1256,12 +1315,23 @@ export default function App() {
     setShowCardModal(char);
   };
 
+  const handleSaveSettings = async (s: AppSettings) => {
+    setSettings(s);
+    try {
+      await invoke("save_settings", { settings: s });
+    } catch (e) {
+      console.error("Save settings failed:", e);
+    }
+  };
+
   return (
     <div className="h-full flex flex-col">
       <TopBar
         sessionName={sessionName}
         onNewStory={() => setShowNewStory(true)}
         onOpenSettings={() => setShowSettings(true)}
+        onStop={handleStopChat}
+        chatStarted={chatStarted}
       />
       <div className="flex-1 flex overflow-hidden">
         <CharacterList
@@ -1270,7 +1340,7 @@ export default function App() {
           cardsDir={cardsDir}
         />
         <ChatArea messages={messages} input={input} onInputChange={setInput} onSend={handleSend} />
-        <RightSidebar characters={characters} llms={llms} />
+        <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>
 
       {showNewStory && (
@@ -1283,26 +1353,7 @@ export default function App() {
       {showSettings && (
         <SettingsPage
           onClose={() => setShowSettings(false)}
-          onSave={async (s: Settings) => {
-            try {
-              await invoke("save_settings", {
-                chatApiKey: s.chat_api_key,
-                writeApiKey: s.write_api_key,
-                directorApiKey: s.director_api_key,
-                stateApiKey: s.state_api_key,
-                chatEndpoint: s.chat_endpoint,
-                chatModel: s.chat_model,
-                writeEndpoint: s.write_endpoint,
-                writeModel: s.write_model,
-                directorEndpoint: s.director_endpoint,
-                directorModel: s.director_model,
-                stateEndpoint: s.state_endpoint,
-                stateModel: s.state_model,
-              });
-            } catch (e) {
-              console.error("Save settings failed:", e);
-            }
-          }}
+          onSave={handleSaveSettings}
         />
       )}
 

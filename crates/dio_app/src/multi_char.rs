@@ -9,6 +9,27 @@ use dio_core::session::CharacterId;
 /// before the director *must* hand the conversation back to the user.
 const DEFAULT_HARD_CAP: u32 = 8;
 
+/// Default decay factor for Geometric decay.
+const DEFAULT_DECAY_FACTOR: f64 = 0.7;
+
+/// Get the hard cap from `DIORAMA_HARD_CAP` env var,
+/// falling back to [`DEFAULT_HARD_CAP`] if absent or unparseable.
+pub fn hard_cap() -> u32 {
+    std::env::var("DIORAMA_HARD_CAP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_HARD_CAP)
+}
+
+/// Get the decay factor from `DIORAMA_DECAY_FACTOR` env var,
+/// falling back to [`DEFAULT_DECAY_FACTOR`] if absent or unparseable.
+pub fn decay_factor() -> f64 {
+    std::env::var("DIORAMA_DECAY_FACTOR")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_DECAY_FACTOR)
+}
+
 /// Decay function presets for the interaction limiter.
 ///
 /// Each function maps `n` (consecutive character responses since the last user
@@ -72,9 +93,11 @@ pub enum DecayFunction {
 impl DecayFunction {
     /// Evaluate the decay function at `n` (consecutive character responses
     /// since last user turn). Returns probability in [0, 1].
-    pub fn evaluate(&self, n: u32) -> f64 {
+    ///
+    /// For `Geometric`, uses `factor` (the configured `DIORAMA_DECAY_FACTOR`).
+    pub fn evaluate(&self, n: u32, factor: f64) -> f64 {
         match self {
-            Self::Geometric => 0.7f64.powi(n as i32),
+            Self::Geometric => factor.powi(n as i32),
             Self::PowerLawGentle => 1.0 / ((n + 1) as f64).sqrt(),
             Self::PowerLawSteep => 1.0 / (n + 1) as f64,
             Self::Sigmoid => 1.0 / (1.0 + ((n as f64 - 3.0).exp())),
@@ -83,8 +106,14 @@ impl DecayFunction {
         }
     }
 
+    /// Evaluate with a default factor of 0.7 (for backward compatibility in tests).
+    #[cfg(test)]
+    pub fn evaluate_default(&self, n: u32) -> f64 {
+        self.evaluate(n, 0.7)
+    }
+
     /// For Step function: evaluate with explicit threshold.
-    pub fn evaluate_with_threshold(&self, n: u32, threshold: u32) -> f64 {
+    pub fn evaluate_with_threshold(&self, n: u32, threshold: u32, factor: f64) -> f64 {
         match self {
             Self::Step => {
                 if n < threshold {
@@ -93,7 +122,7 @@ impl DecayFunction {
                     0.0
                 }
             }
-            _ => self.evaluate(n),
+            _ => self.evaluate(n, factor),
         }
     }
 }
@@ -112,6 +141,8 @@ pub struct MultiCharDirector {
     hard_cap: u32,
     /// For Step function: the threshold.
     step_threshold: u32,
+    /// Decay factor for Geometric decay (overrides 0.7 default).
+    decay_factor: f64,
 }
 
 impl MultiCharDirector {
@@ -123,8 +154,9 @@ impl MultiCharDirector {
             consecutive_responses: 0,
             round_robin_index: 0,
             decay: DecayFunction::Geometric,
-            hard_cap: DEFAULT_HARD_CAP,
+            hard_cap: hard_cap(),
             step_threshold: 4,
+            decay_factor: decay_factor(),
         }
     }
 
@@ -151,6 +183,13 @@ impl MultiCharDirector {
     #[must_use]
     pub fn with_hard_cap(mut self, cap: u32) -> Self {
         self.hard_cap = cap;
+        self
+    }
+
+    /// Set the decay factor (only used with DecayFunction::Geometric).
+    #[must_use]
+    pub fn with_decay_factor(mut self, factor: f64) -> Self {
+        self.decay_factor = factor;
         self
     }
 
@@ -194,7 +233,11 @@ impl MultiCharDirector {
         // Decay-based probability for subsequent responses
         let probability = self
             .decay
-            .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
+            .evaluate_with_threshold(
+                self.consecutive_responses,
+                self.step_threshold,
+                self.decay_factor,
+            );
         rng.gen::<f64>() <= probability
     }
 
@@ -242,9 +285,11 @@ impl MultiCharDirector {
         // Decay-based probability: each additional character response makes the
         // next one less likely according to the selected decay function.
         if self.consecutive_responses > 0 {
-            let probability = self
-                .decay
-                .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
+            let probability = self.decay.evaluate_with_threshold(
+                self.consecutive_responses,
+                self.step_threshold,
+                self.decay_factor,
+            );
             if rng.gen::<f64>() > probability {
                 return None;
             }
@@ -291,6 +336,7 @@ impl Clone for MultiCharDirector {
             decay: self.decay,
             hard_cap: self.hard_cap,
             step_threshold: self.step_threshold,
+            decay_factor: self.decay_factor,
         }
     }
 }
@@ -383,21 +429,59 @@ mod tests {
     fn decay_function_geometric() {
         use super::DecayFunction;
         let f = DecayFunction::Geometric;
-        assert!((f.evaluate(0) - 1.0).abs() < 0.01);
-        assert!((f.evaluate(1) - 0.7).abs() < 0.01);
-        assert!((f.evaluate(2) - 0.49).abs() < 0.01);
-        assert!((f.evaluate(3) - 0.34).abs() < 0.01);
-        assert!(f.evaluate(10) < 0.05);
+        assert!((f.evaluate_default(0) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_default(1) - 0.7).abs() < 0.01);
+        assert!((f.evaluate_default(2) - 0.49).abs() < 0.01);
+        assert!((f.evaluate_default(3) - 0.34).abs() < 0.01);
+        assert!(f.evaluate_default(10) < 0.05);
+    }
+
+    #[test]
+    fn decay_function_geometric_custom_factor() {
+        use super::DecayFunction;
+        let f = DecayFunction::Geometric;
+        assert!((f.evaluate(0, 0.5) - 1.0).abs() < 0.01);
+        assert!((f.evaluate(1, 0.5) - 0.5).abs() < 0.01);
+        assert!((f.evaluate(2, 0.5) - 0.25).abs() < 0.01);
+        assert!((f.evaluate(3, 0.5) - 0.125).abs() < 0.01);
     }
 
     #[test]
     fn decay_function_step() {
         use super::DecayFunction;
         let f = DecayFunction::Step;
-        assert!((f.evaluate_with_threshold(0, 3) - 1.0).abs() < 0.01);
-        assert!((f.evaluate_with_threshold(2, 3) - 1.0).abs() < 0.01);
-        assert!((f.evaluate_with_threshold(3, 3) - 0.0).abs() < 0.01);
-        assert!((f.evaluate_with_threshold(10, 3) - 0.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(0, 3, 0.7) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(2, 3, 0.7) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(3, 3, 0.7) - 0.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(10, 3, 0.7) - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn hard_cap_from_env_var() {
+        std::env::set_var("DIORAMA_HARD_CAP", "12");
+        assert_eq!(super::hard_cap(), 12);
+        std::env::remove_var("DIORAMA_HARD_CAP");
+    }
+
+    #[test]
+    fn hard_cap_invalid_env_var_uses_default() {
+        std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
+        assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
+        std::env::remove_var("DIORAMA_HARD_CAP");
+    }
+
+    #[test]
+    fn decay_factor_from_env_var() {
+        std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
+        assert!((super::decay_factor() - 0.5).abs() < 0.001);
+        std::env::remove_var("DIORAMA_DECAY_FACTOR");
+    }
+
+    #[test]
+    fn decay_factor_invalid_env_var_uses_default() {
+        std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
+        assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
+        std::env::remove_var("DIORAMA_DECAY_FACTOR");
     }
 
     #[test]

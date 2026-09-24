@@ -43,13 +43,37 @@ use serde_json::Value;
 /// 3 = the model may query, see results, query again on what it learned, then
 /// must answer. The final round's text is used verbatim even if it still
 /// contains tool lines (they are stripped, see [`strip_tool_lines`]).
+///
+/// Use [`max_tool_iterations`] to read the configured value (env var
+/// `DIORAMA_MAX_TOOL_ITERATIONS` overrides this default).
 pub const MAX_TOOL_ITERATIONS: usize = 3;
 
 /// How many tool calls survive from one model message.
 ///
 /// Calls beyond this are dropped silently; the results section tells the model
 /// which calls were answered, so a dropped call is visible as a missing entry.
+///
+/// Use [`max_tool_calls_per_iteration`] to read the configured value (env var
+/// `DIORAMA_MAX_TOOL_CALLS` overrides this default).
 pub const MAX_TOOL_CALLS_PER_ITERATION: usize = 4;
+
+/// Get the max tool iterations from `DIORAMA_MAX_TOOL_ITERATIONS` env var,
+/// falling back to [`MAX_TOOL_ITERATIONS`] if absent or unparseable.
+pub fn max_tool_iterations() -> usize {
+    std::env::var("DIORAMA_MAX_TOOL_ITERATIONS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(MAX_TOOL_ITERATIONS)
+}
+
+/// Get the max tool calls per iteration from `DIORAMA_MAX_TOOL_CALLS` env var,
+/// falling back to [`MAX_TOOL_CALLS_PER_ITERATION`] if absent or unparseable.
+pub fn max_tool_calls_per_iteration() -> usize {
+    std::env::var("DIORAMA_MAX_TOOL_CALLS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(MAX_TOOL_CALLS_PER_ITERATION)
+}
 
 /// One parsed tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,7 +220,7 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
             name: name.to_owned(),
             args,
         });
-        if calls.len() >= MAX_TOOL_CALLS_PER_ITERATION {
+        if calls.len() >= max_tool_calls_per_iteration() {
             break;
         }
     }
@@ -408,5 +432,45 @@ mod tests {
         // mixed arrays keep only the string entries
         assert_eq!(call.arg_str_array("mixed"), Some(vec!["x".into()]));
         assert_eq!(call.arg_str("missing"), None);
+    }
+
+    #[test]
+    fn max_tool_iterations_from_env_var() {
+        std::env::set_var("DIORAMA_MAX_TOOL_ITERATIONS", "5");
+        assert_eq!(max_tool_iterations(), 5);
+        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
+    }
+
+    #[test]
+    fn max_tool_iterations_invalid_env_var_uses_default() {
+        std::env::set_var("DIORAMA_MAX_TOOL_ITERATIONS", "not_a_number");
+        assert_eq!(max_tool_iterations(), MAX_TOOL_ITERATIONS);
+        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
+    }
+
+    #[test]
+    fn max_tool_calls_from_env_var() {
+        std::env::set_var("DIORAMA_MAX_TOOL_CALLS", "7");
+        assert_eq!(max_tool_calls_per_iteration(), 7);
+        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
+    }
+
+    #[test]
+    fn max_tool_calls_invalid_env_var_uses_default() {
+        std::env::set_var("DIORAMA_MAX_TOOL_CALLS", "xyz");
+        assert_eq!(max_tool_calls_per_iteration(), MAX_TOOL_CALLS_PER_ITERATION);
+        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
+    }
+
+    #[test]
+    fn env_var_absent_uses_default_iterations() {
+        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
+        assert_eq!(max_tool_iterations(), MAX_TOOL_ITERATIONS);
+    }
+
+    #[test]
+    fn env_var_absent_uses_default_calls() {
+        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
+        assert_eq!(max_tool_calls_per_iteration(), MAX_TOOL_CALLS_PER_ITERATION);
     }
 }
