@@ -51,6 +51,7 @@ use std::path::{Path, PathBuf};
 use dio_llm::prompt;
 use dio_llm::{Extraction, ExtractionRequest};
 
+use crate::extract::Observer;
 use crate::AppError;
 
 /// Where extraction dumps are appended.
@@ -108,7 +109,8 @@ impl Dump {
         out.push_str(prompt::extraction_system_prompt().trim_end());
         out.push_str("\n\n---------------- 送出的提示 ----------------\n");
         let cast = request.cast();
-        let body = prompt::extraction_user_prompt(&cast, request.turns, request.known);
+        let body =
+            prompt::extraction_user_prompt(&cast, request.turns, request.known, request.marks);
         out.push_str(body.trim_end());
         out.push_str("\n\n---------------- 模型的回答 ----------------\n");
 
@@ -155,5 +157,43 @@ impl Dump {
             .map_err(|e| AppError::Io(format!("cannot open the dump {shown}: {e}")))?;
         file.write_all(out.as_bytes())
             .map_err(|e| AppError::Io(format!("cannot write the dump {shown}: {e}")))
+    }
+}
+
+/// Wraps a [`Dump`] as an [`Observer`] so background extraction can record
+/// what it asked and what it got back.
+///
+/// ⭐ `Dump` is `Clone` — moved into the background thread, no references.
+#[derive(Debug)]
+pub struct DumpObserver {
+    dump: Option<Dump>,
+    /// Everything written, for the caller to relay.
+    pub out: Vec<u8>,
+    /// The last trouble line, if any.
+    pub trouble: Option<String>,
+}
+
+impl DumpObserver {
+    /// Wrap an optional dump; `None` swallows everything.
+    pub fn new(dump: Option<Dump>) -> Self {
+        Self {
+            dump,
+            out: Vec::new(),
+            trouble: None,
+        }
+    }
+}
+
+impl Observer for DumpObserver {
+    fn asking(&mut self, _request: &ExtractionRequest<'_>) {
+        let _ = writeln!(self.out, "…回想中");
+    }
+
+    fn answered(&mut self, request: &ExtractionRequest<'_>, answer: Result<&Extraction, &str>) {
+        if let Some(dump) = &self.dump {
+            if let Err(err) = dump.write(request, answer) {
+                self.trouble = Some(err.to_string());
+            }
+        }
     }
 }

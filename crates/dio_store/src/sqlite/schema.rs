@@ -9,8 +9,10 @@ use super::StoreError;
 /// `3` = additive retrieval category anchors on content-bearing rows,
 /// `4` = additive memory-layer subject reference plus version-layer audit
 /// provenance, `5` = additive verbatim turn transcript plus the memory-to-turn
-/// provenance link, `6` = additive per-scope extraction watermark.
-pub const SCHEMA_VERSION: i64 = 6;
+/// provenance link, `6` = additive per-scope extraction watermark,
+/// `7` = additive character states (health, position),
+/// `8` = additive marked memories plus state history.
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -262,24 +264,9 @@ ALTER TABLE revisions ADD COLUMN source_turn TEXT NOT NULL DEFAULT '';
 INSERT INTO id_counters(kind, value) VALUES ('turn', 0);
 ";
 
-/// v6: how far memory extraction has run, one row per `(session, character)`.
-///
-/// One row per scope and nothing else — this table records what is **done**,
-/// never what is owed. The arrears are recomputed from `turns` against this
-/// number every time they are wanted, so there is no queue here to fall out of
-/// step with reality and no repair path to get wrong. A crash writes nothing,
-/// which is exactly the state "these turns are still unextracted".
-///
-/// The primary key is `(session, character)` and not `session` because that is
-/// how `memories` and `proposals` are already keyed. A per-session watermark
-/// would speak for characters that were not in the story yet, silently marking
-/// their entire backlog as already extracted the moment they were added.
-///
-/// `through` is a `turns.seq` stamp — a **position**, not a count. `seq` is
-/// store-wide and `UNIQUE`, so the number is unambiguous on its own.
-///
-/// No index: the primary key is the only access path this table has, and every
-/// read of it is a point lookup by full scope.
+/// v6: per-scope extraction watermark — the highest `seq` a write has been
+/// extracted for `(session, character)`. Prevents re-extracting the same
+/// turns on every cold start.
 const SCHEMA_V6: &str = "\
 CREATE TABLE extraction_watermarks (
     session   TEXT    NOT NULL,
@@ -289,7 +276,104 @@ CREATE TABLE extraction_watermarks (
 ) STRICT;
 ";
 
-/// Ensure the connection's database is migrated to [`SCHEMA_VERSION`].
+/// v7: per-character state — health and position, persisted across restarts.
+///
+/// ⭐ State persistence (Slice 2D). The kernel's in-memory state is the source
+/// of truth during a session, but it is lost on restart. This table records the
+/// authoritative `health` and `position` per `(session, character)` so that
+/// `kernel_bound_to` can restore cold-start facts from the database.
+///
+/// `health` is the enum name (Normal/Injured/Unconscious/Dead/Sleeping/Absent),
+/// stored as TEXT so migrations can rename freely. `position` is the structured
+/// `realm:zone:scene:detail` string from `CharacterPosition::to_string`.
+///
+/// ⚠ Detail may contain `:`; the column stores the structured string as-is.
+/// The primary key is `(session, character)` — there is one state per binding.
+const SCHEMA_V7: &str = "\
+CREATE TABLE character_states (
+    session    TEXT NOT NULL,
+    character  TEXT NOT NULL,
+    health     TEXT NOT NULL DEFAULT 'Normal',
+    realm      TEXT NOT NULL DEFAULT '',
+    zone       TEXT NOT NULL DEFAULT '',
+    scene      TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (session, character)
+) STRICT;
+";
+
+/// v8: Chat→Memory marks and the state-LLM audit trail (feat/llm-tools).
+///
+/// ⭐ `marked_memories` is the Chat LLM's "this is worth remembering" channel:
+/// the chat LLM marks a span during play, the write LLM sees the marks in its
+/// next extraction pass and weighs them (final judgement stays with the write
+/// LLM — a mark is a hint, never an order). `consumed` flips when a pass has
+/// seen the mark, so marks are delivered exactly once.
+///
+/// ⭐ `state_history` is the append-only log behind `character_states`: every
+/// applied state change (keyword trigger, chat proposal, manual `/set`) appends
+/// a row with its reason. The state LLM reads it back via `get_state_history`
+/// so "heal" decisions can see what the character has been through, and users
+/// can audit why a state moved.
+///
+/// ⚠ Append-only on purpose — no UPDATE path. History that can be rewritten
+/// is not history.
+const SCHEMA_V8: &str = "\
+CREATE TABLE marked_memories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session    TEXT    NOT NULL,
+    character  TEXT    NOT NULL,
+    body       TEXT    NOT NULL,
+    reason     TEXT    NOT NULL,
+    turn_seq   INTEGER NOT NULL,
+    created_at TEXT    NOT NULL,
+    consumed   INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX idx_marked_scope ON marked_memories(session, character, consumed);
+
+CREATE TABLE state_history (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session    TEXT    NOT NULL,
+    character  TEXT    NOT NULL,
+    health     TEXT    NOT NULL,
+    realm      TEXT    NOT NULL,
+    zone       TEXT    NOT NULL,
+    scene      TEXT    NOT NULL,
+    detail     TEXT    NOT NULL DEFAULT '',
+    reason     TEXT    NOT NULL DEFAULT '',
+    changed_at TEXT    NOT NULL
+) STRICT;
+CREATE INDEX idx_state_history_scope ON state_history(session, character);
+";
+
+/// v9 — 地图状态表（L1-L3）+ 待审批地图变更队列。
+///
+/// `map_states` 存地图的层级结构：realm(1) / zone(2) / scene(3)。
+/// `pending_map_changes` 存 State LLM 提出的 L1-L2 变更（需用户审批）。
+const SCHEMA_V9: &str = "\
+CREATE TABLE map_states (
+    layer       INTEGER NOT NULL,
+    id          TEXT PRIMARY KEY,
+    parent_id   TEXT,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'active',
+    source      TEXT NOT NULL DEFAULT 'tmpl',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+CREATE INDEX idx_map_parent ON map_states(parent_id);
+
+CREATE TABLE pending_map_changes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    layer       INTEGER NOT NULL,
+    action      TEXT NOT NULL,
+    parent_id   TEXT,
+    name        TEXT NOT NULL,
+    reason      TEXT,
+    proposed_at TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+";
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -345,6 +429,18 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 6 {
                         tx.execute_batch(SCHEMA_V6)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 7 {
+                        tx.execute_batch(SCHEMA_V7)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 8 {
+                        tx.execute_batch(SCHEMA_V8)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 9 {
+                        tx.execute_batch(SCHEMA_V9)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

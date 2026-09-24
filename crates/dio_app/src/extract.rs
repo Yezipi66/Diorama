@@ -97,6 +97,7 @@ use dio_core::memory::{
     RawProposal, RecorderBatchInput, RevisionProvenance, SourceRef, SubjectRef, TurnSeq, WriteMode,
 };
 use dio_core::placeholder;
+use dio_core::session::position::CharacterPosition;
 use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
 use dio_core::transcript::{TranscriptStore, TurnRecord};
 use dio_core::CharacterCard;
@@ -427,11 +428,14 @@ pub enum Segment<'a> {
 ///
 /// `turns` is a window of the session's transcript, oldest first, as
 /// [`dio_core::transcript::TranscriptStore::recent_turns`] returns it.
+/// `positions` is the current per-character position map used by
+/// [`dio_core::memory::visible_turns`] for perspective filtering.
 pub fn segment_for<'a>(
     turns: &'a [TurnRecord],
     watermark: Option<TurnSeq>,
     character: &CharacterId,
     reached_limit: bool,
+    positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
 ) -> Segment<'a> {
     // ⭐ Checked before the gate, not after. A window that does not reach back
     // to the watermark under-counts the arrears, so both "the gate has not
@@ -468,7 +472,7 @@ pub fn segment_for<'a>(
     // it answers everywhere else — "what could this character have seen" — and
     // not a question about the tail.
     let mark = watermark.map_or(0, TurnSeq::value);
-    let visible: Vec<&TurnRecord> = visible_turns(character, turns)
+    let visible: Vec<&TurnRecord> = visible_turns(character, turns, positions)
         .into_iter()
         .filter(|t| t.seq > mark)
         .collect();
@@ -489,6 +493,7 @@ pub fn segment_for<'a>(
 /// a store that could not be read or written, which is a different kind of
 /// trouble entirely — if the database is unusable the conversation has bigger
 /// problems than a missed memory.
+#[allow(clippy::too_many_arguments)]
 pub fn extract_if_due<S, M, O>(
     repo: &mut S,
     session: &SessionId,
@@ -496,6 +501,8 @@ pub fn extract_if_due<S, M, O>(
     model: &M,
     observer: &mut O,
     card: Option<&CharacterCard>,
+    positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
+    marks: &[dio_llm::MarkedSpan],
 ) -> Result<Extracted, AppError>
 where
     S: CharacterMemoryRepository + ActiveMemoryHeadSource + TranscriptStore,
@@ -516,19 +523,24 @@ where
         .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
     let reached_limit = turns.len() >= BACKLOG_FETCH_LIMIT;
 
-    let (segment, through) = match segment_for(&turns, watermark, character, reached_limit) {
-        Segment::Skip(outcome) => return Ok(outcome),
-        Segment::Read { turns, through } => (turns, through),
-    };
+    let (segment, through) =
+        match segment_for(&turns, watermark, character, reached_limit, positions) {
+            Segment::Skip(outcome) => return Ok(outcome),
+            Segment::Read { turns, through } => (turns, through),
+        };
 
     // Step 3: ask.
     let known = known_bodies(repo, &scope)?;
     let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
+    // ⭐ feat/llm-tools Phase 7: the caller supplies this scope's unconsumed
+    // chat marks (the generic `S` has no marks store; the concrete SQLite
+    // path pre-loads them). They travel into the request below.
     let request = ExtractionRequest {
         scope: &scope,
         turns: &segment,
         known: &known_refs,
         card,
+        marks,
     };
 
     let (prompt_version, vocab_version) = {
@@ -545,7 +557,12 @@ where
         Err(err) => {
             let why = classify_extract_error(&err);
             observer.answered(&request, Err(why.as_str()));
-            return Ok(Extracted::Declined(why));
+            // ⭐ BUG-13 fix: transport-level errors (503, timeout, DNS) must
+            // propagate as Err so the queue's retry mechanism fires. The
+            // old code wrapped everything in Ok(Declined), which made the
+            // queue mark the job done — "write model unreachable" became
+            // "nothing worth remembering" and was never retried.
+            return Err(AppError::Io(format!("write model transport error: {err}")));
         }
     };
 
@@ -601,6 +618,10 @@ where
         promoted += 1;
     }
 
+    // ⭐ feat/llm-tools Phase 7: the pass committed — report the delivered
+    // mark count back through `Committed` so the CALLER (which owns the
+    // concrete marks store) can flip them to consumed. Declined / NotDue
+    // return above leave them pending for the next pass.
     Ok(Extracted::Committed {
         proposed,
         promoted,
@@ -711,7 +732,13 @@ mod tests {
         let (_, hero, _) = ids();
         let turns = exchanges(2);
         assert!(matches!(
-            segment_for(&turns, None, &hero, false),
+            segment_for(
+                &turns,
+                None,
+                &hero,
+                false,
+                &std::collections::HashMap::new()
+            ),
             Segment::Skip(Extracted::NotDue)
         ));
     }
@@ -720,7 +747,13 @@ mod tests {
     fn the_gate_trips_and_the_whole_conversation_is_the_segment() {
         let (_, hero, _) = ids();
         let turns = exchanges(5);
-        match segment_for(&turns, None, &hero, false) {
+        match segment_for(
+            &turns,
+            None,
+            &hero,
+            false,
+            &std::collections::HashMap::new(),
+        ) {
             Segment::Read {
                 turns: seg,
                 through,
@@ -736,7 +769,13 @@ mod tests {
     fn a_watermarked_conversation_only_offers_what_is_owed() {
         let (_, hero, _) = ids();
         let turns = exchanges(11);
-        match segment_for(&turns, Some(TurnSeq::new(12)), &hero, false) {
+        match segment_for(
+            &turns,
+            Some(TurnSeq::new(12)),
+            &hero,
+            false,
+            &std::collections::HashMap::new(),
+        ) {
             Segment::Read {
                 turns: seg,
                 through,
@@ -805,7 +844,13 @@ mod tests {
         let all = exchanges(11);
         // Pretend the read was truncated: the caller only got the tail.
         let tail = all[8..].to_vec();
-        match segment_for(&tail, Some(TurnSeq::new(2)), &hero, true) {
+        match segment_for(
+            &tail,
+            Some(TurnSeq::new(2)),
+            &hero,
+            true,
+            &std::collections::HashMap::new(),
+        ) {
             Segment::Skip(Extracted::OutOfReach { watermark, oldest }) => {
                 assert_eq!(watermark.value(), 2);
                 assert_eq!(oldest.value(), 9);
@@ -823,7 +868,13 @@ mod tests {
         // The watermark sits exactly at the turn below the window: nothing is
         // missing, so a full window is not by itself a reason to refuse.
         assert!(matches!(
-            segment_for(&tail, Some(TurnSeq::new(8)), &hero, true),
+            segment_for(
+                &tail,
+                Some(TurnSeq::new(8)),
+                &hero,
+                true,
+                &std::collections::HashMap::new()
+            ),
             Segment::Read { .. }
         ));
     }

@@ -37,7 +37,9 @@ dio_llm = { workspace = true }
 # the offline default build is unchanged.
 dio_retrieval = { workspace = true }
 dio_store = { workspace = true }
+dio_bg_queue = { path = "../dio_bg_queue" }
 # Card files are JSON on disk; the schema itself lives in `dio_core`.
+serde = { workspace = true }
 serde_json = { workspace = true }
 # Optional, and the only dependency in this crate that talks to a device. The
 # surface used is four items (`DefaultEditor::new`, `readline`,
@@ -51,6 +53,7 @@ rustyline = { version = "14", optional = true }
 # keep out. The surface used is three items (`flag::register`,
 # `flag::register_conditional_default`, and `low_level::raise` in one test).
 signal-hook = { version = "0.3", optional = true }
+rand = "0.8"
 
 [dev-dependencies]
 # Card loading is a directory-shaped question, so its tests need real

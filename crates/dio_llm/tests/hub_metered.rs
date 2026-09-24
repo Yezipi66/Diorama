@@ -157,6 +157,7 @@ fn extraction(scope: &CharacterMemoryScope) -> ExtractionRequest<'_> {
         turns: &[],
         known: &[],
         card: None,
+        marks: &[],
     }
 }
 

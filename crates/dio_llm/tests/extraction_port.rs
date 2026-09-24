@@ -65,6 +65,7 @@ fn extract(turns: &[&TurnRecord], known: &[&str]) -> Extraction {
             turns,
             known,
             card: None,
+            marks: &[],
         })
         .expect("the healthy stub extracts")
 }
@@ -120,6 +121,7 @@ fn every_body_is_well_formed_and_names_only_people_who_were_there() {
         turns: &refs,
         known: &[],
         card: None,
+        marks: &[],
     };
     let cast = request.cast();
     let e = StubWriteModel::new().extract(&request).expect("healthy");
@@ -144,6 +146,7 @@ fn the_cast_includes_the_character_even_when_they_never_spoke() {
         turns: &refs,
         known: &[],
         card: None,
+        marks: &[],
     };
     let cast = request.cast();
     assert!(cast.contains(&CharacterId::new(USER)));
@@ -157,6 +160,7 @@ fn the_cast_of_a_segment_with_no_turns_is_still_the_character_alone() {
         turns: &[],
         known: &[],
         card: None,
+        marks: &[],
     };
     assert_eq!(request.cast(), [CharacterId::new(CHAR)]);
 }
@@ -215,6 +219,7 @@ fn a_backend_failure_is_an_error_the_caller_can_degrade_on() {
             turns: &refs,
             known: &[],
             card: None,
+            marks: &[],
         })
         .expect_err("the faulted stub fails");
     assert!(matches!(e, WriteModelError::Transport(_)));

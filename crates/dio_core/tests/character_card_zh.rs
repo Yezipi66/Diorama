@@ -154,7 +154,7 @@ fn su_wan_core_summary_is_labelled_and_ordered() {
     // This is the text that actually reaches the model. Goldened because the
     // field order is a contract, not an implementation detail.
     let card = parse(SU_WAN);
-    let s = core_summary(&card.core);
+    let s = core_summary(&card.core, 2);
     assert_eq!(
         s,
         "Name: 苏晚\n\
@@ -169,7 +169,7 @@ fn su_wan_core_summary_is_labelled_and_ordered() {
 #[test]
 fn user_card_core_summary_skips_the_empty_section() {
     let card = parse(USER_PERSONA);
-    let s = core_summary(&card.core);
+    let s = core_summary(&card.core, 2);
     assert!(s.starts_with("Name: 旅人\n"));
     assert!(s.contains("Personality: 随和, 怕生"));
     // core_principles is empty on this card and must not be faked into a label.
@@ -180,7 +180,7 @@ fn user_card_core_summary_skips_the_empty_section() {
 #[test]
 fn english_card_summarises_through_the_identical_code_path() {
     let card = parse(MARLOW);
-    let s = core_summary(&card.core);
+    let s = core_summary(&card.core, 2);
     assert_eq!(
         s,
         "Name: Marlow\n\
@@ -201,7 +201,7 @@ fn the_summary_labels_are_english_on_every_card() {
     // rendered prompt for every existing card, so it is a product decision.
     for (name, src) in ALL {
         let card = parse(src);
-        let s = core_summary(&card.core);
+        let s = core_summary(&card.core, 2);
         assert!(s.starts_with("Name: "), "{name} summary starts with Name:");
         assert!(s.contains("\nSpecies: "), "{name} carries Species:");
     }

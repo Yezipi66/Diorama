@@ -82,7 +82,11 @@ fn active_kernel() -> SessionKernel {
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new("s", &mut ids);
     kernel
-        .bind_character(CharacterId::new(CHAR), LifecycleMode::AfterTurns(5))
+        .bind_character(
+            CharacterId::new(CHAR),
+            LifecycleMode::AfterTurns(5),
+            dio_core::session::position::CharacterPosition::new("realm", "zone", "scene"),
+        )
         .expect("bind");
     kernel.start().expect("start");
     kernel

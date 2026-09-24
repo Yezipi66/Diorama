@@ -11,6 +11,10 @@
 //! can load the real model cleanly under the α constraints, the spike must report
 //! a no-go rather than broaden scope.
 
+pub mod backend;
 pub mod onnx;
+pub mod tensor_io;
+pub mod tokenizer;
 
-pub use onnx::{OnnxE5SmallBackend, E5_SMALL_MODEL_ENV, ONNXRUNTIME_DYLIB_ENV};
+// Re-export everything from onnx so the public API is identical.
+pub use onnx::*;

@@ -91,6 +91,7 @@ fn say(f: &Fixture, extra: &[&str], script: &str) -> String {
     let mut out: Vec<u8> = Vec::new();
     run_chat_extracting(
         &parsed(f, extra),
+        &dio_app::config::Settings::default(),
         &mut PipedLines::new(script.as_bytes()),
         &mut out,
         &dio_llm::StubChatModel::new(),
@@ -241,6 +242,7 @@ fn a_chat_without_a_write_model_remembers_nothing() {
     let mut out: Vec<u8> = Vec::new();
     let recorded = dio_app::run_chat_extracting(
         &parsed(&f, &[]),
+        &dio_app::config::Settings::default(),
         &mut dio_app::chat::PipedLines::new(LONG.as_bytes()),
         &mut out,
         &dio_llm::StubChatModel::new(),
