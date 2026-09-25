@@ -1104,13 +1104,11 @@ fn io_failed(e: std::io::Error) -> AppError {
     AppError::Io(e.to_string())
 }
 
-/// Multi-character conversation loop.
+/// Build the state-LLM settlement payload for one completed chat round.
 ///
-/// Runs a conversation where multiple characters share the same session.
-/// The director decides who responds next based on:
-/// 1. @-mention (explicit user choice)
-/// 2. Round-robin rotation
-/// 3. Interaction limiter (force user input if characters interact too much)
+/// The transcript and the live roster are the whole input: settlement is
+/// deliberately independent of keyword matching, so "nobody said 受伤" can
+/// never mean "nobody changed".
 fn state_settlement_payload(
     session: &SessionId,
     characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
@@ -1138,6 +1136,13 @@ fn state_settlement_payload(
     })
 }
 
+/// Multi-character conversation loop.
+///
+/// Runs a conversation where multiple characters share the same session.
+/// The director decides who responds next based on:
+/// 1. @-mention (explicit user choice)
+/// 2. Round-robin rotation
+/// 3. Interaction limiter (force user input if characters interact too much)
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_variables)]
 pub fn run_chat_multi_char<L, W, M, X>(
@@ -2103,6 +2108,15 @@ where
                 &crate::chat_tools::chat_tool_specs(),
             ));
 
+            // ⭐ Self-owned state actions. The chat LLM may change its own
+            // health; `set_own_state` returns a validated internal marker
+            // rather than touching the kernel, so `ChatToolContext` stays
+            // immutable. `now` cancels the rest of the reply (a character
+            // that just died does not finish the sentence); `after_reply`
+            // waits until the turn is on disk.
+            let mut now_self_state: Option<crate::chat_tools::SelfStateAction> = None;
+            let mut deferred_self_state: Option<crate::chat_tools::SelfStateAction> = None;
+
             let reply = {
                 let mut iterations = 0usize;
                 let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
@@ -2168,12 +2182,77 @@ where
                     };
                     for call in &calls {
                         let (ok, result) = crate::chat_tools::execute_chat_tool(&mut ctx, call);
+                        // ⭐ A successful self-state action is an instruction to
+                        // the engine, not text for the transcript. Intercept it
+                        // here, keep the acknowledgement the model sees short,
+                        // and never let the raw marker reach the prompt.
+                        if ok {
+                            if let Some(action) = crate::chat_tools::parse_self_state_marker(
+                                &result,
+                                &target_character,
+                            ) {
+                                let ack =
+                                    if action.timing == crate::chat_tools::SelfStateTiming::Now {
+                                        "你已倒下，这句话没能说完。"
+                                    } else {
+                                        "（你的身体状况已记录）"
+                                    };
+                                tool_segments.push(dio_core::render::RenderedSegment {
+                                    label: "tools.result".into(),
+                                    text: crate::tool_call::render_tool_result(call, true, ack),
+                                    speaker: None,
+                                });
+                                match action.timing {
+                                    crate::chat_tools::SelfStateTiming::Now => {
+                                        now_self_state = Some(action);
+                                    }
+                                    crate::chat_tools::SelfStateTiming::AfterReply => {
+                                        // First request in a round wins; a second
+                                        // one would be the model arguing with
+                                        // itself mid-reply.
+                                        if deferred_self_state.is_none() {
+                                            deferred_self_state = Some(action);
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                        }
                         tool_segments.push(dio_core::render::RenderedSegment {
                             label: "tools.result".into(),
                             text: crate::tool_call::render_tool_result(call, ok, &result),
                             speaker: None,
                         });
                     }
+
+                    if now_self_state.is_some() {
+                        // ⭐ timing=now: the character is no longer standing.
+                        // Drop the remaining model output and produce no reply.
+                        final_reply = None;
+                        break;
+                    }
+                }
+
+                if let Some(action) = now_self_state.take() {
+                    // ⭐ timing=now: the body changed mid-reply. Apply it to
+                    // kernel + store + history, say so, and end the round
+                    // without recording a reply that the character no longer
+                    // gets to finish.
+                    let reason = format!("角色自述：{}", action.reason);
+                    match crate::state_llm::apply_own_health_change(
+                        &mut kernel,
+                        &mut repo,
+                        &resolved.session,
+                        &action.character,
+                        action.health,
+                        &reason,
+                    ) {
+                        Ok(true) => writeln!(out, "（{} 已无法继续说话）", card.core.name)
+                            .map_err(io_failed)?,
+                        Ok(false) => {}
+                        Err(e) => writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?,
+                    }
+                    break;
                 }
 
                 match final_reply {
@@ -2227,6 +2306,31 @@ where
                 .record_interaction_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance relation depth: {e}")))?;
             recorded += 1;
+
+            // ⭐ timing=after_reply: the reply is accepted and on disk, so the
+            // self-owned state change lands now. Applying it here (not before
+            // the append) means a character that dies at the end of its line
+            // still gets to finish the line.
+            if let Some(action) = deferred_self_state.take() {
+                let reason = format!("角色自述：{}", action.reason);
+                match crate::state_llm::apply_own_health_change(
+                    &mut kernel,
+                    &mut repo,
+                    &resolved.session,
+                    &action.character,
+                    action.health,
+                    &reason,
+                ) {
+                    Ok(true) => writeln!(
+                        out,
+                        "（{} 的状态已改变：{}）",
+                        card.core.name, action.health
+                    )
+                    .map_err(io_failed)?,
+                    Ok(false) => {}
+                    Err(e) => writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?,
+                }
+            }
 
             // ⭐ Phase 2: Track participation for dual-trigger write
             interaction_count += 1;

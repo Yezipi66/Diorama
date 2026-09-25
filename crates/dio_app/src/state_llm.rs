@@ -259,6 +259,55 @@ impl StateLlm for StubStateLlm {
     }
 }
 
+/// Apply exactly one self-owned health change, end to end.
+///
+/// Extracted from [`apply_state_changes`] so the chat LLM's `set_own_state`
+/// path and the state-LLM batch path share one implementation of "the kernel
+/// moved, therefore the row and the history moved too" — and therefore share
+/// its dedup rule: a change to the health value that is already the latest
+/// recorded one is a no-op, not a second history line.
+///
+/// `session` is the *external* session id the caller is replaying into, which
+/// is not necessarily `kernel`'s own id (tests and the settle path both
+/// replay a stored session into a fresh kernel).
+///
+/// Returns `Ok(true)` when something changed, `Ok(false)` when the change was
+/// suppressed (same health as the newest recorded row) or the kernel refused
+/// the transition.
+pub fn apply_own_health_change(
+    kernel: &mut dio_core::session::SessionKernel,
+    repo: &mut dio_store::sqlite::SqliteCharacterMemoryRepository,
+    session: &dio_core::session::SessionId,
+    character: &CharacterId,
+    health: HealthStatus,
+    reason: &str,
+) -> Result<bool, String> {
+    // ⚠ Compare against the *stored* spelling, not `Display`: the row holds
+    // "Injured", Display gives "受伤". The old Display comparison never
+    // matched, so this dedup silently appended a duplicate history line on
+    // every pass — the exact thing it was written to prevent.
+    let already_recorded = repo
+        .state_history_for(session, character, 1)
+        .ok()
+        .and_then(|rows| rows.first().cloned())
+        .is_some_and(|row| row.health == dio_store::sqlite::health_to_str(health));
+    if already_recorded {
+        return Ok(false);
+    }
+    kernel
+        .set_health(character, health)
+        .map_err(|e| format!("cannot set health for {character}: {e}"))?;
+    if let Err(e) = repo.save_character_state(session, character, None, Some(health)) {
+        eprintln!("⚠ failed to persist health state: {e}");
+    }
+    if let Ok(pos) = kernel.position(character) {
+        if let Err(e) = repo.append_state_history(session, character, health, &pos, reason) {
+            eprintln!("⚠ failed to append state history: {e}");
+        }
+    }
+    Ok(true)
+}
+
 /// Apply a batch of state changes to the kernel.
 /// Deduplicates: same character + same change type → later ignored.
 pub fn apply_state_changes(
@@ -307,34 +356,18 @@ pub fn apply_state_changes(
 
         match change {
             StateChange::SetHealth { character, health } => {
-                let already_recorded = repo
-                    .state_history_for(session, &character, 1)
-                    .ok()
-                    .and_then(|rows| rows.first().cloned())
-                    .is_some_and(|row| row.health == health.to_string());
-                if already_recorded {
-                    continue;
-                }
-                match kernel.set_health(&character, health) {
-                    Ok(()) => {
-                        if let Err(e) =
-                            repo.save_character_state(session, &character, None, Some(health))
-                        {
-                            eprintln!("⚠ failed to persist health state: {e}");
-                        }
-                        if let Ok(pos) = kernel.position(&character) {
-                            if let Err(e) = repo.append_state_history(
-                                session,
-                                &character,
-                                health,
-                                &pos,
-                                "state_llm 判定",
-                            ) {
-                                eprintln!("⚠ failed to append state history: {e}");
-                            }
-                        }
-                        applied += 1;
-                    }
+                // Same helper the self-owned path uses, so the dedup rule and
+                // the row+history writes cannot drift apart.
+                match apply_own_health_change(
+                    kernel,
+                    repo,
+                    session,
+                    &character,
+                    health,
+                    "state_llm 判定",
+                ) {
+                    Ok(true) => applied += 1,
+                    Ok(false) => {}
                     Err(e) => eprintln!("skip health change for {character}: {e}"),
                 }
             }
@@ -550,6 +583,126 @@ pub fn format_state_position(position: &dio_core::session::position::CharacterPo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dio_core::session::position::CharacterPosition;
+    use dio_core::session::LifecycleMode;
+    use dio_core::session::SessionId;
+    use dio_store::sqlite::SqliteCharacterMemoryRepository;
+
+    /// A fresh repo/kernel pair. The kernel's own session id is deliberately
+    /// *different* from the external id, because that is the real shape of
+    /// the chat path: a loaded story replays into a new kernel.
+    fn own_change_fixture() -> (
+        SqliteCharacterMemoryRepository,
+        dio_core::session::SessionKernel,
+        SessionId,
+        CharacterId,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).unwrap();
+        std::mem::forget(dir);
+
+        let mut ids = dio_core::session::SequentialIds::new();
+        let mut kernel = dio_core::session::SessionKernel::new("kernel-side", &mut ids);
+        kernel.start().unwrap();
+        let painter = CharacterId::new("char_00000101");
+        kernel
+            .bind_character(
+                painter.clone(),
+                LifecycleMode::Manual,
+                CharacterPosition::new("长安", "酒馆", "大厅"),
+            )
+            .unwrap();
+        (repo, kernel, SessionId::new("s1"), painter)
+    }
+
+    #[test]
+    fn own_health_change_moves_kernel_row_and_history() {
+        let (mut repo, mut kernel, session, painter) = own_change_fixture();
+
+        let applied = apply_own_health_change(
+            &mut kernel,
+            &mut repo,
+            &session,
+            &painter,
+            HealthStatus::Injured,
+            "角色自述：被刀划伤",
+        )
+        .unwrap();
+        assert!(applied, "the first change must apply");
+        assert_eq!(kernel.health(&painter).unwrap(), HealthStatus::Injured);
+
+        let history = repo.state_history_for(&session, &painter, 10).unwrap();
+        assert_eq!(history.len(), 1, "one history line, not two");
+        assert_eq!(
+            history[0].health,
+            dio_store::sqlite::health_to_str(HealthStatus::Injured)
+        );
+        assert!(
+            history[0].reason.contains("被刀划伤"),
+            "reason travels: {:?}",
+            history[0].reason
+        );
+    }
+
+    #[test]
+    fn own_health_change_to_the_same_value_writes_no_second_line() {
+        let (mut repo, mut kernel, session, painter) = own_change_fixture();
+        apply_own_health_change(
+            &mut kernel,
+            &mut repo,
+            &session,
+            &painter,
+            HealthStatus::Injured,
+            "第一次",
+        )
+        .unwrap();
+
+        let again = apply_own_health_change(
+            &mut kernel,
+            &mut repo,
+            &session,
+            &painter,
+            HealthStatus::Injured,
+            "又来一次",
+        )
+        .unwrap();
+        assert!(!again, "same value is a no-op, not a duplicate");
+        assert_eq!(
+            repo.state_history_for(&session, &painter, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn own_health_change_uses_the_external_session_id() {
+        let (mut repo, mut kernel, session, painter) = own_change_fixture();
+        apply_own_health_change(
+            &mut kernel,
+            &mut repo,
+            &session,
+            &painter,
+            HealthStatus::Sleeping,
+            "睡了",
+        )
+        .unwrap();
+
+        // The history landed under the session the caller named, not under
+        // whatever id the kernel was constructed with.
+        assert_eq!(
+            repo.state_history_for(&session, &painter, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            repo.state_history_for(&SessionId::new("kernel-side"), &painter, 10)
+                .unwrap()
+                .is_empty(),
+            "no rows under the kernel's own id"
+        );
+    }
 
     #[test]
     fn state_position_keeps_all_four_levels_including_empty_detail() {

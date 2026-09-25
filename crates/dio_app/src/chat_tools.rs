@@ -62,7 +62,139 @@ pub struct ChatToolContext<'a> {
     pub current_seq: u64,
 }
 
-/// The seven tools, as the prompt renders them.
+/// The legal `status` strings, in the order the model is told about them.
+const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping/absent";
+
+/// Strict status parser: no silent mapping, no fuzzy matching.
+///
+/// ⭐ BUG-12 lesson (shared with `propose_state_change`): an unknown status is
+/// a rejection with the legal values spelled out, never a guess.
+fn parse_health_status(raw: &str) -> Option<HealthStatus> {
+    match raw.trim().to_lowercase().as_str() {
+        "normal" => Some(HealthStatus::Normal),
+        "injured" => Some(HealthStatus::Injured),
+        "unconscious" => Some(HealthStatus::Unconscious),
+        "dead" => Some(HealthStatus::Dead),
+        "sleeping" => Some(HealthStatus::Sleeping),
+        "absent" => Some(HealthStatus::Absent),
+        _ => None,
+    }
+}
+
+/// When a self-state action takes effect relative to the reply it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfStateTiming {
+    /// Apply while the reply is still being produced; the remaining model
+    /// output is discarded (a character that just died does not finish the
+    /// sentence).
+    Now,
+    /// Apply only after the final reply is accepted and the character turn is
+    /// persisted.
+    AfterReply,
+}
+
+/// A validated self-state request the chat LLM raised about *itself*.
+///
+/// This is deliberately not a `StateChange` and not a queue job: the chat LLM
+/// is a witness, and a witness may not move anyone — least of all itself. The
+/// only self-owned state a model may change is its own body, and only through
+/// this narrow, validated channel. The tool returns the action as a delimited
+/// marker (see [`SELF_STATE_MARKER_OPEN`]) rather than touching the kernel,
+/// so `ChatToolContext` stays immutable and no second LLM is involved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfStateAction {
+    /// Always the observer — the tool refuses any other target.
+    pub character: CharacterId,
+    /// The new health status, already validated.
+    pub health: HealthStatus,
+    /// When to apply it.
+    pub timing: SelfStateTiming,
+    /// The model's own account of why.
+    pub reason: String,
+}
+
+/// Opening delimiter of the internal action marker.
+pub const SELF_STATE_MARKER_OPEN: &str = "[[DIO_SELF_STATE:";
+/// Closing delimiter of the internal action marker.
+pub const SELF_STATE_MARKER_CLOSE: &str = "]]";
+
+/// The wire spelling of a health status, or `None` for a variant this build
+/// does not know.
+///
+/// ⭐ `HealthStatus` is `#[non_exhaustive]`: a future core variant must be
+/// *refused* here, never silently mapped onto a legal value. Returning `None`
+/// turns "we don't have a name for that" into a rejection at the gate.
+pub fn format_health_status(health: HealthStatus) -> Option<&'static str> {
+    Some(match health {
+        HealthStatus::Normal => "normal",
+        HealthStatus::Injured => "injured",
+        HealthStatus::Unconscious => "unconscious",
+        HealthStatus::Dead => "dead",
+        HealthStatus::Sleeping => "sleeping",
+        HealthStatus::Absent => "absent",
+        _ => return None,
+    })
+}
+
+/// Render a self-state action as the internal marker the chat loop parses.
+///
+/// The marker is not a promise to the model: `chat.rs` intercepts it before
+/// the text reaches the transcript, replacing it with a short acknowledgement.
+///
+/// `None` when the health variant has no wire spelling — the caller rejects
+/// rather than emitting a marker it could not itself parse back.
+pub fn self_state_marker(action: &SelfStateAction) -> Option<String> {
+    let timing = match action.timing {
+        SelfStateTiming::Now => "now",
+        SelfStateTiming::AfterReply => "after_reply",
+    };
+    let status = format_health_status(action.health)?;
+    Some(format!(
+        "{SELF_STATE_MARKER_OPEN}{}{SELF_STATE_MARKER_CLOSE}",
+        serde_json::json!({
+            "status": status,
+            "timing": timing,
+            "reason": action.reason,
+        })
+    ))
+}
+
+/// Parse an internal self-state marker back into an action.
+///
+/// Returns `None` when the text is not a marker or does not carry a strictly
+/// valid status/timing — an unparseable marker is never applied.
+pub fn parse_self_state_marker(text: &str, self_id: &CharacterId) -> Option<SelfStateAction> {
+    let start = text.find(SELF_STATE_MARKER_OPEN)? + SELF_STATE_MARKER_OPEN.len();
+    // ⭐ rfind, not find: a model's free-text `reason` may itself contain
+    // "]]" (a code fence closing, a bracketed aside), and the first one is
+    // not the end of the marker. The delimiter is the *last* one, and the
+    // JSON body between them is validated anyway.
+    let end = start + text[start..].rfind(SELF_STATE_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let health = parse_health_status(body.get("status")?.as_str()?)?;
+    let timing = match body
+        .get("timing")
+        .and_then(|v| v.as_str())
+        .unwrap_or("after_reply")
+    {
+        "now" => SelfStateTiming::Now,
+        "after_reply" => SelfStateTiming::AfterReply,
+        _ => return None,
+    };
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some(SelfStateAction {
+        character: self_id.clone(),
+        health,
+        timing,
+        reason,
+    })
+}
+
+/// The eight tools, as the prompt renders them.
 ///
 /// ⭐ feat/llm-tools Phase 9: `listen_to` — cross-scene perception attempt.
 /// The CoC-style listen check: same zone, different scene → roll for clarity.
@@ -165,6 +297,36 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
                 kind: ParamKind::String,
             }],
         ),
+        ToolSpec::with_params(
+            "set_own_state",
+            "改变你自己的健康状态（只能是你自己；现在=立刻生效并中断本句，之后=说完再结算）",
+            vec![
+                ParamSpec {
+                    name: "status",
+                    description: "目标状态：normal/injured/unconscious/dead/sleeping/absent".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "reason",
+                    description: "你身上发生了什么".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "timing",
+                    description: "now 或 after_reply（默认 after_reply）".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
     ]
 }
 
@@ -203,6 +365,16 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
         "listen_to" => match call.arg_str("target_scene") {
             Some(scene) => listen_to(ctx, scene),
             None => (false, "缺少 target_scene 参数".into()),
+        },
+        "set_own_state" => match (call.arg_str("status"), call.arg_str("reason")) {
+            (Some(status), Some(reason)) => set_own_state(
+                ctx,
+                status,
+                call.arg_str("target_id"),
+                call.arg_str("timing"),
+                reason,
+            ),
+            _ => (false, "缺少 status 或 reason 参数".into()),
         },
         other => (false, format!("未知工具：{other}")),
     }
@@ -339,21 +511,21 @@ fn propose_state_change(
 ) -> (bool, String) {
     // ⭐ BUG-12 lesson: strict enum, no silent mapping. An invalid status is
     // rejected with the legal values spelled out so the model can fix itself.
-    let status = match status.trim().to_lowercase().as_str() {
-        "normal" => "Normal",
-        "injured" => "Injured",
-        "unconscious" => "Unconscious",
-        "dead" => "Dead",
-        "sleeping" => "Sleeping",
-        "absent" => "Absent",
-        other => {
-            return (
-                false,
-                format!(
-                    "无效状态 '{other}'，合法值：normal/injured/unconscious/dead/sleeping/absent"
-                ),
-            )
-        }
+    let Some(health) = parse_health_status(status) else {
+        return (
+            false,
+            format!("无效状态 '{status}'，合法值：{LEGAL_STATUSES}"),
+        );
+    };
+    // The state LLM's proposal contract spells the canonical variant name.
+    let status = match health {
+        HealthStatus::Normal => "Normal",
+        HealthStatus::Injured => "Injured",
+        HealthStatus::Unconscious => "Unconscious",
+        HealthStatus::Dead => "Dead",
+        HealthStatus::Sleeping => "Sleeping",
+        HealthStatus::Absent => "Absent",
+        _ => "Unknown",
     };
     if !ctx.roster.iter().any(|(id, ..)| id.as_str() == target) {
         return (false, format!("没有这个角色：{target}"));
@@ -382,6 +554,66 @@ fn propose_state_change(
     match queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None) {
         Ok(_) => (true, "提议已提交，世界系统正在核实".into()),
         Err(e) => (false, format!("提交失败：{e}")),
+    }
+}
+
+/// Change the observer's own health, as an internal action marker.
+///
+/// Three gates, all before anything is returned:
+/// 1. `status` must be one of the six legal values — strict, no mapping.
+/// 2. `target_id`, if given, must equal the observer's own ID. Another
+///    character is a `propose_state_change`, not this.
+/// 3. `timing`, if given, must be `now` or `after_reply`.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it. The
+/// model is told only that its own body changed — never a queue ticket, never
+/// another character's state.
+fn set_own_state(
+    ctx: &ChatToolContext<'_>,
+    status: &str,
+    target_id: Option<&str>,
+    timing: Option<&str>,
+    reason: &str,
+) -> (bool, String) {
+    let Some(health) = parse_health_status(status) else {
+        return (
+            false,
+            format!("无效状态 '{status}'，合法值：{LEGAL_STATUSES}"),
+        );
+    };
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                format!(
+                    "你只能改变自己的状态（你是 {}）；要改变别人的状态请用 propose_state_change",
+                    ctx.self_id
+                ),
+            );
+        }
+    }
+    let timing = match timing.map(str::trim).filter(|t| !t.is_empty()) {
+        None | Some("after_reply") => SelfStateTiming::AfterReply,
+        Some("now") => SelfStateTiming::Now,
+        Some(other) => {
+            return (
+                false,
+                format!("无效 timing '{other}'，合法值：now/after_reply"),
+            )
+        }
+    };
+    let action = SelfStateAction {
+        character: ctx.self_id.clone(),
+        health,
+        timing,
+        reason: reason.to_string(),
+    };
+    match self_state_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (
+            false,
+            format!("当前构建无法表示状态 '{status}'，合法值：{LEGAL_STATUSES}"),
+        ),
     }
 }
 
@@ -771,9 +1003,9 @@ mod tests {
     }
 
     #[test]
-    fn specs_render_all_seven_tools() {
+    fn specs_render_all_eight_tools() {
         let specs = chat_tool_specs();
-        assert_eq!(specs.len(), 7);
+        assert_eq!(specs.len(), 8);
         for name in [
             "perceive_nearby",
             "get_character_public",
@@ -782,9 +1014,187 @@ mod tests {
             "mark_for_memory",
             "propose_state_change",
             "listen_to",
+            "set_own_state",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }
+    }
+
+    #[test]
+    fn set_own_state_returns_a_marker_the_loop_can_parse() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "injured", "reason": "被刀划伤", "timing": "now"}),
+            ),
+        );
+        assert!(ok, "{text}");
+        assert!(text.starts_with(SELF_STATE_MARKER_OPEN), "{text}");
+
+        let action = parse_self_state_marker(&text, &painter).expect("marker must round-trip");
+        assert_eq!(action.character, painter);
+        assert_eq!(action.health, HealthStatus::Injured);
+        assert_eq!(action.timing, SelfStateTiming::Now);
+        assert_eq!(action.reason, "被刀划伤");
+    }
+
+    #[test]
+    fn set_own_state_defaults_to_after_reply() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "sleeping", "reason": "撑不住了"}),
+            ),
+        );
+        assert!(ok, "{text}");
+        let action = parse_self_state_marker(&text, &painter).unwrap();
+        assert_eq!(
+            action.timing,
+            SelfStateTiming::AfterReply,
+            "no timing means after_reply: the character finishes its line"
+        );
+    }
+
+    #[test]
+    fn set_own_state_rejects_another_character() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        // The healer exists in the roster, so this is not an unknown-id error:
+        // it is the "you may only change yourself" gate.
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "dead", "target_id": "char_00000102", "reason": "想害他"}),
+            ),
+        );
+        assert!(!ok, "another character must be refused: {text}");
+        assert!(text.contains("只能改变自己"), "{text}");
+        assert!(
+            !text.contains(SELF_STATE_MARKER_OPEN),
+            "no marker on rejection: {text}"
+        );
+    }
+
+    #[test]
+    fn set_own_state_accepts_own_target_id() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "unconscious", "target_id": "char_00000101", "reason": "晕了"}),
+            ),
+        );
+        assert!(ok, "{text}");
+        assert_eq!(
+            parse_self_state_marker(&text, &painter).unwrap().health,
+            HealthStatus::Unconscious
+        );
+    }
+
+    #[test]
+    fn set_own_state_rejects_bad_status_strictly() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        for bad in ["Healed", "昏倒", "very_hurt", ""] {
+            let (ok, text) = execute_chat_tool(
+                &mut c,
+                &call("set_own_state", json!({"status": bad, "reason": "x"})),
+            );
+            assert!(!ok, "status '{bad}' must be rejected, got {text}");
+            assert!(text.contains("合法值"), "{text}");
+        }
+    }
+
+    #[test]
+    fn set_own_state_rejects_unknown_timing() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "dead", "reason": "x", "timing": "later"}),
+            ),
+        );
+        assert!(!ok, "{text}");
+        assert!(text.contains("无效 timing"), "{text}");
+    }
+
+    #[test]
+    fn set_own_state_needs_status_and_reason() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) =
+            execute_chat_tool(&mut c, &call("set_own_state", json!({"status": "dead"})));
+        assert!(!ok);
+        assert!(text.contains("缺少"), "{text}");
+    }
+
+    #[test]
+    fn a_marker_with_an_illegal_body_is_not_parsed() {
+        let painter = CharacterId::new("char_00000101");
+        // Hand-forged markers: the parser is the last gate before the kernel.
+        assert!(
+            parse_self_state_marker("[[DIO_SELF_STATE:{\"status\":\"healed\"}]]", &painter)
+                .is_none()
+        );
+        assert!(parse_self_state_marker(
+            "[[DIO_SELF_STATE:{\"status\":\"dead\",\"timing\":\"eventually\"}]]",
+            &painter
+        )
+        .is_none());
+        assert!(parse_self_state_marker("普通回复，没有 marker", &painter).is_none());
+        // Another character's id inside the body is ignored: the target is
+        // always the observer the caller passed in.
+        let forged = parse_self_state_marker(
+            "[[DIO_SELF_STATE:{\"status\":\"dead\",\"target\":\"char_00000102\"}]]",
+            &painter,
+        )
+        .unwrap();
+        assert_eq!(forged.character, painter);
+    }
+
+    #[test]
+    fn marker_round_trip_survives_awkward_reason_text() {
+        let painter = CharacterId::new("char_00000101");
+        let action = SelfStateAction {
+            character: painter.clone(),
+            health: HealthStatus::Dead,
+            timing: SelfStateTiming::AfterReply,
+            reason: "刀上有毒 \"quoted\" ]] not a marker".into(),
+        };
+        let text = self_state_marker(&action).expect("known status renders a marker");
+        assert_eq!(parse_self_state_marker(&text, &painter).unwrap(), action);
     }
 
     #[test]

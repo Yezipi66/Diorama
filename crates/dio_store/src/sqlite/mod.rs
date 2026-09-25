@@ -859,7 +859,14 @@ pub struct PendingMapChange {
     pub proposed_at: String,
 }
 
-fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
+/// The exact spelling this store persists a health status as.
+///
+/// ⭐ Public because callers dedup on it: `state_history.health` holds this
+/// string, *not* `HealthStatus`'s `Display` ("受伤"). Comparing a
+/// `Display` against a stored row silently never matches, which is how a
+/// "same value" dedup turns into a no-op that appends a duplicate history
+/// line on every pass.
+pub fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
     match health {
         dio_core::session::position::HealthStatus::Normal => "Normal",
         dio_core::session::position::HealthStatus::Injured => "Injured",
