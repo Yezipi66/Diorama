@@ -72,6 +72,7 @@ pub mod extract;
 /// terminal, which is the behaviour that existed before it.
 pub mod interrupt;
 pub mod judge;
+pub mod long_term;
 pub mod memory;
 pub mod multi_char;
 /// Terminal line editing. Present only in a `rich-input` build; a build without

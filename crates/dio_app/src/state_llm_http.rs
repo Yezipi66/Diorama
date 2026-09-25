@@ -351,6 +351,29 @@ impl<M: ChatModel + Send + Sync> StateLlm for HttpStateLlm<M> {
         // Auto-confirm for now; could add consistency checks later
         Ok(true)
     }
+
+    /// ⭐ debt-2 phase 7: the long-term evaluation itself.
+    ///
+    /// One call, no tool loop. The context already carries the whole
+    /// interval — dialogue, state, relationships, memories, the card and its
+    /// version, state history — so there is nothing left to go and read, and a
+    /// read loop here would only give the model a way to see something the
+    /// interval does not contain. The prompt is built by
+    /// [`crate::long_term::LongTermContext::prompt`] and the answer is parsed by
+    /// [`crate::long_term::parse_verdict`], so the real backend and every test
+    /// double share one prompt and one parser.
+    fn evaluate_long_term(
+        &self,
+        context: &crate::long_term::LongTermContext,
+    ) -> Result<crate::long_term::LongTermVerdict, StateError> {
+        let prompt = context.prompt();
+        crate::long_term::evaluate_with_prompt(&prompt, |request| {
+            self.model
+                .reply(request)
+                .map(|reply| reply.text)
+                .map_err(|e| StateError::LlmFailed(e.to_string()))
+        })
+    }
 }
 
 impl<M: ChatModel> HttpStateLlm<M> {

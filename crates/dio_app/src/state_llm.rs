@@ -228,6 +228,31 @@ pub trait StateLlm: Send + Sync {
 
     /// Confirm or reject a proposed state change (two-phase commit).
     fn confirm_state_change(&self, change: &StateChange) -> Result<bool, StateError>;
+
+    /// ⭐ debt-2 phase 7: evaluate one divergence interval's effect on a
+    /// character's own long-term model.
+    ///
+    /// Reached only from a persisted `JobKind::StateLongTerm` job, which only
+    /// exists because a per-character-per-field divergence counter reached its
+    /// configured threshold. The verdict is a *claim set*: field-level
+    /// candidates, mechanically checked by
+    /// [`crate::long_term::validate`] against the card the context carried.
+    /// Nothing here writes a card, and nothing here judges a relationship.
+    ///
+    /// The default implementation refuses rather than guesses. An
+    /// implementation that cannot evaluate must not be able to return "no
+    /// change", because the counter that scheduled the job has already been
+    /// cleared: a silent "nothing to do" would be a conclusion nobody reached.
+    fn evaluate_long_term(
+        &self,
+        _context: &crate::long_term::LongTermContext,
+    ) -> Result<crate::long_term::LongTermVerdict, StateError> {
+        Err(StateError::LlmFailed(
+            "this state LLM cannot evaluate long-term drift: no long-term \
+             evaluation is implemented for it"
+                .to_string(),
+        ))
+    }
 }
 
 /// A chat-LLM state proposal, as it travels from the chat tool to the state LLM.

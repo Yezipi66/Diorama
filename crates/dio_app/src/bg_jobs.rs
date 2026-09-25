@@ -84,6 +84,39 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
+    /// ⭐ debt-2 phase 7: a long-term evaluation finished. Carries the
+    /// *validated* result — candidates that passed every mechanical check,
+    /// each pinned to the card version it was checked against.
+    ///
+    /// Applying those candidates is phase 8. Nothing in this crate writes a
+    /// card from this outcome, which is the boundary the whole evaluation path
+    /// is built to hold.
+    LongTermEvaluated {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+        /// Whose long-term model was evaluated.
+        character: CharacterId,
+        /// The validated result.
+        ///
+        // Boxed: the evaluation carries the whole accepted and rejected lists,
+        // and this enum crosses a thread boundary on every poll. Held inline it
+        // grew past the size where returning an outcome is a copy — and every
+        // handler returning `Handled` paid for the growth, not just this one.
+        evaluation: Box<crate::long_term::LongTermEvaluation>,
+    },
+    /// A long-term evaluation failed; the queue will retry it.
+    ///
+    /// A failed evaluation is deliberately *not* a "nothing to change": the
+    /// counter that scheduled it has already been cleared, so a lost evaluation
+    /// would be invisible.
+    LongTermTrouble {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+        /// Whose long-term model was being evaluated.
+        character: CharacterId,
+        /// User-safe description of the failure.
+        error: String,
+    },
 }
 
 /// The in-process queue consumer. Drop it to stop both lane threads
@@ -102,11 +135,19 @@ impl BgJobRunner {
     /// half that (soft-real-time). `repo` is cloned per lane (the r2d2 pool
     /// is shared). `state_llm` is moved into the state lane: after this
     /// point the main loop only *submits* state jobs.
+    ///
+    /// `cards` is the cast directory, and it gates the **long-term lane**
+    /// (debt-2 phase 7). A long-term evaluation compares a character's state
+    /// against the card that authored its baseline, so it needs the card as it
+    /// reads *now* — not a copy frozen when the trigger fired. Without a
+    /// library there is nothing to evaluate against, and a job left pending on
+    /// disk is far better than one evaluated against an invented baseline.
     pub fn spawn<X>(
         queue_path: PathBuf,
         repo: SqliteCharacterMemoryRepository,
         writer: Option<X>,
         state_llm: Option<Box<dyn StateLlm>>,
+        cards: Option<crate::cards::CardLibrary>,
         poll_interval: Duration,
     ) -> Self
     where
@@ -127,6 +168,10 @@ impl BgJobRunner {
             }) {
                 Ok(mut queue) => {
                     let state_arc: Arc<dyn StateLlm> = Arc::from(state);
+                    // Cloned before either lane takes it: the state lane and
+                    // the long-term lane share one model handle rather than
+                    // each owning a second one over the same endpoint.
+                    let long_term_arc = Arc::clone(&state_arc);
                     let state_repo = repo.clone();
                     let state_tx = result_tx.clone();
                     let state_stop = stop.clone();
@@ -144,6 +189,54 @@ impl BgJobRunner {
                         }
                     }));
                     any_lane = true;
+
+                    // ⭐ debt-2 phase 7: the long-term lane. A *third* lane, not
+                    // a second fetch inside the state lane: this one is
+                    // low-frequency, unbounded by the settlement barrier, and
+                    // gated on a card library existing. Sharing the state lane
+                    // would put a multi-minute reading of fifty rounds of
+                    // dialogue in front of every state settlement behind it.
+                    if let Some(cards) = cards {
+                        match Queue::open(QueueConfig {
+                            db_path: queue_path.clone(),
+                            ..Default::default()
+                        }) {
+                            Ok(mut queue) => {
+                                let long_arc = long_term_arc;
+                                let long_repo = repo.clone();
+                                let long_tx = result_tx.clone();
+                                let long_stop = stop.clone();
+                                let long_poll = poll_interval * 5;
+                                handles.push(std::thread::spawn(move || {
+                                    while !long_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                        // ⭐ `strict_order = false`. Ordering
+                                        // is a property of *applying* state
+                                        // ("injure" before "heal"); this lane
+                                        // applies nothing, and a long-term
+                                        // evaluation whose model is down must
+                                        // not hold up the ones behind it.
+                                        match queue.fetch_next_of(JobKind::StateLongTerm, false) {
+                                            Ok(Some(job)) => {
+                                                let outcome = handle_long_term(
+                                                    &job, &long_repo, &long_arc, &cards,
+                                                );
+                                                finish(&mut queue, &job, outcome, &long_tx);
+                                            }
+                                            Ok(None) => std::thread::sleep(long_poll),
+                                            Err(_) => {
+                                                std::thread::sleep(Duration::from_millis(200))
+                                            }
+                                        }
+                                    }
+                                }));
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "⚠ 后台队列长期评估道启动失败（任务将保留在队列中）: {e}"
+                                );
+                            }
+                        }
+                    }
                 }
                 Err(e) => {
                     // ⭐ Bilingual-ready: lane unavailable means its jobs stay
@@ -220,7 +313,9 @@ impl BgJobRunner {
                 BgJobOutcome::WriteDone { job_id: id, .. }
                 | BgJobOutcome::WriteTrouble { job_id: id, .. }
                 | BgJobOutcome::StateEvaluated { job_id: id, .. }
-                | BgJobOutcome::StateTrouble { job_id: id, .. } => id == job_id,
+                | BgJobOutcome::StateTrouble { job_id: id, .. }
+                | BgJobOutcome::LongTermEvaluated { job_id: id, .. }
+                | BgJobOutcome::LongTermTrouble { job_id: id, .. } => id == job_id,
             };
             if matches {
                 return Ok(outcome);
@@ -572,6 +667,103 @@ fn handle_state(
         Err(e) => Err((
             BgJobOutcome::StateTrouble {
                 job_id: job.id.clone(),
+                error: e.to_string(),
+            },
+            e.to_string(),
+        )),
+    }
+}
+
+/// Process one `StateLongTerm` job (debt-2 phase 7).
+///
+/// The whole interval, then one question. A divergence counter reached its
+/// threshold, so a character's state has sat away from the baseline its card
+/// authored for a long continuous stretch; this asks whether the *card* is out
+/// of date or the story simply moved, and turns the answer into mechanically
+/// checked candidates.
+///
+/// Three things this handler cannot do, each enforced elsewhere and each worth
+/// naming here:
+///
+/// - It never writes a card. The result is a value; phase 8 applies it.
+/// - It never judges a relationship. Validation refuses those candidates even
+///   when a card declares them mutable, because a feeling belongs to the
+///   character who expressed it.
+/// - It never loses a failure. A transport error, a malformed payload, or a
+///   missing card all return trouble, and the queue re-queues with backoff —
+///   the counter that scheduled this job has already been cleared, so a
+///   dropped evaluation would leave a drifted character with no record that
+///   anything was due.
+fn handle_long_term(
+    job: &Job,
+    repo: &SqliteCharacterMemoryRepository,
+    state_llm: &Arc<dyn StateLlm>,
+    cards: &crate::cards::CardLibrary,
+) -> Handled {
+    let request = match crate::divergence::LongTermEvaluationRequest::from_payload(&job.payload) {
+        Ok(request) => request,
+        Err(e) => {
+            let why = format!("bad long-term payload: {e}");
+            return Err((
+                BgJobOutcome::LongTermTrouble {
+                    job_id: job.id.clone(),
+                    character: CharacterId::new("char_00000000"),
+                    error: why.clone(),
+                },
+                why,
+            ));
+        }
+    };
+    let character = match CharacterId::try_new(&request.character) {
+        Ok(id) => id,
+        Err(e) => {
+            let why = format!("bad character id in the long-term job: {e}");
+            return Err((
+                BgJobOutcome::LongTermTrouble {
+                    job_id: job.id.clone(),
+                    character: CharacterId::new("char_00000000"),
+                    error: why.clone(),
+                },
+                why,
+            ));
+        }
+    };
+
+    // ⭐ The card is read from the *library*, not from the payload. Phase 6's
+    // trigger deliberately submitted a pointer and some evidence, never a copy
+    // of the card: a frozen copy would let a candidate be computed against a
+    // version that has since moved, and the only honest baseline is the one on
+    // disk right now. A character with no card on file is trouble, because
+    // without a baseline there is nothing to compare and "nothing to change"
+    // would be indistinguishable from a real conclusion.
+    let repo = repo.clone();
+    let context = match crate::long_term::gather_context(&repo, &request, cards) {
+        Ok(context) => context,
+        Err(e) => {
+            return Err((
+                BgJobOutcome::LongTermTrouble {
+                    job_id: job.id.clone(),
+                    character,
+                    error: e.clone(),
+                },
+                e,
+            ));
+        }
+    };
+
+    match state_llm.evaluate_long_term(&context) {
+        Ok(verdict) => {
+            let evaluation = crate::long_term::validate(&context, &verdict);
+            Ok(BgJobOutcome::LongTermEvaluated {
+                job_id: job.id.clone(),
+                character,
+                evaluation: Box::new(evaluation),
+            })
+        }
+        Err(e) => Err((
+            BgJobOutcome::LongTermTrouble {
+                job_id: job.id.clone(),
+                character,
                 error: e.to_string(),
             },
             e.to_string(),

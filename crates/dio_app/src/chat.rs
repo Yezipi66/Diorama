@@ -1390,6 +1390,10 @@ where
                 repo.clone(),
                 writer.clone(),
                 state_llm.take(),
+                // ⭐ debt-2 phase 7: the long-term lane needs the cast on
+                // disk. A library is already loaded here, and handing it over
+                // costs a clone of a map of parsed cards.
+                Some(library.clone()),
                 std::time::Duration::from_millis(100),
             ));
         }
@@ -1838,6 +1842,37 @@ where
                     }
                     crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                         writeln!(out, "…世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
+                    }
+                    // ⭐ debt-2 phase 7: a long-term evaluation finished.
+                    // Reported, never applied: turning a candidate into a card
+                    // version is phase 8, and the accepted list is only
+                    // meaningful next to the card version it was checked
+                    // against.
+                    crate::bg_jobs::BgJobOutcome::LongTermEvaluated {
+                        character,
+                        evaluation,
+                        ..
+                    } => {
+                        if evaluation.proposed_change() {
+                            writeln!(
+                                out,
+                                "…{} 的长期模型可能已变（{} 项候选，待校验后生效）",
+                                character,
+                                evaluation.accepted.len()
+                            )
+                            .map_err(io_failed)?;
+                        }
+                        for rejected in &evaluation.rejected {
+                            writeln!(
+                                out,
+                                "…已拒绝一项长期变更候选（{} {}）：{}",
+                                rejected.candidate.field, rejected.candidate.after, rejected.reason
+                            )
+                            .map_err(io_failed)?;
+                        }
+                    }
+                    crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
+                        writeln!(out, "…长期评估失败（将重试）: {error}").map_err(io_failed)?;
                     }
                 }
             }
@@ -2545,6 +2580,10 @@ where
                                                         writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
                                                             .map_err(io_failed)?;
                                                     }
+                                                    // Single-char mode only ever waits on its own
+                                                    // write job here; a long-term outcome arriving
+                                                    // in that window is left for the per-turn drain,
+                                                    // which is where long-term results are reported.
                                                     _ => {}
                                                 }
                                                 break;
@@ -2748,6 +2787,30 @@ where
                         }
                         crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                             writeln!(out, "…世界变化检测失败（尾扫）: {error}")
+                                .map_err(io_failed)?;
+                        }
+                        // ⭐ debt-2 phase 7: reported, never applied — same
+                        // boundary as the per-turn drain. A long-term result
+                        // arriving during the exit sweep is the last chance to
+                        // say anything about it, so it is said here rather than
+                        // dropped on the floor.
+                        crate::bg_jobs::BgJobOutcome::LongTermEvaluated {
+                            character,
+                            evaluation,
+                            ..
+                        } => {
+                            if evaluation.proposed_change() {
+                                writeln!(
+                                    out,
+                                    "…{} 的长期模型可能已变（{} 项候选，待校验后生效）（尾扫）",
+                                    character,
+                                    evaluation.accepted.len()
+                                )
+                                .map_err(io_failed)?;
+                            }
+                        }
+                        crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
+                            writeln!(out, "…长期评估失败（将重试）（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
                     },
