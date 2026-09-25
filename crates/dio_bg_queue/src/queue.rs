@@ -202,20 +202,16 @@ impl Queue {
             .conn
             .query_row(sql.as_str(), [now_ms], |row| {
                 let kind_str: String = row.get(1)?;
-                let kind = match kind_str.as_str() {
-                    "write_llm" => JobKind::WriteLlm,
-                    "state_llm" => JobKind::StateLlm,
-                    _ => {
-                        return Err(rusqlite::Error::FromSqlConversionFailure(
-                            1,
-                            rusqlite::types::Type::Text,
-                            Box::new(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                format!("unknown job kind: {kind_str}"),
-                            )),
-                        ));
-                    }
-                };
+                // Parsed, not pattern-matched here: `JobKind::from_str` is the
+                // single place a kind is named, so a kind can never be written
+                // to disk and then be unreadable.
+                let kind: JobKind = kind_str.parse().map_err(|e: String| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Text,
+                        Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+                    )
+                })?;
                 Ok(Job {
                     id: row.get(0)?,
                     kind,

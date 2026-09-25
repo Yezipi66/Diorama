@@ -63,6 +63,7 @@ pub mod chat_tools;
 pub mod config;
 pub mod director;
 pub mod director_llm;
+pub mod divergence;
 pub mod dump;
 pub mod dump_chat;
 pub mod extract;

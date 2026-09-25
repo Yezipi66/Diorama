@@ -1,0 +1,259 @@
+//! Debt-2 phase 6: persistence of the divergence counter.
+//!
+//! # Scope
+//!
+//! This file is about **survival**, not semantics. What a divergence is, when a
+//! streak increments, when it resets, and when it fires are covered in
+//! `dio_core`; the pure logic does not belong in a store test, and a test that
+//! drags in SQLite to assert arithmetic fails for the wrong reason when it
+//! breaks.
+//!
+//! What is left is the question only storage can answer:
+//!
+//! - Does a streak survive a restart? Without this, "consecutive divergent
+//!   observations" is a claim a launch can silently void, and a character could
+//!   drift forever without ever reaching a threshold.
+//! - Is one `(session, character, field)` key one row, or does a second write
+//!   pile on top of the first?
+//! - Are stories isolated from each other?
+//! - Is an unrecorded key zero, or an error? Zero: a character on its first
+//!   round has no row, and that is a normal state, not a missing record.
+//! - Does a v10 database migrate forward into v11 without losing what it held?
+//!
+//! That last one is the one that would bite a user: an existing story must gain
+//! the counter table empty. A migration that seeded rows would invent divergence
+//! nobody observed.
+
+use dio_core::divergence::{DivergenceConfig, DivergenceCounter, DivergenceStore};
+use dio_core::session::{CharacterId, SessionId};
+use dio_store::{SqliteCharacterMemoryRepository, SCHEMA_VERSION};
+
+fn open(path: &std::path::Path) -> SqliteCharacterMemoryRepository {
+    SqliteCharacterMemoryRepository::open(path).unwrap()
+}
+
+fn raw_conn(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).unwrap()
+}
+
+fn session() -> SessionId {
+    SessionId::new("s1")
+}
+
+fn painter() -> CharacterId {
+    CharacterId::new("char_00000101")
+}
+
+fn healer() -> CharacterId {
+    CharacterId::new("char_00000102")
+}
+
+fn config(threshold: u32) -> DivergenceConfig {
+    DivergenceConfig::new(threshold).expect("a positive threshold is required")
+}
+
+// ---------------------------------------------------------------------------
+// Migration
+// ---------------------------------------------------------------------------
+
+/// A v10 database migrates forward into v11 without losing what it held, and
+/// gains the counter table **empty**. An upgrade must not invent divergence
+/// nobody observed: a seeded streak would trigger a long-term evaluation for a
+/// character that had merely been re-opened.
+#[test]
+fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    {
+        // A v10 database: the current schema minus the v11 stage.
+        let repo = open(&path);
+        repo.save_relationship(&session(), &painter(), &healer(), "过命交情")
+            .unwrap();
+        let conn = raw_conn(&path);
+        conn.execute_batch(
+            "DROP TABLE divergence_counters; \
+             PRAGMA user_version = 10;",
+        )
+        .unwrap();
+    }
+
+    let repo = open(&path); // opens, migrating 10 -> 11
+    let conn = raw_conn(&path);
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 11, "debt-2 phase 6 moved the head to v11");
+
+    let counters: i64 = conn
+        .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(counters, 0, "the new table starts empty, not seeded");
+
+    // And the v10 data is still there — a migration that rebuilt the file
+    // would lose the relationship this character had.
+    let rows = repo.load_relationships(&session(), &painter()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].summary, "过命交情");
+}
+
+/// A counter that only lives in memory is a counter that forgets. The whole
+/// point of counting *consecutive* observations is defeated if a restart resets
+/// the streak, so a counter survives being written out and read back.
+#[test]
+fn a_counter_survives_a_round_trip_through_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+
+    {
+        let repo = open(&path);
+        let mut counter = DivergenceCounter::new(config(50));
+        for _ in 0..7 {
+            counter.observe(&painter(), "relationship_state", true);
+        }
+        counter
+            .persist(&repo, &session())
+            .expect("counters persist");
+    }
+
+    let reopened = open(&path);
+    let restored = DivergenceCounter::restore(&reopened, &session());
+    assert_eq!(
+        restored.get(&painter(), "relationship_state"),
+        7,
+        "a restart must not erase a streak"
+    );
+}
+
+/// The same key is a row, not a pile. Persisting twice does not double the
+/// count, because the observation count is the current streak, not a total.
+/// This is the assertion that would catch an accumulating `UPDATE` in the store.
+#[test]
+fn persisting_twice_updates_one_row_rather_than_accumulating() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    let repo = open(&path);
+    let mut counter = DivergenceCounter::new(config(50));
+    for _ in 0..3 {
+        counter.observe(&painter(), "relationship_state", true);
+    }
+    counter.persist(&repo, &session()).unwrap();
+    counter.persist(&repo, &session()).unwrap();
+
+    let conn = raw_conn(&path);
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM divergence_counters WHERE session = 's1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "one (session, character, field) key, one row");
+    assert_eq!(
+        DivergenceCounter::restore(&repo, &session()).get(&painter(), "relationship_state"),
+        3
+    );
+}
+
+/// Characters are separate rows under the same session, so two characters
+/// drifting in the same story cannot overwrite each other's streak.
+#[test]
+fn two_characters_persist_as_two_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    let repo = open(&path);
+    let mut counter = DivergenceCounter::new(config(50));
+    counter.observe(&painter(), "relationship_state", true);
+    counter.observe(&healer(), "relationship_state", true);
+    counter.persist(&repo, &session()).unwrap();
+
+    let restored = DivergenceCounter::restore(&repo, &session());
+    assert_eq!(restored.get(&painter(), "relationship_state"), 1);
+    assert_eq!(restored.get(&healer(), "relationship_state"), 1);
+}
+
+/// Sessions are isolated: a streak in one story is not a streak in another,
+/// even for the same character id. Otherwise a long story poisons a short one.
+#[test]
+fn counters_are_scoped_by_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    let repo = open(&path);
+    let mut counter = DivergenceCounter::new(config(50));
+    counter.observe(&painter(), "relationship_state", true);
+    counter.observe(&painter(), "relationship_state", true);
+    counter.persist(&repo, &session()).unwrap();
+
+    let other = SessionId::new("s2");
+    assert_eq!(
+        DivergenceCounter::restore(&repo, &other).get(&painter(), "relationship_state"),
+        0,
+        "another story starts from zero"
+    );
+    assert_eq!(
+        DivergenceCounter::restore(&repo, &session()).get(&painter(), "relationship_state"),
+        2
+    );
+}
+
+/// An unrecorded key reads as zero rather than erroring. A character on its
+/// first round has no row, and that is a normal state, not a missing record.
+#[test]
+fn an_unrecorded_key_reads_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir.path().join("story.db"));
+    let counter = DivergenceCounter::restore(&repo, &session());
+    assert_eq!(counter.get(&painter(), "relationship_state"), 0);
+    assert!(counter.triggers().is_empty());
+}
+
+/// A streak that came back to the baseline is stored as `0`, not deleted. "No
+/// divergence" and "never observed" are different facts, and a store that
+/// dropped the row would collapse them.
+#[test]
+fn a_cleared_streak_is_stored_as_zero_rather_than_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    let repo = open(&path);
+    let mut counter = DivergenceCounter::new(config(50));
+    counter.observe(&painter(), "relationship_state", true);
+    counter.observe(&painter(), "relationship_state", true);
+    counter.observe(&painter(), "relationship_state", false);
+    counter.persist(&repo, &session()).unwrap();
+
+    let conn = raw_conn(&path);
+    let stored: i64 = conn
+        .query_row(
+            "SELECT count FROM divergence_counters WHERE session = 's1' \
+             AND character = ?1 AND field = 'relationship_state'",
+            [painter().as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0, "the row survives, holding zero");
+}
+
+/// And an explicit delete really deletes, for the case where a character's card
+/// was replaced and its old baseline is no longer the thing being measured.
+#[test]
+fn an_explicit_delete_removes_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    let repo = open(&path);
+    let mut counter = DivergenceCounter::new(config(50));
+    counter.observe(&painter(), "relationship_state", true);
+    counter.persist(&repo, &session()).unwrap();
+
+    repo.delete_divergence_count(&session(), &painter(), "relationship_state")
+        .unwrap();
+
+    let conn = raw_conn(&path);
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert_eq!(
+        DivergenceCounter::restore(&repo, &session()).get(&painter(), "relationship_state"),
+        0
+    );
+}

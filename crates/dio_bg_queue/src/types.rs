@@ -12,8 +12,18 @@ use serde_json::Value;
 pub enum JobKind {
     /// Write LLM: extract memories from conversation.
     WriteLlm,
-    /// State LLM: evaluate state changes.
+    /// State LLM: evaluate state changes for one turn.
     StateLlm,
+    /// A long-term State LLM evaluation, triggered when a character has
+    /// drifted from a card baseline for a configured number of consecutive
+    /// observations (debt-2 phase 6).
+    ///
+    /// ⚠ Its own kind on purpose. The `StateLlm` lane runs `strict_order`, so
+    /// an older pending state job blocks every later one; a long-term job that
+    /// no handler consumes yet would wedge the entire settlement lane. A
+    /// separate kind makes an unconsumed long-term job inert — durable and
+    /// visible, but costing the conversation nothing.
+    StateLongTerm,
 }
 
 /// Job lifecycle status.
@@ -41,12 +51,76 @@ impl std::fmt::Display for JobStatus {
     }
 }
 
+/// The inverse of [`JobKind::as_str`].
+///
+/// A real parser rather than another hand-written match inside the row reader:
+/// adding a kind and forgetting to teach the reader about it would make a
+/// *persisted* job unreadable — the job is on disk, correct, and unfetchable.
+/// So there is exactly one place a kind is named.
+impl std::str::FromStr for JobKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "write_llm" => Ok(JobKind::WriteLlm),
+            "state_llm" => Ok(JobKind::StateLlm),
+            "state_long_term" => Ok(JobKind::StateLongTerm),
+            other => Err(format!("unknown job kind: {other}")),
+        }
+    }
+}
+
+impl JobKind {
+    /// The stored string for this kind. One place, so `FromStr` and `Display`
+    /// cannot drift apart into a kind that writes itself out and cannot read
+    /// itself back.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            JobKind::WriteLlm => "write_llm",
+            JobKind::StateLlm => "state_llm",
+            JobKind::StateLongTerm => "state_long_term",
+        }
+    }
+}
+
 impl std::fmt::Display for JobKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            JobKind::WriteLlm => write!(f, "write_llm"),
-            JobKind::StateLlm => write!(f, "state_llm"),
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A kind that writes itself out and cannot read itself back would make a
+    /// *persisted* job unfetchable — correct on disk, invisible to a worker.
+    /// So the round trip is asserted for every kind, including the newest one,
+    /// rather than trusted.
+    #[test]
+    fn every_kind_round_trips_through_its_stored_string() {
+        for kind in [JobKind::WriteLlm, JobKind::StateLlm, JobKind::StateLongTerm] {
+            let stored = kind.to_string();
+            assert_eq!(
+                stored
+                    .parse::<JobKind>()
+                    .expect("a stored kind must parse back"),
+                kind,
+                "{stored} did not round trip"
+            );
         }
+    }
+
+    #[test]
+    fn an_unknown_stored_kind_is_an_error_naming_what_was_found() {
+        let err = "state_longterm"
+            .parse::<JobKind>()
+            .expect_err("a typo must not resolve to some kind");
+        assert!(
+            err.contains("state_longterm"),
+            "the message must quote it: {err}"
+        );
     }
 }
 

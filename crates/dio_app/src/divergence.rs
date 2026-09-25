@@ -1,0 +1,255 @@
+//! Debt-2 phase 6: the divergence trigger.
+//!
+//! # The one sentence
+//!
+//! After a character's state settles, compare each comparable field against that
+//! field's card baseline, advance the per-character-per-field counter, and if a
+//! counter reaches its configured threshold, **submit one persisted long-term
+//! evaluation job and clear that counter**.
+//!
+//! # The line this module does not cross
+//!
+//! This file decides *when to look*. It does not decide *what looking finds*, and
+//! it does not act on an answer. A [`LongTermEvaluationRequest`] says: this
+//! character, this field, this many consecutive divergent observations, against
+//! this threshold. It does not say the character is wrong, and nothing here
+//! writes a card, a character state, or a relationship.
+//!
+//! That is not modesty, it is the reason this is testable. A mechanism that both
+//! schedules an evaluation and draws the conclusion can only be tested by
+//! asserting the conclusion — and a test that asserts its own mechanism's verdict
+//! proves nothing. Splitting them means the part that is implemented can be
+//! pinned by observable facts (a job exists, a counter is zero, no rows moved),
+//! and the part that is not implemented has nothing to get wrong yet.
+//!
+//! # A queue kind of its own
+//!
+//! The trigger submits [`JobKind::StateLongTerm`], never
+//! [`JobKind::StateLlm`]. The state settlement lane is `strict_order`: an older
+//! pending state job blocks every later one. A long-term job that no handler
+//! consumes yet would sit at the head of that lane and stop the conversation
+//! from ever settling again. A separate kind means an unconsumed long-term job
+//! is inert — durable, inspectable, and costing the turn nothing.
+//!
+//! # Undefined fields
+//!
+//! A field with no baseline on one side is skipped, not counted as a match. See
+//! [`dio_core::divergence`] for why that distinction is load-bearing: counting
+//! "the card never said" as "the character matches it" would let a card with no
+//! declaration erase a real streak, and would let a field with no runtime writer
+//! accumulate forever.
+
+use dio_bg_queue::{JobKind, Queue};
+use dio_core::character_card::CharacterCard;
+use dio_core::divergence::{
+    divergence_of, DivergenceConfig, DivergenceCounter, DivergenceField, DivergenceStore,
+    DIVERGENCE_FIELDS,
+};
+use dio_core::scope::CharacterState;
+use dio_core::session::{CharacterId, SessionId};
+use serde::{Deserialize, Serialize};
+
+/// The shipped default threshold, re-exported so an app that has not threaded
+/// a configured value through still gets a named constant rather than a literal
+/// at the call site.
+pub use dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD;
+
+/// What a long-term evaluation job is asked to look at.
+///
+/// Purely descriptive: a pointer, not a verdict. `observations` is the length of
+/// the streak the trigger covered — the evidence that something may be worth
+/// examining, and nothing more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LongTermEvaluationRequest {
+    /// The session the streak was counted in.
+    pub session_id: String,
+    /// Whose field drifted.
+    pub character: String,
+    /// Which field, by its storage key.
+    pub field: String,
+    /// Consecutive divergent observations in the interval that just ended.
+    pub observations: u32,
+    /// The configured threshold that ended the interval.
+    pub threshold: u32,
+    /// The card baseline and the current value, as text. Evidence for the
+    /// evaluator; not a claim about either.
+    pub detail: String,
+}
+
+impl LongTermEvaluationRequest {
+    /// Build a request from a fired trigger and the divergence detail that
+    /// produced it.
+    #[must_use]
+    pub fn from_trigger(
+        session: &SessionId,
+        trigger: &dio_core::divergence::DivergenceTrigger,
+        threshold: u32,
+        detail: String,
+    ) -> Self {
+        Self {
+            session_id: session.as_str().to_string(),
+            character: trigger.character.as_str().to_string(),
+            field: trigger.field.clone(),
+            observations: trigger.observations,
+            threshold,
+            detail,
+        }
+    }
+
+    /// Read a request back out of a job payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the payload is not a long-term request, so a
+    /// misrouted job is a visible error rather than a silently empty request.
+    pub fn from_payload(value: &serde_json::Value) -> Result<Self, String> {
+        serde_json::from_value(value.clone())
+            .map_err(|e| format!("not a long-term evaluation payload: {e}"))
+    }
+}
+
+/// The per-character-per-field counter for one session, plus its threshold.
+#[derive(Debug, Clone)]
+pub struct DivergenceWatcher {
+    config: DivergenceConfig,
+    counter: DivergenceCounter,
+}
+
+impl DivergenceWatcher {
+    /// A watcher with empty counters.
+    #[must_use]
+    pub fn new(config: DivergenceConfig) -> Self {
+        Self {
+            config,
+            counter: DivergenceCounter::new(config),
+        }
+    }
+
+    /// Read a session's stored streaks back in, so a streak survives a restart.
+    ///
+    /// A store that cannot be read is not fatal: the watcher starts from zero and
+    /// a lost streak is a lost interval, not a broken conversation.
+    #[must_use]
+    pub fn restore<S: DivergenceStore + ?Sized>(store: &S, session: &SessionId) -> Self {
+        let mut watcher = Self::new(DivergenceConfig::default());
+        let mut counter = DivergenceCounter::restore(store, session);
+        counter.set_config(watcher.config);
+        watcher.counter = counter;
+        watcher
+    }
+
+    /// The configured threshold.
+    #[must_use]
+    pub const fn config(&self) -> DivergenceConfig {
+        self.config
+    }
+
+    /// The underlying counter, for inspection and tests.
+    #[must_use]
+    pub const fn counter(&self) -> &DivergenceCounter {
+        &self.counter
+    }
+
+    /// The current streak for one `(character, field)`.
+    #[must_use]
+    pub fn streak(&self, character: &CharacterId, field: &str) -> u32 {
+        self.counter.get(character, field)
+    }
+}
+
+/// Observe one character's state against its card, persist the counters, and
+/// submit a long-term evaluation job for every field that just crossed its
+/// threshold.
+///
+/// Returns the requests submitted, which is empty below threshold — the normal
+/// case, and the case that must stay silent.
+///
+/// # Errors
+///
+/// Returns a message when the store or the queue refuses. A failed persist or
+/// submit propagates rather than being swallowed: a silently dropped trigger
+/// would leave a character drifting with no record that anything was due, which
+/// is the one failure mode this mechanism cannot have.
+pub fn observe_divergence<S: DivergenceStore + ?Sized>(
+    store: &S,
+    queue: &mut Queue,
+    session: &SessionId,
+    character: &CharacterId,
+    card: &CharacterCard,
+    state: &CharacterState,
+    watcher: &mut DivergenceWatcher,
+) -> Result<Vec<LongTermEvaluationRequest>, String> {
+    let mut submitted = Vec::new();
+
+    for field in DIVERGENCE_FIELDS {
+        let observation = divergence_of(*field, card, state);
+        // Undefined is not comparable: neither a divergence nor a match. Passing
+        // it as either would be a lie the counter would then count.
+        if !observation.is_comparable() {
+            continue;
+        }
+        watcher
+            .counter
+            .observe(character, field.as_key(), observation.diverges());
+    }
+
+    // Persist before submitting. If the submit fails, the cleared streak is
+    // already on disk, so the worst case is a lost interval — not a streak that
+    // re-fires every round until something eventually lands.
+    watcher.counter.persist(store, session)?;
+
+    for trigger in watcher.counter.drain_triggers() {
+        let field = DivergenceField::from_key(&trigger.field);
+        let detail = field
+            .map(|f| divergence_of(f, card, state).describe())
+            .unwrap_or_default();
+        let request = LongTermEvaluationRequest::from_trigger(
+            session,
+            &trigger,
+            watcher.config.threshold(),
+            detail,
+        );
+        queue
+            .submit(
+                JobKind::StateLongTerm,
+                serde_json::to_value(&request).map_err(|e| e.to_string())?,
+                None,
+            )
+            .map_err(|e| format!("failed to queue a long-term evaluation: {e}"))?;
+        submitted.push(request);
+    }
+
+    Ok(submitted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payload_round_trips() {
+        let request = LongTermEvaluationRequest {
+            session_id: "s1".to_string(),
+            character: "char_00000101".to_string(),
+            field: "relationship_state".to_string(),
+            observations: 50,
+            threshold: 50,
+            detail: "card baseline: x".to_string(),
+        };
+        let value = serde_json::to_value(&request).expect("serializable");
+        assert_eq!(
+            LongTermEvaluationRequest::from_payload(&value).expect("round trip"),
+            request
+        );
+    }
+
+    #[test]
+    fn a_foreign_payload_is_an_error_rather_than_an_empty_request() {
+        let err = LongTermEvaluationRequest::from_payload(&serde_json::json!({"nope": 1}))
+            .expect_err("a foreign payload must not parse");
+        assert!(
+            err.contains("long-term"),
+            "the message must say what failed"
+        );
+    }
+}

@@ -693,6 +693,104 @@ impl SqliteCharacterMemoryRepository {
     }
 }
 
+// ⭐ Divergence counter persistence (v11, debt-2 phase 6).
+//
+// Implements `dio_core::divergence::DivergenceStore` so the counter's streaks
+// live in SQLite between runs. Without this, "consecutive divergent
+// observations" would be defeated by a restart: the streak would reset on every
+// launch and a character could drift forever without ever reaching a threshold.
+impl dio_core::divergence::DivergenceStore for SqliteCharacterMemoryRepository {
+    fn load_divergence_counts(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Vec<(dio_core::session::CharacterId, String, u32)>, String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character, field, count FROM divergence_counters \
+                 WHERE session = ?1 ORDER BY character, field",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (character, field, count) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+            // A negative count cannot be written by the counter, and a row that
+            // somehow holds one is clamped rather than surfaced: a corrupt
+            // counter must not become a negative "streak".
+            out.push((
+                dio_core::session::CharacterId::new(character),
+                field,
+                count.max(0) as u32,
+            ));
+        }
+        Ok(out)
+    }
+
+    fn store_divergence_count(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        field: &str,
+        count: u32,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        // ⚠ SET, not increment. The caller passes the current streak, so
+        // writing the same value twice must leave one row holding that value —
+        // an accumulating UPDATE here would double a streak on every persist.
+        conn.execute(
+            "INSERT INTO divergence_counters (session, character, field, count, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(session, character, field) DO UPDATE SET \
+               count = excluded.count, updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                field,
+                (count as i64),
+                now
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        Ok(())
+    }
+
+    fn delete_divergence_count(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        field: &str,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        conn.execute(
+            "DELETE FROM divergence_counters WHERE session = ?1 AND character = ?2 AND field = ?3",
+            params![session.as_str(), character.as_str(), field],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        Ok(())
+    }
+}
+
 // ⭐ Map state persistence (v9): map_states + pending_map_changes.
 impl SqliteCharacterMemoryRepository {
     pub fn load_map_state(&self, id: &str) -> Result<Option<MapState>, StoreError> {

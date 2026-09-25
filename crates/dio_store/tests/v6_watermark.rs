@@ -328,6 +328,12 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
         // user_version = 5 makes the cumulative migration try to CREATE it a
         // second time, and the whole upgrade aborts. Any future stage added to
         // this list must be dropped here too.
+        //
+        // ⚠ `divergence_counters` (v11, debt-2 phase 6) is in this list for
+        // that exact reason. This list is the price of a cumulative migration
+        // with unguarded `CREATE TABLE`, and it grows by one per stage: a v5
+        // database is reconstructed by subtraction, so a new stage's table must
+        // be subtracted too or the reconstruction is not a v5 database.
         conn.execute_batch(
             "DROP TABLE IF EXISTS state_history; \
              DROP TABLE IF EXISTS marked_memories; \
@@ -335,6 +341,7 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
              DROP TABLE IF EXISTS map_states; \
              DROP TABLE IF EXISTS pending_map_changes; \
              DROP TABLE IF EXISTS character_relationships; \
+             DROP TABLE IF EXISTS divergence_counters; \
              DROP TABLE IF EXISTS extraction_watermarks; \
              PRAGMA user_version = 5;",
         )

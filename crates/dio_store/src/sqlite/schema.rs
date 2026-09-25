@@ -13,8 +13,9 @@ use super::StoreError;
 /// `7` = additive character states (health, position),
 /// `8` = additive marked memories plus state history,
 /// `9` = additive map states plus pending map changes,
-/// `10` = additive directed character relationships (debt-2 phase 5).
-pub const SCHEMA_VERSION: i64 = 10;
+/// `10` = additive directed character relationships (debt-2 phase 5),
+/// `11` = additive per-character-per-field divergence counters (debt-2 phase 6).
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -396,6 +397,32 @@ CREATE TABLE character_relationships (
 ) STRICT;
 CREATE INDEX idx_relationship_owner ON character_relationships(session, owner);
 ";
+
+/// v11 — 长期评估的偏离计数器（debt-2 阶段六）。
+///
+/// 一行是 (session, character, field) 的**当前连续次数**，不是历史总量：
+/// 角色回到基线时 `count` 归零，而不是减一，所以「连续了多久」这个问题才能
+/// 被这张表回答。`ON CONFLICT DO UPDATE` 而不是累加，是因为写入的是现值，
+/// 同一个 key 写两次必须还是一行一值。
+///
+/// 这张表只回答「什么时候该看一眼」。它不判断角色是不是真的变了，更不写角色卡
+/// ——那是之后 State LLM 长期评估的事。把判断塞进计数器，会让这个机制既不可
+/// 测试也不可信任。
+///
+/// ⚠ `count = 0` 的行会保留：从未被观察过和已观察但已归零是两件事，删掉行会
+/// 把它们混成一件。
+const SCHEMA_V11: &str = "\
+CREATE TABLE divergence_counters (
+    session    TEXT    NOT NULL,
+    character  TEXT    NOT NULL,
+    field      TEXT    NOT NULL,
+    count      INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (session, character, field)
+) STRICT;
+CREATE INDEX idx_divergence_scope ON divergence_counters(session, character);
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -467,6 +494,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 10 {
                         tx.execute_batch(SCHEMA_V10)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 11 {
+                        tx.execute_batch(SCHEMA_V11)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

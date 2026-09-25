@@ -124,11 +124,14 @@ fn on_disk_schema_version_is_current() {
     assert_eq!(version, SCHEMA_VERSION);
     // The literal is deliberate: bumping SCHEMA_VERSION without a migration
     // stage would pass the line above vacuously. This line forces the author
-    // of v10 to touch this file and re-read the migration contract.
+    // of v11 to touch this file and re-read the migration contract.
     //
-    // ⭐ debt-2 phase 5 → v10: additive `character_relationships`, applied
-    // cumulatively after v9. No prior stage was edited or removed.
-    assert_eq!(SCHEMA_VERSION, 10);
+    // ⭐ debt-2 phase 5 → v10: additive `character_relationships`.
+    // ⭐ debt-2 phase 6 → v11: additive `divergence_counters`, keyed
+    // (session, character, field) and holding a *current consecutive* count —
+    // not an ever-incrementing total. Applied cumulatively after v10; no prior
+    // stage was edited or removed.
+    assert_eq!(SCHEMA_VERSION, 11);
 }
 
 #[test]
@@ -391,7 +394,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),
@@ -401,6 +404,11 @@ CREATE TABLE semantic_mappings (
             object_type(&conn, "character_relationships").as_deref(),
             Some("table"),
             "v10 adds the directed relationship table"
+        );
+        assert_eq!(
+            object_type(&conn, "divergence_counters").as_deref(),
+            Some("table"),
+            "v11 adds the per-character-per-field divergence counter table"
         );
         assert!(
             has_column(&conn, "revisions", "content_categories"),

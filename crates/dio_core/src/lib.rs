@@ -119,6 +119,7 @@
 pub mod axes;
 pub mod character_card;
 pub mod composer;
+pub mod divergence;
 pub mod memory;
 pub mod placeholder;
 pub mod projection;
@@ -133,6 +134,10 @@ pub mod window;
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
+pub use divergence::{
+    divergence_of, DivergenceConfig, DivergenceCounter, DivergenceField, DivergenceStore,
+    DivergenceTrigger, FieldDivergence, DEFAULT_DIVERGENCE_THRESHOLD, DIVERGENCE_FIELDS,
+};
 pub use memory::{
     validate_authority_combo, BatchIdempotencyKey, ChangeCursor, CharacterMemoryRepository,
     CharacterMemoryScope, CompletedTurnTrigger, ForceWrite, ForceWriteIdempotencyKey,
