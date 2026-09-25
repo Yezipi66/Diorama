@@ -469,6 +469,7 @@ fn branch_rejects_self_inconsistent_manual_snapshot() {
         health: HealthStatus::Normal,
         relation_depth: 0,
         interaction_count: 0,
+        relationships: Vec::new(),
     });
     let err = SessionKernel::branch(&parent, snap, None, &mut ids).unwrap_err();
     match branch_reason(err) {

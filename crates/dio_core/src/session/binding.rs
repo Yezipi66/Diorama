@@ -1,6 +1,7 @@
 //! Per-`(Session, Character)` binding: the sole owner of a character's turn
 //! count, frozen lifecycle mode, manual state, position in the world,
-//! relationship depth, and metadata-only attempt ledger.
+//! relationship depth, directed relationship records, and metadata-only attempt
+//! ledger.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +9,7 @@ use super::ids::CharacterId;
 use super::lifecycle::{LifecycleMode, ManualRuntime};
 use super::output::AttemptRecord;
 use super::position::{CharacterPosition, HealthStatus};
+use crate::scope::DirectedRelationship;
 
 /// The honest cold-start facts B5a owns for one binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,8 +33,17 @@ pub struct CharacterBinding {
     pub attempts: Vec<AttemptRecord>,
     pub position: CharacterPosition,
     pub health: HealthStatus,
+    /// Compatibility counter only. It is a *reply tally*, kept because existing
+    /// sessions record it; it is not a measure of affection and no longer
+    /// decides what one character may observe of another. See
+    /// [`SessionKernel::set_relationship`] for the real relationship state.
     pub relation_depth: u32,
     pub interaction_count: u32,
+    /// This character's own directed relationship records, one row per target.
+    /// A row always names this binding's character as `owner_id`, so A → B and
+    /// B → A are two rows in two bindings and can never be one value.
+    #[serde(default)]
+    pub relationships: Vec<DirectedRelationship>,
 }
 
 pub fn relation_depth_to_visibility_depth(relation_depth: u32) -> u32 {
@@ -61,6 +72,7 @@ impl CharacterBinding {
             health: HealthStatus::Normal,
             relation_depth: 0,
             interaction_count: 0,
+            relationships: Vec::new(),
         }
     }
 

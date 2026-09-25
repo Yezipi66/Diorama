@@ -93,6 +93,22 @@ pub enum SessionError {
         /// The typed reason.
         reason: InvalidBranchReason,
     },
+    /// A relationship was recorded toward the character that owns it.
+    ///
+    /// A character has no relationship row about itself: the owner and the
+    /// target are two different people by definition, and storing the degenerate
+    /// case would give the lookup a row it cannot distinguish from a real one.
+    RelationshipSelfReference {
+        /// The character that tried to relate to itself.
+        character: CharacterId,
+    },
+    /// A relationship was recorded toward a character with no binding.
+    RelationshipTargetUnbound {
+        /// The character doing the relating.
+        owner: CharacterId,
+        /// The unbound target.
+        target: CharacterId,
+    },
 }
 
 impl fmt::Display for SessionError {
@@ -134,6 +150,21 @@ impl fmt::Display for SessionError {
             }
             SessionError::InvalidBranchPoint { reason } => {
                 write!(f, "invalid branch point: {reason:?}")
+            }
+            SessionError::RelationshipSelfReference { character } => {
+                write!(
+                    f,
+                    "{} cannot hold a relationship toward itself",
+                    character.as_str()
+                )
+            }
+            SessionError::RelationshipTargetUnbound { owner, target } => {
+                write!(
+                    f,
+                    "{} cannot relate to {}, which is not bound to this session",
+                    owner.as_str(),
+                    target.as_str()
+                )
             }
         }
     }

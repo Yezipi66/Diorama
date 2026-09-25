@@ -143,8 +143,8 @@ pub use projection::{
 pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;
 pub use scope::{
-    ColdStartMaterial, ColdStartProjection, ColdStartSource, ConversationTurn, CurrentUserInput,
-    TurnSpeaker,
+    CharacterState, ColdStartMaterial, ColdStartProjection, ColdStartSource, ConversationTurn,
+    CurrentUserInput, DirectedRelationship, TurnSpeaker,
 };
 pub use session::{
     AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId,

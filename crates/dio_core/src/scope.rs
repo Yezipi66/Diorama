@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::axes::{Annotated, Compressibility, Compressible, Priority};
 use crate::session::ids::CharacterId;
+use crate::session::position::{CharacterPosition, HealthStatus};
 
 // ---------------------------------------------------------------------------
 // System Scope (Meta, non-fiction) — P0 stable head anchor. All four subnodes
@@ -50,12 +51,131 @@ pub struct CharacterCoreMinimal {
 
 impl Compressible for CharacterCoreMinimal {}
 
-/// Placeholder for mutable character state (emotion / relationship values /
-/// current goals). NOT implemented in B1 (JI-8). Present-but-empty, never faked.
+/// One directed, subjective relationship record: **owner → target**.
+///
+/// # Why direction is in the type
+///
+/// A's feeling toward B and B's feeling toward A are two different facts, not
+/// one value read twice. Modelling them as a single row keyed by the pair would
+/// make "A dislikes B" and "B dislikes A" the same statement, and no amount of
+/// care at the call site would recover the difference. So the owner is part of
+/// the record and lives in the *owner's own* [`CharacterState`]; the reverse
+/// direction is a separate record in a separate state.
+///
+/// `target` is a [`CharacterId`], not a "user" flag: the first version may only
+/// ever populate character-to-character rows, but the structure does not
+/// hard-code that, so a character-to-user relationship needs no migration.
+///
+/// `summary` is the owner's own account, in its own words. It is deliberately
+/// free text: an enum here would smuggle in a fixed emotional vocabulary that
+/// the State LLM is not allowed to write (§4.5) and that no card schema
+/// declares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CharacterStatePlaceholder {}
+pub struct DirectedRelationship {
+    /// Who holds this feeling. Always the character whose state owns the row.
+    pub owner_id: CharacterId,
+    /// Who the feeling is about.
+    pub target_id: CharacterId,
+    /// The owner's own description of the relationship right now.
+    pub summary: String,
+}
 
-impl Compressible for CharacterStatePlaceholder {}
+impl DirectedRelationship {
+    /// A record owned by `owner`, pointing at `target`.
+    #[must_use]
+    pub fn new(owner: CharacterId, target: CharacterId, summary: impl Into<String>) -> Self {
+        Self {
+            owner_id: owner,
+            target_id: target,
+            summary: summary.into(),
+        }
+    }
+}
+
+/// A character's **current** state in the story being told.
+///
+/// # Card and state are two different things
+///
+/// A [`crate::character_card::CharacterCard`] is the character's own long-term
+/// model: authored, slow-moving, and never derived from what just happened. This
+/// struct is that model's projection onto the current moment — fast-moving, and
+/// never written back into the card. Only one direction of travel exists, and
+/// this type has no method that produces a card.
+///
+/// # Only fields with a real source
+///
+/// `health` and `position` come from the session kernel and the
+/// `character_states` table. `relationships` comes from the character's own
+/// Chat LLM. Nothing else is here: an emotion or goal field with no writer
+/// behind it would be a value the system invents, which is the one thing a
+/// state structure must never do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterState {
+    /// Current body state. D0: observable by anyone, and never card content.
+    #[serde(default)]
+    pub health: HealthStatus,
+    /// Where the character is right now, if known.
+    #[serde(default)]
+    pub position: Option<CharacterPosition>,
+    /// This character's own directed relationships, one row per target.
+    #[serde(default)]
+    pub relationships: Vec<DirectedRelationship>,
+}
+
+impl Default for CharacterState {
+    /// A healthy character at an unknown place, feeling nothing yet.
+    ///
+    /// This is what `{}` deserializes to, so the legacy fixture form of a
+    /// present-but-empty state node keeps parsing — and keeps rendering as
+    /// nothing, exactly as the old placeholder did.
+    fn default() -> Self {
+        Self {
+            health: HealthStatus::Normal,
+            position: None,
+            relationships: Vec::new(),
+        }
+    }
+}
+
+impl CharacterState {
+    /// A state with a health and, optionally, a position.
+    #[must_use]
+    pub fn new(health: HealthStatus, position: Option<CharacterPosition>) -> Self {
+        Self {
+            health,
+            position,
+            relationships: Vec::new(),
+        }
+    }
+
+    /// The owner's own record about `target`, if there is one.
+    ///
+    /// Lookup is by [`DirectedRelationship::target_id`]: it can only ever return
+    /// a row this character owns, so there is no path from here to another
+    /// character's opinion of the caller.
+    #[must_use]
+    pub fn relationship_toward(&self, target: &CharacterId) -> Option<&DirectedRelationship> {
+        self.relationships.iter().find(|r| &r.target_id == target)
+    }
+
+    /// Record (or replace) the owner's own relationship toward `target`.
+    ///
+    /// Replacing rather than appending is what keeps the direction single: there
+    /// is at most one row per (owner, target) pair, so re-reading a feeling can
+    /// never accumulate duplicates.
+    pub fn set_relationship(&mut self, relationship: DirectedRelationship) {
+        match self
+            .relationships
+            .iter_mut()
+            .find(|r| r.target_id == relationship.target_id)
+        {
+            Some(existing) => *existing = relationship,
+            None => self.relationships.push(relationship),
+        }
+    }
+}
+
+impl Compressible for CharacterState {}
 
 /// Placeholder for this character's filtered perception view, projected from the
 /// Runtime/Broadcast machinery. NOT implemented in B1 (JI-8).
@@ -167,8 +287,13 @@ pub struct CharacterScope {
     pub character_id: CharacterId,
     pub name: String,
     pub character_core: Annotated<CharacterCoreMinimal>,
+    /// This character's current state. Distinct from `character_core`, which is
+    /// the long-term model: the two are composed side by side and never merged.
+    /// Defaults to `None`; a `Some` of an all-default [`CharacterState`] carries
+    /// no content and is skipped at flatten time exactly as the old
+    /// present-but-empty placeholder was.
     #[serde(default)]
-    pub character_state: Option<Annotated<CharacterStatePlaceholder>>,
+    pub character_state: Option<Annotated<CharacterState>>,
     #[serde(default)]
     pub perception: Option<PerceptionPlaceholder>,
     #[serde(default)]

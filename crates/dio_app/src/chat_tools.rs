@@ -2,19 +2,29 @@
 //!
 //! The chat LLM plays one character. Until now it could only answer from what
 //! the composer put in its prompt; if it needed a fact the prompt did not
-//! carry — who else is in the room, what someone's card says, what it
-//! remembers — it guessed. These six tools are the "raise a hand" channel:
-//! read tools answer questions about the world *as this character can perceive
-//! it*, write tools express intent that other LLMs (state, memory) arbitrate.
+//! carry — who else is in the room, what someone remembers, what its own body
+//! is doing — it guessed. These tools are the "raise a hand" channel: read
+//! tools answer questions about the world *as this character can perceive it*,
+//! write tools express intent that other LLMs (state, memory) arbitrate.
 //!
 //! # Perspective is enforced here, not promised to the model
 //!
-//! `perceive_nearby` only lists characters the observer could see (same scene
-//! → full public card; same zone → name only; farther → nothing).
-//! `get_character_public` renders through `core_summary_with_health`, the same
-//! visibility-depth projection the composer uses. `recall_memories` only ever
-//! searches the *observer's own* scope. A model cannot ask its way out of its
-//! character's skin.
+//! The chat LLM plays one character, and the split is the whole design:
+//!
+//! * `get_own_card` / `get_own_state` / `recall_memories` read **the
+//!   character's own** long-term model, current state, and memory. The card is
+//!   its own; reading it is not a privilege, it is identity.
+//! * `observe_target` and `perceive_nearby` **observe other characters**. They
+//!   return bodies, positions, and what a character could see or hear — never a
+//!   card, never an identity, never an interior. The retirements of
+//!   `get_character_public` and `get_character_state` are what make that
+//!   structural: those two handed out the target's card summary at a "visibility
+//!   depth" that was raised by *counting replies*, so ten replies unlocked a
+//!   stranger's personality and twenty unlocked their principles. Reply count is
+//!   not affection, and it is no longer a key to anybody's head.
+//!
+//! A model cannot ask its way out of its character's skin, and it cannot ask its
+//! way into anybody else's card.
 //!
 //! # State writes are self-owned
 //!
@@ -26,8 +36,7 @@
 //! character action never creates a per-character State LLM proposal job.
 
 use dio_core::memory::ActiveMemoryHeadSource;
-use dio_core::projection::core_summary_with_health;
-use dio_core::session::binding::relation_depth_to_visibility_depth;
+use dio_core::projection::{core_summary, render_cold_start_text};
 use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId, SessionKernel};
 use dio_core::CharacterCard;
@@ -199,11 +208,11 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::no_params(
             "perceive_nearby",
-            "观察周围：列出你能感知到的其他角色（同场景可见身份，同区域仅见身影）",
+            "观察周围：列出你能感知到的其他角色（同场景可见，同区域仅见身影，更远则感知不到）",
         ),
         ToolSpec::with_params(
-            "get_character_public",
-            "查看某个角色的公开信息（姓名、种族、身份；熟悉后可见更多）",
+            "observe_target",
+            "观察某个角色：只返回你能看见或听见的（伤势、位置、外在表现），不会返回对方的角色卡或内心",
             vec![ParamSpec {
                 name: "target_id",
                 description: "角色 ID（如 char_00000101）".into(),
@@ -211,13 +220,17 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
                 kind: ParamKind::String,
             }],
         ),
+        ToolSpec::no_params(
+            "get_own_card",
+            "读取你自己的角色卡（长期核心、性格、原则、关系基线；只有你自己能读）",
+        ),
         ToolSpec::with_params(
-            "get_character_state",
-            "查看某个角色的当前状态（健康状态任何人可见；位置只有同场景才具体）",
+            "get_own_state",
+            "读取你自己的当前状态（健康、位置、你自己的关系状态）",
             vec![ParamSpec {
                 name: "target_id",
-                description: "角色 ID".into(),
-                required: true,
+                description: "可选；若填写必须是你自己的角色 ID".into(),
+                required: false,
                 kind: ParamKind::String,
             }],
         ),
@@ -305,14 +318,15 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
 pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
     match call.name.as_str() {
         "perceive_nearby" => perceive_nearby(ctx),
-        "get_character_public" => match call.arg_str("target_id") {
-            Some(id) => get_character_public(ctx, id),
+        "observe_target" => match call.arg_str("target_id") {
+            Some(id) => observe_target(ctx, id),
             None => (false, "缺少 target_id 参数".into()),
         },
-        "get_character_state" => match call.arg_str("target_id") {
-            Some(id) => get_character_state(ctx, id),
-            None => (false, "缺少 target_id 参数".into()),
-        },
+        "get_own_card" => get_own_card(ctx, call.arg_str("target_id")),
+        "get_own_state" => get_own_state(ctx, call.arg_str("target_id")),
+        "get_character_public" | "get_character_state" => {
+            reject_retired_character_query(&call.name)
+        }
         "recall_memories" => match call.arg_str("query") {
             Some(q) => recall_memories(ctx, q, call.arg_usize("limit")),
             None => (false, "缺少 query 参数".into()),
@@ -341,27 +355,22 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
 }
 
 /// Who is in the observer's scene / zone, as the observer could tell.
+///
+/// Shares [`observe`] with `observe_target`, so the same character seen through
+/// the room scan and through a direct question is described the same way. That
+/// matters more than it looks: two tools that disagreed on what a stranger looks
+/// like would be a way to smuggle a second, looser visibility rule back in.
 fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
     let self_pos = ctx.kernel.position(ctx.self_id).ok();
     let mut lines = Vec::new();
-    for (id, card, pos, health) in ctx.roster {
+    for (id, _, pos, health) in ctx.roster {
         if id == ctx.self_id {
             continue;
         }
-        let Some(sp) = self_pos.as_ref() else {
-            break; // no observer position → nobody is perceived
-        };
-        if sp.shares_scene(pos) {
-            // Same scene: the public card at depth 0 + health (D0) + position.
-            lines.push(format!(
-                "{}: {} | 位置 {}",
-                id,
-                core_summary_with_health(&card.core, 0, Some(health)),
-                pos
-            ));
-        } else if sp.shares_zone(pos) {
-            // Same zone, different scene: a figure, not an identity.
-            lines.push(format!("{id}: 一个身影（在{}，看不清）", pos.scene));
+        // No observer position → nobody is perceived, not everybody.
+        let Some(sp) = self_pos.as_ref() else { break };
+        if let Some(line) = observe(sp, pos, *health) {
+            lines.push(line);
         }
         // Different zone or unknown position: not perceived at all.
     }
@@ -372,44 +381,146 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
     }
 }
 
-/// One character's public card, through the observer's relation depth.
-fn get_character_public(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
-    let Some((id, card, _, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target)
-    else {
-        return (false, format!("没有这个角色：{target}"));
-    };
-    // The observer's relation depth decides visibility — the same projection
-    // the composer applies, so a tool cannot leak what the prompt withholds.
-    let depth = ctx
-        .kernel
-        .binding(ctx.self_id)
-        .map(|b| relation_depth_to_visibility_depth(b.relation_depth))
-        .unwrap_or(0);
-    (
-        true,
+/// One character's externally observable state, as the observer sees it, or
+/// `None` when the observer cannot perceive them at all.
+///
+/// This is the *only* way one character learns anything about another, and it
+/// deliberately has no access to the target's card — no name, no species, no
+/// identity, no personality, no principles, no cold start, no relationship. It
+/// reports a body (`health`), a place (`position`), and a figure of speech
+/// ("一个身影"), which is what a person in a room can actually take in.
+///
+/// Health is D0 and always reported, including across scenes: a limp is audible
+/// through a wall, and a character that cannot tell whether the person it needs
+/// is bleeding is not playing the scene. Position degrades with distance:
+/// exact in the same scene, the zone only one scene away, unknown beyond that.
+fn observe(
+    observer: &CharacterPosition,
+    target: &CharacterPosition,
+    health: HealthStatus,
+) -> Option<String> {
+    let line = if observer.shares_scene(target) {
+        format!("状态：{health} | 位置：{target} | 就在你面前，看得清",)
+    } else if observer.shares_zone(target) {
         format!(
-            "{}（状态：{health}）",
-            core_summary_with_health(&card.core, depth, None)
-        ),
-    )
-        .pipe(|r| {
-            let _ = id;
-            r
-        })
+            "状态：{health} | 位置：{}（同区域，不同场景） | 一个身影（在{}，看不清）",
+            target.zone, target.scene
+        )
+    } else {
+        return None;
+    };
+    Some(line)
 }
 
-/// One character's health (D0, always visible) and position (same scene only).
-fn get_character_state(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
+/// Observe one other character, by id.
+///
+/// Refuses the observer's own id: it does not observe itself. Self-knowledge goes
+/// through `get_own_card` (the long-term model) and `get_own_state` (the current
+/// moment), and routing both through the observation path would lose exactly the
+/// distinction those two tools exist to keep.
+fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
+    if target.trim() == ctx.self_id.as_str() {
+        return (
+            false,
+            format!(
+                "你不观察自己（你是 {}）：你自己的角色卡用 get_own_state 读当前状态，用 get_own_card 读长期设定",
+                ctx.self_id
+            ),
+        );
+    }
     let Some((_, _, pos, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target) else {
         return (false, format!("没有这个角色：{target}"));
     };
-    let self_pos = ctx.kernel.position(ctx.self_id).ok();
-    let position_line = match self_pos {
-        Some(sp) if sp.shares_scene(pos) => format!("位置：{pos}"),
-        Some(sp) if sp.shares_zone(pos) => format!("位置：{}（同区域，不同场景）", pos.zone),
-        _ => "位置：未知（不在你的感知范围内）".to_string(),
+    let Some(self_pos) = ctx.kernel.position(ctx.self_id).ok() else {
+        return (false, "你没有确定的位置，无法观察".into());
     };
-    (true, format!("状态：{health}\n{position_line}"))
+    match observe(&self_pos, pos, *health) {
+        Some(line) => (true, line),
+        None => (false, format!("{target} 不在你的感知范围内")),
+    }
+}
+
+/// Read the observer's own character card.
+///
+/// This is the character's own long-term model: core identity, personality,
+/// principles, role anchors, and its cold-start material. It is *its* to read —
+/// which is why the tool takes no target at all. The optional `target_id` exists
+/// only so a model that fills in every field it sees is told plainly that it
+/// cannot name somebody else here, rather than getting a confusing
+/// unknown-parameter error.
+///
+/// The card is not injected into the dialogue automatically; it arrives here, or
+/// not at all.
+fn get_own_card(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, String) {
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                format!(
+                    "角色卡只有你自己能读（你是 {}）；想观察别人请用 observe_target，它不会返回对方的角色卡",
+                    ctx.self_id
+                ),
+            );
+        }
+    }
+    let Some((_, card, _, _)) = ctx.roster.iter().find(|(id, ..)| id == ctx.self_id) else {
+        return (false, "找不到你自己的角色卡".into());
+    };
+    // Depth 2 without exception: this is the character's own interior, and it is
+    // the one caller entitled to the whole of it.
+    let mut sections = vec![core_summary(&card.core, 2)];
+    if let Some(cold) = &card.cold_start {
+        let text = render_cold_start_text(cold);
+        if !text.is_empty() {
+            sections.push(text);
+        }
+    }
+    (true, sections.join("\n"))
+}
+
+/// Read the observer's own current state: body, place, and its own feelings
+/// toward the other characters it has recorded.
+///
+/// The optional `target_id` may only name the observer, for the same reason
+/// `get_own_card` tolerates it.
+fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, String) {
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                format!(
+                    "你只能读取自己的状态（你是 {}）；别人的状态只能观察，请用 observe_target",
+                    ctx.self_id
+                ),
+            );
+        }
+    }
+    let state = match ctx.kernel.character_state(ctx.self_id) {
+        Ok(s) => s,
+        Err(_) => return (false, "找不到你自己的状态".into()),
+    };
+    let mut lines = vec![format!("状态：{}", state.health)];
+    if let Some(pos) = &state.position {
+        lines.push(format!("位置：{pos}"));
+    }
+    for rel in &state.relationships {
+        lines.push(format!("你对 {}：{}", rel.target_id, rel.summary));
+    }
+    (true, lines.join("\n"))
+}
+
+/// Refuse a retired character-query tool, naming its replacement.
+///
+/// A model trained on the old tool list will keep emitting these names for a
+/// while. "未知工具" would be a dead end; the useful answer says what to call
+/// instead and, just as importantly, that the card is no longer on the table.
+fn reject_retired_character_query(name: &str) -> (bool, String) {
+    (
+        false,
+        format!(
+            "{name} 已停用：角色的角色卡不再对其他角色开放。请用 observe_target 观察对方的外在表现；读自己的角色卡用 get_own_card，读自己的状态用 get_own_state"
+        ),
+    )
 }
 
 /// Lexical search over the observer's own memories.
@@ -534,14 +645,6 @@ fn set_own_state(
         ),
     }
 }
-
-/// Small internal helper so the `get_character_public` body can stay linear.
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-impl<T> Pipe for T {}
 
 /// ⭐ Phase 9: cross-scene perception attempt (CoC-style listen check).
 ///
@@ -774,9 +877,8 @@ mod tests {
         );
         assert!(!text.contains("药师"), "no identity across scenes: {text}");
     }
-
     #[test]
-    fn get_character_public_rejects_unknown_id() {
+    fn observe_target_rejects_unknown_id() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -784,14 +886,17 @@ mod tests {
 
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call("get_character_public", json!({"target_id": "char_999"})),
+            &call("observe_target", json!({"target_id": "char_999"})),
         );
         assert!(!ok);
         assert!(text.contains("没有这个角色"));
     }
 
+    /// The other character's card is not reachable through the observation path,
+    /// at any depth. Depth used to come from the reply counter; there is no
+    /// depth here to raise.
     #[test]
-    fn get_character_public_shows_depth_zero_for_strangers() {
+    fn observe_target_never_shows_the_targets_card() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -799,23 +904,18 @@ mod tests {
 
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call(
-                "get_character_public",
-                json!({"target_id": "char_00000102"}),
-            ),
+            &call("observe_target", json!({"target_id": "char_00000102"})),
         );
-        assert!(ok);
-        assert!(text.contains("药师"));
-        assert!(text.contains("Name"));
-        // A stranger sees no personality/principles (depth 0).
-        assert!(
-            !text.contains("Personality"),
-            "depth 0 hides personality: {text}"
-        );
+        assert!(ok, "{text}");
+        assert!(!text.contains("Name:"), "no card summary: {text}");
+        assert!(!text.contains("Personality"), "no interior: {text}");
+        assert!(!text.contains("药师"), "no name across scenes: {text}");
     }
 
+    /// Health stays D0 even one scene away, and the position degrades to the
+    /// zone: a body fact is audible through a wall, an address is not.
     #[test]
-    fn get_character_state_health_always_visible() {
+    fn observe_target_health_always_visible() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -824,14 +924,97 @@ mod tests {
         // Different scene, but health is D0 — always visible.
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call("get_character_state", json!({"target_id": "char_00000102"})),
+            &call("observe_target", json!({"target_id": "char_00000102"})),
         );
-        assert!(ok);
+        assert!(ok, "{text}");
         assert!(text.contains("受伤"), "health is D0: {text}");
         assert!(
             text.contains("同区域"),
             "position is coarse, across scenes: {text}"
         );
+    }
+
+    #[test]
+    fn observe_target_refuses_the_observers_own_id() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("observe_target", json!({"target_id": "char_00000101"})),
+        );
+        assert!(!ok, "a character does not observe itself: {text}");
+        assert!(text.contains("get_own_state"), "{text}");
+    }
+
+    #[test]
+    fn the_retired_query_tools_are_refused_with_the_replacement_named() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        for legacy in ["get_character_public", "get_character_state"] {
+            let (ok, text) =
+                execute_chat_tool(&mut c, &call(legacy, json!({"target_id": "char_00000102"})));
+            assert!(!ok, "{legacy} must be refused: {text}");
+            assert!(text.contains("observe_target"), "{legacy}: {text}");
+            assert!(
+                !text.contains("药师") && !text.contains("Personality"),
+                "a retired query leaks nothing: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_own_card_returns_the_full_card_and_nobody_elses() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(&mut c, &call("get_own_card", json!({})));
+        assert!(ok, "{text}");
+        assert!(text.contains("Name: 画师"), "{text}");
+        assert!(text.contains("Personality"), "own interior: {text}");
+        assert!(text.contains("Principles"), "own principles: {text}");
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("get_own_card", json!({"target_id": "char_00000102"})),
+        );
+        assert!(!ok, "another character's card: {text}");
+        assert!(!text.contains("药师"), "{text}");
+    }
+
+    #[test]
+    fn get_own_state_reports_body_place_and_own_relationships() {
+        let (repo, mut kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let healer = CharacterId::new("char_00000102");
+        kernel
+            .set_relationship(&painter, &healer, "欠他一条命")
+            .unwrap();
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(&mut c, &call("get_own_state", json!({})));
+        assert!(ok, "{text}");
+        assert!(text.contains("状态：正常"), "{text}");
+        assert!(text.contains("位置："), "{text}");
+        assert!(
+            text.contains("欠他一条命"),
+            "the character's own relationship state is readable: {text}"
+        );
+
+        // …and the other direction is not, because it is not its state.
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("get_own_state", json!({"target_id": "char_00000102"})),
+        );
+        assert!(!ok, "{text}");
     }
 
     #[test]
@@ -904,11 +1087,12 @@ mod tests {
     #[test]
     fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
         let specs = chat_tool_specs();
-        assert_eq!(specs.len(), 7);
+        assert_eq!(specs.len(), 8);
         for name in [
             "perceive_nearby",
-            "get_character_public",
-            "get_character_state",
+            "observe_target",
+            "get_own_card",
+            "get_own_state",
             "recall_memories",
             "mark_for_memory",
             "listen_to",
@@ -916,10 +1100,16 @@ mod tests {
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }
-        assert!(
-            !specs.iter().any(|s| s.name == "propose_state_change"),
-            "legacy other-character state proposals must not be advertised"
-        );
+        for retired in [
+            "propose_state_change",
+            "get_character_public",
+            "get_character_state",
+        ] {
+            assert!(
+                !specs.iter().any(|s| s.name == retired),
+                "{retired} must not be advertised"
+            );
+        }
     }
 
     #[test]

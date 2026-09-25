@@ -40,6 +40,8 @@ pub mod recording;
 
 use std::collections::BTreeMap;
 
+use crate::scope::{CharacterState, DirectedRelationship};
+
 pub use binding::{relation_depth_to_visibility_depth, CharacterBinding, ColdStartFacts};
 pub use branch::{BranchProvenance, SessionSnapshot};
 pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
@@ -367,6 +369,63 @@ impl SessionKernel {
     /// Get a character's relation depth (controls card visibility).
     pub fn relation_depth(&self, character: &CharacterId) -> SessionResult<u32> {
         self.binding(character).map(|b| b.relation_depth)
+    }
+
+    /// This character's current state, assembled from its binding.
+    ///
+    /// The kernel is the single live source: `health` and `position` are the
+    /// authoritative values `set_health` / `set_position` wrote, and the
+    /// relationship rows are the owner's own. Nothing here reads the character
+    /// card, and nothing here writes to it — the state is the card's projection
+    /// onto this moment, not a new card.
+    pub fn character_state(&self, character: &CharacterId) -> SessionResult<CharacterState> {
+        let binding = self.binding(character)?;
+        Ok(CharacterState {
+            health: binding.health,
+            position: Some(binding.position.clone()),
+            relationships: binding.relationships.clone(),
+        })
+    }
+
+    /// Record `owner`'s own relationship toward `target`.
+    ///
+    /// Direction is enforced by the signature rather than checked later: there
+    /// is no way to pass "the other one". Only the owner's own Chat LLM is
+    /// allowed to call this — a State LLM or the Director has no path into it,
+    /// because neither holds a `&mut SessionKernel` for a character it does not
+    /// speak as.
+    ///
+    /// `target` must be a bound character: a relationship toward somebody the
+    /// session has never heard of has no referent, and storing it would defer
+    /// the error to whoever reads it next.
+    pub fn set_relationship(
+        &mut self,
+        owner: &CharacterId,
+        target: &CharacterId,
+        summary: impl Into<String>,
+    ) -> SessionResult<()> {
+        if owner == target {
+            return Err(SessionError::RelationshipSelfReference {
+                character: owner.clone(),
+            });
+        }
+        if !self.is_bound(target) {
+            return Err(SessionError::RelationshipTargetUnbound {
+                owner: owner.clone(),
+                target: target.clone(),
+            });
+        }
+        let binding = self.binding_mut(owner)?;
+        let relationship = DirectedRelationship::new(owner.clone(), target.clone(), summary);
+        match binding
+            .relationships
+            .iter_mut()
+            .find(|r| &r.target_id == target)
+        {
+            Some(existing) => *existing = relationship,
+            None => binding.relationships.push(relationship),
+        }
+        Ok(())
     }
 
     /// Experimental, auditable reactivation of a retired `Manual` binding
