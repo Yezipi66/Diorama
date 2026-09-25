@@ -1866,9 +1866,10 @@ where
                             dio_core::session::position::is_communicative(b.health)
                         })
                     })
-                    .map(|(id, card, _, health)| {
+                    .map(|(id, card, _, _)| {
+                        let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
                         let depth = kernel.relation_depth(id).ok().unwrap_or(0);
-                        (id.clone(), card.clone(), *health, depth)
+                        (id.clone(), card.clone(), health, depth)
                     })
                     .collect();
                 let recent_turns: Vec<String> = repo
@@ -2239,7 +2240,7 @@ where
                     // without recording a reply that the character no longer
                     // gets to finish.
                     let reason = format!("角色自述：{}", action.reason);
-                    match crate::state_llm::apply_own_health_change(
+                    let action_committed = match crate::state_llm::apply_own_health_change(
                         &mut kernel,
                         &mut repo,
                         &resolved.session,
@@ -2247,10 +2248,29 @@ where
                         action.health,
                         &reason,
                     ) {
-                        Ok(true) => writeln!(out, "（{} 已无法继续说话）", card.core.name)
-                            .map_err(io_failed)?,
-                        Ok(false) => {}
-                        Err(e) => writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?,
+                        Ok(changed) => {
+                            if changed {
+                                writeln!(out, "（{} 已无法继续说话）", card.core.name)
+                                    .map_err(io_failed)?;
+                            }
+                            true
+                        }
+                        Err(e) => {
+                            writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?;
+                            false
+                        }
+                    };
+                    // `timing=now` intentionally suppresses the character
+                    // turn, but a committed self-state action means the user's
+                    // input completed successfully. Persist it here (and only
+                    // once) so transcript/state settlement contain the cause.
+                    if action_committed {
+                        if let Some(ut) = user_turn.take() {
+                            repo.append_turn(ut).map_err(|e| {
+                                AppError::Memory(format!("cannot record what you said: {e}"))
+                            })?;
+                            recorded += 1;
+                        }
                     }
                     break;
                 }

@@ -154,6 +154,16 @@ fn say<S: AsRef<[u8]>>(
     script: S,
     model: &ScriptedChat,
 ) -> (usize, String) {
+    say_with_director(f, extra, script, model, None)
+}
+
+fn say_with_director<S: AsRef<[u8]>>(
+    f: &Fixture,
+    extra: &[&str],
+    script: S,
+    model: &ScriptedChat,
+    director: Option<Box<dyn dio_app::director_llm::DirectorLlm>>,
+) -> (usize, String) {
     let mut out: Vec<u8> = Vec::new();
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
     let characters = [(&f.a, "长安:酒馆:大厅"), (&f.b, "长安:酒馆:后院")]
@@ -187,7 +197,7 @@ fn say<S: AsRef<[u8]>>(
         model,
         "stub://offline",
         Some(dio_llm::StubWriteModel::new()),
-        None, // director LLM: round-robin fallback
+        director,
         None, // state LLM: proposals stay queued, not applied
         characters,
     )
@@ -197,6 +207,119 @@ fn say<S: AsRef<[u8]>>(
 
 fn reopen(f: &Fixture) -> dio_store::SqliteCharacterMemoryRepository {
     dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("the store reopens")
+}
+
+#[derive(Default)]
+struct CapturingDirector {
+    candidates: std::sync::Arc<
+        std::sync::Mutex<Vec<Vec<(String, dio_core::session::position::HealthStatus, u32)>>>,
+    >,
+}
+
+impl dio_app::director_llm::DirectorLlm for CapturingDirector {
+    fn decide(
+        &self,
+        candidates: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            u32,
+        )],
+        _recent_turns: &[String],
+        _user_input: &str,
+    ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
+        self.candidates.lock().unwrap().push(
+            candidates
+                .iter()
+                .map(|(id, _, health, depth)| (id.to_string(), *health, *depth))
+                .collect(),
+        );
+        candidates
+            .first()
+            .map(|(id, _, _, _)| id.clone())
+            .ok_or(dio_app::director_llm::DirectorError::NoCandidates)
+    }
+}
+
+// ─── state timing regressions ───────────────────────────────────────────────
+
+#[test]
+fn director_candidates_refresh_health_but_preserve_relation_depth() {
+    let f = fixture();
+    let model = ScriptedChat::new(&[
+        "{\"tool\": \"set_own_state\", \"args\": {\"status\": \"injured\", \"reason\": \"被刀划伤\"}}",
+        "（捂住伤口）我没事。",
+        "（点头）先包扎。",
+        "（安静）。",
+        "（点头）。",
+        "（倾听）。",
+        "（思考）。",
+        "（颔首）。",
+        "（等待）。",
+        "（继续）。",
+        "（点头）。",
+        "（倾听）。",
+    ]);
+    let director = CapturingDirector::default();
+    let snapshots = director.candidates.clone();
+    say_with_director(
+        &f,
+        &["--session", "e2e_current_health"],
+        "继续\n再看\n/quit\n",
+        &model,
+        Some(Box::new(director)),
+    );
+
+    let snapshots = snapshots.lock().unwrap();
+    assert!(
+        snapshots.len() >= 2,
+        "director was called again: {snapshots:?}"
+    );
+    assert!(snapshots[0]
+        .iter()
+        .any(|(_, health, _)| *health == dio_core::session::position::HealthStatus::Normal));
+    let (_, health, depth) = &snapshots[1][0];
+    assert_eq!(
+        *health,
+        dio_core::session::position::HealthStatus::Injured,
+        "second decision must use kernel health, not the stale roster tuple: {snapshots:?}"
+    );
+    assert_eq!(
+        *depth, snapshots[0][0].2,
+        "relation depth remains kernel-derived"
+    );
+}
+
+#[test]
+fn timing_now_without_reply_still_persists_user_input() {
+    let f = fixture();
+    let model = ScriptedChat::new(&[
+        "{\"tool\": \"set_own_state\", \"args\": {\"status\": \"dead\", \"reason\": \"伤势过重\", \"timing\": \"now\"}}",
+    ]);
+    let (recorded, out) = say(
+        &f,
+        &["--session", "e2e_now_no_reply"],
+        "你怎么了？\n/quit\n",
+        &model,
+    );
+
+    let repo = reopen(&f);
+    let turns = repo
+        .recent_turns(&dio_core::session::SessionId::new("e2e_now_no_reply"), 10)
+        .expect("transcript");
+    assert_eq!(recorded, 1, "only the user turn is committed: {out}");
+    assert_eq!(
+        turns.len(),
+        1,
+        "self-state is not a character reply: {turns:?}"
+    );
+    assert_eq!(
+        turns[0].speaker,
+        CharacterId::try_new(&f.me).unwrap(),
+        "speaker must be user: {turns:?}"
+    );
+    assert_eq!(turns[0].body, "你怎么了？", "user input must be verbatim");
+    assert!(turns[0].body.contains("你怎么了"), "input remains readable");
 }
 
 // ─── test 1: the tool loop runs end to end ─────────────────────────────────
