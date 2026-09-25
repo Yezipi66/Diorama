@@ -122,6 +122,83 @@ pub const SELF_STATE_MARKER_OPEN: &str = "[[DIO_SELF_STATE:";
 /// Closing delimiter of the internal action marker.
 pub const SELF_STATE_MARKER_CLOSE: &str = "]]";
 
+/// A validated self-owned relationship update the chat LLM raised about
+/// *itself*.
+///
+/// This is the relationship counterpart of [`SelfStateAction`], and it obeys the
+/// same ownership rule: the owner is the caller, taken from the tool context
+/// and never from a parameter, so there is no argument a model can pass to
+/// write somebody else's feeling. `target_id` is the *subject* of the
+/// feeling — writing "I distrust the healer" necessarily names the healer — and
+/// it must be a different, bound character.
+///
+/// The tool returns the action as a delimited marker (see
+/// [`SELF_RELATIONSHIP_MARKER_OPEN`]) rather than touching the kernel, so
+/// `ChatToolContext` stays immutable and the write lands through the one
+/// reviewed boundary in `chat.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfRelationshipAction {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// Who the owner's feeling is about. Never the owner.
+    pub target: CharacterId,
+    /// The owner's own words for what it now feels.
+    pub summary: String,
+}
+
+/// Opening delimiter of the internal relationship marker.
+pub const SELF_RELATIONSHIP_MARKER_OPEN: &str = "[[DIO_SELF_RELATIONSHIP:";
+/// Closing delimiter of the internal relationship marker.
+pub const SELF_RELATIONSHIP_MARKER_CLOSE: &str = "]]";
+
+/// Render a self-relationship action as the marker `chat.rs` intercepts.
+///
+/// The owner is *not* serialized. The marker is only ever parsed back against
+/// the character that produced it (see [`parse_self_relationship_marker`]), so
+/// putting the owner in the payload would be a field nothing reads — and a
+/// field a future refactor might start trusting.
+pub fn self_relationship_marker(action: &SelfRelationshipAction) -> Option<String> {
+    Some(format!(
+        "{SELF_RELATIONSHIP_MARKER_OPEN}{}{SELF_RELATIONSHIP_MARKER_CLOSE}",
+        serde_json::json!({
+            "target_id": action.target.as_str(),
+            "summary": action.summary,
+        })
+    ))
+}
+
+/// Parse an internal relationship marker back into an action, binding it to
+/// `self_id`.
+///
+/// `self_id` is the authority on who the owner is. A marker whose body names a
+/// different owner cannot be expressed — the body has no owner field — and a
+/// marker parsed against a character other than the one that produced it is
+/// refused outright, so a relationship can never be applied on another
+/// character's behalf.
+///
+/// Returns `None` when the text is not a marker, or the body is not the
+/// expected shape: an unparseable marker is never applied.
+pub fn parse_self_relationship_marker(
+    text: &str,
+    self_id: &CharacterId,
+) -> Option<SelfRelationshipAction> {
+    let start = text.find(SELF_RELATIONSHIP_MARKER_OPEN)? + SELF_RELATIONSHIP_MARKER_OPEN.len();
+    // rfind, for the same reason as the self-state marker: a summary may
+    // itself contain "]]", and the delimiter is the last one.
+    let end = start + text[start..].rfind(SELF_RELATIONSHIP_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let target = CharacterId::new(body.get("target_id")?.as_str()?);
+    let summary = body.get("summary")?.as_str()?.trim().to_string();
+    if summary.is_empty() || target == *self_id {
+        return None;
+    }
+    Some(SelfRelationshipAction {
+        owner: self_id.clone(),
+        target,
+        summary,
+    })
+}
+
 /// The wire spelling of a health status, or `None` for a variant this build
 /// does not know.
 ///
@@ -310,6 +387,25 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
                 },
             ],
         ),
+        ToolSpec::with_params(
+            "set_own_relationship",
+            "记录你自己对某个角色的关系（只能写你自己的感觉；用你自己的话写，对方怎么想与你无关）",
+            vec![
+                ParamSpec {
+                    name: "target_id",
+                    description: "你所指的另一个角色 ID（不能是你自己）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "summary",
+                    description: "你此刻对这个角色的感觉，用你自己的话（例如：并肩同行 / 尚有戒心）"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
     ]
 }
 
@@ -349,6 +445,10 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
                 reason,
             ),
             _ => (false, "缺少 status 或 reason 参数".into()),
+        },
+        "set_own_relationship" => match (call.arg_str("target_id"), call.arg_str("summary")) {
+            (Some(target), Some(summary)) => set_own_relationship(ctx, target, summary),
+            _ => (false, "缺少 target_id 或 summary 参数".into()),
         },
         other => (false, format!("未知工具：{other}")),
     }
@@ -643,6 +743,60 @@ fn set_own_state(
             false,
             format!("当前构建无法表示状态 '{status}'，合法值：{LEGAL_STATUSES}"),
         ),
+    }
+}
+
+/// Record the observer's own relationship toward another character, as an
+/// internal action marker.
+///
+/// Two gates, both before anything is returned:
+/// 1. `target_id` must name a *different* character that is actually in this
+///    session. Self has no referent; an unbound id has none either, and storing
+///    it would defer the error to whoever reads it next.
+/// 2. `summary` must be non-empty. A blank row is not a relationship — it would
+///    render in the owner's own state as a feeling with no content.
+///
+/// There is deliberately no owner parameter. The owner is `ctx.self_id`, so a
+/// model cannot name whose feeling it is writing; the tool's whole authority is
+/// "you may write about yourself". Nothing here is a proposal about *another*
+/// character: what the target feels is not the observer's to record, and
+/// `observe_target` is how the observer learns about the target at all.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it and
+/// applies it to the kernel and the store once the reply is on disk.
+fn set_own_relationship(
+    ctx: &ChatToolContext<'_>,
+    target_id: &str,
+    summary: &str,
+) -> (bool, String) {
+    let target = target_id.trim();
+    if target.is_empty() {
+        return (false, "target_id 不能为空".into());
+    }
+    if target == ctx.self_id.as_str() {
+        return (
+            false,
+            format!("你不能对自己建立关系（你是 {}）", ctx.self_id),
+        );
+    }
+    if !ctx.roster.iter().any(|(id, ..)| id.as_str() == target) {
+        return (false, format!("这个角色不在当前场景：{target}"));
+    }
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return (
+            false,
+            "summary 不能为空：用你自己的话写下你此刻的感受".into(),
+        );
+    }
+    let action = SelfRelationshipAction {
+        owner: ctx.self_id.clone(),
+        target: CharacterId::new(target),
+        summary: summary.to_string(),
+    };
+    match self_relationship_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (false, "当前构建无法表示这条关系".into()),
     }
 }
 
@@ -1087,7 +1241,13 @@ mod tests {
     #[test]
     fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
         let specs = chat_tool_specs();
-        assert_eq!(specs.len(), 8);
+        // ⭐ debt-2 phase 5 added `set_own_relationship`, taking the surface
+        // from 8 to 9. The rule this test guards is unchanged and is the reason
+        // the count moved rather than a rewrite: every advertised tool is
+        // either perception (externally observable only) or self-owned. A tool
+        // that let a model name another character's interior does not belong in
+        // this list, which is why the retired names below stay out.
+        assert_eq!(specs.len(), 9);
         for name in [
             "perceive_nearby",
             "observe_target",
@@ -1097,6 +1257,7 @@ mod tests {
             "mark_for_memory",
             "listen_to",
             "set_own_state",
+            "set_own_relationship",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }

@@ -5,7 +5,7 @@
 //! - filter_witness_view (perspective filtering based on position)
 //! - CharacterBinding (position/health/relation_depth/interaction_count)
 //! - visibility_depth 3-tier filtering (core_summary + project_character_with_depth)
-//! - relation_depth → visibility_depth mapping
+//! - the reply tally is NOT emotional depth (debt-2 phase 5)
 //! - MultiCharDirector (round-robin, @-mention, interaction limiter, decay functions)
 //! - parse_mentions (@-mention extraction)
 //! - DirectorState (round-robin, interaction threshold)
@@ -19,9 +19,7 @@ use dio_core::projection::{
 };
 use dio_core::session::binding::CharacterBinding;
 use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
-use dio_core::session::{
-    relation_depth_to_visibility_depth, CharacterId, LifecycleMode, SequentialIds, SessionKernel,
-};
+use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionKernel};
 
 // =============================================================================
 // PART 1: CharacterPosition 4-tier hierarchy
@@ -270,12 +268,40 @@ fn test_card() -> CharacterCard {
     }
 }
 
+/// ⭐ debt-2 phase 5 removed `relation_depth_to_visibility_depth`, and with it
+/// the rule it encoded: reply count 0 = stranger (name only), 1 = acquaintance
+/// (+ personality), 2+ = close (principles too). That mapping made a tally
+/// stand in for a relationship, so a character could unlock somebody's
+/// principles just by talking to them enough.
+///
+/// What replaces it is not a higher number but a different question: *who is
+/// reading*. A character reads its own card at full depth because it is the
+/// owner; nobody reads another's card at all, at any depth. The depth
+/// parameter survives on `project_character_with_depth` for entitled readers,
+/// but no counter feeds it.
 #[test]
-fn relation_depth_to_visibility_depth_mapping() {
-    assert_eq!(relation_depth_to_visibility_depth(0), 0); // Stranger
-    assert_eq!(relation_depth_to_visibility_depth(1), 1); // Acquaintance
-    assert_eq!(relation_depth_to_visibility_depth(2), 2); // Close
-    assert_eq!(relation_depth_to_visibility_depth(5), 2); // Very close
+fn reply_count_no_longer_maps_to_card_visibility() {
+    let mut k = SessionKernel::new("s", &mut SequentialIds::new());
+    k.start().expect("start");
+    let c = cid("char_00000001");
+    k.bind_character(
+        c.clone(),
+        LifecycleMode::Manual,
+        CharacterPosition::new("r", "z", "s"),
+    )
+    .expect("bind");
+
+    // Forty replies from a stranger. The tally climbs...
+    for _ in 0..40 {
+        k.record_interaction_for(&c).expect("tally");
+    }
+    assert_eq!(k.reply_tally(&c).expect("tally"), 40);
+    // ...and the character still holds no relationship it did not express.
+    let state = k.character_state(&c).expect("state");
+    assert!(
+        state.relationships.is_empty(),
+        "reply count must not synthesize a relationship"
+    );
 }
 
 /// The card-in projection always fills `character_core`; the state-only one
@@ -336,17 +362,24 @@ fn health_never_appears_in_a_projected_core_summary() {
 }
 
 #[test]
-fn relation_depth_produces_different_projections() {
+fn projection_depth_is_a_projection_parameter_not_a_reply_count() {
+    // ⭐ debt-2 phase 5: `relation_depth_to_visibility_depth` is deleted. The
+    // `visibility_depth` parameter of `project_character_with_depth` remains —
+    // it is still a legitimate knob for whoever *does* hold the authority to
+    // show a card (today: `get_own_card`, always at depth 2) — but nothing
+    // derives it from a reply count any more. Ten replies no longer unlock a
+    // stranger's personality, so depth is chosen by a reader's entitlement, not
+    // by how much a character has talked.
     let card = test_card();
     let runtime = ColdStartRuntime::AfterTurns(0);
 
-    let output_stranger = project_character_with_depth(&card, &runtime, 0);
-    let output_friend = project_character_with_depth(&card, &runtime, 2);
+    let shallow = project_character_with_depth(&card, &runtime, 0);
+    let full = project_character_with_depth(&card, &runtime, 2);
 
     assert_ne!(
-        core_summary_of(&output_stranger),
-        core_summary_of(&output_friend),
-        "relation_depth should produce different visibility"
+        core_summary_of(&shallow),
+        core_summary_of(&full),
+        "an entitled reader still gets a different projection"
     );
 }
 

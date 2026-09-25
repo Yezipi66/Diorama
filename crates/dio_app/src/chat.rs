@@ -1229,6 +1229,31 @@ where
         }
     }
 
+    // ⭐ debt-2 phase 5: restore each character's own directed relationships.
+    //
+    // A **second pass, after every character is bound**: a relationship toward
+    // a character that is bound later in the roster would be refused as an
+    // unbound target if this ran inside the bind loop, and silently dropped.
+    // The session's roster is the referent set, so the whole set has to exist
+    // before any row is checked against it.
+    //
+    // Loaded per owner, so a character gets its own rows back and nothing else.
+    // A row whose target is not bound at all is dropped rather than restored
+    // as a feeling about nobody. A relationship that vanished on restart would
+    // be a relationship the character does not have.
+    for (id, _, _, _) in &characters {
+        match repo.load_relationships(&resolved.session, id) {
+            Ok(rows) => {
+                for rel in rows {
+                    // An unbound target means the referent left the session.
+                    // Expected, so it is not reported as a failure.
+                    let _ = kernel.set_relationship(id, &rel.target_id, rel.summary);
+                }
+            }
+            Err(e) => eprintln!("⚠ 无法读取 {id} 的关系状态: {e}"),
+        }
+    }
+
     let window = ConversationWindow::new(args.window);
     let dump = args.dump.as_deref().map(crate::dump::Dump::new);
 
@@ -1877,8 +1902,15 @@ where
                     })
                     .map(|(id, card, _, _)| {
                         let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
-                        let depth = kernel.relation_depth(id).ok().unwrap_or(0);
-                        (id.clone(), card.clone(), health, depth)
+                        // ⭐ debt-2 phase 5: the director gets the raw reply
+                        // tally, not `relation_depth`. The depth is a
+                        // compatibility counter kept for old sessions; feeding
+                        // it to the director is how "ten replies make a
+                        // stranger" became a scheduling rule. A relationship is
+                        // never passed here — it is the character's own, and
+                        // the director has no business reading it.
+                        let replies = kernel.reply_tally(id).unwrap_or(0);
+                        (id.clone(), card.clone(), health, replies)
                     })
                     .collect();
                 let recent_turns: Vec<String> = repo
@@ -2130,6 +2162,15 @@ where
             let mut now_self_state: Option<crate::chat_tools::SelfStateAction> = None;
             let mut deferred_self_state: Option<crate::chat_tools::SelfStateAction> = None;
 
+            // ⭐ debt-2 phase 5: the owning character's own relationship update.
+            // It has no `now` timing — a feeling is not a physical event, so
+            // there is nothing to interrupt — and it always lands after the
+            // reply is on disk, so a discarded reply never leaves a feeling
+            // behind. First request in a round wins, for the same reason the
+            // self-state path takes only one.
+            let mut deferred_self_relationship: Option<crate::chat_tools::SelfRelationshipAction> =
+                None;
+
             let reply = {
                 let mut iterations = 0usize;
                 let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
@@ -2226,6 +2267,30 @@ where
                                             deferred_self_state = Some(action);
                                         }
                                     }
+                                }
+                                continue;
+                            }
+                        }
+                        // ⭐ debt-2 phase 5: a relationship update is likewise
+                        // an instruction to the engine, not transcript text.
+                        // It is deferred (never `now`) and applied below once
+                        // the reply is persisted.
+                        if ok {
+                            if let Some(action) = crate::chat_tools::parse_self_relationship_marker(
+                                &result,
+                                &target_character,
+                            ) {
+                                tool_segments.push(dio_core::render::RenderedSegment {
+                                    label: "tools.result".into(),
+                                    text: crate::tool_call::render_tool_result(
+                                        call,
+                                        true,
+                                        "（你记下了自己对这个角色的感受）",
+                                    ),
+                                    speaker: None,
+                                });
+                                if deferred_self_relationship.is_none() {
+                                    deferred_self_relationship = Some(action);
                                 }
                                 continue;
                             }
@@ -2371,6 +2436,32 @@ where
                     .map_err(io_failed)?,
                     Ok(false) => {}
                     Err(e) => writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?,
+                }
+            }
+
+            // ⭐ debt-2 phase 5: apply the owner's own relationship update.
+            // The kernel is the live source and the `character_relationships`
+            // row is the durable one; both are written here, after the reply
+            // is on disk. Direction is fixed by the marker's owner (the
+            // character that spoke) — nothing here can be aimed at another
+            // character's feelings, and the State LLM has no arm that reaches
+            // this table at all.
+            if let Some(action) = deferred_self_relationship.take() {
+                match kernel.set_relationship(&action.owner, &action.target, action.summary.clone())
+                {
+                    Ok(()) => {
+                        if let Err(e) = repo.save_relationship(
+                            &resolved.session,
+                            &action.owner,
+                            &action.target,
+                            &action.summary,
+                        ) {
+                            writeln!(out, "（关系未持久化：{e}）").map_err(io_failed)?;
+                        }
+                    }
+                    Err(e) => {
+                        writeln!(out, "（关系未生效：{e}）").map_err(io_failed)?;
+                    }
                 }
             }
 

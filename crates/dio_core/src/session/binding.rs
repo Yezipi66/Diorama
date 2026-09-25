@@ -34,9 +34,20 @@ pub struct CharacterBinding {
     pub position: CharacterPosition,
     pub health: HealthStatus,
     /// Compatibility counter only. It is a *reply tally*, kept because existing
-    /// sessions record it; it is not a measure of affection and no longer
-    /// decides what one character may observe of another. See
-    /// [`SessionKernel::set_relationship`] for the real relationship state.
+    /// sessions record it; it is not a measure of affection.
+    ///
+    /// ⭐ debt-2 phase 5 retired the last behaviour that read it as depth:
+    /// `relation_depth_to_visibility_depth` used to turn "ten replies" into "you
+    /// may see this character's personality", which made a count stand in for a
+    /// relationship the character never expressed. That mapping is deleted. The
+    /// counter is kept only so an old session's stored value still deserializes
+    /// and so the Director can report "who has spoken most often" — a
+    /// scheduling fact, stated as such. What a character feels about whom is
+    /// [`CharacterBinding::relationships`], written by that character's own
+    /// Chat LLM.
+    ///
+    /// `interaction_count` is the field actually consumed; this one is a
+    /// derived legacy bucket over it.
     pub relation_depth: u32,
     pub interaction_count: u32,
     /// This character's own directed relationship records, one row per target.
@@ -44,14 +55,6 @@ pub struct CharacterBinding {
     /// B → A are two rows in two bindings and can never be one value.
     #[serde(default)]
     pub relationships: Vec<DirectedRelationship>,
-}
-
-pub fn relation_depth_to_visibility_depth(relation_depth: u32) -> u32 {
-    match relation_depth {
-        0 => 0, // Stranger: name + species + identity only
-        1 => 1, // Acquaintance: + personality
-        _ => 2, // Close: full disclosure (principles, role anchors)
-    }
 }
 
 impl CharacterBinding {

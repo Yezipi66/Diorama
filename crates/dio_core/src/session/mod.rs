@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 
 use crate::scope::{CharacterState, DirectedRelationship};
 
-pub use binding::{relation_depth_to_visibility_depth, CharacterBinding, ColdStartFacts};
+pub use binding::{CharacterBinding, ColdStartFacts};
 pub use branch::{BranchProvenance, SessionSnapshot};
 pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
 pub use ids::{
@@ -253,19 +253,24 @@ impl SessionKernel {
         Ok(())
     }
 
-    /// Record one interaction (a character reply) and deepen the relation when
-    /// enough have accumulated.
+    /// Record one interaction (a character reply).
     ///
-    /// ⭐ BUG-2 fix: `relation_depth` used to be written only at construction
-    /// (`= 0`), so characters stayed Strangers forever and the chat LLM could
-    /// never see personality/principles. Rule: pure counting — every
-    /// `INTERACTIONS_PER_DEPTH` interactions (replies by this character in
-    /// this session) deepen the relation by one step, capped at
-    /// `MAX_RELATION_DEPTH`. Deterministic, no LLM in the loop, testable.
+    /// ⚠ debt-2 phase 5: this is a **reply tally and nothing more**. It used
+    /// to also bump `relation_depth` every ten replies, and that depth was then
+    /// mapped to card visibility — so ten replies unlocked a stranger's
+    /// personality. Affection is now expressed, not counted: the owning
+    /// character's Chat LLM writes it through
+    /// [`SessionKernel::set_relationship`].
+    ///
+    /// `interaction_count` is kept because the Director schedules on it (who
+    /// has had the floor) and because old sessions recorded it. The
+    /// `relation_depth` bucket it also maintains is legacy: still written so a
+    /// stored value round-trips, and read by nothing that decides anything.
     pub fn record_interaction_for(&mut self, character: &CharacterId) -> SessionResult<()> {
-        /// Interactions (character replies) needed to deepen one step.
+        /// Interactions (character replies) needed to deepen one step. Legacy
+        /// bucketing only — see the method doc.
         pub const INTERACTIONS_PER_DEPTH: u32 = 10;
-        /// Ceiling for relation depth (2 = "close": full card visibility).
+        /// Ceiling for the legacy depth bucket.
         pub const MAX_RELATION_DEPTH: u32 = 2;
         let binding = self.binding_mut(character)?;
         binding.interaction_count = binding.interaction_count.saturating_add(1);
@@ -275,6 +280,16 @@ impl SessionKernel {
             binding.relation_depth += 1;
         }
         Ok(())
+    }
+
+    /// This character's reply tally — how many times it has spoken this
+    /// session.
+    ///
+    /// A scheduling statistic. It is **not** emotional depth and must never be
+    /// used as one; see [`SessionKernel::set_relationship`] for what a
+    /// character actually feels about whom.
+    pub fn reply_tally(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.interaction_count)
     }
 
     /// Set a character's health status. Used by the multi-character chat loop

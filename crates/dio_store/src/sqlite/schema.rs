@@ -11,8 +11,10 @@ use super::StoreError;
 /// provenance, `5` = additive verbatim turn transcript plus the memory-to-turn
 /// provenance link, `6` = additive per-scope extraction watermark,
 /// `7` = additive character states (health, position),
-/// `8` = additive marked memories plus state history.
-pub const SCHEMA_VERSION: i64 = 9;
+/// `8` = additive marked memories plus state history,
+/// `9` = additive map states plus pending map changes,
+/// `10` = additive directed character relationships (debt-2 phase 5).
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -374,6 +376,26 @@ CREATE TABLE pending_map_changes (
     proposed_at TEXT NOT NULL DEFAULT (datetime('now'))
 ) STRICT;
 ";
+
+/// v10 — 有方向的角色关系（debt-2 阶段五）。
+///
+/// 关系的归属方（owner）是主键的一部分，这不是巧合：A 对 B 的看法和 B 对 A
+/// 的看法是两个事实，把它们存成一行按 (owner, target) 索引的记录，是唯一能
+/// 让两个方向互不覆盖的形状。`character_states` 里的 health/position 是
+/// 客观世界事实，而这里的 `summary` 是角色自己用的话——它只由该角色自己的
+/// Chat LLM 写入，State LLM 和 Director 都没有写这张表的代码路径。
+const SCHEMA_V10: &str = "\
+CREATE TABLE character_relationships (
+    session    TEXT NOT NULL,
+    owner      TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    summary    TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (session, owner, target),
+    CHECK (owner <> target)
+) STRICT;
+CREATE INDEX idx_relationship_owner ON character_relationships(session, owner);
+";
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -441,6 +463,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 9 {
                         tx.execute_batch(SCHEMA_V9)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 10 {
+                        tx.execute_batch(SCHEMA_V10)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

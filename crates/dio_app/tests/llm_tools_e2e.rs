@@ -268,7 +268,11 @@ impl dio_app::director_llm::DirectorLlm for CapturingDirector {
 // ─── state timing regressions ───────────────────────────────────────────────
 
 #[test]
-fn director_candidates_refresh_health_but_preserve_relation_depth() {
+fn director_candidates_refresh_health_but_keep_the_reply_tally() {
+    // ⭐ debt-2 phase 5: the fourth candidate field is the reply tally
+    // (`interaction_count`), not `relation_depth`. It is still kernel-derived
+    // and still per-decision, so the staleness guarantee this test exists for
+    // is unchanged — only the meaning of the number is.
     let f = fixture();
     let model = ScriptedChat::new(&[
         "{\"tool\": \"set_own_state\", \"args\": {\"status\": \"injured\", \"reason\": \"被刀划伤\"}}",
@@ -302,15 +306,19 @@ fn director_candidates_refresh_health_but_preserve_relation_depth() {
     assert!(snapshots[0]
         .iter()
         .any(|(_, health, _)| *health == dio_core::session::position::HealthStatus::Normal));
-    let (_, health, depth) = &snapshots[1][0];
+    let (_, health, replies) = &snapshots[1][0];
     assert_eq!(
         *health,
         dio_core::session::position::HealthStatus::Injured,
         "second decision must use kernel health, not the stale roster tuple: {snapshots:?}"
     );
-    assert_eq!(
-        *depth, snapshots[0][0].2,
-        "relation depth remains kernel-derived"
+    // The tally is re-read from the kernel on every decision, so it can only
+    // have gone up. It is a count of replies, not a cached depth bucket: it
+    // increments on each reply rather than every tenth, which is why this is
+    // monotonic rather than equal to the previous snapshot.
+    assert!(
+        *replies >= snapshots[0][0].2,
+        "the reply tally remains kernel-derived, never a stale roster value: {snapshots:?}"
     );
 }
 
@@ -659,4 +667,99 @@ fn off_scene_turns_are_not_extracted_into_the_observers_memory() {
             );
         }
     }
+}
+
+// ─── directed relationship (debt-2 phase 5) ────────────────────────────────
+
+/// The whole wiring, end to end: a chat model that calls
+/// `set_own_relationship` mid-reply, the real tool dispatch, the real kernel,
+/// and the real store. Unit tests cannot see whether the write actually landed
+/// after the reply was persisted — this can.
+#[test]
+fn the_owning_chat_llm_records_and_persists_its_own_relationship() {
+    let f = fixture();
+    let call = format!(
+        "{{\"tool\": \"set_own_relationship\", \"args\": {{\"target_id\": \"{}\", \"summary\": \"并肩同行\"}}}}",
+        f.b
+    );
+    let model = ScriptedChat::new(&[
+        &call,
+        "（收起画笔）他救过我一次。",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+    ]);
+    let (_, out) = say(
+        &f,
+        &["--session", "e2e_relationship"],
+        "你们认识吗\n/quit\n",
+        &model,
+    );
+    assert!(
+        !out.contains("DIO_SELF_RELATIONSHIP"),
+        "the internal marker must never reach the transcript or the user: {out}"
+    );
+
+    // The row is on disk, owned by the character that spoke.
+    let repo = reopen(&f);
+    let session = dio_core::session::SessionId::new("e2e_relationship");
+    let owner = CharacterId::try_new(&f.a).unwrap();
+    let rows = repo
+        .load_relationships(&session, &owner)
+        .expect("relationships load");
+    assert_eq!(rows.len(), 1, "exactly one row was written: {out}");
+    assert_eq!(rows[0].owner_id, owner);
+    assert_eq!(rows[0].target_id, CharacterId::try_new(&f.b).unwrap());
+    assert_eq!(rows[0].summary, "并肩同行");
+
+    // The other character has no row: the tool wrote only the caller's own.
+    let other = repo
+        .load_relationships(&session, &CharacterId::try_new(&f.b).unwrap())
+        .expect("relationships load");
+    assert!(
+        other.is_empty(),
+        "writing A -> B must not create B -> A: {other:?}"
+    );
+}
+
+/// A second run over the same store must start with the relationship already
+/// in the character's state — the row is restored into the kernel before the
+/// first prompt, so the character speaks as somebody who already has this
+/// history rather than meeting again from zero.
+#[test]
+fn a_restored_relationship_is_in_the_prompt_from_the_first_turn() {
+    let f = fixture();
+    let session = dio_core::session::SessionId::new("e2e_relationship_restart");
+    {
+        let repo = reopen(&f);
+        repo.save_relationship(
+            &session,
+            &CharacterId::try_new(&f.a).unwrap(),
+            &CharacterId::try_new(&f.b).unwrap(),
+            "并肩同行",
+        )
+        .expect("seed the row");
+    }
+
+    let model = ScriptedChat::new(&["（点头）", "{KEEP_ALIVE}", "{KEEP_ALIVE}"]);
+    say(
+        &f,
+        &["--session", "e2e_relationship_restart"],
+        "还记得我吗\n/quit\n",
+        &model,
+    );
+    let prompts = model.prompts();
+    let first = &prompts[0];
+    assert!(
+        first.contains("并肩同行"),
+        "the restored relationship must be in the very first prompt: {first}"
+    );
+    // ...and it is the owner's own row only.
+    let b_id = CharacterId::try_new(&f.b).unwrap();
+    let repo = reopen(&f);
+    assert!(
+        repo.load_relationships(&session, &b_id)
+            .expect("load")
+            .is_empty(),
+        "restoring A's row must not create one for B"
+    );
 }

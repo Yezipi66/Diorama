@@ -80,13 +80,18 @@ fn v8_to_v9_upgrade_path_preserves_data() {
         ).unwrap();
     }
 
-    // Open via repo: should migrate to v9.
+    // Open via repo: should migrate to v10.
     let repo = open(&path);
     let conn = raw_conn(&path);
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    // ⭐ debt-2 phase 5 → v10: the migration is cumulative, so a v8 database
+    // now lands on 10 (v9 and v10 both applied), not 9. Asserting the exact
+    // current version rather than `>= 9` keeps this test honest about the
+    // whole chain running.
+    assert_eq!(version, dio_store::sqlite::SCHEMA_VERSION);
+    assert_eq!(version, 10);
 
     // v8 data preserved.
     let count: i64 = conn

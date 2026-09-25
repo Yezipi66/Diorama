@@ -425,6 +425,110 @@ impl SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
+    /// Persist one directed relationship: `owner`'s own feeling about `target`.
+    ///
+    /// Upsert on `(session, owner, target)`, so re-reading a feeling replaces
+    /// it instead of accumulating a second row for the same pair. `owner` and
+    /// `target` are both explicit parameters rather than being inferred from a
+    /// state blob, which is what keeps A → B and B → A in two rows: the
+    /// database has no representation of "the relationship between these two"
+    /// to overwrite.
+    ///
+    /// ⚠ The caller must be the owner. Nothing here checks *who* is writing —
+    /// the direction lives in the argument, and the only production writer is
+    /// the owning character's own Chat LLM via `set_own_relationship`.
+    pub fn save_relationship(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+        target: &dio_core::session::CharacterId,
+        summary: &str,
+    ) -> Result<(), StoreError> {
+        if owner == target {
+            return Err(StoreError::Sqlite(
+                "a relationship must have a target other than its owner".into(),
+            ));
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO character_relationships (session, owner, target, summary, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(session, owner, target) DO UPDATE SET
+               summary = excluded.summary,
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                owner.as_str(),
+                target.as_str(),
+                summary,
+                now,
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Every relationship `owner` holds, for one session.
+    ///
+    /// Scoped by `owner` in the query, so this can only ever return rows this
+    /// character wrote. There is deliberately no "load all relationships" or
+    /// "load the relationship between two characters" method: a caller that
+    /// wanted another character's opinion would have nothing to call.
+    ///
+    /// The returned rows may name a `target` that is no longer bound — the
+    /// caller decides what to do with a dangling referent (the chat loop drops
+    /// it rather than restoring a feeling about nobody).
+    pub fn load_relationships(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+    ) -> Result<Vec<dio_core::scope::DirectedRelationship>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT target, summary FROM character_relationships
+                 WHERE session = ?1 AND owner = ?2
+                 ORDER BY rowid",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str(), owner.as_str()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (target, summary) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            out.push(dio_core::scope::DirectedRelationship::new(
+                owner.clone(),
+                dio_core::session::CharacterId::new(target),
+                summary,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Drop every relationship `owner` holds. Used when a character leaves the
+    /// session, so a later return does not resurrect a stale first impression.
+    pub fn clear_relationships(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM character_relationships WHERE session = ?1 AND owner = ?2",
+            params![session.as_str(), owner.as_str()],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
     /// Save one Chat→Memory mark (feat/llm-tools Phase 3).
     ///
     /// The chat LLM's "worth remembering" hint. Delivered to the write LLM at

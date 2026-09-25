@@ -17,6 +17,14 @@ use dio_llm::{ChatModel, ChatRequest};
 pub trait DirectorLlm: Send + Sync {
     /// Given the current scene context and candidate characters, decide who responds.
     ///
+    /// A candidate is `(id, card, health, reply_tally)`. The fourth field is
+    /// how many times the character has spoken this session — a scheduling
+    /// statistic, deliberately named for what it is. It is **not** a measure of
+    /// relationship, and no relationship is passed in: relationships are
+    /// subjective, directed, and owned by each character, so the director's
+    /// only truthful input about them is none at all. The director also has no
+    /// way to write one.
+    ///
     /// Returns `Err` on any failure — the caller should fall back to round-robin.
     fn decide(
         &self,
@@ -89,14 +97,22 @@ fn build_director_prompt(
     system.push_str("你是一个桌面 RPG 导演。你的任务是决定下一个由谁发言。\n\n");
 
     // ⭐ Character roster — 候选人信息，这是决策的唯一依据
+    //
+    // ⭐ debt-2 phase 5: the fourth field is the *reply tally* — how many
+    // times this character has spoken in this session. It is deliberately
+    // labelled `replies`, never `depth` or 关系深度: it counts talking, not
+    // affection, and a director that reads it as intimacy will prefer whoever
+    // has chattered most. The director gets no relationship information at
+    // all — relationships are subjective and owned by each character, so the
+    // only truthful thing it can be told about them is nothing.
     system.push_str("## 场景中的角色\n");
-    for (id, card, health, relation_depth) in candidates {
+    for (id, card, health, replies) in candidates {
         system.push_str(&format!(
-            "- {} ({}): health={}, depth={}\n",
+            "- {} ({}): health={}, replies={}\n",
             id.as_str(),
             card.core.name,
             health,
-            relation_depth,
+            replies,
         ));
         if !card.core.core_personality.is_empty() {
             system.push_str(&format!(
@@ -150,7 +166,7 @@ fn director_tool_specs() -> Vec<crate::tool_call::ToolSpec> {
     vec![
         ToolSpec::no_params(
             "get_participants",
-            "列出所有候选角色：ID、名字、健康、关系深度、连续互动",
+            "列出所有候选角色：ID、名字、健康、已发言次数（发言次数不代表感情深浅）",
         ),
         ToolSpec::no_params(
             "get_dialog_summary",
@@ -186,9 +202,9 @@ fn execute_director_tool(
         "get_participants" => {
             let lines: Vec<String> = candidates
                 .iter()
-                .map(|(id, card, health, depth)| {
+                .map(|(id, card, health, replies)| {
                     format!(
-                        "- {} ({}): health={health}, depth={depth}",
+                        "- {} ({}): health={health}, 已发言 {replies} 次",
                         id.as_str(),
                         card.core.name
                     )
@@ -207,11 +223,17 @@ fn execute_director_tool(
         "get_interaction_stats" => {
             let lines: Vec<String> = candidates
                 .iter()
-                .map(|(id, card, _, depth)| {
-                    // Depth * 10 = lifetime interactions (INTERACTIONS_PER_DEPTH).
-                    let lifetime = depth.saturating_mul(10);
+                .map(|(id, card, _, replies)| {
+                    // ⚠ debt-2 phase 5: this is a *reply tally*. It is reported
+                    // as "已发言 N 次" and explicitly not as 关系深度 — the old
+                    // wording told the director that ten replies made a
+                    // stranger into an acquaintance, which is the reply-count-
+                    // as-affection behaviour phase 5 removes. The ×10
+                    // "lifetime interactions" figure went with it: it was a
+                    // reverse-engineered guess at a counter, and the director
+                    // has no business estimating anything.
                     format!(
-                        "- {} ({}): 关系深度 {depth}（累计互动约 {lifetime}）",
+                        "- {} ({}): 已发言 {replies} 次（发言次数不代表关系亲疏，关系由角色自己判断）",
                         id.as_str(),
                         card.core.name
                     )
@@ -361,10 +383,20 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
                     }
                 }
 
-                // ⭐ 仍然没有输出决策，从候选中按权重选一个
+                // ⭐ Still no decision after the tool budget. Pick
+                // deterministically — the *least*-spoken candidate.
+                //
+                // ⭐ debt-2 phase 5: the old fallback took `max_by_key(depth)`,
+                // i.e. whoever had the highest reply-count depth, which is
+                // exactly the reply-count-as-prominence behaviour this phase
+                // removes: the most-talked-to character would win every time
+                // the model failed to decide, compounding its airtime. Ranking
+                // by the *fewest* replies is a scheduling fact (give the floor
+                // to whoever has had least of it) and carries no claim about
+                // who matters.
                 let chosen = candidates
                     .iter()
-                    .max_by_key(|(_, _, _, depth)| *depth)
+                    .min_by_key(|(_, _, _, replies)| *replies)
                     .or_else(|| candidates.first())
                     .map(|(id, _, _, _)| id.clone());
                 return Ok(chosen.unwrap_or_else(|| {

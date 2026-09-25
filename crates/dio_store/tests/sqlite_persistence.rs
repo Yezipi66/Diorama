@@ -124,8 +124,11 @@ fn on_disk_schema_version_is_current() {
     assert_eq!(version, SCHEMA_VERSION);
     // The literal is deliberate: bumping SCHEMA_VERSION without a migration
     // stage would pass the line above vacuously. This line forces the author
-    // of v9 to touch this file and re-read the migration contract.
-    assert_eq!(SCHEMA_VERSION, 9);
+    // of v10 to touch this file and re-read the migration contract.
+    //
+    // ⭐ debt-2 phase 5 → v10: additive `character_relationships`, applied
+    // cumulatively after v9. No prior stage was edited or removed.
+    assert_eq!(SCHEMA_VERSION, 10);
 }
 
 #[test]
@@ -388,11 +391,16 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),
             Some("table")
+        );
+        assert_eq!(
+            object_type(&conn, "character_relationships").as_deref(),
+            Some("table"),
+            "v10 adds the directed relationship table"
         );
         assert!(
             has_column(&conn, "revisions", "content_categories"),
