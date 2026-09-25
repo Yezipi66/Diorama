@@ -470,9 +470,38 @@ fn handle_state(
         .first()
         .map(|(id, _, _, _)| id.clone())
         .unwrap_or_else(|| CharacterId::new("char_00000000"));
+    let history: Vec<(String, Vec<String>)> = characters
+        .iter()
+        .map(|(id, _, _, _)| {
+            let rows = repo
+                .state_history_for(&SessionId::new(session), id, 20)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|entry| {
+                    format!(
+                        "{}:{}:{}:{}:{} ({})",
+                        entry.health,
+                        entry.realm,
+                        entry.zone,
+                        entry.scene,
+                        entry.detail,
+                        entry.reason
+                    )
+                })
+                .collect();
+            (id.as_str().to_string(), rows)
+        })
+        .collect();
+
     let evaluated = match &proposal {
-        Some(p) => state_llm.evaluate_state_with_proposal(&observer, &characters, &visible, p),
-        None => state_llm.evaluate_state(&observer, &characters, &visible),
+        Some(p) => state_llm.evaluate_state_with_proposal_and_history(
+            &observer,
+            &characters,
+            &visible,
+            p,
+            &history,
+        ),
+        None => state_llm.evaluate_state_with_history(&observer, &characters, &visible, &history),
     };
     match evaluated {
         Ok(changes) => {

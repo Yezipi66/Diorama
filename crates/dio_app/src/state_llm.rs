@@ -180,6 +180,17 @@ pub trait StateLlm: Send + Sync {
         visible_turns: &[String],
     ) -> Result<Vec<StateChange>, StateError>;
 
+    /// Evaluate with prior state history available to read-only tools.
+    fn evaluate_state_with_history(
+        &self,
+        observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+        _history: &[(String, Vec<String>)],
+    ) -> Result<Vec<StateChange>, StateError> {
+        self.evaluate_state(observer, characters, visible_turns)
+    }
+
     /// ⭐ feat/llm-tools Phase 6: evaluate with a chat-LLM proposal attached.
     ///
     /// The chat LLM may propose a state change through its tool; the state LLM
@@ -192,7 +203,25 @@ pub trait StateLlm: Send + Sync {
         observer: &CharacterId,
         characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
         visible_turns: &[String],
+        proposal: &StateProposal,
+    ) -> Result<Vec<StateChange>, StateError> {
+        self.evaluate_state_with_proposal_and_history(
+            observer,
+            characters,
+            visible_turns,
+            proposal,
+            &[],
+        )
+    }
+
+    /// Evaluate a proposal with prior state history available to tools.
+    fn evaluate_state_with_proposal_and_history(
+        &self,
+        observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
         _proposal: &StateProposal,
+        _history: &[(String, Vec<String>)],
     ) -> Result<Vec<StateChange>, StateError> {
         self.evaluate_state(observer, characters, visible_turns)
     }

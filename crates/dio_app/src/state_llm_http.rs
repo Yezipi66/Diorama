@@ -313,7 +313,17 @@ impl<M: ChatModel + Send + Sync> StateLlm for HttpStateLlm<M> {
         characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
         visible_turns: &[String],
     ) -> Result<Vec<StateChange>, StateError> {
-        self.evaluate_state_inner(characters, visible_turns, None)
+        self.evaluate_state_inner(characters, visible_turns, None, &[])
+    }
+
+    fn evaluate_state_with_history(
+        &self,
+        _observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+        history: &[(String, Vec<String>)],
+    ) -> Result<Vec<StateChange>, StateError> {
+        self.evaluate_state_inner(characters, visible_turns, None, history)
     }
 
     fn evaluate_state_with_proposal(
@@ -323,7 +333,18 @@ impl<M: ChatModel + Send + Sync> StateLlm for HttpStateLlm<M> {
         visible_turns: &[String],
         proposal: &crate::state_llm::StateProposal,
     ) -> Result<Vec<StateChange>, StateError> {
-        self.evaluate_state_inner(characters, visible_turns, Some(proposal))
+        self.evaluate_state_inner(characters, visible_turns, Some(proposal), &[])
+    }
+
+    fn evaluate_state_with_proposal_and_history(
+        &self,
+        _observer: &CharacterId,
+        characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
+        visible_turns: &[String],
+        proposal: &crate::state_llm::StateProposal,
+        history: &[(String, Vec<String>)],
+    ) -> Result<Vec<StateChange>, StateError> {
+        self.evaluate_state_inner(characters, visible_turns, Some(proposal), history)
     }
 
     fn confirm_state_change(&self, _change: &StateChange) -> Result<bool, StateError> {
@@ -343,6 +364,7 @@ impl<M: ChatModel> HttpStateLlm<M> {
         characters: &[(CharacterId, CharacterCard, HealthStatus, String)],
         visible_turns: &[String],
         proposal: Option<&crate::state_llm::StateProposal>,
+        history: &[(String, Vec<String>)],
     ) -> Result<Vec<StateChange>, StateError> {
         if characters.is_empty() || visible_turns.is_empty() {
             return Ok(Vec::new());
@@ -355,8 +377,12 @@ impl<M: ChatModel> HttpStateLlm<M> {
         // search the transcript before its verdict. No history source is
         // injectable through the trait today, so get_state_history reports
         // "unavailable" — scan_dialog carries the evidence-finding load.
-        let no_history = |_id: &str, _limit: usize| -> Result<Vec<String>, String> {
-            Err("此环境没有状态历史可读".into())
+        let history_for = |id: &str, limit: usize| {
+            history
+                .iter()
+                .find(|(character, _)| character == id)
+                .map(|(_, rows)| rows.iter().take(limit).cloned().collect::<Vec<_>>())
+                .ok_or_else(|| "没有该角色的状态历史".to_string())
         };
 
         let mut tool_results = String::new();
@@ -406,7 +432,7 @@ impl<M: ChatModel> HttpStateLlm<M> {
             }
 
             for call in &calls {
-                let (ok, result) = execute_state_tool(call, visible_turns, &no_history);
+                let (ok, result) = execute_state_tool(call, visible_turns, &history_for);
                 tool_results.push_str(&crate::tool_call::render_tool_result(call, ok, &result));
                 tool_results.push('\n');
             }
@@ -629,6 +655,26 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn state_history_tool_reads_real_history() {
+        let model = ScriptedModel::new(vec![
+            r#"{"tool": "get_state_history", "args": {"character_id": "char_00000001"}}"#,
+            r#"{"type": "none"}"#,
+        ]);
+        let llm = HttpStateLlm::new(model);
+        let history = vec![(
+            "char_00000001".to_string(),
+            vec!["Injured:世界:长安:后院:东厢 (state_llm 判定)".to_string()],
+        )];
+        let result = llm.evaluate_state_with_history(
+            &CharacterId::new("char_00000001"),
+            &one_char(),
+            &["user: 他受伤了".to_string()],
+            &history,
+        );
+        assert!(result.unwrap().is_empty());
     }
 
     #[test]
