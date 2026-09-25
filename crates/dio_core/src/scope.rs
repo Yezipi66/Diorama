@@ -286,7 +286,15 @@ pub struct CharacterScope {
     /// spelling and a scope that silently fails to match anything.
     pub character_id: CharacterId,
     pub name: String,
-    pub character_core: Annotated<CharacterCoreMinimal>,
+    /// The character's long-term model — its own author-written card, projected.
+    ///
+    /// `None` means *this prompt does not carry the card at all*, which is the
+    /// normal case for a dialogue: the card belongs to the character, so the
+    /// character reads it when it asks (`get_own_card`) rather than being handed
+    /// it every turn. A `Some` whose `summary` is empty is skipped at flatten
+    /// time exactly as any other empty node is.
+    #[serde(default)]
+    pub character_core: Option<Annotated<CharacterCoreMinimal>>,
     /// This character's current state. Distinct from `character_core`, which is
     /// the long-term model: the two are composed side by side and never merged.
     /// Defaults to `None`; a `Some` of an all-default [`CharacterState`] carries

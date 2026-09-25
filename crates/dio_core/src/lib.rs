@@ -47,6 +47,14 @@
 //! Provider / Runtime / Memory engine, does NO real compression, and does NOT
 //! present diagnostics.
 //!
+//! Debt-2 phase 4 splits the two halves of what used to be one string. A
+//! [`projection::project_character_state_only`] call — the one a dialogue
+//! prompt uses — leaves `character_core` empty (the card is the character's own
+//! long-term model, read through `get_own_card`, not injected every turn) and
+//! fills `character_state` from the [`session::SessionKernel`] instead. The card
+//! and the state are separate slots at every layer, and neither is derived from
+//! the other.
+//!
 //! B5a adds the **session / per-character turn runtime kernel** (see [`session`]):
 //! the authoritative in-memory state B4 assumed but nothing produced. A
 //! [`session::SessionKernel`] owns a stable internal [`session::SessionId`] and
@@ -137,8 +145,9 @@ pub use memory::{
 };
 pub use placeholder::{NameSource, NoNames, Placeholder, PlaceholderError, DEFAULT_TOMBSTONE_NAME};
 pub use projection::{
-    project_character, ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState,
-    OmitReason, ProjectionDiagnostic, ProjectionOutput, UnresolvedReason,
+    core_summary, project_character, project_character_state_only, project_character_with_depth,
+    ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState, OmitReason,
+    ProjectionDiagnostic, ProjectionOutput, UnresolvedReason,
 };
 pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;

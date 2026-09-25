@@ -28,9 +28,9 @@
 //!
 //! ## Degradation
 //!
-//! Cold-start `Unresolved` is a **soft, local** outcome inherited from B4:
-//! `project_character` omits cold start, keeps `character_core` + surrounding
-//! scopes, and emits a diagnostic. B5b always proceeds to assemble + render and
+//! Cold-start `Unresolved` is a **soft, local** outcome inherited from B4: the
+//! projection omits cold start, keeps the rest of the scope (here: the current
+//! state), and emits a diagnostic. B5b always proceeds to assemble + render and
 //! returns the diagnostics alongside a successful `RenderedInput`. Only a
 //! precondition failure (unbound / non-`Active` / card-identity mismatch) or a
 //! hard [`ComposeError`] short-circuits with a typed [`B5bError`].
@@ -309,18 +309,16 @@ fn render_binding_impl(
         .cold_start_facts(character)
         .expect("character is bound: checked above");
     let runtime = cold_start_runtime(facts);
-    let binding = kernel.binding(character).expect("character is bound");
-    let visibility_depth =
-        crate::session::binding::relation_depth_to_visibility_depth(binding.relation_depth);
+    // The current state comes from the kernel — the one live source. It is read
+    // here (not carried in) so the prompt can never show a state the session
+    // does not currently hold.
+    let state = kernel
+        .character_state(character)
+        .expect("character is bound: checked above");
     let ProjectionOutput {
         mut scope,
         diagnostics,
-    } = crate::projection::project_character_with_depth_and_health(
-        card,
-        &runtime,
-        visibility_depth,
-        Some(&binding.health),
-    );
+    } = crate::projection::project_character_state_only(card, &runtime, Some(&state));
     scope.character_memory_candidates = candidates;
 
     let runtime_input = inputs.into_runtime_input(scope);

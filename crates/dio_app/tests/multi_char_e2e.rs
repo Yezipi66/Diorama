@@ -278,6 +278,20 @@ fn relation_depth_to_visibility_depth_mapping() {
     assert_eq!(relation_depth_to_visibility_depth(5), 2); // Very close
 }
 
+/// The card-in projection always fills `character_core`; the state-only one
+/// (`project_character_state_only`) never does. Every test in this file is
+/// about visibility depth of a *projected card*, so the unwrap is stated once
+/// here rather than repeated.
+fn core_summary_of(output: &dio_core::projection::ProjectionOutput) -> &str {
+    &output
+        .scope
+        .character_core
+        .as_ref()
+        .expect("card-in projection fills character_core")
+        .node
+        .summary
+}
+
 #[test]
 fn project_character_with_depth_respects_visibility() {
     let card = test_card();
@@ -285,7 +299,7 @@ fn project_character_with_depth_respects_visibility() {
 
     // depth 0: only name, species, identity
     let output = project_character_with_depth(&card, &runtime, 0);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Name: 药师"));
     assert!(summary.contains("Species: human"));
     assert!(!summary.contains("Personality:"));
@@ -294,15 +308,31 @@ fn project_character_with_depth_respects_visibility() {
 
     // depth 1: + personality
     let output = project_character_with_depth(&card, &runtime, 1);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Personality: gentle, observant, secretive"));
     assert!(!summary.contains("Principles:"));
 
     // depth 2: full disclosure
     let output = project_character_with_depth(&card, &runtime, 2);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Principles:"));
     assert!(summary.contains("Role anchors:"));
+}
+
+/// Health is a current fact, so it belongs to the state, not the card — at
+/// every visibility depth, including the one that reveals everything.
+#[test]
+fn health_never_appears_in_a_projected_core_summary() {
+    let card = test_card();
+    let runtime = ColdStartRuntime::AfterTurns(0);
+    for depth in 0..=2 {
+        let output = project_character_with_depth(&card, &runtime, depth);
+        let summary = core_summary_of(&output);
+        assert!(
+            !summary.contains("Health"),
+            "depth {depth} leaked a current fact into the card: {summary}"
+        );
+    }
 }
 
 #[test]
@@ -314,8 +344,8 @@ fn relation_depth_produces_different_projections() {
     let output_friend = project_character_with_depth(&card, &runtime, 2);
 
     assert_ne!(
-        output_stranger.scope.character_core.node.summary,
-        output_friend.scope.character_core.node.summary,
+        core_summary_of(&output_stranger),
+        core_summary_of(&output_friend),
         "relation_depth should produce different visibility"
     );
 }
@@ -326,7 +356,7 @@ fn project_character_default_is_depth_2() {
     let card = test_card();
     let runtime = ColdStartRuntime::AfterTurns(0);
     let output = project_character(&card, &runtime);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Principles:"));
     assert!(summary.contains("Role anchors:"));
 }
@@ -746,7 +776,7 @@ fn e2e_summary_all_components() {
     let card = test_card();
     let runtime = ColdStartRuntime::AfterTurns(0);
     let output = project_character_with_depth(&card, &runtime, 0);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(!summary.contains("Principles:"));
     assert!(!summary.contains("Role anchors:"));
 

@@ -33,8 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::character_card::{CharacterCard, CharacterCore, ColdStart, ExpiryPolicy};
-use crate::scope::{CharacterCoreMinimal, CharacterScope, ColdStartProjection};
-use crate::session::HealthStatus;
+use crate::scope::{CharacterCoreMinimal, CharacterScope, CharacterState, ColdStartProjection};
 
 /// Live manual-lifecycle state — meaningful **only** under the `Manual` mode
 /// ([`ColdStartRuntime::Manual`]).
@@ -179,27 +178,22 @@ pub struct ProjectionOutput {
 /// joined with `, `. Labels carry field *semantics* only — no behavior guidance
 /// or prompt prose is added. This content is destined for the Provider LLM
 /// context, so each segment must be self-identifying.
+///
+/// # Card content only — never a current fact
+///
+/// Every line here comes from the character card, which is the character's own
+/// long-term model. A current fact (`health`, `position`, a relationship) is a
+/// different kind of truth with a different lifetime and a different owner, so
+/// it is projected into [`CharacterState`] and rendered in its own Composer
+/// region. Splicing it in here would make the long-term model change every turn
+/// and would let a state change masquerade as a change of who the character is.
 #[must_use]
 #[allow(clippy::vec_init_then_push)] // fixed label list; readability over vec! macro
 pub fn core_summary(core: &CharacterCore, visibility_depth: u32) -> String {
-    core_summary_with_health(core, visibility_depth, None)
-}
-
-/// Render core summary with optional health override (D0 — always visible).
-/// When `health` is provided, it is shown regardless of visibility_depth.
-pub fn core_summary_with_health(
-    core: &CharacterCore,
-    visibility_depth: u32,
-    health: Option<&HealthStatus>,
-) -> String {
     let mut lines = Vec::new();
     lines.push(format!("Name: {}", core.name));
     lines.push(format!("Species: {}", core.species));
     lines.push(format!("Identity: {}", core.core_identity));
-    // ⭐ HealthStatus is D0 — always visible (may be feigned via MCP对抗 later)
-    if let Some(h) = health {
-        lines.push(format!("Health: {}", h));
-    }
     if visibility_depth >= 1 && !core.core_personality.is_empty() {
         lines.push(format!("Personality: {}", core.core_personality.join(", ")));
     }
@@ -358,39 +352,61 @@ fn unresolved_message(reason: UnresolvedReason) -> String {
 ///   pipeline); `None` on `Omit`/`Unresolved`;
 /// - `Unresolved` additionally appends a typed [`ProjectionDiagnostic`] while the
 ///   rest of the scope projects normally (safe degrade, never blocks);
-/// - `character_state` / `perception` stay `None` and `character_memory_candidates`
-///   stays empty (their truth lives off-card; not B4, JI-8).
+/// - `character_state` stays `None` and `perception` stays `None`;
+///   `character_memory_candidates` stays empty.
+///
+/// This is the **card-in** projection: it fills the long-term model. It is not
+/// what a dialogue prompt should use — see [`project_character_state_only`].
 #[must_use]
 pub fn project_character_with_depth(
     card: &CharacterCard,
     runtime: &ColdStartRuntime,
     visibility_depth: u32,
 ) -> ProjectionOutput {
-    project_character_full(card, runtime, visibility_depth, None)
+    project_character_full(card, runtime, Some(visibility_depth), None)
 }
 
-pub fn project_character_with_depth_and_health(
+/// Project a [`CharacterCard`] for a **dialogue** prompt: the card is *not*
+/// written into `character_core`.
+///
+/// # Why the card is withheld here
+///
+/// The card is the character's own long-term model, and a card sitting in the
+/// base prompt is a card handed to the model on every single turn, whether or
+/// not the character asked for it. That made the tool boundary cosmetic: the
+/// model never needed `get_own_card`, because everything was already in front of
+/// it. Withholding it here is what makes the tool mean something — the character
+/// reads its own card when it asks.
+///
+/// Cold start is a separate slot with its own lifecycle and is unaffected: it is
+/// the opening material, not the standing self-description.
+///
+/// The caller supplies the current [`CharacterState`], which has a real source
+/// (the session kernel) and a real writer — exactly what the card does not have.
+#[must_use]
+pub fn project_character_state_only(
     card: &CharacterCard,
     runtime: &ColdStartRuntime,
-    visibility_depth: u32,
-    health: Option<&HealthStatus>,
+    state: Option<&CharacterState>,
 ) -> ProjectionOutput {
-    project_character_full(card, runtime, visibility_depth, health)
+    project_character_full(card, runtime, None, state)
 }
 
 fn project_character_full(
     card: &CharacterCard,
     runtime: &ColdStartRuntime,
-    visibility_depth: u32,
-    health: Option<&HealthStatus>,
+    visibility_depth: Option<u32>,
+    state: Option<&CharacterState>,
 ) -> ProjectionOutput {
-    let character_core = Annotated::new(
-        CharacterCoreMinimal {
-            summary: core_summary_with_health(&card.core, visibility_depth, health),
-        },
-        Priority::HeadP2,
-        Compressibility::Low,
-    );
+    let character_core = visibility_depth.map(|depth| {
+        Annotated::new(
+            CharacterCoreMinimal {
+                summary: core_summary(&card.core, depth),
+            },
+            Priority::HeadP2,
+            Compressibility::Low,
+        )
+    });
 
     let mut diagnostics = Vec::new();
     let cold_start_projection = match &card.cold_start {
@@ -420,7 +436,11 @@ fn project_character_full(
         character_id: card.character_id.clone(),
         name: card.core.name.clone(),
         character_core,
-        character_state: None,
+        // The state is annotated here, not by the caller: Priority /
+        // Compressibility are the Composer's to resolve, and carrying them from
+        // outside is exactly what `push_annotated` refuses to trust.
+        character_state: state
+            .map(|s| Annotated::new(s.clone(), Priority::HeadP2, Compressibility::Low)),
         perception: None,
         character_memory_candidates: Vec::new(),
         cold_start_projection,
@@ -744,6 +764,16 @@ mod tests {
         }
     }
 
+    /// The card-in projection always fills `character_core`; the state-only
+    /// projection never does. Reads through one helper so a test asserting on
+    /// the card says so once instead of unwrapping at every site.
+    fn core_of(out: &ProjectionOutput) -> &Annotated<CharacterCoreMinimal> {
+        out.scope
+            .character_core
+            .as_ref()
+            .expect("card-in projection fills character_core")
+    }
+
     #[test]
     fn project_includes_cold_start_when_active() {
         let c = card(Some(cold(true, ExpiryPolicy::AfterTurns(5))));
@@ -751,15 +781,10 @@ mod tests {
         assert!(out.diagnostics.is_empty());
         assert_eq!(out.scope.character_id.as_str(), "char_0000010D");
         assert_eq!(out.scope.name, "Aya");
-        assert_eq!(out.scope.character_core.priority, Priority::HeadP2);
-        assert_eq!(
-            out.scope.character_core.compressibility,
-            Compressibility::Low
-        );
-        assert_eq!(
-            out.scope.character_core.node.summary,
-            core_summary(&core(), 2)
-        );
+        let core_node = core_of(&out);
+        assert_eq!(core_node.priority, Priority::HeadP2);
+        assert_eq!(core_node.compressibility, Compressibility::Low);
+        assert_eq!(core_node.node.summary, core_summary(&core(), 2));
         let projected = out.scope.cold_start_projection;
         let cs = projected.expect("cold start included");
         assert_eq!(cs.source, crate::scope::ColdStartSource::CharacterCard);
@@ -768,6 +793,62 @@ mod tests {
             cs.materials,
             vec![crate::scope::ColdStartMaterial::Text(expected)]
         );
+    }
+
+    /// The sharpest boundary in this slice: a dialogue prompt carries the
+    /// current state, never the long-term model.
+    #[test]
+    fn state_only_projection_withholds_the_card_and_carries_the_state() {
+        let c = card(Some(cold(true, ExpiryPolicy::AfterTurns(5))));
+        let state = crate::scope::CharacterState::new(
+            crate::session::position::HealthStatus::Injured,
+            Some(crate::session::position::CharacterPosition::new(
+                "r", "z", "s",
+            )),
+        );
+        let out = project_character_state_only(&c, &after_turns(0), Some(&state));
+        assert!(
+            out.scope.character_core.is_none(),
+            "the card must not be in a dialogue prompt"
+        );
+        let carried = out
+            .scope
+            .character_state
+            .as_ref()
+            .expect("state is projected");
+        assert_eq!(carried.node, state);
+        assert_eq!(carried.priority, Priority::HeadP2);
+        assert_eq!(carried.compressibility, Compressibility::Low);
+        // Cold start is opening material, not the standing self-description:
+        // it keeps its own slot and its own lifecycle.
+        assert!(out.scope.cold_start_projection.is_some());
+    }
+
+    /// No state supplied means no state node — never a zeroed-out state invented
+    /// so the region would have something in it.
+    #[test]
+    fn state_only_projection_without_a_state_has_no_state_node() {
+        let c = card(None);
+        let out = project_character_state_only(&c, &after_turns(0), None);
+        assert!(out.scope.character_core.is_none());
+        assert!(out.scope.character_state.is_none());
+    }
+
+    /// A state change is not a card change. Projecting a state must not alter
+    /// what the card says, in this render or in the next one.
+    #[test]
+    fn a_state_never_writes_back_into_the_card() {
+        let c = card(Some(cold(true, ExpiryPolicy::AfterTurns(5))));
+        let before = core_summary(&c.core, 2);
+        let injured = crate::scope::CharacterState::new(
+            crate::session::position::HealthStatus::Unconscious,
+            None,
+        );
+        let _ = project_character_state_only(&c, &after_turns(0), Some(&injured));
+        assert_eq!(core_summary(&c.core, 2), before);
+        // And the card-in projection is byte-identical to what it always was.
+        let after = project_character(&c, &after_turns(0));
+        assert_eq!(core_of(&after).node.summary, before);
     }
 
     #[test]
@@ -789,10 +870,7 @@ mod tests {
         let out = project_character(&c, &ColdStartRuntime::Custom);
         assert!(out.scope.cold_start_projection.is_none());
         // Rest of the scope still projected.
-        assert_eq!(
-            out.scope.character_core.node.summary,
-            core_summary(&core(), 2)
-        );
+        assert_eq!(core_of(&out).node.summary, core_summary(&core(), 2));
         assert_eq!(out.diagnostics.len(), 1);
         let d = &out.diagnostics[0];
         assert_eq!(d.subject, DiagnosticSubject::ColdStart);

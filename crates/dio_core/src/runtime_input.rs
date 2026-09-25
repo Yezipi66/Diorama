@@ -123,11 +123,16 @@ impl RuntimeInput {
         }
 
         // Character
-        out.push(axis_line(
-            "character.character_core",
-            self.character.character_core.priority,
-            self.character.character_core.compressibility,
-        ));
+        // The long-term model is optional: a dialogue prompt normally carries
+        // the current state and leaves the card to `get_own_card`. An absent
+        // card is reported by its absence, not by an invented axis line.
+        if let Some(core) = &self.character.character_core {
+            out.push(axis_line(
+                "character.character_core",
+                core.priority,
+                core.compressibility,
+            ));
+        }
         if let Some(state) = &self.character.character_state {
             out.push(axis_line(
                 "character.character_state",

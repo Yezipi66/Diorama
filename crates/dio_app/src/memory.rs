@@ -545,7 +545,13 @@ pub(crate) fn scaffold_inputs(
     })?;
     ri.character.character_id = card.character_id.clone();
     ri.character.name = card.core.name.clone();
-    ri.character.character_core.node.summary = card.core.core_identity.clone();
+    // ⭐ No card content here. The scaffold used to write `core_identity` into
+    // `character_core`, which put the character's long-term model in every base
+    // prompt whether or not it was asked for — and made `get_own_card` a tool
+    // the model never needed. The character slot is re-filled from the kernel
+    // by B5b projection anyway; what belongs in a dialogue prompt is the
+    // current state, not the card.
+    ri.character.character_core = None;
     ri.user.current_user_input.text = query.to_owned();
     Ok(TurnInputs::from_runtime_input(ri))
 }

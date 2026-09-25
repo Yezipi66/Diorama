@@ -39,9 +39,15 @@ use dio_core::scope::{CharacterState, DirectedRelationship};
 use dio_core::session::{
     CharacterId, CharacterPosition, HealthStatus, LifecycleMode, SessionId, SessionKernel,
 };
+use dio_core::turn_render::{render_binding, TurnInputs};
 use dio_core::CharacterCard;
 use dio_store::SqliteCharacterMemoryRepository;
 use serde_json::json;
+
+/// The surrounding scopes for a render: system / world / user, never the
+/// character slot (B5b fills that from the kernel).
+const RUNTIME_INPUT: &str =
+    include_str!("../../dio_core/tests/fixtures/minimal_runtime_input.json");
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -172,6 +178,45 @@ fn spec_names() -> Vec<String> {
         .into_iter()
         .map(|s| s.name.to_string())
         .collect()
+}
+
+/// The text of one labelled region of a rendered input.
+fn segment(input: &dio_core::render::RenderedInput, label: &str) -> String {
+    input
+        .segments
+        .iter()
+        .find(|s| s.label == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "no `{label}` segment; the prompt carried {:?}",
+                input.segments.iter().map(|s| &s.label).collect::<Vec<_>>()
+            )
+        })
+        .text
+        .clone()
+}
+
+/// Render the base prompt the painter speaks from: the real pipeline
+/// (`render_binding`), the real kernel, the real card. Returns the rendered
+/// input and the projection diagnostics, so a test can assert on what the model
+/// would actually see rather than on an intermediate value.
+fn render_painter(f: &Fixture) -> (dio_core::render::RenderedInput, Vec<String>) {
+    let card = f
+        .roster
+        .iter()
+        .find(|(id, ..)| id == &f.painter)
+        .map(|(_, card, ..)| card.clone())
+        .expect("the painter has a card");
+    let ri: dio_core::RuntimeInput = serde_json::from_str(RUNTIME_INPUT).expect("scaffold parses");
+    let out = render_binding(
+        &f.kernel,
+        &f.painter,
+        &card,
+        TurnInputs::from_runtime_input(ri),
+    )
+    .expect("render ok");
+    let diagnostics = out.diagnostics.iter().map(|d| d.message.clone()).collect();
+    (out.rendered, diagnostics)
 }
 
 // ---------------------------------------------------------------------------
@@ -590,4 +635,108 @@ fn character_state_round_trips_through_json() {
     let json = serde_json::to_string(&state).expect("state serializes");
     let back: CharacterState = serde_json::from_str(&json).expect("state restores");
     assert_eq!(state, back);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: the prompt carries the state, never the card
+// ---------------------------------------------------------------------------
+
+/// The base prompt a character speaks from must not contain its own card.
+///
+/// This is the boundary the whole phase exists to draw. Before it, the card was
+/// written into the base prompt every turn, which made `get_own_card` a tool the
+/// model had no reason to call — the long-term model was simply always there.
+/// Now the card is the character's to ask for.
+#[test]
+fn the_base_prompt_carries_the_state_and_not_the_card() {
+    let mut f = Fixture::new();
+    f.kernel
+        .set_health(&f.painter, HealthStatus::Injured)
+        .expect("painter is hurt");
+    f.kernel
+        .set_relationship(&f.painter, &f.healer, "并肩同行")
+        .expect("the painter records its own feeling");
+
+    let (input, _) = render_painter(&f);
+
+    let labels: Vec<&str> = input.segments.iter().map(|s| s.label.as_str()).collect();
+    assert!(
+        !labels.contains(&"character.character_core"),
+        "the card must not auto-enter the dialogue: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"character.character_state"),
+        "the real state projection must render: {labels:?}"
+    );
+
+    let state = segment(&input, "character.character_state");
+    assert!(state.contains("受伤"), "the live health must show: {state}");
+    assert!(
+        state.contains("并肩同行"),
+        "the painter's own relationship must show: {state}"
+    );
+    for secret in CARD_SECRETS {
+        assert!(
+            !input.segments.iter().any(|s| s.text.contains(secret)),
+            "{secret} leaked into the base prompt"
+        );
+    }
+}
+
+/// A state change is visible in the very next prompt, with no restart and no
+/// card edit — the state is a live projection, not a stored copy of one.
+#[test]
+fn a_state_change_shows_up_in_the_next_prompt() {
+    let mut f = Fixture::new();
+    let (before, _) = render_painter(&f);
+    assert!(
+        segment(&before, "character.character_state").contains("正常"),
+        "starts healthy"
+    );
+
+    f.kernel
+        .set_health(&f.painter, HealthStatus::Unconscious)
+        .expect("the painter falls");
+
+    let (after, _) = render_painter(&f);
+    assert!(
+        segment(&after, "character.character_state").contains("昏迷"),
+        "the new state must be in the next prompt"
+    );
+}
+
+/// The state region is the character's own record of itself. Another
+/// character's health, position, and card are not in it — those come from
+/// `observe_target`, which gates them on where the observer is standing.
+#[test]
+fn the_state_region_never_carries_another_characters_facts() {
+    let mut f = Fixture::new();
+    // The painter's own rows exist, and are about the healer.
+    f.kernel
+        .set_relationship(&f.painter, &f.healer, "并肩同行")
+        .expect("own row");
+
+    let (input, _) = render_painter(&f);
+    let state = segment(&input, "character.character_state");
+
+    // The healer's *state* — injured, in the back yard — is the healer's, and
+    // the painter is in a different scene. Observation is the only route to it.
+    assert!(
+        !state.contains("后院"),
+        "the painter's prompt must not carry the healer's position: {state}"
+    );
+    for secret in CARD_SECRETS {
+        assert!(!state.contains(secret), "{secret} in the state region");
+    }
+    // ...and it arrives through the observation tool instead.
+    let mut ctx = f.ctx();
+    let (ok, observed) = execute_chat_tool(
+        &mut ctx,
+        &call("observe_target", json!({"target_id": HEALER})),
+    );
+    assert!(ok, "{observed}");
+    assert!(
+        observed.contains("受伤"),
+        "observation still works: {observed}"
+    );
 }
