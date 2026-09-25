@@ -235,6 +235,7 @@ impl StateLlm for StubStateLlm {
 pub fn apply_state_changes(
     kernel: &mut dio_core::session::SessionKernel,
     repo: &mut dio_store::sqlite::SqliteCharacterMemoryRepository,
+    session: &dio_core::session::SessionId,
     changes: Vec<StateChange>,
 ) -> Result<usize, String> {
     let mut applied = 0;
@@ -252,7 +253,9 @@ pub fn apply_state_changes(
                 let apply = seen_position.insert(character.as_str().to_string());
                 (apply, "position")
             }
-            StateChange::MutateCard { character, field, .. } => {
+            StateChange::MutateCard {
+                character, field, ..
+            } => {
                 let field_key = match field {
                     CardField::CorePersonality => "personality".to_string(),
                     CardField::CurrentSituation => "situation".to_string(),
@@ -275,16 +278,24 @@ pub fn apply_state_changes(
 
         match change {
             StateChange::SetHealth { character, health } => {
+                let already_recorded = repo
+                    .state_history_for(session, &character, 1)
+                    .ok()
+                    .and_then(|rows| rows.first().cloned())
+                    .is_some_and(|row| row.health == health.to_string());
+                if already_recorded {
+                    continue;
+                }
                 match kernel.set_health(&character, health) {
                     Ok(()) => {
                         if let Err(e) =
-                            repo.save_character_state(kernel.id(), &character, None, Some(health))
+                            repo.save_character_state(session, &character, None, Some(health))
                         {
                             eprintln!("⚠ failed to persist health state: {e}");
                         }
                         if let Ok(pos) = kernel.position(&character) {
                             if let Err(e) = repo.append_state_history(
-                                kernel.id(),
+                                session,
                                 &character,
                                 health,
                                 &pos,
@@ -298,20 +309,43 @@ pub fn apply_state_changes(
                     Err(e) => eprintln!("skip health change for {character}: {e}"),
                 }
             }
-            StateChange::SetPosition { character, realm, zone, scene, detail } => {
+            StateChange::SetPosition {
+                character,
+                realm,
+                zone,
+                scene,
+                detail,
+            } => {
+                let already_recorded = repo
+                    .state_history_for(session, &character, 1)
+                    .ok()
+                    .and_then(|rows| rows.first().cloned())
+                    .is_some_and(|row| {
+                        row.realm == realm
+                            && row.zone == zone
+                            && row.scene == scene
+                            && row.detail == detail.clone().unwrap_or_default()
+                    });
+                if already_recorded {
+                    continue;
+                }
                 let pos =
                     dio_core::session::position::CharacterPosition::new(&realm, &zone, &scene);
-                let pos = if let Some(d) = detail { pos.with_detail(d) } else { pos };
+                let pos = if let Some(d) = detail {
+                    pos.with_detail(d)
+                } else {
+                    pos
+                };
                 match kernel.set_position(&character, pos.clone()) {
                     Ok(()) => {
                         if let Err(e) =
-                            repo.save_character_state(kernel.id(), &character, Some(&pos), None)
+                            repo.save_character_state(session, &character, Some(&pos), None)
                         {
                             eprintln!("⚠ failed to persist position state: {e}");
                         }
                         if let Ok(health) = kernel.health(&character) {
                             if let Err(e) = repo.append_state_history(
-                                kernel.id(),
+                                session,
                                 &character,
                                 health,
                                 &pos,

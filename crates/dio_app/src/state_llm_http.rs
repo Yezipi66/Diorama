@@ -360,7 +360,7 @@ impl<M: ChatModel> HttpStateLlm<M> {
         };
 
         let mut tool_results = String::new();
-        for round in 0..crate::tool_call::MAX_TOOL_ITERATIONS {
+        for _round in 0..=crate::tool_call::MAX_TOOL_ITERATIONS {
             // BUG-A: always two messages — system (role+roster+tools+output
             // contract) and user (conversation+proposal+ask, plus tool
             // results). A system-only request is rejected by strict
@@ -392,7 +392,7 @@ impl<M: ChatModel> HttpStateLlm<M> {
                 .map_err(|e| StateError::LlmFailed(e.to_string()))?;
 
             let calls = crate::tool_call::parse_tool_calls(&reply.text);
-            if calls.is_empty() || round + 1 >= crate::tool_call::MAX_TOOL_ITERATIONS {
+            if calls.is_empty() {
                 // The verdict — parse with the strict BUG-12 rules.
                 let change = parse_state_response(&reply.text)?;
                 if matches!(
@@ -410,6 +410,39 @@ impl<M: ChatModel> HttpStateLlm<M> {
                 tool_results.push_str(&crate::tool_call::render_tool_result(call, ok, &result));
                 tool_results.push('\n');
             }
+        }
+
+        if !tool_results.is_empty() {
+            let final_user = format!(
+                "{base_user}\n\n{tool_results}\n\n工具调用已经结束。请现在只输出最终状态判断 JSON，不要再调用工具。"
+            );
+            let rendered = dio_core::render::RenderedInput {
+                segments: vec![
+                    dio_core::render::RenderedSegment {
+                        label: "state.evaluation.system".into(),
+                        text: base_system,
+                        speaker: None,
+                    },
+                    dio_core::render::RenderedSegment {
+                        label: dio_llm::CURRENT_USER_INPUT_LABEL.into(),
+                        text: final_user,
+                        speaker: None,
+                    },
+                ],
+            };
+            let reply = self
+                .model
+                .reply(&ChatRequest::new(&rendered))
+                .map_err(|e| StateError::LlmFailed(e.to_string()))?;
+            let change = parse_state_response(&reply.text)?;
+            if matches!(
+                &change,
+                StateChange::SceneEvent { description: d, affected: a }
+                    if d == "no change" && a.is_empty()
+            ) {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![change]);
         }
 
         Ok(Vec::new())

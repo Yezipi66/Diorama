@@ -1389,6 +1389,10 @@ where
             let parts: Vec<&str> = rest.splitn(2, ' ').collect();
             if parts.len() == 2 {
                 if let Ok(target) = CharacterId::try_new(parts[0]) {
+                    if !kernel.is_bound(&target) {
+                        writeln!(out, "⚠ 角色 {} 不在当前会话中", parts[0]).map_err(io_failed)?;
+                        continue;
+                    }
                     let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
                     let mut pos = CharacterPosition::new(
                         pos_parts.first().copied().unwrap_or(""),
@@ -1404,6 +1408,16 @@ where
                     // ⭐ 持久化到 DB，否则重启后位置丢失
                     repo.save_character_state(&resolved.session, &target, Some(&pos), None)
                         .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
+                    if let Ok(health) = kernel.health(&target) {
+                        repo.append_state_history(
+                            &resolved.session,
+                            &target,
+                            health,
+                            &pos,
+                            "手动 /move",
+                        )
+                        .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
+                    }
                     writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
                 } else {
                     writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
@@ -1419,6 +1433,10 @@ where
             let parts: Vec<&str> = rest.splitn(2, ' ').collect();
             if parts.len() == 2 {
                 if let Ok(target) = CharacterId::try_new(parts[0]) {
+                    if !kernel.is_bound(&target) {
+                        writeln!(out, "⚠ 角色 {} 不在当前会话中", parts[0]).map_err(io_failed)?;
+                        continue;
+                    }
                     let health = match &*parts[1].to_lowercase() {
                         "正常" | "normal" => HealthStatus::Normal,
                         "受伤" | "injured" => HealthStatus::Injured,
@@ -1438,6 +1456,16 @@ where
                     // ⭐ 持久化到 DB
                     repo.save_character_state(&resolved.session, &target, None, Some(health))
                         .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
+                    if let Ok(pos) = kernel.position(&target) {
+                        repo.append_state_history(
+                            &resolved.session,
+                            &target,
+                            health,
+                            &pos,
+                            "手动 /heal",
+                        )
+                        .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
+                    }
                     // 同步导演轮次：非 communicative 角色移出，communicative 角色加回
                     if dio_core::session::position::is_communicative(health) {
                         director.add_character(target.clone());
@@ -1535,6 +1563,17 @@ where
                             Some(health),
                         ) {
                             eprintln!("⚠ 无法持久化状态到数据库: {e}");
+                        }
+                        if let Ok(pos) = kernel.position(&target) {
+                            if let Err(e) = repo.append_state_history(
+                                &resolved.session,
+                                &target,
+                                health,
+                                &pos,
+                                "手动 /set",
+                            ) {
+                                eprintln!("⚠ 无法记录状态历史: {e}");
+                            }
                         }
 
                         // 同步导演轮次
@@ -1714,6 +1753,7 @@ where
                             let applied = crate::state_llm::apply_state_changes(
                                 &mut kernel,
                                 &mut repo,
+                                &resolved.session,
                                 changes,
                             )
                             .unwrap_or(0);
@@ -2379,6 +2419,7 @@ where
                                 let applied = crate::state_llm::apply_state_changes(
                                     &mut kernel,
                                     &mut repo,
+                                    &resolved.session,
                                     changes.clone(),
                                 )
                                 .unwrap_or(0);
