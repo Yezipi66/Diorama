@@ -433,21 +433,29 @@ fn handle_state(
             }
         };
 
-    // ⭐ God's-eye view: all recent turns, unfiltered. State does not depend
-    // on who witnessed it. (feat/llm-tools Phase 6: 20 → 50 so scan_dialog
-    // has room to find evidence.)
-    let turns = match repo.recent_turns(&SessionId::new(session), 50) {
-        Ok(t) => t,
-        Err(e) => {
-            return Err((
-                BgJobOutcome::StateTrouble {
-                    error: format!("cannot read turns: {e}"),
-                },
-                format!("cannot read turns: {e}"),
-            ))
+    // A settlement payload carries the complete user round captured by the
+    // chat loop. Keep a repo fallback for older jobs so persisted jobs remain
+    // runnable after upgrade.
+    let visible: Vec<String> = match job.payload.get("transcript").and_then(|v| v.as_array()) {
+        Some(turns) => turns
+            .iter()
+            .filter_map(|turn| turn.as_str().map(str::to_owned))
+            .collect(),
+        None => {
+            let turns = match repo.recent_turns(&SessionId::new(session), 50) {
+                Ok(t) => t,
+                Err(e) => {
+                    return Err((
+                        BgJobOutcome::StateTrouble {
+                            error: format!("cannot read turns: {e}"),
+                        },
+                        format!("cannot read turns: {e}"),
+                    ))
+                }
+            };
+            turns.iter().map(|t| t.body.clone()).collect()
         }
     };
-    let visible: Vec<String> = turns.iter().map(|t| t.body.clone()).collect();
 
     if visible.is_empty() {
         return Ok(BgJobOutcome::StateEvaluated {

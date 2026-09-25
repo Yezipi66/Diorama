@@ -1111,6 +1111,33 @@ fn io_failed(e: std::io::Error) -> AppError {
 /// 1. @-mention (explicit user choice)
 /// 2. Round-robin rotation
 /// 3. Interaction limiter (force user input if characters interact too much)
+fn state_settlement_payload(
+    session: &SessionId,
+    characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+    transcript: &[dio_core::transcript::TurnRecord],
+) -> serde_json::Value {
+    let roster = characters
+        .iter()
+        .map(|(id, card, position, health)| {
+            (
+                id.clone(),
+                card.clone(),
+                *health,
+                crate::state_llm::format_state_position(position),
+            )
+        })
+        .collect::<Vec<_>>();
+    let turns = transcript
+        .iter()
+        .map(|turn| format!("{}: {}", turn.speaker, turn.body))
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "session_id": session.as_str(),
+        "characters": roster,
+        "transcript": turns,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_variables)]
 pub fn run_chat_multi_char<L, W, M, X>(
@@ -2361,27 +2388,28 @@ where
             }
         } // end inner director loop
 
-        // ⭐ BUGFIX-StateLLM: 必须在角色回复落库后再提交，否则后台任务读不到新对话
+        // State LLM settlement runs once after every completed user round.
+        // It is deliberately independent of keyword matching: the complete
+        // transcript and current roster are the settlement input.
         if let Some(ref mut queue) = bg_queue {
-            let triggers = crate::state_llm::extract_state_triggers(said);
-            if !triggers.is_empty() {
-                let state_characters: Vec<_> = characters
-                    .iter()
-                    .map(|(id, card, position, health)| {
-                        let pos_str =
-                            format!("{}:{}:{}", position.realm, position.zone, position.scene);
-                        (id.clone(), card.clone(), *health, pos_str)
-                    })
-                    .collect();
-
-                let payload = serde_json::json!({
-                    "session_id": resolved.session.as_str(),
-                    "characters": state_characters,
-                });
-                let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
-                writeln!(out, "…世界正在变化...").map_err(io_failed)?;
-            }
-        };
+            let transcript = repo.recent_turns(&resolved.session, 10_000).map_err(|e| {
+                AppError::Memory(format!("cannot read state settlement transcript: {e}"))
+            })?;
+            let state_characters: Vec<_> = characters
+                .iter()
+                .map(|(id, card, _, _)| {
+                    let position = kernel
+                        .position(id)
+                        .unwrap_or_else(|_| CharacterPosition::new("", "", ""));
+                    let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
+                    (id.clone(), card.clone(), position, health)
+                })
+                .collect();
+            let payload =
+                state_settlement_payload(&resolved.session, &state_characters, &transcript);
+            let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
+            writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+        }
 
         // ⭐ 退出前 drain 后台任务（防止任务丢失）
         if let Some(runner) = bg_runner.as_ref() {

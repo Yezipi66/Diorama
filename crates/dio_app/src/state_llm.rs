@@ -486,8 +486,8 @@ impl Drop for StateEvalWorker {
 
 /// Extract state-changing keywords from text.
 ///
-/// Current implementation: simple keyword matching.
-/// Future: use embedding-based semantic matching.
+/// Retained as a compatibility utility for callers that explicitly need
+/// keyword classification; it is not used to schedule settlement jobs.
 pub fn extract_state_triggers(text: &str) -> Vec<StateTrigger> {
     let mut triggers = Vec::new();
     let lower = text.to_lowercase();
@@ -529,9 +529,40 @@ pub fn deduplicate_changes(changes: Vec<StateChange>) -> Vec<StateChange> {
         .collect()
 }
 
+/// Format a character position for the State LLM settlement payload.
+///
+/// The state contract has four levels; an empty detail is still a valid
+/// fourth level and must not collapse the position to three segments.
+pub fn format_state_position(position: &dio_core::session::position::CharacterPosition) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        position.realm,
+        position.zone,
+        position.scene,
+        position
+            .detail
+            .as_ref()
+            .map(|detail| detail.as_str())
+            .unwrap_or_default()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_position_keeps_all_four_levels_including_empty_detail() {
+        let position =
+            dio_core::session::position::CharacterPosition::new("realm", "zone", "scene");
+        assert_eq!(format_state_position(&position), "realm:zone:scene:");
+
+        let detailed = position.clone().with_detail("under the arch");
+        assert_eq!(
+            format_state_position(&detailed),
+            "realm:zone:scene:under the arch"
+        );
+    }
 
     #[test]
     fn stub_state_llm_proposes_nothing() {
