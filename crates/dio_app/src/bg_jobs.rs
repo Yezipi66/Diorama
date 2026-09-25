@@ -88,9 +88,11 @@ pub enum BgJobOutcome {
     /// *validated* result — candidates that passed every mechanical check,
     /// each pinned to the card version it was checked against.
     ///
-    /// Applying those candidates is phase 8. Nothing in this crate writes a
-    /// card from this outcome, which is the boundary the whole evaluation path
-    /// is built to hold.
+    /// Phase 8 applies them, and the outcome says what it became. The boundary
+    /// is unchanged in kind: the evaluation is a value that crosses a function
+    /// call, and `card_apply` decides mechanically whether the card may move.
+    /// What this variant does *not* carry is a model, a prompt, or an opinion —
+    /// the LLM's part is finished by the time an outcome exists.
     LongTermEvaluated {
         /// Persistent queue identity for correlation.
         job_id: String,
@@ -103,6 +105,16 @@ pub enum BgJobOutcome {
         // grew past the size where returning an outcome is a copy — and every
         // handler returning `Handled` paid for the growth, not just this one.
         evaluation: Box<crate::long_term::LongTermEvaluation>,
+        /// ⭐ debt-2 phase 8: the card version the accepted candidates became,
+        /// or `None` when none of them applied.
+        ///
+        /// A compact summary rather than the full outcome for the same reason
+        /// the evaluation is boxed: this enum crosses a thread on every poll,
+        /// and the full result holds a whole card. Boxed for the same reason —
+        /// held inline it grew the `Err` half of every handler's `Handled` past
+        /// the size clippy refuses, and every handler would have paid for a
+        /// change only the long-term lane reports.
+        applied: Option<Box<crate::card_apply::AppliedSummary>>,
     },
     /// A long-term evaluation failed; the queue will retry it.
     ///
@@ -754,10 +766,23 @@ fn handle_long_term(
     match state_llm.evaluate_long_term(&context) {
         Ok(verdict) => {
             let evaluation = crate::long_term::validate(&context, &verdict);
+            // ⭐ Phase 8: the accepted candidates become a card version. This is
+            // the only place in the crate that writes a card, it runs *after*
+            // validation, and it is a separate module with no model in scope —
+            // see `card_apply`'s header for why the handover is a value crossing
+            // a call rather than a shared struct.
+            //
+            // A failure to apply is reported, never swallowed and never retried
+            // as a job: the evaluation happened and its verdict is in the
+            // outcome, so re-running the model would only produce a second
+            // opinion about an interval already judged. The refused claims ride
+            // along in the summary instead.
+            let applied = apply_long_term(&repo, &evaluation, &context);
             Ok(BgJobOutcome::LongTermEvaluated {
                 job_id: job.id.clone(),
                 character,
                 evaluation: Box::new(evaluation),
+                applied,
             })
         }
         Err(e) => Err((
@@ -768,6 +793,56 @@ fn handle_long_term(
             },
             e.to_string(),
         )),
+    }
+}
+
+/// Apply one long-term evaluation to the character's card version chain.
+///
+/// Seeds the baseline first, so "restore the card as authored" is always
+/// expressible: without a v0 there is nothing to roll back *to*.
+///
+/// Never returns an error. An evaluation whose candidates cannot be applied is a
+/// conclusion — "this drift is not a change to the card" — and it is reported
+/// through the summary's refused list. The one thing it will not do is fail the
+/// job, because the job's job is done and re-running it would ask a model the
+/// same question twice.
+fn apply_long_term(
+    repo: &SqliteCharacterMemoryRepository,
+    evaluation: &crate::long_term::LongTermEvaluation,
+    context: &crate::long_term::LongTermContext,
+) -> Option<Box<crate::card_apply::AppliedSummary>> {
+    let recorded_at = SqliteCharacterMemoryRepository::card_revision_now_millis();
+    if let Err(e) =
+        crate::card_apply::seed_baseline(repo, &evaluation.character, &context.card, recorded_at)
+    {
+        eprintln!(
+            "⚠ 记录 {} 的角色卡基线失败，本次评估不写入新版本: {e} / \
+             could not record {}'s card baseline, so this evaluation writes no \
+             new version: {e}",
+            evaluation.character, evaluation.character
+        );
+        return None;
+    }
+    match crate::card_apply::apply_evaluation(repo, evaluation, recorded_at) {
+        Ok(outcome) => {
+            if !outcome.refused.is_empty() {
+                for refused in &outcome.refused {
+                    eprintln!(
+                        "⚠ 长期变更候选未被应用（{}）：{} / \
+                         a long-term change candidate was not applied ({}): {}",
+                        refused.field, refused.reason, refused.field, refused.reason
+                    );
+                }
+            }
+            crate::card_apply::AppliedSummary::of(&outcome).map(Box::new)
+        }
+        Err(e) => {
+            eprintln!(
+                "⚠ 应用长期评估失败，卡片未变: {e} / \
+                 could not apply the long-term evaluation; the card did not move: {e}"
+            );
+            None
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 //! SQLite-backed [`CharacterMemoryRepository`] (B6b) and
 //! `SemanticMappingStore` (B6c2-beta Persistence Slice 2B).
 
+mod card_revisions;
 mod codec;
 mod ids;
 /// Slice 2B: SQLite implementation of the frozen `SemanticMappingStore`.

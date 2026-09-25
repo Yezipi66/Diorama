@@ -131,7 +131,11 @@ fn on_disk_schema_version_is_current() {
     // (session, character, field) and holding a *current consecutive* count —
     // not an ever-incrementing total. Applied cumulatively after v10; no prior
     // stage was edited or removed.
-    assert_eq!(SCHEMA_VERSION, 11);
+    // ⭐ debt-2 phase 8 → v12: additive `card_revisions`, one row per version of
+    // one character's card, keyed (character, version) with a `parent` naming
+    // the version it replaced. Applied cumulatively after v11; again no prior
+    // stage was edited or removed.
+    assert_eq!(SCHEMA_VERSION, 12);
 }
 
 #[test]
@@ -394,7 +398,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),
@@ -409,6 +413,12 @@ CREATE TABLE semantic_mappings (
             object_type(&conn, "divergence_counters").as_deref(),
             Some("table"),
             "v11 adds the per-character-per-field divergence counter table"
+        );
+        assert_eq!(
+            object_type(&conn, "card_revisions").as_deref(),
+            Some("table"),
+            "v12 adds the character-card revision chain: one line of versions per \
+             character, with no branches and no merge table"
         );
         assert!(
             has_column(&conn, "revisions", "content_categories"),

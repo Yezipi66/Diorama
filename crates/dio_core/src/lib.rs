@@ -117,6 +117,8 @@
 //! choose the target Session.
 
 pub mod axes;
+pub mod card_field;
+pub mod card_revision;
 pub mod character_card;
 pub mod composer;
 pub mod divergence;
@@ -132,6 +134,16 @@ pub mod turn_render;
 pub mod window;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
+pub use card_field::{
+    card_content_hash, card_field_value, declares_mutable, diff_cards, is_identity_field,
+    is_relationship_field, set_card_field_value, CardFieldDiff, FieldChangeClaim, FieldWriteError,
+    CARD_FIELD_PATHS,
+};
+pub use card_revision::{
+    apply_claim, compare_versions, current_card, ensure_baseline, head_of, history_of,
+    plan_rollback, AppliedClaim, ApplyRefusal, CardComparison, CardRevision, CardRevisionStore,
+    HistoryError,
+};
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
 pub use divergence::{

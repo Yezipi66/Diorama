@@ -342,6 +342,7 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
              DROP TABLE IF EXISTS pending_map_changes; \
              DROP TABLE IF EXISTS character_relationships; \
              DROP TABLE IF EXISTS divergence_counters; \
+             DROP TABLE IF EXISTS card_revisions; \
              DROP TABLE IF EXISTS extraction_watermarks; \
              PRAGMA user_version = 5;",
         )

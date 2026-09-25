@@ -1,0 +1,639 @@
+//! Debt-2 phase 8: persistence of the character-card revision chain.
+//!
+//! # Scope
+//!
+//! Survival, not semantics. Whether a claim may be applied, what a version
+//! means, and why a rollback appends rather than deletes are decided in
+//! `dio_core::card_revision` and tested there with no database in the picture.
+//!
+//! What is left is the question only storage can answer:
+//!
+//! - Does a version chain survive a restart? A card whose history a launch can
+//!   void is a card whose changes cannot be audited or undone.
+//! - Is the chain *append-only* in practice? The rollback design depends on
+//!   every version still being there afterwards; a store that quietly
+//!   overwrote a row would satisfy "rollback works" while destroying the
+//!   history that made it worth doing.
+//! - Does a second apply of the same claim produce a second version, or a
+//!   conflict? Version numbers must be the store's to hand out, not a caller's.
+//! - Are two characters' chains separate, and does one story's chain not leak
+//!   into another's?
+//! - Does a v11 database migrate forward into v12 without losing what it held,
+//!   and without gaining a card version nobody authored?
+//!
+//! That last one is the one that would bite a user: an existing story must gain
+//! an *empty* version table. Seeding a v0 row per character on migration would
+//! be inventing a baseline from a card file at a moment nobody asked about, and
+//! recording a timestamp for it.
+
+use dio_core::card_field::{card_content_hash, card_field_value, CardFieldDiff, FieldChangeClaim};
+use dio_core::card_revision::{
+    apply_claim, plan_rollback, CardRevision, CardRevisionStore, HistoryError,
+};
+use dio_core::character_card::{
+    AdaptiveInterface, CharacterCard, CharacterCore, CARD_SCHEMA_VERSION,
+};
+use dio_core::memory::{
+    CharacterMemoryRepository, CharacterMemoryScope, ForceWrite, ForceWriteIdempotencyKey,
+    MemoryContent, WriteAuthority,
+};
+use dio_core::session::CharacterId;
+use dio_core::session::SessionId;
+use dio_store::{SqliteCharacterMemoryRepository, SCHEMA_VERSION};
+
+const PAINTER: &str = "char_00000101";
+const HEALER: &str = "char_00000102";
+
+fn open(path: &std::path::Path) -> SqliteCharacterMemoryRepository {
+    SqliteCharacterMemoryRepository::open(path).expect("store opens")
+}
+
+fn raw_conn(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).expect("raw connection")
+}
+
+fn painter() -> CharacterId {
+    CharacterId::new(PAINTER)
+}
+
+fn healer() -> CharacterId {
+    CharacterId::new(HEALER)
+}
+
+fn card() -> CharacterCard {
+    CharacterCard {
+        schema_version: CARD_SCHEMA_VERSION.to_string(),
+        character_id: painter(),
+        core: CharacterCore {
+            name: "画师".to_string(),
+            species: "human".to_string(),
+            core_identity: "沉默的画师".to_string(),
+            core_personality: vec!["寡言".to_string()],
+            core_principles: vec!["不欠人情".to_string()],
+            role_anchors: vec!["画师".to_string()],
+        },
+        cold_start: None,
+        adaptive_interface: AdaptiveInterface {
+            dynamic_field_declarations: vec!["core.core_personality".to_string()],
+            default_relationship_state: Some("与所有人保持距离".to_string()),
+            default_emotional_state: None,
+            state_ownership: Default::default(),
+        },
+        extensions: Default::default(),
+    }
+}
+
+fn claim(field: &str, before: &str, after: &str, base: &str) -> FieldChangeClaim {
+    FieldChangeClaim {
+        character: painter(),
+        field: field.to_string(),
+        before: before.to_string(),
+        after: after.to_string(),
+        reason: "连续五十轮之后他已经不是作者写下的那个人了。".to_string(),
+        source_turn_ids: vec!["turn_00000001".to_string()],
+        base_card_version: base.to_string(),
+    }
+}
+
+fn table_exists(path: &std::path::Path, table: &str) -> bool {
+    let conn = raw_conn(path);
+    conn.query_row(
+        &format!("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{table}'"),
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .expect("sqlite_master answers")
+        > 0
+}
+
+fn row_count(path: &std::path::Path, table: &str) -> i64 {
+    raw_conn(path)
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .expect("count answers")
+}
+
+// ---------------------------------------------------------------------------
+// Migration
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_schema_carries_a_card_version_table() {
+    assert_eq!(SCHEMA_VERSION, 12, "this phase adds v12");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    open(&db);
+    assert!(table_exists(&db, "card_revisions"));
+}
+
+#[test]
+fn a_v11_database_migrates_forward_and_gains_an_empty_version_table() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    {
+        // A v11 database: the current schema minus the v12 stage, holding
+        // something an upgrade must not lose.
+        let mut repo = open(&db);
+        let scope = CharacterMemoryScope::new(SessionId::new("s1"), painter());
+        repo.force_write(
+            ForceWrite::new(
+                scope,
+                MemoryContent::new("药师替画师挡了一刀", 1),
+                WriteAuthority::ExplicitIntentConfirmed,
+                Vec::new(),
+            ),
+            ForceWriteIdempotencyKey::new("v12-keepme"),
+        )
+        .expect("a pre-existing memory");
+        let conn = raw_conn(&db);
+        conn.execute_batch("DROP TABLE card_revisions; PRAGMA user_version = 11;")
+            .expect("a v11 database is prepared");
+    }
+
+    let repo = open(&db); // opens, migrating 11 -> 12
+    let conn = raw_conn(&db);
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 12, "debt-2 phase 8 moved the head to v12");
+    assert_eq!(
+        row_count(&db, "card_revisions"),
+        0,
+        "an upgrade must not seed a card version nobody authored: a v0 row would \
+         invent a baseline and stamp it with a time nobody chose"
+    );
+    // And the v11 data is still there.
+    let scope = CharacterMemoryScope::new(SessionId::new("s1"), painter());
+    let memories = repo.memories_for(&scope).expect("reads");
+    assert_eq!(memories.len(), 1, "a migration must not drop what v11 held");
+    let revisions = repo
+        .revision_history(&memories[0].id)
+        .expect("the head revision reads back");
+    assert!(
+        revisions
+            .iter()
+            .any(|r| r.content.body.contains("挡了一刀")),
+        "a migration that rebuilt the file would lose the character's memory"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Survival
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_version_chain_survives_a_restart() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let version;
+    {
+        let repo = open(&db);
+        repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+            .expect("v0 stored");
+        version = repo
+            .apply_card_claim(
+                &claim(
+                    "core.core_personality",
+                    "寡言",
+                    "寡言; 记仇",
+                    &card_content_hash(&card()),
+                ),
+                2_000,
+            )
+            .expect("claim applies")
+            .content_hash;
+    }
+
+    let reopened = open(&db);
+    let history = reopened
+        .load_card_revisions(&painter())
+        .expect("history reads back");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].version, 0);
+    assert_eq!(history[1].version, 1);
+    assert_eq!(history[1].parent, Some(0));
+    assert_eq!(history[1].content_hash, version);
+    assert_eq!(history[1].card.core.core_personality, vec!["寡言", "记仇"]);
+    assert_eq!(history[1].reason, claim("a", "b", "c", "d").reason);
+    assert_eq!(history[1].source_turn_ids, vec!["turn_00000001"]);
+    assert_eq!(history[1].recorded_at, 2_000);
+}
+
+#[test]
+fn a_stored_version_round_trips_its_diff_and_its_whole_card() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+    repo.apply_card_claim(
+        &claim(
+            "core.core_personality",
+            "寡言",
+            "寡言; 记仇",
+            &card_content_hash(&card()),
+        ),
+        2_000,
+    )
+    .expect("applies");
+
+    let history = repo.load_card_revisions(&painter()).expect("reads");
+    let v1 = &history[1];
+    assert_eq!(v1.diff.len(), 1);
+    assert_eq!(
+        v1.diff[0],
+        CardFieldDiff {
+            field: "core.core_personality".to_string(),
+            before: Some("寡言".to_string()),
+            after: Some("寡言; 记仇".to_string()),
+        }
+    );
+    // The whole card survives, not just the field: a rollback restores content,
+    // and content is the card.
+    assert_eq!(v1.card, {
+        let mut expected = card();
+        expected.core.core_personality = vec!["寡言".to_string(), "记仇".to_string()];
+        expected
+    });
+    assert_eq!(v1.content_hash, card_content_hash(&v1.card));
+}
+
+#[test]
+fn a_version_with_no_diff_and_no_turns_still_round_trips() {
+    // v0 and a rollback are both versions with nothing to diff against or cite.
+    // A schema that made those columns mandatory would push both towards
+    // writing a placeholder that reads as a real change.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+    repo.apply_card_claim(
+        &claim(
+            "core.core_personality",
+            "寡言",
+            "寡言; 记仇",
+            &card_content_hash(&card()),
+        ),
+        2_000,
+    )
+    .expect("applies");
+    repo.rollback_card(&painter(), 0, "", 3_000)
+        .expect("rollback");
+
+    let history = repo.load_card_revisions(&painter()).expect("reads");
+    assert_eq!(history.len(), 3);
+    assert!(history[0].diff.is_empty());
+    assert!(history[0].source_turn_ids.is_empty());
+    assert!(history[2].source_turn_ids.is_empty());
+    assert_eq!(history[2].version, 2);
+    assert_eq!(history[2].parent, Some(1));
+    assert_eq!(history[2].card, card(), "back to the authored content");
+}
+
+// ---------------------------------------------------------------------------
+// The store hands out version numbers, not the caller
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_version_number_is_the_stores_to_hand_out() {
+    // A caller that chose its own version could write two versions claiming the
+    // same number, and the chain's ordering — which is the only thing that says
+    // which version replaced which — would become a claim rather than a fact.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+
+    // A hand-built revision claiming a version that is taken is refused.
+    let mut clash = CardRevision::baseline(painter(), card(), 1_500);
+    clash.version = 0;
+    let e = repo
+        .insert_card_revision(&clash)
+        .expect_err("two versions cannot claim one number");
+    assert!(
+        e.contains("card_revisions"),
+        "the store says what failed: {e}"
+    );
+
+    // And the chain is untouched: the refused write left no trace.
+    let history = repo.load_card_revisions(&painter()).expect("reads");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].recorded_at, 1_000);
+}
+
+#[test]
+fn a_parent_that_is_not_the_previous_version_is_refused() {
+    // A chain is a line. A version whose parent is some earlier version would
+    // be a second line, and "which version is current" would stop being
+    // answerable from the data.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+    repo.apply_card_claim(
+        &claim(
+            "core.core_personality",
+            "寡言",
+            "寡言; 记仇",
+            &card_content_hash(&card()),
+        ),
+        2_000,
+    )
+    .expect("applies");
+
+    // Version 2 whose parent is 0 — a fork.
+    let mut forked = CardRevision::baseline(painter(), card(), 3_000);
+    forked.version = 2;
+    forked.parent = Some(0);
+    forked.content_hash = format!("{}:forked", CARD_SCHEMA_VERSION);
+    let e = repo
+        .insert_card_revision(&forked)
+        .expect_err("a chain is a line, not a tree");
+    assert!(!e.is_empty());
+    assert_eq!(
+        repo.load_card_revisions(&painter()).expect("reads").len(),
+        2
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Isolation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn two_characters_keep_separate_chains_across_a_restart() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    {
+        let repo = open(&db);
+        repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+            .expect("v0");
+        let mut healer_card = card();
+        healer_card.character_id = healer();
+        healer_card.core.name = "药师".to_string();
+        repo.insert_card_revision(&CardRevision::baseline(healer(), healer_card, 1_000))
+            .expect("v0");
+        repo.apply_card_claim(
+            &claim(
+                "core.core_personality",
+                "寡言",
+                "寡言; 记仇",
+                &card_content_hash(&card()),
+            ),
+            2_000,
+        )
+        .expect("applies");
+    }
+
+    let reopened = open(&db);
+    assert_eq!(
+        reopened
+            .load_card_revisions(&painter())
+            .expect("reads")
+            .len(),
+        2
+    );
+    let healer_history = reopened.load_card_revisions(&healer()).expect("reads");
+    assert_eq!(
+        healer_history.len(),
+        1,
+        "the apothecary's chain did not gain the painter's version"
+    );
+    assert_eq!(healer_history[0].card.core.name, "药师");
+}
+
+#[test]
+fn a_character_with_no_chain_reads_as_none_rather_than_as_an_empty_card() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    assert!(repo
+        .load_card_revisions(&painter())
+        .expect("reads")
+        .is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Rollback through the store
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_rollback_through_the_store_appends_and_keeps_every_version() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+    for (after, at) in [("寡言; 记仇", 2_000i64), ("寡言; 记仇; 怕人", 3_000)] {
+        let head = repo.load_card_revisions(&painter()).expect("reads").pop();
+        let head = head.expect("a head");
+        repo.apply_card_claim(
+            &claim(
+                "core.core_personality",
+                &card_field_value(&head.card, "core.core_personality").expect("readable"),
+                after,
+                &head.content_hash,
+            ),
+            at,
+        )
+        .expect("applies");
+    }
+
+    let rolled = repo
+        .rollback_card(&painter(), 1, "改得太快", 4_000)
+        .expect("rollback appends");
+    assert_eq!(rolled.version, 3);
+
+    let history = repo.load_card_revisions(&painter()).expect("reads");
+    assert_eq!(
+        history.iter().map(|r| r.version).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3],
+        "a rollback removes nothing: the history is the point"
+    );
+    assert_eq!(history[3].card, history[1].card);
+    assert_eq!(history[3].diff.len(), 1);
+}
+
+#[test]
+fn a_rollback_reaches_the_caller_as_a_refusal_not_as_a_store_failure() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+
+    let e = repo
+        .rollback_card(&painter(), 0, "", 2_000)
+        .expect_err("rolling back to the version in force changes nothing");
+    // The message is the refusal's, so a reader can tell "you asked for a
+    // no-op" from "the database is broken".
+    assert!(e.contains("already reads the proposed value"), "{e}");
+    assert_eq!(
+        repo.load_card_revisions(&painter()).expect("reads").len(),
+        1
+    );
+}
+
+#[test]
+fn a_refused_claim_reaches_the_caller_as_a_refusal_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+
+    let e = repo
+        .apply_card_claim(
+            &claim(
+                "core.core_principles",
+                "不欠人情",
+                "不欠人情; 敢赌命",
+                &card_content_hash(&card()),
+            ),
+            2_000,
+        )
+        .expect_err("the card never declared this field mutable");
+    assert!(e.contains("declared"), "{e}");
+    assert_eq!(
+        repo.load_card_revisions(&painter()).expect("reads").len(),
+        1,
+        "a refused claim leaves no version behind"
+    );
+}
+
+#[test]
+fn a_history_error_survives_the_round_trip_as_a_refusal() {
+    // The store's message is the refusal's message, so a caller that renders it
+    // can name the rule. This asserts the seam: `HistoryError::Store` is what a
+    // store failure looks like from the outside, and it is not `Refused`.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    let e = dio_core::card_revision::head_of(&repo, &painter()).expect_err("no chain yet");
+    assert!(matches!(e, HistoryError::UnknownCharacter { .. }), "{e:?}");
+    assert!(e.to_string().contains(PAINTER));
+}
+
+// ---------------------------------------------------------------------------
+// The same claim twice
+// ---------------------------------------------------------------------------
+
+#[test]
+fn re_applying_an_identical_claim_is_refused_rather_than_duplicated() {
+    // The second claim's `before` no longer holds, because the first one moved
+    // the field. Applying it again would append a version that says nothing
+    // changed twice over.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+    let base = card_content_hash(&card());
+    let c = claim("core.core_personality", "寡言", "寡言; 记仇", &base);
+    repo.apply_card_claim(&c, 2_000).expect("first applies");
+
+    let e = repo
+        .apply_card_claim(&c, 3_000)
+        .expect_err("the field no longer reads what it claims");
+    // The base version is checked before the field value, and both refuse: the
+    // claim was computed against a head that is no longer current, and the
+    // field no longer reads what it says.
+    assert!(
+        e.contains("no longer current") || e.contains("no longer reads"),
+        "{e}"
+    );
+    assert_eq!(
+        repo.load_card_revisions(&painter()).expect("reads").len(),
+        2
+    );
+}
+
+#[test]
+fn a_claim_whose_field_is_a_relationship_never_reaches_the_table() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    let mut mutable = card();
+    mutable
+        .adaptive_interface
+        .dynamic_field_declarations
+        .push("adaptive.default_relationship_state".to_string());
+    repo.insert_card_revision(&CardRevision::baseline(painter(), mutable.clone(), 1_000))
+        .expect("v0");
+
+    let mut c = claim(
+        "adaptive.default_relationship_state",
+        "与所有人保持距离",
+        "只信任药师",
+        &card_content_hash(&mutable),
+    );
+    c.base_card_version = card_content_hash(&mutable);
+    let e = repo
+        .apply_card_claim(&c, 2_000)
+        .expect_err("a feeling belongs to the character, not to the card");
+    assert!(e.contains("own Chat LLM"), "{e}");
+    assert_eq!(
+        repo.load_card_revisions(&painter()).expect("reads").len(),
+        1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A store that re-applies what the mechanism already decided
+// ---------------------------------------------------------------------------
+
+/// The apply path must not trust that the version it produced is the one the
+/// caller gets back, and must not record a version the mechanism did not decide
+/// on. Asserted by driving the pure function and the store against each other.
+#[test]
+fn the_store_applies_exactly_what_the_mechanism_decided() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    let v0 = CardRevision::baseline(painter(), card(), 1_000);
+    repo.insert_card_revision(&v0).expect("v0");
+
+    let c = claim(
+        "core.core_personality",
+        "寡言",
+        "寡言; 记仇",
+        &v0.content_hash,
+    );
+    let from_store = repo.apply_card_claim(&c, 2_000).expect("applies");
+    let from_pure = apply_claim(
+        &repo.load_card_revisions(&painter()).expect("reads"),
+        &c,
+        2_000,
+    );
+    // The pure function asked *after* the write sees the new head and refuses,
+    // which is itself the proof that the store really wrote what it returned.
+    assert!(
+        from_pure.is_err(),
+        "the head moved, so a re-apply must fail"
+    );
+    assert_eq!(from_store.content_hash, {
+        let mut expected = card();
+        expected.core.core_personality = vec!["寡言".to_string(), "记仇".to_string()];
+        card_content_hash(&expected)
+    });
+
+    // And a rollback planned by hand matches what the store appends.
+    let planned = plan_rollback(
+        &repo.load_card_revisions(&painter()).expect("reads"),
+        &painter(),
+        0,
+        "回到最初",
+        3_000,
+    )
+    .expect("a rollback is plannable");
+    let appended = repo
+        .rollback_card(&painter(), 0, "回到最初", 3_000)
+        .expect("appends");
+    assert_eq!(appended.content_hash, planned.content_hash);
+    assert_eq!(appended.version, planned.version);
+    assert_eq!(appended.reason, planned.reason);
+    assert_eq!(appended.diff, planned.diff);
+}

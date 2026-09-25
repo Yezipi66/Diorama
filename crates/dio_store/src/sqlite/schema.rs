@@ -14,8 +14,9 @@ use super::StoreError;
 /// `8` = additive marked memories plus state history,
 /// `9` = additive map states plus pending map changes,
 /// `10` = additive directed character relationships (debt-2 phase 5),
-/// `11` = additive per-character-per-field divergence counters (debt-2 phase 6).
-pub const SCHEMA_VERSION: i64 = 11;
+/// `11` = additive per-character-per-field divergence counters (debt-2 phase 6),
+/// `12` = additive character-card revision chain (debt-2 phase 8).
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -423,6 +424,38 @@ CREATE TABLE divergence_counters (
 CREATE INDEX idx_divergence_scope ON divergence_counters(session, character);
 ";
 
+/// v12 — 角色卡版本链（debt-2 阶段八）。
+///
+/// 一行是某个角色某一张卡的一个版本。`version` 从 0 开始，`parent` 指向它替换掉
+/// 的那个版本（0 号没有 parent）。**没有分支、没有合并**：一条链就是一条线，新的
+/// 版本的 parent 永远是当前 head，所以「现在哪个版本生效」是一个可以从数据本身
+/// 回答的问题（version 最大者），而不是旁边一个可能和内容矛盾的标记。
+///
+/// `card_json` 存整张卡而不只是 diff 字段：回退要恢复的是内容，而内容就是这张卡。
+/// 存 diff 的话，回退就得先把从 v0 到 v_target 的所有 diff 依次重放一遍——那既是
+/// 一次重写，也会在任何一个 diff 丢失时静默地产生一张拼不回来的卡。
+///
+/// `recorded_at` 是 epoch 毫秒，和 `state_history.changed_at`、`divergence_counters.
+/// updated_at` 同一套约定。
+///
+/// ⚠ `PRIMARY KEY (character, version)` 不是装饰：它让「两个版本抢同一个号」在存储
+/// 层就不可能，而不是靠每个调用方记得自己查一下 head。
+const SCHEMA_V12: &str = "\
+CREATE TABLE card_revisions (
+    character  TEXT NOT NULL,
+    version    INTEGER NOT NULL,
+    parent     INTEGER,
+    content_hash TEXT NOT NULL,
+    card_json  TEXT NOT NULL,
+    diff_json  TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    source_turns_json TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (character, version)
+) STRICT;
+CREATE INDEX idx_card_revisions_character ON card_revisions(character, version);
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -498,6 +531,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 11 {
                         tx.execute_batch(SCHEMA_V11)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 12 {
+                        tx.execute_batch(SCHEMA_V12)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

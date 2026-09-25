@@ -70,8 +70,12 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         repo.save_relationship(&session(), &painter(), &healer(), "过命交情")
             .unwrap();
         let conn = raw_conn(&path);
+        // Both stages after v10 are dropped, not just this phase's: the point
+        // is a database that genuinely predates v11, and leaving v12's table in
+        // place would make the v12 stage fail on a table that already exists.
         conn.execute_batch(
-            "DROP TABLE divergence_counters; \
+            "DROP TABLE card_revisions; \
+             DROP TABLE divergence_counters; \
              PRAGMA user_version = 10;",
         )
         .unwrap();
@@ -83,7 +87,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 11, "debt-2 phase 6 moved the head to v11");
+    assert_eq!(version, 12, "debt-2 phase 8 moved the head to v12");
 
     let counters: i64 = conn
         .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))

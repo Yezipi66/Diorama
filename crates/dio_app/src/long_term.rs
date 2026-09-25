@@ -47,7 +47,7 @@
 //! half is testable with no model at all — and the part that is not implemented
 //! yet (applying the result) has nothing to get wrong.
 
-use dio_core::character_card::{CharacterCard, CARD_SCHEMA_VERSION};
+use dio_core::character_card::CharacterCard;
 use dio_core::memory::{ActiveMemoryHeadSource, CharacterMemoryScope};
 use dio_core::scope::{CharacterState, DirectedRelationship};
 use dio_core::session::{CharacterId, SessionId};
@@ -680,90 +680,15 @@ fn check(
     Ok(())
 }
 
-/// Fields a relationship lives in, however they are spelled.
-///
-/// A prefix test rather than an exact list, because the point is that a
-/// misspelling or a new spelling of a relationship field is still refused.
-/// A field the card did not declare would be refused anyway; this makes the
-/// refusal say *why*.
-#[must_use]
-pub fn is_relationship_field(field: &str) -> bool {
-    let lower = field.to_ascii_lowercase();
-    lower.contains("relationship") || lower.contains("relation")
-}
-
-/// Identity fields: locked because a character who stops being themselves is
-/// a different character, not an evolved one.
-#[must_use]
-pub fn is_identity_field(field: &str) -> bool {
-    matches!(
-        field,
-        "core.name" | "core.species" | "core.core_identity" | "schema_version" | "character_id"
-    ) || field.starts_with("cold_start")
-        || field.starts_with("extensions")
-}
-
-/// Whether the card itself declared `field` mutable.
-#[must_use]
-pub fn declares_mutable(card: &CharacterCard, field: &str) -> bool {
-    card.adaptive_interface
-        .dynamic_field_declarations
-        .iter()
-        .any(|declared| declared == field)
-}
-
-/// The card's current value for a field, rendered the way a candidate must
-/// quote it.
-///
-/// `None` for a field the card schema has no slot for. That is deliberately not
-/// a synthesized empty string: a candidate compared against an invented
-/// baseline is a candidate about nothing.
-#[must_use]
-pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
-    match field {
-        "core.name" => Some(card.core.name.clone()),
-        "core.species" => Some(card.core.species.clone()),
-        "core.core_identity" => Some(card.core.core_identity.clone()),
-        "core.core_personality" => Some(card.core.core_personality.join("; ")),
-        "core.core_principles" => Some(card.core.core_principles.join("; ")),
-        "core.role_anchors" => Some(card.core.role_anchors.join("; ")),
-        "adaptive.default_relationship_state" => {
-            card.adaptive_interface.default_relationship_state.clone()
-        }
-        "adaptive.default_emotional_state" => {
-            card.adaptive_interface.default_emotional_state.clone()
-        }
-        _ => None,
-    }
-}
-
-/// A stable version identity for a card: its schema plus a content hash.
-///
-/// # Not a revision chain
-///
-/// A version ledger with parents, diffs, and rollback is phase 8. This is the
-/// identity a phase-7 candidate is pinned to: two cards with the same
-/// serialized content have the same version, and any edit to any field changes
-/// it. FNV-1a rather than a cryptographic digest because the job here is
-/// "did anything change", and the workspace deliberately carries no hashing
-/// dependency.
-#[must_use]
-pub fn card_version_of(card: &CharacterCard) -> String {
-    let serialized = serde_json::to_string(card).unwrap_or_default();
-    format!(
-        "{CARD_SCHEMA_VERSION}:{:016x}",
-        fnv1a64(serialized.as_bytes())
-    )
-}
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
+// ⭐ The field vocabulary is not defined here. Phase 8 introduced a version chain
+// that has to *write* the same fields this module *reads* and validates, and two
+// definitions of "how is a field spelled" is two definitions that will drift. So
+// these are the core functions, re-exported under the names this module's callers
+// already use: `dio_core::card_field` owns the vocabulary, and both sides call it.
+pub use dio_core::card_field::{
+    card_content_hash as card_version_of, card_field_value, declares_mutable, is_identity_field,
+    is_relationship_field,
+};
 
 // ---------------------------------------------------------------------------
 // Gathering
@@ -795,7 +720,10 @@ pub fn gather_context(
 ) -> Result<LongTermContext, String> {
     let character =
         CharacterId::try_new(&request.character).map_err(|e| format!("bad character id: {e}"))?;
-    let card = library
+    // The authoring file is read first, and a character with no card at all is
+    // still an error: without a baseline there is nothing to compare, and
+    // "nothing to change" from a missing baseline is not a conclusion.
+    let authored = library
         .get(&character)
         .map(|loaded| loaded.card.clone())
         .ok_or_else(|| {
@@ -804,6 +732,17 @@ pub fn gather_context(
                  baseline it is comparing against"
             )
         })?;
+
+    // ⭐ The baseline is the *head of the version chain* when there is one.
+    //
+    // Phase 8 made a card evolve at runtime without touching the authoring
+    // file, so an evaluation that read the file would compare against a version
+    // that is no longer in force — and every candidate it produced would be
+    // refused as stale, against a baseline the character has already moved past.
+    // Reading the head is also what keeps the two rules in step: `card_version`
+    // is the head's content hash, which is the same string a claim gets pinned
+    // to and the same string the handover re-reads.
+    let card = dio_core::card_revision::current_card(repo, &character, &authored);
 
     let session = SessionId::new(request.session_id.clone());
     let state = read_state(repo, &session, &character);
@@ -1002,6 +941,10 @@ fn render_list(empty: &str, items: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The version a card declares. The library only names the card type now —
+    // the field *vocabulary* moved to `dio_core::card_field` — but a card is
+    // still written in this schema, and these tests build one.
+    use dio_core::character_card::CARD_SCHEMA_VERSION;
 
     #[test]
     fn a_card_version_changes_when_any_field_changes() {

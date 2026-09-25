@@ -57,6 +57,7 @@ use std::fmt;
 use dio_core::session::CharacterId;
 
 pub mod bg_jobs;
+pub mod card_apply;
 pub mod cards;
 pub mod chat;
 pub mod chat_tools;

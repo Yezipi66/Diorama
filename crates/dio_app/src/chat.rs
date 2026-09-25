@@ -1843,24 +1843,38 @@ where
                     crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                         writeln!(out, "…世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
                     }
-                    // ⭐ debt-2 phase 7: a long-term evaluation finished.
-                    // Reported, never applied: turning a candidate into a card
-                    // version is phase 8, and the accepted list is only
-                    // meaningful next to the card version it was checked
-                    // against.
+                    // ⭐ debt-2 phases 7 and 8: a long-term evaluation finished
+                    // and its accepted candidates were applied. The chat loop
+                    // reports which version the card reached; it decides
+                    // nothing, and holds no card.
                     crate::bg_jobs::BgJobOutcome::LongTermEvaluated {
                         character,
                         evaluation,
+                        applied,
                         ..
                     } => {
-                        if evaluation.proposed_change() {
-                            writeln!(
-                                out,
-                                "…{} 的长期模型可能已变（{} 项候选，待校验后生效）",
-                                character,
-                                evaluation.accepted.len()
-                            )
-                            .map_err(io_failed)?;
+                        match applied {
+                            Some(applied) => {
+                                writeln!(out, "…{}", applied.summary()).map_err(io_failed)?;
+                                for refused in &applied.refused {
+                                    writeln!(
+                                        out,
+                                        "…一项已通过校验的长期变更未被应用（{}）：{}",
+                                        refused.field, refused.reason
+                                    )
+                                    .map_err(io_failed)?;
+                                }
+                            }
+                            None if evaluation.proposed_change() => {
+                                writeln!(
+                                    out,
+                                    "…{} 的长期变更候选均未生效（{} 项）",
+                                    character,
+                                    evaluation.accepted.len()
+                                )
+                                .map_err(io_failed)?;
+                            }
+                            None => {}
                         }
                         for rejected in &evaluation.rejected {
                             writeln!(
@@ -2797,18 +2811,24 @@ where
                         crate::bg_jobs::BgJobOutcome::LongTermEvaluated {
                             character,
                             evaluation,
+                            applied,
                             ..
-                        } => {
-                            if evaluation.proposed_change() {
+                        } => match applied {
+                            Some(applied) => {
+                                writeln!(out, "…{}（尾扫）", applied.summary())
+                                    .map_err(io_failed)?;
+                            }
+                            None if evaluation.proposed_change() => {
                                 writeln!(
                                     out,
-                                    "…{} 的长期模型可能已变（{} 项候选，待校验后生效）（尾扫）",
+                                    "…{} 的长期变更候选均未生效（{} 项）（尾扫）",
                                     character,
                                     evaluation.accepted.len()
                                 )
                                 .map_err(io_failed)?;
                             }
-                        }
+                            None => {}
+                        },
                         crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
                             writeln!(out, "…长期评估失败（将重试）（尾扫）: {error}")
                                 .map_err(io_failed)?;
