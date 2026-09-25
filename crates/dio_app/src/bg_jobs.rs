@@ -54,6 +54,8 @@ pub enum BgJobOutcome {
     /// A write_llm pass finished. `Declined`/`NotDue` are successes — see the
     /// module docs for why they must not be retried by the queue.
     WriteDone {
+        /// Persistent queue identity for correlation and exact barriers.
+        job_id: String,
         /// Whose memory the pass ran for.
         character: CharacterId,
         /// What the pass found.
@@ -61,6 +63,8 @@ pub enum BgJobOutcome {
     },
     /// A write_llm pass hit a store error; the queue will retry it.
     WriteTrouble {
+        /// Persistent queue identity for correlation and exact barriers.
+        job_id: String,
         /// Whose memory the pass was for.
         character: CharacterId,
         /// User-safe description of the store trouble.
@@ -68,11 +72,15 @@ pub enum BgJobOutcome {
     },
     /// A state_llm pass proposed changes (possibly none).
     StateEvaluated {
+        /// Persistent queue identity for correlation and exact barriers.
+        job_id: String,
         /// Confirmed changes, ready to apply to the kernel.
         changes: Vec<StateChange>,
     },
     /// A state_llm pass failed; the queue will retry it.
     StateTrouble {
+        /// Persistent queue identity for correlation and exact barriers.
+        job_id: String,
         /// User-safe description of the failure.
         error: String,
     },
@@ -198,6 +206,28 @@ impl BgJobRunner {
         self.result_rx.recv_timeout(timeout)
     }
 
+    /// Wait for exactly one state-settlement job, ignoring unrelated write
+    /// outcomes. A failed state job keeps its queue identity and is surfaced;
+    /// callers must not proceed to state-dependent selection on that outcome.
+    pub fn wait_for_job(
+        &self,
+        job_id: &str,
+        timeout: Duration,
+    ) -> Result<BgJobOutcome, std::sync::mpsc::RecvTimeoutError> {
+        loop {
+            let outcome = self.result_rx.recv_timeout(timeout)?;
+            let matches = match &outcome {
+                BgJobOutcome::WriteDone { job_id: id, .. }
+                | BgJobOutcome::WriteTrouble { job_id: id, .. }
+                | BgJobOutcome::StateEvaluated { job_id: id, .. }
+                | BgJobOutcome::StateTrouble { job_id: id, .. } => id == job_id,
+            };
+            if matches {
+                return Ok(outcome);
+            }
+        }
+    }
+
     /// Take every outcome that has arrived so far, without blocking.
     pub fn drain(&self) -> Vec<BgJobOutcome> {
         let mut out = Vec::new();
@@ -260,19 +290,19 @@ fn handle_write<X: WriteModel>(
 ) -> Handled {
     let session = match job.payload.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s,
-        None => return Err(trouble_no_retry("missing session_id in job payload")),
+        None => return Err(trouble_no_retry(job, "missing session_id in job payload")),
     };
     let character = match job.payload.get("character_id").and_then(|v| v.as_str()) {
         Some(c) => match CharacterId::try_new(c) {
             Ok(id) => id,
-            Err(e) => return Err(trouble_no_retry(&format!("bad character_id: {e}"))),
+            Err(e) => return Err(trouble_no_retry(job, &format!("bad character_id: {e}"))),
         },
-        None => return Err(trouble_no_retry("missing character_id in job payload")),
+        None => return Err(trouble_no_retry(job, "missing character_id in job payload")),
     };
     let card: Option<CharacterCard> = match job.payload.get("card") {
         Some(v) => match serde_json::from_value(v.clone()) {
             Ok(c) => Some(c),
-            Err(e) => return Err(trouble_no_retry(&format!("bad card: {e}"))),
+            Err(e) => return Err(trouble_no_retry(job, &format!("bad card: {e}"))),
         },
         None => None,
     };
@@ -336,9 +366,14 @@ fn handle_write<X: WriteModel>(
             let _ = repo.mark_consumed(&mark_ids);
         }
         match result {
-            Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
+            Ok(result) => Ok(BgJobOutcome::WriteDone {
+                job_id: job.id.clone(),
+                character,
+                result,
+            }),
             Err(e) => Err((
                 BgJobOutcome::WriteTrouble {
+                    job_id: job.id.clone(),
                     character,
                     error: e.to_string(),
                 },
@@ -360,9 +395,14 @@ fn handle_write<X: WriteModel>(
             let _ = repo.mark_consumed(&mark_ids);
         }
         match result {
-            Ok(result) => Ok(BgJobOutcome::WriteDone { character, result }),
+            Ok(result) => Ok(BgJobOutcome::WriteDone {
+                job_id: job.id.clone(),
+                character,
+                result,
+            }),
             Err(e) => Err((
                 BgJobOutcome::WriteTrouble {
+                    job_id: job.id.clone(),
                     character,
                     error: e.to_string(),
                 },
@@ -376,10 +416,11 @@ fn handle_write<X: WriteModel>(
 /// it through the trouble channel (visible, not silent) and let the queue
 /// retry it — parse failures are instant (no LLM call), so retrying until a
 /// code fix lands costs nothing.
-fn trouble_no_retry(why: &str) -> (BgJobOutcome, String) {
+fn trouble_no_retry(job: &Job, why: &str) -> (BgJobOutcome, String) {
     let why = why.to_owned();
     (
         BgJobOutcome::WriteTrouble {
+            job_id: job.id.clone(),
             character: CharacterId::new("char_00000000"),
             error: why.clone(),
         },
@@ -404,6 +445,7 @@ fn handle_state(
         None => {
             return Err((
                 BgJobOutcome::StateTrouble {
+                    job_id: job.id.clone(),
                     error: "missing session_id".into(),
                 },
                 "missing session_id in job payload".into(),
@@ -417,6 +459,7 @@ fn handle_state(
                 Err(e) => {
                     return Err((
                         BgJobOutcome::StateTrouble {
+                            job_id: job.id.clone(),
                             error: format!("bad characters: {e}"),
                         },
                         format!("bad characters payload: {e}"),
@@ -426,6 +469,7 @@ fn handle_state(
             None => {
                 return Err((
                     BgJobOutcome::StateTrouble {
+                        job_id: job.id.clone(),
                         error: "missing characters".into(),
                     },
                     "missing characters in job payload".into(),
@@ -447,6 +491,7 @@ fn handle_state(
                 Err(e) => {
                     return Err((
                         BgJobOutcome::StateTrouble {
+                            job_id: job.id.clone(),
                             error: format!("cannot read turns: {e}"),
                         },
                         format!("cannot read turns: {e}"),
@@ -459,6 +504,7 @@ fn handle_state(
 
     if visible.is_empty() {
         return Ok(BgJobOutcome::StateEvaluated {
+            job_id: job.id.clone(),
             changes: Vec::new(),
         });
     }
@@ -518,10 +564,14 @@ fn handle_state(
                 .into_iter()
                 .filter(|c| state_llm.confirm_state_change(c).unwrap_or(false))
                 .collect();
-            Ok(BgJobOutcome::StateEvaluated { changes: confirmed })
+            Ok(BgJobOutcome::StateEvaluated {
+                job_id: job.id.clone(),
+                changes: confirmed,
+            })
         }
         Err(e) => Err((
             BgJobOutcome::StateTrouble {
+                job_id: job.id.clone(),
                 error: e.to_string(),
             },
             e.to_string(),

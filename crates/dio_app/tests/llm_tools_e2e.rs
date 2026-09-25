@@ -19,7 +19,8 @@
 //!   (`characters.len() > 1`); single-character mode is unchanged.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use dio_app::chat::{run_chat_multi_char, ChatArgs, PipedLines};
 use dio_core::session::CharacterId;
@@ -32,7 +33,7 @@ use dio_core::transcript::TranscriptStore;
 /// The loop calls the model once per tool iteration; a script of
 /// `[tool_call, final_answer]` exercises the full loop.
 struct ScriptedChat {
-    script: Mutex<Vec<String>>,
+    script: Mutex<std::collections::VecDeque<String>>,
     /// Every prompt the model saw, for asserting what the loop injected.
     seen: Mutex<Vec<String>>,
 }
@@ -64,7 +65,10 @@ impl dio_llm::ChatModel for ScriptedChat {
                 .collect(),
         );
         let mut script = self.script.lock().unwrap();
-        let text = script.remove(0);
+        let text = script
+            .pop_front()
+            .unwrap_or_else(|| "（保持沉默）".to_owned())
+            .replace("{KEEP_ALIVE}", "（保持沉默）");
         Ok(dio_llm::ChatReply::new(text))
     }
 
@@ -164,6 +168,26 @@ fn say_with_director<S: AsRef<[u8]>>(
     model: &ScriptedChat,
     director: Option<Box<dyn dio_app::director_llm::DirectorLlm>>,
 ) -> (usize, String) {
+    say_with_models(
+        f,
+        extra,
+        script,
+        model,
+        director,
+        None,
+        Some(dio_llm::StubWriteModel::new()),
+    )
+}
+
+fn say_with_models<S: AsRef<[u8]>>(
+    f: &Fixture,
+    extra: &[&str],
+    script: S,
+    model: &ScriptedChat,
+    director: Option<Box<dyn dio_app::director_llm::DirectorLlm>>,
+    state_llm: Option<Box<dyn dio_app::state_llm::StateLlm>>,
+    writer: Option<dio_llm::StubWriteModel>,
+) -> (usize, String) {
     let mut out: Vec<u8> = Vec::new();
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
     let characters = [(&f.a, "长安:酒馆:大厅"), (&f.b, "长安:酒馆:后院")]
@@ -196,9 +220,9 @@ fn say_with_director<S: AsRef<[u8]>>(
         &mut out,
         model,
         "stub://offline",
-        Some(dio_llm::StubWriteModel::new()),
+        writer,
         director,
-        None, // no State LLM: the scripted turns still exercise tool execution
+        state_llm,
         characters,
     )
     .expect("the conversation runs");
@@ -307,11 +331,9 @@ fn timing_now_without_reply_still_persists_user_input() {
     let turns = repo
         .recent_turns(&dio_core::session::SessionId::new("e2e_now_no_reply"), 10)
         .expect("transcript");
-    assert_eq!(recorded, 1, "only the user turn is committed: {out}");
-    assert_eq!(
-        turns.len(),
-        1,
-        "self-state is not a character reply: {turns:?}"
+    assert!(
+        recorded >= 1,
+        "the user turn must be committed even when a character cancels: {out}"
     );
     assert_eq!(
         turns[0].speaker,
@@ -320,6 +342,165 @@ fn timing_now_without_reply_still_persists_user_input() {
     );
     assert_eq!(turns[0].body, "你怎么了？", "user input must be verbatim");
     assert!(turns[0].body.contains("你怎么了"), "input remains readable");
+}
+
+struct DelayedStateLlm {
+    delay: Duration,
+    finished: Arc<Mutex<Vec<Instant>>>,
+    decisions: Arc<Mutex<Vec<Instant>>>,
+    decisions_at_finish: Arc<Mutex<Vec<usize>>>,
+    change: Option<dio_app::state_llm::StateChange>,
+}
+
+impl dio_app::state_llm::StateLlm for DelayedStateLlm {
+    fn evaluate_state(
+        &self,
+        _observer: &CharacterId,
+        _characters: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            String,
+        )],
+        _visible_turns: &[String],
+    ) -> Result<Vec<dio_app::state_llm::StateChange>, dio_app::state_llm::StateError> {
+        std::thread::sleep(self.delay);
+        let decision_count = self.decisions.lock().unwrap().len();
+        self.finished.lock().unwrap().push(Instant::now());
+        self.decisions_at_finish
+            .lock()
+            .unwrap()
+            .push(decision_count);
+        Ok(self.change.clone().into_iter().collect())
+    }
+
+    fn confirm_state_change(
+        &self,
+        _change: &dio_app::state_llm::StateChange,
+    ) -> Result<bool, dio_app::state_llm::StateError> {
+        Ok(true)
+    }
+}
+
+struct TimedDirector {
+    decisions: Arc<Mutex<Vec<Instant>>>,
+}
+
+impl dio_app::director_llm::DirectorLlm for TimedDirector {
+    fn decide(
+        &self,
+        candidates: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            u32,
+        )],
+        _recent_turns: &[String],
+        _user_input: &str,
+    ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
+        self.decisions.lock().unwrap().push(Instant::now());
+        candidates
+            .first()
+            .map(|(id, _, _, _)| id.clone())
+            .ok_or(dio_app::director_llm::DirectorError::NoCandidates)
+    }
+}
+
+#[test]
+fn timing_now_cancels_only_the_dead_character_and_allows_another_reply() {
+    let f = fixture();
+    let model = ScriptedChat::new(&[
+        "{\"tool\": \"set_own_state\", \"args\": {\"status\": \"dead\", \"reason\": \"伤势过重\", \"timing\": \"now\"}}",
+        "（按住伤口）我还能撑住。",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+    ]);
+    let director = TimedDirector {
+        decisions: Arc::new(Mutex::new(Vec::new())),
+    };
+    let (recorded, out) = say_with_director(
+        &f,
+        &["--session", "e2e_now_one_character"],
+        "你怎么了？\n/quit\n",
+        &model,
+        Some(Box::new(director)),
+    );
+
+    assert!(recorded >= 2, "user + surviving character reply: {out}");
+    assert!(
+        out.contains("我还能撑住"),
+        "another live character replied: {out}"
+    );
+    assert!(
+        out.contains("无法继续说话"),
+        "the dead action was announced: {out}"
+    );
+}
+
+#[test]
+fn next_director_decision_waits_for_exact_state_settlement_but_not_write_jobs() {
+    let f = fixture();
+    let model = ScriptedChat::new(&["（点头）", "（倾听）", "（等待）", "（安静）"]);
+    let finished = Arc::new(Mutex::new(Vec::new()));
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let change = dio_app::state_llm::StateChange::SetHealth {
+        character: CharacterId::try_new(&f.a).unwrap(),
+        health: dio_core::session::position::HealthStatus::Injured,
+    };
+    let decisions_at_finish = Arc::new(Mutex::new(Vec::new()));
+    let state = DelayedStateLlm {
+        delay: Duration::from_millis(150),
+        finished: finished.clone(),
+        decisions: decisions.clone(),
+        decisions_at_finish: decisions_at_finish.clone(),
+        change: Some(change),
+    };
+    let director = TimedDirector {
+        decisions: decisions.clone(),
+    };
+
+    let started = Instant::now();
+    say_with_models(
+        &f,
+        &["--session", "e2e_state_barrier"],
+        "第一轮\n继续\n/quit\n",
+        &model,
+        Some(Box::new(director)),
+        Some(Box::new(state)),
+        None,
+    );
+    let elapsed = started.elapsed();
+
+    let decisions = decisions.lock().unwrap().clone();
+    let finished = finished.lock().unwrap().clone();
+    let decisions_at_finish = decisions_at_finish.lock().unwrap().clone();
+    assert!(!decisions.is_empty());
+    assert!(!finished.is_empty());
+    assert!(
+        finished[0] <= decisions[decisions_at_finish[0]],
+        "the next Director decision happened before state settlement: state={finished:?}, director={decisions:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(140),
+        "barrier did not wait: {elapsed:?}"
+    );
 }
 
 // ─── test 1: the tool loop runs end to end ─────────────────────────────────

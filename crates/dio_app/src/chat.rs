@@ -1349,6 +1349,7 @@ where
     // only submits jobs.
     let mut bg_queue: Option<dio_bg_queue::Queue> = None;
     let mut bg_runner: Option<crate::bg_jobs::BgJobRunner> = None;
+    let has_state_worker = state_llm.is_some();
     if writer.is_some() || state_llm.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
@@ -1762,7 +1763,9 @@ where
         if let Some(runner) = bg_runner.as_ref() {
             for outcome in runner.drain() {
                 match outcome {
-                    crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => match result {
+                    crate::bg_jobs::BgJobOutcome::WriteDone {
+                        character, result, ..
+                    } => match result {
                         Extracted::Committed { promoted, .. } => {
                             writeln!(out, "…{character} 记住了 {promoted} 条")
                                 .map_err(io_failed)?;
@@ -1776,11 +1779,13 @@ where
                             writeln!(out, "…{character} 回想: {other:?}").map_err(io_failed)?;
                         }
                     },
-                    crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                    crate::bg_jobs::BgJobOutcome::WriteTrouble {
+                        character, error, ..
+                    } => {
                         writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
                             .map_err(io_failed)?;
                     }
-                    crate::bg_jobs::BgJobOutcome::StateEvaluated { changes } => {
+                    crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. } => {
                         if !changes.is_empty() {
                             let applied = crate::state_llm::apply_state_changes(
                                 &mut kernel,
@@ -1806,7 +1811,7 @@ where
                             }
                         }
                     }
-                    crate::bg_jobs::BgJobOutcome::StateTrouble { error } => {
+                    crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                         writeln!(out, "…世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
                     }
                 }
@@ -1828,6 +1833,10 @@ where
         let initial_mentions = parse_mentions(said);
         let mut mentions = initial_mentions;
         let mut round_counted = false;
+        // A `timing=now` action cancels only the current character. The
+        // following loop iteration must get one fresh selection opportunity;
+        // normal probabilistic decay still controls all other turns.
+        let mut force_next_selection = false;
         loop {
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
@@ -1848,7 +1857,7 @@ where
             } else if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay)
                 director.decide_responder(&current_mentions, &known, &mut rng)
-            } else if !director.should_continue(&mut rng) {
+            } else if !director.should_continue(&mut rng) && !force_next_selection {
                 // Decay says stop → hand the mic back to the user
                 None
             } else if let Some(llm) = director_llm
@@ -1956,7 +1965,10 @@ where
             }
 
             let target_character = match target_character {
-                Some(ch) => ch,
+                Some(ch) => {
+                    force_next_selection = false;
+                    ch
+                }
                 None => {
                     // Decay triggered or hard cap — back to user input
                     break;
@@ -2259,11 +2271,18 @@ where
                             false
                         }
                     };
-                    // `timing=now` intentionally suppresses the character
-                    // turn, but a committed self-state action means the user's
-                    // input completed successfully. Persist it here (and only
-                    // once) so transcript/state settlement contain the cause.
+                    // `timing=now` intentionally suppresses only this
+                    // character's remaining model output. Persist the user's
+                    // input once, then let the Director choose another live
+                    // character in the same round.
                     if action_committed {
+                        if let Ok(health) = kernel.health(&action.character) {
+                            if dio_core::session::position::is_communicative(health) {
+                                director.add_character(action.character.clone());
+                            } else {
+                                director.remove_character(&action.character);
+                            }
+                        }
                         if let Some(ut) = user_turn.take() {
                             repo.append_turn(ut).map_err(|e| {
                                 AppError::Memory(format!("cannot record what you said: {e}"))
@@ -2271,7 +2290,11 @@ where
                             recorded += 1;
                         }
                     }
-                    break;
+                    if characters.len() == 1 {
+                        break;
+                    }
+                    force_next_selection = true;
+                    continue;
                 }
 
                 match final_reply {
@@ -2413,7 +2436,7 @@ where
                                         ) {
                                             Ok(outcome) => {
                                                 match outcome {
-                                                    crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => match result {
+                                                    crate::bg_jobs::BgJobOutcome::WriteDone { character, result, .. } => match result {
                                                         Extracted::Committed { promoted, .. } => {
                                                             writeln!(out, "…{character} 记住了 {promoted} 条")
                                                                 .map_err(io_failed)?;
@@ -2427,7 +2450,7 @@ where
                                                             writeln!(out, "…{character} 回想: {other:?}").map_err(io_failed)?;
                                                         }
                                                     },
-                                                    crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                                                    crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error, .. } => {
                                                         writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
                                                             .map_err(io_failed)?;
                                                     }
@@ -2514,24 +2537,72 @@ where
         // State LLM settlement runs once after every completed user round.
         // It is deliberately independent of keyword matching: the complete
         // transcript and current roster are the settlement input.
-        if let Some(ref mut queue) = bg_queue {
-            let transcript = repo.recent_turns(&resolved.session, 10_000).map_err(|e| {
-                AppError::Memory(format!("cannot read state settlement transcript: {e}"))
-            })?;
-            let state_characters: Vec<_> = characters
-                .iter()
-                .map(|(id, card, _, _)| {
-                    let position = kernel
-                        .position(id)
-                        .unwrap_or_else(|_| CharacterPosition::new("", "", ""));
-                    let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
-                    (id.clone(), card.clone(), position, health)
-                })
-                .collect();
-            let payload =
-                state_settlement_payload(&resolved.session, &state_characters, &transcript);
-            let _ = queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None);
-            writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+        if has_state_worker {
+            if let (Some(ref mut queue), Some(runner)) = (bg_queue.as_mut(), bg_runner.as_ref()) {
+                let transcript = repo.recent_turns(&resolved.session, 10_000).map_err(|e| {
+                    AppError::Memory(format!("cannot read state settlement transcript: {e}"))
+                })?;
+                let state_characters: Vec<_> = characters
+                    .iter()
+                    .map(|(id, card, _, _)| {
+                        let position = kernel
+                            .position(id)
+                            .unwrap_or_else(|_| CharacterPosition::new("", "", ""));
+                        let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
+                        (id.clone(), card.clone(), position, health)
+                    })
+                    .collect();
+                let payload =
+                    state_settlement_payload(&resolved.session, &state_characters, &transcript);
+                let settlement_job = queue
+                    .submit(dio_bg_queue::JobKind::StateLlm, payload, None)
+                    .map_err(|e| AppError::Turn(format!("cannot queue state settlement: {e}")))?;
+                writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+
+                // Critical state is a round barrier: wait for this exact queue
+                // identity and apply it before the next Director decision. Write
+                // outcomes may continue asynchronously and are intentionally
+                // not part of this wait.
+                let outcome =
+                    runner.wait_for_job(&settlement_job, std::time::Duration::from_secs(300));
+                match outcome {
+                    Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. }) => {
+                        let applied = crate::state_llm::apply_state_changes(
+                            &mut kernel,
+                            &mut repo,
+                            &resolved.session,
+                            changes,
+                        )
+                        .unwrap_or(0);
+                        if applied > 0 {
+                            for (id, _, _, _) in &characters {
+                                if let Ok(health) = kernel.health(id) {
+                                    if dio_core::session::position::is_communicative(health) {
+                                        director.add_character(id.clone());
+                                    } else {
+                                        director.remove_character(id);
+                                    }
+                                }
+                            }
+                            writeln!(out, "（世界变化了：{applied} 项状态已更新）")
+                                .map_err(io_failed)?;
+                        }
+                    }
+                    Ok(crate::bg_jobs::BgJobOutcome::StateTrouble { job_id, error }) => {
+                        // mark_failed already preserved this retryable job. Do
+                        // not let the conversation continue with stale state.
+                        return Err(AppError::Turn(format!(
+                            "state settlement {job_id} failed and remains retryable: {error}"
+                        )));
+                    }
+                    Ok(_) => unreachable!("wait_for_job returned the submitted state job"),
+                    Err(e) => {
+                        return Err(AppError::Turn(format!(
+                            "state settlement {settlement_job} did not complete: {e}"
+                        )));
+                    }
+                }
+            }
         }
 
         // ⭐ 退出前 drain 后台任务（防止任务丢失）
@@ -2544,7 +2615,9 @@ where
                 }
                 match runner.recv_timeout(remaining.min(std::time::Duration::from_millis(100))) {
                     Ok(outcome) => match &outcome {
-                        crate::bg_jobs::BgJobOutcome::WriteDone { character, result } => {
+                        crate::bg_jobs::BgJobOutcome::WriteDone {
+                            character, result, ..
+                        } => {
                             match result {
                                 Extracted::Committed { promoted, .. } => {
                                     writeln!(out, "…{character} 记住了 {promoted} 条（尾扫）")
@@ -2561,11 +2634,13 @@ where
                                 }
                             }
                         }
-                        crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error } => {
+                        crate::bg_jobs::BgJobOutcome::WriteTrouble {
+                            character, error, ..
+                        } => {
                             writeln!(out, "…{character} 记忆提取失败（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
-                        crate::bg_jobs::BgJobOutcome::StateEvaluated { changes } => {
+                        crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. } => {
                             if !changes.is_empty() {
                                 let applied = crate::state_llm::apply_state_changes(
                                     &mut kernel,
@@ -2580,7 +2655,7 @@ where
                                 }
                             }
                         }
-                        crate::bg_jobs::BgJobOutcome::StateTrouble { error } => {
+                        crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                             writeln!(out, "…世界变化检测失败（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
