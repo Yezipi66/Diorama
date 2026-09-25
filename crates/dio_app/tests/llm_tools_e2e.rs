@@ -209,11 +209,11 @@ fn reopen(f: &Fixture) -> dio_store::SqliteCharacterMemoryRepository {
     dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("the store reopens")
 }
 
+type CandidateSnapshot = (String, dio_core::session::position::HealthStatus, u32);
+
 #[derive(Default)]
 struct CapturingDirector {
-    candidates: std::sync::Arc<
-        std::sync::Mutex<Vec<Vec<(String, dio_core::session::position::HealthStatus, u32)>>>,
-    >,
+    candidates: std::sync::Arc<std::sync::Mutex<Vec<Vec<CandidateSnapshot>>>>,
 }
 
 impl dio_app::director_llm::DirectorLlm for CapturingDirector {
