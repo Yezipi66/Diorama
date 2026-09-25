@@ -231,13 +231,11 @@ impl MultiCharDirector {
             return true;
         }
         // Decay-based probability for subsequent responses
-        let probability = self
-            .decay
-            .evaluate_with_threshold(
-                self.consecutive_responses,
-                self.step_threshold,
-                self.decay_factor,
-            );
+        let probability = self.decay.evaluate_with_threshold(
+            self.consecutive_responses,
+            self.step_threshold,
+            self.decay_factor,
+        );
         rng.gen::<f64>() <= probability
     }
 
