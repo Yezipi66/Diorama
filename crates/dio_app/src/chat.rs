@@ -2178,7 +2178,6 @@ where
                         roster: &characters,
                         kernel: &kernel,
                         repo: &repo,
-                        queue: bg_queue.as_mut(),
                         current_seq,
                     };
                     for call in &calls {

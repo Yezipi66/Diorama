@@ -1,4 +1,6 @@
-# MCP 工具设计（最终版）
+# MCP 工具设计（历史最终版）
+
+> **状态提议部分已废弃。** `propose_state_change` 已从 Chat 工具面移除，角色只能通过 `set_own_state` 修改自己的健康状态；State LLM 只在完整角色回合结束后统一结算。本文保留用于解释旧 queued-job 格式，不再作为当前 Chat 工具规范。当前规范见 [`MCP_TOOLS_ACTION.md`](MCP_TOOLS_ACTION.md)。
 
 ## 核心问题
 

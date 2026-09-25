@@ -17,7 +17,7 @@
 
 | LLM | 视角 | 工具 | 提交 |
 |-----|------|------|------|
-| Chat | 角色视角 | `perceive_nearby`, `get_character_public`, `get_character_state`, `recall_memories`, `mark_for_memory`, `propose_state_change` | c97024d |
+| Chat | 角色视角 | `perceive_nearby`, `get_character_public`, `get_character_state`, `recall_memories`, `mark_for_memory`, `set_own_state` | cd0057c |
 | Director | 编排视角 | `get_participants`, `get_dialog_summary`, `get_interaction_stats`, `submit_interaction`（终止动作） | 168c079 |
 | State | 全知 | `scan_dialog`, `get_state_history`, `apply_state_change`（经裁决格式） | dcc3a2c |
 | Memory | 角色视角 | 无工具循环 — `ExtractionRequest` 已带全量对话+已知记忆+角色卡；只做 marks 通道 | 9b66294 |
@@ -40,10 +40,10 @@
 - `state_history`（append-only 状态审计）
 - v7→v8 升级测试（防 BUG-15 复发）；GATE6e schema-additive OK
 
-### Phase 4: Chat 6 工具 ✅
-- 多角色会话注入 `## 可用工具` 段；工具轮隐藏（用户只见最终回复）
-- `propose_state_change` 提交 StateLlm job（payload 带 proposal）；`mark_for_memory` 落 marked_memories
-- 单角色路径不注入工具段（行为不变）
+### State semantics ✅
+- `set_own_state` is the only Chat state-write action and can only target the current character.
+- Legacy `propose_state_change` calls are rejected and are not advertised; they never enqueue a new job.
+- State LLM runs once after all character replies as end-of-round settlement, not as a per-character proposal path.
 
 ### Phase 5: Director 4 工具 ✅
 - 只读工具 + `submit_interaction` 作为终止动作（带 reason）

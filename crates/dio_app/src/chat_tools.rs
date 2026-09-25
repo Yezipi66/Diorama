@@ -16,14 +16,14 @@
 //! searches the *observer's own* scope. A model cannot ask its way out of its
 //! character's skin.
 //!
-//! # Writes are proposals, never direct writes
+//! # State writes are self-owned
 //!
 //! `mark_for_memory` drops a hint the write LLM weighs on its next pass; it
-//! cannot insert a memory. `propose_state_change` enqueues a state-LLM job
-//! with the proposal attached; the state LLM scans the transcript for evidence
-//! before anything moves. The chat LLM is a witness proposing, not a judge
-//! applying — the same two-layer filter that keeps a hallucination out of the
-//! permanent store.
+//! cannot insert a memory. `set_own_state` validates and returns an action for
+//! the chat loop to apply to the current character's health immediately. The
+//! legacy `propose_state_change` call is not advertised and is rejected if an
+//! older model still emits it. State LLM remains end-of-round settlement; a
+//! character action never creates a per-character State LLM proposal job.
 
 use dio_core::memory::ActiveMemoryHeadSource;
 use dio_core::projection::core_summary_with_health;
@@ -54,10 +54,6 @@ pub struct ChatToolContext<'a> {
     pub kernel: &'a SessionKernel,
     /// The store memories are read from / marks are filed into.
     pub repo: &'a SqliteCharacterMemoryRepository,
-    /// The background queue; `None` means no state lane is running (the
-    /// single-character path), and `propose_state_change` must say so rather
-    /// than pretend the proposal was filed.
-    pub queue: Option<&'a mut dio_bg_queue::Queue>,
     /// The seq of the user turn this reply answers — marks anchor to it.
     pub current_seq: u64,
 }
@@ -67,8 +63,7 @@ const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping/absent";
 
 /// Strict status parser: no silent mapping, no fuzzy matching.
 ///
-/// ⭐ BUG-12 lesson (shared with `propose_state_change`): an unknown status is
-/// a rejection with the legal values spelled out, never a guess.
+/// An unknown status is rejected with the legal values spelled out, never guessed.
 fn parse_health_status(raw: &str) -> Option<HealthStatus> {
     match raw.trim().to_lowercase().as_str() {
         "normal" => Some(HealthStatus::Normal),
@@ -263,31 +258,6 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         ToolSpec::with_params(
-            "propose_state_change",
-            "提议修改某角色的健康状态（由世界系统核实对话证据后决定是否生效）",
-            vec![
-                ParamSpec {
-                    name: "target_id",
-                    description: "角色 ID".into(),
-                    required: true,
-                    kind: ParamKind::String,
-                },
-                ParamSpec {
-                    name: "proposed_status",
-                    description: "提议的状态：normal/injured/unconscious/dead/sleeping/absent"
-                        .into(),
-                    required: true,
-                    kind: ParamKind::String,
-                },
-                ParamSpec {
-                    name: "reason",
-                    description: "提议依据（对话中发生了什么）".into(),
-                    required: true,
-                    kind: ParamKind::String,
-                },
-            ],
-        ),
-        ToolSpec::with_params(
             "listen_to",
             "试图听清另一个场景的对话（必须同区域不同场景；成功=听清，失败=片段，大失败=无声）",
             vec![ParamSpec {
@@ -351,17 +321,7 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             (Some(text), Some(reason)) => mark_for_memory(ctx, text, reason),
             _ => (false, "缺少 text 或 reason 参数".into()),
         },
-        "propose_state_change" => match (
-            call.arg_str("target_id"),
-            call.arg_str("proposed_status"),
-            call.arg_str("reason"),
-        ) {
-            (Some(t), Some(s), Some(r)) => propose_state_change(ctx, t, s, r),
-            _ => (
-                false,
-                "缺少 target_id / proposed_status / reason 参数".into(),
-            ),
-        },
+        "propose_state_change" => reject_legacy_state_proposal(),
         "listen_to" => match call.arg_str("target_scene") {
             Some(scene) => listen_to(ctx, scene),
             None => (false, "缺少 target_scene 参数".into()),
@@ -501,60 +461,18 @@ fn mark_for_memory(ctx: &ChatToolContext<'_>, text: &str, reason: &str) -> (bool
     }
 }
 
-/// Enqueue a state-LLM job carrying the proposal. The state LLM, not the
-/// chat LLM, decides whether the evidence supports the change.
-fn propose_state_change(
-    ctx: &mut ChatToolContext<'_>,
-    target: &str,
-    status: &str,
-    reason: &str,
-) -> (bool, String) {
-    // ⭐ BUG-12 lesson: strict enum, no silent mapping. An invalid status is
-    // rejected with the legal values spelled out so the model can fix itself.
-    let Some(health) = parse_health_status(status) else {
-        return (
-            false,
-            format!("无效状态 '{status}'，合法值：{LEGAL_STATUSES}"),
-        );
-    };
-    // The state LLM's proposal contract spells the canonical variant name.
-    let status = match health {
-        HealthStatus::Normal => "Normal",
-        HealthStatus::Injured => "Injured",
-        HealthStatus::Unconscious => "Unconscious",
-        HealthStatus::Dead => "Dead",
-        HealthStatus::Sleeping => "Sleeping",
-        HealthStatus::Absent => "Absent",
-        _ => "Unknown",
-    };
-    if !ctx.roster.iter().any(|(id, ..)| id.as_str() == target) {
-        return (false, format!("没有这个角色：{target}"));
-    }
-    let Some(queue) = ctx.queue.as_mut() else {
-        return (false, "当前没有世界系统在运行，无法提交提议".into());
-    };
-    let state_characters: Vec<_> = ctx
-        .roster
-        .iter()
-        .map(|(id, card, pos, health)| {
-            let pos_str = format!("{}:{}:{}", pos.realm, pos.zone, pos.scene);
-            (id.clone(), card.clone(), *health, pos_str)
-        })
-        .collect();
-    let payload = serde_json::json!({
-        "session_id": ctx.session.as_str(),
-        "characters": state_characters,
-        "proposal": {
-            "target": target,
-            "status": status,
-            "reason": reason,
-        },
-    });
-    // max_retries = None: no dead letter — same rule as the keyword path.
-    match queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None) {
-        Ok(_) => (true, "提议已提交，世界系统正在核实".into()),
-        Err(e) => (false, format!("提交失败：{e}")),
-    }
+/// Reject the retired other-character proposal path without creating a job.
+///
+/// Keeping this explicit rejection makes stale model output harmless while
+/// removing it from the advertised tool surface. Durable State LLM jobs from
+/// older versions remain readable and executable in the queue; only this new
+/// Chat-side creation path is closed.
+fn reject_legacy_state_proposal() -> (bool, String) {
+    (
+        false,
+        "propose_state_change 已停用：角色不能修改其他角色；改变自己的健康状态请用 set_own_state"
+            .into(),
+    )
 }
 
 /// Change the observer's own health, as an internal action marker.
@@ -562,7 +480,7 @@ fn propose_state_change(
 /// Three gates, all before anything is returned:
 /// 1. `status` must be one of the six legal values — strict, no mapping.
 /// 2. `target_id`, if given, must equal the observer's own ID. Another
-///    character is a `propose_state_change`, not this.
+///    character is always rejected; the retired proposal tool is not a fallback.
 /// 3. `timing`, if given, must be `now` or `after_reply`.
 ///
 /// On success the result text *is* the marker; `chat.rs` intercepts it. The
@@ -586,7 +504,7 @@ fn set_own_state(
             return (
                 false,
                 format!(
-                    "你只能改变自己的状态（你是 {}）；要改变别人的状态请用 propose_state_change",
+                    "你只能改变自己的状态（你是 {}）；不能通过旧提议工具修改其他角色",
                     ctx.self_id
                 ),
             );
@@ -829,7 +747,6 @@ mod tests {
             roster,
             kernel,
             repo,
-            queue: None,
             current_seq: 7,
         }
     }
@@ -952,28 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn propose_state_change_rejects_bad_status_strictly() {
-        let (repo, kernel, roster) = setup();
-        let session = SessionId::new("s1");
-        let painter = CharacterId::new("char_00000101");
-        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
-
-        let (ok, text) = execute_chat_tool(
-            &mut c,
-            &call(
-                "propose_state_change",
-                json!({"target_id": "char_00000102", "proposed_status": "Healed", "reason": "x"}),
-            ),
-        );
-        assert!(
-            !ok,
-            "BUG-12 rule: unknown status must be rejected, got {text}"
-        );
-        assert!(text.contains("合法值"));
-    }
-
-    #[test]
-    fn propose_state_change_says_so_without_a_queue() {
+    fn legacy_propose_state_change_is_rejected_without_enqueueing() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -986,8 +882,11 @@ mod tests {
                 json!({"target_id": "char_00000102", "proposed_status": "injured", "reason": "被刺"}),
             ),
         );
-        assert!(!ok);
-        assert!(text.contains("没有世界系统"), "{text}");
+        assert!(
+            !ok,
+            "legacy other-character state writes must be rejected: {text}"
+        );
+        assert!(text.contains("set_own_state"), "{text}");
     }
 
     #[test]
@@ -1003,21 +902,24 @@ mod tests {
     }
 
     #[test]
-    fn specs_render_all_eight_tools() {
+    fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
         let specs = chat_tool_specs();
-        assert_eq!(specs.len(), 8);
+        assert_eq!(specs.len(), 7);
         for name in [
             "perceive_nearby",
             "get_character_public",
             "get_character_state",
             "recall_memories",
             "mark_for_memory",
-            "propose_state_change",
             "listen_to",
             "set_own_state",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }
+        assert!(
+            !specs.iter().any(|s| s.name == "propose_state_change"),
+            "legacy other-character state proposals must not be advertised"
+        );
     }
 
     #[test]

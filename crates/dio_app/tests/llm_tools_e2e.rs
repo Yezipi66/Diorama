@@ -4,9 +4,9 @@
 //!
 //! Unit tests pin each tool's behaviour in isolation. What they cannot see is
 //! the **wiring**: that a chat model which emits a tool call mid-reply gets its
-//! answer from the real kernel/repo/queue, that the mark it files survives to
-//! the write LLM's next pass, and that a proposal routed through the state
-//! lane ends up applied and audited. These tests drive the same
+//! answer from the real kernel/repo, that the mark it files survives to
+//! the write LLM's next pass, and that self-state actions are applied and
+//! audited. These tests drive the same
 //! [`run_chat_extracting`] seam the conversation tests use, with a scripted
 //! chat model instead of a stub, so the whole loop body runs.
 //!
@@ -198,7 +198,7 @@ fn say_with_director<S: AsRef<[u8]>>(
         "stub://offline",
         Some(dio_llm::StubWriteModel::new()),
         director,
-        None, // state LLM: proposals stay queued, not applied
+        None, // no State LLM: the scripted turns still exercise tool execution
         characters,
     )
     .expect("the conversation runs");
