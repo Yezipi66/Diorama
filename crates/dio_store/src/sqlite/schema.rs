@@ -18,8 +18,14 @@ use super::StoreError;
 /// `12` = additive character-card revision chain (debt-2 phase 8),
 /// `13` = additive cold-start lifecycle runtime on `character_states`
 /// (debt-2 phase 1),
-/// `14` = additive owner emotional state on `character_states` (debt-2 phase 2).
-pub const SCHEMA_VERSION: i64 = 14;
+/// `14` = additive owner emotional state on `character_states` (debt-2 phase 2),
+/// `15` = additive owner evolvable interior on `character_states`.
+///
+/// ⭐ v15 is what makes the divergence counters for personality, principles and
+/// long-term goals capable of reading anything. Until these three columns
+/// existed, the only value the state ever held for those fields was a per-round
+/// copy of the card, so every comparison was a copy against its own source.
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -492,6 +498,26 @@ const SCHEMA_V14: &str = "\
 ALTER TABLE character_states ADD COLUMN emotional_state TEXT NOT NULL DEFAULT '';
 ";
 
+/// v15 — 角色自己「现在的自己」（三个可演化字段）。
+///
+/// `core_personality` / `core_principles` / `long_term_goals` 一直有卡上的基线，
+/// 却没有任何非卡的写入者：每轮把卡的值抄进状态，再拿这个状态和卡比，偏离计数
+/// 在数学上不可能为假。这三列是那个缺失的写入侧的落点——角色自己的 Chat LLM 通过
+/// `set_own_personality` / `set_own_principles` / `set_own_long_term_goals` 写下
+/// 自己的话，轮末落库，重启读回；角色卡发生 revision 时由统一的写卡入口同步。
+///
+/// 三列各自独立，因为它们各自独立演化：写性格不该顺手清掉目标。
+///
+/// ⚠ 空串是「没有值」，不是「空的值」：写入前就 trim 并丢掉空白元素，所以这一列
+/// 要么是角色真写过的元素，要么是 `''`。三列同时为 `''` 表示这个角色还没有被
+/// 绑定基线过——这和「基线是空的」是两件事，也是 `initialize_evolved` 只写一次
+/// 的理由。
+const SCHEMA_V15: &str = "\
+ALTER TABLE character_states ADD COLUMN evolved_personality  TEXT NOT NULL DEFAULT '';
+ALTER TABLE character_states ADD COLUMN evolved_principles   TEXT NOT NULL DEFAULT '';
+ALTER TABLE character_states ADD COLUMN evolved_long_term_goals TEXT NOT NULL DEFAULT '';
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -579,6 +605,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 14 {
                         tx.execute_batch(SCHEMA_V14)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 15 {
+                        tx.execute_batch(SCHEMA_V15)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

@@ -142,7 +142,11 @@ fn on_disk_schema_version_is_current() {
     // ⭐ debt-2 phase 2 → v14: the owner's own emotional state, persisted
     // beside the other per-(session, character) state it belongs to. Also
     // additive and cumulative; no prior stage was touched.
-    assert_eq!(SCHEMA_VERSION, 14);
+    // ⭐ v15: the three evolvable interior columns, so a character's own
+    // account of its personality, principles and goals survives a restart
+    // instead of being recomputed from the card. Additive and cumulative, like
+    // every stage before it — a v14 database opens and gains three columns.
+    assert_eq!(SCHEMA_VERSION, 15);
 }
 
 #[test]
@@ -405,7 +409,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 14);
+        assert_eq!(SCHEMA_VERSION, 15);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),

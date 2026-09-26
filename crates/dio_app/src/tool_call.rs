@@ -288,6 +288,9 @@ fn default_known_tool_names() -> Vec<String> {
         "set_own_state",
         "set_own_relationship",
         "set_own_emotional_state",
+        "set_own_personality",
+        "set_own_principles",
+        "set_own_long_term_goals",
     ]
     .iter()
     .map(|s| (*s).to_string())

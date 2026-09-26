@@ -1242,18 +1242,40 @@ where
                 )))
             }
         }
-        // ⭐ Baseline the evolvable interior from the card, exactly once.
+        // ⭐ Restore the character's own interior, or baseline it from the card.
         //
         // This is the only place a card's values are copied into the state.
         // Everything after it — the character's own `set_own_*` writes, and the
         // re-base a card revision performs — is a real change to a real value.
         // Re-projecting per round instead is what made the divergence counters
         // incapable of ever reading anything but zero.
+        //
+        // The two sources are not interchangeable. A stored interior means this
+        // character has already said what it has become, and handing it the
+        // card's values instead would silently return a moved character to its
+        // baseline on restart — zeroing a live divergence streak for a reason
+        // that has nothing to do with the character. No stored interior means it
+        // never has, and the card is the only thing that can supply a baseline.
         let current = dio_core::card_revision::current_card(&repo, id, card);
-        if let Err(e) = kernel.initialize_evolved(id, &current) {
+        let stored = repo
+            .load_evolved_interior(&resolved.session, id)
+            .map_err(|e| AppError::Turn(format!("cannot read the interior of {id}: {e}")))?;
+        if let Err(e) = kernel.restore_evolved(id, stored.as_ref()) {
             return Err(AppError::Turn(format!(
-                "cannot baseline the interior of {id}: {e}"
+                "cannot restore the interior of {id}: {e}"
             )));
+        }
+        if kernel
+            .initialize_evolved(id, &current)
+            .map_err(|e| AppError::Turn(format!("cannot baseline the interior of {id}: {e}")))?
+        {
+            // ⭐ A fresh baseline is written straight away, so the *first* run
+            // and the second agree about what this character's interior is.
+            if let Some(interior) = kernel.evolved_interior(id) {
+                if let Err(e) = repo.save_evolved_interior(&resolved.session, id, &interior) {
+                    eprintln!("⚠ 无法持久化 {id} 的性格基线: {e}");
+                }
+            }
         }
         // ⭐ feat/llm-tools Phase 1: persist the bound state so the write
         // lane's perspective filter (visible_turns) has a position to filter
@@ -2303,6 +2325,11 @@ where
             let mut deferred_self_emotional: Option<crate::chat_tools::SelfEmotionalAction> = None;
             let mut deferred_self_relationship: Option<crate::chat_tools::SelfRelationshipAction> =
                 None;
+            // ⭐ The three evolvable interior writes. One slot per field rather
+            // than one in total: a character may legitimately say "I am more
+            // talkative now" and "and I have changed what I want" in the same
+            // reply, and a single slot would silently drop the second.
+            let mut deferred_evolved: Vec<crate::chat_tools::EvolvedAction> = Vec::new();
 
             let reply = {
                 let mut iterations = 0usize;
@@ -2426,6 +2453,52 @@ where
                                 });
                                 if deferred_self_emotional.is_none() {
                                     deferred_self_emotional = Some(action);
+                                }
+                                continue;
+                            }
+                        }
+                        // ⭐ An interior update is the same shape as an
+                        // emotional one — an instruction to the engine, not
+                        // transcript text — so it is intercepted here and
+                        // applied below once the reply is persisted. Deferred,
+                        // never `now`: becoming somebody else does not interrupt
+                        // a sentence.
+                        if ok {
+                            let parsed = [
+                                dio_core::scope::EvolvedField::Personality,
+                                dio_core::scope::EvolvedField::Principles,
+                                dio_core::scope::EvolvedField::LongTermGoals,
+                            ]
+                            .into_iter()
+                            .find_map(|field| {
+                                crate::chat_tools::parse_self_evolved_marker(
+                                    &result,
+                                    &target_character,
+                                    field,
+                                )
+                            });
+                            if let Some(action) = parsed {
+                                let ack = match action.field {
+                                    dio_core::scope::EvolvedField::Personality => {
+                                        "（你记下了自己现在的性格）"
+                                    }
+                                    dio_core::scope::EvolvedField::Principles => {
+                                        "（你记下了自己现在的原则）"
+                                    }
+                                    dio_core::scope::EvolvedField::LongTermGoals => {
+                                        "（你记下了自己现在的长期目标）"
+                                    }
+                                };
+                                tool_segments.push(dio_core::render::RenderedSegment {
+                                    label: "tools.result".into(),
+                                    text: crate::tool_call::render_tool_result(call, true, ack),
+                                    speaker: None,
+                                });
+                                // First request per field wins; a second one
+                                // would be the model arguing with itself
+                                // mid-reply.
+                                if !deferred_evolved.iter().any(|a| a.field == action.field) {
+                                    deferred_evolved.push(action);
                                 }
                                 continue;
                             }
@@ -2630,6 +2703,30 @@ where
             // is fixed by the marker's owner — nothing here can be aimed at
             // another character's interior, and the State LLM has no arm that
             // reaches this column.
+            // ⭐ Apply the owner's own interior writes. The kernel is the live
+            // source and the `character_states` row is the durable one, written
+            // here after the reply is on disk — the same order, and for the same
+            // reason, as the emotional state above. The owner is fixed by the
+            // marker; nothing here can be aimed at another character's interior.
+            for action in std::mem::take(&mut deferred_evolved) {
+                match kernel.set_evolved(&action.owner, action.field, action.values.clone()) {
+                    Ok(()) => {
+                        if let Some(interior) = kernel.evolved_interior(&action.owner) {
+                            if let Err(e) = repo.save_evolved_interior(
+                                &resolved.session,
+                                &action.owner,
+                                &interior,
+                            ) {
+                                writeln!(out, "（性格未持久化：{e}）").map_err(io_failed)?;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        writeln!(out, "（性格未生效：{e}）").map_err(io_failed)?;
+                    }
+                }
+            }
+
             if let Some(action) = deferred_self_emotional.take() {
                 match kernel.set_emotional_state(&action.owner, action.emotional_state.clone()) {
                     Ok(()) => {

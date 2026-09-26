@@ -35,8 +35,10 @@
 //! older model still emits it. State LLM remains end-of-round settlement; a
 //! character action never creates a per-character State LLM proposal job.
 
+use dio_core::card_field::{MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS};
 use dio_core::memory::ActiveMemoryHeadSource;
 use dio_core::projection::{core_summary, render_cold_start_text};
+use dio_core::scope::EvolvedField;
 use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId, SessionKernel};
 use dio_core::CharacterCard;
@@ -150,6 +152,122 @@ pub struct SelfRelationshipAction {
 pub const SELF_RELATIONSHIP_MARKER_OPEN: &str = "[[DIO_SELF_RELATIONSHIP:";
 /// Closing delimiter of the internal relationship marker.
 pub const SELF_RELATIONSHIP_MARKER_CLOSE: &str = "]]";
+
+/// A validated self-owned update to one evolvable interior field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvolvedAction {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// Which interior field this write is for.
+    ///
+    /// Carried rather than implied by the tool name, because one marker serves
+    /// all three tools and a reader of the transcript has to be able to tell
+    /// which field a character just claimed to have changed.
+    pub field: EvolvedField,
+    /// The owner's own words for what it has become.
+    pub values: Vec<String>,
+}
+
+/// Opening delimiter of the internal evolved-interior marker.
+pub const SELF_EVOLVED_MARKER_OPEN: &str = "[[DIO_SELF_EVOLVED:";
+/// Closing delimiter of the internal evolved-interior marker.
+pub const SELF_EVOLVED_MARKER_CLOSE: &str = "]]";
+
+/// ⭐ Bilingual-ready: why a value was refused, one constant per message.
+const REFUSE_BLANK: &str = "value 不能为空：写下你此刻的样子（例如：健谈 / 先问再说 / 离开长安）\
+     (value must not be empty: write down what you have become, in your own words)";
+/// ⭐ Bilingual-ready: why another character was refused.
+const REFUSE_FOREIGN: &str = "你只能写自己（你是 {self_id}）；别人的内心不是你能书写的 \
+     (you can only write your own; another character's interior is not yours to record)";
+/// ⭐ Bilingual-ready: why a value was too long or had too many elements.
+const REFUSE_TOO_LARGE: &str =
+    "value 太长了：这一栏最多 {chars} 字、{elements} 项，因为每轮都会被读一遍 \
+     (value is too large: at most {chars} characters and {elements} elements, \
+     because it is read on every turn from here on)";
+
+/// Render a self-evolved action as the marker `chat.rs` intercepts.
+///
+/// The owner is *not* serialized, exactly as in
+/// [`self_emotional_marker`]: the marker is only ever parsed back against the
+/// character that produced it, so an owner field would be a payload nothing
+/// reads — and a field a future refactor might start trusting.
+pub fn self_evolved_marker(action: &EvolvedAction) -> Option<String> {
+    Some(format!(
+        "{SELF_EVOLVED_MARKER_OPEN}{}{SELF_EVOLVED_MARKER_CLOSE}",
+        serde_json::json!({
+            "field": action.field.card_path(),
+            "value": action.values.join(EVOLVED_VALUE_SEPARATOR),
+        })
+    ))
+}
+
+/// The separator a model-supplied value is split on.
+///
+/// `"; "` because that is what the character card renders a list with, so a
+/// model shown a card can copy the shape it has already seen.
+const EVOLVED_VALUE_SEPARATOR: &str = "; ";
+
+/// Split a model-supplied interior value into its elements.
+///
+/// A blank element is dropped, and so is one that is *only* separators:
+/// splitting `"; ;"` on `"; "` leaves a lone `;` behind, and a personality
+/// consisting of a semicolon is a separator the model mistyped for a value — not
+/// something anybody wrote. The same rule runs on the way in and on the way out
+/// of the marker, because a round trip that changed the value would make a
+/// character disagree with itself for no reason.
+fn split_evolved_value(raw: &str) -> Vec<String> {
+    raw.split(EVOLVED_VALUE_SEPARATOR)
+        .map(str::trim)
+        .filter(|element| !is_blank_element(element))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether an element carries no content at all — blank, or nothing but the
+/// separators themselves.
+fn is_blank_element(element: &str) -> bool {
+    element.is_empty() || element.chars().all(|c| c == ';' || c.is_whitespace())
+}
+
+/// Parse an internal evolved-interior marker back into an action, binding it to
+/// `self_id`.
+///
+/// `expected` is the field the tool that produced the marker writes. It is
+/// checked rather than trusted: the marker body names a field path, and a body
+/// naming a *different* evolvable field is either a bug in this module or a
+/// model that emitted a marker it was never offered. Refusing is cheaper than
+/// letting a mismatched payload land on the wrong field.
+///
+/// `self_id` is the authority on who the owner is, and the body has no owner
+/// field at all, so a marker cannot express another character's action.
+///
+/// Returns `None` when the text is not a marker, the body is not the expected
+/// shape, or the field is not the one expected: an unparseable marker is never
+/// applied.
+pub fn parse_self_evolved_marker(
+    text: &str,
+    self_id: &CharacterId,
+    expected: EvolvedField,
+) -> Option<EvolvedAction> {
+    let start = text.find(SELF_EVOLVED_MARKER_OPEN)? + SELF_EVOLVED_MARKER_OPEN.len();
+    // rfind, for the same reason as the other markers: the value is free text
+    // and may itself contain "]]".
+    let end = start + text[start..].rfind(SELF_EVOLVED_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let field = EvolvedField::from_card_path(body.get("field")?.as_str()?)?;
+    if field != expected {
+        return None;
+    }
+    let values = split_evolved_value(body.get("value")?.as_str()?);
+    if values.is_empty() {
+        return None;
+    }
+    Some(EvolvedAction {
+        owner: self_id.clone(),
+        field,
+        values,
+    })
+}
 
 /// A validated self-owned emotional-state update the chat LLM raised about
 /// *itself*.
@@ -476,6 +594,60 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         ToolSpec::with_params(
+            "set_own_personality",
+            "记录你自己现在的性格（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在的性格，多项用「; 」分开（例如：健谈; 护短）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_principles",
+            "记录你自己现在遵循的原则（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在坚持的原则，多项用「; 」分开（例如：先问再说; 不欠人情）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_long_term_goals",
+            "记录你自己现在的长期目标（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在的长期目标，多项用「; 」分开（例如：离开长安; 把画完成）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
             "set_own_relationship",
             "记录你自己对某个角色的关系（只能写你自己的感觉；用你自己的话写，对方怎么想与你无关）",
             vec![
@@ -538,6 +710,24 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             Some(state) => set_own_emotional_state(ctx, state, call.arg_str("target_id")),
             None => (false, "缺少 emotional_state 参数".into()),
         },
+        "set_own_personality" => set_own_evolved(
+            ctx,
+            EvolvedField::Personality,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
+        "set_own_principles" => set_own_evolved(
+            ctx,
+            EvolvedField::Principles,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
+        "set_own_long_term_goals" => set_own_evolved(
+            ctx,
+            EvolvedField::LongTermGoals,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
         "set_own_relationship" => match (call.arg_str("target_id"), call.arg_str("summary")) {
             (Some(target), Some(summary)) => set_own_relationship(ctx, target, summary),
             _ => (false, "缺少 target_id 或 summary 参数".into()),
@@ -970,6 +1160,71 @@ fn set_own_emotional_state(
     match self_emotional_marker(&action) {
         Some(marker) => (true, marker),
         None => (false, "当前构建无法表示这个情绪".into()),
+    }
+}
+
+/// Record the observer's own current value for one evolvable interior field,
+/// as an internal action marker.
+///
+/// ⭐ This is the writer that makes the divergence counter for these three
+/// fields mean anything. Until it existed the state's only value for them was a
+/// per-round copy of the card, so comparing it against the card was an identity
+/// rather than an observation — the counters read zero for a reason that had
+/// nothing to do with the character.
+///
+/// Three gates, all before anything is returned:
+/// 1. `value` must yield at least one non-empty element. An empty interior is a
+///    value nobody wrote, and it would render in the owner's own state as a
+///    personality with no content.
+/// 2. `target_id`, if given, must equal the observer's own id. There is
+///    deliberately no owner parameter, so a model cannot name whose interior it
+///    is writing; the optional self-check exists only so a model that fills in
+///    every field it sees is told plainly that it cannot aim here.
+/// 3. The value must fit the same caps the card's own machine-write rule
+///    applies, because it is rendered into the prompt on every turn from here on
+///    — an unbounded personality is paid for by every future turn of the story.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it and
+/// applies it to the kernel and the store once the reply is on disk.
+fn set_own_evolved(
+    ctx: &ChatToolContext<'_>,
+    field: EvolvedField,
+    value: Option<&str>,
+    target_id: Option<&str>,
+) -> (bool, String) {
+    let Some(value) = value else {
+        return (false, "缺少 value 参数".into());
+    };
+    let values = split_evolved_value(value);
+    if values.is_empty() {
+        return (false, REFUSE_BLANK.to_string());
+    }
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                REFUSE_FOREIGN.replace("{self_id}", ctx.self_id.as_str()),
+            );
+        }
+    }
+    if values.len() > MACHINE_MAX_LIST_ELEMENTS
+        || values.iter().map(|v| v.chars().count()).sum::<usize>() > MACHINE_MAX_VALUE_CHARS
+    {
+        return (
+            false,
+            REFUSE_TOO_LARGE
+                .replace("{chars}", &MACHINE_MAX_VALUE_CHARS.to_string())
+                .replace("{elements}", &MACHINE_MAX_LIST_ELEMENTS.to_string()),
+        );
+    }
+    let action = EvolvedAction {
+        owner: ctx.self_id.clone(),
+        field,
+        values,
+    };
+    match self_evolved_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (false, "当前构建无法表示这个值".into()),
     }
 }
 
@@ -1468,13 +1723,19 @@ mod tests {
     #[test]
     fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
         let specs = chat_tool_specs();
-        // ⭐ debt-2 phase 2 added `set_own_emotional_state`, taking the surface
-        // from 9 to 10. The rule this test guards is unchanged and is the reason
-        // the count moved rather than a rewrite: every advertised tool is
-        // either perception (externally observable only) or self-owned. A tool
-        // that let a model name another character's interior does not belong in
-        // this list, which is why the retired names below stay out.
-        assert_eq!(specs.len(), 10);
+        // ⭐ The surface went 9 → 10 with `set_own_emotional_state`, then
+        // 10 → 13 with the three evolvable-interior writers. The rule this test
+        // guards is unchanged and is the reason the count moved rather than a
+        // rewrite: every advertised tool is either perception (externally
+        // observable only) or self-owned. A tool that let a model name another
+        // character's interior does not belong in this list, which is why the
+        // retired names below stay out.
+        //
+        // The three interior writers are the tools that make the divergence
+        // counters for personality, principles and long-term goals able to read
+        // anything at all: without a writer outside the card, the state's value
+        // for those fields was a copy of the baseline it was compared against.
+        assert_eq!(specs.len(), 13);
         for name in [
             "perceive_nearby",
             "observe_target",
@@ -1486,6 +1747,9 @@ mod tests {
             "set_own_state",
             "set_own_relationship",
             "set_own_emotional_state",
+            "set_own_personality",
+            "set_own_principles",
+            "set_own_long_term_goals",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }

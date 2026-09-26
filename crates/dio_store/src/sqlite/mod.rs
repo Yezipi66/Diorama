@@ -24,8 +24,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use dio_core::memory::MemoryError;
+use dio_core::session::EvolvedInterior;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{params, Connection, OptionalExtension};
+
+/// The separator one evolvable interior list is stored with.
+///
+/// The same `"; "` [`dio_core::card_field`] renders a card list with, named here
+/// so the write and the read cannot drift apart: a value written as one list and
+/// read as another would compare unequal to itself.
+const EVOLVED_LIST_SEPARATOR: &str = "; ";
 
 use crate::payload::{
     bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
@@ -445,6 +453,114 @@ impl SqliteCharacterMemoryRepository {
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(row.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    }
+
+    /// Persist one character's own current value for the three evolvable
+    /// interior fields.
+    ///
+    /// Written when the owning character's Chat LLM says how it has become, and
+    /// read back at bind time. Without it these values live only in the kernel,
+    /// and a restart would hand a character with a running streak back its
+    /// card's values — which the divergence counter reads as "back on baseline"
+    /// and resets. A streak a restart silently zeroes is not counting anything.
+    ///
+    /// All three are written in one statement on purpose. They are three fields
+    /// of one interior, and three separate writes would leave a reader able to
+    /// observe a state no writer ever held: a personality from this round beside
+    /// goals from the last.
+    ///
+    /// Narrow for the same reason [`Self::save_emotional_state`] is: the
+    /// statement's `DO UPDATE` names only the columns it owns, so writing an
+    /// interior can neither move a body nor re-arm a retired cold start.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. The three lists are joined with the same `"; "`
+    /// separator [`dio_core::card_field`] renders a card list with, so a value
+    /// written here and read back compares equal to the same value in a card.
+    pub fn save_evolved_interior(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        interior: &EvolvedInterior,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let render = |values: &[String]| -> String {
+            values
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(EVOLVED_LIST_SEPARATOR)
+        };
+        conn.execute(
+            "INSERT INTO character_states (session, character, evolved_personality, \
+             evolved_principles, evolved_long_term_goals, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               evolved_personality = excluded.evolved_personality, \
+               evolved_principles = excluded.evolved_principles, \
+               evolved_long_term_goals = excluded.evolved_long_term_goals, \
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                render(&interior.personality),
+                render(&interior.principles),
+                render(&interior.long_term_goals),
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Read back one character's own current interior, or `None` when it has
+    /// never been baselined.
+    ///
+    /// `None` is not "its interior is empty": it is "nobody has ever written
+    /// this character's interior", and the two demand different handling. `None`
+    /// is the bind-time baseline's cue; an all-empty triple is a character whose
+    /// baseline was itself empty. Collapsing them would mean re-seeding a
+    /// character whose values had been deliberately cleared.
+    pub fn load_evolved_interior(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Option<EvolvedInterior>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT evolved_personality, evolved_principles, evolved_long_term_goals \
+                 FROM character_states WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let Some((personality, principles, goals)) = row else {
+            return Ok(None);
+        };
+        let split = |raw: String| -> Vec<String> {
+            raw.split(EVOLVED_LIST_SEPARATOR)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        if personality.trim().is_empty() && principles.trim().is_empty() && goals.trim().is_empty()
+        {
+            return Ok(None);
+        }
+        Ok(Some(EvolvedInterior {
+            personality: split(personality),
+            principles: split(principles),
+            long_term_goals: split(goals),
+        }))
     }
 
     /// Read back one character's cold-start lifecycle runtime.

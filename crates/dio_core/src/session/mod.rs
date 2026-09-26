@@ -555,6 +555,29 @@ impl SessionKernel {
         Ok(true)
     }
 
+    /// Restore a stored interior over this binding, replacing whatever baseline
+    /// the bind path wrote.
+    ///
+    /// Separate from [`Self::initialize_evolved`] because they answer opposite
+    /// questions. Initialize asks "has this character ever had an interior?" and
+    /// writes the card's values when the answer is no. Restore asks "what did
+    /// this character last say it had become?" — and a character that has said
+    /// something must not be answered with the card's values, or a restart
+    /// silently returns a moved character to its baseline and zeroes a live
+    /// divergence streak.
+    pub fn restore_evolved(
+        &mut self,
+        character: &CharacterId,
+        interior: Option<&binding::EvolvedInterior>,
+    ) -> SessionResult<()> {
+        let Some(interior) = interior else {
+            return Ok(());
+        };
+        let binding = self.binding_mut(character)?;
+        binding.evolved = Some(interior.trimmed());
+        Ok(())
+    }
+
     /// Record the owner's own current value for one evolvable field.
     ///
     /// Ownership is the signature's job rather than a checked parameter, exactly
@@ -579,6 +602,16 @@ impl SessionKernel {
             .get_or_insert_with(binding::EvolvedInterior::default)
             .set(field, values);
         Ok(())
+    }
+
+    /// The owner's own current interior, if it has one.
+    ///
+    /// The whole triple rather than one field, because a caller that persists
+    /// it must write all three in one statement — three separate writes would
+    /// let a reader observe a combination no writer ever held.
+    #[must_use]
+    pub fn evolved_interior(&self, character: &CharacterId) -> Option<binding::EvolvedInterior> {
+        self.binding(character).ok()?.evolved.clone()
     }
 
     /// The owner's own current value for one evolvable field, if it has one.

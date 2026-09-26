@@ -163,6 +163,39 @@ impl EvolvedInterior {
         }
     }
 
+    /// This interior with every value trimmed and every blank dropped.
+    ///
+    /// Applied on the way in from a store so a whitespace-only element cannot
+    /// become a value the character is then compared against: a card baseline
+    /// normalizes the same way, and a difference in normalization between the
+    /// two sides is a difference that would read as drift.
+    #[must_use]
+    pub fn trimmed(&self) -> Self {
+        let clean = |values: &[String]| -> Vec<String> {
+            values
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        Self {
+            personality: clean(&self.personality),
+            principles: clean(&self.principles),
+            long_term_goals: clean(&self.long_term_goals),
+        }
+    }
+
+    /// The three lists in roster order, for a caller that stores them as
+    /// columns.
+    #[must_use]
+    pub fn columns(&self) -> [Vec<String>; 3] {
+        [
+            self.personality.clone(),
+            self.principles.clone(),
+            self.long_term_goals.clone(),
+        ]
+    }
+
     /// Write one field, leaving the other two alone.
     pub fn set(&mut self, field: crate::scope::EvolvedField, values: Vec<String>) {
         match field {

@@ -112,7 +112,7 @@ impl Fixture {
             (healer.clone(), yard.clone()),
         ] {
             kernel
-                .bind_character(id, LifecycleMode::Manual, pos)
+                .bind_character(id.clone(), LifecycleMode::Manual, pos)
                 .expect("bind");
         }
         kernel
@@ -136,6 +136,13 @@ impl Fixture {
             (painter.clone(), painter_card, hall, HealthStatus::Injured),
             (healer.clone(), healer_card, yard, HealthStatus::Normal),
         ];
+        // ⭐ Baseline the evolvable interior, as `chat.rs` does at bind. Without
+        // it a character holds no current value for personality, principles or
+        // goals, and `get_own_state` correctly reports an interior with nothing
+        // in it — which is the wrong answer for a bound character.
+        for (id, card, ..) in &roster {
+            kernel.initialize_evolved(id, card).expect("baseline");
+        }
         Self {
             _dir: dir,
             _db: db,
