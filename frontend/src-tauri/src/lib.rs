@@ -57,6 +57,65 @@ pub struct ChatOutput {
     pub character_name: Option<String>,
 }
 
+// ⭐ debt-2 phase 10: the audit surface's shapes.
+//
+// Every one of these is a *read* of something already durable — a counter, a
+// job row, a stored card version. None of them is a model opinion rendered as a
+// fact, and none is assembled by a second implementation of a rule that already
+// exists in `dio_core`: a UI number that disagrees with the runtime's own
+// arithmetic is worse than no number, because it looks authoritative.
+
+/// One character's current streak on one field.
+#[derive(Debug, Clone, Serialize)]
+pub struct DivergenceCount {
+    pub character: String,
+    pub field: String,
+    /// Consecutive divergent observations. Zero is a real value, not "unknown":
+    /// the row is kept after a reset precisely so "matches its baseline" and
+    /// "never observed" stay distinguishable.
+    pub count: u32,
+}
+
+/// The most recent long-term evaluation trigger for one character/field.
+#[derive(Debug, Clone, Serialize)]
+pub struct LongTermTrigger {
+    pub character: String,
+    pub field: String,
+    pub observations: u32,
+    pub threshold: u32,
+    /// The job's lifecycle state. `done` means the evaluation ran; `pending` or
+    /// `failed` means it has not concluded yet, and the card has not moved.
+    pub status: String,
+    /// Epoch seconds, as stored.
+    pub created_at: i64,
+}
+
+/// One field's change between two stored card versions.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardFieldChange {
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// One version of a character's card, without the whole card body.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardVersionView {
+    pub version: u64,
+    pub parent: Option<u64>,
+    pub content_hash: String,
+    /// Why this version exists, in the proposer's words.
+    pub reason: String,
+    /// Turn ids the change rests on. Empty for v0 and for a rollback.
+    pub source_turn_ids: Vec<String>,
+    /// Epoch millis.
+    pub recorded_at: i64,
+    /// What changed against the parent. Empty for v0.
+    pub changes: Vec<CardFieldChange>,
+    /// Whether this is the version currently in force.
+    pub is_head: bool,
+}
+
 // --- Settings passed to/from frontend ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +152,13 @@ pub struct AppSettings {
     // Multi-char
     pub hard_cap: u32,
     pub decay_factor: f64,
+    // ⭐ debt-2 phase 10: the divergence threshold, in whole rounds.
+    //
+    // Read by the runtime on the next launch, which is why the field is here and
+    // not just in the UI: a threshold typed into the app has to be the number
+    // `Settings::from_env` parses. Zero is never written — see the env
+    // fallback in `config.rs`.
+    pub divergence_threshold: u32,
 }
 
 impl Default for AppSettings {
@@ -123,6 +189,7 @@ impl Default for AppSettings {
             max_tool_calls_per_iteration: 4,
             hard_cap: 8,
             decay_factor: 0.7,
+            divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
         }
     }
 }
@@ -300,6 +367,10 @@ fn build_env() -> Vec<(String, String)> {
         "DIORAMA_MAX_TOOL_CALLS",
         "DIORAMA_HARD_CAP",
         "DIORAMA_DECAY_FACTOR",
+        // ⭐ debt-2 phase 10: the child `diorama chat` process reads the
+        // threshold from here. Without this line the value is saved and never
+        // seen by the runtime that would have used it.
+        "DIORAMA_DIVERGENCE_THRESHOLD",
     ] {
         if let Ok(v) = std::env::var(env_key) {
             if !v.is_empty() {
@@ -593,6 +664,15 @@ fn get_settings() -> Result<AppSettings, String> {
         max_tool_calls_per_iteration: parse_u32(&get_env("DIORAMA_MAX_TOOL_CALLS")),
         hard_cap: parse_u32(&get_env("DIORAMA_HARD_CAP")),
         decay_factor: parse_f64(&get_env("DIORAMA_DECAY_FACTOR")),
+        // ⭐ An unset or unusable value reads as the shipped default, which is
+        // the same fallback `Settings::from_env` applies. Showing 0 here would
+        // be a lie the user could not act on: they cannot set it to 0 (it is
+        // refused at parse time), so the box must not offer it.
+        divergence_threshold: get_env("DIORAMA_DIVERGENCE_THRESHOLD")
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD),
     })
 }
 
@@ -663,6 +743,17 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     push(&mut lines, "DIORAMA_HARD_CAP", &settings.hard_cap.to_string());
     push(&mut lines, "DIORAMA_DECAY_FACTOR", &settings.decay_factor.to_string());
 
+    // ⭐ debt-2 phase 10. Guarded rather than written blindly: the runtime
+    // refuses zero, so persisting it would save a value the next launch ignores,
+    // leaving the settings page showing a number nothing is running with.
+    if settings.divergence_threshold > 0 {
+        push(
+            &mut lines,
+            "DIORAMA_DIVERGENCE_THRESHOLD",
+            &settings.divergence_threshold.to_string(),
+        );
+    }
+
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;
 
@@ -672,6 +763,218 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 #[tauri::command]
 fn get_output(state: tauri::State<'_, AppState>) -> Result<Vec<ChatOutput>, String> {
     Ok(state.output_buffer.lock().unwrap().clone())
+}
+
+// --- Audit Commands (debt-2 phase 10) ---
+//
+// ⭐ Read-only. Nothing in this section writes a counter, a card, or a
+// relationship. The audit surface observes the long-term-evolution machinery;
+// it is not a second way to drive it. The one write it performs is an explicit
+// operator rollback, which appends a version through `card_apply::rollback` —
+// the same checked path the runtime uses, never a direct table write.
+
+/// Open the store named by the running session, or explain that there is none.
+fn store_for(state: &AppState) -> Result<dio_store::SqliteCharacterMemoryRepository, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))
+}
+
+/// The session id of the running chat, or an error.
+fn session_for(state: &AppState) -> Result<String, String> {
+    let config_guard = state.config.lock().unwrap();
+    config_guard
+        .as_ref()
+        .map(|c| c.session.clone())
+        .ok_or_else(|| "No active chat session".to_string())
+}
+
+/// ⭐ Every current divergence streak for the running session, one row per
+/// (character, field).
+///
+/// Reads the `divergence_counters` table through the same `DivergenceStore`
+/// trait the runtime persists through, so a number shown here is the number the
+/// counter is counting — not a second tally computed from the transcript, which
+/// is how an audit surface starts disagreeing with the thing it audits.
+#[tauri::command]
+fn get_divergence_counts(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<DivergenceCount>, String> {
+    use dio_core::divergence::DivergenceStore;
+
+    let session = session_for(&state)?;
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+    let rows = repo
+        .load_divergence_counts(&session_id)
+        .map_err(|e| format!("Failed to read divergence counters: {}", e))?;
+    Ok(rows
+        .into_iter()
+        .map(|(character, field, count)| DivergenceCount {
+            character: character.as_str().to_string(),
+            field,
+            count,
+        })
+        .collect())
+}
+
+/// ⭐ When long-term evaluation last fired, per character and field.
+///
+/// From the job queue, not the counter table. A trigger *clears* the counter it
+/// fired on, so a cleared streak is exactly what a successful trigger and a
+/// never-observed field both look like; the queue row is the only durable record
+/// that a trigger happened at all, and its `status` is the only honest answer to
+/// "and did it land?".
+#[tauri::command]
+fn get_long_term_triggers(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<LongTermTrigger>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        // No queue file means no trigger has ever fired here. An empty list is
+        // the truthful answer; inventing an error would make "nothing has
+        // happened yet" look like a broken install.
+        return Ok(Vec::new());
+    }
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {}", e))?;
+
+    let jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLongTerm, 200)
+        .map_err(|e| format!("Failed to read long-term jobs: {}", e))?;
+
+    Ok(jobs
+        .into_iter()
+        .filter_map(|job| {
+            // A job whose payload will not parse is not a long-term trigger. It
+            // is left out rather than shown as a blank row: this surface reports
+            // triggers, and a row that cannot name a character or field is not
+            // one.
+            let request = dio_app::divergence::LongTermEvaluationRequest::from_payload(&job.payload)
+                .ok()?;
+            Some(LongTermTrigger {
+                character: request.character,
+                field: request.field,
+                observations: request.observations,
+                threshold: request.threshold,
+                status: job.status.to_string(),
+                created_at: job.created_at,
+            })
+        })
+        .collect())
+}
+
+/// ⭐ One character's card version history, oldest first.
+///
+/// The card *body* is deliberately not returned. The audit question is "what
+/// changed, when, and why", and every answer to that is a field diff and a
+/// reason; shipping whole cards to the UI would hand the frontend a copy of
+/// every character's private long-term model for no gain.
+#[tauri::command]
+fn get_card_history(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<Vec<CardVersionView>, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let history = dio_app::card_apply::history(&repo, &character)
+        .map_err(|e| format!("Failed to read card history: {}", e))?;
+    Ok(history
+        .iter()
+        .map(|revision| CardVersionView {
+            version: revision.version,
+            parent: revision.parent,
+            content_hash: revision.content_hash.clone(),
+            reason: revision.reason.clone(),
+            source_turn_ids: revision.source_turn_ids.clone(),
+            recorded_at: revision.recorded_at,
+            changes: revision
+                .diff
+                .iter()
+                .map(|d| CardFieldChange {
+                    field: d.field.clone(),
+                    before: d.before.clone(),
+                    after: d.after.clone(),
+                })
+                .collect(),
+            is_head: revision.is_head(&history),
+        })
+        .collect())
+}
+
+/// ⭐ Compare two stored versions of one character's card, field by field.
+///
+/// Delegates to the phase-8 `compare_versions`, so "what differs" is answered by
+/// the same function the runtime's own staleness checks are built on — including
+/// its refusal to compare across two different characters.
+#[tauri::command]
+fn compare_card_versions(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    from: u64,
+    to: u64,
+) -> Result<Vec<CardFieldChange>, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let comparison = dio_app::card_apply::compare(&repo, &character, from, to)
+        .map_err(|e| format!("Failed to compare versions: {}", e))?;
+    Ok(comparison
+        .fields
+        .iter()
+        .map(|d| CardFieldChange {
+            field: d.field.clone(),
+            before: d.before.clone(),
+            after: d.after.clone(),
+        })
+        .collect())
+}
+
+/// ⭐ Restore an earlier card version, by appending a new one.
+///
+/// A rollback is not an undo: `plan_rollback` appends a *new* version whose
+/// content is the old one, so history keeps every version including the ones
+/// being walked back from. The UI is expected to confirm first — this is an
+/// operator action on somebody's long-term model, and the return value says
+/// plainly which version is now in force.
+#[tauri::command]
+fn rollback_card_version(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    target_version: u64,
+    reason: String,
+) -> Result<String, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let recorded_at = dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    let revision = dio_app::card_apply::rollback(
+        &repo,
+        &character,
+        target_version,
+        &reason,
+        recorded_at,
+    )
+    .map_err(|e| format!("Rollback refused: {}", e))?;
+    Ok(format!(
+        "{} 已回退到 v{} 的内容（新版本 v{}）: {}",
+        character_id, target_version, revision.version, revision.reason
+    ))
 }
 
 // --- Map Approval Commands ---
@@ -936,6 +1239,11 @@ pub fn run() {
             summon_character,
             get_character_card,
             add_character_to_session,
+            get_divergence_counts,
+            get_long_term_triggers,
+            get_card_history,
+            compare_card_versions,
+            rollback_card_version,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

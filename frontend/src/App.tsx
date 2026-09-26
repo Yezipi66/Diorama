@@ -52,6 +52,41 @@ interface WorldState {
   characters: WorldCharacter[];
 }
 
+// ⭐ debt-2 phase 10: the audit surface's types. These mirror the Tauri
+// commands field for field; none of them is computed in the frontend, because a
+// number the UI derives is a second opinion about the runtime's own state.
+interface DivergenceCount {
+  character: string;
+  field: string;
+  count: number;
+}
+
+interface LongTermTrigger {
+  character: string;
+  field: string;
+  observations: number;
+  threshold: number;
+  status: string;
+  created_at: number;
+}
+
+interface CardFieldChange {
+  field: string;
+  before: string | null;
+  after: string | null;
+}
+
+interface CardVersionView {
+  version: number;
+  parent: number | null;
+  content_hash: string;
+  reason: string;
+  source_turn_ids: string[];
+  recorded_at: number;
+  changes: CardFieldChange[];
+  is_head: boolean;
+}
+
 interface PendingMapChange {
   id: number;
   layer: number;
@@ -88,6 +123,10 @@ interface AppSettings {
   max_tool_calls_per_iteration: number;
   hard_cap: number;
   decay_factor: number;
+  // ⭐ debt-2 phase 10: consecutive divergent observations before a
+  // character's long-term evaluation is due. Minimum 1 — the runtime refuses
+  // zero, so the UI does not offer it.
+  divergence_threshold: number;
 }
 
 const defaultSettings: AppSettings = {
@@ -116,6 +155,7 @@ const defaultSettings: AppSettings = {
   max_tool_calls_per_iteration: 4,
   hard_cap: 8,
   decay_factor: 0.7,
+  divergence_threshold: 50,
 };
 
 // --- Resizable Sidebar Hooks ---
@@ -696,6 +736,191 @@ function MapApprovalPanel() {
   );
 }
 
+// --- Long-term Audit Panel (debt-2 phase 10) ---
+
+// ⭐ Read-only by default. The one action here — rollback — confirms first
+// and reports what actually happened, including a refusal. Nothing in this panel
+// decides anything: a trigger is a scheduling record, and a card version is
+// something the State LLM proposed and the mechanical checks accepted.
+function LongTermAuditPanel({ characters }: { characters: Character[] }) {
+  const [counts, setCounts] = useState<DivergenceCount[]>([]);
+  const [triggers, setTriggers] = useState<LongTermTrigger[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [history, setHistory] = useState<CardVersionView[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Which character the card history is showing. Defaults to the first in the
+  // roster, because an empty panel with a character list beside it reads as
+  // "nothing has happened" rather than "pick someone".
+  useEffect(() => {
+    if (!selected && characters.length > 0) {
+      setSelected(characters[0].id);
+    }
+  }, [characters, selected]);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [c, t] = await Promise.all([
+        invoke<DivergenceCount[]>("get_divergence_counts"),
+        invoke<LongTermTrigger[]>("get_long_term_triggers"),
+      ]);
+      setCounts(c);
+      setTriggers(t);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const loadHistory = useCallback(async (characterId: string) => {
+    setSelected(characterId);
+    setNotice(null);
+    try {
+      setHistory(await invoke<CardVersionView[]>("get_card_history", { characterId }));
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  // A rollback is an operator action on somebody's long-term model, so it asks
+  // first and says what it did afterwards. A refusal is shown as the refusal it
+  // is — not as a failure of the app, and not as a silent no-op.
+  const rollback = async (version: number) => {
+    if (!selected) return;
+    const reason = window.prompt(`回退 ${selected} 到 v${version}？请说明原因（会记录在版本历史里）：`);
+    if (reason === null) return;
+    try {
+      const result = await invoke<string>("rollback_card_version", {
+        characterId: selected,
+        targetVersion: version,
+        reason,
+      });
+      setNotice(result);
+      await loadHistory(selected);
+    } catch (e) {
+      setNotice(`回退被拒绝: ${e}`);
+    }
+  };
+
+  const fieldLabel = (field: string) =>
+    field === "relationship_state" ? "关系" : field === "emotional_state" ? "情绪" : field;
+
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="flex items-center justify-between">
+        <span className="text-[var(--fg-muted)]">
+          {loading ? "读取中…" : `阈值 ${counts.length > 0 ? "" : ""}`}
+        </span>
+        <button
+          onClick={refresh}
+          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors"
+        >
+          刷新
+        </button>
+      </div>
+
+      {error && <div className="text-[var(--error)]">读取失败: {error}</div>}
+
+      {/* Current streaks. A zero row is shown, not hidden: "back at the
+          baseline" and "never observed" are different facts. */}
+      <div>
+        <div className="text-[var(--fg-muted)] mb-1">当前偏离计数</div>
+        {counts.length === 0 ? (
+          <div className="text-[var(--fg-muted)]">暂无记录</div>
+        ) : (
+          counts.map(c => (
+            <div key={`${c.character}:${c.field}`} className="flex justify-between py-0.5 border-b border-[var(--border)]">
+              <span className="truncate">{c.character} · {fieldLabel(c.field)}</span>
+              <span className={c.count > 0 ? "text-[var(--degraded)]" : "text-[var(--fg-muted)]"}>
+                {c.count}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* When an evaluation last fired, and whether it concluded. `status` is
+          the honest difference between "we decided to look" and "looking found
+          something" — a pending job is not a verdict. */}
+      <div>
+        <div className="text-[var(--fg-muted)] mb-1">最近长期评估</div>
+        {triggers.length === 0 ? (
+          <div className="text-[var(--fg-muted)]">尚未触发</div>
+        ) : (
+          triggers.slice(0, 8).map(t => (
+            <div key={`${t.character}:${t.field}:${t.created_at}`} className="py-0.5 border-b border-[var(--border)]">
+              <div className="flex justify-between">
+                <span className="truncate">{t.character} · {fieldLabel(t.field)}</span>
+                <span className={t.status === "done" ? "text-[var(--idle)]" : "text-[var(--degraded)]"}>
+                  {t.status}
+                </span>
+              </div>
+              <div className="text-[var(--fg-muted)] text-[10px]">
+                离离 {t.observations} 次 / 阈值 {t.threshold}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Card version history, field diffs, and rollback. */}
+      <div>
+        <div className="text-[var(--fg-muted)] mb-1">角色卡版本</div>
+        {characters.length > 1 && (
+          <select
+            value={selected ?? ""}
+            onChange={(e) => loadHistory(e.target.value)}
+            className="w-full mb-1 bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs focus:outline-none focus:border-[var(--accent)]"
+          >
+            {characters.map(c => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+        )}
+        {history.length === 0 ? (
+          <div className="text-[var(--fg-muted)]">暂无版本记录</div>
+        ) : (
+          [...history].reverse().map(v => (
+            <div key={v.version} className="py-1 border-b border-[var(--border)]">
+              <div className="flex justify-between items-center">
+                <span>
+                  v{v.version}
+                  {v.is_head && <span className="text-[var(--accent)]"> · 生效中</span>}
+                </span>
+                {!v.is_head && v.version !== history[history.length - 1].version && (
+                  <button
+                    onClick={() => rollback(v.version)}
+                    className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors"
+                  >
+                    回退
+                  </button>
+                )}
+              </div>
+              {v.reason && <div className="text-[var(--fg-muted)] text-[10px] break-words">{v.reason}</div>}
+              {v.changes.map(c => (
+                <div key={c.field} className="text-[10px] break-words">
+                  <span className="text-[var(--fg-muted)]">{c.field}</span>:{" "}
+                  <span className="line-through opacity-60">{c.before ?? "—"}</span>{" "}
+                  <span>→</span> <span>{c.after ?? "—"}</span>
+                </div>
+              ))}
+            </div>
+          ))
+        )}
+      </div>
+
+      {notice && <div className="text-[var(--fg-muted)] break-words">{notice}</div>}
+    </div>
+  );
+}
+
 // --- Right Sidebar ---
 
 function RightSidebar({ characters, llms, worldLocation, settings }: { characters: Character[]; llms: LLMStatus[]; worldLocation: WorldLocation | null; settings: AppSettings }) {
@@ -763,6 +988,9 @@ function RightSidebar({ characters, llms, worldLocation, settings }: { character
         </CollapsibleSection>
         <CollapsibleSection title="地图审批" defaultOpen={true}>
           <MapApprovalPanel />
+        </CollapsibleSection>
+        <CollapsibleSection title="长期演化审计" defaultOpen={false}>
+          <LongTermAuditPanel characters={characters} />
         </CollapsibleSection>
         <CollapsibleSection title="后台任务" className="mt-auto">
           <LLMStatusPanel llms={llms} settings={settings} />
@@ -1097,6 +1325,24 @@ function SettingsPage({ onClose, onSave }: {
             <div className="space-y-3">
               <Field label="Max Tool Iterations" value={settings.max_tool_iterations} onChange={(v) => update("max_tool_iterations", parseInt(v) || 0)} type="number" />
               <Field label="Max Tool Calls / Iteration" value={settings.max_tool_calls_per_iteration} onChange={(v) => update("max_tool_calls_per_iteration", parseInt(v) || 0)} type="number" />
+            </div>
+          </section>
+
+          {/* ⭐ debt-2 phase 10: long-term evolution */}
+          <section>
+            <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">长期演化 (Long-term)</h3>
+            <div className="space-y-3">
+              <Field
+                label="偏离阈值 Divergence Threshold (轮)"
+                value={settings.divergence_threshold}
+                onChange={(v) => update("divergence_threshold", Math.max(1, parseInt(v) || 1))}
+                placeholder="50"
+                type="number"
+              />
+              <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                一个角色的某个字段连续偏离角色卡基线多少轮后，触发一次 State LLM 长期评估。
+                最小为 1：轮换掉一只是时钟，不是阈值。修改后下次启动生效。
+              </p>
             </div>
           </section>
 

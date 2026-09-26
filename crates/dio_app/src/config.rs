@@ -22,6 +22,7 @@
 
 use std::time::Duration;
 
+use dio_core::divergence::DivergenceConfig;
 use dio_llm::hub::ChainKeyStore;
 use dio_llm::{Endpoint, Hub, HubError, Role};
 
@@ -86,6 +87,12 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// `on` leaves the provider's own behaviour alone; anything else, including
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
+
+/// Environment variable overriding [`Settings::divergence_threshold`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the value a user
+/// types in the app is the same value the next `diorama chat` process reads.
+pub const ENV_DIVERGENCE_THRESHOLD: &str = "DIORAMA_DIVERGENCE_THRESHOLD";
 
 /// Resolved configuration for the roles this layer can reach.
 ///
@@ -156,6 +163,18 @@ pub struct Settings {
     /// Base delay for the first retry. Each subsequent retry doubles this value
     /// (capped at 8s, with ±25% jitter).
     pub state_retry_base_delay: Duration,
+    /// ⭐ debt-2 phase 10: how many consecutive divergent observations a
+    /// character's field must accumulate before a long-term evaluation is due.
+    ///
+    /// A `Settings` field rather than a constant read at the call site, because
+    /// the phase-6 contract says the threshold is a parameter and the phase-10
+    /// acceptance criterion is that *changing it in the app changes what the
+    /// runtime does* — which is only true if the value travels from the settings
+    /// file into the watcher. Zero is rejected at parse time rather than clamped
+    /// here: a zero threshold is not a threshold, it is a busy loop.
+    ///
+    /// Defaults to [`dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD`].
+    pub divergence_threshold: u32,
 }
 
 impl Default for Settings {
@@ -178,6 +197,7 @@ impl Default for Settings {
             state_timeout: None,
             state_max_retries: 3,
             state_retry_base_delay: Duration::from_millis(500),
+            divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
         }
     }
 }
@@ -240,7 +260,39 @@ impl Settings {
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(Duration::from_millis)
                 .unwrap_or(d.state_retry_base_delay),
+            // ⭐ Zero is ignored rather than clamped to 1. Clamping would make
+            // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
+            // every single round, which looks like a working feature and costs a
+            // State LLM call per field per turn. Falling back to the default
+            // makes the typo invisible instead — the honest failure for an
+            // optional tuning knob, and the same policy as every timeout above.
+            divergence_threshold: non_empty_var(ENV_DIVERGENCE_THRESHOLD)
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(d.divergence_threshold),
         }
+    }
+
+    /// The divergence configuration this app runs with.
+    ///
+    /// ⭐ The one place [`Settings::divergence_threshold`] becomes a
+    /// [`DivergenceConfig`]. Returning the config rather than the number is what
+    /// keeps the phase-6 rule intact at the boundary: the watcher takes a
+    /// validated config, so a threshold that `Settings` somehow held as zero
+    /// cannot become a counter that fires every round — the call fails loudly
+    /// instead.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice. `from_env` and `Default` both refuse zero, and
+    /// `DivergenceConfig::new` rejects only zero; a hand-built `Settings` with
+    /// `divergence_threshold: 0` is the sole way in, and the message says so
+    /// rather than silently substituting a threshold the caller did not choose.
+    #[must_use]
+    pub fn divergence_config(&self) -> DivergenceConfig {
+        DivergenceConfig::new(self.divergence_threshold).unwrap_or_else(|e| {
+            panic!("Settings::divergence_threshold is unusable ({e}); it must be a positive number")
+        })
     }
 
     /// Build a hub with the `write` and `chat` roles registered.
@@ -316,6 +368,30 @@ fn non_empty_var(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⭐ debt-2 phase 10: the number the settings page writes must be the
+    /// number the watcher runs with. A setting that is displayed but not read is
+    /// the exact failure this test exists to prevent — the user changes 50 to 5
+    /// and nothing happens, with no error anywhere.
+    #[test]
+    fn the_configured_divergence_threshold_reaches_the_watcher_config() {
+        let s = Settings {
+            divergence_threshold: 5,
+            ..Default::default()
+        };
+        assert_eq!(s.divergence_config().threshold(), 5);
+    }
+
+    /// The shipped default is the named constant, not a literal restated here.
+    #[test]
+    fn the_default_divergence_threshold_is_the_documented_one() {
+        let s = Settings::default();
+        assert_eq!(
+            s.divergence_threshold,
+            dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD
+        );
+        assert_eq!(s.divergence_config().threshold(), s.divergence_threshold);
+    }
 
     #[test]
     fn defaults_point_at_a_local_endpoint() {

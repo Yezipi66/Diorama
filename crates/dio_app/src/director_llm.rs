@@ -106,6 +106,23 @@ fn build_director_prompt(
     // all — relationships are subjective and owned by each character, so the
     // only truthful thing it can be told about them is nothing.
     system.push_str("## 场景中的角色\n");
+    //
+    // ⭐ debt-2 phase 11: a name, a health, and a reply tally. That is the whole
+    // roster.
+    //
+    // This used to print `core_personality` as well, and phase 11's boundary
+    // test caught it. The director is not a character: it is the scheduler that
+    // decides who speaks, so it holds no entitlement to anybody's card — and a
+    // card is a character's own long-term model, never auto-injected into
+    // anyone. Its permitted facts are the objective ones (who exists, who can
+    // act, where they are) plus a count of how often each has spoken. A
+    // personality list is none of those, and a director that reads one begins
+    // picking characters by disposition — a decision made on the characters'
+    // behalf, from information no scheduler was asked for.
+    //
+    // `CharacterCard` stays in the candidate tuple because a roster needs the
+    // name. What may be read *out* of it is the boundary, and it is now one
+    // field wide.
     for (id, card, health, replies) in candidates {
         system.push_str(&format!(
             "- {} ({}): health={}, replies={}\n",
@@ -114,12 +131,6 @@ fn build_director_prompt(
             health,
             replies,
         ));
-        if !card.core.core_personality.is_empty() {
-            system.push_str(&format!(
-                "  personality: {}\n",
-                card.core.core_personality.join(", ")
-            ));
-        }
     }
 
     // ⭐ Response Guidelines — 响应指南，这是最关键的约束

@@ -129,9 +129,22 @@ impl DivergenceWatcher {
     ///
     /// A store that cannot be read is not fatal: the watcher starts from zero and
     /// a lost streak is a lost interval, not a broken conversation.
+    ///
+    /// ⭐ The config is an argument rather than [`DivergenceConfig::default`],
+    /// and that is the whole reason this signature is not
+    /// `restore(store, session)`. A restore that rebuilt the default config
+    /// would hand the caller a watcher running the *shipped* threshold no matter
+    /// what the user configured — so a threshold set to 5 in the settings page
+    /// would work until the next restart, and then silently stop working, with
+    /// nothing logged. The streak survives the restart; so must the setting that
+    /// gives the streak meaning.
     #[must_use]
-    pub fn restore<S: DivergenceStore + ?Sized>(store: &S, session: &SessionId) -> Self {
-        let mut watcher = Self::new(DivergenceConfig::default());
+    pub fn restore<S: DivergenceStore + ?Sized>(
+        store: &S,
+        session: &SessionId,
+        config: DivergenceConfig,
+    ) -> Self {
+        let mut watcher = Self::new(config);
         let mut counter = DivergenceCounter::restore(store, session);
         counter.set_config(watcher.config);
         watcher.counter = counter;

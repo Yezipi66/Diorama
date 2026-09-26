@@ -200,31 +200,7 @@ impl Queue {
 
         let job: Option<Job> = self
             .conn
-            .query_row(sql.as_str(), [now_ms], |row| {
-                let kind_str: String = row.get(1)?;
-                // Parsed, not pattern-matched here: `JobKind::from_str` is the
-                // single place a kind is named, so a kind can never be written
-                // to disk and then be unreadable.
-                let kind: JobKind = kind_str.parse().map_err(|e: String| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Text,
-                        Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
-                    )
-                })?;
-                Ok(Job {
-                    id: row.get(0)?,
-                    kind,
-                    payload: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
-                    status: serde_json::from_str(&row.get::<_, String>(3)?)
-                        .unwrap_or(JobStatus::Pending),
-                    retry_count: row.get(4)?,
-                    max_retries: row.get(5)?,
-                    next_retry_at: row.get(6)?,
-                    created_at: row.get(7)?,
-                    updated_at: row.get(8)?,
-                })
-            })
+            .query_row(sql.as_str(), [now_ms], row_to_job)
             .optional()?;
 
         if let Some(ref j) = job {
@@ -323,6 +299,32 @@ impl Queue {
         Ok(true)
     }
 
+    /// The most recently created jobs of one kind, newest first.
+    ///
+    /// ⭐ Read-only, and deliberately not a general-purpose query: the audit
+    /// surface needs to answer "when did this character's long-term evaluation
+    /// last fire, and did it land?", and the queue is the only durable record of
+    /// that — the counter is cleared at trigger time, so a cleared counter and a
+    /// trigger that never ran look identical from the counter's side alone.
+    ///
+    /// A job row is evidence that work was *scheduled*, never evidence of a
+    /// conclusion: `status` and `last_error` are carried through so a reader can
+    /// see the difference between "evaluated" and "still retrying".
+    pub fn recent_of(&self, kind: JobKind, limit: usize) -> Result<Vec<Job>, QueueError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, payload, status, retry_count, max_retries, next_retry_at, \
+             created_at, updated_at \
+             FROM background_jobs WHERE kind = ?1 \
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![kind.as_str(), limit as i64], row_to_job)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     /// Get queue statistics.
     pub fn stats(&self) -> Result<QueueStats, QueueError> {
         let pending: i64 = self.conn.query_row(
@@ -365,6 +367,36 @@ impl Queue {
     }
 }
 
+/// Decode one `background_jobs` row, in the column order every reader uses.
+///
+/// Extracted so the fetch path and the audit read path cannot drift: a column
+/// added to the table once has to be read in one place, because a second
+/// hand-written decoder is how "it is on disk and nobody can read it" happens.
+fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    let kind_str: String = row.get(1)?;
+    // Parsed, not pattern-matched here: `JobKind::from_str` is the single place
+    // a kind is named, so a kind can never be written to disk and then be
+    // unreadable.
+    let kind: JobKind = kind_str.parse().map_err(|e: String| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        )
+    })?;
+    Ok(Job {
+        id: row.get(0)?,
+        kind,
+        payload: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
+        status: serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or(JobStatus::Pending),
+        retry_count: row.get(4)?,
+        max_retries: row.get(5)?,
+        next_retry_at: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +408,49 @@ mod tests {
             ..Default::default()
         };
         (Queue::open(config).unwrap(), dir)
+    }
+
+    /// `created_at` is whole seconds, so three triggers inside one second tie.
+    /// The tiebreak is `rowid` (insertion order), never the id: ids are UUIDs,
+    /// and ordering by them would make "newest first" a coin flip that happens
+    /// to pass whenever a test's jobs straddle a second boundary.
+    #[test]
+    fn recent_of_lists_one_kind_newest_first_without_mutating_it() {
+        let (mut q, _dir) = test_queue();
+        let long_term = q
+            .submit(
+                JobKind::StateLongTerm,
+                serde_json::json!({"field": "relationship_state"}),
+                None,
+            )
+            .unwrap();
+        q.submit(JobKind::WriteLlm, serde_json::json!({}), None)
+            .unwrap();
+        let second = q
+            .submit(
+                JobKind::StateLongTerm,
+                serde_json::json!({"field": "emotional_state"}),
+                None,
+            )
+            .unwrap();
+
+        let listed = q.recent_of(JobKind::StateLongTerm, 10).unwrap();
+        assert_eq!(listed.len(), 2, "the write job is a different kind");
+        assert_eq!(listed[0].id, second, "newest first");
+        assert_eq!(listed[1].id, long_term);
+        assert_eq!(listed[0].payload["field"], "emotional_state");
+        // Reading is not fetching: status is untouched.
+        assert_eq!(listed[0].status, JobStatus::Pending);
+
+        assert_eq!(q.recent_of(JobKind::StateLongTerm, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn recent_of_is_empty_for_a_kind_nothing_was_submitted_to() {
+        let (mut q, _dir) = test_queue();
+        q.submit(JobKind::StateLlm, serde_json::json!({}), None)
+            .unwrap();
+        assert!(q.recent_of(JobKind::StateLongTerm, 10).unwrap().is_empty());
     }
 
     #[test]

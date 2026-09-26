@@ -1375,6 +1375,18 @@ where
     let mut bg_queue: Option<dio_bg_queue::Queue> = None;
     let mut bg_runner: Option<crate::bg_jobs::BgJobRunner> = None;
     let has_state_worker = state_llm.is_some();
+
+    // ⭐ debt-2 phase 10: the divergence watcher. Built once, from the
+    // *configured* threshold, and restored from the store so a streak that
+    // started before the last restart is still counting after it. Restoring
+    // with `Settings::divergence_config()` rather than the default is what
+    // makes the settings page's number the number the runtime uses — see
+    // `DivergenceWatcher::restore`.
+    let mut divergence_watcher = crate::divergence::DivergenceWatcher::restore(
+        &repo,
+        &resolved.session,
+        settings.divergence_config(),
+    );
     if writer.is_some() || state_llm.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
@@ -2744,6 +2756,56 @@ where
                         return Err(AppError::Turn(format!(
                             "state settlement {settlement_job} did not complete: {e}"
                         )));
+                    }
+                }
+
+                // ⭐ debt-2 phase 10: the divergence trigger's call site.
+                //
+                // Placed here, immediately after the settlement barrier and
+                // before the next user turn, for one reason: the counters
+                // compare a character's *current* state against its card
+                // baseline, so they must be advanced after the round's state
+                // has settled and not before. Sampling mid-round would count a
+                // half-finished round as a whole observation, and the streak
+                // would stop meaning "consecutive settled rounds".
+                //
+                // It runs per character, over the kernel's own state, and reads
+                // nothing but the roster. It decides only *when to look*: a
+                // fired trigger submits one `StateLongTerm` job and clears that
+                // field's counter, and no card, state, or relationship is
+                // touched here.
+                //
+                // A store or queue refusal is reported and the round
+                // continues — losing a streak is a lost interval, and
+                // aborting a conversation over one would be a worse failure
+                // than the one it prevents.
+                for (id, card, _, _) in &characters {
+                    let Ok(state) = kernel.character_state(id) else {
+                        continue;
+                    };
+                    match crate::divergence::observe_divergence(
+                        &repo,
+                        queue,
+                        &resolved.session,
+                        id,
+                        card,
+                        &state,
+                        &mut divergence_watcher,
+                    ) {
+                        Ok(submitted) => {
+                            for request in submitted {
+                                writeln!(
+                                    out,
+                                    "…{} 的 {} 已持续偏离 {} 次，已安排一次长期评估",
+                                    request.character, request.field, request.observations
+                                )
+                                .map_err(io_failed)?;
+                            }
+                        }
+                        Err(why) => {
+                            writeln!(out, "⚠ 偏离计数未能保存（本轮跳过）: {why}")
+                                .map_err(io_failed)?;
+                        }
                     }
                 }
             }
