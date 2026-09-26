@@ -47,10 +47,12 @@
 //! the file would make an LLM's evaluation an edit to a human's source, and
 //! there would be no way back to what was written.
 
-use dio_core::card_field::{card_content_hash, diff_cards, ClaimSource, FieldChangeClaim};
+use dio_core::card_field::{
+    card_content_hash, card_field_value, diff_cards, ClaimSource, FieldChangeClaim,
+};
 use dio_core::card_revision::{
-    apply_claim, compare_versions, ensure_baseline, head_of, ApplyRefusal, CardComparison,
-    CardRevision, CardRevisionStore, HistoryError,
+    apply_claim, compare_versions, ensure_baseline, head_of, history_of, ApplyRefusal,
+    ApplyWarning, CardComparison, CardRevision, CardRevisionStore, HistoryError,
 };
 use dio_core::character_card::CharacterCard;
 use dio_core::session::CharacterId;
@@ -520,6 +522,103 @@ pub fn compare<S: CardRevisionStore + ?Sized>(
     to: u64,
 ) -> Result<CardComparison, HistoryError> {
     compare_versions(&history(store, character)?, character, from, to)
+}
+
+/// What a person's edit of one card field produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManualEdit {
+    /// The version the edit became.
+    pub revision: CardRevision,
+    /// What the field read before, as the head held it.
+    pub before: String,
+    /// What it reads now.
+    pub after: String,
+    /// What the edit costs, for the person who made it. Non-empty for an
+    /// identity field, and returned rather than logged because the only reader
+    /// who can act on it is the one holding the edit button.
+    pub warnings: Vec<ApplyWarning>,
+}
+
+/// The reason a manual edit records on the revision.
+///
+/// ⭐ Bilingual-ready. Fixed rather than supplied by the caller because there is
+/// exactly one thing a hand edit is: a hand edit. A caller-supplied reason
+/// would let an "operator action" masquerade as something the runtime decided,
+/// which is the one distinction the audit surface exists to preserve.
+const MANUAL_EDIT_REASON: &str = "用户在前端手动编辑。 (edited by hand in the UI.)";
+
+/// A turn id marking a hand edit as coming from a person.
+///
+/// ⭐ Bilingual-ready. Deliberately *not* a turn id: a person typing into a form
+/// rests on no dialogue, and inventing a plausible turn would put a fabricated
+/// citation into the evidence column of an audit trail. A namespaced marker
+/// says "this came from a human" and is obviously not something the chat loop
+/// emitted.
+const MANUAL_EDIT_SOURCE_MARKER: &str = "user:manual-edit";
+
+/// Apply one field edit made by a person in the UI.
+///
+/// The one entry point for hand edits, and it goes through the same
+/// [`apply_claim`] the State LLM's changes go through — a second path would be
+/// a second history, and "what did this character used to believe" has to keep
+/// exactly one answer. What differs is only what the claim carries:
+///
+/// - `before` and `base_card_version` are read from the head **here**, not
+///   taken from the caller. A caller-supplied `before` would make the staleness
+///   check unfalsifiable — the claim would be checked against whatever it
+///   claimed, which always agrees — so the race between a person in the UI and
+///   a State LLM evaluation landing at the same moment would go undetected.
+/// - `source` is [`ClaimSource::User`], which is what lifts the field
+///   whitelist, the value caps and the card's own mutability declaration, and
+///   what produces the warnings.
+///
+/// # Errors
+///
+/// [`HistoryError`] — including [`HistoryError::Refused`], which is a *rule*
+/// firing and not a store failure. The two remain apart so a UI can say "you
+/// may not write that field" rather than "something went wrong".
+pub fn apply_manual_edit<S: CardRevisionStore + ?Sized>(
+    store: &S,
+    character: &CharacterId,
+    field: &str,
+    value: &str,
+    recorded_at: i64,
+) -> Result<ManualEdit, HistoryError> {
+    let head = head_of(store, character)?;
+    let before = card_field_value(&head.card, field).ok_or_else(|| HistoryError::Store {
+        message: format!("{field} is not a field of a card, so it has no value to edit"),
+    })?;
+    let claim = FieldChangeClaim {
+        character: character.clone(),
+        field: field.to_string(),
+        before: before.clone(),
+        after: value.to_string(),
+        reason: MANUAL_EDIT_REASON.to_string(),
+        source_turn_ids: vec![MANUAL_EDIT_SOURCE_MARKER.to_string()],
+        // Pinned to the head as read a moment ago. If the chain moved between
+        // this read and the store's own read, the store's check fires and the
+        // edit is refused rather than applied to a version it was not written
+        // against.
+        base_card_version: head.content_hash.clone(),
+        source: ClaimSource::User,
+    };
+    let history = history_of(store, character)?;
+    let applied = apply_claim(&history, &claim, recorded_at).map_err(HistoryError::Refused)?;
+    // Inserted through the store rather than applied by it, because the store's
+    // `apply_card_claim` returns a bare revision and the warnings are the whole
+    // reason this function exists. The read-then-write gap that opens is closed
+    // by the store, which refuses any revision whose parent is not the current
+    // head — so a State LLM change landing in between makes this edit fail
+    // loudly instead of forking the chain.
+    store
+        .insert_card_revision(&applied.revision)
+        .map_err(|message| HistoryError::Store { message })?;
+    Ok(ManualEdit {
+        before,
+        after: value.to_string(),
+        revision: applied.revision,
+        warnings: applied.warnings,
+    })
 }
 
 /// Restore an earlier version, by appending a new one.

@@ -290,11 +290,84 @@ interface CharacterCardData {
     core_personality: string[];
     core_principles: string[];
     role_anchors: string[];
+    long_term_goals?: string[];
   };
   cold_start: any;
   adaptive_interface: any;
   extensions: any;
 }
+
+/** ⭐ What one manual card edit produced, as the backend reports it. */
+interface CardEditResult {
+  version: number;
+  content_hash: string;
+  before: string;
+  after: string;
+  warnings: { field: string; message: string }[];
+}
+
+/**
+ * ⭐ One editable card field: where it lives, how to read it out of a card and
+ * how to turn what the user typed back into a value the backend accepts.
+ */
+interface EditableCardField {
+  label: string;
+  path: string;
+  read: (card: CharacterCardData) => string;
+  write: (typed: string) => string;
+}
+
+/**
+ * ⭐ The card fields a person may edit.
+ *
+ * An explicit list rather than a switch on the path at three call sites, because
+ * the read (a string array) and the write (one `"; "`-joined string) are the only
+ * two places that know a list is a list — and the backend round-trips through
+ * exactly that separator. Getting it wrong in one direction silently corrupts
+ * the field: writing `"a, b"` and reading it back as one element named "a, b".
+ *
+ * Relationship fields are deliberately absent. The backend refuses them for
+ * every source, and offering an input that can only fail would teach the user
+ * that this screen is unreliable.
+ */
+const EDITABLE_CARD_FIELDS: EditableCardField[] = [
+  {
+    label: "姓名",
+    path: "core.name",
+    read: (c) => c.core.name,
+    write: (v) => v,
+  },
+  {
+    label: "物种",
+    path: "core.species",
+    read: (c) => c.core.species,
+    write: (v) => v,
+  },
+  {
+    label: "核心身份",
+    path: "core.core_identity",
+    read: (c) => c.core.core_identity,
+    write: (v) => v,
+  },
+  {
+    label: "性格特征",
+    path: "core.core_personality",
+    read: (c) => c.core.core_personality.join("; "),
+    write: (v) => v,
+  },
+  {
+    label: "核心原则",
+    path: "core.core_principles",
+    read: (c) => c.core.core_principles.join("; "),
+    write: (v) => v,
+  },
+  {
+    label: "角色定位",
+    path: "core.role_anchors",
+    read: (c) => c.core.role_anchors.join("; "),
+    write: (v) => v,
+  },
+];
 
 function CharacterList({ characters, onHover, cardsDir }: {
   characters: Character[];
@@ -1002,6 +1075,109 @@ function RightSidebar({ characters, llms, worldLocation, settings }: { character
 
 // --- Character Card Modal ---
 
+/**
+ * ⭐ One field's edit row: the value, an explicit edit toggle, and a save button
+ * that exists only while the value actually differs.
+ *
+ * Both affordances are conditional, and each for a reason. The toggle is
+ * explicit because six always-open textareas turn a detail view into a form the
+ * user has to read past to find the name. The save button is conditional because
+ * an always-enabled save on an unchanged value would surface "this field
+ * already reads the proposed value" as an error the user caused, which is a
+ * confusing way to say "nothing happened because you typed nothing".
+ */
+function CardFieldEditor({
+  field,
+  card,
+  onSaved,
+  disabled,
+}: {
+  field: EditableCardField;
+  card: CharacterCardData;
+  onSaved: (result: CardEditResult) => void;
+  disabled: boolean;
+}) {
+  const current = field.read(card);
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(current);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Re-seed whenever the displayed value changes underneath, so a save that
+  // lands a *normalised* value (a list re-split on "; ", say) shows what was
+  // stored rather than what was typed.
+  useEffect(() => { setValue(current); }, [current]);
+
+  const dirty = value !== current;
+  if (!editing) {
+    return (
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">{field.label}</div>
+          <div className="text-sm break-words whitespace-pre-wrap">{current}</div>
+        </div>
+        <button
+          onClick={() => { setEditing(true); setError(null); }}
+          disabled={disabled}
+          className="text-xs text-[var(--fg-muted)] hover:text-[var(--accent)] shrink-0 disabled:opacity-50"
+        >
+          编辑
+        </button>
+      </div>
+    );
+  }
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await invoke<CardEditResult>("edit_card_field", {
+        characterId: card.character_id,
+        field: field.path,
+        value: field.write(value),
+      });
+      setEditing(false);
+      onSaved(result);
+    } catch (e: any) {
+      setError(e?.toString() || "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">{field.label}</div>
+      <textarea
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        disabled={saving || disabled}
+        rows={2}
+        className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
+      />
+      {error && <div className="text-xs text-[var(--error)] mt-1">{error}</div>}
+      <div className="flex items-center gap-2 mt-1">
+        <button
+          onClick={save}
+          // Disabled until the value differs, so the button never reports a
+          // refusal the user did not cause.
+          disabled={!dirty || saving || disabled}
+          className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--bg)] text-xs disabled:opacity-50"
+        >
+          {saving ? "保存中…" : "保存"}
+        </button>
+        <button
+          onClick={() => { setValue(current); setError(null); setEditing(false); }}
+          disabled={saving || disabled}
+          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] text-xs disabled:opacity-50"
+        >
+          取消
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function CharacterCardModal({ character, cardsDir, onClose }: {
   character: Character;
   cardsDir: string;
@@ -1010,21 +1186,39 @@ function CharacterCardModal({ character, cardsDir, onClose }: {
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // ⭐ Consequences of edits just made, shown but never acted on. A blocking
+  // confirmation here would be a dialog asking whether the user may do the
+  // thing they opened this screen to do; the answer is always yes, so the
+  // dialog would only ever teach them to click through it.
+  const [warnings, setWarnings] = useState<CardEditResult["warnings"]>([]);
+  const [lastVersion, setLastVersion] = useState<number | null>(null);
 
-  useEffect(() => {
-    invoke<CharacterCardData>("get_character_card", {
-      cardsDir: cardsDir,
-      characterId: character.id,
-    })
-      .then((card) => {
-        setCardData(card);
-        setLoading(false);
-      })
-      .catch((e: any) => {
-        setError(e?.toString() || "无法加载角色卡");
-        setLoading(false);
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const card = await invoke<CharacterCardData>("get_character_card", {
+        cardsDir: cardsDir,
+        characterId: character.id,
       });
+      setCardData(card);
+    } catch (e: any) {
+      setError(e?.toString() || "无法加载角色卡");
+    } finally {
+      setLoading(false);
+    }
   }, [character.id, cardsDir]);
+
+  useEffect(() => { load(); }, [load]);
+
+  // The edit wrote a new *version*; the JSON file on disk is the authored card
+  // and is deliberately never rewritten, so the value on screen is updated from
+  // what the backend says it stored rather than from the local textarea.
+  const onSaved = async (result: CardEditResult) => {
+    setWarnings(result.warnings);
+    setLastVersion(result.version);
+    await load();
+  };
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
@@ -1045,6 +1239,20 @@ function CharacterCardModal({ character, cardsDir, onClose }: {
         {loading && <div className="text-[var(--fg-muted)]">加载中…</div>}
         {error && <div className="text-[var(--error)]">{error}</div>}
 
+        {warnings.length > 0 && (
+          <div className="mb-3 p-2 border border-[var(--warning,var(--border))] rounded text-xs text-[var(--fg-muted)] space-y-1">
+            <div className="text-[var(--fg)]">已保存，但请注意：</div>
+            {warnings.map((w, i) => (
+              <div key={i}>· {w.message}</div>
+            ))}
+          </div>
+        )}
+        {lastVersion !== null && (
+          <div className="mb-3 text-xs text-[var(--fg-muted)]">
+            已写入版本 v{lastVersion}，可在右侧「长期观察」面板查看历史或回退。
+          </div>
+        )}
+
         {cardData && (
           <div className="space-y-4">
             <div className="border-b border-[var(--border)] pb-3">
@@ -1052,43 +1260,19 @@ function CharacterCardModal({ character, cardsDir, onClose }: {
               <div className="text-sm text-[var(--fg-muted)]">{cardData.character_id} — {cardData.core.species}</div>
             </div>
 
-            <div>
-              <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">核心身份</div>
-              <div className="text-sm">{cardData.core.core_identity}</div>
+            <div className="text-xs text-[var(--fg-muted)] border-b border-[var(--border)] pb-2">
+              手动编辑会作为新版本记入历史，随时可以回退。列表字段用 <code>; </code> 分隔多项。
             </div>
 
-            {cardData.core.core_personality.length > 0 && (
-              <div>
-                <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">性格特征</div>
-                <div className="flex flex-wrap gap-1">
-                  {cardData.core.core_personality.map((p, i) => (
-                    <span key={i} className="px-2 py-0.5 bg-[var(--bg-hover)] rounded text-xs">{p}</span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {cardData.core.core_principles.length > 0 && (
-              <div>
-                <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">核心原则</div>
-                <ul className="text-sm list-disc pl-4 space-y-0.5">
-                  {cardData.core.core_principles.map((p, i) => (
-                    <li key={i}>{p}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {cardData.core.role_anchors.length > 0 && (
-              <div>
-                <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">角色定位</div>
-                <ul className="text-sm list-disc pl-4 space-y-0.5">
-                  {cardData.core.role_anchors.map((r, i) => (
-                    <li key={i}>{r}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            {EDITABLE_CARD_FIELDS.map((f) => (
+              <CardFieldEditor
+                key={f.path}
+                field={f}
+                card={cardData}
+                onSaved={onSaved}
+                disabled={loading}
+              />
+            ))}
 
             <div className="border-t border-[var(--border)] pt-3 text-xs text-[var(--fg-muted)]">
               版本: {cardData.schema_version}

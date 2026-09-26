@@ -502,7 +502,9 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to start diorama: {}", e))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start diorama: {}", e))?;
 
     // Spawn stdout reader thread
     if let Some(stdout) = child.stdout.take() {
@@ -520,7 +522,8 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
 
                     if let Some(status) = parse_llm_status(&line) {
                         let mut statuses = llm_statuses.lock().unwrap();
-                        if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
+                        if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name)
+                        {
                             *existing = status;
                         } else {
                             statuses.push(status);
@@ -559,7 +562,9 @@ fn send_message(state: tauri::State<'_, AppState>, message: String) -> Result<St
     if let Some(ref mut child) = *process_guard {
         if let Some(ref mut stdin) = child.stdin {
             writeln!(stdin, "{}", message).map_err(|e| format!("Failed to write: {}", e))?;
-            stdin.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+            stdin
+                .flush()
+                .map_err(|e| format!("Failed to flush: {}", e))?;
         }
         Ok("Message sent".to_string())
     } else {
@@ -620,13 +625,9 @@ fn get_settings() -> Result<AppSettings, String> {
         }
     };
 
-    let parse_u32 = |s: &str| -> u32 {
-        s.parse::<u32>().unwrap_or_default()
-    };
+    let parse_u32 = |s: &str| -> u32 { s.parse::<u32>().unwrap_or_default() };
 
-    let parse_f64 = |s: &str| -> f64 {
-        s.parse::<f64>().unwrap_or_default()
-    };
+    let parse_f64 = |s: &str| -> f64 { s.parse::<f64>().unwrap_or_default() };
 
     let chat_timeout_str = get_env("DIORAMA_CHAT_TIMEOUT_SECS");
     let write_timeout_str = get_env("DIORAMA_WRITE_TIMEOUT_SECS");
@@ -655,7 +656,8 @@ fn get_settings() -> Result<AppSettings, String> {
 
         director_max_retries: parse_u32(&get_env("DIORAMA_DIRECTOR_MAX_RETRIES")),
         state_max_retries: parse_u32(&get_env("DIORAMA_STATE_MAX_RETRIES")),
-        director_retry_delay_ms: parse_u64(&get_env("DIORAMA_DIRECTOR_RETRY_DELAY_MS")).unwrap_or(500),
+        director_retry_delay_ms: parse_u64(&get_env("DIORAMA_DIRECTOR_RETRY_DELAY_MS"))
+            .unwrap_or(500),
         state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
 
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
@@ -680,16 +682,32 @@ fn get_settings() -> Result<AppSettings, String> {
 fn save_settings(settings: AppSettings) -> Result<(), String> {
     // Save API keys to keys.toml
     let keys = KeysToml {
-        chat: if settings.chat_api_key.is_empty() { None } else { Some(settings.chat_api_key) },
-        write: if settings.write_api_key.is_empty() { None } else { Some(settings.write_api_key) },
-        director: if settings.director_api_key.is_empty() { None } else { Some(settings.director_api_key) },
-        state: if settings.state_api_key.is_empty() { None } else { Some(settings.state_api_key) },
+        chat: if settings.chat_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.chat_api_key)
+        },
+        write: if settings.write_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.write_api_key)
+        },
+        director: if settings.director_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.director_api_key)
+        },
+        state: if settings.state_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.state_api_key)
+        },
     };
     save_keys(&keys)?;
 
     // Save everything else to env.conf
-    let env_path = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-        .join(".config/diorama/env.conf");
+    let env_path =
+        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/env.conf");
     if let Some(parent) = env_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -705,11 +723,27 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // Endpoints & models
     push(&mut lines, "DIORAMA_CHAT_ENDPOINT", &settings.chat_endpoint);
     push(&mut lines, "DIORAMA_CHAT_MODEL", &settings.chat_model);
-    push(&mut lines, "DIORAMA_WRITE_ENDPOINT", &settings.write_endpoint);
+    push(
+        &mut lines,
+        "DIORAMA_WRITE_ENDPOINT",
+        &settings.write_endpoint,
+    );
     push(&mut lines, "DIORAMA_WRITE_MODEL", &settings.write_model);
-    push(&mut lines, "DIORAMA_DIRECTOR_ENDPOINT", &settings.director_endpoint);
-    push(&mut lines, "DIORAMA_DIRECTOR_MODEL", &settings.director_model);
-    push(&mut lines, "DIORAMA_STATE_ENDPOINT", &settings.state_endpoint);
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_ENDPOINT",
+        &settings.director_endpoint,
+    );
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_MODEL",
+        &settings.director_model,
+    );
+    push(
+        &mut lines,
+        "DIORAMA_STATE_ENDPOINT",
+        &settings.state_endpoint,
+    );
     push(&mut lines, "DIORAMA_STATE_MODEL", &settings.state_model);
 
     // Timeouts
@@ -727,10 +761,26 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     }
 
     // Retries
-    push(&mut lines, "DIORAMA_DIRECTOR_MAX_RETRIES", &settings.director_max_retries.to_string());
-    push(&mut lines, "DIORAMA_STATE_MAX_RETRIES", &settings.state_max_retries.to_string());
-    push(&mut lines, "DIORAMA_DIRECTOR_RETRY_DELAY_MS", &settings.director_retry_delay_ms.to_string());
-    push(&mut lines, "DIORAMA_STATE_RETRY_DELAY_MS", &settings.state_retry_delay_ms.to_string());
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_MAX_RETRIES",
+        &settings.director_max_retries.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_STATE_MAX_RETRIES",
+        &settings.state_max_retries.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
+        &settings.director_retry_delay_ms.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_STATE_RETRY_DELAY_MS",
+        &settings.state_retry_delay_ms.to_string(),
+    );
 
     // Thinking
     if settings.chat_thinking {
@@ -738,10 +788,26 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     }
 
     // Tool budget
-    push(&mut lines, "DIORAMA_MAX_TOOL_ITERATIONS", &settings.max_tool_iterations.to_string());
-    push(&mut lines, "DIORAMA_MAX_TOOL_CALLS", &settings.max_tool_calls_per_iteration.to_string());
-    push(&mut lines, "DIORAMA_HARD_CAP", &settings.hard_cap.to_string());
-    push(&mut lines, "DIORAMA_DECAY_FACTOR", &settings.decay_factor.to_string());
+    push(
+        &mut lines,
+        "DIORAMA_MAX_TOOL_ITERATIONS",
+        &settings.max_tool_iterations.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_MAX_TOOL_CALLS",
+        &settings.max_tool_calls_per_iteration.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_HARD_CAP",
+        &settings.hard_cap.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_DECAY_FACTOR",
+        &settings.decay_factor.to_string(),
+    );
 
     // ⭐ debt-2 phase 10. Guarded rather than written blindly: the runtime
     // refuses zero, so persisting it would save a value the next launch ignores,
@@ -867,8 +933,8 @@ fn get_long_term_triggers(
             // is left out rather than shown as a blank row: this surface reports
             // triggers, and a row that cannot name a character or field is not
             // one.
-            let request = dio_app::divergence::LongTermEvaluationRequest::from_payload(&job.payload)
-                .ok()?;
+            let request =
+                dio_app::divergence::LongTermEvaluationRequest::from_payload(&job.payload).ok()?;
             Some(LongTermTrigger {
                 character: request.character,
                 field: request.field,
@@ -962,19 +1028,91 @@ fn rollback_card_version(
 ) -> Result<String, String> {
     let repo = store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
-    let recorded_at = dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    let revision = dio_app::card_apply::rollback(
-        &repo,
-        &character,
-        target_version,
-        &reason,
-        recorded_at,
-    )
-    .map_err(|e| format!("Rollback refused: {}", e))?;
+    let recorded_at =
+        dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    let revision =
+        dio_app::card_apply::rollback(&repo, &character, target_version, &reason, recorded_at)
+            .map_err(|e| format!("Rollback refused: {}", e))?;
     Ok(format!(
         "{} 已回退到 v{} 的内容（新版本 v{}）: {}",
         character_id, target_version, revision.version, revision.reason
     ))
+}
+
+/// ⭐ One consequence of a manual edit, for the UI to show without blocking.
+///
+/// The warning is *not* a confirmation step. The person editing the card wrote
+/// the character; a dialog asking "are you sure you may do the thing you came
+/// here to do" is a dialog about somebody else's authority over their own
+/// work, and the answer to it is always yes. So the edit goes through and this
+/// arrives afterwards, where it can inform the next decision instead of
+/// obstructing this one.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardEditWarning {
+    pub field: String,
+    /// ⭐ Bilingual-ready prose, produced by `dio_core` — the rule that knows the
+    /// consequence is the one that words it, so the UI cannot misstate it.
+    pub message: String,
+}
+
+/// ⭐ What a manual card edit produced.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardEditResult {
+    /// The version the edit became.
+    pub version: u64,
+    /// That version's content hash.
+    pub content_hash: String,
+    /// What the field read before.
+    pub before: String,
+    /// What it reads now.
+    pub after: String,
+    /// Consequences to display, non-blocking.
+    pub warnings: Vec<CardEditWarning>,
+}
+
+/// ⭐ Edit one field of a character's card, by hand.
+///
+/// Everything about this command's shape follows from one decision: the person
+/// typing is the character's author, so this is not gated behind a
+/// confirmation, and the only thing standing between them and the card is the
+/// same version chain every other write goes through. The alternative — a
+/// separate "manual edit" file, or an unlocked path that writes the card
+/// directly — would leave "what did this character used to believe" with two
+/// answers, which is the one problem the chain exists to solve.
+///
+/// `before` and the base version are read from the head *inside* this command.
+/// They are deliberately not parameters: a caller that supplies its own
+/// `before` has made the staleness check agree with itself by construction, and
+/// the race this endpoint is most likely to hit — a person editing while a
+/// State LLM evaluation lands — would pass silently.
+#[tauri::command]
+fn edit_card_field(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    field: String,
+    value: String,
+) -> Result<CardEditResult, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id);
+    let recorded_at =
+        dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    let edit =
+        dio_app::card_apply::apply_manual_edit(&repo, &character, &field, &value, recorded_at)
+            .map_err(|e| format!("编辑被拒绝: {}", e))?;
+    Ok(CardEditResult {
+        version: edit.revision.version,
+        content_hash: edit.revision.content_hash.clone(),
+        before: edit.before,
+        after: edit.after,
+        warnings: edit
+            .warnings
+            .into_iter()
+            .map(|w| CardEditWarning {
+                field: w.field,
+                message: w.message,
+            })
+            .collect(),
+    })
 }
 
 // --- Map Approval Commands ---
@@ -1006,10 +1144,7 @@ fn list_pending_changes(
 }
 
 #[tauri::command]
-fn approve_map_change(
-    state: tauri::State<'_, AppState>,
-    change_id: i64,
-) -> Result<String, String> {
+fn approve_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -1020,10 +1155,7 @@ fn approve_map_change(
 }
 
 #[tauri::command]
-fn reject_map_change(
-    state: tauri::State<'_, AppState>,
-    change_id: i64,
-) -> Result<String, String> {
+fn reject_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -1050,7 +1182,9 @@ fn summon_character(
                 character_id, target_realm, target_zone, target_scene
             );
             writeln!(stdin, "{}", cmd).map_err(|e| format!("Failed to write: {}", e))?;
-            stdin.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+            stdin
+                .flush()
+                .map_err(|e| format!("Failed to flush: {}", e))?;
             Ok(format!(" summon command sent: {}", cmd))
         } else {
             Err("No stdin available".to_string())
@@ -1060,17 +1194,81 @@ fn summon_character(
     }
 }
 
+/// ⭐ One character's card, as the runtime sees it.
+///
+/// Reads the **head of the version chain** when there is one, and falls back to
+/// the authored JSON file when there is not. The fallback is what makes this
+/// work for a character nobody has edited yet; the head is what makes it show
+/// what the character currently believes rather than what its author originally
+/// wrote. Reading the file unconditionally would make a manual edit appear to
+/// have done nothing, because an edit appends a version and never rewrites the
+/// file — the file is the author's, and the chain is the character's.
+///
+/// Only the fields the card view renders are returned; the whole card, including
+/// its `cold_start` lifecycle block, has no business crossing into a text input.
 #[tauri::command]
 fn get_character_card(
+    state: tauri::State<'_, AppState>,
     cards_dir: String,
     character_id: String,
 ) -> Result<serde_json::Value, String> {
     let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
-    let card: serde_json::Value =
+    let authored: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
-    Ok(card)
+
+    // A store that cannot be opened is not a reason to hide the card: the
+    // authored file is a complete answer for a character with no history, and
+    // the view is still useful. The error is only surfaced if the head is
+    // actually needed and unavailable.
+    let Ok(repo) = store_for(&state) else {
+        return Ok(authored);
+    };
+    let character = dio_core::session::CharacterId::new(character_id);
+    let head = match dio_app::card_apply::history(&repo, &character) {
+        Ok(h) => h.into_iter().max_by_key(|r| r.version),
+        Err(_) => None,
+    };
+    let Some(head) = head else {
+        return Ok(authored);
+    };
+    let current = serde_json::to_value(&head.card)
+        .map_err(|e| format!("Failed to render the current card: {}", e))?;
+    Ok(merge_visible_fields(authored, current))
+}
+
+/// Overlay the head's values onto the authored card's shape.
+///
+/// The authored file is the skeleton — it carries the fields this view does not
+/// render, and it is the only thing that knows the schema's full shape. The head
+/// supplies the *values*. Merging rather than returning the head outright keeps
+/// a card whose stored version predates a schema addition readable here, instead
+/// of rendering a modal full of `undefined` for fields the old version never
+/// had.
+fn merge_visible_fields(
+    authored: serde_json::Value,
+    current: serde_json::Value,
+) -> serde_json::Value {
+    let mut merged = authored;
+    for key in ["core", "adaptive_interface"] {
+        let Some(current_child) = current.get(key) else {
+            continue;
+        };
+        let Some(merged_child) = merged
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(current_child) = current_child.as_object() else {
+            continue;
+        };
+        for (field, value) in current_child {
+            merged_child.insert(field.clone(), value.clone());
+        }
+    }
+    merged
 }
 
 #[tauri::command]
@@ -1084,8 +1282,8 @@ fn add_character_to_session(
     if !path.exists() {
         return Err(format!("Card file not found: {}", path.display()));
     }
-    let content = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read card file: {}", e))?;
+    let content =
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read card file: {}", e))?;
     let _card: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| format!("Invalid card JSON: {}", e))?;
 
@@ -1130,7 +1328,9 @@ fn add_character_to_session(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|e| format!("Failed to restart diorama: {}", e))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to restart diorama: {}", e))?;
 
         // Spawn stdout reader thread
         if let Some(stdout) = child.stdout.take() {
@@ -1180,7 +1380,10 @@ fn add_character_to_session(
         }
 
         *state.chat_process.lock().unwrap() = Some(child);
-        Ok(format!("Character {} added, session restarted", character_id))
+        Ok(format!(
+            "Character {} added, session restarted",
+            character_id
+        ))
     } else {
         Err("No active chat session".to_string())
     }
@@ -1244,6 +1447,7 @@ pub fn run() {
             get_card_history,
             compare_card_versions,
             rollback_card_version,
+            edit_card_field,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

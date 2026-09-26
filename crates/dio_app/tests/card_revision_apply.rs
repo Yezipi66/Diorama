@@ -815,6 +815,227 @@ fn two_claims_about_the_same_field_produce_one_version_and_say_so() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// A person editing the card
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_person_editing_a_field_appends_a_version_through_the_same_chain() {
+    // The claim under test is the one that matters most for this feature: a hand
+    // edit produces a version with a parent, a diff and a hash, exactly as a
+    // model's change does. If it did not, the character would have two histories
+    // and "what did they used to believe" would have two answers.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let edit = card_apply::apply_manual_edit(
+        &repo,
+        &painter,
+        "core.core_personality",
+        "寡言; 记仇",
+        2_000,
+    )
+    .expect("a person may edit the personality");
+
+    assert_eq!(
+        edit.before, "寡言",
+        "the value the head held, read not asked for"
+    );
+    assert_eq!(edit.after, "寡言; 记仇");
+    assert_eq!(edit.revision.version, 1);
+    assert_eq!(edit.revision.parent, Some(0));
+    assert_eq!(edit.revision.diff.len(), 1);
+    assert_eq!(
+        edit.revision.card.core.core_personality,
+        vec!["寡言", "记仇"]
+    );
+    assert_eq!(
+        edit.revision.source_turn_ids,
+        vec!["user:manual-edit"],
+        "the evidence column says a person did this, and does not invent a turn"
+    );
+    assert!(
+        edit.revision.reason.contains("手动编辑"),
+        "a hand edit must not be mistakable for a decision the runtime took: {}",
+        edit.revision.reason
+    );
+    assert!(
+        history_of(&f).len() == 2,
+        "the edit is a version in the same chain, not a side channel"
+    );
+}
+
+#[test]
+fn a_person_editing_an_identity_field_is_warned_rather_than_refused() {
+    // The design decision this file's sibling tests cannot see: a person is not
+    // a machine, and the consequence of renaming somebody is the author's to
+    // weigh. What must NOT happen is silence — an edit that quietly orphans a
+    // character's memories is the failure mode a warning exists to prevent.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let edit = card_apply::apply_manual_edit(&repo, &painter, "core.name", "游方画师", 2_000)
+        .expect("the author may rename their own character");
+
+    assert_eq!(edit.revision.card.core.name, "游方画师");
+    assert_eq!(
+        edit.warnings.len(),
+        1,
+        "a rename is not free of consequence"
+    );
+    let message = &edit.warnings[0].message;
+    assert!(
+        message.contains("记忆") && message.contains("LLM"),
+        "the warning must name the consequence, not just announce itself: {message}"
+    );
+}
+
+#[test]
+fn a_person_editing_an_ordinary_field_gets_no_warning() {
+    // A warning on every save is a warning nobody reads, and a habit of
+    // dismissing them is how the one that mattered gets dismissed too.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let edit = card_apply::apply_manual_edit(
+        &repo,
+        &painter,
+        "core.core_personality",
+        "寡言; 记仇",
+        2_000,
+    )
+    .expect("an ordinary edit applies");
+    assert!(edit.warnings.is_empty(), "{:?}", edit.warnings);
+}
+
+#[test]
+fn a_person_cannot_edit_a_field_the_card_has_no_slot_for() {
+    // Offered as a field in the UI, refused as a fact about the schema. The
+    // refusal has to name the field, because "编辑失败" with no field is a
+    // message the user cannot act on.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let e = card_apply::apply_manual_edit(&repo, &painter, "core.nonexistent", "x", 2_000)
+        .expect_err("there is no such field to edit");
+    assert!(e.to_string().contains("core.nonexistent"), "{e}");
+    assert_eq!(history_of(&f).len(), 1, "a refused edit writes nothing");
+}
+
+#[test]
+fn a_person_cannot_edit_the_cold_start_lifecycle_by_hand() {
+    // `cold_start` carries thresholds, counters and an active flag that the
+    // runtime advances on its own schedule. The author's standing over the
+    // character's prose does not extend over that machinery, so this is the one
+    // place "you may edit everything" stops — and it stops for a stated reason
+    // rather than by accident.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let e = card_apply::apply_manual_edit(&repo, &painter, "cold_start.threshold", "5", 2_000)
+        .expect_err("the lifecycle is not the author's to hand-edit");
+    assert!(e.to_string().contains("cold_start"), "{e}");
+    assert_eq!(history_of(&f).len(), 1);
+}
+
+#[test]
+fn a_person_cannot_edit_a_relationship_field() {
+    // A relationship is written by the Chat LLM in the moment. A hand edit would
+    // set a baseline the character never agreed to — the exact divergence the
+    // field boundary exists to prevent, and it applies to people too.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let e = card_apply::apply_manual_edit(
+        &repo,
+        &painter,
+        "adaptive.default_relationship_state",
+        "只信任药师",
+        2_000,
+    )
+    .expect_err("a relationship is not card content");
+    assert!(e.to_string().contains("Chat LLM"), "{e}");
+    assert_eq!(history_of(&f).len(), 1);
+}
+
+#[test]
+fn a_person_and_a_model_editing_the_same_field_both_work_and_stay_distinguishable() {
+    // The two writers share one chain, so the audit question is whether the
+    // chain can still say which was which. It can, because the *content* of the
+    // claim differs: the model cites turns, the person cites a marker.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let verdict = serde_json::json!({
+        "type": "candidate",
+        "summary": "他开始记住每一次被辜负的事",
+        "candidates": [{
+            "character": PAINTER,
+            "field": "core.core_personality",
+            "before": "寡言",
+            "after": "寡言; 记仇",
+            "reason": "他开始记住每一次被辜负的事",
+            "source_turn_ids": ["turn_00000001"]
+        }]
+    })
+    .to_string();
+    card_apply::apply_evaluation(&repo, &evaluation_from(&f, &verdict), 2_000)
+        .expect("the model's change applies");
+
+    card_apply::apply_manual_edit(
+        &repo,
+        &painter,
+        "core.core_personality",
+        "寡言; 记仇; 怕人",
+        3_000,
+    )
+    .expect("then the author corrects it");
+
+    let history = history_of(&f);
+    assert_eq!(
+        history.iter().map(|r| r.version).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+        "one line, not two"
+    );
+    assert_eq!(history[1].source_turn_ids, vec!["turn_00000001"]);
+    assert_eq!(history[2].source_turn_ids, vec!["user:manual-edit"]);
+    assert_eq!(
+        history[2].card.core.core_personality,
+        vec!["寡言", "记仇", "怕人"],
+        "the author's value is the one in force"
+    );
+}
+
+#[test]
+fn a_person_editing_a_value_the_card_already_holds_is_refused() {
+    // Not a warning — a no-op appended to history would put a row in the audit
+    // trail that changed nothing, and a reader counting versions would be
+    // counting edits that did not happen.
+    let f = Fixture::new();
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+
+    let e = card_apply::apply_manual_edit(&repo, &painter, "core.core_personality", "寡言", 2_000)
+        .expect_err("nothing changed");
+    assert!(e.to_string().contains("already reads"), "{e}");
+    assert_eq!(history_of(&f).len(), 1);
+}
+
 /// Validate a verdict the way the job would, so a test can drive the handover
 /// with a real evaluation rather than a hand-built struct.
 fn evaluation_from(f: &Fixture, verdict: &str) -> LongTermEvaluation {
