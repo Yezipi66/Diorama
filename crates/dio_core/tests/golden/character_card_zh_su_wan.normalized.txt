@@ -6,6 +6,7 @@ core.core_identity: 在老城区开夜班便利店的店长,记性极好,认得�
 core.core_personality: 3
 core.core_principles: 2
 core.role_anchors: 2
+core.long_term_goals: 0
 cold_start.present: true
 cold_start.enabled: true
 cold_start.expiry_policy: AfterTurns(5)

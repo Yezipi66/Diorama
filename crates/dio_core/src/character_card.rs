@@ -34,7 +34,11 @@ use crate::session::ids::CharacterId;
 /// writer: a card whose version string disagrees with the shape it was actually
 /// written in is worse than a card with no version at all, because the
 /// disagreement is invisible until something tries to migrate it.
-pub const CARD_SCHEMA_VERSION: &str = "v0";
+///
+/// The number behind it lives in [`crate::card_schema`], which is what reads and
+/// migrates it. Raising this constant to `v2` means adding one step there and
+/// nothing here — this is the label a writer stamps, not the ladder.
+pub const CARD_SCHEMA_VERSION: &str = "v1";
 
 /// A Character Card authoring asset.
 ///
@@ -98,6 +102,15 @@ pub struct CharacterCore {
     pub core_principles: Vec<String>,
     #[serde(default)]
     pub role_anchors: Vec<String>,
+    /// Long-term goal tendencies — v1 and later. Empty on a card written
+    /// earlier, which is the default and not a loss: see
+    /// [`CardMigrationStep::V0ToV1`](crate::card_schema::CardMigrationStep::V0ToV1).
+    ///
+    /// `#[serde(default)]` is what makes an old card loadable at all. A field
+    /// added without it turns every card written before it into a parse error,
+    /// and the error names a line and column in a file that is perfectly valid.
+    #[serde(default)]
+    pub long_term_goals: Vec<String>,
 }
 
 /// Cold Start — authoring-time relationship/scene initialization material.
@@ -276,6 +289,10 @@ impl CharacterCard {
         out.push(format!(
             "core.role_anchors: {}",
             self.core.role_anchors.len()
+        ));
+        out.push(format!(
+            "core.long_term_goals: {}",
+            self.core.long_term_goals.len()
         ));
 
         match &self.cold_start {

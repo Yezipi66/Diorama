@@ -33,9 +33,31 @@
 //! version chain is safe to have. The `String` this returns for a refusal *is*
 //! the refusal's own message, so a caller that prints it names the rule rather
 //! than "sqlite error".
+//!
+//! # Migration is applied on both sides of the row
+//!
+//! A `card_json` column outlives the build that wrote it. After a schema
+//! version is added, every version recorded by an earlier build is a version in
+//! the *old* shape, and this table is where they are kept — so the migration
+//! belongs here, on the way in and on the way out, and nowhere else.
+//!
+//! **Out** ([`read_revisions`]) because a reader must never be handed a card
+//! whose shape the code does not expect. **In** ([`insert_revision`]) because a
+//! row written in the old shape would otherwise survive to be read again, and
+//! the read-side migration would be doing the same work forever.
+//!
+//! What makes this more than a version stamp is the hash. A row carries a
+//! `content_hash` and a `diff` computed from the card as it was *written*;
+//! migrate that card and both describe content that no longer exists. So a
+//! migrated row's hash and diff are re-derived from the migrated card — see
+//! [`dio_core::card_schema::migrate_history`], which is where the reasoning
+//! lives. A chain that skipped this would hand a reader a version whose
+//! identity disagrees with its content, and every staleness check in the
+//! mechanism would then be comparing against a hash nothing ever had.
 
 use dio_core::card_field::{CardFieldDiff, FieldChangeClaim};
 use dio_core::card_revision::{apply_claim, plan_rollback, CardRevision};
+use dio_core::card_schema::{migrate_card, migrate_history};
 use dio_core::character_card::CharacterCard;
 use dio_core::session::CharacterId;
 use rusqlite::{params, OptionalExtension, Transaction};
@@ -72,6 +94,23 @@ fn head_version(tx: &Transaction<'_>, character: &CharacterId) -> Result<Option<
     Ok(version.map(|v| v.max(0) as u64))
 }
 
+/// Bring a chain read out of the table up to the current schema version.
+///
+/// Both read paths go through here, and there are two of them on purpose: one
+/// reads outside a transaction for callers that only want to look, the other
+/// reads inside the write transaction that will record a new version. A
+/// migration applied to only one of them would make a claim checked inside a
+/// transaction disagree with the same claim checked outside it.
+///
+/// Recomputes each version's `content_hash` and `diff` from the migrated cards
+/// — see [`migrate_history`], which is where the reasoning lives. A row whose
+/// version this build cannot read fails the whole read rather than being
+/// skipped: skipping it would present a broken chain as a shorter one, and a
+/// rollback into that gap would restore the wrong content.
+fn migrate_read(history: Vec<CardRevision>) -> Result<Vec<CardRevision>, String> {
+    migrate_history(history).map_err(|e| format!("card_revisions: {e}"))
+}
+
 /// Insert one version, checking that it continues the chain rather than forking
 /// it.
 fn insert_revision(
@@ -99,6 +138,24 @@ fn insert_revision(
             )))
         }
     }
+
+    // Migrated before it is written, not after it is read. A row in the old
+    // shape would otherwise sit here being re-migrated on every read forever,
+    // and the version chain would hold two shapes at once depending on which
+    // build opened the database. The number, the parent and the evidence are
+    // untouched: a migration is not an edit to a character's history.
+    let stored = migrate_card(&revision.card).map_err(|e| {
+        StoreError::Sqlite(format!(
+            "card_revisions: version {} of {} cannot be recorded: {e}",
+            revision.version, revision.character
+        ))
+    })?;
+    let revision = &CardRevision {
+        content_hash: dio_core::card_field::card_content_hash(&stored.card),
+        card: stored.card,
+        diff: Vec::new(),
+        ..revision.clone()
+    };
 
     let card_json = serde_json::to_string(&revision.card)
         .map_err(|e| StoreError::Sqlite(format!("card_revisions: cannot record the card: {e}")))?;
@@ -195,7 +252,7 @@ impl dio_core::card_revision::CardRevisionStore for SqliteCharacterMemoryReposit
                 recorded_at: at,
             });
         }
-        Ok(out)
+        migrate_read(out)
     }
 
     fn insert_card_revision(&self, revision: &CardRevision) -> Result<(), String> {
@@ -328,7 +385,7 @@ impl SqliteCharacterMemoryRepository {
                 recorded_at: at,
             });
         }
-        Ok(out)
+        migrate_read(out)
     }
 
     /// The wall clock this module stamps versions with.

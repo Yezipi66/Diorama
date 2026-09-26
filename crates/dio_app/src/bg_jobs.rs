@@ -389,6 +389,33 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
     }
 }
 
+/// The card a job carries, brought to the current schema version.
+///
+/// A queued job outlives the build that enqueued it: the payload is JSON on
+/// disk, written before an upgrade and read after one. So the card in it is
+/// whatever shape it was serialized in, and a job left across a schema bump
+/// would otherwise hand the writer a card missing a field this code expects —
+/// or, once the field has a `#[serde(default)]`, quietly hand it a card whose
+/// version label says otherwise.
+///
+/// The same [`crate::cards`] path the library uses, so a card from a queue and
+/// a card from a file reach a model in the same shape.
+fn card_from_payload(value: Option<&serde_json::Value>) -> Result<Option<CharacterCard>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    // Re-serialized rather than deserialized into the struct first: the
+    // migration reads the version off the *document*, and a struct that has
+    // already been parsed has forgotten whether it declared one.
+    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    match dio_core::card_schema::migrate_card_json(&text) {
+        Ok(migration) => Ok(Some(migration.card)),
+        // A card from a newer build is not retryable: retrying re-reads the same
+        // payload and reaches the same refusal.
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Process one WriteLlm job: run the extraction pass for one character.
 fn handle_write<X: WriteModel>(
     job: &Job,
@@ -406,12 +433,9 @@ fn handle_write<X: WriteModel>(
         },
         None => return Err(trouble_no_retry(job, "missing character_id in job payload")),
     };
-    let card: Option<CharacterCard> = match job.payload.get("card") {
-        Some(v) => match serde_json::from_value(v.clone()) {
-            Ok(c) => Some(c),
-            Err(e) => return Err(trouble_no_retry(job, &format!("bad card: {e}"))),
-        },
-        None => None,
+    let card: Option<CharacterCard> = match card_from_payload(job.payload.get("card")) {
+        Ok(c) => c,
+        Err(why) => return Err(trouble_no_retry(job, &format!("bad card: {why}"))),
     };
 
     // A fresh clone per attempt: the r2d2 pool is shared, so this is cheap
@@ -854,5 +878,53 @@ mod tests {
     fn a_broken_runner_drains_nothing() {
         let runner = BgJobRunner::broken();
         assert!(runner.drain().is_empty());
+    }
+
+    /// A card as an older build serialized it: no `long_term_goals`.
+    fn legacy_payload() -> serde_json::Value {
+        let card: CharacterCard = serde_json::from_value(serde_json::json!({
+            "schema_version": "v0",
+            "character_id": "char_00000001",
+            "core": {
+                "name": "画师",
+                "species": "human",
+                "core_identity": "沉默的画师",
+                "core_personality": ["寡言"],
+                "core_principles": [],
+                "role_anchors": []
+            }
+        }))
+        .expect("a v0 card parses as a struct");
+        serde_json::to_value(card).expect("serializes")
+    }
+
+    #[test]
+    fn a_job_queued_before_the_upgrade_still_carries_a_readable_card() {
+        // The payload was written by the build that was running yesterday.
+        let card = card_from_payload(Some(&legacy_payload()))
+            .expect("a v0 payload is migrated, not refused")
+            .expect("a card was there");
+
+        assert_eq!(
+            card.schema_version,
+            dio_core::character_card::CARD_SCHEMA_VERSION
+        );
+        assert!(card.core.long_term_goals.is_empty());
+        assert_eq!(card.core.name, "画师");
+    }
+
+    #[test]
+    fn a_payload_with_no_card_is_still_no_card() {
+        assert!(card_from_payload(None)
+            .expect("no card is not an error")
+            .is_none());
+    }
+
+    #[test]
+    fn a_payload_carrying_a_card_from_a_newer_build_is_refused_rather_than_half_read() {
+        let mut payload = legacy_payload();
+        payload["schema_version"] = serde_json::json!("v9");
+        let e = card_from_payload(Some(&payload)).expect_err("a future card is not readable");
+        assert!(e.contains('9'), "the refusal names what it found: {e}");
     }
 }

@@ -1044,6 +1044,7 @@ mod tests {
                 core_personality: vec!["寡言".into()],
                 core_principles: vec!["不欠人情".into()],
                 role_anchors: vec!["画师".into()],
+                long_term_goals: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: dio_core::character_card::AdaptiveInterface {

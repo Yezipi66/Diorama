@@ -46,6 +46,7 @@ pub const CARD_FIELD_PATHS: &[&str] = &[
     "core.core_personality",
     "core.core_principles",
     "core.role_anchors",
+    "core.long_term_goals",
     "adaptive.default_relationship_state",
     "adaptive.default_emotional_state",
 ];
@@ -116,6 +117,7 @@ pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
         "core.core_personality" => Some(card.core.core_personality.join(LIST_SEPARATOR)),
         "core.core_principles" => Some(card.core.core_principles.join(LIST_SEPARATOR)),
         "core.role_anchors" => Some(card.core.role_anchors.join(LIST_SEPARATOR)),
+        "core.long_term_goals" => Some(card.core.long_term_goals.join(LIST_SEPARATOR)),
         "adaptive.default_relationship_state" => {
             card.adaptive_interface.default_relationship_state.clone()
         }
@@ -172,6 +174,7 @@ pub fn set_card_field_value(
         "core.core_personality" => card.core.core_personality = list(field)?,
         "core.core_principles" => card.core.core_principles = list(field)?,
         "core.role_anchors" => card.core.role_anchors = list(field)?,
+        "core.long_term_goals" => card.core.long_term_goals = list(field)?,
         "adaptive.default_relationship_state" => {
             card.adaptive_interface.default_relationship_state = optional(field)?;
         }

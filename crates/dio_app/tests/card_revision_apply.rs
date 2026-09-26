@@ -100,6 +100,7 @@ fn card() -> CharacterCard {
             core_personality: vec!["寡言".to_string()],
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
+            long_term_goals: Vec::new(),
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {
@@ -150,7 +151,6 @@ impl ScriptedStateLlm {
             calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
-
 }
 
 impl ChatModel for ScriptedStateLlm {

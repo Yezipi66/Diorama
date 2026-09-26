@@ -6,6 +6,7 @@ core.core_identity: A wandering archivist cataloguing forgotten roads.
 core.core_personality: 2
 core.core_principles: 1
 core.role_anchors: 1
+core.long_term_goals: 0
 cold_start.present: true
 cold_start.enabled: false
 cold_start.expiry_policy: Manual

@@ -211,6 +211,7 @@ fn unresolved_policy_propagates_diagnostic_without_blocking() {
             core_personality: Vec::new(),
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
+            long_term_goals: Vec::new(),
         },
         cold_start: Some(ColdStart {
             enabled: true,

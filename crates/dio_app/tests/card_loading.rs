@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use dio_app::cards::{load_card, CardLibrary, CardLoadError};
+use dio_core::character_card::CARD_SCHEMA_VERSION;
 use dio_core::placeholder::{expand, DEFAULT_TOMBSTONE_NAME};
 use dio_core::session::CharacterId;
 
@@ -515,4 +516,121 @@ fn renaming_a_character_rewrites_no_stored_byte() {
 
     assert_eq!(expand(stored, &before).unwrap(), "旅人弹了一首歌。");
     assert_eq!(expand(stored, &after).unwrap(), "阿澈弹了一首歌。");
+}
+
+// ---------------------------------------------------------------------------
+// Schema migration on the way in
+// ---------------------------------------------------------------------------
+
+/// A card as it was written before v1: no `long_term_goals`, and a version that
+/// says so. Written out in full rather than derived from [`card_json`] because
+/// the point is that a *field is missing* — a helper that always emits the
+/// current shape could not produce one.
+const V0_CARD: &str = r#"{
+  "schema_version": "v0",
+  "character_id": "char_00000002",
+  "core": {
+    "name": "苏晚",
+    "species": "人类",
+    "core_identity": "在老城区开夜班便利店的店长。",
+    "core_personality": ["温和"],
+    "core_principles": ["答应过的事一定做到"],
+    "role_anchors": ["便利店店长"]
+  }
+}"#;
+
+#[test]
+fn a_card_written_before_the_current_version_loads() {
+    // The whole reason a migration exists: somebody's card directory is full of
+    // files this build did not write, and upgrading the software must not cost
+    // them their cast.
+    let dir = dir_with(&[("su_wan.json", V0_CARD)]);
+
+    let library = CardLibrary::load_dir(dir.path()).expect("an older card still loads");
+    let card = &library
+        .get(&CharacterId::new("char_00000002"))
+        .expect("by id")
+        .card;
+
+    assert_eq!(card.core.name, "苏晚");
+    assert_eq!(card.core.core_personality, vec!["温和"]);
+    // Brought forward, and the field the newer version added is there.
+    assert_eq!(card.schema_version, CARD_SCHEMA_VERSION);
+    assert!(
+        card.core.long_term_goals.is_empty(),
+        "a field the author never wrote defaults empty, and is not invented"
+    );
+}
+
+#[test]
+fn a_card_from_a_newer_version_names_the_file_and_the_versions() {
+    // Refused, not half-read. A character whose card is a shape this build does
+    // not understand is a character whose card would be silently missing a
+    // field, and the reader would have no way to know.
+    let future = V0_CARD.replace("\"v0\"", "\"v9\"");
+    let dir = dir_with(&[("su_wan.json", &future)]);
+
+    let err = CardLibrary::load_dir(dir.path()).expect_err("a future card must not load");
+
+    match err {
+        CardLoadError::UnsupportedSchema { path, found, cause } => {
+            assert!(path.ends_with("su_wan.json"), "{path:?}");
+            assert_eq!(found, "v9");
+            assert!(cause.contains('9'), "the cause names it: {cause}");
+            assert!(
+                cause.contains(CARD_SCHEMA_VERSION),
+                "the cause names what this build reads: {cause}"
+            );
+        }
+        other => panic!("expected UnsupportedSchema, got {other}"),
+    }
+}
+
+#[test]
+fn a_card_whose_version_is_not_a_version_is_refused_and_the_file_is_named() {
+    let typo = V0_CARD.replace("\"v0\"", "\"banana\"");
+    let dir = dir_with(&[("su_wan.json", &typo)]);
+
+    let err = CardLibrary::load_dir(dir.path()).expect_err("a typo is not a version");
+
+    match err {
+        CardLoadError::UnsupportedSchema { path, found, cause } => {
+            assert!(path.ends_with("su_wan.json"), "{path:?}");
+            assert_eq!(found, "banana");
+            assert!(cause.contains("banana"), "{cause}");
+        }
+        other => panic!("expected UnsupportedSchema, got {other}"),
+    }
+}
+
+#[test]
+fn an_older_card_and_a_current_one_coexist_in_one_directory() {
+    // A cast is edited by hand over months, so a directory holding two schema
+    // versions is the normal state during an upgrade, not a broken one.
+    let current = card_json("char_00000003", "陆迟");
+    let dir = dir_with(&[("su_wan.json", V0_CARD), ("lu_chi.json", &current)]);
+
+    let library = CardLibrary::load_dir(dir.path()).expect("both are loadable");
+    assert_eq!(library.len(), 2);
+    for loaded in library.iter() {
+        assert_eq!(loaded.card.schema_version, CARD_SCHEMA_VERSION);
+    }
+}
+
+#[test]
+fn loading_an_older_card_does_not_rewrite_the_authors_file() {
+    // The authoring file is what a person wrote. A migration is applied in
+    // memory; rewriting the file would make a read into an edit, and there
+    // would be no way back to the version they wrote.
+    let dir = dir_with(&[("su_wan.json", V0_CARD)]);
+    let path = dir.path().join("su_wan.json");
+    let before = std::fs::read_to_string(&path).expect("read");
+
+    CardLibrary::load_dir(dir.path()).expect("loads");
+
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read"),
+        before,
+        "loading a card must not edit it"
+    );
 }

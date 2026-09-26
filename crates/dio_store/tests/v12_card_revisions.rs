@@ -71,6 +71,7 @@ fn card() -> CharacterCard {
             core_personality: vec!["寡言".to_string()],
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
+            long_term_goals: Vec::new(),
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {
@@ -636,4 +637,245 @@ fn the_store_applies_exactly_what_the_mechanism_decided() {
     assert_eq!(appended.version, planned.version);
     assert_eq!(appended.reason, planned.reason);
     assert_eq!(appended.diff, planned.diff);
+}
+
+// ---------------------------------------------------------------------------
+// Reading a chain written by an older build
+// ---------------------------------------------------------------------------
+
+/// Write one version straight into the table, as a build that predates the
+/// current schema would have.
+///
+/// Raw SQL rather than the store's own writer on purpose: the store migrates on
+/// the way in, so there is no longer any way to *produce* a v0 row through the
+/// public API — which is exactly the situation a real upgrade is in. The row
+/// exists because an earlier build wrote it, and the only honest way to have one
+/// in a test is to write it.
+fn insert_raw_version(
+    path: &std::path::Path,
+    character: &CharacterId,
+    version: i64,
+    parent: Option<i64>,
+    content_hash: &str,
+    card_json: &str,
+) {
+    let conn = raw_conn(path);
+    conn.execute(
+        "INSERT INTO card_revisions (character, version, parent, content_hash, card_json, \
+         diff_json, reason, source_turns_json, recorded_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'v0 baseline', '[]', 1000)",
+        rusqlite::params![character.as_str(), version, parent, content_hash, card_json,],
+    )
+    .expect("raw insert succeeds");
+}
+
+/// A card as serialized by a build that only knew v0: no `long_term_goals`, and
+/// a `schema_version` that says so. Serialized from a value rather than written
+/// out by hand so the two halves cannot drift.
+fn legacy_card_json() -> String {
+    let mut legacy = card();
+    legacy.schema_version = "v0".to_string();
+    serde_json::to_string(&legacy).expect("serializes")
+}
+
+#[test]
+fn a_version_written_by_an_older_build_reads_back_at_the_current_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.db");
+    let repo = open(&path);
+    let legacy_json = legacy_card_json();
+    insert_raw_version(
+        &path,
+        &painter(),
+        0,
+        None,
+        "v0:deadbeefdeadbeef",
+        &legacy_json,
+    );
+
+    let history = repo.load_card_revisions(&painter()).expect("reads");
+
+    assert_eq!(history.len(), 1, "a v0 row is a version, not a gap");
+    assert_eq!(history[0].card.schema_version, CARD_SCHEMA_VERSION);
+    assert!(
+        history[0].card.core.long_term_goals.is_empty(),
+        "the field the newer version added arrives at its default"
+    );
+    assert_eq!(history[0].version, 0);
+    assert_eq!(history[0].parent, None);
+    // The row's stored hash described the v0 content. A reader handed the
+    // migrated card next to it would be holding a version whose identity
+    // disagrees with its content, and every staleness check in the chain leans
+    // on that agreement.
+    assert_eq!(
+        history[0].content_hash,
+        card_content_hash(&history[0].card),
+        "a migrated version must hash to the card it carries"
+    );
+    assert_ne!(history[0].content_hash, "v0:deadbeefdeadbeef");
+}
+
+#[test]
+fn a_claim_against_a_migrated_head_applies_against_the_head_a_reader_sees() {
+    // The point of recomputing the hash. An evaluation reads the head, quotes
+    // its hash, and comes back with a claim pinned to it. If the store handed
+    // out the migrated card but the pre-migration hash, that claim would be
+    // refused as stale against a baseline the character never left.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.db");
+    let repo = open(&path);
+    insert_raw_version(
+        &path,
+        &painter(),
+        0,
+        None,
+        "v0:deadbeefdeadbeef",
+        &legacy_card_json(),
+    );
+
+    let head = dio_core::card_revision::head_of(&repo, &painter()).expect("a head exists");
+    let value = card_field_value(&head.card, "core.core_personality").expect("readable");
+    let applied = repo
+        .apply_card_claim(
+            &claim(
+                "core.core_personality",
+                &value,
+                "寡言; 记仇",
+                &head.content_hash,
+            ),
+            2_000,
+        )
+        .expect("a claim pinned to the migrated head applies");
+
+    assert_eq!(applied.version, 1);
+    assert_eq!(applied.card.schema_version, CARD_SCHEMA_VERSION);
+    assert_eq!(applied.card.core.core_personality, vec!["寡言", "记仇"]);
+    assert_eq!(applied.content_hash, card_content_hash(&applied.card));
+}
+
+#[test]
+fn the_current_version_read_through_the_chain_is_the_migrated_card() {
+    // `current_card` is what a runtime actually reads, and its `fallback` is
+    // the authored file. For a character whose chain was written by an older
+    // build, the two must not disagree: the chain is in force, not the file.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.db");
+    let repo = open(&path);
+    insert_raw_version(
+        &path,
+        &painter(),
+        0,
+        None,
+        "v0:deadbeefdeadbeef",
+        &legacy_card_json(),
+    );
+
+    let in_force = dio_core::card_revision::current_card(&repo, &painter(), &card());
+    assert_eq!(in_force.schema_version, CARD_SCHEMA_VERSION);
+    assert_eq!(in_force.core.long_term_goals, card().core.long_term_goals);
+}
+
+#[test]
+fn a_version_this_build_cannot_read_is_an_error_and_not_a_shorter_chain() {
+    // Skipping the row would present a broken chain as a shorter one, and a
+    // rollback into the gap would restore the wrong content.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.db");
+    let repo = open(&path);
+    let mut future = card();
+    future.schema_version = "v9".to_string();
+    let future_json = serde_json::to_string(&future).expect("serializes");
+    insert_raw_version(
+        &path,
+        &painter(),
+        0,
+        None,
+        "v9:deadbeefdeadbeef",
+        &future_json,
+    );
+
+    let e = repo
+        .load_card_revisions(&painter())
+        .expect_err("a future version is not readable by this build");
+    assert!(
+        e.contains('9') && e.contains(CARD_SCHEMA_VERSION),
+        "the message must name what it found and what it reads: {e}"
+    );
+}
+
+#[test]
+fn a_rollback_into_a_migrated_chain_restores_migrated_content() {
+    // A rollback restores a version's card. If the versions restore their
+    // pre-migration content, the character ends up holding a v0 card while every
+    // reader assumes v1 — which is a card whose own field set disagrees with
+    // what the code expects of it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.db");
+    let repo = open(&path);
+    insert_raw_version(
+        &path,
+        &painter(),
+        0,
+        None,
+        "v0:deadbeefdeadbeef",
+        &legacy_card_json(),
+    );
+    let head = dio_core::card_revision::head_of(&repo, &painter()).expect("a head exists");
+    let value = card_field_value(&head.card, "core.core_personality").expect("readable");
+    repo.apply_card_claim(
+        &claim(
+            "core.core_personality",
+            &value,
+            "寡言; 记仇",
+            &head.content_hash,
+        ),
+        2_000,
+    )
+    .expect("a claim applies");
+
+    let rolled = repo
+        .rollback_card(&painter(), 0, "回到迁移前", 3_000)
+        .expect("rollback appends");
+
+    assert_eq!(rolled.version, 2, "a rollback appends; it does not delete");
+    assert_eq!(
+        rolled.card.schema_version, CARD_SCHEMA_VERSION,
+        "a restored version is a version of this build, not of the old one"
+    );
+    assert_eq!(rolled.content_hash, card_content_hash(&rolled.card));
+    assert_eq!(rolled.card.core.core_personality, vec!["寡言"]);
+}
+
+#[test]
+fn a_version_being_written_is_migrated_rather_than_stored_as_it_arrived() {
+    // The other direction. A caller that hands the store a card built by an
+    // older code path — a test, a queue payload written before the upgrade —
+    // must not leave a v0 row behind for the next read to trip over.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("memory.db");
+    let repo = open(&path);
+    let mut legacy = card();
+    legacy.schema_version = "v0".to_string();
+    legacy.core.long_term_goals = Vec::new();
+    let revision = CardRevision {
+        content_hash: card_content_hash(&legacy),
+        ..CardRevision::baseline(painter(), legacy, 1_000)
+    };
+
+    repo.insert_card_revision(&revision).expect("writes");
+
+    let stored = repo.load_card_revisions(&painter()).expect("reads");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].card.schema_version, CARD_SCHEMA_VERSION);
+    assert_eq!(stored[0].content_hash, card_content_hash(&stored[0].card));
+    // The row on disk is current too, not just the row this build hands back.
+    let (json,): (String,) = raw_conn(&path)
+        .query_row(
+            "SELECT card_json FROM card_revisions WHERE character = ?1 AND version = 0",
+            [painter().as_str()],
+            |r| Ok((r.get(0)?,)),
+        )
+        .expect("reads the row");
+    let on_disk: CharacterCard = serde_json::from_str(&json).expect("parses");
+    assert_eq!(on_disk.schema_version, CARD_SCHEMA_VERSION);
 }

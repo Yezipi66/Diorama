@@ -119,6 +119,7 @@
 pub mod axes;
 pub mod card_field;
 pub mod card_revision;
+pub mod card_schema;
 pub mod character_card;
 pub mod composer;
 pub mod divergence;
@@ -143,6 +144,10 @@ pub use card_revision::{
     apply_claim, compare_versions, current_card, ensure_baseline, head_of, history_of,
     plan_rollback, AppliedClaim, ApplyRefusal, CardComparison, CardRevision, CardRevisionStore,
     HistoryError,
+};
+pub use card_schema::{
+    migrate_card, migrate_card_json, migrate_history, CardMigration, CardMigrationStep,
+    CardSchemaError, CURRENT_SCHEMA_NUMBER, OLDEST_SUPPORTED_SCHEMA_NUMBER,
 };
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};

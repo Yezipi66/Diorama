@@ -57,6 +57,7 @@ fn card() -> CharacterCard {
             core_personality: vec!["寡言".to_string()],
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
+            long_term_goals: vec!["把没画完的画完".to_string()],
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {

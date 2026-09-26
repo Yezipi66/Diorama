@@ -191,6 +191,7 @@ fn test_core() -> CharacterCore {
             "village herbalist".to_string(),
             "mentor to apprentice".to_string(),
         ],
+        long_term_goals: vec!["keep the village healthy".to_string()],
     }
 }
 
@@ -238,6 +239,7 @@ fn visibility_depth_empty_fields_skipped() {
         core_personality: Vec::new(),
         core_principles: Vec::new(),
         role_anchors: Vec::new(),
+        long_term_goals: Vec::new(),
     };
     let summary = core_summary(&core, 2);
     assert!(!summary.contains("Personality:"));

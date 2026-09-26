@@ -95,6 +95,25 @@ pub enum CardLoadError {
         /// What serde said, including the position.
         cause: String,
     },
+    /// The card's `schema_version` is outside the range this build migrates,
+    /// or is not a `vN` string at all.
+    ///
+    /// Its own variant rather than folded into [`Self::Malformed`], because the
+    /// two call for opposite responses. A malformed file is somebody's typo and
+    /// they should edit it. An unsupported one is a file from a build newer than
+    /// this one, and editing it would be the wrong move entirely — the fix is
+    /// to upgrade, and telling them "invalid card" sends them to a text editor
+    /// with a file that is perfectly valid. `cause` is the migration error's own
+    /// message, verbatim, because this layer adds no diagnosis it cannot
+    /// support: it knows which file, not what the version means.
+    UnsupportedSchema {
+        /// The file.
+        path: PathBuf,
+        /// What the file's `schema_version` said, exactly.
+        found: String,
+        /// What the migration said about it.
+        cause: String,
+    },
     /// Two files claim the same `character_id`.
     ///
     /// Refused rather than resolved. Every available tie-break — first wins,
@@ -123,6 +142,12 @@ impl fmt::Display for CardLoadError {
             Self::Malformed { path, cause } => {
                 write!(f, "invalid card {}: {cause}", path.display())
             }
+            Self::UnsupportedSchema { path, found, cause } => write!(
+                f,
+                "card {} declares schema_version {found:?}, which this build does \
+                 not read: {cause}",
+                path.display()
+            ),
             Self::DuplicateId { id, first, second } => write!(
                 f,
                 "character_id {id} is claimed by two cards: {} and {}",
@@ -135,17 +160,71 @@ impl fmt::Display for CardLoadError {
 
 impl std::error::Error for CardLoadError {}
 
-/// Read and parse one card file.
+/// Read one card file and bring it to the current schema version.
+///
+/// # Why the migration is here and not in the caller
+///
+/// A card is a file a person wrote, and the version on it says which shape it
+/// is in. Every path into the system — the library, the long-term evaluation's
+/// baseline, a card arriving in a background job's payload — has to apply the
+/// same migration, and a caller that forgot would be the only place a card from
+/// an older version was read as if it were current. So the migration is where
+/// the bytes are, and it is applied on the way in.
+///
+/// The **file is not rewritten**. A read is not an edit: the authoring file is
+/// what a person wrote, and overwriting it would destroy the version they wrote
+/// with no way back. The migrated card lives in memory and, once a character has
+/// a version chain, as a `v0` baseline recorded from it.
 pub fn load_card(path: impl AsRef<Path>) -> Result<CharacterCard, CardLoadError> {
     let path = path.as_ref();
     let text = std::fs::read_to_string(path).map_err(|e| CardLoadError::Unreadable {
         path: path.to_path_buf(),
         cause: e.to_string(),
     })?;
-    serde_json::from_str(&text).map_err(|e| CardLoadError::Malformed {
-        path: path.to_path_buf(),
-        cause: e.to_string(),
-    })
+    load_card_text(path, &text)
+}
+
+/// The migration, over text already in hand.
+///
+/// Split from [`load_card`] so a card arriving from somewhere other than a file
+/// — a queue payload, a test — goes through the same classification and gets
+/// the same refusals, without a temp file to make the same mistake twice.
+fn load_card_text(path: &Path, text: &str) -> Result<CharacterCard, CardLoadError> {
+    let to_path = || path.to_path_buf();
+    let migration = dio_core::card_schema::migrate_card_json(text).map_err(|e| match e {
+        // A shape problem and a version problem are the same thing to this
+        // layer — a file it cannot hand on — but the caller needs them apart,
+        // so the variant follows the migration error rather than flattening it.
+        dio_core::card_schema::CardSchemaError::Malformed { cause } => CardLoadError::Malformed {
+            path: to_path(),
+            cause,
+        },
+        other => CardLoadError::UnsupportedSchema {
+            path: to_path(),
+            found: found_version(text),
+            cause: other.to_string(),
+        },
+    })?;
+    Ok(migration.card)
+}
+
+/// The `schema_version` a document declares, for a refusal that has to quote it.
+///
+/// Read back out of the text rather than carried out of the migration error
+/// because the error says what it *is* ("a card this build does not read") and
+/// the report needs what the file *said*. Returns a placeholder rather than an
+/// `Option` because a document with no version at all is migrated, not refused —
+/// this is only ever called on a refusal, which means a version was there and
+/// was unreadable.
+fn found_version(text: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| {
+            v.get("schema_version")
+                .and_then(|s| s.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "(missing)".to_string())
 }
 
 /// Every card found in one directory, keyed by id.
@@ -594,6 +673,7 @@ pub fn create_card_in(
             core_personality: Vec::new(),
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
+            long_term_goals: Vec::new(),
         },
         // No cold start: a relationship premise is something an author decides,
         // and a generated one would put words in their mouth.
