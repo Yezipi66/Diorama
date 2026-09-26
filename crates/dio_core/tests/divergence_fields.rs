@@ -1,34 +1,27 @@
-//! Debt-2 phase 6: which state fields can diverge from a card baseline.
+//! Debt-2 phase 2: divergence over every evolvable card field, compared for
+//! real.
 //!
-//! # Why this file exists
+//! # What changed, and why it was worth doing
 //!
-//! The long-term-evaluation trigger counts how long a character's *state* has
-//! sat away from what its *card* says. That only means something for a field
-//! where both sides exist:
+//! Phase 6 shipped two comparison fields and one of them could not fire:
+//! `emotional_state` had a card slot and no writer, and `relationship_state` was
+//! compared with a yes/no ("has the character expressed anything at all?")
+//! rather than with the two values. So the counter that was supposed to time a
+//! character's drift was timing the *existence* of a row.
 //!
-//! - the card declares a baseline (a value the character is authored to start
-//!   from), **and**
-//! - the runtime state has a real writer behind a real current value.
+//! This file replaces both with the honest question: **does the value the state
+//! holds today, normalized, still equal the value the card declared?** Every
+//! evolvable field gets a real baseline, and `Undefined` becomes what it was
+//! always documented to be — a side that is missing, not a field that cannot be
+//! compared.
 //!
-//! A field missing either side is [`FieldDivergence::Undefined`], and an
-//! undefined field is *never counted and never reset*. That rule is the whole
-//! point of this file: a counter with no baseline on one side is a counter
-//! standing in for something nobody wrote, which is the debt-2 phase 5 mistake
-//! in a new costume.
+//! # The exclusions stay exclusions
 //!
-//! # The load-bearing exclusions
-//!
-//! - `health` and `position` are **not** divergence fields. They are objective
-//!   world facts, and the card deliberately never carries them (a card that
-//!   declared "starts at Normal" would make an injury look like a card bug).
-//!   Nothing in the card schema can supply their baseline, so nothing compares
-//!   them.
-//! - `emotional_state` is declared by the card schema
-//!   (`AdaptiveInterface::default_emotional_state`) but has **no runtime
-//!   writer**: `CharacterState` carries no emotional field. So it is undefined
-//!   even when the card does declare a baseline. This is asserted rather than
-//!   assumed, because the day somebody adds the writer, this test is the one
-//!   that has to be re-read.
+//! `health`, `position` and the cold-start lifecycle counters are world facts
+//! and bookkeeping. A card that declared "starts at Normal" would turn an injury
+//! into a card bug, and a card that declared "cold start is off after 3 turns"
+//! would turn a lifecycle into a personality. They are in the enum so that
+//! "we deliberately do not compare these" is a fact the type states.
 
 use dio_core::character_card::{AdaptiveInterface, CharacterCard, CharacterCore, ColdStart};
 use dio_core::divergence::{divergence_of, DivergenceField, FieldDivergence, DIVERGENCE_FIELDS};
@@ -38,7 +31,7 @@ use dio_core::session::ids::CharacterId;
 const PAINTER: &str = "char_00000101";
 const HEALER: &str = "char_00000102";
 
-fn card_with(adaptive: AdaptiveInterface) -> CharacterCard {
+fn card() -> CharacterCard {
     CharacterCard {
         schema_version: "v0".to_string(),
         character_id: CharacterId::new(PAINTER),
@@ -49,7 +42,7 @@ fn card_with(adaptive: AdaptiveInterface) -> CharacterCard {
             core_personality: vec!["寡言".to_string()],
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
-            long_term_goals: Vec::new(),
+            long_term_goals: vec!["完成那幅画".to_string()],
         },
         cold_start: Some(ColdStart {
             enabled: false,
@@ -60,188 +53,224 @@ fn card_with(adaptive: AdaptiveInterface) -> CharacterCard {
             opening_behavior_guidance: None,
             expiry_policy: dio_core::character_card::ExpiryPolicy::Manual,
         }),
-        adaptive_interface: adaptive,
+        adaptive_interface: AdaptiveInterface {
+            default_relationship_state: Some("与所有人保持距离".to_string()),
+            default_emotional_state: Some("平静".to_string()),
+            ..AdaptiveInterface::default()
+        },
         extensions: Default::default(),
     }
 }
 
-fn relationship_baseline(value: &str) -> CharacterCard {
-    card_with(AdaptiveInterface {
-        default_relationship_state: Some(value.to_string()),
-        ..AdaptiveInterface::default()
-    })
+/// A state that agrees with the card on every evolvable field: the projection
+/// of the card, with nothing added.
+fn on_baseline() -> CharacterState {
+    let mut state = CharacterState::default();
+    state.apply_card_projection(&card());
+    state
 }
 
-fn state_with_relationships(n: usize) -> CharacterState {
-    let mut state = CharacterState::default();
-    for i in 0..n {
-        state.set_relationship(DirectedRelationship::new(
-            CharacterId::new(PAINTER),
-            CharacterId::new(if i == 0 { HEALER } else { "char_00000103" }),
-            format!("第 {i} 段关系"),
-        ));
-    }
+fn diverged_state() -> CharacterState {
+    let mut state = on_baseline();
+    state.core_identity = Some("不再沉默的画师".to_string());
+    state.personality = vec!["健谈".to_string()];
+    state.principles = vec!["有恩必报".to_string()];
+    state.role_anchors = vec!["画师".to_string(), "游侠".to_string()];
+    state.long_term_goals = vec!["找到失散的师兄".to_string()];
+    state.set_relationship(DirectedRelationship::new(
+        CharacterId::new(PAINTER),
+        CharacterId::new(HEALER),
+        "过命交情",
+    ));
+    state.set_emotional_state(Some("悲恸".to_string()));
     state
 }
 
 // ---------------------------------------------------------------------------
-// A field with no baseline is undefined, not "matching"
+// The roster
 // ---------------------------------------------------------------------------
 
-/// The sharpest rule in the file: a card that declares no relationship
-/// baseline yields `Undefined`, **not** `Matches`. Treating "nobody said a
-/// baseline" as "the character matches it" would zero a counter that a
-/// different card had legitimately accumulated, and would let a card without a
-/// baseline quietly reset a divergent character back to zero.
+/// All seven evolvable fields are compared. Phase 6 compared two, and one of
+/// the two could never fire — a roster that omits a field is a field whose drift
+/// is never timed.
 #[test]
-fn a_card_without_a_relationship_baseline_yields_undefined_not_matches() {
-    let card = card_with(AdaptiveInterface::default());
-    assert!(card.adaptive_interface.default_relationship_state.is_none());
-    let got = divergence_of(
+fn the_roster_is_every_evolvable_card_field() {
+    assert_eq!(DIVERGENCE_FIELDS.len(), 7);
+    for field in [
+        DivergenceField::CoreIdentity,
+        DivergenceField::CorePersonality,
+        DivergenceField::CorePrinciples,
+        DivergenceField::RoleAnchors,
+        DivergenceField::LongTermGoals,
         DivergenceField::RelationshipState,
-        &card,
-        &state_with_relationships(1),
-    );
-    assert!(
-        matches!(got, FieldDivergence::Undefined { .. }),
-        "no baseline must be Undefined, got {got:?}"
-    );
-}
-
-/// A blank baseline is no baseline. `Some("")` used to be a value the field
-/// could "match"; a character with an expressed relationship then read as
-/// *matching the blank*, which is a match against nothing.
-#[test]
-fn a_blank_baseline_is_treated_as_no_baseline() {
-    let card = relationship_baseline("   ");
-    let got = divergence_of(
-        DivergenceField::RelationshipState,
-        &card,
-        &state_with_relationships(1),
-    );
-    assert!(
-        matches!(got, FieldDivergence::Undefined { .. }),
-        "a blank baseline must not be a value to match, got {got:?}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Divergence and match, for the one field that has both sides
-// ---------------------------------------------------------------------------
-
-/// The card declares where the character starts; a character that has not
-/// expressed anything is still sitting on that baseline.
-#[test]
-fn a_character_that_expressed_nothing_is_still_on_its_baseline() {
-    let card = relationship_baseline("与所有人保持距离");
-    let state = state_with_relationships(0);
-    match divergence_of(DivergenceField::RelationshipState, &card, &state) {
-        FieldDivergence::Matches { .. } => {}
-        other => panic!("expected Matches, got {other:?}"),
+        DivergenceField::EmotionalState,
+    ] {
+        assert!(
+            DIVERGENCE_FIELDS.contains(&field),
+            "{field} is not observed"
+        );
     }
 }
 
-/// Expressing an opinion of its own is the divergence. The baseline is what
-/// the character was *authored* to feel; an expressed relationship is what it
-/// now feels, and the two are no longer the same statement.
+/// The world facts are not in it. A wounded character is not a diverged
+/// character, and a card has no baseline for where a body is.
 #[test]
-fn an_expressed_relationship_diverges_from_the_authored_baseline() {
-    let card = relationship_baseline("与所有人保持距离");
-    match divergence_of(
-        DivergenceField::RelationshipState,
-        &card,
-        &state_with_relationships(1),
-    ) {
+fn health_position_and_cold_start_never_participate() {
+    for field in DIVERGENCE_FIELDS {
+        assert_ne!(*field, DivergenceField::Health);
+        assert_ne!(*field, DivergenceField::Position);
+        assert_ne!(*field, DivergenceField::ColdStart);
+    }
+    for field in [
+        DivergenceField::Health,
+        DivergenceField::Position,
+        DivergenceField::ColdStart,
+    ] {
+        assert!(
+            !field.is_observed(),
+            "{} must not be observed",
+            field.as_key()
+        );
+        assert_eq!(
+            DivergenceField::from_key(field.as_key()),
+            None,
+            "a key for an unobserved field resolves to nothing"
+        );
+        assert!(!divergence_of(field, &card(), &on_baseline()).is_comparable());
+    }
+}
+
+/// Storage keys round-trip for the observed roster, and nothing else. A counter
+/// stored under a key this build cannot compare is a number that can never move.
+#[test]
+fn keys_round_trip_only_for_observed_fields() {
+    for field in DIVERGENCE_FIELDS {
+        assert_eq!(DivergenceField::from_key(field.as_key()), Some(*field));
+    }
+    assert_eq!(DivergenceField::from_key("health"), None);
+    assert_eq!(DivergenceField::from_key("position"), None);
+    assert_eq!(DivergenceField::from_key("cold_start"), None);
+    assert_eq!(DivergenceField::from_key(""), None);
+}
+
+/// The roster order is the counter-key order, so two callers iterating it write
+/// the same keys in the same sequence.
+#[test]
+fn the_roster_is_deduplicated_and_ordered() {
+    let mut sorted = DIVERGENCE_FIELDS.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(DIVERGENCE_FIELDS, sorted.as_slice());
+}
+
+// ---------------------------------------------------------------------------
+// Real comparison, per field
+// ---------------------------------------------------------------------------
+
+/// ⭐ Each evolvable field produces `Diverges` when the state has moved and
+/// `Matches` when it has not. Written one field at a time because a loop over
+/// the roster cannot tell you which field regressed.
+#[test]
+fn every_evolvable_field_compares_for_real() {
+    let card = card();
+    let cases: [(DivergenceField, &str); 7] = [
+        (DivergenceField::CoreIdentity, "core_identity"),
+        (DivergenceField::CorePersonality, "core_personality"),
+        (DivergenceField::CorePrinciples, "core_principles"),
+        (DivergenceField::RoleAnchors, "role_anchors"),
+        (DivergenceField::LongTermGoals, "long_term_goals"),
+        (DivergenceField::RelationshipState, "relationship_state"),
+        (DivergenceField::EmotionalState, "emotional_state"),
+    ];
+    for (field, key) in cases {
+        let matching = divergence_of(field, &card, &on_baseline());
+        assert!(
+            matches!(matching, FieldDivergence::Matches { .. }),
+            "{key} on its baseline must be Matches, got {matching:?}"
+        );
+        let moved = divergence_of(field, &card, &diverged_state());
+        assert!(
+            matches!(moved, FieldDivergence::Diverges { .. }),
+            "{key} after moving must be Diverges, got {moved:?}"
+        );
+    }
+}
+
+/// The detail has to name both sides, or a trigger record is a shrug.
+#[test]
+fn the_detail_names_the_baseline_and_the_current_value() {
+    match divergence_of(DivergenceField::CoreIdentity, &card(), &diverged_state()) {
         FieldDivergence::Diverges { detail } => {
+            assert!(detail.contains("沉默的画师"), "baseline missing: {detail}");
             assert!(
-                detail.contains("与所有人保持距离"),
-                "the detail must name the baseline the character left: {detail}"
+                detail.contains("不再沉默的画师"),
+                "current value missing: {detail}"
             );
         }
         other => panic!("expected Diverges, got {other:?}"),
     }
 }
 
-/// More than one target is still one field. The counter is per
-/// character-per-**field**, not per relationship, so a character holding three
-/// feelings has not produced three divergences.
+/// `emotional_state` is comparable now, because it has a writer. This is the
+/// assertion phase 6 said would have to be re-read the day one landed.
+#[test]
+fn emotional_state_is_compared_not_undefined() {
+    let card = card();
+    let state = diverged_state();
+    match divergence_of(DivergenceField::EmotionalState, &card, &state) {
+        FieldDivergence::Diverges { detail } => {
+            assert!(detail.contains("平静"), "{detail}");
+            assert!(detail.contains("悲恸"), "{detail}");
+        }
+        other => panic!("expected Diverges, got {other:?}"),
+    }
+}
+
+/// The comparison is on values, so a reordering of a list is not drift while a
+/// changed element is. Normalization trims and drops blanks; it does not sort,
+/// because an ordered list of principles is a different statement from the same
+/// principles shuffled.
+#[test]
+fn comparison_is_normalized_but_order_still_counts() {
+    let card = card();
+    let mut spaced = on_baseline();
+    spaced.role_anchors = vec!["  画师  ".to_string()];
+    assert!(
+        matches!(
+            divergence_of(DivergenceField::RoleAnchors, &card, &spaced),
+            FieldDivergence::Matches { .. }
+        ),
+        "whitespace is not drift"
+    );
+
+    let mut reordered = on_baseline();
+    reordered.role_anchors = vec!["游侠".to_string(), "画师".to_string()];
+    assert!(
+        matches!(
+            divergence_of(DivergenceField::RoleAnchors, &card, &reordered),
+            FieldDivergence::Diverges { .. }
+        ),
+        "a different set of anchors is a different statement"
+    );
+}
+
+/// Several relationships are still one field. The counter is per
+/// character-per-field, and a character holding three feelings has not produced
+/// three divergences.
 #[test]
 fn several_relationships_still_report_one_field_diverging() {
-    let card = relationship_baseline("与所有人保持距离");
-    let one = divergence_of(
-        DivergenceField::RelationshipState,
-        &card,
-        &state_with_relationships(1),
-    );
-    let three = divergence_of(
-        DivergenceField::RelationshipState,
-        &card,
-        &state_with_relationships(3),
-    );
-    match (one, three) {
-        (FieldDivergence::Diverges { .. }, FieldDivergence::Diverges { .. }) => {}
-        (a, b) => panic!("both must diverge; got {a:?} and {b:?}"),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Fields that must never be counted
-// ---------------------------------------------------------------------------
-
-/// `emotional_state` has a card baseline slot and **no runtime writer**. It is
-/// undefined either way, so a character is never told to be evaluated over an
-/// emotion nothing in this system can record.
-#[test]
-fn emotional_state_is_undefined_even_when_the_card_declares_a_baseline() {
-    let card = card_with(AdaptiveInterface {
-        default_emotional_state: Some("平静".to_string()),
-        ..AdaptiveInterface::default()
-    });
-    let got = divergence_of(
-        DivergenceField::EmotionalState,
-        &card,
-        &state_with_relationships(2),
-    );
-    match got {
-        FieldDivergence::Undefined { reason } => {
-            assert!(
-                reason.contains("emotional_state"),
-                "the reason must name the field, so the next reader knows which writer is missing: {reason}"
-            );
-        }
-        other => panic!("expected Undefined, got {other:?}"),
-    }
-}
-
-/// A wounded character is not a diverged character. `CharacterState::health`
-/// changing must never be reachable from the divergence path, because the card
-/// holds no health baseline to diverge *from*.
-#[test]
-fn health_and_position_never_participate_in_divergence() {
-    let card = relationship_baseline("与所有人保持距离");
-    let mut state = state_with_relationships(1);
-    state.health = dio_core::session::position::HealthStatus::Unconscious;
-    state.position = Some(dio_core::session::position::CharacterPosition::new(
-        "r", "z", "s",
+    let card = card();
+    let mut state = on_baseline();
+    state.set_relationship(DirectedRelationship::new(
+        CharacterId::new(PAINTER),
+        CharacterId::new(HEALER),
+        "过命交情",
     ));
-
-    // The roster of comparable fields contains neither, so there is no call
-    // site that could compare them even by accident.
-    for field in DIVERGENCE_FIELDS {
-        assert_ne!(
-            *field,
-            DivergenceField::Health,
-            "health must not be a divergence field"
-        );
-        assert_ne!(
-            *field,
-            DivergenceField::Position,
-            "position must not be a divergence field"
-        );
-    }
-    // And the one real field is unaffected by the injury: an unconscious
-    // character that expressed a relationship still diverges on the
-    // relationship field, for the relationship reason.
+    state.set_relationship(DirectedRelationship::new(
+        CharacterId::new(PAINTER),
+        CharacterId::new("char_00000103"),
+        "提防",
+    ));
     assert!(matches!(
         divergence_of(DivergenceField::RelationshipState, &card, &state),
         FieldDivergence::Diverges { .. }
@@ -249,39 +278,168 @@ fn health_and_position_never_participate_in_divergence() {
 }
 
 // ---------------------------------------------------------------------------
-// The field roster itself
+// Undefined still means "a side is missing"
 // ---------------------------------------------------------------------------
 
-/// The roster is exactly the adaptive-interface fields the card schema
-/// declares. Adding a health or position field here would be the scope creep
-/// this phase is not allowed to do, and this test is where it would be caught.
+/// A card that declares no baseline yields `Undefined`, **not** `Matches`.
+/// Treating "nobody said a baseline" as "the character matches it" would let a
+/// card without a declaration zero a counter another card had earned.
 #[test]
-fn the_field_roster_is_the_adaptive_interface_and_nothing_else() {
-    assert_eq!(DIVERGENCE_FIELDS.len(), 2);
-    assert!(DIVERGENCE_FIELDS.contains(&DivergenceField::RelationshipState));
-    assert!(DIVERGENCE_FIELDS.contains(&DivergenceField::EmotionalState));
-}
-
-/// A field's key is what the counter row is keyed by, so it must be a stable
-/// string and must round-trip — a key that renames silently orphans every
-/// counter already accumulated under the old name.
-#[test]
-fn field_keys_are_stable_and_round_trip() {
+fn a_card_without_a_baseline_yields_undefined_not_matches() {
+    let bare = CharacterCard {
+        adaptive_interface: AdaptiveInterface::default(),
+        ..card()
+    };
     for field in DIVERGENCE_FIELDS {
-        let key = field.as_key();
-        assert!(!key.is_empty());
-        assert_eq!(DivergenceField::from_key(key), Some(*field));
+        let got = divergence_of(*field, &bare, &diverged_state());
+        if let FieldDivergence::Undefined { reason } = got {
+            assert!(
+                reason.contains(field.as_key()),
+                "the reason names the field: {reason}"
+            );
+        } else {
+            // `core` fields always carry a value on a valid card, so they are
+            // comparable; the two adaptive-interface fields are the ones a card
+            // may leave undeclared.
+            assert!(
+                matches!(
+                    field,
+                    DivergenceField::CoreIdentity
+                        | DivergenceField::CorePersonality
+                        | DivergenceField::CorePrinciples
+                        | DivergenceField::RoleAnchors
+                        | DivergenceField::LongTermGoals
+                ),
+                "{} must be Undefined without a baseline, got {got:?}",
+                field.as_key()
+            );
+        }
     }
-    assert_eq!(DivergenceField::from_key("health"), None);
-    assert_eq!(DivergenceField::from_key(""), None);
 }
 
-/// The roster is deduplicated and ordered, so two callers iterating it produce
-/// the same sequence of counter keys in the same order.
+/// A blank baseline is no baseline. `Some("   ")` used to be a value a field
+/// could "match"; a character that had moved then read as matching nothing.
 #[test]
-fn the_roster_is_deduplicated_and_ordered() {
-    let mut sorted = DIVERGENCE_FIELDS.to_vec();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(DIVERGENCE_FIELDS, sorted.as_slice());
+fn a_blank_baseline_is_treated_as_no_baseline() {
+    let blank = CharacterCard {
+        adaptive_interface: AdaptiveInterface {
+            default_relationship_state: Some("   ".to_string()),
+            default_emotional_state: Some("  ".to_string()),
+            ..AdaptiveInterface::default()
+        },
+        ..card()
+    };
+    for field in [
+        DivergenceField::RelationshipState,
+        DivergenceField::EmotionalState,
+    ] {
+        let got = divergence_of(field, &blank, &diverged_state());
+        assert!(
+            matches!(got, FieldDivergence::Undefined { .. }),
+            "{} must be Undefined against a blank baseline, got {got:?}",
+            field.as_key()
+        );
+    }
+}
+
+/// A state that has never been projected has no current value to compare, and
+/// that is `Undefined` — never a silent `Matches` that would reset a streak.
+#[test]
+fn an_unprojected_state_is_undefined_rather_than_matching() {
+    let card = card();
+    for field in [
+        DivergenceField::CoreIdentity,
+        DivergenceField::CorePersonality,
+        DivergenceField::CorePrinciples,
+        DivergenceField::RoleAnchors,
+        DivergenceField::LongTermGoals,
+    ] {
+        let got = divergence_of(field, &card, &CharacterState::default());
+        assert!(
+            matches!(got, FieldDivergence::Undefined { .. }),
+            "{} must be Undefined with no projected value, got {got:?}",
+            field.as_key()
+        );
+    }
+}
+
+/// A blank current value is no current value. A card field cleared to `""` is
+/// "nobody wrote this", not "the character is now empty on purpose".
+#[test]
+fn a_blank_current_value_is_undefined() {
+    let mut state = on_baseline();
+    state.core_identity = Some("   ".to_string());
+    let got = divergence_of(DivergenceField::CoreIdentity, &card(), &state);
+    assert!(
+        matches!(got, FieldDivergence::Undefined { .. }),
+        "a blank current value is not a value: {got:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The counter's behaviour under the new comparison
+// ---------------------------------------------------------------------------
+
+use dio_core::divergence::{DivergenceConfig, DivergenceCounter};
+
+/// ⭐ After the State LLM writes a new card version, the state projected from
+/// that new card matches its new baseline, and the streak clears on the next
+/// observation. This is what makes the counter an interval rather than a
+/// permanent verdict.
+#[test]
+fn an_evolved_baseline_clears_the_streak() {
+    let mut counter = DivergenceCounter::new(DivergenceConfig::new(50).expect("a valid threshold"));
+    let painter = CharacterId::new(PAINTER);
+    for _ in 0..10 {
+        counter.observe(&painter, "core_personality", true);
+    }
+    assert_eq!(counter.get(&painter, "core_personality"), 10);
+
+    // The State LLM evaluated the drift and wrote a new version: the card now
+    // says what the character has become, and the next projection agrees with it.
+    let evolved = CharacterCard {
+        core: CharacterCore {
+            core_personality: vec!["健谈".to_string()],
+            ..card().core
+        },
+        ..card()
+    };
+    let mut state = on_baseline();
+    state.apply_card_projection(&evolved);
+    assert!(matches!(
+        divergence_of(DivergenceField::CorePersonality, &evolved, &state),
+        FieldDivergence::Matches { .. }
+    ));
+    counter.observe(&painter, "core_personality", false);
+    assert_eq!(
+        counter.get(&painter, "core_personality"),
+        0,
+        "a moved baseline must not leave the old streak running"
+    );
+}
+
+/// The reason text is the part a future reader actually acts on: it has to name
+/// the field and say which side is missing.
+#[test]
+fn the_reason_names_the_field_and_the_missing_side() {
+    match divergence_of(
+        DivergenceField::CoreIdentity,
+        &card(),
+        &CharacterState::default(),
+    ) {
+        FieldDivergence::Undefined { reason } => {
+            assert!(reason.contains("core_identity"), "{reason}");
+            assert!(
+                reason.contains("state") || reason.contains("projected"),
+                "the reason must say the current value is the missing side: {reason}"
+            );
+        }
+        other => panic!("expected Undefined, got {other:?}"),
+    }
+    match divergence_of(DivergenceField::Health, &card(), &on_baseline()) {
+        FieldDivergence::Undefined { reason } => {
+            assert!(reason.contains("health"), "{reason}");
+        }
+        other => panic!("expected Undefined, got {other:?}"),
+    }
 }

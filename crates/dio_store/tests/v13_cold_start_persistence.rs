@@ -100,7 +100,7 @@ fn rewind_character_states_to_pre_v12(conn: &rusqlite::Connection) {
 
 #[test]
 fn the_schema_carries_the_cold_start_columns() {
-    assert_eq!(SCHEMA_VERSION, 13, "this phase adds v13");
+    assert_eq!(SCHEMA_VERSION, 14, "this phase added v13; v14 came after");
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
     open(&db);
@@ -145,7 +145,7 @@ fn a_v12_database_migrates_forward_and_leaves_old_rows_at_the_declared_defaults(
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 13, "debt-2 phase 1 moved the head to v13");
+    assert_eq!(version, 14, "debt-2 phase 2 moved the head to v14");
 
     // The old row kept everything it held ...
     let (health, pos) = repo

@@ -151,6 +151,76 @@ pub const SELF_RELATIONSHIP_MARKER_OPEN: &str = "[[DIO_SELF_RELATIONSHIP:";
 /// Closing delimiter of the internal relationship marker.
 pub const SELF_RELATIONSHIP_MARKER_CLOSE: &str = "]]";
 
+/// A validated self-owned emotional-state update the chat LLM raised about
+/// *itself*.
+///
+/// The third owner-only write, and it obeys the same rule as
+/// [`SelfStateAction`] and [`SelfRelationshipAction`]: the owner is the caller,
+/// taken from the tool context and never from a parameter, so there is no
+/// argument a model can pass to write somebody else's feeling. The owner
+/// parameter is not even present.
+///
+/// It exists because `AdaptiveInterface::default_emotional_state` had a
+/// baseline and nothing could ever record a current value against it, so the
+/// divergence counter had to declare `emotional_state` undefined forever. The
+/// value is free text in the owner's own words, for the same reason
+/// [`DirectedRelationship::summary`] is: an enum here would smuggle in a fixed
+/// emotional vocabulary that no card schema declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfEmotionalAction {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// The owner's own words for what it now feels.
+    pub emotional_state: String,
+}
+
+/// Opening delimiter of the internal emotional-state marker.
+pub const SELF_EMOTIONAL_MARKER_OPEN: &str = "[[DIO_SELF_EMOTIONAL:";
+/// Closing delimiter of the internal emotional-state marker.
+pub const SELF_EMOTIONAL_MARKER_CLOSE: &str = "]]";
+
+/// Render a self-emotional action as the marker `chat.rs` intercepts.
+///
+/// The owner is *not* serialized, exactly as in
+/// [`self_relationship_marker`]: the marker is only ever parsed back against
+/// the character that produced it, so an owner field would be a payload nothing
+/// reads — and a field a future refactor might start trusting.
+pub fn self_emotional_marker(action: &SelfEmotionalAction) -> Option<String> {
+    Some(format!(
+        "{SELF_EMOTIONAL_MARKER_OPEN}{}{SELF_EMOTIONAL_MARKER_CLOSE}",
+        serde_json::json!({ "emotional_state": action.emotional_state })
+    ))
+}
+
+/// Parse an internal emotional-state marker back into an action, binding it to
+/// `self_id`.
+///
+/// `self_id` is the authority on who the owner is, and a marker whose body named
+/// a different owner cannot be expressed — the body has no owner field. A marker
+/// parsed against another character is refused outright, so an emotional state
+/// can never be applied on somebody else's behalf.
+///
+/// Returns `None` when the text is not a marker or the body is not the expected
+/// shape: an unparseable marker is never applied.
+pub fn parse_self_emotional_marker(
+    text: &str,
+    self_id: &CharacterId,
+) -> Option<SelfEmotionalAction> {
+    let start = text.find(SELF_EMOTIONAL_MARKER_OPEN)? + SELF_EMOTIONAL_MARKER_OPEN.len();
+    // rfind, for the same reason as the other two markers: the value is
+    // free text and may itself contain "]]".
+    let end = start + text[start..].rfind(SELF_EMOTIONAL_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let emotional_state = body.get("emotional_state")?.as_str()?.trim().to_string();
+    if emotional_state.is_empty() {
+        return None;
+    }
+    Some(SelfEmotionalAction {
+        owner: self_id.clone(),
+        emotional_state,
+    })
+}
+
 /// Render a self-relationship action as the marker `chat.rs` intercepts.
 ///
 /// The owner is *not* serialized. The marker is only ever parsed back against
@@ -289,7 +359,7 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::with_params(
             "observe_target",
-            "观察某个角色：只返回你能看见或听见的（伤势、位置、外在表现），不会返回对方的角色卡或内心",
+            "观察某个角色：只返回你能看见或听见的（种族、伤势、位置、外在表现），不会返回对方的名字、角色卡或内心",
             vec![ParamSpec {
                 name: "target_id",
                 description: "角色 ID（如 char_00000101）".into(),
@@ -303,7 +373,7 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::with_params(
             "get_own_state",
-            "读取你自己的当前状态（健康、位置、你自己的关系状态）",
+            "读取你自己的当前状态（健康、位置、你的内在定位、你自己的关系与情绪）",
             vec![ParamSpec {
                 name: "target_id",
                 description: "可选；若填写必须是你自己的角色 ID".into(),
@@ -388,6 +458,24 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         ToolSpec::with_params(
+            "set_own_emotional_state",
+            "记录你自己此刻的情绪（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "emotional_state",
+                    description: "你此刻的心情，用你自己的话（例如：隐忍 / 悲恸 / 如释重负）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
             "set_own_relationship",
             "记录你自己对某个角色的关系（只能写你自己的感觉；用你自己的话写，对方怎么想与你无关）",
             vec![
@@ -446,6 +534,10 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             ),
             _ => (false, "缺少 status 或 reason 参数".into()),
         },
+        "set_own_emotional_state" => match call.arg_str("emotional_state") {
+            Some(state) => set_own_emotional_state(ctx, state, call.arg_str("target_id")),
+            None => (false, "缺少 emotional_state 参数".into()),
+        },
         "set_own_relationship" => match (call.arg_str("target_id"), call.arg_str("summary")) {
             (Some(target), Some(summary)) => set_own_relationship(ctx, target, summary),
             _ => (false, "缺少 target_id 或 summary 参数".into()),
@@ -463,13 +555,13 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
 fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
     let self_pos = ctx.kernel.position(ctx.self_id).ok();
     let mut lines = Vec::new();
-    for (id, _, pos, health) in ctx.roster {
+    for (id, card, pos, health) in ctx.roster {
         if id == ctx.self_id {
             continue;
         }
         // No observer position → nobody is perceived, not everybody.
         let Some(sp) = self_pos.as_ref() else { break };
-        if let Some(line) = observe(sp, pos, *health) {
+        if let Some(line) = observe(sp, pos, *health, Some(card.core.species.as_str())) {
             lines.push(line);
         }
         // Different zone or unknown position: not perceived at all.
@@ -485,26 +577,45 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
 /// `None` when the observer cannot perceive them at all.
 ///
 /// This is the *only* way one character learns anything about another, and it
-/// deliberately has no access to the target's card — no name, no species, no
-/// identity, no personality, no principles, no cold start, no relationship. It
-/// reports a body (`health`), a place (`position`), and a figure of speech
-/// ("一个身影"), which is what a person in a room can actually take in.
+/// reads exactly the three fields whose
+/// [`StateReadPolicy`](dio_core::scope::StateReadPolicy) is `Observable`:
+/// `species`, `health` and `position`. It has no path to the target's `name`,
+/// `core_identity`, personality, principles, goals, relationships, emotional
+/// state, or cold start — a name is not a physical fact, and the rest is the
+/// target's own business.
 ///
-/// Health is D0 and always reported, including across scenes: a limp is audible
-/// through a wall, and a character that cannot tell whether the person it needs
-/// is bleeding is not playing the scene. Position degrades with distance:
-/// exact in the same scene, the zone only one scene away, unknown beyond that.
+/// Species is the one field phase 2 added here, and it is D0 in the same sense
+/// health is: you can see what someone is. A tool that reports an injury across
+/// a wall but refuses to say the person is a smith is not being careful, it is
+/// being useless.
+///
+/// Health is always reported, including across scenes. Position degrades with
+/// distance: exact in the same scene, the zone one scene away, unknown beyond
+/// that. The species survives every distance at which the character is
+/// perceived at all, because it does not get less visible with range.
+///
+/// ⭐ One scene away, the observer learns the **zone** and nothing finer. The
+/// pre-phase-2 line ended with "一个身影（在{scene}，看不清）" — which named the
+/// scene it had just said was not legible, so a character could walk to the
+/// exact room it had never entered. A degradation step that still prints the
+/// detail it is degrading is not a degradation step.
 fn observe(
     observer: &CharacterPosition,
     target: &CharacterPosition,
     health: HealthStatus,
+    species: Option<&str>,
 ) -> Option<String> {
+    // An empty species is "not known", not "no species": rendering `种族：` with
+    // nothing after it would be a blank fact.
+    let species = species.map(str::trim).filter(|s| !s.is_empty());
     let line = if observer.shares_scene(target) {
-        format!("状态：{health} | 位置：{target} | 就在你面前，看得清",)
+        let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
+        format!("{species}状态：{health} | 位置：{target} | 就在你面前，看得清",)
     } else if observer.shares_zone(target) {
+        let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
         format!(
-            "状态：{health} | 位置：{}（同区域，不同场景） | 一个身影（在{}，看不清）",
-            target.zone, target.scene
+            "{species}状态：{health} | 位置：{}（同区域，不同场景，具体位置看不清） | 一个身影",
+            target.zone
         )
     } else {
         return None;
@@ -528,13 +639,17 @@ fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
             ),
         );
     }
-    let Some((_, _, pos, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target) else {
+    let Some((_, card, pos, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target)
+    else {
         return (false, format!("没有这个角色：{target}"));
     };
     let Some(self_pos) = ctx.kernel.position(ctx.self_id).ok() else {
         return (false, "你没有确定的位置，无法观察".into());
     };
-    match observe(&self_pos, pos, *health) {
+    // ⭐ Only the species is read out of the target's card, and only because it
+    // is observable. Nothing else on that card is reachable from here, which is
+    // the structural half of the rule the prose above states.
+    match observe(&self_pos, pos, *health, Some(card.core.species.as_str())) {
         Some(line) => (true, line),
         None => (false, format!("{target} 不在你的感知范围内")),
     }
@@ -578,8 +693,19 @@ fn get_own_card(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, St
     (true, sections.join("\n"))
 }
 
-/// Read the observer's own current state: body, place, and its own feelings
-/// toward the other characters it has recorded.
+/// Read the observer's own current state: identity, interior, body, and its own
+/// feelings.
+///
+/// ⭐ Debt-2 phase 2 is what makes this the route to the interior. The state
+/// carries the seven card fields, and before this the only way a character could
+/// read `core_identity` was `get_own_card` — which returns the card, and the card
+/// is the long-term model. The state is what the character *is right now*, and a
+/// character that cannot ask "what am I, at this moment?" is guessing.
+///
+/// The cold start is deliberately absent. It is initialization material with its
+/// own lifecycle: it reaches the character through `get_own_card` and through the
+/// Composer's gated projection, and putting it in the current state would hand
+/// it out forever, long after the opening it was written for.
 ///
 /// The optional `target_id` may only name the observer, for the same reason
 /// `get_own_card` tolerates it.
@@ -599,9 +725,62 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
         Ok(s) => s,
         Err(_) => return (false, "找不到你自己的状态".into()),
     };
+    // ⭐ The interior is projected from the character's *current* card, so an
+    // evolved character reads its evolved self. The roster card is the authored
+    // file; where a revision chain exists, its head is what is in force.
+    let card = ctx
+        .roster
+        .iter()
+        .find(|(id, ..)| id == ctx.self_id)
+        .map(|(_, card, ..)| card);
+    let state = match card {
+        Some(card) => {
+            let current = dio_core::card_revision::current_card(ctx.repo, ctx.self_id, card);
+            let mut projected = state;
+            projected.apply_card_projection(&current);
+            projected
+        }
+        None => state,
+    };
+
     let mut lines = vec![format!("状态：{}", state.health)];
     if let Some(pos) = &state.position {
         lines.push(format!("位置：{pos}"));
+    }
+    if let Some(name) = state.name.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("你是 {name}"));
+    }
+    if let Some(species) = state.species.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("种族：{species}"));
+    }
+    if let Some(identity) = state
+        .core_identity
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        lines.push(format!("自我定位：{identity}"));
+    }
+    for (label, values) in [
+        ("性格", &state.personality),
+        ("原则", &state.principles),
+        ("角色锚点", &state.role_anchors),
+        ("长期目标", &state.long_term_goals),
+    ] {
+        let rendered: Vec<&str> = values
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if !rendered.is_empty() {
+            lines.push(format!("{label}：{}", rendered.join("；")));
+        }
+    }
+    if let Some(emotion) = state
+        .emotional_state
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        lines.push(format!("你此刻的情绪：{emotion}"));
     }
     for rel in &state.relationships {
         lines.push(format!("你对 {}：{}", rel.target_id, rel.summary));
@@ -743,6 +922,53 @@ fn set_own_state(
             false,
             format!("当前构建无法表示状态 '{status}'，合法值：{LEGAL_STATUSES}"),
         ),
+    }
+}
+
+/// Record the observer's own emotional state, as an internal action marker.
+///
+/// Two gates, both before anything is returned:
+/// 1. `emotional_state` must be non-empty after trimming. A blank emotion is not
+///    a feeling — it would render in the owner's own state as a mood with no
+///    content, and it would compare against a card baseline as a match against
+///    nothing.
+/// 2. `target_id`, if given, must equal the observer's own ID. There is
+///    deliberately no owner parameter, so a model cannot name whose emotion it is
+///    writing; the optional self-check exists only so a model that fills in
+///    every field it sees is told plainly that it cannot aim here.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it and
+/// applies it to the kernel once the reply is on disk.
+fn set_own_emotional_state(
+    ctx: &ChatToolContext<'_>,
+    emotional_state: &str,
+    target_id: Option<&str>,
+) -> (bool, String) {
+    let emotional_state = emotional_state.trim();
+    if emotional_state.is_empty() {
+        return (
+            false,
+            "emotional_state 不能为空：用你自己的话写下你此刻的心情".into(),
+        );
+    }
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                format!(
+                    "你只能写自己的情绪（你是 {}）；别人的内心不是你能记录的",
+                    ctx.self_id
+                ),
+            );
+        }
+    }
+    let action = SelfEmotionalAction {
+        owner: ctx.self_id.clone(),
+        emotional_state: emotional_state.to_string(),
+    };
+    match self_emotional_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (false, "当前构建无法表示这个情绪".into()),
     }
 }
 
@@ -1241,13 +1467,13 @@ mod tests {
     #[test]
     fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
         let specs = chat_tool_specs();
-        // ⭐ debt-2 phase 5 added `set_own_relationship`, taking the surface
-        // from 8 to 9. The rule this test guards is unchanged and is the reason
+        // ⭐ debt-2 phase 2 added `set_own_emotional_state`, taking the surface
+        // from 9 to 10. The rule this test guards is unchanged and is the reason
         // the count moved rather than a rewrite: every advertised tool is
         // either perception (externally observable only) or self-owned. A tool
         // that let a model name another character's interior does not belong in
         // this list, which is why the retired names below stay out.
-        assert_eq!(specs.len(), 9);
+        assert_eq!(specs.len(), 10);
         for name in [
             "perceive_nearby",
             "observe_target",
@@ -1258,6 +1484,7 @@ mod tests {
             "listen_to",
             "set_own_state",
             "set_own_relationship",
+            "set_own_emotional_state",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }

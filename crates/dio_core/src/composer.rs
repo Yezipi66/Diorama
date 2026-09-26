@@ -233,10 +233,20 @@ fn lower_cold_start_text(materials: &[ColdStartMaterial]) -> String {
 /// here. So this renderer cannot leak another character's opinion of the reader:
 /// it can only restate what the reader already thinks of them.
 ///
-/// Deliberately absent: any other character's health, position, card, or state.
-/// A fact about somebody else belongs in `observe_target`, which gates it on
-/// where the observer is standing. This function has no such gate because it
-/// never has such a fact to gate.
+/// Deliberately absent, twice over:
+///
+/// * Any other character's health, position, card, or state. A fact about
+///   somebody else belongs in `observe_target`, which gates it on where the
+///   observer is standing. This function has no such gate because it never has
+///   such a fact to gate.
+/// * ⭐ The card-derived fields `CharacterState` now carries — `name`,
+///   `species`, `core_identity`, `personality`, `principles`, `role_anchors`,
+///   `long_term_goals`. They are in the state so that a *divergence question*
+///   has two sides, not so that the base prompt can carry the card. A card
+///   sitting in the prompt is a card handed to the model every turn whether or
+///   not the character asked, which is what makes `get_own_card` meaningless;
+///   debt-2 phase 4 removed that and this renderer does not put it back. The
+///   character reads its own interior through `get_own_state`.
 ///
 /// Returns an empty string for an all-default state (nothing observed yet), so
 /// the Composer skips the region rather than rendering an empty heading.
@@ -246,6 +256,16 @@ fn render_character_state(state: &CharacterState) -> String {
     if let Some(pos) = &state.position {
         lines.push(format!("Position: {pos}"));
     }
+    if let Some(species) = state.species.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("Species: {species}"));
+    }
+    if let Some(emotion) = state
+        .emotional_state
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        lines.push(format!("Your emotional state: {emotion}"));
+    }
     for rel in &state.relationships {
         lines.push(format!(
             "Your relationship with {}: {}",
@@ -254,6 +274,7 @@ fn render_character_state(state: &CharacterState) -> String {
     }
     if state.position.is_none()
         && state.relationships.is_empty()
+        && state.emotional_state.is_none()
         && state.health == HealthStatus::Normal
     {
         return String::new();

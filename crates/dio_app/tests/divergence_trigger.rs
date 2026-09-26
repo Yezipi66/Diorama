@@ -565,9 +565,28 @@ fn the_default_threshold_is_a_named_value() {
 /// Every comparable field is observed, not just the one this file happens to
 /// exercise. If a field were silently skipped by the watcher, a character could
 /// drift in it forever with nothing ever counting it.
+///
+/// ⭐ debt-2 phase 2 widened this from 2 to the 7 evolvable card fields: the
+/// state now carries the card's interior, so those fields finally have a
+/// runtime value to compare against the card baseline. `health`, `position` and
+/// the cold-start counters are deliberately absent — a world fact or a lifecycle
+/// counter is not the character drifting away from its own card.
 #[test]
 fn the_watcher_considers_every_comparable_field() {
-    assert_eq!(DIVERGENCE_FIELDS.len(), 2);
-    assert!(DIVERGENCE_FIELDS.contains(&dio_core::divergence::DivergenceField::RelationshipState));
-    assert!(DIVERGENCE_FIELDS.contains(&dio_core::divergence::DivergenceField::EmotionalState));
+    use dio_core::divergence::DivergenceField as F;
+    assert_eq!(DIVERGENCE_FIELDS.len(), 7);
+    for field in [
+        F::CoreIdentity,
+        F::CorePersonality,
+        F::CorePrinciples,
+        F::RoleAnchors,
+        F::LongTermGoals,
+        F::RelationshipState,
+        F::EmotionalState,
+    ] {
+        assert!(
+            DIVERGENCE_FIELDS.contains(&field),
+            "{field:?} is evolvable on the card but never counted"
+        );
+    }
 }

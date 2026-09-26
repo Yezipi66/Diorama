@@ -17,8 +17,9 @@ use super::StoreError;
 /// `11` = additive per-character-per-field divergence counters (debt-2 phase 6),
 /// `12` = additive character-card revision chain (debt-2 phase 8),
 /// `13` = additive cold-start lifecycle runtime on `character_states`
-/// (debt-2 phase 1).
-pub const SCHEMA_VERSION: i64 = 13;
+/// (debt-2 phase 1),
+/// `14` = additive owner emotional state on `character_states` (debt-2 phase 2).
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -477,6 +478,20 @@ ALTER TABLE character_states ADD COLUMN cold_start_turns  INTEGER NOT NULL DEFAU
 ALTER TABLE character_states ADD COLUMN cold_start_active INTEGER NOT NULL DEFAULT 1;
 ";
 
+/// v14 — 角色自己的情绪状态（debt-2 阶段二）。
+///
+/// `default_emotional_state` 早就写在角色卡的 `adaptive_interface` 里，但运行时
+/// 没有任何东西能记录「当前值」，于是偏离计数器只能永远把 emotional_state 判为
+/// Undefined。这一列是那个缺失的写入侧的落点：角色的 Chat LLM 通过
+/// `set_own_emotional_state` 写下自己的话，轮末落库，重启读回。
+///
+/// ⚠ 空串是「没有情绪」，不是「空白情绪」：写入前就 trim 掉空值，所以这一列
+/// 要么是角色真说过的原话，要么是 `''`。这和 `CharacterState::emotional_state`
+/// 用 `Option<String>` 是同一个理由——「还没说过」和「说了但说不出」是两件事。
+const SCHEMA_V14: &str = "\
+ALTER TABLE character_states ADD COLUMN emotional_state TEXT NOT NULL DEFAULT '';
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -560,6 +575,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 13 {
                         tx.execute_batch(SCHEMA_V13)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 14 {
+                        tx.execute_batch(SCHEMA_V14)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

@@ -388,6 +388,65 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// Persist one character's own emotional state.
+    ///
+    /// Written when the owning character's Chat LLM says what it feels, and read
+    /// back at bind time. Without it the value lives only in the kernel, and a
+    /// restart would hand a character with a running `emotional_state` streak
+    /// back an empty state — which the divergence counter would read as "back on
+    /// baseline" and reset. A streak that a restart silently zeroes is not
+    /// counting anything.
+    ///
+    /// Narrow for the same reason [`Self::save_cold_start_runtime`] is: the
+    /// statement's `DO UPDATE` names only the column it owns, so writing an
+    /// emotion can neither move a body nor re-arm a retired cold start.
+    ///
+    /// A blank value clears the record rather than storing an empty feeling —
+    /// `''` means "has not said", matching the `Option<String>` on the state.
+    pub fn save_emotional_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        emotional_state: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let value = emotional_state.trim();
+        conn.execute(
+            "INSERT INTO character_states (session, character, emotional_state, updated_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               emotional_state = excluded.emotional_state, \
+               updated_at = excluded.updated_at",
+            params![session.as_str(), character.as_str(), value, now.to_string(),],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Read back one character's own emotional state, or `None` if it has never
+    /// said.
+    pub fn load_emotional_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Option<String>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<String> = conn
+            .query_row(
+                "SELECT emotional_state FROM character_states \
+                 WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    }
+
     /// Read back one character's cold-start lifecycle runtime.
     ///
     /// `None` means **no row**, which is a different fact from a row at the

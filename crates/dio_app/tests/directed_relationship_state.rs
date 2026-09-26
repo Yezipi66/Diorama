@@ -653,9 +653,21 @@ fn the_owner_reads_back_its_own_relationship() {
         text.contains("并肩同行") && text.contains(HEALER),
         "the owner sees its own row: {text}"
     );
+    // ⭐ debt-2 phase 2 changed what this read is for. It used to assert the
+    // state was *not* the card (`!text.contains("SECRET_PRINCIPLE")`), back when
+    // the interior was reachable only through `get_own_card`. The state now
+    // carries the owner's own interior, so that direction is no longer a rule —
+    // the owner's own principles are what `get_own_state` is *for*. What must
+    // never appear is another character's interior, which is guarded
+    // structurally by `get_own_state_still_refuses_another_character` and by
+    // `a_written_emotional_state_is_invisible_to_other_characters`.
     assert!(
-        !text.contains("SECRET_PRINCIPLE"),
-        "state is not the card: {text}"
+        text.contains("SECRET_PRINCIPLE"),
+        "the owner reads its own interior: {text}"
+    );
+    assert!(
+        !text.contains("冷启动") && !text.contains("expiry"),
+        "cold start is composer-only, not part of the state read: {text}"
     );
 }
 

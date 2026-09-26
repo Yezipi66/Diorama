@@ -112,7 +112,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 13, "debt-2 phase 1 moved the head to v13");
+    assert_eq!(version, 14, "debt-2 phase 2 moved the head to v14");
 
     let counters: i64 = conn
         .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))

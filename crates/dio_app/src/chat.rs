@@ -1272,6 +1272,26 @@ where
     // A row whose target is not bound at all is dropped rather than restored
     // as a feeling about nobody. A relationship that vanished on restart would
     // be a relationship the character does not have.
+    // ⭐ debt-2 phase 2: restore each character's own emotional state, on the
+    // same second pass as the relationships and for the same reason — a
+    // relationship toward a character bound later would be refused as an unbound
+    // target from inside the bind loop and silently dropped.
+    //
+    // A row means this character has already said what it felt; it is applied
+    // verbatim. No row means it has not, and an emotion that vanishes on restart
+    // would reset a divergence streak that was legitimately running.
+    for (id, _, _, _) in &characters {
+        match repo.load_emotional_state(&resolved.session, id) {
+            Ok(Some(state)) => {
+                if let Err(e) = kernel.set_emotional_state(id, state) {
+                    eprintln!("⚠ 无法恢复 {id} 的情绪状态: {e}");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("⚠ 无法读取 {id} 的情绪状态: {e}"),
+        }
+    }
+
     for (id, _, _, _) in &characters {
         match repo.load_relationships(&resolved.session, id) {
             Ok(rows) => {
@@ -2267,6 +2287,7 @@ where
             // reply is on disk, so a discarded reply never leaves a feeling
             // behind. First request in a round wins, for the same reason the
             // self-state path takes only one.
+            let mut deferred_self_emotional: Option<crate::chat_tools::SelfEmotionalAction> = None;
             let mut deferred_self_relationship: Option<crate::chat_tools::SelfRelationshipAction> =
                 None;
 
@@ -2366,6 +2387,32 @@ where
                                             deferred_self_state = Some(action);
                                         }
                                     }
+                                }
+                                continue;
+                            }
+                        }
+                        // ⭐ debt-2 phase 2: an emotional-state update is the
+                        // same shape as a relationship update — an instruction
+                        // to the engine, not transcript text — so it is
+                        // intercepted here and applied below once the reply is
+                        // persisted. Deferred, never `now`: a feeling does not
+                        // interrupt a sentence the way a collapse does.
+                        if ok {
+                            if let Some(action) = crate::chat_tools::parse_self_emotional_marker(
+                                &result,
+                                &target_character,
+                            ) {
+                                tool_segments.push(dio_core::render::RenderedSegment {
+                                    label: "tools.result".into(),
+                                    text: crate::tool_call::render_tool_result(
+                                        call,
+                                        true,
+                                        "（你记下了自己此刻的心情）",
+                                    ),
+                                    speaker: None,
+                                });
+                                if deferred_self_emotional.is_none() {
+                                    deferred_self_emotional = Some(action);
                                 }
                                 continue;
                             }
@@ -2560,6 +2607,29 @@ where
                     }
                     Err(e) => {
                         writeln!(out, "（关系未生效：{e}）").map_err(io_failed)?;
+                    }
+                }
+            }
+
+            // ⭐ debt-2 phase 2: apply the owner's own emotional-state update.
+            // The kernel is the live source and the `character_states` row is
+            // the durable one, written here after the reply is on disk. The owner
+            // is fixed by the marker's owner — nothing here can be aimed at
+            // another character's interior, and the State LLM has no arm that
+            // reaches this column.
+            if let Some(action) = deferred_self_emotional.take() {
+                match kernel.set_emotional_state(&action.owner, action.emotional_state.clone()) {
+                    Ok(()) => {
+                        if let Err(e) = repo.save_emotional_state(
+                            &resolved.session,
+                            &action.owner,
+                            &action.emotional_state,
+                        ) {
+                            writeln!(out, "（情绪未持久化：{e}）").map_err(io_failed)?;
+                        }
+                    }
+                    Err(e) => {
+                        writeln!(out, "（情绪未生效：{e}）").map_err(io_failed)?;
                     }
                 }
             }
@@ -2824,7 +2894,20 @@ where
                 // aborting a conversation over one would be a worse failure
                 // than the one it prevents.
                 for (id, card, _, _) in &characters {
-                    let Ok(state) = kernel.character_state(id) else {
+                    // ⭐ debt-2 phase 2: the state compared here is the *current*
+                    // card's projection, and the baseline is the current card.
+                    //
+                    // Both sides must come from the same version. Comparing a
+                    // state projected from the authored file against a head that
+                    // has since evolved would report drift for a character that
+                    // had merely been revised — and the revision is the thing
+                    // this whole mechanism is supposed to produce. Reading the
+                    // head is also what makes "a new baseline clears the streak"
+                    // true: after the State LLM writes a version, the next
+                    // observation compares the new value against the new
+                    // baseline and matches.
+                    let current = dio_core::card_revision::current_card(&repo, id, card);
+                    let Ok(state) = kernel.character_state_projected(id, &current) else {
                         continue;
                     };
                     match crate::divergence::observe_divergence(
@@ -2832,7 +2915,7 @@ where
                         queue,
                         &resolved.session,
                         id,
-                        card,
+                        &current,
                         &state,
                         &mut divergence_watcher,
                     ) {

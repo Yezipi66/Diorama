@@ -92,6 +92,215 @@ impl DirectedRelationship {
     }
 }
 
+/// Who may read a state field, and through which path.
+///
+/// # Belonging and readability are two different questions
+///
+/// A field being *in* the state says nothing about who may read it. `name` is
+/// in the state and no other character ever learns it from there; `species` is
+/// in the state and anybody in the room can see it. Collapsing those two
+/// questions is how the retired `get_character_public` handed a stranger's
+/// personality to anyone who asked often enough, so the answer is a type and
+/// every read path is expected to branch on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StateReadPolicy {
+    /// Readable by the owner through `get_own_state`, and by nobody else.
+    SelfOnly,
+    /// Readable by another character through `observe_target`, degrading with
+    /// distance — and by the owner, like everything else.
+    Observable,
+    /// Not a state read at all: assembled by the Composer, under whatever gate
+    /// the field carries. Cold start is the only one.
+    ComposerOnly,
+}
+
+/// The category a state field belongs to.
+///
+/// This is an authoring grouping, not an access rule. The access rule is
+/// [`StateReadPolicy`], and the two deliberately disagree: `name` and `species`
+/// are both [`StateFieldKind::Identity`] and have different policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StateFieldKind {
+    /// Who the character is: `name`, `species`.
+    Identity,
+    /// Where the character stands inside itself: identity text, personality,
+    /// principles, role anchors, long-term goals.
+    Interior,
+    /// The body as it is right now: `health`, `position`.
+    Body,
+    /// What the character privately feels: relationships, emotional state.
+    Subjective,
+    /// Material that exists to open a story, not to describe a character.
+    Initialization,
+}
+
+/// One field of a character's state, and who may read it.
+///
+/// [`StateField::ROSTER`] is the whole vocabulary. A field that exists on
+/// [`CharacterState`] but is absent from the roster is a field with no policy,
+/// which is the same as a field with no gate — so the roster is asserted total
+/// against the struct in `tests/state_field_policy.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StateField {
+    /// The character's own name. In the state; self-reported or already known.
+    Name,
+    /// The character's species. A physical fact, readable on sight.
+    Species,
+    /// The core identity text.
+    CoreIdentity,
+    /// The core personality, as the card lists it.
+    Personality,
+    /// The core principles.
+    Principles,
+    /// The role anchors.
+    RoleAnchors,
+    /// The long-term goals.
+    LongTermGoals,
+    /// Current body state.
+    Health,
+    /// Current location.
+    Position,
+    /// The owner's own directed relationships.
+    Relationships,
+    /// The owner's own emotional state.
+    EmotionalState,
+    /// The cold-start body. Never stored here; classified so the policy is
+    /// stated rather than assumed.
+    ColdStart,
+}
+
+impl StateField {
+    /// Every state field, in a fixed order. Declaration order, so two callers
+    /// iterating it produce the same sequence.
+    pub const ROSTER: [StateField; 12] = [
+        StateField::Name,
+        StateField::Species,
+        StateField::CoreIdentity,
+        StateField::Personality,
+        StateField::Principles,
+        StateField::RoleAnchors,
+        StateField::LongTermGoals,
+        StateField::Health,
+        StateField::Position,
+        StateField::Relationships,
+        StateField::EmotionalState,
+        StateField::ColdStart,
+    ];
+
+    /// The stable storage key for this field.
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            StateField::Name => "name",
+            StateField::Species => "species",
+            StateField::CoreIdentity => "core_identity",
+            StateField::Personality => "personality",
+            StateField::Principles => "principles",
+            StateField::RoleAnchors => "role_anchors",
+            StateField::LongTermGoals => "long_term_goals",
+            StateField::Health => "health",
+            StateField::Position => "position",
+            StateField::Relationships => "relationships",
+            StateField::EmotionalState => "emotional_state",
+            StateField::ColdStart => "cold_start",
+        }
+    }
+
+    /// Parse a storage key back into a field.
+    #[must_use]
+    pub const fn from_key(key: &str) -> Option<Self> {
+        match key.as_bytes() {
+            b"name" => Some(StateField::Name),
+            b"species" => Some(StateField::Species),
+            b"core_identity" => Some(StateField::CoreIdentity),
+            b"personality" => Some(StateField::Personality),
+            b"principles" => Some(StateField::Principles),
+            b"role_anchors" => Some(StateField::RoleAnchors),
+            b"long_term_goals" => Some(StateField::LongTermGoals),
+            b"health" => Some(StateField::Health),
+            b"position" => Some(StateField::Position),
+            b"relationships" => Some(StateField::Relationships),
+            b"emotional_state" => Some(StateField::EmotionalState),
+            b"cold_start" => Some(StateField::ColdStart),
+            _ => None,
+        }
+    }
+
+    /// Which category this field belongs to.
+    #[must_use]
+    pub const fn kind(self) -> StateFieldKind {
+        match self {
+            StateField::Name | StateField::Species => StateFieldKind::Identity,
+            StateField::CoreIdentity
+            | StateField::Personality
+            | StateField::Principles
+            | StateField::RoleAnchors
+            | StateField::LongTermGoals => StateFieldKind::Interior,
+            StateField::Health | StateField::Position => StateFieldKind::Body,
+            StateField::Relationships | StateField::EmotionalState => StateFieldKind::Subjective,
+            StateField::ColdStart => StateFieldKind::Initialization,
+        }
+    }
+
+    /// Who may read this field.
+    #[must_use]
+    pub const fn read_policy(self) -> StateReadPolicy {
+        match self {
+            // A name is not a physical fact. It comes from being introduced.
+            StateField::Name
+            | StateField::CoreIdentity
+            | StateField::Personality
+            | StateField::Principles
+            | StateField::RoleAnchors
+            | StateField::LongTermGoals
+            | StateField::Relationships
+            | StateField::EmotionalState => StateReadPolicy::SelfOnly,
+            StateField::Species | StateField::Health | StateField::Position => {
+                StateReadPolicy::Observable
+            }
+            StateField::ColdStart => StateReadPolicy::ComposerOnly,
+        }
+    }
+
+    /// Whether the owner may read this through `get_own_state`.
+    #[must_use]
+    pub const fn is_self_readable(self) -> bool {
+        !matches!(self.read_policy(), StateReadPolicy::ComposerOnly)
+    }
+
+    /// Whether another character may read this through `observe_target`.
+    #[must_use]
+    pub const fn is_observable(self) -> bool {
+        matches!(self.read_policy(), StateReadPolicy::Observable)
+    }
+
+    /// Whether this field is the Composer's alone.
+    #[must_use]
+    pub const fn is_composer_only(self) -> bool {
+        matches!(self.read_policy(), StateReadPolicy::ComposerOnly)
+    }
+}
+
+/// The fields the owner may read through `get_own_state`: the roster minus the
+/// Composer-only ones.
+///
+/// Derived rather than written out, and the derivation is asserted against
+/// [`StateField::read_policy`], so a new roster entry cannot be readable by
+/// accident.
+pub const DIRECTED_BY_OWNER: &[StateField] = &[
+    StateField::Name,
+    StateField::Species,
+    StateField::CoreIdentity,
+    StateField::Personality,
+    StateField::Principles,
+    StateField::RoleAnchors,
+    StateField::LongTermGoals,
+    StateField::Health,
+    StateField::Position,
+    StateField::Relationships,
+    StateField::EmotionalState,
+];
+
 /// A character's **current** state in the story being told.
 ///
 /// # Card and state are two different things
@@ -102,13 +311,29 @@ impl DirectedRelationship {
 /// never written back into the card. Only one direction of travel exists, and
 /// this type has no method that produces a card.
 ///
-/// # Only fields with a real source
+/// # A real projection, not three world facts
 ///
-/// `health` and `position` come from the session kernel and the
-/// `character_states` table. `relationships` comes from the character's own
-/// Chat LLM. Nothing else is here: an emotion or goal field with no writer
-/// behind it would be a value the system invents, which is the one thing a
-/// state structure must never do.
+/// Debt-2 phase 2 added the seven `core` fields. Before it, the state held
+/// `health`, `position` and `relationships`, so the divergence counter could
+/// only ask "has this character expressed a feeling of its own?" about one
+/// field and could not ask about the character at all. Now the identity and
+/// interior fields are projected from the card by
+/// [`CharacterState::apply_card_projection`], and the question "has this
+/// character moved away from what it was authored to be?" has two sides to
+/// compare.
+///
+/// # Every field has a source and a policy
+///
+/// * `health`, `position` — the session kernel and the `character_states` table.
+/// * `name`, `species`, `core_identity`, `personality`, `principles`,
+///   `role_anchors`, `long_term_goals` — the card, projected.
+/// * `relationships`, `emotional_state` — the character's own Chat LLM.
+///
+/// Nothing is here without a writer behind it, and nothing here is readable by
+/// anyone the [`StateReadPolicy`] does not name. The cold-start body is *not* a
+/// field here: it stays on the card and reaches the character through the
+/// lifecycle-gated [`ColdStartProjection`], because a second copy of that text
+/// is a second truth that can disagree with the card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharacterState {
     /// Current body state. D0: observable by anyone, and never card content.
@@ -120,19 +345,60 @@ pub struct CharacterState {
     /// This character's own directed relationships, one row per target.
     #[serde(default)]
     pub relationships: Vec<DirectedRelationship>,
+    /// The character's own name, projected from the card.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The character's species. Observable, unlike the name.
+    #[serde(default)]
+    pub species: Option<String>,
+    /// The core identity text, projected from the card.
+    #[serde(default)]
+    pub core_identity: Option<String>,
+    /// The core personality list, projected from the card.
+    #[serde(default)]
+    pub personality: Vec<String>,
+    /// The core principles, projected from the card.
+    #[serde(default)]
+    pub principles: Vec<String>,
+    /// The role anchors, projected from the card.
+    #[serde(default)]
+    pub role_anchors: Vec<String>,
+    /// The long-term goals, projected from the card.
+    #[serde(default)]
+    pub long_term_goals: Vec<String>,
+    /// The owner's own account of what it feels right now, in its own words.
+    ///
+    /// Free text for the same reason [`DirectedRelationship::summary`] is: an
+    /// enum here would smuggle in a fixed emotional vocabulary that the card
+    /// schema does not declare. Written only through the owner's own
+    /// `set_own_emotional_state` tool.
+    #[serde(default)]
+    pub emotional_state: Option<String>,
 }
 
 impl Default for CharacterState {
-    /// A healthy character at an unknown place, feeling nothing yet.
+    /// A healthy character at an unknown place, feeling nothing yet, with no
+    /// card projected into it.
     ///
     /// This is what `{}` deserializes to, so the legacy fixture form of a
     /// present-but-empty state node keeps parsing — and keeps rendering as
-    /// nothing, exactly as the old placeholder did.
+    /// nothing, exactly as the old placeholder did. The card fields default to
+    /// *absent* rather than empty strings: "not projected yet" and "projected
+    /// as blank" are different facts, and only the first one is true of a state
+    /// nobody has read a card into.
     fn default() -> Self {
         Self {
             health: HealthStatus::Normal,
             position: None,
             relationships: Vec::new(),
+            name: None,
+            species: None,
+            core_identity: None,
+            personality: Vec::new(),
+            principles: Vec::new(),
+            role_anchors: Vec::new(),
+            long_term_goals: Vec::new(),
+            emotional_state: None,
         }
     }
 }
@@ -144,8 +410,57 @@ impl CharacterState {
         Self {
             health,
             position,
-            relationships: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Project a card's identity and interior fields into this state.
+    ///
+    /// # Which card
+    ///
+    /// Whatever card the caller is holding. That is the whole contract: a card
+    /// revised at runtime is a different version, and a state projected from the
+    /// authored file would compare the character against a baseline it has
+    /// already moved past. Callers that can see the revision chain read its
+    /// head first ([`crate::card_revision::current_card`]) and hand *that* in.
+    ///
+    /// # One-way and narrow
+    ///
+    /// Only the seven card-derived fields are touched. `health`, `position`,
+    /// `relationships` and `emotional_state` have their own writers, and a
+    /// projection that overwrote them would make a character forget it was hurt
+    /// every time its card was read.
+    ///
+    /// An empty card field projects as empty, never as a synthesized value: a
+    /// blank list is a real (if odd) authored value, and inventing one would be
+    /// a baseline the card never stated.
+    pub fn apply_card_projection(&mut self, card: &crate::character_card::CharacterCard) {
+        self.name = Some(card.core.name.clone());
+        self.species = Some(card.core.species.clone());
+        self.core_identity = Some(card.core.core_identity.clone());
+        self.personality = card.core.core_personality.clone();
+        self.principles = card.core.core_principles.clone();
+        self.role_anchors = card.core.role_anchors.clone();
+        self.long_term_goals = card.core.long_term_goals.clone();
+    }
+
+    /// A state with this card's identity and interior fields already projected.
+    #[must_use]
+    pub fn projected_from_card(card: &crate::character_card::CharacterCard) -> Self {
+        let mut state = Self::default();
+        state.apply_card_projection(card);
+        state
+    }
+
+    /// Record (or replace) the owner's own emotional state.
+    ///
+    /// A blank value clears it rather than storing an empty feeling: "the
+    /// character feels nothing it can put into words" is a real state, and it is
+    /// represented by `None` so a reader can tell it from a whitespace-only row.
+    pub fn set_emotional_state(&mut self, emotional_state: Option<String>) {
+        self.emotional_state = emotional_state
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
 
     /// The owner's own record about `target`, if there is one.

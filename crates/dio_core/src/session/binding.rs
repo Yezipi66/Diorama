@@ -93,6 +93,21 @@ pub struct CharacterBinding {
     /// reached, and is otherwise only written by an explicit manual retire.
     #[serde(default = "cold_start_active_default")]
     pub cold_start_active: bool,
+    /// ⭐ debt-2 phase 2: the owner's own account of what it feels right now.
+    ///
+    /// The third subjective field, alongside `relationships`. It exists because
+    /// the card schema has always declared `default_emotional_state` and
+    /// nothing could ever record a current value against it: a baseline with no
+    /// writer is a field the divergence counter had to declare `Undefined`
+    /// forever. The writer is the character's own Chat LLM, through
+    /// `set_own_emotional_state` — never the State LLM, never the Director, and
+    /// never another character.
+    ///
+    /// `None` means "has not said", which is different from "has said nothing
+    /// in particular": a blank value is normalized to `None` on write so a
+    /// whitespace-only row cannot masquerade as a recorded emotion.
+    #[serde(default)]
+    pub emotional_state: Option<String>,
 }
 
 /// The `#[serde(default)]` for [`CharacterBinding::cold_start_active`].
@@ -133,6 +148,7 @@ impl CharacterBinding {
             // about the mode it was given.
             cold_start_turns: 0,
             cold_start_active: true,
+            emotional_state: None,
         }
     }
 

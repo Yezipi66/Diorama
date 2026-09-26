@@ -175,7 +175,8 @@ pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;
 pub use scope::{
     CharacterState, ColdStartMaterial, ColdStartProjection, ColdStartSource, ConversationTurn,
-    CurrentUserInput, DirectedRelationship, TurnSpeaker,
+    CurrentUserInput, DirectedRelationship, StateField, StateFieldKind, StateReadPolicy,
+    TurnSpeaker, DIRECTED_BY_OWNER,
 };
 pub use session::{
     AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId,

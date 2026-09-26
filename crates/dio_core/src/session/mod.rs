@@ -497,11 +497,57 @@ impl SessionKernel {
     /// onto this moment, not a new card.
     pub fn character_state(&self, character: &CharacterId) -> SessionResult<CharacterState> {
         let binding = self.binding(character)?;
-        Ok(CharacterState {
-            health: binding.health,
-            position: Some(binding.position.clone()),
-            relationships: binding.relationships.clone(),
-        })
+        let mut state = CharacterState::new(binding.health, Some(binding.position.clone()));
+        state.relationships = binding.relationships.clone();
+        state.emotional_state = binding.emotional_state.clone();
+        Ok(state)
+    }
+
+    /// This character's state with `card`'s identity and interior fields
+    /// projected into it.
+    ///
+    /// ⭐ debt-2 phase 2. The kernel deliberately holds no card — it is the
+    /// live source for world facts and for what the character has said about
+    /// itself, and nothing else — so the card half of the projection has to be
+    /// supplied by a caller that has one. That is what this constructor is for:
+    /// one call site, so the two halves of a state are assembled the same way
+    /// everywhere.
+    ///
+    /// The card is whatever the caller is holding, and callers that can see the
+    /// revision chain read its head first
+    /// ([`crate::card_revision::current_card`]). A state projected from the
+    /// authored file would compare the character against a baseline it has
+    /// already moved past.
+    pub fn character_state_projected(
+        &self,
+        character: &CharacterId,
+        card: &crate::character_card::CharacterCard,
+    ) -> SessionResult<CharacterState> {
+        let mut state = self.character_state(character)?;
+        state.apply_card_projection(card);
+        Ok(state)
+    }
+
+    /// Record the owner's own emotional state.
+    ///
+    /// Ownership is the signature's job rather than a checked parameter: there
+    /// is no way to pass "the other one". Only the owner's own Chat LLM has a
+    /// path in here, because a State LLM or a Director holds no `&mut
+    /// SessionKernel` for a character it does not speak as.
+    ///
+    /// A blank value clears the record rather than storing an empty feeling —
+    /// see [`CharacterBinding::emotional_state`] for why `None` and `""` are
+    /// kept apart.
+    pub fn set_emotional_state(
+        &mut self,
+        character: &CharacterId,
+        emotional_state: impl Into<String>,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.emotional_state = Some(emotional_state.into())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(())
     }
 
     /// Record `owner`'s own relationship toward `target`.

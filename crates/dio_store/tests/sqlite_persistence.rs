@@ -139,7 +139,10 @@ fn on_disk_schema_version_is_current() {
     // carrying the cold-start lifecycle runtime. Also applied cumulatively; no
     // prior stage was touched. Two columns and no new table, because the
     // lifecycle is per-(session, character) state, not a row of its own.
-    assert_eq!(SCHEMA_VERSION, 13);
+    // ⭐ debt-2 phase 2 → v14: the owner's own emotional state, persisted
+    // beside the other per-(session, character) state it belongs to. Also
+    // additive and cumulative; no prior stage was touched.
+    assert_eq!(SCHEMA_VERSION, 14);
 }
 
 #[test]
@@ -402,7 +405,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 13);
+        assert_eq!(SCHEMA_VERSION, 14);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),
@@ -432,6 +435,11 @@ CREATE TABLE semantic_mappings (
             has_column(&conn, "character_states", "cold_start_active"),
             "v13 adds the cold-start in-force flag: the lifecycle is a fact to be \
              read, not a threshold for a reader to recompute"
+        );
+        assert!(
+            has_column(&conn, "character_states", "emotional_state"),
+            "v14 adds the owner's own emotional state, so `get_own_state` returns \
+             a fact that survives a restart instead of a runtime-only value"
         );
         assert!(
             has_column(&conn, "revisions", "content_categories"),

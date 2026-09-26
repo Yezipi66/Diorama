@@ -33,13 +33,28 @@
 //!
 //! # Which fields
 //!
-//! Only the fields the card schema can give a baseline to *and* the runtime can
-//! give a current value to. `health` and `position` are deliberately excluded:
-//! they are objective world facts, and a card that declared "starts at Normal"
-//! would turn an injury into a card bug. `emotional_state` has a card slot but
-//! no runtime writer yet, so it is present in the type, absent from the roster,
-//! and asserted as undefined — so the day somebody adds the writer, the test
-//! that has to be re-read is already written.
+//! Every field the card schema can give a baseline to *and* the runtime can
+//! give a current value to: the five evolvable `core` fields plus the two
+//! adaptive-interface defaults. Debt-2 phase 2 is what made the roster that
+//! size — before it, `CharacterState` carried three world facts, so six of these
+//! fields had no current value to compare and `emotional_state` had no writer at
+//! all.
+//!
+//! `health`, `position` and the cold-start lifecycle counters are deliberately
+//! excluded: they are objective world facts and session bookkeeping, not card
+//! evolution. A card that declared "starts at Normal" would turn an injury into
+//! a card bug, and a card that declared "cold start ends after 3 turns" would
+//! turn a lifecycle into a personality.
+//!
+//! # Real comparison, not a presence check
+//!
+//! Phase 6 compared `relationship_state` with "has the character expressed
+//! anything at all?", which made the counter time the *existence* of a row
+//! rather than the distance between two values. The comparison here is the
+//! question the mechanism was always described as asking: **does the value the
+//! state holds today, normalized, still equal the value the card declared?**
+//! Two sides, one answer, and `Undefined` is back to meaning what it means —
+//! a side is missing.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -60,23 +75,41 @@ pub const DEFAULT_DIVERGENCE_THRESHOLD: u32 = 50;
 
 /// One field whose current state can be compared against a card baseline.
 ///
-/// `Health` and `Position` exist as variants so that "we deliberately do not
-/// compare these" is a fact the type states, not an absence somebody can
-/// reintroduce by adding a roster entry. They are not in
-/// [`DIVERGENCE_FIELDS`], and `divergence_of` answers `Undefined` for both.
+/// `Health`, `Position` and `ColdStart` exist as variants so that "we
+/// deliberately do not compare these" is a fact the type states, not an absence
+/// somebody can reintroduce by adding a roster entry. They are not in
+/// [`DIVERGENCE_FIELDS`], and `divergence_of` answers `Undefined` for all three.
+///
+/// ⭐ Declaration order is the roster order: the seven observed variants come
+/// first, in the order [`DIVERGENCE_FIELDS`] spells them, and the three
+/// unobserved ones after. `ROSTER` is derived from that ordering and the
+/// property is asserted, because a roster that merely happened to be sorted
+/// would fail silently the day somebody appended an out-of-order field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DivergenceField {
-    /// The character's own expressed relationship, against the card's
-    /// authored `default_relationship_state`.
+    /// `core.core_identity`, against the same field in the current card version.
+    CoreIdentity,
+    /// `core.core_personality`.
+    CorePersonality,
+    /// `core.core_principles`.
+    CorePrinciples,
+    /// `core.role_anchors`.
+    RoleAnchors,
+    /// `core.long_term_goals`.
+    LongTermGoals,
+    /// The character's own expressed relationships, against the card's authored
+    /// `default_relationship_state`.
     RelationshipState,
-    /// The character's emotional state, against the card's authored
-    /// `default_emotional_state`. Declared by the card schema; no runtime
-    /// writer exists yet, so this is currently always `Undefined`.
+    /// The character's own emotional state, against the card's authored
+    /// `default_emotional_state`.
     EmotionalState,
     /// Current body state. Never a card baseline — see the module docs.
     Health,
     /// Current location. Never a card baseline — see the module docs.
     Position,
+    /// The cold-start lifecycle counters. Session bookkeeping, never character
+    /// evolution — see the module docs.
+    ColdStart,
 }
 
 impl DivergenceField {
@@ -87,7 +120,12 @@ impl DivergenceField {
     /// sequence of counter keys. The property is asserted rather than trusted:
     /// a roster that is not sorted is still deterministic, so nothing would fail
     /// loudly if someone appended an out-of-order field.
-    pub const ROSTER: [DivergenceField; 2] = [
+    pub const ROSTER: [DivergenceField; 7] = [
+        DivergenceField::CoreIdentity,
+        DivergenceField::CorePersonality,
+        DivergenceField::CorePrinciples,
+        DivergenceField::RoleAnchors,
+        DivergenceField::LongTermGoals,
         DivergenceField::RelationshipState,
         DivergenceField::EmotionalState,
     ];
@@ -101,16 +139,22 @@ impl DivergenceField {
     #[must_use]
     pub const fn as_key(self) -> &'static str {
         match self {
+            DivergenceField::CoreIdentity => "core_identity",
+            DivergenceField::CorePersonality => "core_personality",
+            DivergenceField::CorePrinciples => "core_principles",
+            DivergenceField::RoleAnchors => "role_anchors",
+            DivergenceField::LongTermGoals => "long_term_goals",
             DivergenceField::RelationshipState => "relationship_state",
             DivergenceField::EmotionalState => "emotional_state",
             DivergenceField::Health => "health",
             DivergenceField::Position => "position",
+            DivergenceField::ColdStart => "cold_start",
         }
     }
 
     /// Parse a storage key back into a field **that is observed**.
     ///
-    /// Returns `None` for an unknown key *and* for the two real-but-unobserved
+    /// Returns `None` for an unknown key *and* for the three real-but-unobserved
     /// fields. That is deliberate: a restored counter for a field nobody
     /// compares would be a number that can never change, and silently keeping it
     /// would be worse than dropping it. One function with one meaning — "is
@@ -118,6 +162,11 @@ impl DivergenceField {
     #[must_use]
     pub const fn from_key(key: &str) -> Option<Self> {
         match key.as_bytes() {
+            b"core_identity" => Some(DivergenceField::CoreIdentity),
+            b"core_personality" => Some(DivergenceField::CorePersonality),
+            b"core_principles" => Some(DivergenceField::CorePrinciples),
+            b"role_anchors" => Some(DivergenceField::RoleAnchors),
+            b"long_term_goals" => Some(DivergenceField::LongTermGoals),
             b"relationship_state" => Some(DivergenceField::RelationshipState),
             b"emotional_state" => Some(DivergenceField::EmotionalState),
             _ => None,
@@ -129,7 +178,13 @@ impl DivergenceField {
     pub const fn is_observed(self) -> bool {
         matches!(
             self,
-            DivergenceField::RelationshipState | DivergenceField::EmotionalState
+            DivergenceField::CoreIdentity
+                | DivergenceField::CorePersonality
+                | DivergenceField::CorePrinciples
+                | DivergenceField::RoleAnchors
+                | DivergenceField::LongTermGoals
+                | DivergenceField::RelationshipState
+                | DivergenceField::EmotionalState
         )
     }
 }
@@ -199,10 +254,18 @@ impl FieldDivergence {
 ///
 /// # Never panics and never guesses
 ///
-/// A missing side is `Undefined` with a reason, never a synthesized value.
-/// The reason strings name the missing side, so a reader of a trigger record
-/// learns *which* writer or *which* declaration is absent rather than only that
+/// A missing side is `Undefined` with a reason, never a synthesized value. The
+/// reason strings name the missing side, so a reader of a trigger record learns
+/// *which* writer or *which* declaration is absent rather than only that
 /// something was.
+///
+/// # Normalization
+///
+/// Both sides are trimmed, and a list is normalized element-wise: blank elements
+/// are dropped and the rest joined with `"; "`, the same separator
+/// [`crate::card_field`] uses to render a list field. Whitespace is not drift.
+/// Order *is*: a card's ordered list of principles and the same principles
+/// shuffled are two different statements, so the comparison does not sort.
 #[must_use]
 pub fn divergence_of(
     field: DivergenceField,
@@ -210,72 +273,180 @@ pub fn divergence_of(
     state: &CharacterState,
 ) -> FieldDivergence {
     match field {
-        DivergenceField::RelationshipState => relationship_divergence(card, state),
-        // ⚠ The card slot exists; the runtime writer does not. This arm is the
-        // reason `emotional_state` is safe to have in the type today, and it
-        // is the first thing to re-read when an emotional-state writer lands.
-        DivergenceField::EmotionalState => FieldDivergence::Undefined {
-            reason: "emotional_state has no runtime writer yet: the card may \
-                     declare a baseline, but nothing records a current value"
-                .to_string(),
-        },
-        // Never compared. Health and position are world facts; a card that
-        // declared them would make an injury look like a card bug.
-        DivergenceField::Health | DivergenceField::Position => FieldDivergence::Undefined {
-            reason: format!(
-                "{} is a world fact, not card content: the card declares no \
-                 baseline for it and must not",
-                field.as_key()
-            ),
-        },
+        DivergenceField::CoreIdentity
+        | DivergenceField::CorePersonality
+        | DivergenceField::CorePrinciples
+        | DivergenceField::RoleAnchors
+        | DivergenceField::LongTermGoals
+        | DivergenceField::RelationshipState
+        | DivergenceField::EmotionalState => compare_values(field, card, state),
+        // Never compared. Health and position are world facts and the cold-start
+        // counters are session bookkeeping; a card that declared them would make
+        // an injury or a lifecycle look like a card bug.
+        DivergenceField::Health | DivergenceField::Position | DivergenceField::ColdStart => {
+            FieldDivergence::Undefined {
+                reason: format!(
+                    "{} is not card content: the card declares no baseline for it and \
+                     must not — world facts and lifecycle counters are not character \
+                     evolution",
+                    field.as_key()
+                ),
+            }
+        }
     }
 }
 
-/// `Undefined` when the card states no baseline; otherwise `Matches` while the
-/// character has expressed nothing, `Diverges` once it has.
-///
-/// "Has expressed nothing" is the honest reading of "still on the baseline":
-/// the card authored a starting posture, and a character that has never said
-/// otherwise about anyone is still standing at it. The moment it records a
-/// relationship of its own, the two are different statements — which is the
-/// whole question the counter exists to time.
-fn relationship_divergence(card: &CharacterCard, state: &CharacterState) -> FieldDivergence {
-    let baseline = card
-        .adaptive_interface
-        .default_relationship_state
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let Some(baseline) = baseline else {
+/// The real comparison: normalized current value against normalized baseline.
+fn compare_values(
+    field: DivergenceField,
+    card: &CharacterCard,
+    state: &CharacterState,
+) -> FieldDivergence {
+    let Some(baseline) = normalized_baseline(field, card) else {
         return FieldDivergence::Undefined {
-            reason: "the card declares no default_relationship_state, so there \
-                     is no baseline to diverge from"
-                .to_string(),
+            reason: format!(
+                "the card declares no baseline for {}, so there is nothing to diverge \
+                 from",
+                field.as_key()
+            ),
+        };
+    };
+    let Some(current) = normalized_current(field, state) else {
+        return match unexpressed(field) {
+            // The card authored a starting *posture*, and a character that has
+            // said nothing of its own is still standing at it. That is a real
+            // match, not a missing value: there is no second statement to
+            // disagree with the first.
+            Unexpressed::StillOnBaseline => FieldDivergence::Matches {
+                detail: format!("card baseline: {baseline}"),
+            },
+            // The card's value is a *projection* of a field the state is
+            // supposed to carry, so its absence means nothing projected it —
+            // which is a missing side, not a posture.
+            Unexpressed::MissingSide => FieldDivergence::Undefined {
+                reason: format!(
+                    "the state records no current value for {}: nothing has projected \
+                     or written it, so there is nothing to compare",
+                    field.as_key()
+                ),
+            },
         };
     };
 
-    if state.relationships.is_empty() {
-        return FieldDivergence::Matches {
+    if baseline == current {
+        FieldDivergence::Matches {
             detail: format!("card baseline: {baseline}"),
-        };
+        }
+    } else {
+        FieldDivergence::Diverges {
+            detail: format!("card baseline: {baseline} | current: {current}"),
+        }
     }
+}
 
-    let expressed = state
-        .relationships
-        .iter()
-        .map(|r| {
-            format!(
-                "{}→{}: {}",
-                r.owner_id.as_str(),
-                r.target_id.as_str(),
-                r.summary
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    FieldDivergence::Diverges {
-        detail: format!("card baseline: {baseline} | expressed: {expressed}"),
+/// What an absent current value means for one field.
+enum Unexpressed {
+    /// The field is a starting posture the character can decline to depart
+    /// from, and it has not: `Matches`.
+    StillOnBaseline,
+    /// The field is a projection that nothing has filled in: `Undefined`.
+    MissingSide,
+}
+
+/// Whether an absent current value is a character standing on its baseline or a
+/// side that is missing.
+///
+/// The split is per-field, not global. The two adaptive-interface fields
+/// declare a *posture* ("starts out distant from everyone", "starts calm"), and
+/// the state's value for them only exists once the character has expressed
+/// something — so before that, the posture is still the honest reading, and
+/// phase 6 relied on exactly that. The five `core` fields are a projection of
+/// the card's own content: if the state has none, the projection simply has not
+/// run, and calling that a match would let an unread state zero a streak.
+fn unexpressed(field: DivergenceField) -> Unexpressed {
+    match field {
+        DivergenceField::RelationshipState | DivergenceField::EmotionalState => {
+            Unexpressed::StillOnBaseline
+        }
+        _ => Unexpressed::MissingSide,
     }
+}
+
+/// The card's declared baseline for `field`, normalized, or `None` when the
+/// card states nothing usable.
+///
+/// A blank declaration is no declaration: `Some("   ")` used to be a value a
+/// field could "match", which made a character that had moved read as matching
+/// nothing.
+fn normalized_baseline(field: DivergenceField, card: &CharacterCard) -> Option<String> {
+    let raw = match field {
+        DivergenceField::CoreIdentity => Some(card.core.core_identity.clone()),
+        DivergenceField::CorePersonality => Some(card.core.core_personality.join("; ")),
+        DivergenceField::CorePrinciples => Some(card.core.core_principles.join("; ")),
+        DivergenceField::RoleAnchors => Some(card.core.role_anchors.join("; ")),
+        DivergenceField::LongTermGoals => Some(card.core.long_term_goals.join("; ")),
+        DivergenceField::RelationshipState => {
+            card.adaptive_interface.default_relationship_state.clone()
+        }
+        DivergenceField::EmotionalState => card.adaptive_interface.default_emotional_state.clone(),
+        // Never compared; the caller answered before reaching here.
+        _ => None,
+    }?;
+    normalize(&raw)
+}
+
+/// The state's current value for `field`, normalized, or `None` when nothing has
+/// written it.
+fn normalized_current(field: DivergenceField, state: &CharacterState) -> Option<String> {
+    let raw = match field {
+        DivergenceField::CoreIdentity => state.core_identity.clone(),
+        DivergenceField::CorePersonality => Some(state.personality.join("; ")),
+        DivergenceField::CorePrinciples => Some(state.principles.join("; ")),
+        DivergenceField::RoleAnchors => Some(state.role_anchors.join("; ")),
+        DivergenceField::LongTermGoals => Some(state.long_term_goals.join("; ")),
+        DivergenceField::EmotionalState => state.emotional_state.clone(),
+        DivergenceField::RelationshipState => {
+            if state.relationships.is_empty() {
+                None
+            } else {
+                Some(
+                    state
+                        .relationships
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "{}→{}: {}",
+                                r.owner_id.as_str(),
+                                r.target_id.as_str(),
+                                r.summary
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+            }
+        }
+        _ => None,
+    }?;
+    normalize(&raw)
+}
+
+/// Trim, drop blank elements, and re-join a list with the canonical separator.
+///
+/// Applied to both sides so a comparison is about content, not about
+/// whitespace. A list that normalizes to nothing is `None`, not the empty
+/// string: "nobody wrote this" and "written as blank" are different facts, and
+/// only the first is a missing side.
+fn normalize(raw: &str) -> Option<String> {
+    let parts: Vec<&str> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("; "))
 }
 
 /// Threshold configuration for the divergence counter.
