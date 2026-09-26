@@ -35,7 +35,7 @@ use dio_app::long_term::{self, LongTermContext, LongTermEvaluation, LongTermVerd
 use dio_app::state_llm::{StateError, StateLlm};
 use dio_app::CardLibrary;
 use dio_bg_queue::{JobKind, Queue, QueueConfig};
-use dio_core::card_field::{card_content_hash, card_field_value, FieldChangeClaim};
+use dio_core::card_field::{card_content_hash, card_field_value, ClaimSource, FieldChangeClaim};
 use dio_core::card_revision::{CardRevision, CardRevisionStore};
 use dio_core::character_card::{
     AdaptiveInterface, CharacterCard, CharacterCore, CARD_SCHEMA_VERSION,
@@ -745,6 +745,7 @@ fn a_claim_against_a_baseline_that_moved_is_refused() {
         source_turn_ids: vec!["turn_00000001".to_string()],
         // Pinned to a version that is not the head.
         base_card_version: format!("{CARD_SCHEMA_VERSION}:0000000000000000"),
+        source: ClaimSource::Llm,
     };
     let e = repo
         .apply_card_claim(&stale, 2_000)

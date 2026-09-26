@@ -23,12 +23,13 @@
 
 use dio_core::card_field::{
     card_content_hash, card_field_value, declares_mutable, diff_cards, is_identity_field,
-    is_relationship_field, set_card_field_value, CardFieldDiff, FieldChangeClaim, FieldWriteError,
-    CARD_FIELD_PATHS,
+    is_relationship_field, set_card_field_value, validate_machine_value, CardFieldDiff,
+    ClaimSource, FieldChangeClaim, FieldWriteError, CARD_FIELD_PATHS, LIST_FIELD_PATHS,
+    LLM_WRITABLE_FIELDS, MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS,
 };
 use dio_core::card_revision::{
     apply_claim, compare_versions, current_card, ensure_baseline, head_of, plan_rollback,
-    AppliedClaim, ApplyRefusal, CardRevision, CardRevisionStore, HistoryError,
+    warnings_for, AppliedClaim, ApplyRefusal, CardRevision, CardRevisionStore, HistoryError,
 };
 use dio_core::character_card::{
     AdaptiveInterface, CharacterCard, CharacterCore, CARD_SCHEMA_VERSION,
@@ -70,7 +71,25 @@ fn card() -> CharacterCard {
     }
 }
 
+/// A claim from the State LLM, which is what every other test in this file
+/// means by "a claim".
 fn claim(field: &str, before: &str, after: &str) -> FieldChangeClaim {
+    claim_from(ClaimSource::Llm, field, before, after)
+}
+
+/// A claim from a person editing the card in the UI.
+///
+/// The turn id is a provenance marker, not a dialogue turn — a hand edit rests
+/// on the person who typed it, and the chain records that fact rather than
+/// inventing a turn to stand in for it.
+fn user_claim(field: &str, before: &str, after: &str) -> FieldChangeClaim {
+    let mut c = claim_from(ClaimSource::User, field, before, after);
+    c.reason = "用户在前端手动编辑。 (edited by hand in the UI.)".to_string();
+    c.source_turn_ids = vec!["user:manual-edit".to_string()];
+    c
+}
+
+fn claim_from(source: ClaimSource, field: &str, before: &str, after: &str) -> FieldChangeClaim {
     FieldChangeClaim {
         character: painter(),
         field: field.to_string(),
@@ -79,6 +98,7 @@ fn claim(field: &str, before: &str, after: &str) -> FieldChangeClaim {
         reason: "连续五十轮之后，他已经不是作者写下的那个人了。".to_string(),
         source_turn_ids: vec!["turn_00000001".to_string()],
         base_card_version: card_content_hash(&card()),
+        source,
     }
 }
 
@@ -339,13 +359,364 @@ fn a_relationship_field_is_refused_because_a_feeling_is_not_a_card_field() {
 }
 
 #[test]
-fn an_identity_field_is_refused() {
+fn a_machine_claim_on_an_identity_field_is_refused_as_not_machine_writable() {
+    // The State LLM must not be able to rewrite who somebody is. It is refused
+    // on the *writability* rule rather than the old blanket identity rule,
+    // because the reason a reader needs is "a machine may not write this" —
+    // which is a statement about the writer, not about the field being sacred.
     let refusal = apply_claim(&history(), &claim("core.name", "画师", "游方画师"), 2_000)
-        .expect_err("identity does not evolve");
+        .expect_err("a machine does not rename a character");
     assert!(
-        matches!(refusal, ApplyRefusal::Identity { .. }),
+        matches!(refusal, ApplyRefusal::NotMachineWritable { .. }),
         "{refusal:?}"
     );
+    assert!(
+        reason_of(&refusal).contains("machine"),
+        "the reason must name the writer, because the field is writable by \
+         somebody else: {}",
+        reason_of(&refusal)
+    );
+}
+
+#[test]
+fn a_machine_claim_on_a_field_outside_the_whitelist_is_refused() {
+    // `core.role_anchors` is a real field and this card even holds one, but it
+    // is not on the list of fields a model may evolve. The whitelist is the
+    // whole boundary: a model that could edit its own role anchors could
+    // redefine the job it has in the story, which is the author speaking
+    // through the model's mouth.
+    let refusal = apply_claim(
+        &history(),
+        &claim("core.role_anchors", "画师", "画师; 杀手"),
+        2_000,
+    )
+    .expect_err("anchors are the author's, not the model's");
+    assert!(
+        matches!(refusal, ApplyRefusal::NotMachineWritable { .. }),
+        "{refusal:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Who is allowed to write
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_user_edit_of_an_identity_field_applies_and_carries_a_warning() {
+    // The whole point of `ClaimSource`: a person editing their own character in
+    // the UI is not a machine rewriting an identity, so the write is allowed.
+    // What the chain owes them is the *consequence* — the rename orphans
+    // existing memories — so the warning is part of the result, not a console
+    // line nobody sees.
+    let mut mutable = card();
+    mutable
+        .adaptive_interface
+        .dynamic_field_declarations
+        .push("core.name".to_string());
+    let h = vec![CardRevision::baseline(painter(), mutable.clone(), 1_000)];
+    let mut rename = user_claim("core.name", "画师", "游方画师");
+    rename.base_card_version = card_content_hash(&mutable);
+
+    let applied = apply_claim(&h, &rename, 2_000).expect("a person may rename their own character");
+    assert_eq!(applied.revision.card.core.name, "游方画师");
+    assert_eq!(
+        applied.warnings.len(),
+        1,
+        "the rename is not free of consequence"
+    );
+    let warning = &applied.warnings[0];
+    assert_eq!(warning.field, "core.name");
+    for expected in ["记忆", "LLM"] {
+        assert!(
+            warning.message.contains(expected),
+            "a warning that does not say {} cannot inform anybody: {}",
+            expected,
+            warning.message
+        );
+    }
+}
+
+#[test]
+fn a_user_edit_of_an_ordinary_field_applies_without_a_warning() {
+    // A warning on every edit is a warning nobody reads. The one field people
+    // actually retune — the personality list — carries no consequence worth
+    // interrupting them about.
+    let h = history();
+    let applied = apply_claim(
+        &h,
+        &user_claim("core.core_personality", "寡言", "寡言; 记仇"),
+        2_000,
+    )
+    .expect("an ordinary field is edited without ceremony");
+    assert!(
+        applied.warnings.is_empty(),
+        "no warning expected: {:?}",
+        applied.warnings
+    );
+}
+
+#[test]
+fn a_user_edit_may_not_touch_the_cold_start_lifecycle() {
+    // `cold_start` is not prose about a character: it carries thresholds,
+    // counters and an `active` flag that other code advances on its own
+    // schedule. A hand edit of it would leave the state machine and its
+    // persisted counters disagreeing with each other, and nothing in the chain
+    // could detect that. So the one field a person may not fix by hand is the
+    // one whose correctness does not live in its value.
+    let refusal = apply_claim(
+        &history(),
+        &user_claim("cold_start.threshold", "50", "5"),
+        2_000,
+    )
+    .expect_err("the cold-start lifecycle is not a text field");
+    assert!(
+        matches!(refusal, ApplyRefusal::LifecycleState { .. }),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn a_user_edit_may_not_touch_a_relationship() {
+    // A relationship is not card content at all — it is written by the Chat
+    // LLM in the moment, and the card only records where that starts. A hand
+    // edit would set a baseline the character never agreed to, which is the
+    // divergence the whole boundary exists to prevent.
+    let refusal = apply_claim(
+        &history(),
+        &user_claim(
+            "adaptive.default_relationship_state",
+            "与所有人保持距离",
+            "只信任药师",
+        ),
+        2_000,
+    )
+    .expect_err("a relationship is not the user's to declare");
+    assert!(
+        matches!(refusal, ApplyRefusal::RelationshipOwnedElsewhere { .. }),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn a_user_edit_is_still_bound_by_the_staleness_checks() {
+    // Being the source of a claim buys nothing about *when* it was made. The
+    // staleness rules exist because two writers can race, and a person in the
+    // UI races the State LLM exactly as two evaluations would.
+    let mut h = history();
+    h.push(
+        apply_claim(
+            &h,
+            &claim("core.core_personality", "寡言", "寡言; 记仇"),
+            2_000,
+        )
+        .expect("first claim applies")
+        .revision,
+    );
+    let mut stale = user_claim("core.core_personality", "寡言; 记仇", "寡言; 记仇; 怕人");
+    stale.base_card_version = card_content_hash(&card());
+
+    let refusal = apply_claim(&h, &stale, 3_000).expect_err("a stale base is refused for anyone");
+    assert!(
+        matches!(refusal, ApplyRefusal::StaleBase { .. }),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn a_user_edit_needs_no_declaration_from_the_card() {
+    // `dynamic_field_declarations` is a statement the card makes about what a
+    // *model* may evolve on its own. It is not a statement about what its
+    // author may type, so a hand edit is not gated on it. The card in this
+    // file declares only the personality field, and the rename still applies.
+    let applied = apply_claim(
+        &history(),
+        &user_claim("core.name", "画师", "游方画师"),
+        2_000,
+    )
+    .expect("an undeclared field is still the author's to edit");
+    assert_eq!(applied.revision.card.core.name, "游方画师");
+}
+
+#[test]
+fn the_warning_a_claim_would_carry_is_askable_without_applying_it() {
+    // The UI asks "what should I warn about?" before it decides to save. A
+    // function that only exists as a side effect of writing would force the
+    // frontend to write first and warn afterwards, which is the order that
+    // cannot be undone.
+    let warnings = warnings_for(&user_claim("core.name", "画师", "游方画师"));
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings_for(&claim("core.name", "画师", "游方画师")).is_empty(),
+        "a machine claim is refused rather than warned about, so it has no warning"
+    );
+    assert!(warnings_for(&user_claim("core.core_personality", "寡言", "寡言; 记仇")).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// What a machine may write, and what it may write *into*
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_machine_whitelist_is_the_evolving_fields_and_nothing_else() {
+    // Pinned by name, because the whitelist is the boundary and a whitelist
+    // that grows silently is a boundary that has been opened. Every field a
+    // model may write has to be one whose change is a *change of the same
+    // person*: how they are, what they hold to, what they are reaching for.
+    assert_eq!(
+        LLM_WRITABLE_FIELDS,
+        &[
+            "core.core_personality",
+            "core.core_principles",
+            "core.long_term_goals"
+        ],
+        "the machine-writable list changed; a new entry needs a reason, not a default"
+    );
+    for field in LLM_WRITABLE_FIELDS {
+        assert!(
+            !is_identity_field(field),
+            "{field} is identity-locked and must not be machine-writable"
+        );
+        assert!(
+            !is_relationship_field(field),
+            "{field} is a relationship and must not be machine-writable"
+        );
+        assert!(
+            CARD_FIELD_PATHS.contains(field),
+            "{field} is not a field of a card, so it cannot be written at all"
+        );
+    }
+}
+
+#[test]
+fn the_list_field_table_agrees_with_the_writer() {
+    // `LIST_FIELD_PATHS` exists so the value validator can tell a list from a
+    // scalar without asking the card. That is a *second* copy of a fact the
+    // writer already encodes in its own match, and a second copy that drifts
+    // would start refusing legal values — so it is pinned here, by asking the
+    // writer: a field the writer treats as a list rejects a value with no
+    // elements, and a field it treats as a scalar accepts one.
+    for field in CARD_FIELD_PATHS {
+        let mut c = card();
+        // Written as separators *with* their trailing space, because that is
+        // the whole separator: a bare ";" is one element containing a semicolon,
+        // and testing with it would prove nothing about list-ness.
+        let empty_list = matches!(
+            set_card_field_value(&mut c, field, " ; "),
+            Err(FieldWriteError::EmptyList { .. })
+        );
+        assert_eq!(
+            empty_list,
+            LIST_FIELD_PATHS.contains(field),
+            "{field}: the validator's idea of this field's shape disagrees with the writer's"
+        );
+    }
+}
+
+#[test]
+fn a_machine_value_that_is_only_whitespace_is_refused() {
+    // A blank value is not a small edit; it is an edit that erases the field
+    // while claiming to have said something about it.
+    let rejection =
+        validate_machine_value("core.core_personality", "   ").expect_err("blank is not a value");
+    assert!(
+        rejection.reason.contains("空") || rejection.reason.contains("empty"),
+        "{rejection:?}"
+    );
+}
+
+#[test]
+fn a_machine_value_longer_than_the_cap_is_refused() {
+    // The cap is a prompt-budget fact, not a taste judgement: a card field is
+    // rendered into the prompt on every turn, so a runaway value is paid for
+    // by every future turn. 512 characters is far more than any of these
+    // fields has ever legitimately held.
+    let huge = "长".repeat(MACHINE_MAX_VALUE_CHARS + 1);
+    let rejection = validate_machine_value("core.core_personality", &huge)
+        .expect_err("a value past the cap is refused");
+    assert!(
+        rejection
+            .reason
+            .contains(&MACHINE_MAX_VALUE_CHARS.to_string()),
+        "{rejection:?}"
+    );
+    assert!(
+        validate_machine_value(
+            "core.core_personality",
+            &"长".repeat(MACHINE_MAX_VALUE_CHARS)
+        )
+        .is_ok(),
+        "the cap is inclusive: a value exactly at it is allowed"
+    );
+}
+
+#[test]
+fn a_machine_list_with_too_many_elements_is_refused() {
+    // A list of fifty traits is not a personality, it is a wall of text that
+    // crowds out the dialogue it was supposed to inform.
+    let many: Vec<String> = (0..=MACHINE_MAX_LIST_ELEMENTS)
+        .map(|i| format!("特质{i}"))
+        .collect();
+    let rejection = validate_machine_value("core.core_personality", &many.join("; "))
+        .expect_err("too many elements is refused");
+    assert!(
+        rejection
+            .reason
+            .contains(&MACHINE_MAX_LIST_ELEMENTS.to_string()),
+        "{rejection:?}"
+    );
+}
+
+#[test]
+fn a_machine_claim_carrying_an_over_long_value_is_refused_as_a_value_rejection() {
+    // The end-to-end shape: the field is legal, the *value* is not. Reporting
+    // this as `Unwritable` would be true and useless — the field takes values
+    // fine, this one is the wrong shape.
+    let huge = "长".repeat(MACHINE_MAX_VALUE_CHARS + 1);
+    let refusal = apply_claim(
+        &history(),
+        &claim("core.core_personality", "寡言", &huge),
+        2_000,
+    )
+    .expect_err("an over-long value is refused");
+    match &refusal {
+        ApplyRefusal::ValueRejected { field, .. } => {
+            assert_eq!(field, "core.core_personality");
+        }
+        other => panic!("expected ValueRejected, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_machine_claim_on_an_undersized_value_is_refused_before_the_emptiness_rule() {
+    // Ordering matters for the message: a value that is blank because it is
+    // only separators is a formatting mistake, and saying "already reads the
+    // proposed value" would be a non-sequitur.
+    let refusal = apply_claim(
+        &history(),
+        &claim("core.core_personality", "寡言", " ; "),
+        2_000,
+    )
+    .expect_err("separators alone are not elements");
+    assert!(
+        matches!(refusal, ApplyRefusal::ValueRejected { .. }),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn a_claim_source_names_itself_for_the_audit_trail() {
+    // The source is part of what a version says *about* the edit, and a reader
+    // six months later has to be able to tell a model's evolution from a
+    // person's correction without opening a diff.
+    assert_eq!(ClaimSource::User.as_str(), "user");
+    assert_eq!(ClaimSource::Llm.as_str(), "llm");
+    assert_eq!(ClaimSource::User.to_string(), "user");
+    assert_eq!(
+        serde_json::to_string(&ClaimSource::User).expect("serializes"),
+        "\"user\""
+    );
+    let round: ClaimSource = serde_json::from_str("\"llm\"").expect("deserializes");
+    assert_eq!(round, ClaimSource::Llm);
 }
 
 #[test]

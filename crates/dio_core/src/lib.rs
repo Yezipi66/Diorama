@@ -137,13 +137,15 @@ pub mod window;
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use card_field::{
     card_content_hash, card_field_value, declares_mutable, diff_cards, is_identity_field,
-    is_relationship_field, set_card_field_value, CardFieldDiff, FieldChangeClaim, FieldWriteError,
-    CARD_FIELD_PATHS,
+    is_lifecycle_field, is_relationship_field, is_user_editable_identity_field,
+    set_card_field_value, validate_machine_value, CardFieldDiff, ClaimSource, FieldChangeClaim,
+    FieldWriteError, ValueRejected, CARD_FIELD_PATHS, LIST_FIELD_PATHS, LLM_WRITABLE_FIELDS,
+    MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS,
 };
 pub use card_revision::{
     apply_claim, compare_versions, current_card, ensure_baseline, head_of, history_of,
-    plan_rollback, AppliedClaim, ApplyRefusal, CardComparison, CardRevision, CardRevisionStore,
-    HistoryError,
+    plan_rollback, warnings_for, AppliedClaim, ApplyRefusal, ApplyWarning, CardComparison,
+    CardRevision, CardRevisionStore, HistoryError,
 };
 pub use card_schema::{
     migrate_card, migrate_card_json, migrate_history, CardMigration, CardMigrationStep,

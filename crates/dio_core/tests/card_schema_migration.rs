@@ -31,8 +31,8 @@
 //! from the migrated cards, so every version a reader sees hashes to itself and
 //! diffs against its own parent.
 
-use dio_core::card_field::FieldChangeClaim;
 use dio_core::card_field::{card_content_hash, diff_cards};
+use dio_core::card_field::{ClaimSource, FieldChangeClaim};
 use dio_core::card_revision::{apply_claim, CardRevision};
 use dio_core::card_schema::{
     migrate_card, migrate_card_json, migrate_history, CardMigrationStep, CardSchemaError,
@@ -303,6 +303,7 @@ fn the_field_a_migration_adds_is_a_field_the_card_may_evolve() {
         reason: "连续五十轮之后，作品清单上多了一个名字。".to_string(),
         source_turn_ids: vec!["turn_00000001".to_string()],
         base_card_version: card_content_hash(&card),
+        source: ClaimSource::Llm,
     };
     let applied = apply_claim(&history, &claim, 2_000).expect("a declared field evolves");
     assert_eq!(

@@ -725,7 +725,7 @@ fn a_long_term_evaluation_without_a_card_is_refused_rather_than_answered() {
 /// about a card that has since moved from being applied to the card in force.
 #[test]
 fn a_long_term_claim_is_refused_against_a_baseline_that_has_moved() {
-    use dio_core::card_field::FieldChangeClaim;
+    use dio_core::card_field::{ClaimSource, FieldChangeClaim};
     use dio_core::card_revision::CardRevisionStore;
 
     let dir = tempfile::tempdir().unwrap();
@@ -756,6 +756,7 @@ fn a_long_term_claim_is_refused_against_a_baseline_that_has_moved() {
         reason: "r".into(),
         source_turn_ids: vec!["turn_00000001".into()],
         base_card_version: "v1:0000000000000000".to_string(),
+        source: ClaimSource::Llm,
     };
     let err = repo
         .apply_card_claim(&stale, now + 1)

@@ -47,7 +47,7 @@
 //! the file would make an LLM's evaluation an edit to a human's source, and
 //! there would be no way back to what was written.
 
-use dio_core::card_field::{card_content_hash, diff_cards, FieldChangeClaim};
+use dio_core::card_field::{card_content_hash, diff_cards, ClaimSource, FieldChangeClaim};
 use dio_core::card_revision::{
     apply_claim, compare_versions, ensure_baseline, head_of, ApplyRefusal, CardComparison,
     CardRevision, CardRevisionStore, HistoryError,
@@ -330,6 +330,12 @@ pub fn claim_for(
         // evaluation and application is exactly what this is for, and rewriting
         // it to the head would make the check always pass.
         base_card_version: accepted.base_card_version.clone(),
+        // Every claim this function builds comes from an evaluation, and every
+        // evaluation is a model's proposal about its own character. Stated
+        // rather than inferred, because the alternative is a claim that arrives
+        // at the application chain without saying who it is — and the rules
+        // that follow differ completely depending on the answer.
+        source: ClaimSource::Llm,
     })
 }
 

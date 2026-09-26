@@ -26,7 +26,9 @@
 //! be inventing a baseline from a card file at a moment nobody asked about, and
 //! recording a timestamp for it.
 
-use dio_core::card_field::{card_content_hash, card_field_value, CardFieldDiff, FieldChangeClaim};
+use dio_core::card_field::{
+    card_content_hash, card_field_value, CardFieldDiff, ClaimSource, FieldChangeClaim,
+};
 use dio_core::card_revision::{
     apply_claim, plan_rollback, CardRevision, CardRevisionStore, HistoryError,
 };
@@ -93,6 +95,7 @@ fn claim(field: &str, before: &str, after: &str, base: &str) -> FieldChangeClaim
         reason: "连续五十轮之后他已经不是作者写下的那个人了。".to_string(),
         source_turn_ids: vec!["turn_00000001".to_string()],
         base_card_version: base.to_string(),
+        source: ClaimSource::Llm,
     }
 }
 

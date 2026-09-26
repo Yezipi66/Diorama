@@ -35,18 +35,34 @@
 //!
 //! Phase 7 validates a candidate against the card it showed the model. Phase 8
 //! applies it later, possibly after the card moved, and — critically — a claim
-//! can arrive from anywhere, including a queue payload or a hand-written test.
-//! So [`apply_claim`] re-runs every mechanical check against the *current* head
-//! and refuses on its own authority. The rule is the same in both places
-//! because the rules live in [`crate::card_field`] and are called from both, but
-//! the decision is made twice, and the second time is the one that matters.
+//! can arrive from anywhere, including a queue payload, a hand-written test, or
+//! a person editing a character in the UI. So [`apply_claim`] re-runs every
+//! mechanical check against the *current* head and refuses on its own
+//! authority. The rule is the same in both places because the rules live in
+//! [`crate::card_field`] and are called from both, but the decision is made
+//! twice, and the second time is the one that matters.
+//!
+//! # Two writers, one chain
+//!
+//! A card is written by two kinds of writer with very different standing: a
+//! State LLM proposing changes to the character it is attached to, and a person
+//! correcting their own character in the UI. [`apply_claim`] serves both, and
+//! [`FieldChangeClaim::source`] is what tells them apart — one function, one
+//! history, one answer to "what did this character used to believe". The tiers
+//! are documented on [`apply_claim`] itself; the short version is that a model
+//! is confined to a whitelist of fields with bounded values, and a person is
+//! confined to neither but is told, in [`ApplyWarning`], what their edit
+//! costs.
 
 use crate::card_field::{
-    card_content_hash, card_field_value, declares_mutable, diff_cards, is_identity_field,
-    is_relationship_field, set_card_field_value, CardFieldDiff, FieldChangeClaim, FieldWriteError,
+    card_content_hash, card_field_value, declares_mutable, diff_cards, is_lifecycle_field,
+    is_relationship_field, is_user_editable_identity_field, set_card_field_value,
+    validate_machine_value, CardFieldDiff, ClaimSource, FieldChangeClaim, FieldWriteError,
+    LLM_WRITABLE_FIELDS, WARN_IDENTITY_FIELD,
 };
 use crate::character_card::CharacterCard;
 use crate::session::CharacterId;
+use serde::{Deserialize, Serialize};
 
 /// One version of one character's card.
 ///
@@ -184,8 +200,25 @@ pub enum ApplyRefusal {
         /// The field it named.
         field: String,
     },
-    /// Identity is not something a character evolves into.
-    Identity {
+    /// A field a *model* may not write, whatever else is true of it.
+    ///
+    /// Not `Identity`, and the difference is the point. "This field is about
+    /// who the character is" is a statement about the field; "a machine may not
+    /// write this" is a statement about the writer, and it is the one a reader
+    /// needs — because a person *can* write this same field. Reporting an
+    /// identity field as locked, when the person who authored it is about to be
+    /// told it is locked, describes a policy that does not exist.
+    NotMachineWritable {
+        /// The field it named.
+        field: String,
+    },
+    /// A field whose correctness lives in a state machine, not in its value.
+    ///
+    /// Distinct from `NotMachineWritable` because no source may write it: the
+    /// author is not refused here for being a machine, but because the runtime
+    /// advances this field on its own schedule and a hand edit would leave the
+    /// stored counters disagreeing with the code that maintains them.
+    LifecycleState {
         /// The field it named.
         field: String,
     },
@@ -193,6 +226,18 @@ pub enum ApplyRefusal {
     NotDeclared {
         /// The field it named.
         field: String,
+    },
+    /// The value is the wrong shape to be worth storing.
+    ///
+    /// Not `Unwritable`: unwritable means the card has no slot for this value
+    /// at all, while this field takes values perfectly well and *this* one is
+    /// blank, oversized or a runaway list. Merging them would tell a reader
+    /// their field does not exist when the real problem is one number.
+    ValueRejected {
+        /// The field it named.
+        field: String,
+        /// ⭐ Bilingual-ready: what is wrong with the value, in prose.
+        reason: String,
     },
     /// The head does not hold the value the claim says it holds.
     StaleBefore {
@@ -249,11 +294,19 @@ impl std::fmt::Display for ApplyRefusal {
                 "{field} is a relationship: it is written by the character's own \
                  Chat LLM, never by the State LLM"
             ),
-            Self::Identity { field } => {
-                write!(
-                    f,
-                    "{field} is part of the character's identity and is locked"
-                )
+            Self::NotMachineWritable { field } => write!(
+                f,
+                "{field} is not a field a machine may write: a State LLM proposes \
+                 changes to a character's evolving personality, principles and goals, \
+                 and a person editing in the UI may write this field"
+            ),
+            Self::LifecycleState { field } => write!(
+                f,
+                "{field} is lifecycle state the runtime maintains (thresholds, counters, \
+                 an active flag), not card prose, so no source may write it by hand"
+            ),
+            Self::ValueRejected { field, reason } => {
+                write!(f, "{field} cannot take this value: {reason}")
             }
             Self::NotDeclared { field } => write!(
                 f,
@@ -293,6 +346,35 @@ impl std::error::Error for ApplyRefusal {}
 // Applying
 // ---------------------------------------------------------------------------
 
+/// A consequence of an applied change that the person who made it should know.
+///
+/// ⭐ Bilingual-ready. Not a refusal and not a log line: the change *happened*,
+/// and this is the honest report of what it costs. The reason this exists as a
+/// value rather than as "don't let them do that" is that the person editing a
+/// character in a UI is the character's author. They wrote this being. A rule
+/// that refuses them is a rule that says the runtime's accumulated associations
+/// outrank the author — and when that rule fires, the author has no way to
+/// change their mind, only to work around the tool.
+///
+/// The cost is real and it is the user's to weigh: memories and observations
+/// recorded under the old value stop lining up with the card, and the LLM
+/// reading those associations is reading them against a name it no longer
+/// recognises. The version chain keeps the old value, so the choice is
+/// reversible — which is exactly why warning beats refusing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyWarning {
+    /// The field the warning is about.
+    pub field: String,
+    /// ⭐ Bilingual-ready: the consequence, in prose a person can act on.
+    pub message: String,
+}
+
+impl std::fmt::Display for ApplyWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.message)
+    }
+}
+
 /// What one applied claim produced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedClaim {
@@ -300,15 +382,68 @@ pub struct AppliedClaim {
     pub revision: CardRevision,
     /// The field it changed.
     pub field: String,
+    /// What this change cost, for the person who made it. Empty when the change
+    /// has no consequence worth interrupting anybody over — a warning on every
+    /// edit is a warning nobody reads.
+    pub warnings: Vec<ApplyWarning>,
+}
+
+/// The warnings a claim carries, askable without applying it.
+///
+/// A pure function of the claim so a UI can say "this will orphan your
+/// memories" *before* the save button, and then show the same warnings
+/// afterwards. Deriving them twice — once for the preview, once inside
+/// [`apply_claim`] — is the bug this avoids by having exactly one definition.
+#[must_use]
+pub fn warnings_for(claim: &FieldChangeClaim) -> Vec<ApplyWarning> {
+    let mut warnings = Vec::new();
+    if claim.source != ClaimSource::User {
+        return warnings;
+    }
+    if is_user_editable_identity_field(&claim.field) {
+        warnings.push(ApplyWarning {
+            field: claim.field.clone(),
+            message: WARN_IDENTITY_FIELD.to_string(),
+        });
+    }
+    warnings
 }
 
 /// Apply one claim to the head of a character's chain.
 ///
+/// # Who may write what
+///
+/// The same function serves a person in the UI and a State LLM, and the
+/// difference between them is carried in [`FieldChangeClaim::source`] rather
+/// than in a second code path — because a second path would be a second
+/// history, and the chain's whole value is that "what did this character used
+/// to believe" has one answer.
+///
+/// The tiers, in the order they fire:
+///
+/// - **Either source:** a relationship belongs to the Chat LLM in the moment,
+///   a `cold_start` field belongs to the lifecycle state machine, and the
+///   staleness checks hold for both writers because a person in a UI races the
+///   State LLM exactly as two evaluations would.
+/// - **A model only:** the field must be in [`LLM_WRITABLE_FIELDS`] and the
+///   value must pass [`validate_machine_value`]. The whitelist exists because
+///   a character able to rewrite its own name or its own role is not a
+///   character that changed its mind; the value caps exist because this text is
+///   re-rendered into the prompt on every turn from here on.
+/// - **A person:** the card's `dynamic_field_declarations` does not apply.
+///   That list is a statement about what a *model* may evolve on its own, not
+///   a permission system for its author, and identity fields are allowed with
+///   [`warnings_for`] rather than refused.
+///
 /// # Errors
 ///
 /// Every refusal is mechanical and every one is checked here rather than
+/// upstream, because a claim can arrive from anywhere — a queue payload, a
+/// hand-written test, a UI request — and the second decision is the one that
+/// matters.
+///
 /// The order is chosen so the message names the most fundamental problem
-/// first: a relationship or identity claim is refused on those grounds even if
+/// first: a relationship or lifecycle claim is refused on those grounds even if
 /// its baseline has also moved, because "you may not touch that at all" is the
 /// more useful thing to say, and a reader who fixed the staleness would still
 /// be refused.
@@ -337,10 +472,26 @@ pub fn apply_claim(
             field: claim.field.clone(),
         });
     }
-    if is_identity_field(&claim.field) {
-        return Err(ApplyRefusal::Identity {
+    // Checked before the source split, because it is not a question about who
+    // is asking: the runtime advances this field itself, so no claim from
+    // anybody is a statement about it.
+    if is_lifecycle_field(&claim.field) {
+        return Err(ApplyRefusal::LifecycleState {
             field: claim.field.clone(),
         });
+    }
+    if claim.source == ClaimSource::Llm {
+        if !LLM_WRITABLE_FIELDS.contains(&claim.field.as_str()) {
+            return Err(ApplyRefusal::NotMachineWritable {
+                field: claim.field.clone(),
+            });
+        }
+        if let Err(e) = validate_machine_value(&claim.field, &claim.after) {
+            return Err(ApplyRefusal::ValueRejected {
+                field: e.field,
+                reason: e.reason,
+            });
+        }
     }
     // Staleness is checked *after* authority on purpose. A relationship claim
     // is refused for the same reason whether or not its baseline moved, so
@@ -353,7 +504,11 @@ pub fn apply_claim(
             actual: head.content_hash.clone(),
         });
     }
-    if !declares_mutable(&head.card, &claim.field) {
+    // The card's own declaration is a statement about what a model may evolve
+    // on its own. Gating a person on it would mean the card could forbid its
+    // own author from typing, which is the opposite of what a declaration is
+    // for — so it is a machine-side rule only.
+    if claim.source == ClaimSource::Llm && !declares_mutable(&head.card, &claim.field) {
         return Err(ApplyRefusal::NotDeclared {
             field: claim.field.clone(),
         });
@@ -407,6 +562,7 @@ pub fn apply_claim(
     Ok(AppliedClaim {
         revision,
         field: claim.field.clone(),
+        warnings: warnings_for(claim),
     })
 }
 
@@ -731,6 +887,15 @@ pub fn ensure_baseline<S: CardRevisionStore + ?Sized>(
 ///
 /// Lives here rather than in `card_field` because the only thing that wants a
 /// `FieldWriteError` as prose is the refusal that wraps it.
+///
+/// The refusals it feeds are three, and the reason each one needs prose is the
+/// same: a value that cannot be stored is reported as "this field has no slot"
+/// ([`ApplyRefusal::NotDeclared`], for a path the schema has no value for) or
+/// as "this field will not take that" ([`ApplyRefusal::Unwritable`]) or as
+/// "this field is not a field a machine may write"
+/// ([`ApplyRefusal::NotMachineWritable`]). Without a sentence naming which, a
+/// caller retrying a failed write cannot tell whether to shorten the value,
+/// pick another field, or give up.
 #[must_use]
 pub fn describe_write_error(e: &FieldWriteError) -> String {
     e.to_string()

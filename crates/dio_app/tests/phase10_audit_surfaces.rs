@@ -39,7 +39,7 @@ use dio_app::divergence::{
     observe_divergence, DivergenceWatcher, LongTermEvaluationRequest, DEFAULT_DIVERGENCE_THRESHOLD,
 };
 use dio_bg_queue::{JobKind, Queue, QueueConfig};
-use dio_core::card_field::FieldChangeClaim;
+use dio_core::card_field::{ClaimSource, FieldChangeClaim};
 use dio_core::card_revision::CardRevisionStore;
 use dio_core::character_card::{
     AdaptiveInterface, CharacterCard, CharacterCore, ColdStart, ExpiryPolicy,
@@ -400,6 +400,7 @@ fn two_version_chain(repo: &SqliteCharacterMemoryRepository) {
         after: "寡言; 护短".to_string(),
         reason: "他在酒馆里替药师挡过一次刀。".to_string(),
         source_turn_ids: vec!["turn_00000007".to_string()],
+        source: ClaimSource::Llm,
         // The stored `content_hash` verbatim — it already carries the schema
         // prefix, so re-wrapping it here would produce `v1:v1:<hash>` and a
         // claim that is stale against a head it was computed from. This is the
