@@ -96,6 +96,30 @@ fn claim(field: &str, before: &str, after: &str, base: &str) -> FieldChangeClaim
     }
 }
 
+/// Rewind the on-disk database to a pre-v13 `character_states`.
+///
+/// v13 added two **columns**, not a table, so a fixture that drops later tables
+/// and re-stamps `user_version` is no longer enough: the columns are still there
+/// and the stage fails with "duplicate column name". The fixtures below simulate
+/// an old database, so the old shape has to be simulated completely — a fixture
+/// that only pretends would make the very thing it claims to test untestable.
+fn rewind_character_states_to_pre_v13(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "CREATE TABLE v12_states (\
+            session TEXT NOT NULL, character TEXT NOT NULL,\
+            health TEXT NOT NULL DEFAULT 'Normal',\
+            realm TEXT NOT NULL DEFAULT '', zone TEXT NOT NULL DEFAULT '',\
+            scene TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',\
+            updated_at TEXT NOT NULL DEFAULT '',\
+            PRIMARY KEY (session, character)) STRICT;\
+         INSERT INTO v12_states SELECT session, character, health, realm, zone, scene, \
+            detail, updated_at FROM character_states;\
+         DROP TABLE character_states;\
+         ALTER TABLE v12_states RENAME TO character_states;",
+    )
+    .expect("the pre-v13 character_states is restored");
+}
+
 fn table_exists(path: &std::path::Path, table: &str) -> bool {
     let conn = raw_conn(path);
     conn.query_row(
@@ -119,7 +143,10 @@ fn row_count(path: &std::path::Path, table: &str) -> i64 {
 
 #[test]
 fn the_schema_carries_a_card_version_table() {
-    assert_eq!(SCHEMA_VERSION, 12, "this phase adds v12");
+    assert_eq!(
+        SCHEMA_VERSION, 13,
+        "v12 is no longer the head; debt-2 phase 1 added v13"
+    );
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
     open(&db);
@@ -146,17 +173,19 @@ fn a_v11_database_migrates_forward_and_gains_an_empty_version_table() {
         )
         .expect("a pre-existing memory");
         let conn = raw_conn(&db);
-        conn.execute_batch("DROP TABLE card_revisions; PRAGMA user_version = 11;")
+        conn.execute_batch("DROP TABLE card_revisions;")
             .expect("a v11 database is prepared");
+        rewind_character_states_to_pre_v13(&conn);
+        conn.pragma_update(None, "user_version", 11).unwrap();
     }
 
-    let repo = open(&db); // opens, migrating 11 -> 12
+    let repo = open(&db); // opens, migrating 11 -> 13
     let conn = raw_conn(&db);
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 12, "debt-2 phase 8 moved the head to v12");
+    assert_eq!(version, 13, "debt-2 phase 1 moved the head to v13");
     assert_eq!(
         row_count(&db, "card_revisions"),
         0,

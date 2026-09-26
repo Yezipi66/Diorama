@@ -15,8 +15,10 @@ use super::StoreError;
 /// `9` = additive map states plus pending map changes,
 /// `10` = additive directed character relationships (debt-2 phase 5),
 /// `11` = additive per-character-per-field divergence counters (debt-2 phase 6),
-/// `12` = additive character-card revision chain (debt-2 phase 8).
-pub const SCHEMA_VERSION: i64 = 12;
+/// `12` = additive character-card revision chain (debt-2 phase 8),
+/// `13` = additive cold-start lifecycle runtime on `character_states`
+/// (debt-2 phase 1).
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -456,6 +458,25 @@ CREATE TABLE card_revisions (
 CREATE INDEX idx_card_revisions_character ON card_revisions(character, version);
 ";
 
+/// v13 — 冷启动生命周期运行时（debt-2 阶段一）。
+///
+/// 生命周期状态此前只存在于 `SessionKernel` 的内存 binding 里，`character_states`
+/// 没有对应列，于是轮末无处可写、重启即丢：一个 `AfterTurns(3)` 已经走满三轮的
+/// 角色，重新启动后会变回零轮，冷启动正文又发一遍。
+///
+/// 这里只存**状态**，不存正文。冷启动文本留在 `card.cold_start`，渲染时按需读取；
+/// 这两列只回答两个问题：还生不生效，走到第几轮。把正文复制进来会造出第二份可以
+/// 和角色卡不一致的真相。
+///
+/// ⚠ `DEFAULT 0` / `DEFAULT 1` 是诚实的默认值，不是占位：升级前写下的行确实
+/// 「没有记录过生命周期」，而「已记录为仍然生效」是唯一不凭空捏造退役的选择——
+/// 从 `turns` 表回填会是在猜某个角色到底说过几轮，按角色卡回填 `active` 则会让
+/// 这张表变成运行时的第二个来源。
+const SCHEMA_V13: &str = "\
+ALTER TABLE character_states ADD COLUMN cold_start_turns  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE character_states ADD COLUMN cold_start_active INTEGER NOT NULL DEFAULT 1;
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -535,6 +556,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 12 {
                         tx.execute_batch(SCHEMA_V12)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 13 {
+                        tx.execute_batch(SCHEMA_V13)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

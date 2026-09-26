@@ -258,18 +258,32 @@ impl SqliteCharacterMemoryRepository {
             .unwrap_or_default()
             .as_millis() as i64;
 
-        // Read current state from DB to merge partial updates
-        let existing: Option<(String, String, String, String, String)> = conn
+        // The two cold-start columns are read into `existing` and written back
+        // unchanged. An `ON CONFLICT DO UPDATE` that did not name them would
+        // leave them at the insert-time default, so every `/move` or heal would
+        // silently re-arm a retired cold start.
+        let existing: Option<(String, String, String, String, String, i64, i64)> = conn
             .query_row(
-                "SELECT health, realm, zone, scene, detail FROM character_states WHERE session = ?1 AND character = ?2",
+                "SELECT health, realm, zone, scene, detail, cold_start_turns, cold_start_active \
+                 FROM character_states WHERE session = ?1 AND character = ?2",
                 params![session.as_str(), character.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
 
-        let (health_str, realm, zone, scene, detail) = match existing {
-            Some((h, r, z, s, d)) => (
+        let (health_str, realm, zone, scene, detail, cold_turns, cold_active) = match existing {
+            Some((h, r, z, s, d, t, a)) => (
                 health.map(health_to_str).unwrap_or(h),
                 position.map(|p| p.realm.to_string()).unwrap_or(r),
                 position.map(|p| p.zone.to_string()).unwrap_or(z),
@@ -277,6 +291,8 @@ impl SqliteCharacterMemoryRepository {
                 position
                     .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
                     .unwrap_or(d),
+                t,
+                a,
             ),
             None => (
                 health
@@ -288,18 +304,23 @@ impl SqliteCharacterMemoryRepository {
                 position
                     .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
                     .unwrap_or_default(),
+                0,
+                1,
             ),
         };
 
         conn.execute(
-            "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(session, character) DO UPDATE SET
-               health = excluded.health,
-               realm = excluded.realm,
-               zone = excluded.zone,
-               scene = excluded.scene,
-               detail = excluded.detail,
+            "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, \
+             cold_start_turns, cold_start_active, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               health = excluded.health, \
+               realm = excluded.realm, \
+               zone = excluded.zone, \
+               scene = excluded.scene, \
+               detail = excluded.detail, \
+               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_active = excluded.cold_start_active, \
                updated_at = excluded.updated_at",
             params![
                 session.as_str(),
@@ -309,11 +330,91 @@ impl SqliteCharacterMemoryRepository {
                 zone,
                 scene,
                 detail,
+                cold_turns,
+                cold_active,
                 now.to_string(),
             ],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(())
+    }
+
+    /// Persist one character's cold-start lifecycle runtime: how many rounds it
+    /// has been through, and whether its cold start is still in force.
+    ///
+    /// Written at the end of each round for every character that spoke, and read
+    /// back at bind time to rebuild the binding's lifecycle fact. Without it the
+    /// kernel's answer is rebuilt from zero on every launch, so an `AfterTurns(n)`
+    /// cold start that already expired comes back from the dead still running.
+    ///
+    /// Deliberately narrow: it names only the two lifecycle columns, so a heal
+    /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
+    /// dead character. Two writers on one table each update what they own.
+    ///
+    /// ⚠ The cold-start *text* is deliberately not here. It stays in
+    /// `card.cold_start` and is read on demand; copying it in would create a
+    /// second copy that can disagree with the card it came from.
+    pub fn save_cold_start_runtime(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        turns: u32,
+        active: bool,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        // Health and position are omitted on purpose: the column defaults give a
+        // row that had none a neutral state, and a row that had one keeps it,
+        // because this statement's `DO UPDATE` names only the two columns it owns.
+        conn.execute(
+            "INSERT INTO character_states (session, character, cold_start_turns, cold_start_active, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_active = excluded.cold_start_active, \
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                i64::from(turns),
+                i64::from(active),
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Read back one character's cold-start lifecycle runtime.
+    ///
+    /// `None` means **no row**, which is a different fact from a row at the
+    /// defaults: the first is a session that never recorded anything about this
+    /// character, the second is one that recorded it as being at the start. The
+    /// bind path has to tell them apart — the second restores, the first
+    /// initializes from the card.
+    pub fn load_cold_start_runtime(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Option<(u32, bool)>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT cold_start_turns, cold_start_active FROM character_states \
+                 WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(|(turns, active)| {
+            // A negative count cannot have been written by this build's domain
+            // types, so it reads as zero rather than as a wrapped `u32`.
+            (u32::try_from(turns).unwrap_or(0), active != 0)
+        }))
     }
 
     /// Load a character's state from the database.

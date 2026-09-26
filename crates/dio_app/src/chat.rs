@@ -1211,6 +1211,37 @@ where
         kernel
             .set_health(id, health)
             .map_err(|e| AppError::Turn(format!("cannot set health for {id}: {e}")))?;
+
+        // ⭐ debt-2 phase 1: restore the cold-start lifecycle, or declare it.
+        //
+        // Two sources, and the distinction between them is the whole point. A
+        // row means an earlier run already decided how many rounds this
+        // character has been through and whether its cold start is still in
+        // force; that pair is applied **verbatim**, because re-deriving `active`
+        // from the count is what lets a retired cold start come back on the next
+        // launch. No row means this session has never recorded anything, and the
+        // card is the only thing that can say: a card with no cold-start section
+        // declares nothing in force, and one whose `enabled` is false is off from
+        // the start regardless of the threshold it carries.
+        let enabled = card.cold_start.as_ref().is_some_and(|cs| cs.enabled);
+        match repo.load_cold_start_runtime(&resolved.session, id) {
+            Ok(Some((turns, active))) => kernel
+                .restore_cold_start_runtime(id, turns, active)
+                .map_err(|e| AppError::Turn(format!("cannot restore cold start for {id}: {e}")))?,
+            Ok(None) => kernel
+                .initialize_cold_start(id.clone(), enabled)
+                .map_err(|e| {
+                    AppError::Turn(format!("cannot initialize cold start for {id}: {e}"))
+                })?,
+            // A store that cannot be read is not a store that has no row. Refuse
+            // rather than silently re-declare a lifecycle, which would hand a
+            // character its introduction back mid-story.
+            Err(e) => {
+                return Err(AppError::Turn(format!(
+                    "cannot read the cold-start lifecycle for {id}: {e}"
+                )))
+            }
+        }
         // ⭐ feat/llm-tools Phase 1: persist the bound state so the write
         // lane's perspective filter (visible_turns) has a position to filter
         // with. Without this row the filter fails open and every character
@@ -1353,6 +1384,13 @@ where
     let mut user_turn_count: usize = 0;
     let mut interaction_count: u32 = 0;
     let mut participating: std::collections::HashSet<CharacterId> =
+        std::collections::HashSet::new();
+    // ⭐ debt-2 phase 1: who spoke in the round now ending. Distinct from
+    // `participating`, which the dual-trigger block empties as soon as it
+    // submits, and from `round_counted`, which answers "did anybody speak at
+    // all". This one answers "which characters lived through *this* round", which
+    // is what the cold-start counter is advanced by.
+    let mut round_speakers: std::collections::HashSet<CharacterId> =
         std::collections::HashSet::new();
     // Flag to prevent the 5-round trigger from firing on every reply within
     // the same turn (regression: user_turn_count % 5 == 0 stays true for all
@@ -2529,6 +2567,12 @@ where
             // ⭐ Phase 2: Track participation for dual-trigger write
             interaction_count += 1;
             participating.insert(target_character.clone());
+            // ⭐ debt-2 phase 1: who spoke in *this* round, for the cold-start
+            // lifecycle write at the end of it. A separate set from
+            // `participating`, which the dual-trigger block clears once it
+            // submits — reusing it would mean a character whose write trigger
+            // fired mid-round silently stops counting rounds.
+            round_speakers.insert(target_character.clone());
 
             // ⭐ 首个角色完整回复后，轮次 +1 并锁死
             if !round_counted {
@@ -2807,6 +2851,41 @@ where
                                 .map_err(io_failed)?;
                         }
                     }
+                }
+            }
+        }
+
+        // ⭐ debt-2 phase 1: the cold-start lifecycle, counted and written once
+        // per round.
+        //
+        // Placed after the settlement barrier and the divergence sampling for
+        // the same reason they are: the round is over and nothing will still
+        // change who spoke. Counting earlier would be a half-finished round, and
+        // counting from a single "a round happened" flag would advance every
+        // character on the roster — including the ones who sat it out, whose
+        // cold start would then retire before they had a chance to use it.
+        //
+        // Each speaker is counted once per round, however many times they spoke
+        // inside it. A write failure is reported and the round continues: losing
+        // a round's count is a lost interval, and aborting a conversation over it
+        // would be a worse failure than the one it prevents.
+        for id in std::mem::take(&mut round_speakers) {
+            if let Err(e) = kernel.record_cold_start_round(&id) {
+                writeln!(out, "⚠ {id} 的冷启动计数未能推进: {e}").map_err(io_failed)?;
+                continue;
+            }
+            match kernel.cold_start_runtime(&id) {
+                Ok((turns, active)) => {
+                    if let Err(e) =
+                        repo.save_cold_start_runtime(&resolved.session, &id, turns, active)
+                    {
+                        writeln!(out, "⚠ {id} 的冷启动状态未能保存（本轮跳过）: {e}")
+                            .map_err(io_failed)?;
+                    }
+                }
+                Err(e) => {
+                    writeln!(out, "⚠ {id} 的冷启动状态读取失败（本轮跳过）: {e}")
+                        .map_err(io_failed)?;
                 }
             }
         }

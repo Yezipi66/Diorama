@@ -71,6 +71,11 @@ pub fn cold_start_runtime(facts: ColdStartFacts) -> ColdStartRuntime {
         }
         ColdStartFacts::OnLeaveInitialStateUnknown => ColdStartRuntime::OnLeaveInitialState(None),
         ColdStartFacts::CustomUnsupported => ColdStartRuntime::Custom,
+        // ⭐ debt-2 phase 1: a retired binding is reported as retired, and the
+        // projection reads that rather than re-deriving the threshold. There is
+        // no count to pass through and no mode to pair it with — the decision
+        // was made when the round was counted, and it was stored.
+        ColdStartFacts::Retired => ColdStartRuntime::Retired,
     }
 }
 
@@ -389,5 +394,20 @@ mod tests {
     fn custom_maps_to_custom_never_faked() {
         let got = cold_start_runtime(ColdStartFacts::CustomUnsupported);
         assert_eq!(got, ColdStartRuntime::Custom);
+    }
+
+    /// ⭐ debt-2 phase 1. The mapping is what stops a retired cold start from
+    /// being rebuilt at read time, so it is pinned at the seam: a `Retired` fact
+    /// carries no mode and no count, because there is nothing left for an
+    /// evaluator to derive the decision from.
+    #[test]
+    fn retired_maps_to_retired_and_carries_nothing_to_re_derive() {
+        let got = cold_start_runtime(ColdStartFacts::Retired);
+        assert_eq!(got, ColdStartRuntime::Retired);
+        // Total, not a fallback: no other variant could be produced from a
+        // retired binding, and none of them would omit it.
+        assert_ne!(got, ColdStartRuntime::AfterTurns(0));
+        assert_ne!(got, ColdStartRuntime::Manual(ManualState::Active));
+        assert_ne!(got, ColdStartRuntime::Custom);
     }
 }

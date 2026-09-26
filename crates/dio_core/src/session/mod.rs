@@ -349,6 +349,98 @@ impl SessionKernel {
         self.binding(character).map(|b| b.cold_start_facts())
     }
 
+    // -----------------------------------------------------------------------
+    // ⭐ debt-2 phase 1 — the cold-start lifecycle as a persisted fact.
+    //
+    // Three operations, in the order a session actually needs them: read the
+    // card (or the store) to decide whether a cold start is in force, count the
+    // rounds it survives, and hand the current value to the store. The kernel
+    // owns the value; the store only remembers it.
+    // -----------------------------------------------------------------------
+
+    /// Set the cold-start lifecycle from the card, at bind time.
+    ///
+    /// `enabled` is the card's own `cold_start.enabled`; a card with no cold-start
+    /// section passes `false`. It resets the counter to zero — this is a
+    /// *declaration*, not an increment, so calling it twice must not advance a
+    /// character whose clock has already started. A restart restores instead
+    /// (see [`SessionKernel::restore_cold_start_runtime`]).
+    pub fn initialize_cold_start(
+        &mut self,
+        character: CharacterId,
+        enabled: bool,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(&character)?;
+        binding.cold_start_turns = 0;
+        binding.cold_start_active = enabled;
+        Ok(())
+    }
+
+    /// Restore a cold-start lifecycle recorded by an earlier run.
+    ///
+    /// The restart path, and the reason this phase exists: without it, a launch
+    /// rebuilds the lifecycle from zero and a character whose `AfterTurns(n)`
+    /// cold start already expired gets its introduction handed out again. The
+    /// stored pair is applied verbatim — the kernel does not re-derive `active`
+    /// from the count, because a reader that can recompute the decision is a
+    /// reader that can undo it.
+    pub fn restore_cold_start_runtime(
+        &mut self,
+        character: &CharacterId,
+        turns: u32,
+        active: bool,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.cold_start_turns = turns;
+        binding.cold_start_active = active;
+        Ok(())
+    }
+
+    /// The current cold-start lifecycle, as `(turns, active)`, for writing to
+    /// the store.
+    pub fn cold_start_runtime(&self, character: &CharacterId) -> SessionResult<(u32, bool)> {
+        self.binding(character)
+            .map(|b| (b.cold_start_turns, b.cold_start_active))
+    }
+
+    /// Count one round for a character, and retire its cold start if the round
+    /// reached the threshold.
+    ///
+    /// Called **per participating character** at the end of a round, never once
+    /// for the round: a character that did not speak has not lived through it,
+    /// and retiring its cold start on someone else's schedule would end
+    /// initialization material it never got the chance to use.
+    ///
+    /// The threshold is applied here, at the only moment the kernel both holds
+    /// the count and knows the mode, and the result is a stored value rather than
+    /// a comparison a reader repeats.
+    ///
+    /// ⚠ `Manual` is untouched: it has no threshold, and it ends only through
+    /// [`SessionKernel::retire_manual`]. Counting a manual binding must never
+    /// retire it.
+    pub fn record_cold_start_round(&mut self, character: &CharacterId) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.cold_start_turns = binding.cold_start_turns.saturating_add(1);
+        if binding.cold_start_active {
+            if let LifecycleMode::AfterTurns(n) = binding.mode {
+                if binding.cold_start_turns >= n {
+                    binding.cold_start_active = false;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// This character's cold-start round counter.
+    pub fn cold_start_turns(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.cold_start_turns)
+    }
+
+    /// Whether this character's cold start is still in force.
+    pub fn cold_start_is_active(&self, character: &CharacterId) -> SessionResult<bool> {
+        self.binding(character).map(|b| b.cold_start_active)
+    }
+
     /// Notify the kernel that a relationship memory has been recorded for a
     /// character. Transitions `OnFirstRelationshipMemory` bindings from
     /// `formed: false` to `formed: true`, which causes the cold-start evaluator
@@ -357,6 +449,11 @@ impl SessionKernel {
         let binding = self.binding_mut(character)?;
         if binding.mode.is_on_first_relationship_memory() {
             binding.relationship_memory_formed = Some(true);
+            // ⭐ debt-2 phase 1: this is the same kind of event as reaching an
+            // `AfterTurns` threshold — the cold start stops being in force. It
+            // has to reach the stored flag too, or a restart would find the flag
+            // still active while the binding's own fact says it expired.
+            binding.cold_start_active = false;
         }
         Ok(())
     }
@@ -376,6 +473,11 @@ impl SessionKernel {
             }),
             Some(ManualRuntime::Active) => {
                 binding.manual = Some(ManualRuntime::Retired);
+                // ⭐ debt-2 phase 1: the manual state is the decision, and the
+                // stored flag is what a restart reads. Retire both, so the next
+                // launch does not find an active cold start behind a retired
+                // manual state.
+                binding.cold_start_active = false;
                 Ok(())
             }
         }
@@ -459,6 +561,10 @@ impl SessionKernel {
             }),
             Some(ManualRuntime::Retired) => {
                 binding.manual = Some(ManualRuntime::Active);
+                // ⭐ debt-2 phase 1: reactivation is the one auditable way back,
+                // and it has to reach the stored flag as well, or a restart would
+                // undo what the user just did.
+                binding.cold_start_active = true;
                 Ok(())
             }
         }

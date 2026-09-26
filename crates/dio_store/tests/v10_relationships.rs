@@ -109,11 +109,11 @@ fn v9_to_v10_upgrade_preserves_data_and_adds_an_empty_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     // ⭐ The version is the *current* one, not 10: migrations are cumulative,
-    // so a v9 database opens all the way to the head (v12 as of debt-2 phase 8).
-    // Asserting 10 here would pass while silently skipping the v11 and v12
+    // so a v9 database opens all the way to the head (v13 as of debt-2 phase 1).
+    // Asserting 10 here would pass while silently skipping the v11 through v13
     // stages — which is the failure this line exists to make loud.
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 12, "debt-2 phase 8 bumped the head to v12");
+    assert_eq!(version, 13, "debt-2 phase 1 bumped the head to v13");
     assert_eq!(table_count(&conn, "character_relationships"), 1);
     assert_eq!(
         table_count(&conn, "divergence_counters"),

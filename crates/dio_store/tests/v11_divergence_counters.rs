@@ -36,6 +36,30 @@ fn raw_conn(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open(path).unwrap()
 }
 
+/// Rewind the on-disk database to a pre-v13 `character_states`.
+///
+/// v13 added two **columns**, not a table, so a fixture that drops later tables
+/// and re-stamps `user_version` is no longer enough: the columns are still there
+/// and the stage fails with "duplicate column name". The fixtures below simulate
+/// an old database, so the old shape has to be simulated completely — a fixture
+/// that only pretends would make the very thing it claims to test untestable.
+fn rewind_character_states_to_pre_v13(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "CREATE TABLE v12_states (\
+            session TEXT NOT NULL, character TEXT NOT NULL,\
+            health TEXT NOT NULL DEFAULT 'Normal',\
+            realm TEXT NOT NULL DEFAULT '', zone TEXT NOT NULL DEFAULT '',\
+            scene TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',\
+            updated_at TEXT NOT NULL DEFAULT '',\
+            PRIMARY KEY (session, character)) STRICT;\
+         INSERT INTO v12_states SELECT session, character, health, realm, zone, scene, \
+            detail, updated_at FROM character_states;\
+         DROP TABLE character_states;\
+         ALTER TABLE v12_states RENAME TO character_states;",
+    )
+    .expect("the pre-v13 character_states is restored");
+}
+
 fn session() -> SessionId {
     SessionId::new("s1")
 }
@@ -75,10 +99,11 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         // place would make the v12 stage fail on a table that already exists.
         conn.execute_batch(
             "DROP TABLE card_revisions; \
-             DROP TABLE divergence_counters; \
-             PRAGMA user_version = 10;",
+             DROP TABLE divergence_counters;",
         )
         .unwrap();
+        rewind_character_states_to_pre_v13(&conn);
+        conn.pragma_update(None, "user_version", 10).unwrap();
     }
 
     let repo = open(&path); // opens, migrating 10 -> 11
@@ -87,7 +112,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 12, "debt-2 phase 8 moved the head to v12");
+    assert_eq!(version, 13, "debt-2 phase 1 moved the head to v13");
 
     let counters: i64 = conn
         .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))

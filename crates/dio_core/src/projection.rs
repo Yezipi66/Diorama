@@ -91,6 +91,19 @@ pub enum ColdStartRuntime {
     /// `Custom` mode — unsupported in B4 (no evaluator). Always resolves to
     /// `Unresolved(UnsupportedPolicy)`; never faked into Include/Omit.
     Custom,
+    /// ⭐ debt-2 phase 1: the persisted lifecycle says this binding's cold start
+    /// is **not in force**. It carries no mode's facts at all.
+    ///
+    /// A retired cold start is a stored decision, not a comparison to be redone:
+    /// the round counter and the frozen mode are written to the store and read
+    /// back across restarts, so "recompute `count >= n` here" is a second
+    /// implementation of the lifecycle that a restart can disagree with. This
+    /// variant hands the evaluator nothing to recompute — the decision has
+    /// already been made, and it is honoured whatever the card's policy says.
+    ///
+    /// It is orthogonal to the mode rather than a sixth mode: any policy paired
+    /// with `Retired` omits.
+    Retired,
 }
 
 /// The three-state cold-start decision (DP5).
@@ -302,6 +315,17 @@ pub fn evaluate_cold_start(cold: &ColdStart, runtime: &ColdStartRuntime) -> Cold
     // a disabled configuration.
     if !cold.enabled {
         return ColdStartDecision::Omit(OmitReason::Disabled);
+    }
+
+    // ⭐ debt-2 phase 1: a persisted retirement, honoured before the mode is even
+    // looked at. It is a gate rather than a mode because the decision is already
+    // made and stored: dispatching by policy here would recompute it from a turn
+    // count the reader does not own, which is how a cold start that expired
+    // before the last restart comes back on the next one. `Expired` is the
+    // honest reason — the lifecycle ended — and it is a normal business omit, so
+    // no diagnostic is raised.
+    if matches!(runtime, ColdStartRuntime::Retired) {
+        return ColdStartDecision::Omit(OmitReason::Expired);
     }
 
     // Step 2: dispatch to the single selected lifecycle mode. The card's
@@ -885,5 +909,78 @@ mod tests {
         let out = project_character(&card(None), &after_turns(0));
         assert!(out.scope.cold_start_projection.is_none());
         assert!(out.diagnostics.is_empty());
+    }
+
+    // ---------------------------------------------------------------------------
+    // \u2b50 debt-2 phase 1 \u2014 the persisted lifecycle, not a recomputed one
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn a_persisted_retirement_omits_without_touching_the_threshold() {
+        // The whole point. `AfterTurns(10)` with a count of 1 would include cold
+        // start if the reader recomputed the decision from the count \u2014 which is
+        // what a reader does after a restart, when the mode is read from the card
+        // and the count from the store. The stored retirement wins, and the
+        // mismatch between the two is exactly the case worth pinning.
+        let c = cold(true, ExpiryPolicy::AfterTurns(10));
+        assert_eq!(
+            evaluate_cold_start(&c, &ColdStartRuntime::Retired),
+            Omit(Expired),
+            "a stored retirement is the decision; nothing is recomputed from it"
+        );
+        assert_eq!(
+            evaluate_cold_start(&c, &after_turns(1)),
+            Include,
+            "and the pre-retirement behaviour is untouched, so this test is \
+             about the retirement and not about the threshold having moved"
+        );
+    }
+
+    #[test]
+    fn a_persisted_retirement_honours_every_policy() {
+        // It is a gate, not a sixth mode: whatever the card selected, a retired
+        // lifecycle is retired. A `Manual` card in particular must not be able to
+        // re-arm itself from its own policy after a restart.
+        for policy in [
+            ExpiryPolicy::AfterTurns(3),
+            ExpiryPolicy::Manual,
+            ExpiryPolicy::OnFirstRelationshipMemory,
+            ExpiryPolicy::OnLeaveInitialState,
+            ExpiryPolicy::Custom {
+                kind: "story".to_string(),
+                params: None,
+            },
+        ] {
+            assert_eq!(
+                evaluate_cold_start(&cold(true, policy.clone()), &ColdStartRuntime::Retired),
+                Omit(Expired),
+                "{policy:?} must not be able to re-arm a retired cold start"
+            );
+        }
+    }
+
+    #[test]
+    fn a_persisted_retirement_is_a_normal_omit_and_raises_no_diagnostic() {
+        // A retirement is the system working as designed, not a configuration
+        // problem. Surfacing it as `Unresolved` would make a healthy session
+        // look broken to whoever reads the diagnostics.
+        let c = cold(true, ExpiryPolicy::AfterTurns(2));
+        let out = project_character(&card(Some(c.clone())), &ColdStartRuntime::Retired);
+        assert!(out.scope.cold_start_projection.is_none());
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    }
+
+    #[test]
+    fn a_disabled_card_still_answers_disabled_rather_than_expired() {
+        // The retirement gate sits *below* the feature gate, so a card that was
+        // never enabled keeps saying so. Reporting the wrong reason would make an
+        // authoring mistake look like a lifecycle event.
+        assert_eq!(
+            evaluate_cold_start(
+                &cold(false, ExpiryPolicy::AfterTurns(3)),
+                &ColdStartRuntime::Retired
+            ),
+            Omit(Disabled)
+        );
     }
 }

@@ -135,7 +135,11 @@ fn on_disk_schema_version_is_current() {
     // one character's card, keyed (character, version) with a `parent` naming
     // the version it replaced. Applied cumulatively after v11; again no prior
     // stage was edited or removed.
-    assert_eq!(SCHEMA_VERSION, 12);
+    // ⭐ debt-2 phase 1 → v13: two additive columns on `character_states`,
+    // carrying the cold-start lifecycle runtime. Also applied cumulatively; no
+    // prior stage was touched. Two columns and no new table, because the
+    // lifecycle is per-(session, character) state, not a row of its own.
+    assert_eq!(SCHEMA_VERSION, 13);
 }
 
 #[test]
@@ -398,7 +402,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 12);
+        assert_eq!(SCHEMA_VERSION, 13);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),
@@ -419,6 +423,15 @@ CREATE TABLE semantic_mappings (
             Some("table"),
             "v12 adds the character-card revision chain: one line of versions per \
              character, with no branches and no merge table"
+        );
+        assert!(
+            has_column(&conn, "character_states", "cold_start_turns"),
+            "v13 adds the cold-start round counter beside the state it belongs to"
+        );
+        assert!(
+            has_column(&conn, "character_states", "cold_start_active"),
+            "v13 adds the cold-start in-force flag: the lifecycle is a fact to be \
+             read, not a threshold for a reader to recompute"
         );
         assert!(
             has_column(&conn, "revisions", "content_categories"),

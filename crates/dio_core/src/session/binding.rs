@@ -15,11 +15,31 @@ use crate::scope::DirectedRelationship;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ColdStartFacts {
-    AfterTurns { completed_turns: u32 },
-    Manual { state: ManualRuntime },
-    OnFirstRelationshipMemory { formed: bool },
+    AfterTurns {
+        completed_turns: u32,
+    },
+    Manual {
+        state: ManualRuntime,
+    },
+    OnFirstRelationshipMemory {
+        formed: bool,
+    },
     OnLeaveInitialStateUnknown,
     CustomUnsupported,
+    /// ⭐ debt-2 phase 1: this binding's cold start is **not in force**, and the
+    /// persisted lifecycle is the fact — not a threshold a reader could
+    /// recompute.
+    ///
+    /// It exists because "recompute `completed_turns >= n` at read time" is only
+    /// correct while the counter and the mode live in the same process. They do
+    /// not: the counter is persisted, and a reader handed a `AfterTurns(n)` count
+    /// that does not reach `n` after a restart would include cold-start material
+    /// for a character that had already left that phase. Once a binding retires,
+    /// it reports the retirement and hands over no inputs at all.
+    ///
+    /// The cold-start *text* is not here. It stays on the card; this says only
+    /// whether it is still in force.
+    Retired,
 }
 
 /// One character's binding within a session.
@@ -55,6 +75,34 @@ pub struct CharacterBinding {
     /// B → A are two rows in two bindings and can never be one value.
     #[serde(default)]
     pub relationships: Vec<DirectedRelationship>,
+    /// ⭐ debt-2 phase 1: how many rounds this character has been *counted* in —
+    /// the lifecycle counter, persisted beside `cold_start_active`.
+    ///
+    /// Distinct from `completed_turns`, which is the session's own clock and is
+    /// owned by the attempt lifecycle. This one is what the cold-start threshold
+    /// is measured against, and it is written at the end of a round for the
+    /// characters that spoke. Kept separate so restoring a cold start from the
+    /// store cannot rewrite the session clock, and vice versa.
+    #[serde(default)]
+    pub cold_start_turns: u32,
+    /// ⭐ debt-2 phase 1: whether this binding's cold start is still in force.
+    ///
+    /// `false` for a card with no cold-start section and for a card whose
+    /// `enabled` is false, from bind time — an activation is never inferred from
+    /// the mode alone. It flips to `false` when an `AfterTurns(n)` threshold is
+    /// reached, and is otherwise only written by an explicit manual retire.
+    #[serde(default = "cold_start_active_default")]
+    pub cold_start_active: bool,
+}
+
+/// The `#[serde(default)]` for [`CharacterBinding::cold_start_active`].
+///
+/// A snapshot written before this field existed deserializes with `true`, which
+/// is the same choice the v13 column default makes: a build that never recorded
+/// a lifecycle has no evidence of a retirement, and inventing one would retire
+/// a cold start that was in force.
+fn cold_start_active_default() -> bool {
+    true
 }
 
 impl CharacterBinding {
@@ -76,6 +124,15 @@ impl CharacterBinding {
             relation_depth: 0,
             interaction_count: 0,
             relationships: Vec::new(),
+            // ⭐ debt-2 phase 1: **active by default**. `bind_character` takes a
+            // mode, and choosing one is already a decision that this binding has
+            // a cold-start lifecycle at all. The card-driven path narrows it —
+            // a card with no cold-start section, or one whose `enabled` is
+            // false, calls `initialize_cold_start` with `false` — so starting
+            // from `true` costs nothing and keeps a mode-only binding honest
+            // about the mode it was given.
+            cold_start_turns: 0,
+            cold_start_active: true,
         }
     }
 
@@ -83,7 +140,23 @@ impl CharacterBinding {
         self.manual.is_some() == self.mode.is_manual()
     }
 
+    /// The lifecycle facts a reader gets, once the persisted `active` flag has
+    /// had its say.
+    ///
+    /// ⭐ debt-2 phase 1: a binding whose cold start is no longer in force
+    /// reports [`ColdStartFacts::Retired`] and carries **nothing else**. Handing
+    /// over a `AfterTurns` count to a reader that would re-derive the decision is
+    /// how a retired cold start comes back after a restart; the persisted flag is
+    /// the decision now, and it is not recomputed here.
+    ///
+    /// `Manual` keeps its own two-state fact and is deliberately *not* folded
+    /// into `Retired`: nothing counts it out, and the manual state is the honest
+    /// record of whether the user retired it. Collapsing the two would leave the
+    /// flag and the manual state as two sources that could disagree.
     pub fn cold_start_facts(&self) -> ColdStartFacts {
+        if !self.cold_start_active && !self.mode.is_manual() {
+            return ColdStartFacts::Retired;
+        }
         match self.mode {
             LifecycleMode::AfterTurns(_) => ColdStartFacts::AfterTurns {
                 completed_turns: self.completed_turns,

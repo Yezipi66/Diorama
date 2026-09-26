@@ -86,13 +86,13 @@ fn v8_to_v9_upgrade_path_preserves_data() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    // ⭐ debt-2 phase 5 → v10, phase 6 → v11, phase 8 → v12: the migration is
-    // cumulative, so a v8 database now lands on 12 (v9 through v12 all
-    // applied), not 9. Asserting the exact current version rather than `>= 9`
+    // ⭐ debt-2 phase 5 → v10, phase 6 → v11, phase 8 → v12, phase 1 → v13: the
+    // migration is cumulative, so a v8 database now lands on 13 (v9 through v13
+    // all applied), not 9. Asserting the exact current version rather than `>= 9`
     // keeps this test honest about the whole chain running — and means the next
     // stage author cannot skip this file.
     assert_eq!(version, dio_store::sqlite::SCHEMA_VERSION);
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
 
     // v8 data preserved.
     assert_eq!(
