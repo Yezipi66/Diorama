@@ -92,7 +92,7 @@ fn v8_to_v9_upgrade_path_preserves_data() {
     // version rather than `>= 9` keeps this test honest about the whole chain
     // running — and means the next stage author cannot skip this file.
     assert_eq!(version, dio_store::sqlite::SCHEMA_VERSION);
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
 
     // v8 data preserved.
     assert_eq!(

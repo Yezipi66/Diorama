@@ -147,8 +147,8 @@ fn row_count(path: &std::path::Path, table: &str) -> i64 {
 #[test]
 fn the_schema_carries_a_card_version_table() {
     assert_eq!(
-        SCHEMA_VERSION, 14,
-        "v12 is no longer the head; debt-2 phase 1 added v13 and phase 2 added v14"
+        SCHEMA_VERSION, 15,
+        "v12 is no longer the head; v13, v14 and v15 all came after"
     );
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
@@ -188,7 +188,7 @@ fn a_v11_database_migrates_forward_and_gains_an_empty_version_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 14, "debt-2 phase 2 moved the head to v14");
+    assert_eq!(version, 15, "v15 stores the evolvable interior");
     assert_eq!(
         row_count(&db, "card_revisions"),
         0,
