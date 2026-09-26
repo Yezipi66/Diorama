@@ -233,6 +233,98 @@ fn reopen(f: &Fixture) -> dio_store::SqliteCharacterMemoryRepository {
     dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("the store reopens")
 }
 
+/// The same conversation as [`say_with_models`], but the result is handed back
+/// instead of unwrapped.
+///
+/// A state settlement that fails is not a reason for the story to stop: the
+/// job stays on the queue and the conversation carries on. That claim can only
+/// be tested if the test can *see* an `Err` rather than panic on it — which is
+/// exactly what `say_with_models`'s `.expect` would hide.
+#[allow(clippy::too_many_arguments)]
+fn try_say_with_models<S: AsRef<[u8]>>(
+    f: &Fixture,
+    extra: &[&str],
+    script: S,
+    model: &ScriptedChat,
+    director: Option<Box<dyn dio_app::director_llm::DirectorLlm>>,
+    state_llm: Option<Box<dyn dio_app::state_llm::StateLlm>>,
+    writer: Option<dio_llm::StubWriteModel>,
+) -> Result<(usize, String), dio_app::AppError> {
+    let mut out: Vec<u8> = Vec::new();
+    let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
+    let characters = [(&f.a, "长安:酒馆:大厅"), (&f.b, "长安:酒馆:后院")]
+        .iter()
+        .map(|(id, pos)| {
+            let card = library
+                .get(&CharacterId::try_new(id).unwrap())
+                .expect("card")
+                .card
+                .clone();
+            let mut parts = pos.splitn(3, ':');
+            let position = dio_core::session::position::CharacterPosition::new(
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+            );
+            (
+                CharacterId::try_new(id).unwrap(),
+                card,
+                position,
+                dio_core::session::position::HealthStatus::Normal,
+            )
+        })
+        .collect::<Vec<_>>();
+    let settings = dio_app::Settings::default();
+    let recorded = run_chat_multi_char(
+        &args(f, extra),
+        &settings,
+        &mut PipedLines::new(script.as_ref()),
+        &mut out,
+        model,
+        "stub://offline",
+        writer,
+        director,
+        state_llm,
+        characters,
+    )?;
+    Ok((recorded, String::from_utf8(out).expect("output is utf-8")))
+}
+
+/// A State LLM that fails the way a rate-limited provider does.
+///
+/// This is a *transport* failure, not a malformed answer: the model was never
+/// reached. The distinction is the whole point — the queue retries a job it
+/// never managed to run, and the story continues on the state it already has.
+struct UnreachableStateLlm {
+    attempts: Arc<Mutex<usize>>,
+}
+
+impl dio_app::state_llm::StateLlm for UnreachableStateLlm {
+    fn evaluate_state(
+        &self,
+        _observer: &CharacterId,
+        _characters: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            String,
+        )],
+        _visible_turns: &[String],
+    ) -> Result<Vec<dio_app::state_llm::StateChange>, dio_app::state_llm::StateError> {
+        *self.attempts.lock().unwrap() += 1;
+        Err(dio_app::state_llm::StateError::LlmFailed(
+            "429 Too Many Requests".to_string(),
+        ))
+    }
+
+    fn confirm_state_change(
+        &self,
+        _change: &dio_app::state_llm::StateChange,
+    ) -> Result<bool, dio_app::state_llm::StateError> {
+        Ok(true)
+    }
+}
+
 type CandidateSnapshot = (String, dio_core::session::position::HealthStatus, u32);
 
 #[derive(Default)]
@@ -508,6 +600,97 @@ fn next_director_decision_waits_for_exact_state_settlement_but_not_write_jobs() 
     assert!(
         elapsed >= Duration::from_millis(140),
         "barrier did not wait: {elapsed:?}"
+    );
+}
+
+/// A state settlement the provider refused must not end the story.
+///
+/// ⭐ Regression guard for a defect introduced in 7a21992, which turned a
+/// settlement failure into `return Err` and made one 429 kill a whole session.
+/// The queue's own contract is the opposite: the job is kept, backed off, and
+/// replayed. Ending the process throws away the dialogue that the settlement
+/// was supposed to describe, so a rate limit destroys the story instead of
+/// delaying it by one round.
+///
+/// Both halves matter. The conversation must survive, and the job must still be
+/// on the queue when it does — a loop that swallowed the error by marking the
+/// job done would pass the first half and lose the round.
+#[test]
+fn a_rate_limited_state_settlement_does_not_end_the_conversation() {
+    let f = fixture();
+    let model = ScriptedChat::new(&["（点头）", "（倾听）"]);
+    let attempts = Arc::new(Mutex::new(0usize));
+    let state = UnreachableStateLlm {
+        attempts: attempts.clone(),
+    };
+
+    let result = try_say_with_models(
+        &f,
+        &["--session", "e2e_state_trouble"],
+        "第一轮\n继续\n/quit\n",
+        &model,
+        None,
+        Some(Box::new(state)),
+        None,
+    );
+
+    let (recorded, out) =
+        result.unwrap_or_else(|e| panic!("a rate limit ended the conversation: {e}"));
+    assert!(
+        recorded > 0,
+        "the turns already on disk are part of the story and must survive"
+    );
+    assert!(
+        *attempts.lock().unwrap() > 0,
+        "the settlement was never attempted, so this test proved nothing"
+    );
+    assert!(
+        out.contains("将重试") || out.contains("失败"),
+        "the user was not told the settlement failed: {out}"
+    );
+}
+
+/// The failed job is still owed to the conversation.
+///
+/// The settlement did not happen, so the round it covers is unevaluated. If the
+/// job is marked done instead of kept, that round's state change is gone for
+/// good — the state lane stops a round short of the story and nothing says so.
+#[test]
+fn a_failed_settlement_stays_on_the_queue_for_replay() {
+    let f = fixture();
+    let model = ScriptedChat::new(&["（点头）", "（倾听）"]);
+    let attempts = Arc::new(Mutex::new(0usize));
+    let state = UnreachableStateLlm {
+        attempts: attempts.clone(),
+    };
+
+    try_say_with_models(
+        &f,
+        &["--session", "e2e_state_trouble_kept"],
+        "第一轮\n/quit\n",
+        &model,
+        None,
+        Some(Box::new(state)),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("a rate limit ended the conversation: {e}"));
+
+    // The jobs database sits beside the memory store, named after it.
+    let jobs = f.db.with_extension("jobs.db");
+    assert!(
+        jobs.exists(),
+        "no jobs database at {} — the settlement was never queued",
+        jobs.display()
+    );
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs,
+        ..Default::default()
+    })
+    .expect("the queue opens");
+    let stats = queue.stats().expect("stats");
+    assert!(
+        stats.pending > 0 || stats.failed > 0,
+        "the settlement job vanished instead of waiting for its retry: {stats:?}"
     );
 }
 

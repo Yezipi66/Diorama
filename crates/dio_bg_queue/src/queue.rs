@@ -156,29 +156,30 @@ impl Queue {
         self.fetch_impl(Some((kind, strict_order)))
     }
 
+    /// Is this lane's oldest job stuck in backoff, so nothing behind it runs?
+    ///
+    /// The head-of-line guard in [`Self::fetch_next_of`] is what *enforces*
+    /// order: while the oldest job of a strict lane is waiting out its backoff,
+    /// no later job of that lane may start. That is correct for correctness and
+    /// hostile to liveness — during a provider outage every round piles up
+    /// behind a five-minute backoff, and a caller that waits for its own job
+    /// waits for the outage to end, not for its round to be handled.
+    ///
+    /// So the caller gets to ask *before* it waits. The chat loop uses this to
+    /// tell the user the round is deferred instead of sitting silent, and to
+    /// keep the story moving: the job is already durable, and the strict lane
+    /// will still apply it in order once the head clears.
+    pub fn lane_head_in_backoff(&self, kind: JobKind) -> Result<bool, QueueError> {
+        crate::recovery::head_in_backoff(&self.conn, kind)
+    }
+
     fn fetch_impl(&mut self, lane: Option<(JobKind, bool)>) -> Result<Option<Job>, QueueError> {
         let now_ms = Utc::now().timestamp_millis();
 
         // Head-of-line guard: if the oldest job of this lane is pending but
         // NOT ready (in backoff), the lane waits for it — return None.
         if let Some((kind, true)) = lane.as_ref().filter(|(_, strict)| *strict) {
-            let head_blocked: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT 1 FROM background_jobs
-                     WHERE status = 'pending' AND kind = ?1
-                       AND next_retry_at IS NOT NULL AND next_retry_at > ?2
-                       AND NOT EXISTS (
-                           SELECT 1 FROM background_jobs older
-                           WHERE older.status = 'pending' AND older.kind = ?1
-                             AND older.created_at < background_jobs.created_at
-                       )
-                     LIMIT 1",
-                    params![kind.to_string(), now_ms],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if head_blocked.is_some() {
+            if self.lane_head_in_backoff(kind.clone())? {
                 return Ok(None); // lane head is in backoff — wait for it
             }
         }

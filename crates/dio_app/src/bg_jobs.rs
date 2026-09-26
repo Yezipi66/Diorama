@@ -138,6 +138,9 @@ pub struct BgJobRunner {
     result_rx: Receiver<BgJobOutcome>,
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
     handles: Vec<JoinHandle<()>>,
+    /// Where the jobs live, so the chat loop can *ask* the state lane a question
+    /// without joining it. `None` when the queue could not be opened at all.
+    queue_path: Option<std::path::PathBuf>,
 }
 
 impl BgJobRunner {
@@ -170,6 +173,9 @@ impl BgJobRunner {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut handles = Vec::new();
         let mut any_lane = false;
+        // Kept for the read-only lane probe below; the lanes take ownership of
+        // their own handles to the same file.
+        let probe_path = queue_path.clone();
 
         // ⭐ State lane: strict temporal order — an "injure" must never be
         // applied after a later "heal". Faster poll (soft-real-time).
@@ -299,7 +305,35 @@ impl BgJobRunner {
             result_rx,
             stop_flag: stop,
             handles,
+            queue_path: Some(probe_path),
         }
+    }
+
+    /// Is the state lane parked on a job that is still inside its backoff?
+    ///
+    /// ⭐ The question the chat loop has to ask *before* it waits on its own
+    /// settlement. The state lane is `strict_order`: while the oldest job is
+    /// backing off, nothing behind it runs. So after one rate-limited round,
+    /// every later round's settlement is queued but unrunnable until that
+    /// backoff expires — and a barrier that waits for its own job would sit
+    /// silent for the whole outage, round after round, looking exactly like a
+    /// hung program.
+    ///
+    /// It is not a question about *this* job but about the lane in front of it,
+    /// which is why it needs a probe rather than a peek at the job: the caller
+    /// has no handle on the queue the lane thread owns.
+    ///
+    /// Failure answers `false` (assume the lane can run). That is the safe
+    /// direction: a probe that cannot read says nothing about whether the job
+    /// will run, and falling back to waiting preserves the old behaviour
+    /// rather than inventing a stall.
+    #[must_use]
+    pub fn state_lane_backed_off(&self) -> bool {
+        let Some(path) = self.queue_path.as_deref() else {
+            return false;
+        };
+        dio_bg_queue::recovery::probe_lane_head_in_backoff(path, dio_bg_queue::JobKind::StateLlm)
+            .unwrap_or(false)
     }
 
     /// Blocking recv with timeout. Returns `Err(Timeout)` if nothing arrives
@@ -353,6 +387,7 @@ impl BgJobRunner {
             result_rx: rx,
             stop_flag: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             handles: Vec::new(),
+            queue_path: None,
         }
     }
 }

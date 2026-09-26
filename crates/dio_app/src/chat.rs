@@ -2833,10 +2833,25 @@ where
                 // identity and apply it before the next Director decision. Write
                 // outcomes may continue asynchronously and are intentionally
                 // not part of this wait.
-                let outcome =
-                    runner.wait_for_job(&settlement_job, std::time::Duration::from_secs(300));
+                // ⭐ Wait only if the lane can actually run this job. The
+                // state lane is strict-order, so once an earlier settlement is
+                // inside its backoff, every later one is queued and unrunnable
+                // until that backoff expires. Blocking here for the full
+                // timeout would freeze the whole story for the length of the
+                // outage, every round, with no output — the user cannot tell a
+                // slow model from a hung program.
+                //
+                // The job is already durable and still ordered behind the head,
+                // so deferring loses nothing: it settles in turn once the head
+                // clears. What changes is only whether this round waits for it.
+                let deferred = runner.state_lane_backed_off();
+                let outcome: Option<Result<crate::bg_jobs::BgJobOutcome, _>> = if deferred {
+                    None
+                } else {
+                    Some(runner.wait_for_job(&settlement_job, std::time::Duration::from_secs(300)))
+                };
                 match outcome {
-                    Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. }) => {
+                    Some(Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. })) => {
                         let applied = crate::state_llm::apply_state_changes(
                             &mut kernel,
                             &mut repo,
@@ -2858,18 +2873,45 @@ where
                                 .map_err(io_failed)?;
                         }
                     }
-                    Ok(crate::bg_jobs::BgJobOutcome::StateTrouble { job_id, error }) => {
-                        // mark_failed already preserved this retryable job. Do
-                        // not let the conversation continue with stale state.
-                        return Err(AppError::Turn(format!(
-                            "state settlement {job_id} failed and remains retryable: {error}"
-                        )));
+                    // ⭐ A failed settlement is a delayed round, not a dead
+                    // story. `mark_failed` already kept the job with a backoff
+                    // deadline, so the queue owns the retry and the round is not
+                    // lost — killing the conversation here (7a21992) threw away
+                    // every turn already on disk over a rate limit, which is the
+                    // opposite of what the queue exists to prevent.
+                    Some(Ok(crate::bg_jobs::BgJobOutcome::StateTrouble { job_id, error })) => {
+                        writeln!(
+                            out,
+                            "…本轮世界状态结算失败（任务 {job_id} 已保留，将自动重试）：{error}"
+                        )
+                        .map_err(io_failed)?;
                     }
-                    Ok(_) => unreachable!("wait_for_job returned the submitted state job"),
-                    Err(e) => {
-                        return Err(AppError::Turn(format!(
-                            "state settlement {settlement_job} did not complete: {e}"
-                        )));
+                    Some(Ok(_)) => {
+                        unreachable!("wait_for_job returned a non-state outcome")
+                    }
+                    // A wait that ended without an answer is not a verdict on
+                    // the round — it is the lane being busy or the provider
+                    // being slow. The job is still on disk and still ordered, so
+                    // this is a delay, not a loss. Aborting here discarded the
+                    // entire session over a slow minute.
+                    Some(Err(e)) => {
+                        writeln!(
+                            out,
+                            "…本轮世界状态结算尚未完成（任务 {settlement_job} 仍在队列，将自动重试）：{e}"
+                        )
+                        .map_err(io_failed)?;
+                    }
+                    // Deferred before waiting: an earlier settlement is inside
+                    // its backoff, so this one is queued behind it and cannot run
+                    // yet. Say so — silence here is indistinguishable from a
+                    // hang — and move on. Nothing is dropped.
+                    None => {
+                        debug_assert!(deferred, "no outcome without a reason to skip the wait");
+                        writeln!(
+                            out,
+                            "…本轮世界状态结算已排队（任务 {settlement_job} 等待前序任务重试）"
+                        )
+                        .map_err(io_failed)?;
                     }
                 }
 
