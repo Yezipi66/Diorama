@@ -227,13 +227,30 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
     calls
 }
 
-/// Remove tool-call lines from a model message, leaving the prose.
+/// Remove tool-call syntax from a model message, leaving the prose.
 ///
 /// Used on the *final* reply so the character's recorded utterance never
 /// contains protocol. Non-tool lines, including lines that merely resemble
 /// the syntax, pass through untouched.
+///
+/// # Why this is not just "strip the JSON we taught"
+///
+/// Tools here are not a structured API — the request body carries no `tools`
+/// field, so the only thing the model has is the example in the prompt. It
+/// generates text and will answer in whatever tool dialect it was trained on.
+/// A model that prefers XML emits XML, and the JSON line-prefix matcher sees
+/// nothing: the protocol lands in the transcript as something the character
+/// supposedly said, and the write lane later extracts it as dialogue. That
+/// pollution then feeds every future turn.
+///
+/// The fix cannot be to teach dialect N+1, because there is no last one. So the
+/// scrubber is dialect-agnostic and *evidence*-based instead: a block is
+/// protocol only when it names a function this build actually has. Markup in a
+/// character's speech, and a block naming a tool that does not exist here, are
+/// both left alone — the character may legitimately talk about either.
 pub fn strip_tool_lines(text: &str) -> String {
-    text.lines()
+    let after_json = text
+        .lines()
         .filter(|line| {
             let trimmed = line.trim_start();
             // Only strip lines that actually PARSE as a call — a lookalike
@@ -246,7 +263,135 @@ pub fn strip_tool_lines(text: &str) -> String {
             true
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    strip_foreign_tool_protocol(&after_json, &default_known_tool_names())
+}
+
+/// Tool names this build actually exposes, for the foreign-dialect scrubber.
+///
+/// The one function that decides what counts as "a real tool" for protocol
+/// detection, kept next to the code that uses it. It is deliberately *not* the
+/// full spec list: the scrubber only needs the names, and coupling it to
+/// `chat_tools` (which already imports this module) would be a cycle. When a
+/// tool is added, its name goes here; a name missing from this list is treated
+/// as the character speaking, which fails safe — it leaves text alone rather
+/// than deleting a line of dialogue.
+fn default_known_tool_names() -> Vec<String> {
+    [
+        "perceive_nearby",
+        "observe_target",
+        "get_own_card",
+        "get_own_state",
+        "recall_memories",
+        "mark_for_memory",
+        "listen_to",
+        "set_own_state",
+        "set_own_relationship",
+        "set_own_emotional_state",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
+}
+
+/// Remove tool-call syntax written in a dialect other than ours.
+///
+/// A model that was trained on some other protocol (OpenAI-style `<tool_call>`,
+/// Hermes/function-calling `<tool_call><function=NAME>`, …) will emit that
+/// protocol when shown only an example of ours. Because this loop carries no
+/// `tools` field, the prompt example is the *entire* contract the model has,
+/// so it falls back on whatever dialect it knows best. Our JSON matcher sees
+/// nothing in those, and the raw protocol is recorded as the character's line
+/// and later extracted as dialogue — a self-sustaining corruption.
+///
+/// A block counts as protocol only on evidence: it must name a function in
+/// `known`. Markup in prose, and a block naming a tool this build does not
+/// have, are both speech and are left untouched.
+/// Drop the invisible characters a model may slip into a tag.
+///
+/// U+200B (zero-width space) is the one that actually showed up inside
+/// `<tool_call>`, but the whole zero-width family plus the BOM and the
+/// directional marks go: none of them carry meaning in a protocol tag, and each
+/// one is a way for a dialect to slip past a matcher that wanted it.
+fn strip_invisible(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+                    | '\u{feff}' | '\u{00ad}'
+            )
+        })
+        .collect()
+}
+
+fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let clean = strip_invisible(lines[i]);
+        let opens = is_protocol_open(&clean);
+
+        if !opens {
+            out.push(lines[i]);
+            i += 1;
+            continue;
+        }
+
+        // Collect the whole block: opener, body, closer. The tool name in
+        // function-call dialects is on an inner line, so the decision cannot be
+        // made until the block is read whole.
+        //
+        // Depth, not "first close": these dialects nest (`<tool_call>` wrapping
+        // `<function>`), and stopping at the inner `</function>` leaves the outer
+        // `</tool_call>` behind as a stray tag in the character's line — the
+        // exact leak this is here to prevent, just one tag smaller.
+        let start = i;
+        let mut depth = 0i32;
+        let mut j = i;
+        let mut saw_close = false;
+        while j < lines.len() {
+            let c = strip_invisible(lines[j]);
+            depth += i32::from(is_protocol_open(&c)) - i32::from(is_protocol_close(&c));
+            if depth <= 0 && j > start {
+                saw_close = true;
+                break;
+            }
+            j += 1;
+        }
+        // Unterminated block: swallow to end of text. A truncated tool call is
+        // still a tool call, and leaving its tail behind is how a half-emitted
+        // argument block becomes a paragraph of nonsense in the transcript.
+        let end = if saw_close { j + 1 } else { lines.len() };
+
+        let block: String = lines[start..end]
+            .iter()
+            .map(|l| strip_invisible(l))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let names_known_tool = known.iter().any(|name| block.contains(name.as_str()));
+
+        if names_known_tool {
+            // Drop the block; the character never said it.
+        } else {
+            // No known tool named: this is the character speaking about markup
+            // or a tool we do not have. Keep it verbatim.
+            out.extend_from_slice(&lines[start..end]);
+        }
+        i = end;
+    }
+
+    out.join("\n")
+}
+
+fn is_protocol_open(line: &str) -> bool {
+    line.contains("<tool_call") || line.contains("<function")
+}
+
+fn is_protocol_close(line: &str) -> bool {
+    line.contains("</tool_call") || line.contains("</function")
 }
 
 /// Render the tools section that gets appended to a prompt.
@@ -355,6 +500,64 @@ mod tests {
         assert!(
             parse_tool_calls(text).is_empty(),
             "line must START with the JSON"
+        );
+    }
+
+    /// A model trained on some other tool protocol will emit *that* protocol
+    /// when we only show it an example of ours. The dialects are endless, so
+    /// this cannot be fixed by teaching a second one — the reply must be
+    /// scrubbed of tool syntax in any dialect before it is recorded as speech.
+    ///
+    /// Observed in a real run: the reply carried an XML-ish tool call
+    /// (`<tool_call><function=perceive_nearby>…`) straight into the
+    /// transcript, where it became a turn the character supposedly said and
+    /// was then extracted into memory as dialogue. Once written, that
+    /// pollution is self-sustaining, so the cost of missing a dialect is
+    /// permanent.
+    #[test]
+    fn a_foreign_tool_dialect_is_scrubbed_from_the_reply() {
+        let text =
+            "我四下看了看。\n<tool_call>\n<function=perceive_nearby>\n</function>\n</tool_call>";
+        let cleaned = strip_tool_lines(text);
+        assert!(
+            !cleaned.contains("tool_call") && !cleaned.contains("function="),
+            "tool protocol reached the character\'s speech: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("我四下看了看。"),
+            "prose was lost: {cleaned}"
+        );
+    }
+
+    /// Scrubbing must not eat the character\'s own words.
+    ///
+    /// The risk in a dialect-agnostic scrubber is over-reach: a model that
+    /// *talks about* markup, or a character reading a letter that contains
+    /// angle brackets, must keep its line. Only a block that actually names a
+    /// tool is protocol.
+    #[test]
+    fn markup_in_prose_is_not_scrubbed() {
+        let text = "（他念着信上的字）<信件>父亲大人安好</信件>";
+        assert_eq!(
+            strip_tool_lines(text),
+            text,
+            "a character quoting markup is speaking, not calling a tool"
+        );
+    }
+
+    /// Angle brackets alone are not enough to condemn a block.
+    ///
+    /// This is the line between the two tests above: the dialect is only
+    /// protocol when it names something the system actually has. A block whose
+    /// function name is not a known tool is a character talking about a tool
+    /// that does not exist here.
+    #[test]
+    fn a_block_naming_an_unknown_function_is_kept_as_prose() {
+        let text = "（她低声）<function=send_email>寄给远方</function>";
+        assert_eq!(
+            strip_tool_lines(text),
+            text,
+            "we have no send_email; that is the character speaking"
         );
     }
 

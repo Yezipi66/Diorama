@@ -178,10 +178,10 @@ impl Queue {
 
         // Head-of-line guard: if the oldest job of this lane is pending but
         // NOT ready (in backoff), the lane waits for it — return None.
-        if let Some((kind, true)) = lane.as_ref().filter(|(_, strict)| *strict) {
-            if self.lane_head_in_backoff(kind.clone())? {
-                return Ok(None); // lane head is in backoff — wait for it
-            }
+        if let Some((kind, true)) = lane.as_ref().filter(|(_, strict)| *strict)
+            && self.lane_head_in_backoff(kind.clone())?
+        {
+            return Ok(None); // lane head is in backoff — wait for it
         }
 
         let kind_filter = lane.map(|(kind, _strict)| kind.to_string());
