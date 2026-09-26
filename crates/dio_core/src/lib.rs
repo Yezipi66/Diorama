@@ -177,13 +177,13 @@ pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;
 pub use scope::{
     CharacterState, ColdStartMaterial, ColdStartProjection, ColdStartSource, ConversationTurn,
-    CurrentUserInput, DirectedRelationship, StateField, StateFieldKind, StateReadPolicy,
-    TurnSpeaker, DIRECTED_BY_OWNER,
+    CurrentUserInput, DirectedRelationship, EvolvedField, StateField, StateFieldKind,
+    StateReadPolicy, TurnSpeaker, DIRECTED_BY_OWNER,
 };
 pub use session::{
     AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId,
-    CharacterIdError, ColdStartFacts, ContinuousRecordingState, FailureReason, IdSource,
-    InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime, OutputAttemptId,
+    CharacterIdError, ColdStartFacts, ContinuousRecordingState, EvolvedInterior, FailureReason,
+    IdSource, InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime, OutputAttemptId,
     OutputOutcome, OutputState, SequentialIds, SessionError, SessionId, SessionKernel,
     SessionPhase, SessionResult, SessionSnapshot,
 };

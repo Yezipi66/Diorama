@@ -40,9 +40,9 @@ pub mod recording;
 
 use std::collections::BTreeMap;
 
-use crate::scope::{CharacterState, DirectedRelationship};
+use crate::scope::{CharacterState, DirectedRelationship, EvolvedField};
 
-pub use binding::{CharacterBinding, ColdStartFacts};
+pub use binding::{CharacterBinding, ColdStartFacts, EvolvedInterior};
 pub use branch::{BranchProvenance, SessionSnapshot};
 pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
 pub use ids::{
@@ -500,32 +500,95 @@ impl SessionKernel {
         let mut state = CharacterState::new(binding.health, Some(binding.position.clone()));
         state.relationships = binding.relationships.clone();
         state.emotional_state = binding.emotional_state.clone();
+        if let Some(evolved) = &binding.evolved {
+            for field in EvolvedField::ROSTER {
+                field.apply(&mut state, evolved.get(field).to_vec());
+            }
+        }
         Ok(state)
     }
 
-    /// This character's state with `card`'s identity and interior fields
-    /// projected into it.
+    /// This character's state with the four card-only identity fields filled in.
     ///
-    /// ⭐ debt-2 phase 2. The kernel deliberately holds no card — it is the
-    /// live source for world facts and for what the character has said about
-    /// itself, and nothing else — so the card half of the projection has to be
-    /// supplied by a caller that has one. That is what this constructor is for:
-    /// one call site, so the two halves of a state are assembled the same way
-    /// everywhere.
+    /// ⭐ Replaces the old `character_state_projected`, which re-projected all
+    /// seven card fields on every call and therefore guaranteed that the
+    /// divergence comparison was a copy against its own source. The three
+    /// [`EvolvedField`]s are **not** touched: they are the state's own values,
+    /// baselined once at bind time and written since only by the character's own
+    /// Chat LLM or by a card revision re-basing the field that changed.
     ///
-    /// The card is whatever the caller is holding, and callers that can see the
+    /// The card is whatever the caller is holding; callers that can see the
     /// revision chain read its head first
-    /// ([`crate::card_revision::current_card`]). A state projected from the
-    /// authored file would compare the character against a baseline it has
-    /// already moved past.
-    pub fn character_state_projected(
+    /// ([`crate::card_revision::current_card`]).
+    pub fn character_state_with_identity(
         &self,
         character: &CharacterId,
         card: &crate::character_card::CharacterCard,
     ) -> SessionResult<CharacterState> {
         let mut state = self.character_state(character)?;
-        state.apply_card_projection(card);
+        state.apply_card_identity(card);
         Ok(state)
+    }
+
+    /// Baseline this character's evolvable interior fields from `card`.
+    ///
+    /// Returns whether it wrote. It writes **once**: a binding that already has
+    /// an [`EvolvedInterior`] is left alone, because re-seeding would restore
+    /// the card's values over a character that has already moved, zeroing a
+    /// divergence streak for a reason that has nothing to do with the
+    /// character. A restart therefore resumes the state the character was in
+    /// rather than starting it over.
+    pub fn initialize_evolved(
+        &mut self,
+        character: &CharacterId,
+        card: &crate::character_card::CharacterCard,
+    ) -> SessionResult<bool> {
+        let binding = self.binding_mut(character)?;
+        if binding.evolved.is_some() {
+            return Ok(false);
+        }
+        let mut evolved = binding::EvolvedInterior::default();
+        for field in EvolvedField::ROSTER {
+            evolved.set(field, field.value_in_card(card));
+        }
+        binding.evolved = Some(evolved);
+        Ok(true)
+    }
+
+    /// Record the owner's own current value for one evolvable field.
+    ///
+    /// Ownership is the signature's job rather than a checked parameter, exactly
+    /// as in [`Self::set_emotional_state`]: there is no way to pass "the other
+    /// one", and only the owner's own Chat LLM holds a `&mut SessionKernel` for
+    /// a character it speaks as. A State LLM, the Director and every other
+    /// character have no path in here.
+    pub fn set_evolved(
+        &mut self,
+        character: &CharacterId,
+        field: EvolvedField,
+        values: Vec<String>,
+    ) -> SessionResult<()> {
+        let values = values
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let binding = self.binding_mut(character)?;
+        binding
+            .evolved
+            .get_or_insert_with(binding::EvolvedInterior::default)
+            .set(field, values);
+        Ok(())
+    }
+
+    /// The owner's own current value for one evolvable field, if it has one.
+    #[must_use]
+    pub fn evolved(&self, character: &CharacterId, field: EvolvedField) -> Option<&[String]> {
+        self.binding(character)
+            .ok()?
+            .evolved
+            .as_ref()
+            .map(|e| e.get(field))
     }
 
     /// Record the owner's own emotional state.

@@ -108,6 +108,69 @@ pub struct CharacterBinding {
     /// whitespace-only row cannot masquerade as a recorded emotion.
     #[serde(default)]
     pub emotional_state: Option<String>,
+    /// ⭐ The owner's own current value for each evolvable interior field.
+    ///
+    /// `None` means "this character has no current value here", which is a
+    /// different fact from "has an empty one" and is the state every binding is
+    /// in before [`crate::session::SessionKernel::initialize_evolved`] has run.
+    /// The card supplies the baseline; after that these evolve on their own
+    /// through the owner's Chat LLM, and a card revision re-bases the one field
+    /// it changed.
+    #[serde(default)]
+    pub evolved: Option<EvolvedInterior>,
+}
+
+/// The three interior fields a character holds a current value for.
+///
+/// Grouped rather than three loose `Option<Vec<String>>`s so "has this
+/// character been baselined at all" is one question with one answer, instead of
+/// three fields that could be individually absent for no stated reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvolvedInterior {
+    /// Current personality, in the character's own terms.
+    #[serde(default)]
+    pub personality: Vec<String>,
+    /// Current principles.
+    #[serde(default)]
+    pub principles: Vec<String>,
+    /// Current long-term goals.
+    #[serde(default)]
+    pub long_term_goals: Vec<String>,
+}
+
+impl Default for EvolvedInterior {
+    /// Every field empty, which is the honest starting point: a character that
+    /// has not been baselined holds no value for anything, and pretending
+    /// otherwise would make "no current value" indistinguishable from "an empty
+    /// personality".
+    fn default() -> Self {
+        Self {
+            personality: Vec::new(),
+            principles: Vec::new(),
+            long_term_goals: Vec::new(),
+        }
+    }
+}
+
+impl EvolvedInterior {
+    /// This field's values.
+    #[must_use]
+    pub fn get(&self, field: crate::scope::EvolvedField) -> &[String] {
+        match field {
+            crate::scope::EvolvedField::Personality => &self.personality,
+            crate::scope::EvolvedField::Principles => &self.principles,
+            crate::scope::EvolvedField::LongTermGoals => &self.long_term_goals,
+        }
+    }
+
+    /// Write one field, leaving the other two alone.
+    pub fn set(&mut self, field: crate::scope::EvolvedField, values: Vec<String>) {
+        match field {
+            crate::scope::EvolvedField::Personality => self.personality = values,
+            crate::scope::EvolvedField::Principles => self.principles = values,
+            crate::scope::EvolvedField::LongTermGoals => self.long_term_goals = values,
+        }
+    }
 }
 
 /// The `#[serde(default)]` for [`CharacterBinding::cold_start_active`].
@@ -149,6 +212,7 @@ impl CharacterBinding {
             cold_start_turns: 0,
             cold_start_active: true,
             emotional_state: None,
+            evolved: None,
         }
     }
 

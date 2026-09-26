@@ -725,9 +725,10 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
         Ok(s) => s,
         Err(_) => return (false, "找不到你自己的状态".into()),
     };
-    // ⭐ The interior is projected from the character's *current* card, so an
-    // evolved character reads its evolved self. The roster card is the authored
-    // file; where a revision chain exists, its head is what is in force.
+    // ⭐ The interior is the character's **own** current value, not the card's:
+    // it has evolved since the bind-time baseline, and reading the card here
+    // would tell a character it had just become something it had not become.
+    // Only the four fields nothing else can write are filled in from the card.
     let card = ctx
         .roster
         .iter()
@@ -736,9 +737,9 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
     let state = match card {
         Some(card) => {
             let current = dio_core::card_revision::current_card(ctx.repo, ctx.self_id, card);
-            let mut projected = state;
-            projected.apply_card_projection(&current);
-            projected
+            let mut with_identity = state;
+            with_identity.apply_card_identity(&current);
+            with_identity
         }
         None => state,
     };

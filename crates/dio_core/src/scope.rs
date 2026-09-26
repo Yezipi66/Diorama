@@ -403,6 +403,113 @@ impl Default for CharacterState {
     }
 }
 
+/// One interior field the character may hold a *current* value for, as opposed
+/// to one only the card can fill in.
+///
+/// # Why this roster exists
+///
+/// `name`, `species`, `core_identity` and `role_anchors` are read from the card
+/// every time and never copied anywhere else, so comparing them against the
+/// card is a real comparison of a real (if stable) value. Personality, principles
+/// and long-term goals are different: a character can *become* a different
+/// person without any of this being a card edit, and until something other than
+/// the card could write them, the only honest comparison available was a copy
+/// against its own source.
+///
+/// So these three are a named roster rather than a convention: a fourth
+/// evolvable field added to a card without being added here would be a field
+/// with a baseline and no way to record a current value, which is the dead
+/// counter all over again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EvolvedField {
+    /// `core.core_personality`.
+    Personality,
+    /// `core.core_principles`.
+    Principles,
+    /// `core.long_term_goals`.
+    LongTermGoals,
+}
+
+impl EvolvedField {
+    /// Every evolvable field, in card-field order.
+    pub const ROSTER: [EvolvedField; 3] = [
+        EvolvedField::Personality,
+        EvolvedField::Principles,
+        EvolvedField::LongTermGoals,
+    ];
+
+    /// The divergence counter's key for this field.
+    ///
+    /// The same string [`crate::divergence::DivergenceField::as_key`] spells, so
+    /// a write here and a clear there are obviously the same row.
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            EvolvedField::Personality => "core_personality",
+            EvolvedField::Principles => "core_principles",
+            EvolvedField::LongTermGoals => "long_term_goals",
+        }
+    }
+
+    /// The card field path this field's baseline is read from.
+    #[must_use]
+    pub const fn card_path(self) -> &'static str {
+        match self {
+            EvolvedField::Personality => "core.core_personality",
+            EvolvedField::Principles => "core.core_principles",
+            EvolvedField::LongTermGoals => "core.long_term_goals",
+        }
+    }
+
+    /// The evolvable field a card path names, or `None` for a field that is not
+    /// one of these three.
+    ///
+    /// This is how a card revision finds out which state field to re-base, so it
+    /// is deliberately total over [`CARD_FIELD_PATHS`](crate::card_field) rather
+    /// than over the roster: the caller has a path from a diff, and a path that
+    /// is not evolvable is an ordinary answer.
+    #[must_use]
+    pub fn from_card_path(path: &str) -> Option<Self> {
+        Self::ROSTER.into_iter().find(|f| f.card_path() == path)
+    }
+
+    /// The evolvable field a divergence key names.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ROSTER.into_iter().find(|f| f.as_key() == key)
+    }
+
+    /// The card's declared value for this field, as the state would hold it at
+    /// bind time.
+    #[must_use]
+    pub fn value_in_card(self, card: &crate::character_card::CharacterCard) -> Vec<String> {
+        match self {
+            EvolvedField::Personality => card.core.core_personality.clone(),
+            EvolvedField::Principles => card.core.core_principles.clone(),
+            EvolvedField::LongTermGoals => card.core.long_term_goals.clone(),
+        }
+    }
+
+    /// Write this field's value into a state, leaving every other field alone.
+    pub fn apply(self, state: &mut CharacterState, values: Vec<String>) {
+        match self {
+            EvolvedField::Personality => state.personality = values,
+            EvolvedField::Principles => state.principles = values,
+            EvolvedField::LongTermGoals => state.long_term_goals = values,
+        }
+    }
+
+    /// This field's value in a state.
+    #[must_use]
+    pub fn value_in_state(self, state: &CharacterState) -> &[String] {
+        match self {
+            EvolvedField::Personality => &state.personality,
+            EvolvedField::Principles => &state.principles,
+            EvolvedField::LongTermGoals => &state.long_term_goals,
+        }
+    }
+}
+
 impl CharacterState {
     /// A state with a health and, optionally, a position.
     #[must_use]
@@ -444,7 +551,36 @@ impl CharacterState {
         self.long_term_goals = card.core.long_term_goals.clone();
     }
 
+    /// Project the four fields only the card can fill in.
+    ///
+    /// # Why this is not `apply_card_projection`
+    ///
+    /// `name`, `species`, `core_identity` and `role_anchors` have exactly one
+    /// writer — the card. Reading them from the card on every projection cannot
+    /// hide a divergence, because there is no second value for it to disagree
+    /// with. The three [`EvolvedField`]s are the opposite case and are
+    /// deliberately **not** touched here: a character that has become more
+    /// talkative must still read as more talkative after the next round, and a
+    /// per-round copy of the card is exactly what made the divergence counters
+    /// mathematically incapable of firing.
+    ///
+    /// An empty card field projects as empty, never as a synthesized value: a
+    /// blank list is a real (if odd) authored value, and inventing one would be
+    /// a baseline the card never stated.
+    pub fn apply_card_identity(&mut self, card: &crate::character_card::CharacterCard) {
+        self.name = Some(card.core.name.clone());
+        self.species = Some(card.core.species.clone());
+        self.core_identity = Some(card.core.core_identity.clone());
+        self.role_anchors = card.core.role_anchors.clone();
+    }
+
     /// A state with this card's identity and interior fields already projected.
+    ///
+    /// This is the **bind-time baseline** constructor, and it is the only place
+    /// the three [`EvolvedField`]s are filled from a card. Calling it again
+    /// later is not a refresh: use [`CharacterState::apply_card_identity`] for
+    /// the card-only fields and write the evolved fields through whoever owns
+    /// them.
     #[must_use]
     pub fn projected_from_card(card: &crate::character_card::CharacterCard) -> Self {
         let mut state = Self::default();

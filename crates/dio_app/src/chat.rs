@@ -1242,6 +1242,19 @@ where
                 )))
             }
         }
+        // ⭐ Baseline the evolvable interior from the card, exactly once.
+        //
+        // This is the only place a card's values are copied into the state.
+        // Everything after it — the character's own `set_own_*` writes, and the
+        // re-base a card revision performs — is a real change to a real value.
+        // Re-projecting per round instead is what made the divergence counters
+        // incapable of ever reading anything but zero.
+        let current = dio_core::card_revision::current_card(&repo, id, card);
+        if let Err(e) = kernel.initialize_evolved(id, &current) {
+            return Err(AppError::Turn(format!(
+                "cannot baseline the interior of {id}: {e}"
+            )));
+        }
         // ⭐ feat/llm-tools Phase 1: persist the bound state so the write
         // lane's perspective filter (visible_turns) has a position to filter
         // with. Without this row the filter fails open and every character
@@ -2949,7 +2962,13 @@ where
                     // observation compares the new value against the new
                     // baseline and matches.
                     let current = dio_core::card_revision::current_card(&repo, id, card);
-                    let Ok(state) = kernel.character_state_projected(id, &current) else {
+                    // ⭐ The card-aware read fills in only the four fields
+                    // nothing else can write. The three evolvable fields come
+                    // from the state, which is what makes this comparison
+                    // falsifiable: re-projecting them from the card here is
+                    // what made every counter in this loop a mathematical
+                    // certainty rather than an observation.
+                    let Ok(state) = kernel.character_state_with_identity(id, &current) else {
                         continue;
                     };
                     match crate::divergence::observe_divergence(
