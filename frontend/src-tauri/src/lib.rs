@@ -1030,9 +1030,21 @@ fn rollback_card_version(
     let character = dio_core::session::CharacterId::new(character_id.clone());
     let recorded_at =
         dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    let revision =
-        dio_app::card_apply::rollback(&repo, &character, target_version, &reason, recorded_at)
-            .map_err(|e| format!("Rollback refused: {}", e))?;
+    let session = dio_core::session::SessionId::new(session_for(&state)?);
+    // ⭐ Through `commit_card_change`: a rollback is a card write like any other,
+    // and the state and the divergence counters were both measured against the
+    // version it just replaced.
+    let revision = dio_app::card_apply::commit_card_change(
+        &repo,
+        &session,
+        &character,
+        || {
+            Ok(
+                dio_app::card_apply::rollback(&repo, &character, target_version, &reason, recorded_at)?,
+            )
+        },
+    )
+    .map_err(|e| format!("Rollback refused: {}", e))?;
     Ok(format!(
         "{} 已回退到 v{} 的内容（新版本 v{}）: {}",
         character_id, target_version, revision.version, revision.reason
@@ -1096,9 +1108,16 @@ fn edit_card_field(
     let character = dio_core::session::CharacterId::new(character_id);
     let recorded_at =
         dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    let edit =
-        dio_app::card_apply::apply_manual_edit(&repo, &character, &field, &value, recorded_at)
-            .map_err(|e| format!("编辑被拒绝: {}", e))?;
+    let session = dio_core::session::SessionId::new(session_for(&state)?);
+    // ⭐ Through `commit_card_change`: the edited field's new value becomes both
+    // the state's value and the baseline its divergence streak is counted
+    // against, so a hand edit and an evaluation leave the same shape behind.
+    let edit = dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
+        Ok(
+            dio_app::card_apply::apply_manual_edit(&repo, &character, &field, &value, recorded_at)?,
+        )
+    })
+    .map_err(|e| format!("编辑被拒绝: {}", e))?;
     Ok(CardEditResult {
         version: edit.revision.version,
         content_hash: edit.revision.content_hash.clone(),

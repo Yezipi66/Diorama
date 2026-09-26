@@ -107,7 +107,7 @@ impl Fixture {
         let hall = CharacterPosition::new("长安", "酒馆", "大厅");
         for id in [painter.clone(), healer.clone(), scribe.clone()] {
             kernel
-                .bind_character(id, LifecycleMode::Manual, hall.clone())
+                .bind_character(id.clone(), LifecycleMode::Manual, hall.clone())
                 .expect("bind");
         }
 
@@ -131,6 +131,16 @@ impl Fixture {
                 HealthStatus::Normal,
             ),
         ];
+        // ⭐ Baseline the evolvable interior, as `chat.rs` does at bind. A
+        // character whose interior was never baselined holds no value for
+        // personality, principles or goals, and `get_own_state` would then
+        // report a personality with no content — which is the correct answer to
+        // "nobody has ever recorded one" and the wrong one for a bound
+        // character.
+        for (id, card, ..) in &roster {
+            kernel.initialize_evolved(id, card).expect("baseline");
+        }
+
         Self {
             _dir: dir,
             db,

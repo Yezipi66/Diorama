@@ -55,7 +55,10 @@ use dio_core::card_revision::{
     ApplyWarning, CardComparison, CardRevision, CardRevisionStore, HistoryError,
 };
 use dio_core::character_card::CharacterCard;
-use dio_core::session::CharacterId;
+use dio_core::divergence::DivergenceStore;
+use dio_core::scope::EvolvedField;
+use dio_core::session::{CharacterId, EvolvedInterior, SessionId};
+use dio_store::SqliteCharacterMemoryRepository;
 
 use crate::long_term::{is_identity_field, is_relationship_field, LongTermEvaluation};
 
@@ -522,6 +525,223 @@ pub fn compare<S: CardRevisionStore + ?Sized>(
     to: u64,
 ) -> Result<CardComparison, HistoryError> {
     compare_versions(&history(store, character)?, character, from, to)
+}
+
+/// A store a card change can be committed through.
+///
+/// The version chain and the two things a new version invalidates — the state's
+/// copy of the changed field, and that field's divergence streak — live in
+/// different tables but are written by the same event. Naming them as one
+/// bound is what lets [`commit_card_change`] be a single function rather than a
+/// convention every caller has to remember.
+pub trait CardChangeStore: CardRevisionStore + DivergenceStore {
+    /// Read this character's stored interior, if it has one.
+    fn load_interior(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+    ) -> Result<Option<EvolvedInterior>, String>;
+
+    /// Write this character's whole interior.
+    fn save_interior(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+        interior: &EvolvedInterior,
+    ) -> Result<(), String>;
+}
+
+/// Commit one card change, and re-base everything a new version invalidates.
+///
+/// # Why this is the only way to write a card
+///
+/// A card version is not just a new value. It is a new **baseline**, and two
+/// things were measured against the old one: the state's own copy of the field,
+/// and the divergence streak counting how long the character had disagreed with
+/// it. Both are wrong the moment the version lands — the state would report a
+/// personality the card no longer declares, and the counter would keep counting
+/// a disagreement that has just been resolved by the very mechanism that asked
+/// the question.
+///
+/// So the re-base cannot live in any one caller. There are three now
+/// ([`apply_evaluation`], [`apply_manual_edit`], [`rollback`]) and a fourth is a
+/// matter of time; a re-base attached to each is three chances to forget it and
+/// a fourth author who will not read the other three. Here there is one place,
+/// and a caller that forgets simply does not get a re-base because it did not
+/// come through here — which is the failure a test can see.
+///
+/// `write` produces and persists the version, and returns it alongside whatever
+/// else the caller needs — an [`AppliedEvaluation`]'s refusal list, a
+/// [`ManualEdit`]'s warnings. Handing the version in rather than the claim
+/// matters for [`rollback`], whose version is planned and inserted inside the
+/// store's own transaction and so cannot be built out here; what every entry has
+/// in common is the step that follows it, and that is what this function owns.
+///
+/// Returning the caller's own value rather than the revision is what keeps the
+/// entry points readable: each one still returns what it always returned, and
+/// none of them has to re-derive a result it already had.
+///
+/// # What it does, in order
+///
+/// 1. Runs `write`. A refusal propagates and **nothing** is re-based — a claim
+///    that did not become a version changed no baseline, and re-basing anyway
+///    would zero a live streak for a change that never happened.
+/// 2. For each field the new version changed: copies the card's new value into
+///    the stored interior, and clears that field's divergence streak.
+/// 3. Persists the interior and the counters.
+///
+/// The clear is keyed on **the card field that changed**, not on "does this
+/// field have a state copy". `core.core_identity` has no state copy — nothing
+/// outside the card can write it — but it does have a streak, and that streak
+/// was measured against a value nothing will ever produce again. Leaving it
+/// running would mean an operator's edit to a character's identity kept the
+/// long-term evaluator asking about it forever.
+///
+/// # Errors
+///
+/// Whatever `write` returned, unchanged. A store that refuses the re-base
+/// reports through [`CardChangeError::Rebase`], which is deliberately *not* a
+/// rollback: the version is already written and re-writing history to undo a
+/// bookkeeping failure would lose a real change to fix a stale counter.
+pub fn commit_card_change<S, W, T>(
+    store: &S,
+    session: &SessionId,
+    character: &CharacterId,
+    write: W,
+) -> Result<T, CardChangeError>
+where
+    S: CardChangeStore + ?Sized,
+    W: FnOnce() -> Result<(T, CardRevision), CardApplyError>,
+{
+    let (value, revision) = write()?;
+    rebase_after_revision(store, session, character, &revision)?;
+    Ok(value)
+}
+
+/// The version a character is currently on, for a caller that has nothing to
+/// re-base against.
+///
+/// A batch that changed nothing is not an error — "this drift is not a change to
+/// the card" is a conclusion, and the job's job is done either way. The re-base
+/// is then a no-op against the head that is already in force.
+pub fn head_revision<S: CardRevisionStore + ?Sized>(
+    store: &S,
+    character: &CharacterId,
+) -> Result<CardRevision, HistoryError> {
+    head_of(store, character)
+}
+
+/// Everything a card write can fail with, past the version itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardChangeError {
+    /// The change did not become a version. Nothing was re-based.
+    Apply(CardApplyError),
+    /// The version landed but the re-base did not.
+    Rebase {
+        /// What the store said.
+        message: String,
+    },
+}
+
+impl From<CardApplyError> for CardChangeError {
+    fn from(e: CardApplyError) -> Self {
+        Self::Apply(e)
+    }
+}
+
+impl std::fmt::Display for CardChangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Apply(e) => write!(f, "{e}"),
+            Self::Rebase { message } => write!(
+                f,
+                "the card changed but the state and counters did not follow: {message}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CardChangeError {}
+
+/// Copy a new version's values into the state and clear the streaks it ends.
+///
+/// The one place this happens. Kept separate from [`commit_card_change`] only
+/// so the closure can be generic; nothing else calls it.
+fn rebase_after_revision<S: CardChangeStore + ?Sized>(
+    store: &S,
+    session: &SessionId,
+    character: &CharacterId,
+    revision: &CardRevision,
+) -> Result<(), CardChangeError> {
+    let mut interior = store
+        .load_interior(session, character)
+        .map_err(|message| CardChangeError::Rebase { message })?
+        .unwrap_or_default();
+
+    for change in &revision.diff {
+        if let Some(field) = EvolvedField::from_card_path(&change.field) {
+            interior.set(field, field.value_in_card(&revision.card));
+        }
+        // Every changed field, whether or not it has a state copy. See
+        // `commit_card_change`'s note on `core.core_identity`.
+        //
+        // ⭐ The row is **deleted**, not written as zero. `DivergenceCounter`
+        // drops a cleared field from its entries and `persist` only writes live
+        // entries, so re-persisting a cleared counter would leave the old number
+        // on disk untouched and the streak would resume at its old value on the
+        // next observation. Deleting says the honest thing — this field has no
+        // streak, and the next divergence starts counting from one.
+        if let Some(key) = divergence_key_of(&change.field) {
+            store
+                .delete_divergence_count(session, character, key)
+                .map_err(|message| CardChangeError::Rebase { message })?;
+        }
+    }
+
+    store
+        .save_interior(session, character, &interior)
+        .map_err(|message| CardChangeError::Rebase { message })?;
+    Ok(())
+}
+
+/// The divergence counter key a card field path is counted under, or `None` for
+/// a field the counter never observes.
+///
+/// Asked of the **path** rather than of [`EvolvedField`] on purpose: the fields
+/// the counter watches are a superset of the fields the state can hold, and
+/// conflating the two is what would leave an identity edit's streak running.
+fn divergence_key_of(card_path: &str) -> Option<&'static str> {
+    if let Some(field) = EvolvedField::from_card_path(card_path) {
+        return Some(field.as_key());
+    }
+    match card_path {
+        "core.core_identity" => Some("core_identity"),
+        "core.role_anchors" => Some("role_anchors"),
+        "adaptive.default_relationship_state" => Some("relationship_state"),
+        "adaptive.default_emotional_state" => Some("emotional_state"),
+        _ => None,
+    }
+}
+
+impl CardChangeStore for SqliteCharacterMemoryRepository {
+    fn load_interior(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+    ) -> Result<Option<EvolvedInterior>, String> {
+        self.load_evolved_interior(session, character)
+            .map_err(|e| e.to_string())
+    }
+
+    fn save_interior(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+        interior: &EvolvedInterior,
+    ) -> Result<(), String> {
+        self.save_evolved_interior(session, character, interior)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// What a person's edit of one card field produced.

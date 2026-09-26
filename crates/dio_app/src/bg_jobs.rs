@@ -882,7 +882,34 @@ fn apply_long_term(
         );
         return None;
     }
-    match crate::card_apply::apply_evaluation(repo, evaluation, recorded_at) {
+    // ⭐ Through `commit_card_change`, not `apply_evaluation` directly. The
+    // evaluation decided the card was out of date; the version it produces is a
+    // new baseline, and the state's copy of the changed field plus that field's
+    // divergence streak both have to follow it. The streak in particular is the
+    // counter this whole job was scheduled by — routing around the re-base
+    // would let it re-fire on every subsequent round for a field that has just
+    // been agreed with.
+    match crate::card_apply::commit_card_change(
+        repo,
+        &evaluation.session,
+        &evaluation.character,
+        || {
+            crate::card_apply::apply_evaluation(repo, evaluation, recorded_at).and_then(|outcome| {
+                // A batch that changed nothing has no version, and so nothing
+                // to re-base against. The closure still has to answer, and the
+                // answer is the head that is already in force — re-basing to
+                // it is a no-op, which is exactly right.
+                let revision = outcome
+                    .revision
+                    .clone()
+                    .or_else(|| crate::card_apply::head_revision(repo, &evaluation.character).ok())
+                    .ok_or(dio_core::card_revision::HistoryError::UnknownCharacter {
+                        character: evaluation.character.clone(),
+                    })?;
+                Ok((outcome, revision))
+            })
+        },
+    ) {
         Ok(outcome) => {
             if !outcome.refused.is_empty() {
                 for refused in &outcome.refused {
@@ -895,10 +922,18 @@ fn apply_long_term(
             }
             crate::card_apply::AppliedSummary::of(&outcome).map(Box::new)
         }
-        Err(e) => {
+        Err(crate::card_apply::CardChangeError::Apply(e)) => {
             eprintln!(
                 "⚠ 应用长期评估失败，卡片未变: {e} / \
                  could not apply the long-term evaluation; the card did not move: {e}"
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "⚠ 长期评估已写入新版本，但状态与计数器未跟随: {e} / \
+                 the evaluation wrote a new card version but the state and the \
+                 counters did not follow it: {e}"
             );
             None
         }
