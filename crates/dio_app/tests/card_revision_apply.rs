@@ -122,14 +122,23 @@ fn write_card(dir: &Path, card: &CharacterCard) {
     .expect("card written");
 }
 
+/// ⭐ The trigger names `core_personality`, because that is the field this
+/// file's card declares mutable and every candidate it applies is about.
+///
+/// It used to say `relationship_state` while applying personality changes. The
+/// evaluation is scoped to the field that reached its threshold, so that
+/// combination is refused — correctly, and it means this fixture was only
+/// coherent while nothing checked. These tests are about the version chain, not
+/// about scope, so the trigger is stated as what they actually mean: a streak on
+/// the field they then write.
 fn request() -> LongTermEvaluationRequest {
     LongTermEvaluationRequest {
         session_id: "s1".to_string(),
         character: PAINTER.to_string(),
-        field: "relationship_state".to_string(),
+        field: "core_personality".to_string(),
         observations: 50,
         threshold: 50,
-        detail: "relationship_state 与角色卡基线不一致，已连续 50 轮。".to_string(),
+        detail: "core_personality 与角色卡基线不一致，已连续 50 轮。".to_string(),
     }
 }
 

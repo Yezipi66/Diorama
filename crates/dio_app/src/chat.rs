@@ -2708,17 +2708,26 @@ where
             // here after the reply is on disk — the same order, and for the same
             // reason, as the emotional state above. The owner is fixed by the
             // marker; nothing here can be aimed at another character's interior.
+            //
+            // ⭐ The durable write names the field the tool wrote, not the whole
+            // interior. `set_evolved` changed one column, and persisting all
+            // three would make this sentence the author of two fields it never
+            // mentioned — with their `updated_at` bumped, so an audit reader
+            // asking when a field last changed gets an answer this tool
+            // invented. The three fields have three separate tools precisely so
+            // that each has one writer; the save side has to keep that promise
+            // or the separation is only true in memory.
             for action in std::mem::take(&mut deferred_evolved) {
-                match kernel.set_evolved(&action.owner, action.field, action.values.clone()) {
+                let values = action.values.clone();
+                match kernel.set_evolved(&action.owner, action.field, values.clone()) {
                     Ok(()) => {
-                        if let Some(interior) = kernel.evolved_interior(&action.owner) {
-                            if let Err(e) = repo.save_evolved_interior(
-                                &resolved.session,
-                                &action.owner,
-                                &interior,
-                            ) {
-                                writeln!(out, "（性格未持久化：{e}）").map_err(io_failed)?;
-                            }
+                        if let Err(e) = repo.save_evolved_field(
+                            &resolved.session,
+                            &action.owner,
+                            action.field,
+                            &values,
+                        ) {
+                            writeln!(out, "（性格未持久化：{e}）").map_err(io_failed)?;
                         }
                     }
                     Err(e) => {

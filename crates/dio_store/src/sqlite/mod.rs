@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use dio_core::memory::MemoryError;
+use dio_core::scope::EvolvedField;
 use dio_core::session::EvolvedInterior;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -34,6 +35,22 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// so the write and the read cannot drift apart: a value written as one list and
 /// read as another would compare unequal to itself.
 const EVOLVED_LIST_SEPARATOR: &str = "; ";
+
+/// Render one evolvable interior list for storage.
+///
+/// Trimmed element-wise, blanks dropped, joined with the canonical separator —
+/// the same shape [`dio_core::card_field`] renders a card list with, so a value
+/// written here compares equal to the same value read off a card. A list of
+/// nothing but blanks renders as the empty string, which the reader turns back
+/// into "nobody wrote this".
+fn render_evolved_list(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(EVOLVED_LIST_SEPARATOR)
+}
 
 use crate::payload::{
     bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
@@ -489,14 +506,7 @@ impl SqliteCharacterMemoryRepository {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        let render = |values: &[String]| -> String {
-            values
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(EVOLVED_LIST_SEPARATOR)
-        };
+        let render = |values: &[String]| -> String { render_evolved_list(values) };
         conn.execute(
             "INSERT INTO character_states (session, character, evolved_personality, \
              evolved_principles, evolved_long_term_goals, updated_at) \
@@ -561,6 +571,114 @@ impl SqliteCharacterMemoryRepository {
             principles: split(principles),
             long_term_goals: split(goals),
         }))
+    }
+
+    /// Persist one character's own current value for **one** evolvable interior
+    /// field.
+    ///
+    /// ⭐ The narrow writer, and the one the chat loop uses. The three fields
+    /// have three separate tools and therefore three separate writers, and this
+    /// is the statement that keeps that true on the durable side:
+    /// `set_evolved` changes one field, so the statement's `DO UPDATE` names one
+    /// column.
+    ///
+    /// [`Self::save_evolved_interior`] writes all three, which means a write to
+    /// one field persists the current values of the other two as well — a write
+    /// whose author is none of the three tools, landing on two fields whose
+    /// timestamps move for a reason that has nothing to do with them. The values
+    /// usually match, so a value-only check cannot see it; the `updated_at` bump
+    /// is the observable half, and an audit reader asking "when did this field
+    /// last change?" is exactly who it misleads.
+    ///
+    /// Narrow for the same reason [`Self::save_emotional_state`] is: the
+    /// `DO UPDATE` names only the column it owns, so writing an interior field
+    /// can neither move a body nor re-arm a retired cold start. It also does not
+    /// name its neighbours in the `INSERT`, so a field nobody has written stays
+    /// absent rather than becoming a blank value — "nobody expressed this" and
+    /// "the last writer blanked it" are different facts that look identical in a
+    /// row.
+    ///
+    /// The list is joined with the same `"; "` separator
+    /// [`dio_core::card_field`] renders a card list with, so a value written here
+    /// and read back compares equal to the same value in a card.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error.
+    pub fn save_evolved_field(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        field: EvolvedField,
+        values: &[String],
+    ) -> Result<(), StoreError> {
+        use dio_core::scope::EvolvedField as F;
+        let (column, rendered) = match field {
+            F::Personality => ("evolved_personality", render_evolved_list(values)),
+            F::Principles => ("evolved_principles", render_evolved_list(values)),
+            F::LongTermGoals => ("evolved_long_term_goals", render_evolved_list(values)),
+        };
+        // The column is chosen from a closed enum, never from caller text, so it
+        // can be pasted into the statement rather than bound. A statement built
+        // from a parameter would be one refactor away from being injectable.
+        let sql = format!(
+            "INSERT INTO character_states (session, character, {column}, updated_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               {column} = excluded.{column}, \
+               updated_at = excluded.updated_at"
+        );
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            &sql,
+            params![session.as_str(), character.as_str(), rendered, now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The three evolvable columns exactly as the row holds them, untrimmed and
+    /// unparsed.
+    ///
+    /// ⭐ An inspection surface, not a loader. [`Self::load_evolved_interior`]
+    /// exists to answer "what does this character hold?", and it answers that
+    /// well — but it cannot answer "was this column written by the write I just
+    /// made, or did it happen to already hold this value?", because it returns
+    /// values and the question is about writes. A whole-interior write is
+    /// invisible in the values and obvious in the raw row, so the guarantee that
+    /// one field's write touches only its own column is only testable against
+    /// the raw row.
+    ///
+    /// Returns `(personality, principles, long_term_goals)`, each `""` when the
+    /// column has never been written.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error.
+    pub fn evolved_columns(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<(String, String, String), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.query_row(
+            "SELECT evolved_personality, evolved_principles, evolved_long_term_goals \
+             FROM character_states WHERE session = ?1 AND character = ?2",
+            params![session.as_str(), character.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?
+        .ok_or_else(|| {
+            StoreError::Sqlite(format!(
+                "character_states: {}/{character} has no row to inspect",
+                session.as_str()
+            ))
+        })
     }
 
     /// Read back one character's cold-start lifecycle runtime.

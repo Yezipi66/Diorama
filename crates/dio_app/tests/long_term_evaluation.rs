@@ -370,12 +370,47 @@ fn a_character_with_no_recorded_state_still_gathers() {
 // Mechanical validation
 // ---------------------------------------------------------------------------
 
+/// A context whose card declares `declaration` mutable and whose trigger fired
+/// on that same field.
+///
+/// ⭐ The two are tied together on purpose. A trigger names one field, and the
+/// evaluation is scoped to it: an interval for `core_personality` is evidence
+/// about `core_personality`. A fixture that triggered on one field and proposed
+/// candidates about another was only ever coherent because nothing checked, and
+/// it would have taught every test below it that scope does not exist.
 fn context_with_declaration(declaration: &str) -> LongTermContext {
+    context_for(declaration, declaration)
+}
+
+/// As [`context_with_declaration`], but with the trigger's field stated
+/// separately — for the tests whose point is that a field the trigger did *not*
+/// name is refused.
+fn context_for(declaration: &str, triggered: &str) -> LongTermContext {
     let f = Fixture::new();
     let mut card = f.card.clone();
     card.adaptive_interface.dynamic_field_declarations = vec![declaration.to_string()];
     write_card(&f.cards, &card);
-    long_term::gather_context(&f.repo(), &request(), &f.library()).expect("context")
+    let mut request = request();
+    request.field = divergence_key_of(triggered).to_string();
+    long_term::gather_context(&f.repo(), &request, &f.library()).expect("context")
+}
+
+/// The divergence counter's storage key for a card field path.
+///
+/// The inverse of the mapping the validator uses, written out here so the tests
+/// name fields the way the trigger does and the candidate the way the card does —
+/// which is the whole point of the scope check being tested at all.
+fn divergence_key_of(card_path: &str) -> &'static str {
+    match card_path {
+        "core.core_personality" => "core_personality",
+        "core.core_principles" => "core_principles",
+        "core.long_term_goals" => "long_term_goals",
+        "core.role_anchors" => "role_anchors",
+        "core.core_identity" => "core_identity",
+        "adaptive.default_relationship_state" => "relationship_state",
+        "adaptive.default_emotional_state" => "emotional_state",
+        other => panic!("no divergence key for {other}"),
+    }
 }
 
 /// The first rejection's rule, rendered.
@@ -452,7 +487,10 @@ fn a_relationship_candidate_is_rejected_because_the_state_llm_never_judges_one()
     // counter, so this is the boundary with the most pressure on it. The
     // evaluation is allowed to *read* relationships as evidence and is not
     // allowed to propose changing one.
-    let ctx = context_with_declaration("adaptive.default_relationship_state");
+    let ctx = context_for(
+        "adaptive.default_relationship_state",
+        "core.core_personality",
+    );
     let evaluation = long_term::validate(
         &ctx,
         &LongTermVerdict::Candidates {
@@ -538,6 +576,85 @@ fn a_candidate_aimed_at_another_character_is_rejected() {
         first_reason(&evaluation).contains(HEALER),
         "the reason must name the character it tried to touch: {}",
         first_reason(&evaluation)
+    );
+}
+
+/// ⭐ The evaluation is scoped to the field whose counter reached its threshold.
+///
+/// A trigger names one field. The interval it carries is that field's evidence,
+/// so a candidate about a *different* field is a conclusion drawn from an
+/// interval that never covered it — and if that other field's own counter has
+/// not moved, nothing will ever bring its own evaluation around to look at it.
+/// Accepting it would let one field's drift edit a second field's self-model
+/// with the first field's evidence.
+///
+/// The declaration check cannot catch this: a card that declares both fields
+/// mutable passes it happily, which is exactly the case worth testing.
+#[test]
+fn a_candidate_for_a_field_the_trigger_did_not_name_is_rejected() {
+    // Both fields declared mutable, so only the trigger's own scope can refuse
+    // the second one — the declaration check passes it happily.
+    let f = Fixture::new();
+    let mut card = f.card.clone();
+    card.adaptive_interface.dynamic_field_declarations = vec![
+        "core.core_personality".to_string(),
+        "core.core_principles".to_string(),
+    ];
+    write_card(&f.cards, &card);
+    let mut trigger = request();
+    trigger.field = "core_personality".to_string();
+    let ctx = long_term::gather_context(&f.repo(), &trigger, &f.library()).expect("context");
+
+    let evaluation = long_term::validate(
+        &ctx,
+        &LongTermVerdict::Candidates {
+            summary: "s".to_string(),
+            candidates: vec![candidate(
+                "core.core_principles",
+                "不欠人情",
+                "不欠人情; 敢赌命",
+            )],
+        },
+    );
+    assert!(
+        evaluation.accepted.is_empty(),
+        "a field that did not diverge cannot be rewritten on this interval's evidence"
+    );
+    assert_eq!(evaluation.rejected.len(), 1);
+    let reason = first_reason(&evaluation);
+    assert!(
+        reason.contains("core_principles") && reason.contains("core_personality"),
+        "the reason must name both fields so a reader can see which interval \
+         was in play: {reason}"
+    );
+}
+
+/// The scope check must not swallow the field the trigger *did* name: the same
+/// card, the same declaration, the same validator, one different field.
+#[test]
+fn the_field_the_trigger_did_name_is_still_accepted() {
+    let f = Fixture::new();
+    let mut card = f.card.clone();
+    card.adaptive_interface.dynamic_field_declarations = vec![
+        "core.core_personality".to_string(),
+        "core.core_principles".to_string(),
+    ];
+    write_card(&f.cards, &card);
+    let mut trigger = request();
+    trigger.field = "core_personality".to_string();
+    let ctx = long_term::gather_context(&f.repo(), &trigger, &f.library()).expect("context");
+
+    let evaluation = long_term::validate(
+        &ctx,
+        &LongTermVerdict::Candidates {
+            summary: "s".to_string(),
+            candidates: vec![candidate("core.core_personality", "寡言", "寡言; 记仇")],
+        },
+    );
+    assert_eq!(
+        evaluation.accepted.len(),
+        1,
+        "the divergent field's own candidate is legal"
     );
 }
 
@@ -891,16 +1008,39 @@ impl StateLlm for FailingStateLlm {
     }
 }
 
+/// The trigger most of this file's evaluations run under.
+///
+/// ⭐ On `core_personality`, because that is the field the fixture's card
+/// declares mutable and therefore the field its candidates are about. It used to
+/// trigger on `relationship_state` while proposing personality changes, which is
+/// a combination the scope check now (correctly) refuses — a fixture that only
+/// worked because nothing was checking would have taught every test below it
+/// that scope is not a rule. Tests that are genuinely about relationships ask
+/// for [`relationship_request`].
 fn request() -> LongTermEvaluationRequest {
     LongTermEvaluationRequest {
         session_id: "s1".to_string(),
         character: PAINTER.to_string(),
-        field: "relationship_state".to_string(),
+        field: "core_personality".to_string(),
         observations: 50,
         threshold: 50,
+        detail: "card baseline: 寡言 | current: 寡言; 记仇".to_string(),
+    }
+}
+
+/// A trigger on the field most likely to trip the counter in practice.
+///
+/// Kept as its own constructor because `relationship_state` is the field with
+/// the most pressure on it — it fires often, and it is the one field this module
+/// must never write — so the tests about that boundary should say so in the
+/// trigger rather than relying on a default.
+fn relationship_request() -> LongTermEvaluationRequest {
+    LongTermEvaluationRequest {
+        field: "relationship_state".to_string(),
         detail:
             "card baseline: 与所有人保持距离 | expressed: char_00000101→char_00000102: 过命交情"
                 .to_string(),
+        ..request()
     }
 }
 
@@ -910,8 +1050,8 @@ fn an_evaluation_built_by_the_consumer_keeps_the_trigger_as_its_provenance() {
     // streak that caused it, without re-deriving anything.
     let f = Fixture::new();
     seed(&f);
-    let ctx =
-        long_term::gather_context(&f.repo(), &request(), &f.library()).expect("context gathers");
+    let ctx = long_term::gather_context(&f.repo(), &relationship_request(), &f.library())
+        .expect("context gathers");
     let evaluation: LongTermEvaluation = long_term::validate(
         &ctx,
         &LongTermVerdict::Candidates {

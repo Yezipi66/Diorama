@@ -405,6 +405,21 @@ pub enum LockedField {
         /// The field it named.
         field: String,
     },
+    /// The field is declared mutable, but it is not the field this evaluation
+    /// was triggered for.
+    ///
+    /// ⭐ Distinct from [`Self::NotDeclared`] on purpose. "The card does not
+    /// allow this field to change" and "this field is allowed to change, but not
+    /// on *this* interval's evidence" are different facts, and the second one
+    /// has an obvious remedy — wait for that field's own counter — while the
+    /// first has none. A reader told only "not allowed" would go looking for a
+    /// declaration that is already there.
+    OutsideThisInterval {
+        /// The field the candidate named.
+        field: String,
+        /// The field the trigger named, whose interval this is.
+        triggered: String,
+    },
     /// The field is declared, but the card has no readable value for it, so
     /// there is nothing to compare a `before` against.
     NoReadableValue {
@@ -459,6 +474,11 @@ impl std::fmt::Display for LockedField {
                 f,
                 "{field} is not declared mutable by this card \
                  (adaptive_interface.dynamic_field_declarations)"
+            ),
+            Self::OutsideThisInterval { field, triggered } => write!(
+                f,
+                "{field} is not the field this evaluation was triggered for \
+                 ({triggered}); its own counter owes it an evaluation"
             ),
             Self::NoReadableValue { field } => write!(
                 f,
@@ -650,6 +670,25 @@ fn check(
             field: candidate.field.clone(),
         });
     }
+    // ⭐ Scope, after the declaration check so the more fundamental refusal
+    // still wins. A trigger carries one field's interval; a candidate about any
+    // other field is a conclusion drawn from evidence that never covered it, and
+    // if that field's own counter has not moved, nothing else will ever bring
+    // the evaluation around to look at it properly.
+    //
+    // The comparison is made in **card paths** (`core.core_principles`), not in
+    // storage keys (`core_principles`), because that is the vocabulary the
+    // candidate and the declaration share. The trigger's key is mapped through
+    // the same table the divergence roster uses, so a field that has no card
+    // path cannot match anything and is refused rather than silently allowed.
+    if let Some(triggered) = triggered_card_path(&context.request.field) {
+        if candidate.field != triggered {
+            return Err(LockedField::OutsideThisInterval {
+                field: candidate.field.clone(),
+                triggered: triggered.to_string(),
+            });
+        }
+    }
     let mut missing = Vec::new();
     if candidate.reason.trim().is_empty() {
         missing.push("reason");
@@ -689,6 +728,39 @@ pub use dio_core::card_field::{
     card_content_hash as card_version_of, card_field_value, declares_mutable, is_identity_field,
     is_relationship_field,
 };
+
+/// The card field path a divergence storage key stands for, or `None` when the
+/// key names a field the card has no path for.
+///
+/// ⭐ The bridge between the two vocabularies. A trigger speaks in storage keys
+/// (`core_principles`, because that is what the counter persists), and a
+/// candidate speaks in card paths (`core.core_principles`, because that is what
+/// `dynamic_field_declarations` and `card_field_value` speak). The scope check
+/// has to compare them, and it must compare them in the candidate's vocabulary
+/// so a mismatch is a real disagreement rather than a spelling difference.
+///
+/// `None` is the answer for a key with no card path — `core_identity` is
+/// observed by the counter but is identity, and a field that is not addressable
+/// on a card cannot be the target of a candidate. Returning `None` makes the
+/// scope check skip, and the identity check refuses it first anyway; the point
+/// is that an unmappable key must not be guessed at.
+fn triggered_card_path(key: &str) -> Option<&'static str> {
+    use dio_core::divergence::DivergenceField as D;
+    use dio_core::scope::EvolvedField;
+    Some(match D::from_key(key)? {
+        D::CoreIdentity => "core.core_identity",
+        D::RoleAnchors => "core.role_anchors",
+        D::RelationshipState => "adaptive.default_relationship_state",
+        D::EmotionalState => "adaptive.default_emotional_state",
+        D::CorePersonality => EvolvedField::Personality.card_path(),
+        D::CorePrinciples => EvolvedField::Principles.card_path(),
+        D::LongTermGoals => EvolvedField::LongTermGoals.card_path(),
+        // Never observed, so never a trigger's field. Answering rather than
+        // panicking keeps a widened roster from turning a bookkeeping gap into
+        // a crash mid-conversation.
+        D::Health | D::Position | D::ColdStart => return None,
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Gathering
