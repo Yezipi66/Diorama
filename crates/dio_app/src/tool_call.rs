@@ -438,6 +438,7 @@ fn default_known_tool_names() -> Vec<String> {
         "set_own_personality",
         "set_own_principles",
         "set_own_long_term_goals",
+        crate::self_write::WRITE_OWN_MEMORY,
     ]
     .iter()
     .map(|s| (*s).to_string())

@@ -656,6 +656,35 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         ToolSpec::with_params(
+            "write_own_memory",
+            "记下你自己刚经历的一件事（只有你能写，事后不可改；用角色 ID 指人，不要用名字）",
+            vec![
+                ParamSpec {
+                    name: "actor_id",
+                    description: "这件事里另一个角色的 ID（如 char_00000102）：用 ID 不用名字，\
+                                  因为名字会重复也会改，只有 ID 认得出是哪一个人"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "action",
+                    description: "他做了什么（有动作，不是性格、不是评价、不是心情）：\
+                                  例如「替我挡下了一箭」"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "outcome",
+                    description: "能看见或听见的结果（例如「箭擦着肩膀钉进木柱」），不要只写情绪"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
             "set_own_relationship",
             "记录你自己对某个角色的关系（只能写你自己的感觉；用你自己的话写，对方怎么想与你无关）",
             vec![
@@ -740,6 +769,7 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             (Some(target), Some(summary)) => set_own_relationship(ctx, target, summary),
             _ => (false, "缺少 target_id 或 summary 参数".into()),
         },
+        crate::self_write::WRITE_OWN_MEMORY => write_own_memory(ctx, call),
         other => (false, format!("未知工具：{other}")),
     }
 }
@@ -1357,6 +1387,123 @@ fn set_own_relationship(
     }
 }
 
+/// ⭐ Opening delimiter of the self-written-memory marker.
+///
+/// The same shape as the other self-owned markers, for the same reason: the
+/// write is an instruction to the engine and never transcript text. It is
+/// **not** written at dispatch time — the marker is what `chat.rs` intercepts,
+/// and the store write happens there, after the reply is on disk. A memory
+/// recorded for a reply that is then discarded would be a memory of something
+/// the user never saw.
+pub const SELF_MEMORY_MARKER_OPEN: &str = "[[DIO_SELF_MEMORY:";
+/// Closing delimiter of the self-written-memory marker.
+pub const SELF_MEMORY_MARKER_CLOSE: &str = "]]";
+
+/// A validated self-written memory the chat LLM raised about itself.
+///
+/// Carries the storage body rather than the fields it came from: the gate
+/// (`crate::self_write::audit`) has already decided the three parts are a real
+/// event, and re-deriving the sentence from them at the far end would give two
+/// places to disagree about what a body looks like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfMemoryWrite {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// The storage body, ids included.
+    pub body: String,
+}
+
+/// Render a self-written memory as the marker `chat.rs` intercepts.
+pub fn self_memory_marker(write: &SelfMemoryWrite) -> String {
+    format!(
+        "{SELF_MEMORY_MARKER_OPEN}{}{SELF_MEMORY_MARKER_CLOSE}",
+        serde_json::json!({ "body": write.body })
+    )
+}
+
+/// Parse an internal self-memory marker back into a write, bound to `self_id`.
+///
+/// `self_id` is the authority on who the owner is and the body has no owner
+/// field, so a marker cannot express another character's memory — the same rule
+/// the other four markers obey.
+///
+/// Returns `None` when the text is not a marker or the body is blank: an
+/// unparseable marker is never stored, because a memory is permanent and a
+/// half-read one is worse than none.
+pub fn parse_self_memory_marker(text: &str, self_id: &CharacterId) -> Option<SelfMemoryWrite> {
+    let start = text.find(SELF_MEMORY_MARKER_OPEN)? + SELF_MEMORY_MARKER_OPEN.len();
+    // rfind, as in every other marker: a body may itself contain "]]".
+    let end = start + text[start..].rfind(SELF_MEMORY_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let body = body.get("body")?.as_str()?.trim().to_owned();
+    if body.is_empty() {
+        return None;
+    }
+    Some(SelfMemoryWrite {
+        owner: self_id.clone(),
+        body,
+    })
+}
+
+/// Record one of the observer's own memories, as an internal action marker.
+///
+/// ⭐ The seventh self-owned tool and the first one that **writes a long-term
+/// memory**. Every other write tool records a fact about the character's
+/// present — health, mood, a feeling, a value — and all of them go through a
+/// marker `chat.rs` applies after the reply is on disk. This one is the same
+/// shape for a different reason: a memory is permanent, so it must not be
+/// written for a reply that gets thrown away.
+///
+/// Three gates, in the order they can be decided:
+///
+/// 1. **Mechanical repair first.** A truncated object, a stray comma, a
+///    single-quoted string is a container fault, and it is fixed here rather
+///    than refused — see [`crate::self_write::salvage_call`] for why refusing
+///    teaches the model the tool is unreliable.
+/// 2. **Then content.** [`crate::self_write::audit`] decides whether the three
+///    fields describe something that happened. A refusal here carries the
+///    reason, so the model knows which part to fix rather than being told
+///    "不合格" and repeating itself.
+/// 3. **Then ownership.** The owner is `ctx.self_id` and never a parameter, so
+///    a model cannot write into somebody else's memory.
+fn write_own_memory(ctx: &ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
+    let raw = crate::self_write::RawSelfWrite::from_args(&call.args);
+    // A model that fills in every field it sees may also hand a `target_id`; it
+    // is accepted only when it names the observer, exactly as the other self
+    // writers accept it, so a model is told plainly that it cannot aim here.
+    if let Some(target) = call.arg_str("target_id") {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                REFUSE_FOREIGN.replace("{self_id}", ctx.self_id.as_str()),
+            );
+        }
+    }
+    let known = |id: &str| {
+        ctx.roster.iter().any(|(id_, ..)| id_.as_str() == id) || id.trim() == ctx.self_id.as_str()
+    };
+    match crate::self_write::audit(&raw, ctx.self_id, &known) {
+        crate::self_write::AuditOutcome::Accepted(write) => (
+            true,
+            self_memory_marker(&SelfMemoryWrite {
+                owner: write.owner,
+                body: write.body,
+            }),
+        ),
+        crate::self_write::AuditOutcome::Repaired { write, note } => {
+            // ⭐ The repair is reported to the *model* alongside the success, so
+            // a model that keeps truncating its object can see that the write
+            // landed anyway and has no reason to think the tool is broken.
+            let ack = self_memory_marker(&SelfMemoryWrite {
+                owner: write.owner,
+                body: write.body,
+            });
+            (true, format!("{ack} {}", note.note()))
+        }
+        crate::self_write::AuditOutcome::Refused { message, .. } => (false, message),
+    }
+}
+
 /// ⭐ Phase 9: cross-scene perception attempt (CoC-style listen check).
 ///
 /// Preconditions:
@@ -1810,7 +1957,7 @@ mod tests {
         // counters for personality, principles and long-term goals able to read
         // anything at all: without a writer outside the card, the state's value
         // for those fields was a copy of the baseline it was compared against.
-        assert_eq!(specs.len(), 13);
+        assert_eq!(specs.len(), 14);
         for name in [
             "perceive_nearby",
             "observe_target",
@@ -1822,6 +1969,7 @@ mod tests {
             "set_own_state",
             "set_own_relationship",
             "set_own_emotional_state",
+            "write_own_memory",
             "set_own_personality",
             "set_own_principles",
             "set_own_long_term_goals",
