@@ -3044,6 +3044,14 @@ where
                 // half-finished round as a whole observation, and the streak
                 // would stop meaning "consecutive settled rounds".
                 //
+                // ⭐ **S1: one observation is one user turn.** This block sits
+                // outside the inner director loop, so it runs once per turn
+                // however many characters replied inside it — which is the unit
+                // the threshold counts. It was already per-turn rather than
+                // per-reply; what was wrong was the number (50) and the fact
+                // that it was larger than a session. Both are fixed in
+                // `DEFAULT_DIVERGENCE_THRESHOLD`.
+                //
                 // It runs per character, over the kernel's own state, and reads
                 // nothing but the roster. It decides only *when to look*: a
                 // fired trigger submits one `StateLongTerm` job and clears that

@@ -67,11 +67,29 @@ use crate::session::ids::{CharacterId, SessionId};
 /// long-term evaluation is triggered.
 ///
 /// A default, not a policy: it is a named value, overridable through
-/// [`DivergenceConfig::new`], and no call site reads it directly. Fifty
-/// consecutive rounds is chosen to be rare enough that a normal story never
-/// produces one, and frequent enough that a genuinely drifting character is
-/// looked at within a session rather than never.
-pub const DEFAULT_DIVERGENCE_THRESHOLD: u32 = 50;
+/// [`DivergenceConfig::new`], and no call site reads it directly.
+///
+/// # Why ten, and what one observation is
+///
+/// ⭐ **S1.** The unit is one **user turn** — one line the user typed, for which
+/// the round produced output — not one character reply. A four-character scene
+/// answers a single turn with four replies, so a per-reply counter reaches any
+/// threshold a quarter as fast and answers a different question: not "how long
+/// has this character been off its card?" but "how many times has it said
+/// something?". The user turn is the unit a reader of a trigger record means by
+/// "how long".
+///
+/// Fifty was the old value and it was larger than most sessions. A character
+/// could drift for a whole story, the counter could climb past thirty, and the
+/// evaluation the counter exists to schedule would never run — the drift was
+/// noticed, counted, and then the user logged off. Ten is inside a session: long
+/// enough that ordinary fluctuation in a free-text field does not trip it, short
+/// enough that a session in which it matters actually reaches it.
+///
+/// The interval is still measured in *consecutive* observations, and the hold
+/// added for D-2 still applies: reaching ten asks the question once, and the
+/// field must be seen back on its baseline before it can be asked again.
+pub const DEFAULT_DIVERGENCE_THRESHOLD: u32 = 10;
 
 /// One field whose current state can be compared against a card baseline.
 ///
@@ -812,10 +830,10 @@ mod tests {
     }
 
     #[test]
-    fn zero_threshold_is_rejected_and_the_default_is_fifty() {
+    fn zero_threshold_is_rejected_and_the_default_is_ten() {
         assert!(DivergenceConfig::new(0).is_err());
-        assert_eq!(DivergenceConfig::default().threshold(), 50);
-        assert_eq!(DEFAULT_DIVERGENCE_THRESHOLD, 50);
+        assert_eq!(DivergenceConfig::default().threshold(), 10);
+        assert_eq!(DEFAULT_DIVERGENCE_THRESHOLD, 10);
     }
 
     #[test]

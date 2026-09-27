@@ -581,12 +581,62 @@ fn the_threshold_is_threaded_through_from_configuration() {
 /// The shipped default is a named constant rather than a literal at the call
 /// site, so "configurable for a future frontend setting" has something concrete
 /// to configure.
+///
+/// ⭐ S1: it is ten. Not a cosmetic number — fifty user turns outlasts most
+/// sessions, so the drift was counted and the session ended before the
+/// evaluation the counter exists to schedule ever ran.
 #[test]
 fn the_default_threshold_is_a_named_value() {
-    assert_eq!(DEFAULT_DIVERGENCE_THRESHOLD, 50);
+    assert_eq!(DEFAULT_DIVERGENCE_THRESHOLD, 10);
     // And it is a real threshold: not zero, so it cannot degenerate into
     // "fire on the first observation".
     assert!(DivergenceConfig::new(DEFAULT_DIVERGENCE_THRESHOLD).is_ok());
+}
+
+/// ⭐ S1: ten user turns of unresolved drift fire the long-term evaluation, and
+/// nine do not.
+///
+/// This is the acceptance criterion stated as a test, end to end over a real
+/// store and a real queue: the tenth observation submits exactly one persisted
+/// job. Nine submitting nothing is the half that matters — a threshold that
+/// fires early is how a mechanism that exists to catch drift ends up reacting
+/// to it constantly.
+#[test]
+fn the_shipped_threshold_fires_on_the_tenth_user_turn_and_not_before() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let run = |turns: u32, store: &str, jobs: &str| {
+        let repo = open(&dir.path().join(store));
+        let mut queue = open_queue(&dir.path().join(jobs));
+        let mut w = watcher(DEFAULT_DIVERGENCE_THRESHOLD);
+        let card = card_with_baseline();
+        let mut fired = 0;
+        for _ in 0..turns {
+            fired += observe_divergence(
+                &repo,
+                &mut queue,
+                &session(),
+                &painter(),
+                &card,
+                &diverged_state(),
+                &mut w,
+            )
+            .unwrap()
+            .len();
+        }
+        fired
+    };
+
+    assert_eq!(
+        run(9, "a.db", "a.jobs.db"),
+        0,
+        "nine user turns of drift must stay silent"
+    );
+    assert_eq!(
+        run(10, "b.db", "b.jobs.db"),
+        1,
+        "the tenth user turn is the one that schedules the evaluation"
+    );
 }
 
 /// Every comparable field is observed, not just the one this file happens to

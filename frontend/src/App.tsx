@@ -155,7 +155,7 @@ const defaultSettings: AppSettings = {
   max_tool_calls_per_iteration: 4,
   hard_cap: 8,
   decay_factor: 0.7,
-  divergence_threshold: 50,
+  divergence_threshold: 10,
 };
 
 // --- Resizable Sidebar Hooks ---
@@ -1520,7 +1520,7 @@ function SettingsPage({ onClose, onSave }: {
                 label="偏离阈值 Divergence Threshold (轮)"
                 value={settings.divergence_threshold}
                 onChange={(v) => update("divergence_threshold", Math.max(1, parseInt(v) || 1))}
-                placeholder="50"
+                placeholder="10"
                 type="number"
               />
               <p className="text-xs text-[var(--fg-muted)] leading-relaxed">

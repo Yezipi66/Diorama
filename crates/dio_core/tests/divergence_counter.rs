@@ -97,13 +97,45 @@ fn a_zero_threshold_is_rejected_rather_than_firing_every_round() {
 
 /// The shipped default is a named constant, asserted so a change to it is a
 /// deliberate edit rather than drift.
+///
+/// ⭐ S1: ten, not fifty. Fifty user turns is longer than most sessions last, so
+/// the evaluation the counter exists to schedule never happened inside the story
+/// that needed it — the drift was noticed, counted, and then the session ended.
 #[test]
-fn the_shipped_default_threshold_is_fifty() {
-    assert_eq!(DEFAULT_DIVERGENCE_THRESHOLD, 50);
-    assert_eq!(DivergenceConfig::default().threshold(), 50);
+fn the_shipped_default_threshold_is_ten_user_turns() {
+    assert_eq!(DEFAULT_DIVERGENCE_THRESHOLD, 10);
+    assert_eq!(DivergenceConfig::default().threshold(), 10);
     assert!(
         DivergenceConfig::new(DEFAULT_DIVERGENCE_THRESHOLD).is_ok(),
         "the default must itself be a valid threshold"
+    );
+}
+
+/// ⭐ S1: what the number counts is stated here rather than left to the call
+/// site, because the count is the thing that was wrong.
+///
+/// One observation is one **user turn** — one line the user typed, for which the
+/// round produced output. It is not one character reply: a four-character scene
+/// has four replies per turn, so a per-reply counter reaches the threshold
+/// after two and a half turns of story, and the "how long has this been true?"
+/// question it answers is a different one from the one asked.
+#[test]
+fn the_threshold_counts_user_turns_so_ten_turns_is_ten_observations() {
+    let mut counter = DivergenceCounter::new(DivergenceConfig::default());
+    let painter = painter();
+    for turn in 1..=9u32 {
+        counter.observe(&painter, "relationship_state", true);
+        assert_eq!(
+            counter.get(&painter, "relationship_state"),
+            turn,
+            "user turn {turn} counts once"
+        );
+    }
+    counter.observe(&painter, "relationship_state", true);
+    assert_eq!(
+        counter.triggers().len(),
+        1,
+        "the tenth user turn is the one that reaches the shipped threshold"
     );
 }
 
