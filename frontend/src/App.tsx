@@ -515,7 +515,65 @@ function CharacterList({ characters, onHover, cardsDir }: {
   );
 }
 
-function MessageBubble({ message }: { message: Message }) {
+// --- Character references
+//
+// ⭐ A name in a line of text is a reference to a character, and the character
+// has an id that a name cannot supply: two characters may share a name, and a
+// name changes. So the link is `name → id`, and the id is what the href
+// carries.
+//
+// The target is a hash route that no page serves yet. That is deliberate rather
+// than a stub left behind: a character card page is its own piece of work, and
+// this is the seam it will plug into. Building a placeholder page now would put
+// a screen in front of the user that says nothing.
+//
+// Matching is on the roster the UI already holds, so a name nobody on stage
+// mentions stays plain text. Over-eager linking would make prose full of links
+// to people who are not there.
+
+/** Longest-first, so 陆迟小 wins over a bare 陆迟 when both are on stage. */
+function characterNamePattern(characters: Character[]): RegExp | null {
+  const names = [...new Set(characters.map((c) => c.name.trim()))]
+    .filter((n) => n.length > 0)
+    // Escaped because a name is author-supplied text and may hold regex
+    // metacharacters; `new RegExp` on an unescaped name is an injection.
+    .sort((a, b) => b.length - a.length)
+    .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (names.length === 0) return null;
+  return new RegExp(names.join("|"), "g");
+}
+
+function withCharacterLinks(text: string, characters: Character[]): React.ReactNode {
+  const pattern = characterNamePattern(characters);
+  if (!pattern) return text;
+  const byName = new Map(characters.map((c) => [c.name.trim(), c]));
+
+  const out: React.ReactNode[] = [];
+  let cursor = 0;
+  // A fresh regex per call: `lastIndex` survives on the object, and a shared
+  // one would make the second message on screen start mid-string.
+  const scanner = new RegExp(pattern.source, "g");
+  for (let m = scanner.exec(text); m; m = scanner.exec(text)) {
+    const at = m.index;
+    if (at > cursor) out.push(text.slice(cursor, at));
+    const who = byName.get(m[0]);
+    out.push(
+      <a
+        key={`${at}-${m[0]}`}
+        href={`#/character/${who?.id ?? ""}`}
+        className="underline decoration-dotted underline-offset-2 hover:text-[var(--accent)]"
+        title={who?.id}
+      >
+        {m[0]}
+      </a>,
+    );
+    cursor = at + m[0].length;
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return out.length > 0 ? out : text;
+}
+
+function MessageBubble({ message, characters }: { message: Message; characters: Character[] }) {
   if (message.role === "system") {
     return (
       <div className="py-1 text-center">
@@ -538,23 +596,24 @@ function MessageBubble({ message }: { message: Message }) {
         {!isUser && message.characterName && (
           <div className="message-role text-[var(--accent)]">{message.characterName}</div>
         )}
-        <div className="message-text">{message.text}</div>
+        <div className="message-text">{withCharacterLinks(message.text, characters)}</div>
       </div>
     </div>
   );
 }
 
-function ChatArea({ messages, input, onInputChange, onSend }: {
+function ChatArea({ messages, input, onInputChange, onSend, characters }: {
   messages: Message[];
   input: string;
   onInputChange: (v: string) => void;
   onSend: () => void;
+  characters: Character[];
 }) {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="flex-1 overflow-y-auto px-4 py-2">
         {messages.map((m) => (
-          <MessageBubble key={m.id} message={m} />
+          <MessageBubble key={m.id} message={m} characters={characters} />
         ))}
       </div>
       <div className="border-t border-[var(--border)] p-3">
@@ -1769,7 +1828,13 @@ export default function App() {
           onHover={setHoveredChar}
           cardsDir={cardsDir}
         />
-        <ChatArea messages={messages} input={input} onInputChange={setInput} onSend={handleSend} />
+        <ChatArea
+          messages={messages}
+          input={input}
+          onInputChange={setInput}
+          onSend={handleSend}
+          characters={characters}
+        />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>
 

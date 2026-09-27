@@ -25,7 +25,7 @@
 //! [`ActiveMemoryHeadSource`] implementation.
 
 use dio_core::memory::ActiveMemoryHeadSource;
-use dio_core::placeholder::expand;
+use dio_core::placeholder::expand_for_model;
 use dio_core::scope::MemoryCandidate;
 use dio_core::turn_render::{render_binding_with_memory_candidates, TurnInputs, TurnRender};
 use dio_core::{axes::Annotated, CharacterCard, CharacterId, NameSource, SessionKernel};
@@ -73,14 +73,22 @@ fn build_attributions(
     Ok(out)
 }
 
-/// Render every matched body into names, dropping the ones that refuse.
+/// Render every matched body into the form the model reads, dropping the ones
+/// that refuse.
 ///
 /// Takes the matched set by value and returns the kept subset with each
 /// `visible_text` replaced by its rendered form, so everything downstream --
 /// projection *and* attribution -- sees exactly the text the model will see.
 ///
+/// ⭐ The model view is `{{char_00000002:苏晚}}`, not a bare name. Retrieval,
+/// dedup and relationship updates all resolve by id, and this is the one place
+/// the ids reach the prompt: replacing them with names here would be invisible
+/// in the output and permanent in the behaviour. Embedding does not go through
+/// this function — the semantic index embeds stored bodies, not model-visible
+/// text — so nothing that searches by name is affected by the braces.
+///
 /// A body that cannot be rendered is omitted rather than repaired or passed
-/// through raw: injecting `{{char:...}}` would hand the model machinery it
+/// through raw: injecting `{{...}}` would hand the model machinery it
 /// cannot read, and guessing at a repair would put words in a character's
 /// mouth. The omission is reported, never silent.
 fn render_identities<N>(
@@ -93,7 +101,7 @@ where
 {
     let mut kept = Vec::with_capacity(matches.len());
     for mut m in matches {
-        match expand(&m.visible_text, names) {
+        match expand_for_model(&m.visible_text, names) {
             Ok(text) => {
                 m.visible_text = text;
                 kept.push(m);

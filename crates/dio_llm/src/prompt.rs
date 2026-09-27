@@ -42,7 +42,8 @@ use crate::writer::MAX_PROPOSALS;
 /// v7 compressed prompt ~50%, removed Update action (小模型兼容性),
 /// v8 added chat-LLM marks section (feat/llm-tools Phase 7) and removed a
 /// duplicated instruction block the v7 compression left behind.
-pub const PROMPT_VERSION: u32 = 8;
+/// v9 moved references from `{{char:ID}}` to `{{ID:名字}}`, id first.
+pub const PROMPT_VERSION: u32 = 9;
 
 /// The vocabulary block: one `词 —— 释义` line per entry.
 pub fn vocabulary_block() -> String {
@@ -53,7 +54,14 @@ pub fn vocabulary_block() -> String {
     out
 }
 
-/// Placeholder for one identity.
+/// Placeholder for one identity, as the cast list shows it.
+///
+/// ⭐ No name beside the id, on purpose. This list exists to tell the model
+/// *which identities it may name*; the name it should write is the one the
+/// conversation itself uses, and a name invented here would be a name the model
+/// has never been shown. The stored body is canonicalised against the cast
+/// before it is committed, so what ends up on disk carries the real name
+/// whatever the model wrote.
 pub fn placeholder(id: &CharacterId) -> String {
     if id.is_user() {
         format!("{{{{user:{}}}}}", id.as_str())
@@ -134,7 +142,8 @@ pub fn extraction_system_prompt() -> String {
 ## Response Guidelines
 1. **Worth remembering?** Is it a durable fact the character **experienced**? If it's just a card setting or pure action → skip.
 2. **Objective statement.** One sentence per memory. No third-person narration. Emotion only when clearly present.
-3. **Placeholders.** Use {{{{char:ID}}}} or {{{{user:ID}}}}. Each memory MUST include {{{{char:当前角色ID}}}}.
+3. **Placeholders.** Use {{{{char_00000002:名字}}}} / {{{{user_00000001:名字}}}} — 角色 ID 在前，名字在后。\
+   名字照抄对话里用的写法。每个 memory MUST include {{{{char_当前角色ID:当前角色名}}}}。
 4. **Causal + time.** Explicit causality. In-fiction time only (no real dates).
 5. **Dedup.** Merge same-topic items. Cap {cap} per turn. None worth remembering → {{{{}}}}.
 
@@ -322,7 +331,16 @@ mod tests {
         let p = extraction_system_prompt();
         assert!(p.contains("Placeholders"));
         assert!(p.contains("In-fiction time only"));
-        assert!(p.contains("{{char:"));
+        // ⭐ ID-first, so the assertion pins the format the prompt actually
+        // teaches. The old `{{char:` form is still *read* for old memories, but
+        // nothing writes it any more, and a prompt that only asserted its
+        // presence would pass long after the convention had changed.
+        assert!(p.contains("{{char_00000002:名字}}"), "{p}");
+        assert!(p.contains("{{user_00000001:名字}}"), "{p}");
+        assert!(
+            !p.contains("{{char:"),
+            "the old form must not be taught: {p}"
+        );
     }
 
     #[test]

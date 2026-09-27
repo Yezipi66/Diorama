@@ -4,7 +4,8 @@
 //!
 //! ⭐ A self-written memory names its actors by id, because that is the only
 //! form that survives a duplicate name and a rename — see
-//! [`crate::self_write`]. That leaves one problem: the user should not be
+//! [`crate::self_write`]. An extracted memory writes `{{char_00000102:药师}}`,
+//! which carries the id too. That leaves one problem: the user should not be
 //! reading `char_00000102` in a chat window.
 //!
 //! The tempting fix is a global substitution on the way out, and it is wrong
@@ -19,7 +20,7 @@
 //!
 //! | side | what it reads | entry point |
 //! |---|---|---|
-//! | the model | stored bodies, ids intact | [`crate::chat_tools::recall_memories`] — no substitution at all |
+//! | the model | `{{char_00000102:药师}}` — the id and the name | retrieval's model render, which keeps the id — no substitution here |
 //! | the user | anything about to be printed | [`for_user`] — every user-visible path goes through it |
 //!
 //! Nothing else substitutes. A path that forgets to call [`for_user`] shows an
@@ -41,9 +42,11 @@
 //!
 //! This build prints a placeholder and says so here, because a user-visible
 //! wall of `char_` is the failure this module was written to stop, and a
-//! placeholder is recoverable by a reader who notices one. If the Owner wants
+//! placeholder is recoverable by a reader who notices one. A **braced**
+//! reference is the one exception: it carries a name, so an id that has left
+//! the cast still reads as the person the memory is about. If the Owner wants
 //! the id kept for unresolvable references, the change is the one arm in
-//! [`resolve`].
+//! [`strip_braced_references`].
 
 use std::collections::BTreeMap;
 
@@ -112,9 +115,64 @@ pub const UNRESOLVED: &str = "某人 / someone";
 ///
 /// Every user-facing path goes through here — chat output, the CLI's own
 /// memory lines, the acknowledgement beside a character turn. It is a pure
-/// function over its input so it can be tested without a store, a session or a
-/// terminal, and so a caller cannot forget *which* names it was given.
+/// function over its input so it can be tested without a store, a session or
+/// a terminal, and so a caller cannot forget *which* names it was given.
+///
+/// ⭐ Two shapes are handled, in this order. A braced reference
+/// (`{{char_00000102:苏晚}}`, what the model is shown) collapses to the bare
+/// name and takes its braces and its id with it; a bare id in prose
+/// (`char_00000102 替我挡了一箭`, what a self-written memory looks like)
+/// becomes the name too. The braced case has to go **first**: run the bare-id
+/// pass over `{{char_00000102:苏晚}}` and it rewrites the id inside the braces,
+/// leaving `{{苏晚:苏晚}}` for the braced pass to find no reference in.
 pub fn for_user(text: &str, resolve: NameResolver<'_>) -> String {
+    rewrite_bare_ids(&strip_braced_references(text, resolve), resolve)
+}
+
+/// Replace every braced reference with the name it names.
+fn strip_braced_references(text: &str, resolve: NameResolver<'_>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = text[cursor..].find("{{") {
+        let start = cursor + rel;
+        let Some(end) = text[start..].find("}}") else {
+            break;
+        };
+        out.push_str(&text[cursor..start]);
+        let body = &text[start + 2..start + end];
+        // Only a well-formed reference is collapsed. Anything else in braces is
+        // the character's own punctuation and is copied through untouched —
+        // rendering is one-way, so a body that merely looks like markup is not
+        // ours to interpret.
+        if let Some((id, written)) = body.split_once(':') {
+            if CharacterId::try_new(id).is_ok() {
+                // ⭐ The name written in the body is used when the cast cannot
+                // answer, and not merely as a last resort before
+                // [`UNRESOLVED`]: a character who has left the session is still
+                // the person the memory is about, and a memory that says
+                // "someone" where it could say their name has lost the one fact
+                // it was keeping.
+                out.push_str(
+                    &resolve(id)
+                        .or_else(|| {
+                            let written = written.trim();
+                            (!written.is_empty()).then(|| written.to_owned())
+                        })
+                        .unwrap_or_else(|| UNRESOLVED.to_owned()),
+                );
+                cursor = start + end + 2;
+                continue;
+            }
+        }
+        out.push_str(&text[start..start + end + 2]);
+        cursor = start + end + 2;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Replace every bare character id in `text` with the name the resolver returns.
+fn rewrite_bare_ids(text: &str, resolve: NameResolver<'_>) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -244,6 +302,55 @@ mod tests {
             as_the_user_reads_it, "药师 替我挡下了一箭，箭擦着肩膀钉进木柱",
             "the id becomes the name and nothing else changes"
         );
+    }
+
+    // ---- the braced reference the model is shown ---------------------------
+
+    /// ⭐ The model reads `{{char_00000102:药师}}`; the user reads `药师`. The
+    /// braces and the id go, the name stays, and the id is what decided the
+    /// name — so a rename and a duplicate name both still work.
+    #[test]
+    fn a_braced_reference_collapses_to_its_name() {
+        let names = cast(&[("char_00000102", "药师")]);
+        let resolve = resolver_from(names.clone());
+        let shown = for_user("{{char_00000102:药师}}把伞递了过来", &resolve);
+        assert_eq!(shown, "药师把伞递了过来");
+        assert!(!shown.contains("char_"), "{shown}");
+        assert!(!shown.contains('{'), "braces reached the user: {shown}");
+    }
+
+    /// The cast wins over the name written in the text, for the same reason it
+    /// does for a bare id: the text is a snapshot, the card is the truth.
+    #[test]
+    fn a_braced_reference_takes_the_current_name_not_the_written_one() {
+        let renamed = cast(&[("char_00000102", "阿宁姑娘")]);
+        let shown = for_user(
+            "{{char_00000102:阿宁}}把伞递了过来",
+            &resolver_from(renamed.clone()),
+        );
+        assert_eq!(shown, "阿宁姑娘把伞递了过来");
+    }
+
+    /// A reference to somebody who has left the cast still reads as the person
+    /// they were, because the name was stored beside the id.
+    #[test]
+    fn a_braced_reference_to_someone_gone_falls_back_to_its_written_name() {
+        let names = cast(&[("char_00000102", "药师")]);
+        let shown = for_user("{{char_00000999:苏晚}}来过", &resolver_from(names.clone()));
+        assert_eq!(shown, "苏晚来过");
+        assert!(!shown.contains("char_"), "{shown}");
+    }
+
+    /// Braces that are not a reference are the character's own punctuation.
+    /// Rendering is one-way, so a body that merely looks like markup is not
+    /// ours to interpret.
+    #[test]
+    fn braces_that_are_not_a_reference_are_left_alone() {
+        let names = cast(&[("char_00000102", "药师")]);
+        let resolve = resolver_from(names.clone());
+        for text in ["他写下 { 然后停住了", "{{不是引用}}", "{{char_abc:x}}"] {
+            assert_eq!(for_user(text, &resolve), text, "not a reference: {text}");
+        }
     }
 
     // ---- duplicate names --------------------------------------------------
