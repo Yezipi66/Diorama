@@ -2238,7 +2238,7 @@ where
                 RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
 
             let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
-            let render = match embedding {
+            let mut render = match embedding {
                 Ok(e5) => {
                     let alpha_outcome =
                         dio_retrieval::semantic::orchestrate::retrieve_and_render_alpha(
@@ -2288,6 +2288,41 @@ where
             };
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
+
+            // ⭐ **S2: the pre-speech self-check.**
+            //
+            // Appended to the base render, not to the per-iteration request,
+            // so it survives every iteration of the tool loop rather than
+            // appearing on the first pass and vanishing once a tool result
+            // pushed it off the end.
+            //
+            // The condition is co-scene company, and it is deliberately coarse —
+            // see `dio_core::self_check` for why a named-or-mentioned rule was
+            // rejected: every way it misses does so silently, while a
+            // false-positive costs one sentence of self-examination. The
+            // position comes from the kernel rather than from the roster
+            // argument, because the kernel is what the Director and the state
+            // settlement read, and a check keyed on a different source would
+            // be a check about a different world.
+            //
+            // No tool is called and no state is written here. The character is
+            // asked to *carry* what it already knows into how it speaks; the
+            // `set_own_*` tools remain the path for a state that genuinely
+            // changed, exactly as before.
+            if let Some(line) = dio_core::self_check::pre_speech_self_check(
+                &target_character,
+                kernel.position(&target_character).ok().as_ref(),
+                &kernel.character_positions(),
+            ) {
+                render
+                    .rendered
+                    .segments
+                    .push(dio_core::render::RenderedSegment {
+                        label: dio_core::self_check::PRE_SPEECH_SELF_CHECK_LABEL.into(),
+                        text: line,
+                        speaker: None,
+                    });
+            }
 
             let request = ChatRequest::new(&render.rendered);
 

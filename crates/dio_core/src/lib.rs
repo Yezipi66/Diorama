@@ -129,6 +129,7 @@ pub mod projection;
 pub mod render;
 pub mod runtime_input;
 pub mod scope;
+pub mod self_check;
 pub mod session;
 pub mod transcript;
 pub mod turn_render;
@@ -180,6 +181,7 @@ pub use scope::{
     CurrentUserInput, DirectedRelationship, EvolvedField, StateField, StateFieldKind,
     StateReadPolicy, TurnSpeaker, DIRECTED_BY_OWNER,
 };
+pub use self_check::{pre_speech_self_check, PRE_SPEECH_SELF_CHECK_LABEL};
 pub use session::{
     AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId,
     CharacterIdError, ColdStartFacts, ContinuousRecordingState, EvolvedInterior, FailureReason,
