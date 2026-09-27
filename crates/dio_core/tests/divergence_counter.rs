@@ -59,24 +59,21 @@ fn the_threshold_arrives_from_the_caller_not_from_the_counter() {
         impatient.observe(&painter(), "relationship_state", true);
         patient.observe(&painter(), "relationship_state", true);
     }
-    // Four observations at threshold 2 are two complete intervals, not one: the
-    // first fires at observation 2 and clears, the second fires at observation 4.
-    // One job per interval is the whole point of clearing on trigger.
+    // Four observations at threshold 2 reach the threshold twice, but only the
+    // first is a *new* fact: the field never returned to its baseline, so
+    // observations 3 and 4 are the same disagreement being counted again. The
+    // interval is cleared at the trigger either way — the streak is the truth
+    // about how long it lasted — but a held field does not re-fire until it is
+    // observed back on its baseline, so one unresolved disagreement costs one
+    // evaluation rather than one per interval for the rest of the session.
     assert_eq!(
         impatient.triggers(),
-        vec![
-            DivergenceTrigger {
-                character: painter(),
-                field: "relationship_state".to_string(),
-                observations: 2,
-            },
-            DivergenceTrigger {
-                character: painter(),
-                field: "relationship_state".to_string(),
-                observations: 2,
-            },
-        ],
-        "threshold 2 fires at the second observation of each interval"
+        vec![DivergenceTrigger {
+            character: painter(),
+            field: "relationship_state".to_string(),
+            observations: 2,
+        }],
+        "threshold 2 fires once while the field stays divergent"
     );
     assert!(
         patient.triggers().is_empty(),
@@ -184,10 +181,23 @@ fn the_threshold_fires_once_and_clears_the_counter() {
         "a cleared counter must not keep firing every round"
     );
     counter.observe(&painter(), "relationship_state", true);
+    assert!(
+        counter.triggers().is_empty(),
+        "still divergent, so the hold from the first trigger is still in force: \
+         reaching the threshold again restates a disagreement nobody resolved"
+    );
+
+    // The hold lifts when the field is seen back on its baseline. Only then is a
+    // later divergence a new fact rather than a restatement, so only then does
+    // the next interval earn its own evaluation.
+    counter.observe(&painter(), "relationship_state", false);
+    for _ in 0..3 {
+        counter.observe(&painter(), "relationship_state", true);
+    }
     assert_eq!(
         counter.triggers().len(),
         1,
-        "the second interval fires once too"
+        "after returning to baseline the next divergence is a new fact and fires"
     );
 }
 

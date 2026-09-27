@@ -200,10 +200,14 @@ fn a_configured_threshold_governs_a_real_chat_run() {
         ten_rounds,
     );
 
-    // 3 → fires at round 3, clears, fires again at 6, again at 9: three jobs.
+    // 3 → fires at round 3 and then holds: the field never returns to its
+    // baseline in this run, so rounds 6 and 9 restate a disagreement nobody
+    // resolved. One evaluation of "is this card still right?" is the answer;
+    // three would be the same question asked to a model that never forgot the
+    // first answer.
     assert_eq!(
-        eager_jobs, 3,
-        "a threshold of 3 over 10 rounds fires 3 times"
+        eager_jobs, 1,
+        "a threshold of 3 over 10 rounds evaluates an unresolved drift once"
     );
     // 20 → never reached in 10 rounds, and that silence is the correct answer.
     assert_eq!(
@@ -329,7 +333,13 @@ fn a_fired_trigger_is_readable_back_with_its_evidence() {
     run_rounds(&repo, &mut queue, 2, 4);
 
     let jobs = queue.recent_of(JobKind::StateLongTerm, 10).unwrap();
-    assert_eq!(jobs.len(), 2, "threshold 2 over 4 rounds fires twice");
+    assert_eq!(
+        jobs.len(),
+        1,
+        "threshold 2 over 4 rounds fires at round 2 and then holds — the field \
+         never returned to its baseline, so rounds 3-4 ask about the same \
+         disagreement a second time"
+    );
 
     for job in &jobs {
         let request =
@@ -347,11 +357,15 @@ fn a_fired_trigger_is_readable_back_with_its_evidence() {
     }
 
     // Newest first, so the most recent trigger is the head of the list — the
-    // order an audit surface shows them in.
-    assert!(
-        jobs[0].created_at >= jobs[1].created_at,
-        "triggers are listed newest first"
-    );
+    // order an audit surface shows them in. Asserted across the whole list
+    // rather than on `jobs[1]`, because a resolved-drift run legitimately holds
+    // after its first trigger and would not have a second entry to compare.
+    for pair in jobs.windows(2) {
+        assert!(
+            pair[0].created_at >= pair[1].created_at,
+            "triggers are listed newest first"
+        );
+    }
 }
 
 /// A queued evaluation has not concluded anything.
