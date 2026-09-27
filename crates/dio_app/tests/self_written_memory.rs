@@ -386,7 +386,7 @@ fn the_model_reads_the_id_and_the_user_reads_a_name() {
 
     // User side: the same body, through the one display entry point.
     let names = fx.names();
-    let resolver = dio_app::display::resolver_from(&names);
+    let resolver = dio_app::display::resolver_from(names);
     let for_the_user = dio_app::display::for_user(&write.body, &resolver);
     assert!(
         !for_the_user.contains("char_"),
@@ -408,7 +408,7 @@ fn two_characters_with_the_same_name_do_not_cross_over_on_display() {
     assert_ne!(first.body, second.body, "the ids are what tell them apart");
 
     let names = fx.names();
-    let resolver = dio_app::display::resolver_from(&names);
+    let resolver = dio_app::display::resolver_from(names);
     let shown_first = dio_app::display::for_user(&first.body, &resolver);
     let shown_second = dio_app::display::for_user(&second.body, &resolver);
     assert!(!shown_first.contains("char_") && !shown_second.contains("char_"));
@@ -431,7 +431,7 @@ fn a_renamed_character_still_resolves_because_the_id_did_not_change() {
         .map(|(id, card, ..)| (id.clone(), card.core.name.clone()))
         .collect();
     renamed.insert(fx.healer.clone(), "药师".to_string());
-    let resolver = dio_app::display::resolver_from(&renamed);
+    let resolver = dio_app::display::resolver_from(renamed);
 
     let shown = dio_app::display::for_user(&write.body, &resolver);
     assert!(
@@ -450,7 +450,7 @@ fn an_unresolvable_id_never_reaches_the_user_as_an_id() {
     let write = dispatch_and_commit(&mut fx, a_good_write(HEALER)).expect("legal");
     // A resolver that knows nobody — the character has left the cast.
     let empty = std::collections::BTreeMap::new();
-    let resolver = dio_app::display::resolver_from(&empty);
+    let resolver = dio_app::display::resolver_from(empty);
     let shown = dio_app::display::for_user(&write.body, &resolver);
     assert!(!shown.contains("char_"), "{shown}");
     assert!(shown.contains(dio_app::display::UNRESOLVED), "{shown}");
@@ -497,7 +497,7 @@ fn the_line_the_user_sees_is_the_stoic_one_and_names_nothing() {
 fn the_printed_line_carries_no_id() {
     let fx = Fixture::new();
     let names = fx.names();
-    let resolver = dio_app::display::resolver_from(&names);
+    let resolver = dio_app::display::resolver_from(names);
     let printed = dio_app::display::for_user(voice::for_user(&stoic_card(PAINTER), 0), &resolver);
     assert!(!printed.contains("char_"), "{printed}");
 }

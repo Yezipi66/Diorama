@@ -245,23 +245,54 @@ fn a_character_alone_is_not_asked_to_check_itself() {
 }
 
 /// ⭐ S2 is lightweight by construction, and this is the test that holds it: the
-/// tool surface is unchanged at thirteen.
+/// self-check is a prompt line, never a callable.
 ///
 /// A check that needed a tool would be a second write path on every reply where
 /// something happened — a call, a parse, a kernel write and a store write, in
-/// front of a user who is waiting for a line of dialogue. If a future change
-/// adds a fourteenth tool to implement "let the character check itself", this
-/// fails, and the reason it fails is written down here.
+/// front of a user who is waiting for a line of dialogue. So this test does not
+/// count the surface; a count is a tripwire that fires on the next feature and
+/// invites somebody to bump the number without reading this. It asserts the
+/// thing that was actually decided, which is that no callable exists for
+/// checking — and that the surface is otherwise exactly the thirteen that
+/// shipped, plus the self-write.
+///
+/// The count is written as a literal rather than derived from a constant in
+/// production code. A constant would make the assertion true by construction:
+/// raising `chat_tool_specs` and the constant in one commit would leave this
+/// test green, which is the outcome it exists to prevent.
 #[test]
 fn the_self_check_added_no_tool() {
     let names: Vec<String> = dio_app::chat_tools::chat_tool_specs()
         .into_iter()
         .map(|s| s.name.to_string())
         .collect();
+    let extra: Vec<&String> = names
+        .iter()
+        .filter(|n| {
+            !matches!(
+                n.as_str(),
+                "perceive_nearby"
+                    | "observe_target"
+                    | "get_own_card"
+                    | "get_own_state"
+                    | "recall_memories"
+                    | "mark_for_memory"
+                    | "listen_to"
+                    | "set_own_state"
+                    | "set_own_emotional_state"
+                    | "set_own_personality"
+                    | "set_own_principles"
+                    | "set_own_long_term_goals"
+                    | "set_own_relationship"
+            )
+        })
+        .collect();
     assert_eq!(
-        names.len(),
-        13,
-        "S2 is a prompt line, not a tool; the surface must not have grown: {names:?}"
+        extra,
+        vec!["write_own_memory"],
+        "S2 is a prompt line, not a tool; the only addition to the thirteen that \
+         shipped is the self-write, and anything else is a check that became a \
+         call: {names:?}"
     );
     assert!(
         !names

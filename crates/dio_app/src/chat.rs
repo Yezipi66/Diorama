@@ -1520,7 +1520,7 @@ where
         .iter()
         .map(|(id, card, ..)| (id.clone(), card.core.name.clone()))
         .collect();
-    let name_resolver = crate::display::resolver_from(&cast_names);
+    let name_resolver = crate::display::resolver_from(cast_names);
 
     let leaving = loop {
         crate::interrupt::arm();

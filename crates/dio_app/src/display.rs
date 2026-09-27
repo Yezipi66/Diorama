@@ -183,7 +183,15 @@ fn is_id_body_symbol(c: char) -> bool {
 /// whose name field is empty would otherwise render as an empty gap where a
 /// person should be, which is worse than a placeholder because it looks
 /// deliberate.
-pub fn resolver_from(names: &BTreeMap<CharacterId, String>) -> BoxedResolver<'_> {
+///
+/// ⭐ Takes the map by value and borrows nothing, so the result is `'static` and
+/// outlives whatever the map was built from. A borrowing version compiles at
+/// the call site that already holds a map and fails at the one that builds a
+/// map on the spot — which is the CLI, whose caller has a card directory rather
+/// than a roster, so the natural thing to write there does not typecheck.
+/// Making the map owned removes that asymmetry instead of working around it
+/// at each site.
+pub fn resolver_from(names: BTreeMap<CharacterId, String>) -> BoxedResolver<'static> {
     Box::new(move |id: &str| {
         names
             .get(&CharacterId::new(id))
@@ -214,7 +222,7 @@ mod tests {
     fn the_model_side_keeps_the_id_and_the_user_side_does_not() {
         let body = "char_00000102 替我挡下了一箭，箭擦着肩膀钉进木柱";
         let names = cast(&[("char_00000102", "药师")]);
-        let resolve = resolver_from(&names);
+        let resolve = resolver_from(names.clone());
 
         // Model side: the stored body, verbatim. No call to `for_user` exists
         // on this path, and that absence is the design.
@@ -246,7 +254,7 @@ mod tests {
     #[test]
     fn two_characters_with_the_same_name_do_not_cross_over() {
         let names = cast(&[("char_00000102", "阿宁"), ("char_00000003", "阿宁")]);
-        let resolve = resolver_from(&names);
+        let resolve = resolver_from(names.clone());
         let body = "char_00000102 先开口，char_00000003 后开口";
         let shown = for_user(body, &resolve);
         assert_eq!(shown, "阿宁 先开口，阿宁 后开口");
@@ -262,7 +270,7 @@ mod tests {
     #[test]
     fn each_id_resolves_through_its_own_entry() {
         let names = cast(&[("char_00000102", "背弓的人"), ("char_00000003", "药师")]);
-        let resolve = resolver_from(&names);
+        let resolve = resolver_from(names.clone());
         assert_eq!(for_user("char_00000102 走了", &resolve), "背弓的人 走了");
         assert_eq!(for_user("char_00000003 走了", &resolve), "药师 走了");
     }
@@ -278,9 +286,12 @@ mod tests {
         let before = cast(&[("char_00000102", "阿宁")]);
         let after = cast(&[("char_00000102", "阿宁姑娘")]);
         let body = "char_00000102 把伞递了过来";
-        assert_eq!(for_user(body, &resolver_from(&before)), "阿宁 把伞递了过来");
         assert_eq!(
-            for_user(body, &resolver_from(&after)),
+            for_user(body, &resolver_from(before.clone())),
+            "阿宁 把伞递了过来"
+        );
+        assert_eq!(
+            for_user(body, &resolver_from(after.clone())),
             "阿宁姑娘 把伞递了过来",
             "the same stored body reads with the current name"
         );
@@ -294,7 +305,7 @@ mod tests {
         let names = cast(&[("char_00000102", "药师")]);
         let shown = for_user(
             "char_00000999 走了，char_00000102 跟着",
-            &resolver_from(&names),
+            &resolver_from(names.clone()),
         );
         assert!(
             !shown.contains("char_"),
@@ -312,7 +323,7 @@ mod tests {
     #[test]
     fn a_blank_name_is_treated_as_no_name() {
         let names = cast(&[("char_00000102", "   ")]);
-        let shown = for_user("char_00000102 走了", &resolver_from(&names));
+        let shown = for_user("char_00000102 走了", &resolver_from(names.clone()));
         assert!(
             !shown.contains("char_") && shown.contains(UNRESOLVED),
             "{shown}"
@@ -324,7 +335,7 @@ mod tests {
     #[test]
     fn text_that_merely_looks_like_an_id_is_left_alone() {
         let names = cast(&[("char_00000102", "药师")]);
-        let resolve = resolver_from(&names);
+        let resolve = resolver_from(names.clone());
         for text in [
             "char_ 是个前缀",
             "char_0000 太短",
@@ -341,7 +352,7 @@ mod tests {
     fn a_longer_digit_run_is_not_split_into_an_id() {
         let names = cast(&[("char_00000102", "药师")]);
         let text = "char_00000102345 是别的什么";
-        assert_eq!(for_user(text, &resolver_from(&names)), text);
+        assert_eq!(for_user(text, &resolver_from(names.clone())), text);
     }
 
     #[test]
@@ -353,7 +364,7 @@ mod tests {
         ]);
         let shown = for_user(
             "char_00000101 问 char_00000102，char_00000003 答了",
-            &resolver_from(&names),
+            &resolver_from(names.clone()),
         );
         assert_eq!(shown, "画师 问 药师，阿宁 答了");
     }
@@ -361,7 +372,7 @@ mod tests {
     #[test]
     fn an_empty_string_and_a_name_free_string_pass_through_unchanged() {
         let names = cast(&[("char_00000102", "药师")]);
-        let resolve = resolver_from(&names);
+        let resolve = resolver_from(names.clone());
         assert_eq!(for_user("", &resolve), "");
         assert_eq!(
             for_user("今天发生了很多事。", &resolve),
@@ -377,7 +388,7 @@ mod tests {
         let names = cast(&[("char_00000102", "药师")]);
         let text = "（她抬起头）char_00000102 没说话。";
         assert_eq!(
-            for_user(text, &resolver_from(&names)),
+            for_user(text, &resolver_from(names.clone())),
             "（她抬起头）药师 没说话。"
         );
     }

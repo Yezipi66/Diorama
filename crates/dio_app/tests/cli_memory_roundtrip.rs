@@ -17,6 +17,14 @@ use dio_app::{cards, dispatch, AppError};
 
 const SESSION: &str = "S-ROUNDTRIP";
 
+/// ⭐ The two headings `recall` prints. A test that splits on a literal that
+/// also lives in production code would be asserting the copy, not the
+/// behaviour; these are the substrings the split keys on, kept here so a change
+/// to either heading breaks the tests that depend on the split rather than
+/// silently matching the wrong half.
+const MODEL_VIEW: &str = "as the model would see it";
+const USER_VIEW: &str = "as the user would see it";
+
 fn argv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -124,21 +132,91 @@ fn a_memory_outlives_the_command_that_wrote_it() {
     );
 }
 
+/// The legacy stored form is a `{{char:id}}` placeholder, and the renderer has
+/// always resolved it to a name — that predates the self-write path and is
+/// about the placeholder, not about ids in prose.
+///
+/// ⭐ It is worth being explicit that the model's view resolving a *placeholder*
+/// is not the same rule as the model's view resolving an id a character wrote
+/// in a sentence. The second must stay an id: retrieval, relationship updates
+/// and dedup all resolve against it, and a body whose "苏晚" has been
+/// substituted back in is a body that no longer says which of two identically
+/// named characters did the borrowing.
 #[test]
-fn the_recalled_text_never_carries_the_stored_form_of_an_identity() {
+fn the_recalled_text_resolves_the_legacy_placeholder_for_both_readers() {
     let st = stage();
     remember(&st, &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi)).expect("remember");
 
     let recalled = recall(&st, "伞").expect("recall");
-    let shown = recalled
-        .split("as the model would see it:")
+    let model_view = recalled
+        .split(MODEL_VIEW)
         .nth(1)
-        .expect("a rendered section");
-    // The stored form uses placeholder IDs, but recall renders them through the
-    // cast (CardLibrary) to names. So the rendered output shows names, not IDs.
+        .and_then(|rest| rest.split(USER_VIEW).next())
+        .expect("a rendered section for the model");
     assert!(
-        !shown.contains(&st.lu_chi),
-        "the stored id leaked into what the model would read: {shown}"
+        !model_view.contains(&st.lu_chi),
+        "the stored placeholder id leaked into what the model would read: \
+         {model_view}"
+    );
+    assert!(
+        model_view.contains("陆迟借走了她的伞"),
+        "the model view should read as a name here, because this body used the \
+         placeholder form: {model_view}"
+    );
+
+    let user_view = recalled
+        .split(USER_VIEW)
+        .nth(1)
+        .expect("a rendered section for the user");
+    assert!(
+        !user_view.contains("char_"),
+        "an id reached the user's half of the output: {user_view}"
+    );
+}
+
+/// ⭐ The two halves of one recall, on a body that names its actor by id — the
+/// form a self-written memory actually has.
+///
+/// This is the case the split exists for. A `{{char:id}}` placeholder is
+/// resolved by the renderer for everybody, so it cannot distinguish the two
+/// readers. A bare id inside a sentence is the model's half of the contract:
+/// it must survive into the retrieval text, because that is what the model
+/// resolves relationships and dedup against, and the same sentence rendered
+/// for a person must read as a name.
+///
+/// Both halves come out of one retrieval in one command, so a change that
+/// quietly starts resolving ids for the model — the tempting shortcut, since it
+/// would make the output look uniformly friendly — fails here.
+#[test]
+fn a_self_written_id_reaches_the_model_and_never_reaches_the_user() {
+    let st = stage();
+    // The self-write body form: the actor named by id, in prose.
+    let body = format!("{}替我挡下了一箭", st.lu_chi);
+    remember(&st, &body).expect("remember the self-write form");
+
+    let recalled = recall(&st, "箭").expect("recall");
+
+    let model_view = recalled
+        .split(MODEL_VIEW)
+        .nth(1)
+        .and_then(|rest| rest.split(USER_VIEW).next())
+        .expect("a rendered section for the model");
+    assert!(
+        model_view.contains(&st.lu_chi),
+        "the model lost the id it is supposed to resolve against: {model_view}"
+    );
+
+    let user_view = recalled
+        .split(USER_VIEW)
+        .nth(1)
+        .expect("a rendered section for the user");
+    assert!(
+        user_view.contains("陆迟替我挡下了一箭"),
+        "the user should read a name: {user_view}"
+    );
+    assert!(
+        !user_view.contains("char_"),
+        "an id reached the user's half of the output: {user_view}"
     );
 }
 

@@ -297,6 +297,16 @@ impl CardLibrary {
         self.cards.values()
     }
 
+    /// Every `(id, card)` in the library, ordered by id.
+    ///
+    /// ⭐ `iter` hands back cards without their ids, which is fine when the
+    /// caller already knows who it asked for and wrong when the caller is
+    /// building a lookup from the whole cast. The id is the key, not a detail
+    /// of the card, so a sweep needs it and `iter` cannot supply it.
+    pub fn entries(&self) -> impl Iterator<Item = (&CharacterId, &CharacterCard)> {
+        self.cards.iter().map(|(id, loaded)| (id, &loaded.card))
+    }
+
     /// How many cards were loaded.
     pub fn len(&self) -> usize {
         self.cards.len()

@@ -446,7 +446,11 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
         "store:      {}\n         session:    {}\n         character:  {}\n         query:      {}\n         lexical:    {} candidate{}\n         semantic:   {} candidate{}\n",
         path.display(),
         args.session,
-        args.character,
+        // ⭐ The name, not the id the caller happened to type. The header is
+        // chrome addressed to a person, and every other line of chrome in this
+        // program says who somebody is. The argument is an input, not a
+        // rendering of the cast.
+        card.core.name,
         args.query,
         lexical_count,
         if lexical_count == 1 { "" } else { "s" },
@@ -459,14 +463,47 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
              not a failure)\n",
         );
     } else {
-        out.push_str("\nas the model would see it:\n");
+        // ⭐ Both views, one after the other, from one retrieval.
+        //
+        // `recall` is a debugging command, and the thing worth debugging is
+        // exactly this divergence — so printing only the model's view would
+        // hide the question the command exists to answer, and printing only the
+        // user's would make it impossible to check the retrieval itself.
+        //
+        // The two are built by different functions on purpose. Nothing here
+        // rewrites the model's text on the way out: a global substitution would
+        // also strip the ids out of everything downstream of here, which is the
+        // half of the system that resolves people. `display::for_user` is
+        // called at this boundary and nowhere else.
+        let cast = resolver_for(&library);
+        out.push_str("\nas the model would see it (ids are what it resolves against):\n");
         for line in text.lines() {
             out.push_str("  ");
             out.push_str(line);
             out.push('\n');
         }
+        out.push_str("\nas the user would see it (names):\n");
+        for line in text.lines() {
+            out.push_str("  ");
+            out.push_str(&crate::display::for_user(line, &cast));
+            out.push('\n');
+        }
     }
     Ok(out)
+}
+
+/// The id → name map for a loaded cast, for the display layer.
+///
+/// ⭐ Built from the library rather than re-read per line so that every id in
+/// one command's output resolves against one snapshot of the cast. Resolving
+/// per line would mean a rename landing mid-render could show two spellings
+/// of the same person in a single block of output.
+fn resolver_for(library: &cards::CardLibrary) -> crate::display::BoxedResolver<'_> {
+    let names: std::collections::BTreeMap<CharacterId, String> = library
+        .entries()
+        .map(|(id, card)| (id.clone(), card.core.name.clone()))
+        .collect();
+    crate::display::resolver_from(names)
 }
 
 /// A session kernel bound to the one character being recalled.
