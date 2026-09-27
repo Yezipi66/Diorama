@@ -2394,6 +2394,13 @@ where
                 let mut iterations = 0usize;
                 let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
                 let mut final_reply: Option<dio_llm::ChatReply> = None;
+                // ⭐ The standard protocol's bookkeeping, carried across
+                // iterations of this one reply. A provider correlates a result
+                // with its call by `tool_call_id`, so the assistant turn that
+                // made the calls has to be replayed on the next request or the
+                // result is a message about something that never happened.
+                let mut wire_calls: Vec<dio_llm::ToolCallRequest> = Vec::new();
+                let mut wire_results: Vec<dio_llm::ToolResultMessage> = Vec::new();
 
                 loop {
                     let rendered = if tools_section.is_some() {
@@ -2410,7 +2417,15 @@ where
                     } else {
                         render.rendered.clone()
                     };
-                    let request = ChatRequest::new(&rendered);
+                    // ⭐ The tools ride as data on every iteration. Whether the
+                    // provider can serve them is the backend's problem to
+                    // discover and remember, not this loop's to guess; the text
+                    // section above stays either way, so a provider that turns
+                    // out not to support the field degrades to exactly the
+                    // behaviour it has today instead of losing its tools.
+                    let request = ChatRequest::new(&rendered)
+                        .with_tools(crate::chat_tools::chat_tool_definitions())
+                        .with_tool_exchange(wire_calls.clone(), wire_results.clone());
 
                     // ⭐ Dump each iteration's actual prompt (base + tool
                     // results + tools section), so --dump-chat observes the
@@ -2430,6 +2445,25 @@ where
                         }
                     };
 
+                    // ⭐ The structured path is tried first. When the model
+                    // speaks the standard protocol there is no JSON to find in
+                    // its prose, and parsing anyway would be reading a tool
+                    // call out of dialogue that happens to look like one.
+                    let mut calls: Vec<crate::tool_call::ToolCall> = reply
+                        .tool_calls
+                        .iter()
+                        .map(|c| crate::tool_call::ToolCall {
+                            name: c.name.clone(),
+                            args: c.arguments.clone(),
+                        })
+                        .collect();
+                    let structured = !calls.is_empty();
+                    if structured {
+                        // The wire records keep their own ids; they are what
+                        // the next request replays.
+                        wire_calls.extend(reply.tool_calls.iter().cloned());
+                    }
+
                     // ⭐ M3: a self-write whose *container* is broken is salvaged
                     // here, because `parse_tool_calls` is strict by design and
                     // will not see a truncated object at all. The strictness is
@@ -2443,8 +2477,15 @@ where
                     // when the strict parse found nothing: a well-formed call is
                     // never second-guessed, and prose that merely mentions the
                     // name is never touched.
-                    let mut calls = crate::tool_call::parse_tool_calls(&reply.text);
+                    //
+                    // ⚠ This is the **degraded** path. It runs only when the
+                    // provider did not speak the standard protocol, which is the
+                    // same condition under which the text tools section above is
+                    // the only contract the model has.
                     let mut salvaged_repair: Option<crate::self_write::Repair> = None;
+                    if !structured {
+                        calls = crate::tool_call::parse_tool_calls(&reply.text);
+                    }
                     if calls.is_empty() {
                         if let Some((raw, note)) =
                             reply.text.lines().find_map(crate::self_write::salvage_call)
@@ -2465,9 +2506,29 @@ where
                     }
                     if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
                         // No calls, or the budget is spent: this is the answer.
+                        // ⭐ The scrubber still runs on a structured turn, and
+                        // not defensively: a model that narrates and calls in
+                        // one breath under the standard protocol has no JSON in
+                        // its prose to scrub, so the pass is a no-op — and if a
+                        // provider ever does mix dialects, the transcript
+                        // guarantee holds for both. The alternative, skipping
+                        // it because "the model used the protocol", is the exact
+                        // assumption that leaked 240 turns once already.
                         let cleaned =
                             crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
-                        final_reply = Some(dio_llm::ChatReply::new(cleaned));
+                        // ⭐ A turn that was only tool calls and ran out of
+                        // budget has produced **no answer**, not an empty one.
+                        // Recording an empty body is refused downstream, and
+                        // that refusal ends the conversation — so a model that
+                        // calls tools without ever speaking used to be able to
+                        // take the session down with it. Same treatment as a
+                        // model that fails to reply: this round has no reply in
+                        // it, so the loop waits for the next thing to say.
+                        if cleaned.trim().is_empty() {
+                            final_reply = None;
+                        } else {
+                            final_reply = Some(dio_llm::ChatReply::new(cleaned));
+                        }
                         break;
                     }
 
@@ -2484,6 +2545,24 @@ where
                         repo: &repo,
                         current_seq,
                     };
+                    // ⭐ One place that records "this call was answered with
+                    // this text", because there are six branches below that
+                    // answer a call and a second bookkeeping path that has to
+                    // agree with all six. Deriving the answer afterwards by
+                    // reading the rendered segment back would make the wire
+                    // depend on a wording decision made for a human reader.
+                    let mut answered: Vec<(bool, String)> = Vec::with_capacity(calls.len());
+                    macro_rules! answer {
+                        ($ok:expr, $text:expr) => {{
+                            let text: String = ($text).to_owned();
+                            tool_segments.push(dio_core::render::RenderedSegment {
+                                label: "tools.result".into(),
+                                text: text.clone(),
+                                speaker: None,
+                            });
+                            answered.push(($ok, text));
+                        }};
+                    }
                     for call in &calls {
                         let (ok, result) = crate::chat_tools::execute_chat_tool(&mut ctx, call);
                         // ⭐ A successful self-state action is an instruction to
@@ -2501,11 +2580,10 @@ where
                                     } else {
                                         "（你的身体状况已记录）"
                                     };
-                                tool_segments.push(dio_core::render::RenderedSegment {
-                                    label: "tools.result".into(),
-                                    text: crate::tool_call::render_tool_result(call, true, ack),
-                                    speaker: None,
-                                });
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(call, true, ack)
+                                );
                                 match action.timing {
                                     crate::chat_tools::SelfStateTiming::Now => {
                                         now_self_state = Some(action);
@@ -2533,15 +2611,14 @@ where
                                 &result,
                                 &target_character,
                             ) {
-                                tool_segments.push(dio_core::render::RenderedSegment {
-                                    label: "tools.result".into(),
-                                    text: crate::tool_call::render_tool_result(
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(
                                         call,
                                         true,
                                         "（你记下了自己此刻的心情）",
-                                    ),
-                                    speaker: None,
-                                });
+                                    )
+                                );
                                 if deferred_self_emotional.is_none() {
                                     deferred_self_emotional = Some(action);
                                 }
@@ -2580,11 +2657,10 @@ where
                                         "（你记下了自己现在的长期目标）"
                                     }
                                 };
-                                tool_segments.push(dio_core::render::RenderedSegment {
-                                    label: "tools.result".into(),
-                                    text: crate::tool_call::render_tool_result(call, true, ack),
-                                    speaker: None,
-                                });
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(call, true, ack)
+                                );
                                 // First request per field wins; a second one
                                 // would be the model arguing with itself
                                 // mid-reply.
@@ -2603,15 +2679,14 @@ where
                                 &result,
                                 &target_character,
                             ) {
-                                tool_segments.push(dio_core::render::RenderedSegment {
-                                    label: "tools.result".into(),
-                                    text: crate::tool_call::render_tool_result(
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(
                                         call,
                                         true,
                                         "（你记下了自己对这个角色的感受）",
-                                    ),
-                                    speaker: None,
-                                });
+                                    )
+                                );
                                 if deferred_self_relationship.is_none() {
                                     deferred_self_relationship = Some(action);
                                 }
@@ -2644,11 +2719,10 @@ where
                                         crate::voice::for_model(&card, recorded as u64).to_owned()
                                     }
                                 };
-                                tool_segments.push(dio_core::render::RenderedSegment {
-                                    label: "tools.result".into(),
-                                    text: crate::tool_call::render_tool_result(call, true, &ack),
-                                    speaker: None,
-                                });
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(call, true, &ack)
+                                );
                                 // First write in a round wins: a second one
                                 // would be the model arguing with itself about
                                 // what just happened.
@@ -2658,11 +2732,36 @@ where
                                 continue;
                             }
                         }
-                        tool_segments.push(dio_core::render::RenderedSegment {
-                            label: "tools.result".into(),
-                            text: crate::tool_call::render_tool_result(call, ok, &result),
-                            speaker: None,
-                        });
+                        answer!(ok, crate::tool_call::render_tool_result(call, ok, &result));
+                    }
+
+                    // ⭐ Answer every call on the wire, in the order the provider
+                    // asked. A provider that gets a result for one call and none
+                    // for the next in the same turn either errors out or waits
+                    // for a call it will never see; leaving one unanswered is the
+                    // failure mode the protocol has instead of ours.
+                    if structured {
+                        let made = wire_calls.len() - calls.len();
+                        for (offset, call) in calls.iter().enumerate() {
+                            let Some((wire, (ok, text))) =
+                                wire_calls.get(made + offset).zip(answered.get(offset))
+                            else {
+                                break;
+                            };
+                            wire_results.push(if *ok {
+                                dio_llm::ToolResultMessage::ok(
+                                    wire.id.clone(),
+                                    call.name.clone(),
+                                    text.clone(),
+                                )
+                            } else {
+                                dio_llm::ToolResultMessage::failed(
+                                    wire.id.clone(),
+                                    call.name.clone(),
+                                    text.clone(),
+                                )
+                            });
+                        }
                     }
 
                     if now_self_state.is_some() {

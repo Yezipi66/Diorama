@@ -212,6 +212,116 @@ pub struct ChatModelMetadata {
     pub model: String,
 }
 
+/// One tool the model may call, in the provider-neutral shape.
+///
+/// ⭐ Deliberately a **JSON-Schema** description rather than a bespoke
+/// parameter enum. The point of moving to the standard protocol is that the
+/// model is handed a schema it has already been trained on; a schema invented
+/// here is one more dialect to translate, which is the exact class of problem
+/// the move is meant to end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDefinition {
+    /// The name the model calls it by.
+    pub name: String,
+    /// What it does, in the model's own reading.
+    pub description: String,
+    /// JSON Schema for the arguments object.
+    pub parameters: serde_json::Value,
+}
+
+/// One tool call the model made, as the provider reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallRequest {
+    /// The provider's id for this call, echoed back with the result.
+    ///
+    /// Not optional: a provider that omits it cannot correlate a result with
+    /// its call, and a call whose result cannot be correlated is a call the
+    /// model will simply make again.
+    pub id: String,
+    /// Which tool.
+    pub name: String,
+    /// The arguments object. Providers send this as a JSON *string*; it is
+    /// parsed here so no caller has to.
+    pub arguments: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ToolCallRequest {
+    /// A call with the given id, name and arguments.
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+        }
+    }
+
+    /// A call spelled the way a provider spells it, with `arguments` still the
+    /// JSON **string** it arrives as.
+    ///
+    /// A decode failure is not an error here: an unparseable argument list
+    /// becomes empty arguments and the tool names the argument it is missing —
+    /// a message the model can act on, rather than a lost turn.
+    pub fn parsed(id: impl Into<String>, name: impl Into<String>, arguments: &str) -> Self {
+        let arguments = serde_json::from_str::<serde_json::Value>(arguments)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        Self::new(id, name, arguments)
+    }
+}
+
+/// One tool result on its way back to the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolResultMessage {
+    /// The [`ToolCallRequest::id`] this answers.
+    pub call_id: String,
+    /// The tool's name, carried because some providers require it on the
+    /// result message and it costs nothing to send.
+    pub name: String,
+    /// The result text.
+    pub content: String,
+    /// Whether the call succeeded.
+    ///
+    /// Carried rather than folded into `content` so a backend can render a
+    /// failure the model can *read*: an error it cannot see is an error it
+    /// repeats.
+    pub ok: bool,
+}
+
+impl ToolResultMessage {
+    /// A successful result for `call_id`.
+    pub fn ok(
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            call_id: call_id.into(),
+            name: name.into(),
+            content: content.into(),
+            ok: true,
+        }
+    }
+
+    /// A failed result for `call_id`.
+    pub fn failed(
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            call_id: call_id.into(),
+            name: name.into(),
+            content: content.into(),
+            ok: false,
+        }
+    }
+}
+
 /// What the conversation port is asked to answer.
 ///
 /// Carries the Composer's render rather than a prepared message list, so the
@@ -219,16 +329,64 @@ pub struct ChatModelMetadata {
 /// applied identically by every implementation. A caller that assembled
 /// messages itself could quietly use a different mapping than the one the tests
 /// pin.
+///
+/// ⭐ `tools`, `prior_tool_calls` and `tool_results` are the standard-protocol
+/// half, and they are **additive**: a request with none of them is byte-for-byte
+/// the request this type made before, which is what keeps every existing caller
+/// and every backend that does not speak the protocol working untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatRequest<'a> {
     /// The composed, provider-neutral input for this turn.
     pub rendered: &'a RenderedInput,
+    /// Tool definitions for this turn. Empty means "this turn has no tools",
+    /// which is a different wire fact from sending an empty `tools` array.
+    pub tools: Vec<ToolDefinition>,
+    /// Calls the model made in an earlier turn of this same reply, already
+    /// answered, replayed because the provider correlates a result with its
+    /// call by id and has no other way to do it.
+    pub prior_tool_calls: Vec<ToolCallRequest>,
+    /// Results for [`Self::prior_tool_calls`], in the same order.
+    pub tool_results: Vec<ToolResultMessage>,
 }
 
 impl<'a> ChatRequest<'a> {
-    /// A request over one rendered input.
+    /// A request over one rendered input, with no tools.
     pub fn new(rendered: &'a RenderedInput) -> Self {
-        Self { rendered }
+        Self {
+            rendered,
+            tools: Vec::new(),
+            prior_tool_calls: Vec::new(),
+            tool_results: Vec::new(),
+        }
+    }
+
+    /// The same request, offering these tools.
+    #[must_use]
+    pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// The same request, replaying answered calls and their results.
+    #[must_use]
+    pub fn with_tool_exchange(
+        mut self,
+        calls: Vec<ToolCallRequest>,
+        results: Vec<ToolResultMessage>,
+    ) -> Self {
+        self.prior_tool_calls = calls;
+        self.tool_results = results;
+        self
+    }
+
+    /// Whether this turn participates in the standard tool protocol at all.
+    ///
+    /// One predicate, because "does this request carry tools" is a question
+    /// every backend must answer the same way — an answer that differs between
+    /// them is a request some of them cannot serve.
+    #[must_use]
+    pub fn uses_tool_protocol(&self) -> bool {
+        !self.tools.is_empty()
     }
 
     /// This request as a message list.
@@ -239,7 +397,12 @@ impl<'a> ChatRequest<'a> {
 }
 
 /// One reply from a conversation backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `text` and `tool_calls` are **not** exclusive: a model may narrate and then
+/// call in one breath, and both halves of that are real output. Which half
+/// reaches the transcript is the caller's decision; silently dropping the prose
+/// would be the same transcript-losing edit this type exists to prevent.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatReply {
     /// The character's utterance, verbatim as the backend produced it.
     ///
@@ -247,12 +410,32 @@ pub struct ChatReply {
     /// model's output is a decision with a policy behind it, and silently doing
     /// it here would make the transcript disagree with what was generated.
     pub text: String,
+    /// Structured tool calls, in the order the provider reported them.
+    pub tool_calls: Vec<ToolCallRequest>,
 }
 
 impl ChatReply {
-    /// A reply carrying the given text.
+    /// A reply carrying the given text and no tool calls.
     pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
+        Self {
+            text: text.into(),
+            tool_calls: Vec::new(),
+        }
+    }
+
+    /// A reply carrying these tool calls and no text.
+    pub fn calls(tool_calls: Vec<ToolCallRequest>) -> Self {
+        Self {
+            text: String::new(),
+            tool_calls,
+        }
+    }
+
+    /// The same reply, with the given text.
+    #[must_use]
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        self.text = text.into();
+        self
     }
 }
 

@@ -706,6 +706,65 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// The tool surface as the standard protocol spells it.
+///
+/// ⭐ One conversion, from the same [`ToolSpec`] list the prompt renderer reads,
+/// so the `tools` field and the text fallback can never describe different
+/// tools. Argument names, required-ness and defaults come straight across: a
+/// schema that disagreed with the prompt example would reintroduce exactly the
+/// mismatch this move exists to remove.
+pub fn chat_tool_definitions() -> Vec<dio_llm::ToolDefinition> {
+    chat_tool_specs()
+        .iter()
+        .map(|spec| dio_llm::ToolDefinition {
+            name: spec.name.to_owned(),
+            description: spec.description.clone(),
+            parameters: parameters_schema(&spec.params),
+        })
+        .collect()
+}
+
+/// JSON Schema for one tool's arguments.
+///
+/// `required` lists only the mandatory parameters, because a provider reads
+/// that list as "these must be present" — putting optional ones there is how a
+/// tool that works from a prompt starts failing on a real schema.
+fn parameters_schema(params: &[ParamSpec]) -> serde_json::Value {
+    let mut properties = serde_json::Map::new();
+    for p in params {
+        properties.insert(
+            p.name.to_owned(),
+            serde_json::json!({
+                "type": match p.kind {
+                    ParamKind::Number => "number",
+                    ParamKind::Bool => "boolean",
+                    // A list of strings is a string array on the wire; a model
+                    // handed `"string"` for one asked to send three has to be
+                    // persuaded into a comma-joined string by the prompt, which
+                    // is the negotiation this protocol removes.
+                    ParamKind::StringArray => "array",
+                    ParamKind::String => "string",
+                },
+                "description": p.description,
+                "items": if p.kind == ParamKind::StringArray {
+                    Some(serde_json::json!({"type": "string"}))
+                } else {
+                    None
+                },
+            }),
+        );
+    }
+    serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "required": params
+            .iter()
+            .filter(|p| p.required)
+            .map(|p| p.name)
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// Dispatch one tool call. Returns `(ok, result_text)`; errors are messages
 /// the model can act on ("no such character: X"), never panics.
 pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {

@@ -85,7 +85,8 @@ use serde_json::{json, Value};
 
 use super::http::{jitter, parse_retry_after, sanitize};
 use crate::chat::{
-    ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest, CURRENT_USER_INPUT_LABEL,
+    ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest, ToolCallRequest,
+    ToolDefinition, CURRENT_USER_INPUT_LABEL,
 };
 use crate::hub::{backoff_delay, chat_retry_advice, Retry, SecretKey, MAX_ATTEMPTS};
 
@@ -215,6 +216,12 @@ pub struct HttpChatModel {
     metadata: ChatModelMetadata,
     pub(crate) client: reqwest::Client,
     pub(crate) runtime: tokio::runtime::Runtime,
+    /// ⭐ Latched once a provider has answered a tool-bearing request with a
+    /// client error. Interior mutability rather than `&mut self` because the
+    /// port hands out `&self` to every caller, and re-probing on every turn
+    /// would cost a guaranteed-wasted request per turn for the rest of the
+    /// session.
+    tools_unsupported: std::sync::atomic::AtomicBool,
 }
 
 impl HttpChatModel {
@@ -246,7 +253,19 @@ impl HttpChatModel {
             metadata,
             client,
             runtime,
+            tools_unsupported: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Whether this provider has been observed to refuse the `tools` field.
+    ///
+    /// Read by the chat loop to decide whether to keep injecting the text
+    /// protocol as well. It is a report of what happened, not a probe: nothing
+    /// here opens a socket, and a provider that has never been asked has not
+    /// been judged.
+    pub fn tools_unsupported(&self) -> bool {
+        self.tools_unsupported
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The request body for one turn.
@@ -254,7 +273,7 @@ impl HttpChatModel {
     /// Split out from the sending so it is testable offline: the payload is the
     /// part that carries every decision this file makes, and it would otherwise
     /// only be observable by opening a socket.
-    fn payload(&self, request: &ChatRequest<'_>) -> Value {
+    fn payload(&self, request: &ChatRequest<'_>, with_tools: bool) -> Value {
         let messages: Vec<Value> = request
             .messages()
             .into_iter()
@@ -285,14 +304,47 @@ impl HttpChatModel {
             }
         }
 
+        // ⭐ The whole point of the standard protocol: the tool definitions
+        // travel as data, in the field every OpenAI-compatible provider already
+        // knows, so the model is not being asked to imitate a format from a
+        // prompt example. `tool_choice: "auto"` is explicit rather than omitted
+        // because "the model may call a tool" and "the model must call one" are
+        // different instructions and a provider's default is not ours to guess.
+        if with_tools && request.uses_tool_protocol() {
+            if let Some(map) = body.as_object_mut() {
+                map.insert(
+                    "tools".to_owned(),
+                    Value::Array(request.tools.iter().map(tool_wire).collect()),
+                );
+                map.insert("tool_choice".to_owned(), json!("auto"));
+            }
+        }
+
+        // ⭐ The exchange has to be **replayed**, not summarised. A provider
+        // matches a `tool` message to the assistant turn that asked for it by
+        // `tool_call_id`; a result sent any other way is a message about a call
+        // that never happened on the wire, and the model is right to ignore it.
+        if !request.prior_tool_calls.is_empty() {
+            append_tool_exchange(&mut body, request);
+        }
+
         body
     }
 
-    async fn call(&self, request: &ChatRequest<'_>) -> Result<String, ChatFault> {
+    /// ⭐ `with_tools: false` is the degradation path. A provider that has never
+    /// heard of the `tools` field rejects the whole request, and one unknown
+    /// field must not make the backend unusable — so the caller re-sends the
+    /// same turn without the field and gets today's behaviour, rather than an
+    /// error the user has to configure their way out of.
+    async fn call(
+        &self,
+        request: &ChatRequest<'_>,
+        with_tools: bool,
+    ) -> Result<ChatReply, ChatFault> {
         let mut req = self
             .client
             .post(&self.config.endpoint)
-            .json(&self.payload(request));
+            .json(&self.payload(request, with_tools));
         if let Some(key) = &self.config.api_key {
             req = req.bearer_auth(key.expose());
         }
@@ -333,7 +385,7 @@ impl HttpChatModel {
         // `Ok(..?)` rather than returning `extract_reply`'s Result directly:
         // `?` performs the `From<ChatModelError>` conversion into `ChatFault`,
         // a tail expression does not.
-        Ok(extract_reply(&value)?)
+        Ok(extract_message(&value, with_tools)?)
     }
 
     /// Call with raw system/user strings (used by write backend).
@@ -357,8 +409,134 @@ impl HttpChatModel {
             ],
         };
         let request = crate::chat::ChatRequest::new(&rendered);
-        self.call(&request).await
+        Ok(self.call(&request, false).await?.text)
     }
+}
+
+/// One tool definition as the `tools` array spells it.
+///
+/// The `function` wrapper is the wire shape, not decoration: providers key the
+/// call by `function.name`, and a flat `{name, parameters}` object is rejected
+/// by the ones that validate the array.
+fn tool_wire(tool: &ToolDefinition) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters,
+        }
+    })
+}
+
+/// Replay an answered tool exchange onto the request's message list.
+///
+/// Appended **after** the rendered messages rather than interleaved, because
+/// that is the order the events happened in: the model asked, the tools ran,
+/// and only now is it answering. A provider reading them in any other order
+/// sees the answer before the question.
+fn append_tool_exchange(body: &mut Value, request: &ChatRequest<'_>) {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // A provider that tolerates no assistant `content` beside `tool_calls` is
+    // a minority; the empty string is what OpenAI itself sends.
+    let calls: Vec<Value> = request
+        .prior_tool_calls
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.name,
+                    "arguments": serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into()),
+                }
+            })
+        })
+        .collect();
+    messages.push(json!({
+        "role": "assistant",
+        "content": Value::Null,
+        "tool_calls": calls,
+    }));
+    for result in &request.tool_results {
+        messages.push(json!({
+            "role": "tool",
+            "tool_call_id": result.call_id,
+            "name": result.name,
+            "content": result.content,
+        }));
+    }
+}
+
+/// Decode a reply that may carry tool calls.
+///
+/// ⭐ A reply with tool calls is **not** an empty reply. `extract_reply`'s
+/// emptiness branches are all about text, and a model that spent its whole turn
+/// asking for a tool has asked for something — reporting that as
+/// [`ChatModelError::EmptyReply`] would make the caller retry a call that
+/// succeeded. So the call list is read first, and the text branches only apply
+/// when there is no call to make.
+fn extract_message(value: &Value, with_tools: bool) -> Result<ChatReply, ChatModelError> {
+    let calls = if with_tools {
+        read_tool_calls(value)?
+    } else {
+        Vec::new()
+    };
+    if !calls.is_empty() {
+        // Content beside tool calls is real prose the model wrote in the same
+        // breath; it is kept verbatim and the caller decides what to do with it.
+        let text = value["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        return Ok(ChatReply {
+            text,
+            tool_calls: calls,
+        });
+    }
+    Ok(ChatReply::new(extract_reply(value)?))
+}
+
+/// Read `choices[0].message.tool_calls` into the port's shape.
+///
+/// Written defensively on purpose: this is the shape providers disagree on most.
+/// `arguments` arrives as a JSON **string**, `function` may be absent on a
+/// malformed entry, and the whole array may be absent on a turn with no calls.
+/// Each of those is a normal thing to see, so each degrades rather than fails —
+/// a decode error here would surface to the user as a lost turn, which is a much
+/// worse outcome than a call whose arguments came back empty.
+fn read_tool_calls(value: &Value) -> Result<Vec<ToolCallRequest>, ChatModelError> {
+    let raw = match value["choices"][0]["message"].get("tool_calls") {
+        Some(Value::Array(items)) => items,
+        _ => return Ok(Vec::new()),
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let function = item.get("function");
+        let Some(name) = function.and_then(|f| f.get("name")).and_then(Value::as_str) else {
+            continue;
+        };
+        let arguments = match function.and_then(|f| f.get("arguments")) {
+            // The usual case: a JSON string that has to be parsed.
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+            // Some providers inline the object instead of stringifying it.
+            Some(Value::Object(map)) => map.clone(),
+            // Absent, or a shape we did not agree on: no arguments. The tool
+            // dispatches on its own validation and reports what is missing, so
+            // the model gets a readable error rather than a lost turn.
+            _ => serde_json::Map::new(),
+        };
+        out.push(ToolCallRequest::new(id, name, arguments));
+    }
+    Ok(out)
 }
 
 /// Pull the reply text out of a decoded chat-completions response.
@@ -450,12 +628,40 @@ impl ChatModel for HttpChatModel {
     /// It sleeps the calling thread rather than awaiting a timer: each attempt
     /// is its own `block_on`, so there is no future in flight while we wait, and
     /// `tokio` is built here without its `time` feature on purpose.
+    ///
+    /// ⭐ The tool protocol is attempted, not assumed. A provider that has never
+    /// heard of `tools` answers with a 4xx rather than ignoring the field, and
+    /// the first such rejection is **remembered** for the process: the turn is
+    /// re-sent without the field and the text protocol plus the scrubbers take
+    /// over. One rejection costs one extra request; every later turn costs
+    /// nothing, and the user never has to know their provider was the reason.
     fn reply(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
+        let use_tools = request.uses_tool_protocol() && !self.tools_unsupported();
         let mut attempt: u32 = 1;
+        let mut degraded = false;
         loop {
-            match self.runtime.block_on(self.call(request)) {
-                Ok(text) => return Ok(ChatReply::new(text)),
+            let result = self
+                .runtime
+                .block_on(self.call(request, use_tools && !degraded));
+            match result {
+                Ok(reply) => return Ok(reply),
                 Err(fault) => {
+                    // ⭐ Only a client error on a tool-bearing request counts as
+                    // "this provider has no tools". A 5xx is the provider
+                    // failing, not refusing a field, and treating it as a
+                    // capability answer would silently drop the protocol because
+                    // of one bad afternoon.
+                    if use_tools && !degraded && is_field_rejection(&fault.error) {
+                        self.tools_unsupported
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        degraded = true;
+                        eprintln!(
+                            "…该端点不接受 tools 字段，降级为文本工具协议 \
+                             (the endpoint rejected `tools`; falling back to the \
+                             text protocol for the rest of this process)"
+                        );
+                        continue;
+                    }
                     let retryable = chat_retry_advice(&fault.error) == Retry::AfterBackoff;
                     if !retryable || attempt >= MAX_ATTEMPTS {
                         return Err(fault.error);
@@ -469,10 +675,34 @@ impl ChatModel for HttpChatModel {
     }
 }
 
+/// Whether a failure is a provider refusing the request's *shape*.
+///
+/// A 4xx on a request that carried `tools`, **except 429**. Deliberately not a
+/// 5xx and deliberately not a parse of the error body: the body can echo the
+/// whole conversation, so it is never read here; a 5xx says nothing about
+/// fields; and a rate limit is a client status that says nothing about fields
+/// either — reading one as a capability answer would drop the protocol during
+/// exactly the busiest minute, which is the worst possible time to lose it.
+fn is_field_rejection(error: &ChatModelError) -> bool {
+    matches!(
+        error,
+        ChatModelError::Rejected {
+            status: Some(400..=499),
+            ..
+        } if !matches!(
+            error,
+            ChatModelError::Rejected {
+                status: Some(429),
+                ..
+            }
+        )
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{ChatRole, CURRENT_USER_INPUT_LABEL};
+    use crate::chat::{ChatRole, ToolResultMessage, CURRENT_USER_INPUT_LABEL};
     use dio_core::render::{RenderedInput, RenderedSegment};
 
     fn seg(label: &str, text: &str) -> RenderedSegment {
@@ -541,7 +771,7 @@ mod tests {
         let input = RenderedInput {
             segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
         };
-        let body = a_model().payload(&ChatRequest::new(&input));
+        let body = a_model().payload(&ChatRequest::new(&input), true);
         assert_eq!(body["reasoning_effort"], json!("none"), "{body}");
     }
 
@@ -554,7 +784,7 @@ mod tests {
         let input = RenderedInput {
             segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
         };
-        let body = model.payload(&ChatRequest::new(&input));
+        let body = model.payload(&ChatRequest::new(&input), true);
         assert!(
             body.as_object()
                 .expect("object")
@@ -569,7 +799,7 @@ mod tests {
         let input = RenderedInput {
             segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
         };
-        let body = a_model().payload(&ChatRequest::new(&input));
+        let body = a_model().payload(&ChatRequest::new(&input), true);
         let obj = body.as_object().expect("object");
         // Each of these has a reason it is absent, written in the module header.
         // A future edit that adds one should have to change this line and read
@@ -595,7 +825,7 @@ mod tests {
         // expectation: if `to_messages` changes, this must follow it, not
         // silently keep asserting an older shape.
         let expected = request.messages();
-        let body = a_model().payload(&request);
+        let body = a_model().payload(&request, true);
         let sent = body["messages"].as_array().expect("array").clone();
 
         assert_eq!(sent.len(), expected.len(), "{body}");
@@ -605,6 +835,269 @@ mod tests {
             assert_eq!(got["content"], json!(want.content));
         }
         assert_eq!(sent[1]["role"], json!(ChatRole::User.as_str()));
+    }
+
+    // -----------------------------------------------------------------
+    // The standard tool protocol
+    // -----------------------------------------------------------------
+
+    fn a_tool() -> ToolDefinition {
+        ToolDefinition {
+            name: "perceive_nearby".to_owned(),
+            description: "看看周围有谁".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"target_id": {"type": "string"}},
+                "required": ["target_id"],
+            }),
+        }
+    }
+
+    /// ⭐ The one property the whole move exists for: the definitions travel as
+    /// data, in the field the provider already knows, with a name and a
+    /// parameters schema each. A model is no longer being asked to imitate a
+    /// format from a prompt example.
+    #[test]
+    fn a_tool_bearing_request_carries_a_tools_field_with_a_schema_each() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
+        };
+        let request = ChatRequest::new(&input).with_tools(vec![a_tool()]);
+        let body = a_model().payload(&request, true);
+
+        let tools = body["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 1, "{body}");
+        assert_eq!(tools[0]["type"], json!("function"));
+        assert_eq!(tools[0]["function"]["name"], json!("perceive_nearby"));
+        assert!(!tools[0]["function"]["description"]
+            .as_str()
+            .unwrap()
+            .is_empty());
+        let params = &tools[0]["function"]["parameters"];
+        assert_eq!(params["type"], json!("object"));
+        assert!(params["properties"]["target_id"].is_object(), "{params}");
+        assert_eq!(params["required"], json!(["target_id"]));
+    }
+
+    /// A request with no tools must not carry the field at all. An empty
+    /// `tools: []` is a different wire fact and some providers answer it with
+    /// an error rather than ignoring it.
+    #[test]
+    fn a_request_with_no_tools_carries_no_tools_field() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        assert!(body.get("tools").is_none(), "{body}");
+        assert!(body.get("tool_choice").is_none(), "{body}");
+    }
+
+    /// ⭐ The degradation path, pinned on the payload: the same request with
+    /// `with_tools: false` is byte-for-byte the request this backend made before
+    /// the move, so a provider that refuses the field loses nothing.
+    #[test]
+    fn the_degraded_payload_is_the_one_from_before_the_move() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
+        };
+        let request = ChatRequest::new(&input).with_tools(vec![a_tool()]);
+        let structured = a_model().payload(&request, true);
+        let degraded = a_model().payload(&request, false);
+        assert!(structured.get("tools").is_some());
+        assert!(degraded.get("tools").is_none(), "{degraded}");
+        assert!(degraded.get("tool_choice").is_none(), "{degraded}");
+        // Same conversation either way: degradation is about the field, not
+        // about what the model is asked.
+        assert_eq!(structured["messages"], degraded["messages"]);
+        assert_eq!(structured["model"], degraded["model"]);
+    }
+
+    /// A result has to name the call it answers, or the provider is looking at a
+    /// message about something that never happened.
+    #[test]
+    fn an_answered_call_is_replayed_with_its_id() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
+        };
+        let request = ChatRequest::new(&input)
+            .with_tools(vec![a_tool()])
+            .with_tool_exchange(
+                vec![ToolCallRequest::new(
+                    "call_1",
+                    "perceive_nearby",
+                    serde_json::Map::new(),
+                )],
+                vec![ToolResultMessage::ok(
+                    "call_1",
+                    "perceive_nearby",
+                    "有一个人",
+                )],
+            );
+        let body = a_model().payload(&request, true);
+        let messages = body["messages"].as_array().expect("array");
+
+        let assistant = messages
+            .iter()
+            .find(|m| m["tool_calls"].is_array())
+            .expect("the assistant turn that asked is replayed");
+        assert_eq!(assistant["tool_calls"][0]["id"], json!("call_1"));
+        assert_eq!(
+            assistant["tool_calls"][0]["function"]["name"],
+            json!("perceive_nearby")
+        );
+
+        let result = messages
+            .iter()
+            .find(|m| m["role"] == json!("tool"))
+            .expect("a tool result message");
+        assert_eq!(result["tool_call_id"], json!("call_1"));
+        assert_eq!(result["content"], json!("有一个人"));
+    }
+
+    /// The model asked, the tools ran, and only then is it answering. Any other
+    /// order shows the provider the answer before the question.
+    #[test]
+    fn the_replayed_exchange_comes_after_the_conversation() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
+        };
+        let request = ChatRequest::new(&input)
+            .with_tools(vec![a_tool()])
+            .with_tool_exchange(
+                vec![ToolCallRequest::new(
+                    "call_1",
+                    "perceive_nearby",
+                    serde_json::Map::new(),
+                )],
+                vec![ToolResultMessage::ok(
+                    "call_1",
+                    "perceive_nearby",
+                    "有一个人",
+                )],
+            );
+        let body = a_model().payload(&request, true);
+        let messages = body["messages"].as_array().expect("array");
+        let asked = messages
+            .iter()
+            .position(|m| m["tool_calls"].is_array())
+            .expect("assistant turn");
+        let answered = messages
+            .iter()
+            .position(|m| m["role"] == json!("tool"))
+            .expect("tool result");
+        assert!(asked < answered, "the result must not precede the call");
+        assert_eq!(asked, messages.len() - 2, "{messages:?}");
+    }
+
+    /// ⭐ A turn that is only tool calls is not an empty turn. Reporting it as
+    /// one would make the caller retry a call that succeeded, and the retry is
+    /// how a model ends up calling the same tool forever.
+    #[test]
+    fn a_turn_of_only_tool_calls_is_not_an_empty_reply() {
+        let v = json!({"choices":[{"message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":"call_1","type":"function",
+                "function":{"name":"perceive_nearby","arguments":"{}"}}]}}]});
+        let reply = extract_message(&v, true).expect("a reply");
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.tool_calls[0].name, "perceive_nearby");
+        assert_eq!(reply.tool_calls[0].id, "call_1");
+    }
+
+    /// `arguments` is a JSON **string** on the wire, not an object. A decoder
+    /// that forgets this reports an empty call and the tool rejects it for
+    /// missing arguments — which reads to the model as a broken tool.
+    #[test]
+    fn arguments_arrive_as_a_json_string_and_are_parsed() {
+        let v = json!({"choices":[{"message":{"tool_calls":[{"id":"c","type":"function",
+            "function":{"name":"recall_memories","arguments":"{\"query\":\"那把刀\"}"}}]}}]});
+        let reply = extract_message(&v, true).expect("a reply");
+        assert_eq!(reply.tool_calls[0].arguments["query"], json!("那把刀"));
+    }
+
+    /// A model that narrates and calls in one breath produced both. The prose is
+    /// real output and dropping it would be a transcript-losing edit.
+    #[test]
+    fn prose_beside_a_call_is_kept() {
+        let v = json!({"choices":[{"message":{"content":"我四下看了看。","tool_calls":[
+            {"id":"c","type":"function","function":{"name":"perceive_nearby","arguments":"{}"}}]}}]});
+        let reply = extract_message(&v, true).expect("a reply");
+        assert_eq!(reply.text, "我四下看了看。");
+        assert_eq!(reply.tool_calls.len(), 1);
+    }
+
+    /// An entry missing its id cannot be answered, so it is dropped rather than
+    /// sent on with nothing to correlate against.
+    #[test]
+    fn a_call_with_no_id_is_dropped_rather_than_answered_into_the_void() {
+        let v = json!({"choices":[{"message":{"tool_calls":[
+            {"type":"function","function":{"name":"perceive_nearby","arguments":"{}"}},
+            {"id":"c2","type":"function","function":{"name":"perceive_nearby","arguments":"{}"}}
+        ]}}]});
+        let reply = extract_message(&v, true).expect("a reply");
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.tool_calls[0].id, "c2");
+    }
+
+    /// No `tool_calls` at all is the ordinary case and must decode as text.
+    #[test]
+    fn a_turn_with_no_tool_calls_is_decoded_as_text() {
+        let v = json!({"choices":[{"message":{"content":"你好"}}]});
+        let reply = extract_message(&v, true).expect("a reply");
+        assert!(reply.tool_calls.is_empty());
+        assert_eq!(reply.text, "你好");
+    }
+
+    /// A degraded backend must not read calls out of a reply it never offered
+    /// tools for: a provider that ignored the field has no reason to send them,
+    /// and a stray array is not evidence the protocol is on.
+    #[test]
+    fn a_degraded_turn_does_not_look_for_tool_calls() {
+        let v = json!({"choices":[{"message":{"content":"你好","tool_calls":[
+            {"id":"c","type":"function","function":{"name":"perceive_nearby","arguments":"{}"}}]}}]});
+        let reply = extract_message(&v, false).expect("a reply");
+        assert!(reply.tool_calls.is_empty());
+        assert_eq!(reply.text, "你好");
+    }
+
+    /// A 4xx is a provider refusing the request's shape; a 5xx is the provider
+    /// failing. Only the first is evidence about the `tools` field, and treating
+    /// the second as evidence would drop the protocol over a bad afternoon.
+    #[test]
+    fn only_a_client_error_counts_as_a_field_rejection() {
+        for status in [400u16, 404, 422, 499] {
+            assert!(
+                is_field_rejection(&ChatModelError::Rejected {
+                    status: Some(status),
+                    message: "HTTP".into(),
+                }),
+                "HTTP {status} is a refusal of the request's shape"
+            );
+        }
+        for status in [500u16, 502, 503] {
+            assert!(
+                !is_field_rejection(&ChatModelError::Rejected {
+                    status: Some(status),
+                    message: "HTTP".into(),
+                }),
+                "HTTP {status} says nothing about fields"
+            );
+        }
+        // ⚠ 429 is a client status but says nothing about fields: it is a rate
+        // limit, and reading it as a capability answer would drop the protocol
+        // during exactly the busiest minute.
+        assert!(!is_field_rejection(&ChatModelError::Rejected {
+            status: Some(429),
+            message: "HTTP 429".into(),
+        }));
+        assert!(!is_field_rejection(&ChatModelError::Transport("x".into())));
+        assert!(!is_field_rejection(&ChatModelError::EmptyReply));
+    }
+
+    /// ⭐ Constructing a backend judges nothing: it opens no socket, so it cannot
+    /// have asked the provider anything yet.
+    #[test]
+    fn a_fresh_backend_has_not_judged_its_provider() {
+        assert!(!a_model().tools_unsupported());
     }
 
     #[test]
