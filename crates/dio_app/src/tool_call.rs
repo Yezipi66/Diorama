@@ -233,38 +233,185 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
 /// contains protocol. Non-tool lines, including lines that merely resemble
 /// the syntax, pass through untouched.
 ///
-/// # Why this is not just "strip the JSON we taught"
+/// # Why position cannot decide this
 ///
-/// Tools here are not a structured API — the request body carries no `tools`
-/// field, so the only thing the model has is the example in the prompt. It
-/// generates text and will answer in whatever tool dialect it was trained on.
-/// A model that prefers XML emits XML, and the JSON line-prefix matcher sees
-/// nothing: the protocol lands in the transcript as something the character
-/// supposedly said, and the write lane later extracts it as dialogue. That
-/// pollution then feeds every future turn.
+/// The first version of this scrubber matched a line that *starts* with
+/// `{"tool":`, and a real run leaked 240 of 866 turns through it. Models do not
+/// put the call on its own line: they narrate, then call, in one breath —
 ///
-/// The fix cannot be to teach dialect N+1, because there is no last one. So the
-/// scrubber is dialect-agnostic and *evidence*-based instead: a block is
-/// protocol only when it names a function this build actually has. Markup in a
-/// character's speech, and a block naming a tool that does not exist here, are
-/// both left alone — the character may legitimately talk about either.
+/// ```text
+/// 我看看自己现在的状态。{"tool": "get_own_state", "args": {"target_id": "char_00000101"}}
+/// ```
+///
+/// A line-prefix matcher cannot see that, so the JSON was recorded as something
+/// the character said, written to `turns`, and later extracted into long-term
+/// memory as dialogue — where it fed every future turn. Making the model
+/// well-behaved is not an option: the request body carries no `tools` field, so
+/// the prompt example is the entire contract, and how the model punctuates it is
+/// not ours to dictate.
+///
+/// So the decision is made on **structure**, not position: scan the whole text
+/// for a JSON object, and cut out the ones that name a tool this build has.
+/// Where the object sat, how it was indented, and whether it shared a line with
+/// speech are all irrelevant by construction.
+///
+/// # Why the evidence rule still applies
+///
+/// A block counts as protocol only when it names a function this build actually
+/// exposes. That is the same rule the foreign-dialect scrubber below uses, and
+/// for the same reason: a character may legitimately talk *about* markup or
+/// about a tool that does not exist here, and eating that would delete
+/// dialogue. The rule fails safe — a name missing from
+/// [`default_known_tool_names`] is treated as the character speaking.
+///
+/// # What is deliberately *not* here
+///
+/// [`parse_tool_calls`] still requires the call to open its line. An inline
+/// call is therefore removed from the reply without being executed, which is no
+/// loss: before this change it was not executed either, it was just recorded as
+/// speech as well. Widening the executor's grammar is a separate question from
+/// keeping protocol out of the transcript, and conflating them would make the
+/// transcript guarantee depend on the executor accepting a shape.
 pub fn strip_tool_lines(text: &str) -> String {
-    let after_json = text
-        .lines()
-        .filter(|line| {
-            let trimmed = line.trim_start();
-            // Only strip lines that actually PARSE as a call — a lookalike
-            // that fails to parse is dialogue, not protocol.
-            if trimmed.starts_with("{\"tool\":") {
-                if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                    return value.get("tool").and_then(Value::as_str).is_none();
+    let known = default_known_tool_names();
+    let after_json = strip_json_tool_objects(text, &known);
+    strip_foreign_tool_protocol(&after_json, &known)
+}
+
+/// Cut out every embedded JSON object that names a tool in `known`.
+///
+/// Structure-based, so where the object sits in the text is not consulted. An
+/// object is cut only when it **parses** and its `tool` field is a string naming
+/// something this build has: a lookalike that fails to parse, or that names a
+/// tool we do not have, is the character speaking and stays.
+///
+/// A cut takes the run of spaces immediately before it with it. Those spaces
+/// were the model's separation between narration and call, and leaving them
+/// behind puts a gap at the end of a sentence the character finished — which
+/// then lands in `turns` verbatim.
+///
+/// A line emptied by a cut is dropped rather than left blank: a leftover empty
+/// line is a paragraph break nobody wrote, and it is one more artifact of the
+/// protocol in the character's voice.
+fn strip_json_tool_objects(text: &str, known: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Line indices a cut touched, so the blank-line cleanup can be limited to
+    // lines that lost their content to a call and leave authored blank lines —
+    // which are a real pause in a turn — alone.
+    let mut cut_lines: Vec<usize> = Vec::new();
+    let mut line = 0usize;
+    let mut i = 0usize;
+
+    while i < text.len() {
+        let rest = &text[i..];
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
+
+        if c == '{' {
+            if let Some(end) = json_object_end(text, i) {
+                // Only a parseable object can be a call. A failed parse leaves
+                // the character mid-sentence (`{"tool": 是啥}`) and the scan
+                // resumes one character in, so a real call later in the same
+                // line is still found.
+                if let Ok(value) = serde_json::from_str::<Value>(&text[i..end]) {
+                    if names_a_known_tool(&value, known) {
+                        while out.ends_with(' ') {
+                            out.pop();
+                        }
+                        cut_lines.push(line);
+                        i = end;
+                        continue;
+                    }
+                    // A parsed object that is not a call: skip its whole body
+                    // rather than rescanning inside it. Whatever is nested in an
+                    // argument value is that argument, not a call of ours. The
+                    // body is still the character's, so it is carried over.
+                    out.push_str(&text[i..end]);
+                    i = end;
+                    continue;
                 }
             }
-            true
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    strip_foreign_tool_protocol(&after_json, &default_known_tool_names())
+        }
+
+        if c == '\n' {
+            line += 1;
+        }
+        out.push(c);
+        i += c.len_utf8();
+    }
+
+    drop_emptied_lines(&out, &cut_lines)
+}
+
+/// The byte just past the JSON object that opens at `start`.
+///
+/// Brace depth with string and escape awareness, because a `}` or `{` inside a
+/// string value is text: an argument quoting JSON would otherwise close the
+/// object early and leave a tail of protocol behind. `None` when the object
+/// never closes — a truncated call, which the caller treats as prose rather
+/// than guessing where the author meant it to end.
+fn json_object_end(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (offset, c) in text[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + offset + c.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether this parsed object is a call to something `known` can execute.
+fn names_a_known_tool(value: &Value, known: &[String]) -> bool {
+    value
+        .get("tool")
+        .and_then(Value::as_str)
+        .is_some_and(|name| known.iter().any(|k| k == name))
+}
+
+/// Drop lines a cut emptied, and trim the tail of the lines it touched.
+///
+/// Scoped to the cut lines on purpose: a reply the model wrote with a blank line
+/// in it means a pause, and a scrubber that tidies prose is a scrubber that can
+/// eat prose.
+fn drop_emptied_lines(text: &str, cut_lines: &[usize]) -> String {
+    let mut kept: Vec<&str> = Vec::with_capacity(8);
+    for (index, line) in text.lines().enumerate() {
+        if !cut_lines.contains(&index) {
+            kept.push(line);
+            continue;
+        }
+        let trimmed = line.trim_end();
+        if !trimmed.is_empty() {
+            kept.push(trimmed);
+        }
+    }
+    // `lines()` drops a trailing newline, so a reply that ended in one comes
+    // back without it. A recorded turn's trailing newline is not worth a
+    // second mechanism to preserve, and no reader of a character's speech
+    // distinguishes the two.
+    kept.join("\n")
 }
 
 /// Tool names this build actually exposes, for the foreign-dialect scrubber.
@@ -317,20 +464,27 @@ fn default_known_tool_names() -> Vec<String> {
 /// directional marks go: none of them carry meaning in a protocol tag, and each
 /// one is a way for a dialect to slip past a matcher that wanted it.
 fn strip_invisible(s: &str) -> String {
-    s.chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-                    | '\u{feff}' | '\u{00ad}'
-            )
-        })
-        .collect()
+    s.chars().filter(|c| !is_invisible(*c)).collect()
+}
+
+/// Whether this character is one of the invisible marks a model slips into a
+/// protocol tag.
+///
+/// Asked per character rather than re-listed at each call site, because the
+/// stripper and the offset mapper must agree on exactly which bytes disappear:
+/// if they disagreed, a mapped offset would point into the middle of a
+/// character and the cut would corrupt the prose beside the tag.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{feff}' | '\u{00ad}'
+    )
 }
 
 fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let mut out: Vec<&str> = Vec::new();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0;
 
     while i < lines.len() {
@@ -338,7 +492,7 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
         let opens = is_protocol_open(&clean);
 
         if !opens {
-            out.push(lines[i]);
+            out.push(lines[i].to_string());
             i += 1;
             continue;
         }
@@ -376,17 +530,94 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
             .join(" ");
         let names_known_tool = known.iter().any(|name| block.contains(name.as_str()));
 
-        if names_known_tool {
-            // Drop the block; the character never said it.
-        } else {
+        if !names_known_tool {
             // No known tool named: this is the character speaking about markup
             // or a tool we do not have. Keep it verbatim.
-            out.extend_from_slice(&lines[start..end]);
+            out.extend(lines[start..end].iter().map(|l| (*l).to_string()));
+        } else if start + 1 == end {
+            // ⭐ The whole block sat on one line, so the line is not the block.
+            //
+            // Models do not reserve a line for the call any more than they
+            // reserve one for the JSON — a model that narrates and calls in one
+            // breath emits `<tool_call>…</tool_call>` mid-sentence too.
+            // Dropping the line would drop the sentence around it, which is the
+            // mirror image of the leak this scrubber exists to stop: dialogue
+            // destroyed by protocol rather than protocol recorded as dialogue.
+            //
+            // Only the tag span goes. What the character said on either side of
+            // it stays, in order.
+            out.push(cut_inline_block(lines[start]));
+        } else {
+            // A block that owns its lines takes them with it; the character
+            // never said them.
         }
         i = end;
     }
 
+    out.retain(|line| !line.trim().is_empty());
     out.join("\n")
+}
+
+/// Remove a protocol block that shares its line with prose, keeping the prose.
+///
+/// # Why the offsets are mapped rather than reused
+///
+/// The tags are found in a zero-width-stripped copy, because the observed
+/// sample carries a zero-width space inside `<tool_call>` — the model slips one
+/// in, and that is the whole reason this layer exists. A stripped copy is
+/// *shorter* than the line, so its byte offsets cannot be used to slice the
+/// line: doing so cuts a character or two early and leaves tag fragments behind.
+/// Every offset therefore carries the position it came from.
+fn cut_inline_block(line: &str) -> String {
+    let clean = strip_invisible(line);
+    // `offsets[n]` is where byte `n` of `clean` sits in `line`. One extra entry
+    // maps the end of `clean` to the end of `line`, so a span running to the end
+    // of the stripped copy does not run past the end of the original.
+    //
+    // One entry per **byte**, not per character: a reply is mostly CJK, so a
+    // character step and a byte step disagree about nearly every offset, and an
+    // index built per character would be off by a factor of three on the first
+    // hanzi.
+    let mut offsets: Vec<usize> = Vec::with_capacity(clean.len() + 1);
+    for (at, c) in line.char_indices() {
+        if is_invisible(c) {
+            continue;
+        }
+        for step in 1..=c.len_utf8() {
+            offsets.push(at + step);
+        }
+    }
+    offsets.push(line.len());
+    debug_assert_eq!(offsets.len(), clean.len() + 1);
+
+    let Some(open_at) = clean.find("<tool_call").or_else(|| clean.find("<function")) else {
+        // No tag in the stripped copy means no tag in the line, so the line is
+        // the character's own.
+        return line.to_string();
+    };
+    // `rfind` on the closing tag, for the same reason the marker parsers use
+    // one: a dialect can nest, so the *last* closer is the one that ends this
+    // block. An unterminated inline block runs to the end of the line, which
+    // is what a truncated call written mid-sentence actually is.
+    let tail = clean[open_at..]
+        .rfind("</tool_call")
+        .or_else(|| clean[open_at..].rfind("</function"));
+    let end_at = tail
+        .map(|at| open_at + at + closing_tag_len(&clean[open_at + at..]))
+        .unwrap_or(clean.len());
+
+    let before = line[..offsets[open_at]].trim_end();
+    let after = line[offsets[end_at.min(offsets.len() - 1)]..].trim_start();
+    format!("{before}{after}")
+}
+
+/// The byte length of the closing tag starting at the front of `s`.
+///
+/// The dialects disagree on where the name ends (`</tool_call>` versus
+/// `</tool_call >`), so the length is measured to the tag's own `>` rather than
+/// assumed, and a tag with no `>` falls back to the whole remainder.
+fn closing_tag_len(s: &str) -> usize {
+    s.find('>').map_or(s.len(), |at| at + 1)
 }
 
 fn is_protocol_open(line: &str) -> bool {
@@ -569,6 +800,120 @@ mod tests {
         let text =
             "第一行\n{\"tool\": \"recall_memories\", \"args\": {\"query\": \"x\"}}\n最后一行";
         assert_eq!(strip_tool_lines(text), "第一行\n最后一行");
+    }
+
+    // -----------------------------------------------------------------------
+    // Where the protocol sits does not decide whether it is protocol
+    //
+    // The observed leak: a model narrates, then emits the call in the middle of
+    // the same sentence — `我看看自己现在的状态。{"tool": …}`. A line-prefix
+    // matcher sees no call there, so the JSON is recorded as something the
+    // character said, written to `turns`, and extracted into long-term memory
+    // as dialogue. 240 of 866 real turns carried protocol this way.
+    //
+    // The fix is to decide by *structure*, not by position: an embedded JSON
+    // object that names a tool this build has is protocol wherever it appears,
+    // and everything around it stays speech.
+    // -----------------------------------------------------------------------
+
+    /// The exact shape that leaked: a call after a sentence, on one line.
+    #[test]
+    fn a_call_inside_a_sentence_is_stripped_and_the_sentence_survives() {
+        let text = "我看看自己现在的状态。\
+             {\"tool\": \"get_own_state\", \"args\": {\"target_id\": \"char_00000101\"}}";
+        let cleaned = strip_tool_lines(text);
+        assert_eq!(cleaned, "我看看自己现在的状态。", "the prose must survive");
+        assert!(!cleaned.contains("\"tool\""), "protocol reached the speech");
+    }
+
+    /// A call at the end of a line, after the narration.
+    #[test]
+    fn a_call_at_the_end_of_a_line_is_stripped() {
+        let text = "她四下看了看。 {\"tool\": \"perceive_nearby\", \"args\": {}}";
+        assert_eq!(strip_tool_lines(text), "她四下看了看。");
+    }
+
+    /// A call after a bracketed stage direction — the shape the RP prompt makes
+    /// most natural, because the character is mid-action when it calls.
+    #[test]
+    fn a_call_after_a_stage_direction_is_stripped() {
+        let text = "（她烦躁地搅动着碗）\
+             {\"tool\": \"set_own_emotional_state\", \"args\": {\"emotional_state\": \"烦躁\"}}\
+             她没抬头。";
+        let cleaned = strip_tool_lines(text);
+        assert_eq!(cleaned, "（她烦躁地搅动着碗）她没抬头。", "got: {cleaned}");
+    }
+
+    /// Two calls on one line. A line-oriented pass can only ever remove the
+    /// whole line or none of it, so this is the case that proves the pass is no
+    /// longer line-oriented at all.
+    #[test]
+    fn two_calls_on_one_line_are_both_stripped() {
+        let text = "先看四周，再回忆。\
+             {\"tool\": \"perceive_nearby\", \"args\": {}}\
+             {\"tool\": \"recall_memories\", \"args\": {\"query\": \"刀\"}}\
+             她想。";
+        let cleaned = strip_tool_lines(text);
+        assert_eq!(cleaned, "先看四周，再回忆。她想。", "got: {cleaned}");
+    }
+
+    /// A call on its own line must leave no blank line behind: a leftover `""`
+    /// is a paragraph break the character never intended, and it lands in
+    /// `turns` as one.
+    #[test]
+    fn a_call_on_its_own_line_leaves_no_blank_line() {
+        let text =
+            "第一行\n{\"tool\": \"recall_memories\", \"args\": {\"query\": \"x\"}}\n最后一行";
+        assert_eq!(strip_tool_lines(text), "第一行\n最后一行");
+    }
+
+    /// Indentation does not save a protocol, and neither does a single leading
+    /// space: the model indents when it is writing a block of speech.
+    #[test]
+    fn an_indented_call_is_stripped() {
+        let text = "  {\"tool\": \"get_own_card\", \"args\": {}}";
+        assert_eq!(strip_tool_lines(text), "");
+    }
+
+    /// The character is *talking about* the syntax. `是啥` is not JSON, so
+    /// there is no object here and nothing to remove — over-reach here would
+    /// delete a line of the character's speech.
+    #[test]
+    fn prose_that_mentions_the_syntax_without_being_it_is_kept() {
+        let text = "{\"tool\": 是啥}";
+        assert_eq!(strip_tool_lines(text), text);
+    }
+
+    /// A well-formed object naming a tool this build does not have is a
+    /// character talking about a tool that does not exist here. Same evidence
+    /// rule as the foreign-dialect scrubber: known name or it is speech.
+    #[test]
+    fn an_embedded_object_naming_an_unknown_tool_is_kept() {
+        let text = "她说：{\"tool\": \"send_letter\", \"args\": {\"to\": \"母亲\"}} 然后笑了。";
+        assert_eq!(strip_tool_lines(text), text);
+    }
+
+    /// A known tool name in ordinary prose is not protocol. Only an object that
+    /// *parses* is ever cut.
+    #[test]
+    fn a_known_tool_name_in_prose_is_kept() {
+        let text = "她想，也许该 recall_memories 了。";
+        assert_eq!(strip_tool_lines(text), text);
+    }
+
+    /// The two layers compose: a foreign dialect is scrubbed even when it is
+    /// embedded in a sentence, and a JSON call is scrubbed even when it is not
+    /// on its own line. Neither pass may eat the other's speech.
+    #[test]
+    fn both_dialects_are_scrubbed_from_the_same_sentence() {
+        let text = "她看看四周。 <tool_call>\
+             <function=perceive_nearby></function></tool_call> \
+             我记起来了。{\"tool\": \"recall_memories\", \"args\": {\"query\": \"刀\"}} 真的吗？";
+        let cleaned = strip_tool_lines(text);
+        assert!(!cleaned.contains("tool_call"), "xml leaked: {cleaned}");
+        assert!(!cleaned.contains("\"tool\""), "json leaked: {cleaned}");
+        assert!(cleaned.contains("她看看四周。"), "prose lost: {cleaned}");
+        assert!(cleaned.contains("真的吗？"), "prose lost: {cleaned}");
     }
 
     #[test]
