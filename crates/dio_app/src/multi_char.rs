@@ -261,17 +261,13 @@ impl MultiCharDirector {
         known: &[(CharacterId, String)],
         rng: &mut impl rand::Rng,
     ) -> Option<CharacterId> {
-        // ⭐ @mention always takes precedence
-        if let Some(mention) = mentions.first() {
-            let id = if mention.name.starts_with("char_") || mention.name.starts_with("user_") {
-                CharacterId::new(&mention.name)
-            } else {
-                known
-                    .iter()
-                    .find(|(_, n)| n.eq_ignore_ascii_case(&mention.name))
-                    .map(|(id, _)| id.clone())
-                    .unwrap_or_else(|| CharacterId::new(format!("char_{}", mention.name)))
-            };
+        // ⭐ @mention always takes precedence, but only when it names someone we
+        // can identify. An unresolvable name is not a character, so the round
+        // below handles the turn exactly as it would without the @.
+        if let Some(id) = mentions
+            .first()
+            .and_then(|m| crate::director::resolve_mention(m, known))
+        {
             return Some(id);
         }
 

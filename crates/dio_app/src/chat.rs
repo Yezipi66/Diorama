@@ -138,7 +138,6 @@ use dio_llm::ThinkingPolicy;
 #[cfg(not(feature = "llm-http"))]
 use dio_llm::{StubChatModel, StubWriteModel};
 
-use crate::director::parse_mentions;
 use crate::dump::DumpObserver;
 use crate::extract::Extracted;
 use crate::multi_char::MultiCharDirector;
@@ -2027,7 +2026,9 @@ where
             .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?,
         );
 
-        let initial_mentions = parse_mentions(said);
+        // ⭐ Mentions that name nobody on stage are dropped here, so an
+        // unresolvable `@` cannot force a bypass that leads nowhere.
+        let initial_mentions = crate::director::resolvable_mentions(said, &known);
         let mut mentions = initial_mentions;
         let mut round_counted = false;
         // A `timing=now` action cancels only the current character. The
