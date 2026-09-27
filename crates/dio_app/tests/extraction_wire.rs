@@ -87,11 +87,31 @@ fn parsed(f: &Fixture, extra: &[&str]) -> ChatArgs {
     ChatArgs::parse(&v).expect("arguments parse")
 }
 
+/// ⭐ The backstop threshold this fixture runs at.
+///
+/// The stub chat model never calls `write_own_memory` — it has no tool use at
+/// all — so the *only* path to a memory in this file is the write-LLM backstop.
+/// That is the right thing for a stub to exercise: a character that never
+/// records anything is precisely the case a backstop exists for.
+///
+/// The threshold is lowered rather than the conversation lengthened, because
+/// typing fifty exchanges to prove a wiring change works would make the suite
+/// slow for a reason that has nothing to do with the wiring. The production
+/// default stays fifty; this is the knob doing what a knob is for.
+const BACKSTOP_ROUNDS: u32 = 5;
+
+fn settings() -> dio_app::config::Settings {
+    dio_app::config::Settings {
+        self_write_rounds: BACKSTOP_ROUNDS,
+        ..Default::default()
+    }
+}
+
 fn say(f: &Fixture, extra: &[&str], script: &str) -> String {
     let mut out: Vec<u8> = Vec::new();
     run_chat_extracting(
         &parsed(f, extra),
-        &dio_app::config::Settings::default(),
+        &settings(),
         &mut PipedLines::new(script.as_bytes()),
         &mut out,
         &dio_llm::StubChatModel::new(),

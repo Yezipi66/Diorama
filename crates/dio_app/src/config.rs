@@ -94,6 +94,15 @@ pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
 /// types in the app is the same value the next `diorama chat` process reads.
 pub const ENV_DIVERGENCE_THRESHOLD: &str = "DIORAMA_DIVERGENCE_THRESHOLD";
 
+/// Environment variable overriding [`Settings::self_write_rounds`].
+///
+/// ⭐ Present for the same reason [`ENV_DIVERGENCE_THRESHOLD`] is: the
+/// backstop's threshold is a tuning knob, and a knob that can only be changed
+/// by editing source is not a knob. A user who wants the old every-five-rounds
+/// cadence back — or a test that needs to reach the threshold without typing
+/// fifty exchanges — can set it.
+pub const ENV_SELF_WRITE_ROUNDS: &str = "DIORAMA_SELF_WRITE_ROUNDS";
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -175,6 +184,18 @@ pub struct Settings {
     ///
     /// Defaults to [`dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD`].
     pub divergence_threshold: u32,
+    /// ⭐ M2: how many user rounds a character may go without writing any of
+    /// its own memories before the write-LLM backstop is scheduled for it.
+    ///
+    /// A `Settings` field for the reason the divergence threshold is one: the
+    /// backstop is a fallback, and how long a fallback waits is a judgement the
+    /// person running the story should make. Zero is rejected in
+    /// [`SelfWriteCounter::with_threshold`](crate::self_write_counter::SelfWriteCounter::with_threshold)
+    /// rather than clamped — a zero threshold is not a backstop, it is the main
+    /// path this was moved out of the way for.
+    ///
+    /// Defaults to [`crate::self_write_counter::SELF_WRITE_ROUNDS`].
+    pub self_write_rounds: u32,
 }
 
 impl Default for Settings {
@@ -198,6 +219,7 @@ impl Default for Settings {
             state_max_retries: 3,
             state_retry_base_delay: Duration::from_millis(500),
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
         }
     }
 }
@@ -270,6 +292,14 @@ impl Settings {
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(d.divergence_threshold),
+            // ⭐ Zero ignored rather than clamped, for the reason the divergence
+            // threshold above gives: clamping would make a typo schedule an
+            // extraction on every round, which is the cadence this setting
+            // exists to move away from.
+            self_write_rounds: non_empty_var(ENV_SELF_WRITE_ROUNDS)
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(d.self_write_rounds),
         }
     }
 
@@ -391,6 +421,47 @@ mod tests {
             dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD
         );
         assert_eq!(s.divergence_config().threshold(), s.divergence_threshold);
+    }
+
+    /// ⭐ M2: the shipped default is the named constant, for the same reason
+    /// the divergence default above is — a literal restated in two places is a
+    /// number that changes in one of them.
+    #[test]
+    fn the_default_self_write_rounds_is_the_documented_one() {
+        assert_eq!(
+            Settings::default().self_write_rounds as usize,
+            crate::self_write_counter::SELF_WRITE_ROUNDS
+        );
+    }
+
+    /// ⭐ A configured threshold reaches the counter the chat loop builds. A
+    /// setting that is displayed but not read is a setting that changes nothing
+    /// with no error anywhere, which is the exact failure this guards — and it
+    /// is the failure that would otherwise be invisible here, because the
+    /// `extraction_wire` suite is the only thing that reads this value and it
+    /// sets it rather than inheriting it.
+    #[test]
+    fn a_configured_self_write_rounds_reaches_the_counter() {
+        let s = Settings {
+            self_write_rounds: 5,
+            ..Default::default()
+        };
+        let counter = crate::self_write_counter::SelfWriteCounter::with_threshold(
+            s.self_write_rounds as usize,
+        );
+        assert_eq!(counter.threshold(), 5);
+    }
+
+    /// ⛔ Zero is ignored rather than clamped, for the same reason the
+    /// divergence threshold above is: `SelfWriteCounter::with_threshold` panics
+    /// on zero, and a panic on a mistyped env var would take down a chat session
+    /// that a clamped value would have run.
+    #[test]
+    fn a_zero_self_write_rounds_falls_back_to_the_default() {
+        std::env::set_var(ENV_SELF_WRITE_ROUNDS, "0");
+        let s = Settings::from_env();
+        std::env::remove_var(ENV_SELF_WRITE_ROUNDS);
+        assert_eq!(s.self_write_rounds, Settings::default().self_write_rounds);
     }
 
     #[test]

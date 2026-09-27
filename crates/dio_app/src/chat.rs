@@ -1437,7 +1437,13 @@ where
 
     let mut recorded = 0usize;
     let mut user_turn_count: usize = 0;
-    let mut interaction_count: u32 = 0;
+    // ⭐ M2: per-character silence counters for the self-write backstop. This
+    // *replaces* the old global five-round / twenty-interaction rule rather than
+    // sitting beside it: the global rule was the main path, and a backstop that
+    // runs on a fixed cadence is not a backstop.
+    let mut self_write_counter = crate::self_write_counter::SelfWriteCounter::with_threshold(
+        settings.self_write_rounds as usize,
+    );
     let mut participating: std::collections::HashSet<CharacterId> =
         std::collections::HashSet::new();
     // ⭐ debt-2 phase 1: who spoke in the round now ending. Distinct from
@@ -1503,6 +1509,18 @@ where
             ));
         }
     }
+
+    // ⭐ M6: the id → name map for every user-visible string this loop prints.
+    // Built once from the roster because the roster is the only place a name
+    // lives, and rebuilt nowhere: a rename goes through `commit_card_change`
+    // and a new process, so a stale map here costs one process's worth of
+    // display and a live rebuild would mean a re-read of the cast on every
+    // line printed.
+    let cast_names: std::collections::BTreeMap<CharacterId, String> = characters
+        .iter()
+        .map(|(id, card, ..)| (id.clone(), card.core.name.clone()))
+        .collect();
+    let name_resolver = crate::display::resolver_from(&cast_names);
 
     let leaving = loop {
         crate::interrupt::arm();
@@ -2365,6 +2383,11 @@ where
             // talkative now" and "and I have changed what I want" in the same
             // reply, and a single slot would silently drop the second.
             let mut deferred_evolved: Vec<crate::chat_tools::EvolvedAction> = Vec::new();
+            // ⭐ M1: the character's own memory write. Deferred like the rest,
+            // and the reason is stronger than the rest: a memory outlives the
+            // process, so one recorded against a reply that is thrown away is a
+            // permanent fact about something the user never saw.
+            let mut deferred_self_memory: Option<crate::chat_tools::SelfMemoryWrite> = None;
 
             let reply = {
                 let mut iterations = 0usize;
@@ -2406,7 +2429,39 @@ where
                         }
                     };
 
-                    let calls = crate::tool_call::parse_tool_calls(&reply.text);
+                    // ⭐ M3: a self-write whose *container* is broken is salvaged
+                    // here, because `parse_tool_calls` is strict by design and
+                    // will not see a truncated object at all. The strictness is
+                    // right for transcript hygiene and wrong for this tool: a
+                    // model that closed its object one brace early meant a real
+                    // event by a real character, and dropping the call teaches
+                    // it the tool is unreliable — which is how a model stops
+                    // using a tool at all.
+                    //
+                    // Only this one tool, only the mechanical repairs, and only
+                    // when the strict parse found nothing: a well-formed call is
+                    // never second-guessed, and prose that merely mentions the
+                    // name is never touched.
+                    let mut calls = crate::tool_call::parse_tool_calls(&reply.text);
+                    let mut salvaged_repair: Option<crate::self_write::Repair> = None;
+                    if calls.is_empty() {
+                        if let Some((raw, note)) =
+                            reply.text.lines().find_map(crate::self_write::salvage_call)
+                        {
+                            salvaged_repair = note;
+                            calls = vec![crate::tool_call::ToolCall {
+                                name: crate::self_write::WRITE_OWN_MEMORY.to_owned(),
+                                args: serde_json::json!({
+                                    "actor_id": raw.actor_id,
+                                    "action": raw.action,
+                                    "outcome": raw.outcome,
+                                })
+                                .as_object()
+                                .cloned()
+                                .unwrap_or_default(),
+                            }];
+                        }
+                    }
                     if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
                         // No calls, or the budget is spent: this is the answer.
                         let cleaned =
@@ -2558,6 +2613,46 @@ where
                                 });
                                 if deferred_self_relationship.is_none() {
                                     deferred_self_relationship = Some(action);
+                                }
+                                continue;
+                            }
+                        }
+                        // ⭐ A self-written memory is the same shape as the
+                        // other self-owned writes — an instruction to the engine,
+                        // not transcript text — and is deferred for the same
+                        // reason plus one more: a memory is permanent, so it must
+                        // not be written for a reply that is then discarded.
+                        if ok {
+                            if let Some(action) = crate::chat_tools::parse_self_memory_marker(
+                                &result,
+                                &target_character,
+                            ) {
+                                // ⭐ M3: when the container was repaired rather
+                                // than parsed, the model is told so *and* shown
+                                // that the write landed anyway. A model that
+                                // truncates its object every time and is met
+                                // with silence would try the same thing forever;
+                                // one that is met with a success has no reason to.
+                                let ack = match salvaged_repair {
+                                    Some(repair) => format!(
+                                        "{} {}",
+                                        crate::voice::for_model(&card, recorded as u64),
+                                        repair.note()
+                                    ),
+                                    None => {
+                                        crate::voice::for_model(&card, recorded as u64).to_owned()
+                                    }
+                                };
+                                tool_segments.push(dio_core::render::RenderedSegment {
+                                    label: "tools.result".into(),
+                                    text: crate::tool_call::render_tool_result(call, true, &ack),
+                                    speaker: None,
+                                });
+                                // First write in a round wins: a second one
+                                // would be the model arguing with itself about
+                                // what just happened.
+                                if deferred_self_memory.is_none() {
+                                    deferred_self_memory = Some(action);
                                 }
                                 continue;
                             }
@@ -2771,6 +2866,49 @@ where
                 }
             }
 
+            // ⭐ M1/M2/M6: commit the character's own memory, then zero its
+            // silence counter, then say one line in the fiction.
+            //
+            // The order is the design. The write lands first because the counter
+            // reset and the line both assert it did; and all three happen *here*,
+            // after the reply is on disk, because a memory is the one artefact
+            // in this list that cannot be taken back.
+            if let Some(action) = deferred_self_memory.take() {
+                let write = crate::self_write::SelfWrite {
+                    owner: action.owner.clone(),
+                    body: action.body.clone(),
+                };
+                match crate::self_write::commit(
+                    &mut repo,
+                    &resolved.session,
+                    &write,
+                    recorded as u64,
+                ) {
+                    Ok(_) => {
+                        // ⭐ M2: the character wrote, so it has not gone silent.
+                        // Reset to zero rather than to just-under-the-threshold —
+                        // see `SelfWriteCounter::record_write`.
+                        self_write_counter.record_write(&action.owner);
+                        // ⭐ M6: the user sees a line in the character's own
+                        // temperament and nothing else — no tool name, no
+                        // arguments, and no id, because this text is routed
+                        // through the one display entry point.
+                        writeln!(
+                            out,
+                            "{}",
+                            crate::display::for_user(
+                                crate::voice::for_user(&card, recorded as u64),
+                                &name_resolver
+                            )
+                        )
+                        .map_err(io_failed)?;
+                    }
+                    Err(e) => {
+                        writeln!(out, "（这一件没有记住：{e}）").map_err(io_failed)?;
+                    }
+                }
+            }
+
             if let Some(action) = deferred_self_emotional.take() {
                 match kernel.set_emotional_state(&action.owner, action.emotional_state.clone()) {
                     Ok(()) => {
@@ -2788,8 +2926,7 @@ where
                 }
             }
 
-            // ⭐ Phase 2: Track participation for dual-trigger write
-            interaction_count += 1;
+            // ⭐ Phase 2: Track participation for the write backstop.
             participating.insert(target_character.clone());
             // ⭐ debt-2 phase 1: who spoke in *this* round, for the cold-start
             // lifecycle write at the end of it. A separate set from
@@ -2802,18 +2939,42 @@ where
             if !round_counted {
                 user_turn_count += 1;
                 round_counted = true;
+                // ⭐ M2: one user round is one exchange of the story, so every
+                // character who lived through it owes the round — and only
+                // those. Advanced here rather than at the dual-trigger, which
+                // fires on its own schedule and would make the silence count
+                // depend on the backstop rather than on the conversation.
+                self_write_counter.observe_round(round_speakers.iter().cloned());
             }
 
-            // ⭐ Dual-trigger: every 5 user rounds OR every 20 interactions
-            // Guard with `write_triggered_this_turn` so the 5-round condition
-            // doesn't fire on every reply inside the same turn.
-            let should_write = (user_turn_count % 5 == 0 || interaction_count >= 20)
-                && !participating.is_empty()
-                && !write_triggered_this_turn;
+            // ⭐ M2: the write LLM is now a **backstop**, and the backstop is
+            // scheduled per character by how long that character has gone
+            // without writing anything down. The old global rule — every five
+            // user rounds, for everybody who spoke — is what this replaces, and
+            // the reason it had to go is that it was the *main path*: a
+            // character that remembered something in the moment had that fact
+            // re-derived from a transcript read five turns later anyway.
+            //
+            // A character that wrote is at zero and is skipped; a character that
+            // has been quiet for `SELF_WRITE_ROUNDS` is the one this exists for.
+            // `write_triggered_this_turn` still guards, so a due character is
+            // scheduled once per turn rather than once per reply inside it.
+            let should_write = !participating.is_empty()
+                && !write_triggered_this_turn
+                && participating.iter().any(|c| self_write_counter.is_due(c));
             if should_write {
                 // Trigger write for all participating characters
                 if let Some(writer) = writer.as_ref() {
                     for character in participating.iter() {
+                        // ⭐ Only the characters the counter named. Iterating
+                        // `participating` and letting the queue's watermark
+                        // absorb the rest would be the old behaviour with a new
+                        // justification attached, and the watermark is not a
+                        // scheduler: it says a pass is redundant, not that the
+                        // character had anything to say.
+                        if !self_write_counter.is_due(character) {
+                            continue;
+                        }
                         let scope_key =
                             format!("{}:{}", resolved.session.as_str(), character.as_str());
                         let (failures, skipped) =
@@ -2940,19 +3101,26 @@ where
                         }
                     }
                 }
-                // Reset dual-trigger counters
-                interaction_count = 0;
+                // Reset the trigger's own bookkeeping.
                 participating.clear();
                 write_triggered_this_turn = true;
+                // ⭐ M2: a scheduled backstop is a fresh start for the silence
+                // it was scheduled against. Resetting to zero rather than to
+                // just-under-the-threshold means the next backstop is a full
+                // threshold away — the same rule a self-write follows, and for
+                // the same reason: the question is "how long has this character
+                // gone unrecorded", and a pass has just recorded it.
+                for character in self_write_counter.due() {
+                    self_write_counter.record_write(&character);
+                }
             }
 
-            // ⭐ BUG-5 fix: the old "per-character write" block that ran on
-            // EVERY reply was removed. The dual-trigger block above is the
-            // single submission path: `participating` accumulates every
-            // speaker across the cycle, and the 5-turn / 20-interaction
-            // trigger flushes for ALL of them. The queue's watermark makes
-            // extra jobs harmless (NotDue), but they polluted job counts and
-            // printed "…回想中" noise every turn.
+            // ⭐ BUG-5 fix, still holding: the old "per-character write" block
+            // that ran on EVERY reply stays removed. The backstop block above is
+            // the single submission path, and it now submits only for the
+            // characters the silence counter named — so a character that has
+            // been keeping its own notes does not get a transcript read on top
+            // of them, and the "…回想中" line stops printing every turn.
             if characters.len() == 1 {
                 break;
             }
