@@ -55,7 +55,7 @@
 //! identity disagrees with its content, and every staleness check in the
 //! mechanism would then be comparing against a hash nothing ever had.
 
-use dio_core::card_field::{CardFieldDiff, FieldChangeClaim};
+use dio_core::card_field::{diff_cards, CardFieldDiff, FieldChangeClaim};
 use dio_core::card_revision::{apply_claim, plan_rollback, CardRevision};
 use dio_core::card_schema::{migrate_card, migrate_history};
 use dio_core::character_card::CharacterCard;
@@ -111,6 +111,46 @@ fn migrate_read(history: Vec<CardRevision>) -> Result<Vec<CardRevision>, String>
     migrate_history(history).map_err(|e| format!("card_revisions: {e}"))
 }
 
+/// One version's stored card, as written.
+///
+/// Read inside the write transaction that will record a version whose diff is
+/// stated against it: reading it outside would be a comparison against a card
+/// that a concurrent writer could have replaced between the read and the
+/// insert, which is the same lost-update shape as handing out the version number
+/// from a read taken outside the transaction.
+///
+/// Returns `Err` for a row that is not there and for one whose `card_json` does
+/// not parse — a version whose card cannot be read is a broken chain, and
+/// presenting it as a missing one would let a version claim a parent that does
+/// not exist.
+fn read_card(
+    tx: &Transaction<'_>,
+    character: &CharacterId,
+    version: u64,
+) -> Result<CharacterCard, StoreError> {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT card_json FROM card_revisions WHERE character = ?1 AND version = ?2",
+            params![
+                character.as_str(),
+                i64::try_from(version).unwrap_or(i64::MAX)
+            ],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    let raw = raw.ok_or_else(|| {
+        StoreError::Sqlite(format!(
+            "card_revisions: {character} has no version {version} to compare against"
+        ))
+    })?;
+    serde_json::from_str(&raw).map_err(|e| {
+        StoreError::Sqlite(format!(
+            "card_revisions: version {version} of {character} holds an unreadable card: {e}"
+        ))
+    })
+}
+
 /// Insert one version, checking that it continues the chain rather than forking
 /// it.
 fn insert_revision(
@@ -150,10 +190,54 @@ fn insert_revision(
             revision.version, revision.character
         ))
     })?;
+    // ⭐ The diff is derived here, from the two cards, rather than taken from
+    // the caller or blanked.
+    //
+    // It used to be `Vec::new()`, which made the persisted column a lie: every
+    // version said "nothing changed here" while `card_json` said otherwise. The
+    // read path recomputes diffs, so nothing in the product noticed — the
+    // column is only wrong to whoever reads the *table* rather than the API. An
+    // audit tool, a history comparison in a UI, a support query: all of them
+    // would report that no field ever changed, on a table whose entire purpose
+    // is to record that a field changed and why.
+    //
+    // Derived from the cards rather than trusted from the caller for two
+    // reasons. The card is migrated on the way in, so a diff computed by the
+    // caller could describe a comparison against a version that no longer
+    // exists — the same argument the module docs make about `content_hash`. And
+    // a diff is a statement about two cards, so the store holding both cards is
+    // the only layer that can make the statement without being handed a
+    // conclusion.
+    // Version 0 has no parent to differ from, and an empty diff is the honest
+    // answer there rather than a placeholder. Every other version is diffed
+    // against the parent row, migrated the same way — a diff between a v0-shaped
+    // parent and a current child describes a comparison no reader could make,
+    // which is the same reason `migrate_history` recomputes after migrating the
+    // whole chain.
+    let diff = match revision.parent {
+        None => Vec::new(),
+        Some(parent) => {
+            let raw = read_card(tx, &revision.character, parent).map_err(|_| {
+                StoreError::Sqlite(format!(
+                    "card_revisions: version {} of {} claims parent v{parent}, which is \
+                     not in the table, so what it changed cannot be stated",
+                    revision.version, revision.character
+                ))
+            })?;
+            let parent = migrate_card(&raw).map_err(|e| {
+                StoreError::Sqlite(format!(
+                    "card_revisions: the parent v{parent} of version {} of {} cannot be \
+                     read: {e}",
+                    revision.version, revision.character
+                ))
+            })?;
+            diff_cards(&parent.card, &stored.card)
+        }
+    };
     let revision = &CardRevision {
         content_hash: dio_core::card_field::card_content_hash(&stored.card),
         card: stored.card,
-        diff: Vec::new(),
+        diff,
         ..revision.clone()
     };
 

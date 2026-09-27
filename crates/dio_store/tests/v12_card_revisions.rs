@@ -291,6 +291,161 @@ fn a_stored_version_round_trips_its_diff_and_its_whole_card() {
     assert_eq!(v1.content_hash, card_content_hash(&v1.card));
 }
 
+/// The `diff_json` column as it sits on disk, for one version.
+///
+/// ⭐ Read with a raw connection on purpose. Everything else in this file goes
+/// through `load_card_revisions`, and that reader *recomputes* every diff from
+/// the cards — which is why the persisted column could sit empty for a whole
+/// test suite and every assertion here still passed. An audit tool, a history
+/// comparison in the UI, or any external reader of this table sees the column,
+/// not the recomputation, so the column is what has to be tested.
+fn stored_diff(path: &std::path::Path, version: u64) -> Vec<CardFieldDiff> {
+    let conn = raw_conn(path);
+    let raw: String = conn
+        .query_row(
+            "SELECT diff_json FROM card_revisions WHERE character = ?1 AND version = ?2",
+            rusqlite::params![PAINTER, version as i64],
+            |r| r.get(0),
+        )
+        .expect("the row is there");
+    serde_json::from_str(&raw).expect("the column holds a diff")
+}
+
+/// ⭐ A recorded change is persisted **with** its diff, not with an empty one.
+///
+/// The claim is about one field, so the diff is about one field, and the
+/// `before`/`after` in the column are the ones the claim carried. If the column
+/// were empty, the table would record that a version exists and what the card
+/// became, but not how it got there — and the only way to recover that would be
+/// to load the chain and recompute, which is exactly what an external reader of
+/// this table cannot do.
+#[test]
+fn a_recorded_change_persists_its_diff_in_the_column() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+    repo.apply_card_claim(
+        &claim(
+            "core.core_personality",
+            "寡言",
+            "寡言; 记仇",
+            &card_content_hash(&card()),
+        ),
+        2_000,
+    )
+    .expect("applies");
+
+    assert_eq!(
+        stored_diff(&db, 1),
+        vec![CardFieldDiff {
+            field: "core.core_personality".to_string(),
+            before: Some("寡言".to_string()),
+            after: Some("寡言; 记仇".to_string()),
+        }],
+        "the persisted column must carry the change, not an empty array"
+    );
+}
+
+/// v0 has no parent to differ from, so an empty diff is the honest answer and
+/// must stay empty. A fix that filled the column unconditionally would turn
+/// "this version is the beginning" into a claim that something changed.
+#[test]
+fn a_baseline_version_persists_an_empty_diff() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+
+    assert!(
+        stored_diff(&db, 0).is_empty(),
+        "a version with no parent has nothing to differ from"
+    );
+}
+
+/// ⭐ A rollback persists its diff too. It is the case that makes the column
+/// worth having: a rollback's whole purpose is to be auditable, and "the card
+/// went back to what it was" is a claim about two cards that only the diff says.
+#[test]
+fn a_rollback_persists_the_diff_it_performed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+    repo.apply_card_claim(
+        &claim(
+            "core.core_personality",
+            "寡言",
+            "寡言; 记仇",
+            &card_content_hash(&card()),
+        ),
+        2_000,
+    )
+    .expect("applies");
+    repo.rollback_card(&painter(), 0, "写错了", 3_000)
+        .expect("rollback");
+
+    assert_eq!(
+        stored_diff(&db, 2),
+        vec![CardFieldDiff {
+            field: "core.core_personality".to_string(),
+            before: Some("寡言; 记仇".to_string()),
+            after: Some("寡言".to_string()),
+        }],
+        "a rollback's diff is the one an audit most needs"
+    );
+}
+
+/// A version written by a caller with a stale or absent diff is corrected
+/// against the parent on the way in, not stored as it arrived.
+///
+/// The store is the only layer that can do this: it holds the parent row, and
+/// the cards are what a diff is *about*, so recomputing here cannot disagree
+/// with what the column will be read as.
+#[test]
+fn a_version_written_with_an_empty_diff_is_corrected_against_its_parent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    repo.insert_card_revision(&CardRevision::baseline(painter(), card(), 1_000))
+        .expect("v0");
+
+    let mut changed = card();
+    changed.core.core_personality = vec!["寡言".to_string(), "记仇".to_string()];
+    let head = card_content_hash(&card());
+    repo.insert_card_revision(&CardRevision {
+        version: 1,
+        parent: Some(0),
+        content_hash: card_content_hash(&changed),
+        card: changed,
+        // A caller that computed nothing.
+        diff: Vec::new(),
+        reason: "调用方没有算 diff".to_string(),
+        source_turn_ids: Vec::new(),
+        recorded_at: 2_000,
+        character: painter(),
+    })
+    .expect("v1");
+
+    assert_eq!(
+        stored_diff(&db, 1),
+        vec![CardFieldDiff {
+            field: "core.core_personality".to_string(),
+            before: Some("寡言".to_string()),
+            after: Some("寡言; 记仇".to_string()),
+        }],
+        "the column must be derived from the two cards, not trusted from the caller"
+    );
+    assert_eq!(
+        head,
+        card_content_hash(&card()),
+        "sanity: the baseline's identity is unchanged by the child's diff"
+    );
+}
+
 #[test]
 fn a_version_with_no_diff_and_no_turns_still_round_trips() {
     // v0 and a rollback are both versions with nothing to diff against or cite.
