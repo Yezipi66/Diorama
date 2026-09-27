@@ -556,6 +556,29 @@ pub struct DivergenceCounter {
     config: DivergenceConfig,
     counts: BTreeMap<(CharacterId, String), u32>,
     fired: Vec<DivergenceTrigger>,
+    /// The `(character, field)` whose last interval ended without the field
+    /// ever returning to its baseline.
+    ///
+    /// ⭐ What stops one unresolved disagreement from costing one long-term
+    /// evaluation per interval. Clearing the streak at the threshold answers
+    /// "how long has this been true?" honestly — but a field that is *still*
+    /// true immediately starts a new interval, so the same question is asked
+    /// again and again. Observed: 40 evaluations of one character in one
+    /// session, all of them the same "is this card still right?" about a value
+    /// that had not moved since the first.
+    ///
+    /// Lifted the moment the field matches its baseline again
+    /// ([`Self::observe`] with `diverged == false`), so a character that
+    /// genuinely changes and changes back is evaluated each time. That is the
+    /// difference between a repeated observation of one fact and a new fact.
+    ///
+    /// In memory only, unlike `counts`. Persisting it would mean a schema
+    /// change to the counts table for a hold that a restart costs one duplicated
+    /// evaluation of — against forty in a single uninterrupted session, which is
+    /// the case being fixed. The bound is one per restart, and a restart is also
+    /// the one moment where re-asking is most defensible, because the model that
+    /// would have answered the earlier question has no memory of it either.
+    cooled: std::collections::BTreeSet<(CharacterId, String)>,
 }
 
 impl DivergenceCounter {
@@ -566,6 +589,7 @@ impl DivergenceCounter {
             config,
             counts: BTreeMap::new(),
             fired: Vec::new(),
+            cooled: std::collections::BTreeSet::new(),
         }
     }
 
@@ -628,25 +652,47 @@ impl DivergenceCounter {
     /// input: callers must consult [`divergence_of`] first, because
     /// "undefined" is not the same as "matches" and only the caller knows
     /// which it saw.
+    ///
+    /// # Why a field that has not resolved does not fire twice
+    ///
+    /// Clearing the streak at the threshold is right for the *count* — it is the
+    /// truth about how long this interval lasted — but it means a field that
+    /// stays divergent enters a new interval on the very next observation, and
+    /// one that has been asked about forty times is forty evaluations of a
+    /// question whose answer has not changed. So after firing, the field is held
+    /// until it is **observed back on its baseline**, at which point the hold
+    /// lifts and a later divergence is a new fact worth a new evaluation.
+    ///
+    /// The streak keeps counting either way, so a reader inspecting
+    /// [`Self::get`] still sees the real number of consecutive divergent
+    /// observations. Only the *firing* is held back, because the firing is what
+    /// costs a model call and fills a queue.
     pub fn observe(&mut self, character: &CharacterId, field: &str, diverged: bool) {
         let key = (character.clone(), field.to_string());
-        let next = if diverged {
-            self.counts
-                .get(&key)
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(1)
-        } else {
-            0
-        };
-
-        if diverged && next >= self.config.threshold() {
+        if !diverged {
+            // Back on the baseline: the disagreement is settled, so the next one
+            // is a new fact rather than a restatement of this one.
+            self.cooled.remove(&key);
             self.counts.insert(key, 0);
-            self.fired.push(DivergenceTrigger {
-                character: character.clone(),
-                field: field.to_string(),
-                observations: next,
-            });
+            return;
+        }
+
+        let next = self
+            .counts
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+
+        if next >= self.config.threshold() {
+            self.counts.insert(key.clone(), 0);
+            if self.cooled.insert(key) {
+                self.fired.push(DivergenceTrigger {
+                    character: character.clone(),
+                    field: field.to_string(),
+                    observations: next,
+                });
+            }
             return;
         }
         self.counts.insert(key, next);
@@ -664,13 +710,21 @@ impl DivergenceCounter {
     }
 
     /// Forget one `(character, field)` streak.
+    ///
+    /// The hold goes with it. A card revision re-bases the field it changed, and
+    /// that is exactly the "this field is settled again" event the hold waits
+    /// for — keeping it would mean a card edit could not re-arm the very counter
+    /// whose rebase it caused.
     pub fn clear_field(&mut self, character: &CharacterId, field: &str) {
-        self.counts.remove(&(character.clone(), field.to_string()));
+        let key = (character.clone(), field.to_string());
+        self.counts.remove(&key);
+        self.cooled.remove(&key);
     }
 
     /// Forget every streak of one character.
     pub fn clear_character(&mut self, character: &CharacterId) {
         self.counts.retain(|(c, _), _| c != character);
+        self.cooled.retain(|(c, _)| c != character);
     }
 
     /// Every streak currently held.

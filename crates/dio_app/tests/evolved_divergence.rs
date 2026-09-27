@@ -215,10 +215,19 @@ fn a_moved_character_reaches_the_threshold_and_submits_one_evaluation() {
     assert_eq!(job.kind, JobKind::StateLongTerm);
 }
 
-/// The streak is cleared at the threshold, so one long drift produces one
-/// evaluation per *interval* rather than one per round. Without the clear, a
-/// character that has moved for a hundred rounds would have scheduled a hundred
-/// evaluations of the same drift.
+/// The streak is cleared at the threshold, so one long drift cannot produce one
+/// evaluation per *round*. Without the clear, a character that has moved for a
+/// hundred rounds would have scheduled a hundred evaluations of the same drift.
+///
+/// # The tail of this test changed, and the reason is the same as elsewhere
+///
+/// It used to assert that the next completed interval fires again. That rule is
+/// what made a single never-resolving drift cost one evaluation per interval
+/// rather than one, and it is now a hold: a field that has not been *observed*
+/// back on its baseline fires once. The re-arming case is covered in
+/// `emotional_state_granularity.rs`; the first half here, which is the part this
+/// test is named for, is untouched and is the real assertion — the counter is at
+/// zero afterwards, and a cleared counter does not re-fire on the next round.
 #[test]
 fn the_streak_is_cleared_at_the_threshold_and_starts_over() {
     let mut story = Story::new(3);
@@ -239,7 +248,10 @@ fn the_streak_is_cleared_at_the_threshold_and_starts_over() {
         "the interval is over and the counter has been cleared"
     );
 
-    // Two more rounds are short of a second interval; the third completes it.
+    // Two more rounds are short of a second interval; the third completes it,
+    // and the hold keeps it from being a second job while the drift is
+    // unchanged. The counter is still counting, so the interval really did
+    // complete — it is the firing that is held, not the measurement.
     for _ in 0..2 {
         assert!(
             story.round().is_empty(),
@@ -247,10 +259,18 @@ fn the_streak_is_cleared_at_the_threshold_and_starts_over() {
         );
     }
     let fired = story.round();
-    assert_eq!(fired.len(), 1, "the next completed interval fires once");
+    assert!(
+        fired.is_empty(),
+        "a drift that has never been seen back on its baseline is one thing to \
+         look at, and the streak behind it is still counting"
+    );
     assert_eq!(
-        fired[0].observations, 3,
-        "and it is a full interval, not the tail of the last one"
+        story
+            .watcher
+            .streak(who, EvolvedField::Personality.as_key()),
+        0,
+        "and the counter did reach its threshold again — the hold is on the \
+         firing, not on the count"
     );
 }
 

@@ -217,6 +217,23 @@ fn reaching_the_threshold_submits_one_persisted_long_term_evaluation() {
 /// The counter is cleared **after** the trigger. A counter left at its
 /// threshold would fire again on the very next round, so a single long streak
 /// would produce one job per round forever instead of one job per interval.
+///
+/// # What this asserts now, and what changed
+///
+/// The first half is unchanged and still the point of the test: the counter
+/// resets, so a cleared counter cannot re-fire on the very next round, and the
+/// queue still holds exactly one job.
+///
+/// The second half is the part that moved. It used to assert that the *next*
+/// completed interval fires again — four rounds, two intervals, two jobs. That
+/// is precisely the rule that produced forty evaluations of one character in one
+/// session, because the field never went back to its baseline, so every
+/// subsequent interval was another copy of the same question. An unresolved
+/// disagreement now fires once and is held until the field is *observed* back on
+/// its baseline; see `emotional_state_granularity.rs` for the re-arming case.
+///
+/// So the tail of this test is now the *absence* of a second job, which is the
+/// only way this suite can fail if the hold is ever removed by accident.
 #[test]
 fn the_counter_is_cleared_after_the_trigger() {
     let dir = tempfile::tempdir().unwrap();
@@ -246,8 +263,9 @@ fn the_counter_is_cleared_after_the_trigger() {
     );
 
     // One more divergent round is one short of a second interval; the second
-    // completes it and fires again. What must not happen is a second job from
-    // the *same* interval.
+    // completes it. What must not happen is a second job from the *same*
+    // interval — and, now, none from the next one either, because the field has
+    // not been seen back on its baseline.
     for _ in 0..1 {
         let fired = observe_divergence(
             &repo,
@@ -273,12 +291,16 @@ fn the_counter_is_cleared_after_the_trigger() {
         &mut w,
     )
     .unwrap();
-    assert_eq!(fired.len(), 1, "the next completed interval fires once");
-    assert_eq!(
-        fired[0].observations, 2,
-        "and the counter restarted from zero, so the interval is a full one"
+    assert!(
+        fired.is_empty(),
+        "a disagreement that has not been seen back on its baseline is one thing \
+         to look at, however many intervals it has now spanned"
     );
-    assert_eq!(queue.stats().unwrap().pending, 2, "one job per interval");
+    assert_eq!(
+        queue.stats().unwrap().pending,
+        1,
+        "still one job: the evaluation it asked for has not been answered"
+    );
 }
 
 /// The clear is scoped to the field that triggered. A character accumulating
@@ -537,12 +559,17 @@ fn the_threshold_is_threaded_through_from_configuration() {
         fired
     };
 
-    // Four rounds at threshold 2 are two completed intervals, so two jobs: one
-    // per interval, because the trigger clears the counter.
+    // Four rounds at threshold 2 reach the threshold on the second round and
+    // fire once. Rounds three and four complete a second interval that is held,
+    // because the field was never seen back on its baseline — so the count is 1
+    // where it used to be 2, and that is the whole of the difference between
+    // "the threshold is configurable" and "the threshold is read from a constant
+    // somewhere inside". Both watchers still disagree, which is what this test
+    // is for.
     assert_eq!(
         run(2, "a.db", "a.jobs.db"),
-        2,
-        "threshold 2 fires once per completed interval"
+        1,
+        "threshold 2 reaches its interval in two rounds"
     );
     assert_eq!(
         run(DEFAULT_DIVERGENCE_THRESHOLD, "b.db", "b.jobs.db"),

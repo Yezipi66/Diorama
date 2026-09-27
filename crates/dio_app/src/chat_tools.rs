@@ -581,7 +581,15 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             vec![
                 ParamSpec {
                     name: "emotional_state",
-                    description: "你此刻的心情，用你自己的话（例如：隐忍 / 悲恸 / 如释重负）".into(),
+                    // ⭐ The cap is enforced, so the description has to say the
+                    // same thing the cap enforces. A tool that says "write how
+                    // you feel" and then refuses a paragraph teaches the model
+                    // that the tool is unreliable, and it will try again the
+                    // same way.
+                    description: "你此刻的心情，几个词或一句话，用你自己的话（例如：隐忍 / 悲恸 / 如释重负）； \
+                                  不要把你说过的台词写进来 / your present mood in a few words — \
+                                  not the line you just said"
+                        .into(),
                     required: true,
                     kind: ParamKind::String,
                 },
@@ -1116,14 +1124,62 @@ fn set_own_state(
     }
 }
 
+/// How long an emotional state may be, in `char`s.
+///
+/// ⭐ The field is a *state*, and a state is short. The observed failure was a
+/// model handing this tool the whole paragraph it had just written as the
+/// character's line:
+///
+/// ```text
+/// card baseline: 防备 | current: 她来管闲事。我靠在檐下。箭还在坛里。空坛压了三年。
+/// ```
+///
+/// Nothing downstream could recover from that. A paragraph is never going to
+/// equal a two-character baseline, so `emotional_state` was divergent by
+/// construction, the counter fired on schedule, the streak cleared, and the next
+/// interval did it again — 40 evaluations of one character in one session, each
+/// asking the same unanswered question.
+///
+/// 32 characters. A mood is a phrase — 隐忍, 悲恸, 如释重负, 如鲠在喉，说不出话, a
+/// quiet settled certainty — and 32 leaves room for an English one-liner without
+/// leaving room for a run of them.
+///
+/// Length alone is *not* what separates the two kinds of value, and a first
+/// attempt at this fix that used only a length cap proved it: the observed
+/// paragraph is 20 characters, so a 64-character cap accepted every one of the
+/// forty bad writes this exists to stop. See
+/// [`looks_like_a_sentence`] for the check that actually does the work; this cap
+/// is the backstop for a single run-on clause with no punctuation in it.
+pub const EMOTIONAL_STATE_MAX_CHARS: usize = 32;
+
+/// Whether this value reads as sentences rather than as a phrase.
+///
+/// ⭐ The check that actually refuses the observed failure, and the reason it is
+/// a check on punctuation rather than on length: the paragraph the model handed
+/// this tool was 20 characters long. A cap could not tell it from a mood. What it
+/// *does* have is four sentence terminators in it, and no mood does — a mood is
+/// a noun phrase or a short clause, and this is the character's line, which is
+/// exactly what the field's own description tells the model not to write here.
+///
+/// Deliberately narrow: only the terminators that end a sentence, in both
+/// scripts, plus the ASCII set an English reply would use. A comma or a dash
+/// does not count, because 如鲠在喉，说不出话 is a mood and refusing it would be
+/// the cap-too-tight failure this is written to avoid.
+fn looks_like_a_sentence(value: &str) -> bool {
+    value.contains(['。', '！', '？', '!', '?', '.'])
+}
+
 /// Record the observer's own emotional state, as an internal action marker.
 ///
-/// Two gates, both before anything is returned:
+/// Three gates, all before anything is returned:
 /// 1. `emotional_state` must be non-empty after trimming. A blank emotion is not
 ///    a feeling — it would render in the owner's own state as a mood with no
 ///    content, and it would compare against a card baseline as a match against
 ///    nothing.
-/// 2. `target_id`, if given, must equal the observer's own ID. There is
+/// 2. It must fit in [`EMOTIONAL_STATE_MAX_CHARS`]. See that constant for the
+///    observed failure this refuses. The refusal is bilingual-ready because the
+///    model reads it and has to be able to act on it.
+/// 3. `target_id`, if given, must equal the observer's own ID. There is
 ///    deliberately no owner parameter, so a model cannot name whose emotion it is
 ///    writing; the optional self-check exists only so a model that fills in
 ///    every field it sees is told plainly that it cannot aim here.
@@ -1140,6 +1196,25 @@ fn set_own_emotional_state(
         return (
             false,
             "emotional_state 不能为空：用你自己的话写下你此刻的心情".into(),
+        );
+    }
+    if looks_like_a_sentence(emotional_state) {
+        return (
+            false,
+            "emotional_state 写的是一整段话，不是一个心情：这里只记你此刻的感觉（几个词），\
+             不要把你说过的台词写进来。 That is a line of dialogue, not a mood — \
+             write the feeling in a few words."
+                .into(),
+        );
+    }
+    if emotional_state.chars().count() > EMOTIONAL_STATE_MAX_CHARS {
+        return (
+            false,
+            format!(
+                "emotional_state 太长了（上限 {EMOTIONAL_STATE_MAX_CHARS} 字）：这里只写你此刻的心情，\
+                 几个词或一句话，不是你说过的那些话。 This field is your present mood in a few words \
+                 (up to {EMOTIONAL_STATE_MAX_CHARS} characters), not the line you just said."
+            ),
         );
     }
     if let Some(target) = target_id {
