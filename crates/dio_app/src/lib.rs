@@ -64,6 +64,7 @@ pub mod chat_tools;
 pub mod config;
 pub mod director;
 pub mod director_llm;
+pub mod display;
 pub mod divergence;
 pub mod dump;
 pub mod dump_chat;
@@ -80,11 +81,14 @@ pub mod multi_char;
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]
 pub mod rich_input;
+pub mod self_write;
+pub mod self_write_counter;
 pub mod session;
 pub mod state_llm;
 pub mod state_llm_http;
 pub mod store;
 pub mod tool_call;
+pub mod voice;
 
 pub use cards::{CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
 pub use chat::{
