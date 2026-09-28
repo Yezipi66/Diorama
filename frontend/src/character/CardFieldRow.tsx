@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { DivergenceBadge } from "./DivergenceBadge";
+import { DivergenceView } from "./useDivergence";
 import { CardEditResult, CardFieldSpec, CharacterCardData } from "./types";
 
 /**
@@ -16,11 +18,13 @@ import { CardEditResult, CardFieldSpec, CharacterCardData } from "./types";
 export function CardFieldRow({
   field,
   card,
+  divergence,
   onSaved,
   disabled,
 }: {
   field: CardFieldSpec;
   card: CharacterCardData;
+  divergence: DivergenceView;
   onSaved: (result: CardEditResult) => void;
   disabled: boolean;
 }) {
@@ -40,7 +44,14 @@ export function CardFieldRow({
     return (
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">{field.label}</div>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <span className="text-sm font-semibold text-[var(--fg-muted)]">{field.label}</span>
+            {/* Right-aligned and half-transparent: present enough to read at a
+                glance, quiet enough that the value stays the thing being read.
+                It sits on the label's line so the box's own height does not
+                change when a counter appears. */}
+            <DivergenceBadge counterKey={field.counterKey} view={divergence} />
+          </div>
           <div className="text-sm break-words whitespace-pre-wrap">{current || "—"}</div>
         </div>
         <button

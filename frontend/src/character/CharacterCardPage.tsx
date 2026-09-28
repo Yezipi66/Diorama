@@ -12,6 +12,8 @@ import {
   savePortrait,
 } from "./portrait";
 import { CardSkin, loadSkin, saveSkin, skinVars } from "./skin";
+import { useDivergenceCounts } from "./useDivergence";
+import { DivergenceBadge } from "./DivergenceBadge";
 
 /** ⭐ Runtime state, as the world dump reports it. */
 export interface CharacterRuntime {
@@ -60,6 +62,9 @@ export function CharacterCardPage({
   // card for every person with no way to see them side by side.
   const [skin, setSkin] = useState<CardSkin>(loadSkin);
   const [showSkin, setShowSkin] = useState(false);
+  // ⭐ Live, not fetched once: a counter that only refreshes on a page reload
+  // is a counter nobody watches.
+  const divergence = useDivergenceCounts(characterId);
 
   const applySkin = (next: CardSkin) => {
     setSkin(next);
@@ -199,6 +204,7 @@ export function CharacterCardPage({
                           key={f.path}
                           field={f}
                           card={card}
+                          divergence={divergence}
                           onSaved={onSaved}
                           disabled={loading}
                         />
@@ -221,8 +227,22 @@ export function CharacterCardPage({
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
                   <StateCell label="健康" value={runtime?.health} />
                   <StateCell label="位置" value={runtime?.location} />
-                  <StateCell label="情绪" value={undefined} missing />
-                  <StateCell label="关系" value={undefined} missing />
+                  {/* Emotion and relationships are observed fields, so they get
+                      a counter even though nothing reports their value yet: the
+                      streak is real and is exactly what the page can honestly
+                      show about them. */}
+                  <StateCell
+                    label="情绪"
+                    value={undefined}
+                    missing
+                    badge={<DivergenceBadge counterKey="emotional_state" view={divergence} />}
+                  />
+                  <StateCell
+                    label="关系"
+                    value={undefined}
+                    missing
+                    badge={<DivergenceBadge counterKey="relationship_state" view={divergence} />}
+                  />
                 </div>
               </div>
 
@@ -259,10 +279,13 @@ function StateCell({
   label,
   value,
   missing,
+  badge,
 }: {
   label: string;
   value: string | undefined;
   missing?: boolean;
+  /** A counter for a field the runtime observes but does not yet report. */
+  badge?: React.ReactNode;
 }) {
   return (
     <div className="flex gap-2">
@@ -270,6 +293,7 @@ function StateCell({
       <span className={missing ? "text-[var(--inactive)]" : "break-words"}>
         {value ?? (missing ? "未接入" : "—")}
       </span>
+      {badge && <span className="ml-auto shrink-0">{badge}</span>}
     </div>
   );
 }
