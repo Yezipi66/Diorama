@@ -548,6 +548,13 @@ pub fn export_char(
     if let Some(reference) = card.extensions.profile_image_ref.as_deref() {
         assets += copy_asset(&mut zip, PORTRAIT_ENTRY, cards_dir, reference, options)?;
     }
+    // ⭐ Read independently of the portrait. An avatar is something the author
+    // framed out of a picture, not something derivable from one: writing the
+    // portrait's bytes under both names would ship a full-body image wearing an
+    // avatar's label, and a round trip would lose the crop for good.
+    if let Some(reference) = card.extensions.avatar_ref.as_deref() {
+        assets += copy_asset(&mut zip, AVATAR_ENTRY, cards_dir, reference, options)?;
+    }
 
     zip.finish().map_err(|e| CharError::Unwritable {
         path: out_path.to_owned(),

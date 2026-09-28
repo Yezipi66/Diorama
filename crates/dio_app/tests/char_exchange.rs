@@ -561,6 +561,102 @@ fn no_state_travels_in_a_package() {
     assert!(marked[0].body.contains("一段不该被分享的记忆"));
 }
 
+/// An avatar is framed out of a picture by the author; it is not derivable from
+/// the portrait. Export therefore has to read the two refs separately, and must
+/// not satisfy an avatar by shipping the portrait's bytes under its name.
+#[test]
+fn an_avatar_travels_from_its_own_ref_and_never_borrows_the_portrait() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = store(dir.path());
+    let cards = cards_dir(dir.path());
+    let created = cards::create_card(&cards, "有图", "精灵", "头像测试").expect("card");
+    let character = created.card.character_id.clone();
+
+    let portrait = cards.join("portrait.png");
+    let avatar = cards.join("avatar.png");
+    std::fs::write(&portrait, b"\x89PNG\r\n\x1a\n portrait").unwrap();
+    std::fs::write(&avatar, b"\x89PNG\r\n\x1a\n cropped").unwrap();
+
+    let card_path = cards.join(format!("{character}.json"));
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
+    value["extensions"]["profile_image_ref"] = serde_json::json!("portrait.png");
+    value["extensions"]["avatar_ref"] = serde_json::json!("avatar.png");
+    std::fs::write(&card_path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+    let out = dir.path().join("avatar.char");
+    let summary = char_exchange::export_char(
+        cards.to_str().unwrap(),
+        &repo,
+        &character,
+        out.to_str().unwrap(),
+    )
+    .expect("export");
+    assert_eq!(
+        summary.assets, 2,
+        "both pictures are the character's to share"
+    );
+
+    let package = char_exchange::read_package(out.to_str().unwrap()).expect("read");
+    let mut assets = package.assets.clone();
+    assets.sort();
+    assert_eq!(
+        assets,
+        vec!["avatar.png".to_string(), "portrait.png".to_string()]
+    );
+
+    // The bytes under each name are that picture, not the other one.
+    let archive = std::fs::File::open(&out).unwrap();
+    let mut zip = zip::ZipArchive::new(archive).expect("zip");
+    let mut read = |name: &str| {
+        use std::io::Read;
+        let mut entry = zip.by_name(name).expect("entry");
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).expect("bytes");
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    assert!(
+        read("avatar.png").contains("cropped"),
+        "the avatar is the crop"
+    );
+    assert!(read("portrait.png").contains("portrait"));
+}
+
+/// A card with an avatar and no portrait is a real state, not a broken one: the
+/// author may have deleted the full-body picture after cropping the head out of
+/// it. The avatar alone must still travel.
+#[test]
+fn an_avatar_travels_without_a_portrait() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = store(dir.path());
+    let cards = cards_dir(dir.path());
+    let created = cards::create_card(&cards, "无立绘", "精灵", "头像单独").expect("card");
+    let character = created.card.character_id.clone();
+
+    std::fs::write(cards.join("avatar.png"), b"\x89PNG\r\n\x1a\n cropped").unwrap();
+    let card_path = cards.join(format!("{character}.json"));
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
+    value["extensions"]["avatar_ref"] = serde_json::json!("avatar.png");
+    std::fs::write(&card_path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+    let out = dir.path().join("avatar-only.char");
+    let summary = char_exchange::export_char(
+        cards.to_str().unwrap(),
+        &repo,
+        &character,
+        out.to_str().unwrap(),
+    )
+    .expect("export");
+    assert_eq!(summary.assets, 1);
+    assert_eq!(
+        char_exchange::read_package(out.to_str().unwrap())
+            .expect("read")
+            .assets,
+        vec!["avatar.png".to_string()]
+    );
+}
+
 /// The artwork travels only when the card already says where it lives.
 #[test]
 fn a_referenced_portrait_travels_and_a_dangling_ref_does_not_fail() {
