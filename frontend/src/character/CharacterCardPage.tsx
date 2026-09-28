@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { PortraitPanel } from "./PortraitPanel";
 import { CardFieldRow } from "./CardFieldRow";
 import { VersionChain } from "./VersionChain";
+import { SkinPanel } from "./SkinPanel";
 import { CARD_FIELDS, CardEditResult, CharacterCardData } from "./types";
 import {
   PortraitAsset,
@@ -10,6 +11,7 @@ import {
   loadPortrait,
   savePortrait,
 } from "./portrait";
+import { CardSkin, loadSkin, saveSkin, skinVars } from "./skin";
 
 /** ⭐ Runtime state, as the world dump reports it. */
 export interface CharacterRuntime {
@@ -52,6 +54,17 @@ export function CharacterCardPage({
   const [lastVersion, setLastVersion] = useState<number | null>(null);
   const [portrait, setPortrait] = useState<PortraitAsset | null>(null);
   const [portraitError, setPortraitError] = useState<string | null>(null);
+  // ⭐ One skin for the whole app, not one per character. A card is a document
+  // about somebody; the frame around it is the furniture of the room the
+  // document is in, and a per-character frame would mean a different looking
+  // card for every person with no way to see them side by side.
+  const [skin, setSkin] = useState<CardSkin>(loadSkin);
+  const [showSkin, setShowSkin] = useState(false);
+
+  const applySkin = (next: CardSkin) => {
+    setSkin(next);
+    saveSkin(next);
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -93,110 +106,140 @@ export function CharacterCardPage({
     await load();
   };
 
+  // The backdrop is the portrait itself, defocused. No portrait means no
+  // backdrop: an empty card with a texture reads as a card, and a card with a
+  // grey rectangle where a person should be reads as a broken one.
+  const backdrop =
+    skin.backdropSource === "portrait" && portrait ? portrait.dataUrl : null;
+
   return (
-    <div className="cc-root h-full overflow-y-auto" data-cc-container="">
-      <div className="cc-frame rounded-lg p-5 min-h-full">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold text-[var(--cc-accent, var(--accent))]">
-            {card?.core.name ?? characterId}
-          </h2>
-          <button
-            onClick={onClose}
-            className="text-[var(--fg-muted)] hover:text-[var(--fg)] text-lg transition-colors"
-            title="关闭"
-          >
-            ✕
-          </button>
-        </div>
-
-        {loading && <div className="text-[var(--fg-muted)]">加载中…</div>}
-        {error && <div className="text-[var(--error)] break-words">{error}</div>}
-
-        {warnings.length > 0 && (
-          <div className="mb-3 p-2 border border-[var(--warning, var(--border))] rounded text-xs text-[var(--fg-muted)] space-y-1">
-            <div className="text-[var(--fg)]">已保存，但请注意：</div>
-            {warnings.map((w, i) => (
-              <div key={i}>· {w.message}</div>
-            ))}
-          </div>
-        )}
-        {lastVersion !== null && (
-          <div className="mb-3 text-xs text-[var(--fg-muted)]">
-            已写入版本 v{lastVersion}，可在下方「版本链」查看历史或切回基线。
-          </div>
-        )}
-
-        <div className="flex flex-col xl:flex-row gap-6">
-          <div className="shrink-0">
-            <PortraitPanel
-              asset={portrait}
-              onAssetChange={putPortrait}
-              onClear={() => {
-                clearPortrait(characterId);
-                setPortrait(null);
-              }}
-              saveError={portraitError}
-            />
+    <div className="cc-root h-full" style={skinVars(skin, backdrop)}>
+      {/* Two stacked layers, not one: the backdrop is blurred, and a blur on
+          the container would blur the text sitting on top of it as well. */}
+      <div className="cc-backdrop" aria-hidden="true" />
+      <div className="cc-scroll">
+        <div className="cc-frame" style={{ borderRadius: "var(--cc-frame-radius)" }}>
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-bold text-[var(--cc-accent, var(--accent))]">
+              {card?.core.name ?? characterId}
+            </h2>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setShowSkin(!showSkin)}
+                className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+              >
+                {showSkin ? "收起皮肤" : "皮肤"}
+              </button>
+              <button
+                onClick={onClose}
+                className="text-[var(--fg-muted)] hover:text-[var(--fg)] text-lg transition-colors"
+                title="关闭"
+              >
+                ✕
+              </button>
+            </div>
           </div>
 
-          <div className="flex-1 min-w-0 space-y-4">
-            {card && (
-              <>
-                <div className="border-b border-[var(--cc-border, var(--border))] pb-3">
-                  <div className="text-xl font-bold text-[var(--fg)]">{card.core.name}</div>
-                  <div className="text-sm text-[var(--fg-muted)]">
-                    {card.character_id} — {card.core.species}
-                  </div>
-                </div>
+          {showSkin && (
+            <div className="cc-section mb-4">
+              <SectionTitle>皮肤</SectionTitle>
+              <SkinPanel
+                skin={skin}
+                onChange={applySkin}
+                hasPortrait={portrait !== null}
+              />
+            </div>
+          )}
 
-                <div className="cc-section">
-                  <SectionTitle>角色卡</SectionTitle>
-                  <div className="space-y-4">
-                    {CARD_FIELDS.map((f) => (
-                      <CardFieldRow
-                        key={f.path}
-                        field={f}
-                        card={card}
-                        onSaved={onSaved}
-                        disabled={loading}
-                      />
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
+          {loading && <div className="text-[var(--fg-muted)]">加载中…</div>}
+          {error && <div className="text-[var(--error)] break-words">{error}</div>}
 
-            {/*
-              The state block reads from what the runtime reports about this
-              character, not from the card. Health and location are all the world
-              dump carries today; emotion and relationships have no command yet,
-              so they are marked absent rather than filled with the card's own
-              defaults — showing a default as if it were the current value would
-              be a lie about a running story.
-            */}
-            <div className="cc-section">
-              <SectionTitle>角色状态（不参与分享）</SectionTitle>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-                <StateCell label="健康" value={runtime?.health} />
-                <StateCell label="位置" value={runtime?.location} />
-                <StateCell label="情绪" value={undefined} missing />
-                <StateCell label="关系" value={undefined} missing />
-              </div>
+          {warnings.length > 0 && (
+            <div className="mb-3 p-2 border border-[var(--warning, var(--border))] rounded text-xs text-[var(--fg-muted)] space-y-1">
+              <div className="text-[var(--fg)]">已保存，但请注意：</div>
+              {warnings.map((w, i) => (
+                <div key={i}>· {w.message}</div>
+              ))}
+            </div>
+          )}
+          {lastVersion !== null && (
+            <div className="mb-3 text-xs text-[var(--fg-muted)]">
+              已写入版本 v{lastVersion}，可在下方「版本链」查看历史或切回基线。
+            </div>
+          )}
+
+          <div className="flex flex-col xl:flex-row gap-6">
+            <div className="shrink-0">
+              <PortraitPanel
+                asset={portrait}
+                onAssetChange={putPortrait}
+                onClear={() => {
+                  clearPortrait(characterId);
+                  setPortrait(null);
+                }}
+                saveError={portraitError}
+              />
             </div>
 
-            {card && (
-              <div className="cc-section">
-                <SectionTitle>版本链</SectionTitle>
-                <VersionChain characterId={characterId} />
-              </div>
-            )}
+            <div className="flex-1 min-w-0 space-y-4">
+              {card && (
+                <>
+                  <div className="border-b border-[var(--cc-border, var(--border))] pb-3">
+                    <div className="text-xl font-bold text-[var(--fg)]">{card.core.name}</div>
+                    <div className="text-sm text-[var(--fg-muted)]">
+                      {card.character_id} — {card.core.species}
+                    </div>
+                  </div>
 
-            {card && (
-              <div className="text-xs text-[var(--fg-muted)] border-t border-[var(--cc-border, var(--border))] pt-3">
-                手动编辑会作为新版本记入历史，随时可以切回基线。列表字段用{" "}
-                <code>; </code> 分隔多项。 · schema {card.schema_version}
+                  <div className="cc-section">
+                    <SectionTitle>角色卡</SectionTitle>
+                    <div className="space-y-4">
+                      {CARD_FIELDS.map((f) => (
+                        <CardFieldRow
+                          key={f.path}
+                          field={f}
+                          card={card}
+                          onSaved={onSaved}
+                          disabled={loading}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/*
+                The state block reads from what the runtime reports about this
+                character, not from the card. Health and location are all the world
+                dump carries today; emotion and relationships have no command yet,
+                so they are marked absent rather than filled with the card's own
+                defaults — showing a default as if it were the current value would
+                be a lie about a running story.
+              */}
+              <div className="cc-section">
+                <SectionTitle>角色状态（不参与分享）</SectionTitle>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                  <StateCell label="健康" value={runtime?.health} />
+                  <StateCell label="位置" value={runtime?.location} />
+                  <StateCell label="情绪" value={undefined} missing />
+                  <StateCell label="关系" value={undefined} missing />
+                </div>
               </div>
-            )}
+
+              {card && (
+                <div className="cc-section">
+                  <SectionTitle>版本链</SectionTitle>
+                  <VersionChain characterId={characterId} />
+                </div>
+              )}
+
+              {card && (
+                <div className="text-xs text-[var(--fg-muted)] border-t border-[var(--cc-border, var(--border))] pt-3">
+                  手动编辑会作为新版本记入历史，随时可以切回基线。列表字段用{" "}
+                  <code>; </code> 分隔多项。 · schema {card.schema_version}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
