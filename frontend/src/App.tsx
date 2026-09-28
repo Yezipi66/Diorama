@@ -1,6 +1,8 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./index.css";
+import { CharacterCardPage } from "./character/CharacterCardPage";
+import { CardVersionView, DivergenceCount } from "./character/types";
 
 // --- Types ---
 
@@ -52,14 +54,10 @@ interface WorldState {
   characters: WorldCharacter[];
 }
 
-// ⭐ debt-2 phase 10: the audit surface's types. These mirror the Tauri
-// commands field for field; none of them is computed in the frontend, because a
-// number the UI derives is a second opinion about the runtime's own state.
-interface DivergenceCount {
-  character: string;
-  field: string;
-  count: number;
-}
+// ⭐ debt-2 phase 10: the audit surface's types live in ./character/types and
+// are imported above. They mirror the Tauri commands field for field; none of
+// them is computed in the frontend, because a number the UI derives is a second
+// opinion about the runtime's own state.
 
 interface LongTermTrigger {
   character: string;
@@ -68,23 +66,6 @@ interface LongTermTrigger {
   threshold: number;
   status: string;
   created_at: number;
-}
-
-interface CardFieldChange {
-  field: string;
-  before: string | null;
-  after: string | null;
-}
-
-interface CardVersionView {
-  version: number;
-  parent: number | null;
-  content_hash: string;
-  reason: string;
-  source_turn_ids: string[];
-  recorded_at: number;
-  changes: CardFieldChange[];
-  is_head: boolean;
 }
 
 interface PendingMapChange {
@@ -279,95 +260,6 @@ function TopBar({ sessionName, onNewStory, onOpenSettings, onStop, chatStarted }
     </header>
   );
 }
-
-interface CharacterCardData {
-  schema_version: string;
-  character_id: string;
-  core: {
-    name: string;
-    species: string;
-    core_identity: string;
-    core_personality: string[];
-    core_principles: string[];
-    role_anchors: string[];
-    long_term_goals?: string[];
-  };
-  cold_start: any;
-  adaptive_interface: any;
-  extensions: any;
-}
-
-/** ⭐ What one manual card edit produced, as the backend reports it. */
-interface CardEditResult {
-  version: number;
-  content_hash: string;
-  before: string;
-  after: string;
-  warnings: { field: string; message: string }[];
-}
-
-/**
- * ⭐ One editable card field: where it lives, how to read it out of a card and
- * how to turn what the user typed back into a value the backend accepts.
- */
-interface EditableCardField {
-  label: string;
-  path: string;
-  read: (card: CharacterCardData) => string;
-  write: (typed: string) => string;
-}
-
-/**
- * ⭐ The card fields a person may edit.
- *
- * An explicit list rather than a switch on the path at three call sites, because
- * the read (a string array) and the write (one `"; "`-joined string) are the only
- * two places that know a list is a list — and the backend round-trips through
- * exactly that separator. Getting it wrong in one direction silently corrupts
- * the field: writing `"a, b"` and reading it back as one element named "a, b".
- *
- * Relationship fields are deliberately absent. The backend refuses them for
- * every source, and offering an input that can only fail would teach the user
- * that this screen is unreliable.
- */
-const EDITABLE_CARD_FIELDS: EditableCardField[] = [
-  {
-    label: "姓名",
-    path: "core.name",
-    read: (c) => c.core.name,
-    write: (v) => v,
-  },
-  {
-    label: "物种",
-    path: "core.species",
-    read: (c) => c.core.species,
-    write: (v) => v,
-  },
-  {
-    label: "核心身份",
-    path: "core.core_identity",
-    read: (c) => c.core.core_identity,
-    write: (v) => v,
-  },
-  {
-    label: "性格特征",
-    path: "core.core_personality",
-    read: (c) => c.core.core_personality.join("; "),
-    write: (v) => v,
-  },
-  {
-    label: "核心原则",
-    path: "core.core_principles",
-    read: (c) => c.core.core_principles.join("; "),
-    write: (v) => v,
-  },
-  {
-    label: "角色定位",
-    path: "core.role_anchors",
-    read: (c) => c.core.role_anchors.join("; "),
-    write: (v) => v,
-  },
-];
 
 function CharacterList({ characters, onHover, cardsDir }: {
   characters: Character[];
@@ -1132,217 +1024,6 @@ function RightSidebar({ characters, llms, worldLocation, settings }: { character
   );
 }
 
-// --- Character Card Modal ---
-
-/**
- * ⭐ One field's edit row: the value, an explicit edit toggle, and a save button
- * that exists only while the value actually differs.
- *
- * Both affordances are conditional, and each for a reason. The toggle is
- * explicit because six always-open textareas turn a detail view into a form the
- * user has to read past to find the name. The save button is conditional because
- * an always-enabled save on an unchanged value would surface "this field
- * already reads the proposed value" as an error the user caused, which is a
- * confusing way to say "nothing happened because you typed nothing".
- */
-function CardFieldEditor({
-  field,
-  card,
-  onSaved,
-  disabled,
-}: {
-  field: EditableCardField;
-  card: CharacterCardData;
-  onSaved: (result: CardEditResult) => void;
-  disabled: boolean;
-}) {
-  const current = field.read(card);
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(current);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // Re-seed whenever the displayed value changes underneath, so a save that
-  // lands a *normalised* value (a list re-split on "; ", say) shows what was
-  // stored rather than what was typed.
-  useEffect(() => { setValue(current); }, [current]);
-
-  const dirty = value !== current;
-  if (!editing) {
-    return (
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">{field.label}</div>
-          <div className="text-sm break-words whitespace-pre-wrap">{current}</div>
-        </div>
-        <button
-          onClick={() => { setEditing(true); setError(null); }}
-          disabled={disabled}
-          className="text-xs text-[var(--fg-muted)] hover:text-[var(--accent)] shrink-0 disabled:opacity-50"
-        >
-          编辑
-        </button>
-      </div>
-    );
-  }
-
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await invoke<CardEditResult>("edit_card_field", {
-        characterId: card.character_id,
-        field: field.path,
-        value: field.write(value),
-      });
-      setEditing(false);
-      onSaved(result);
-    } catch (e: any) {
-      setError(e?.toString() || "保存失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div>
-      <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">{field.label}</div>
-      <textarea
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        disabled={saving || disabled}
-        rows={2}
-        className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
-      />
-      {error && <div className="text-xs text-[var(--error)] mt-1">{error}</div>}
-      <div className="flex items-center gap-2 mt-1">
-        <button
-          onClick={save}
-          // Disabled until the value differs, so the button never reports a
-          // refusal the user did not cause.
-          disabled={!dirty || saving || disabled}
-          className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--bg)] text-xs disabled:opacity-50"
-        >
-          {saving ? "保存中…" : "保存"}
-        </button>
-        <button
-          onClick={() => { setValue(current); setError(null); setEditing(false); }}
-          disabled={saving || disabled}
-          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] text-xs disabled:opacity-50"
-        >
-          取消
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function CharacterCardModal({ character, cardsDir, onClose }: {
-  character: Character;
-  cardsDir: string;
-  onClose: () => void;
-}) {
-  const [cardData, setCardData] = useState<CharacterCardData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  // ⭐ Consequences of edits just made, shown but never acted on. A blocking
-  // confirmation here would be a dialog asking whether the user may do the
-  // thing they opened this screen to do; the answer is always yes, so the
-  // dialog would only ever teach them to click through it.
-  const [warnings, setWarnings] = useState<CardEditResult["warnings"]>([]);
-  const [lastVersion, setLastVersion] = useState<number | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const card = await invoke<CharacterCardData>("get_character_card", {
-        cardsDir: cardsDir,
-        characterId: character.id,
-      });
-      setCardData(card);
-    } catch (e: any) {
-      setError(e?.toString() || "无法加载角色卡");
-    } finally {
-      setLoading(false);
-    }
-  }, [character.id, cardsDir]);
-
-  useEffect(() => { load(); }, [load]);
-
-  // The edit wrote a new *version*; the JSON file on disk is the authored card
-  // and is deliberately never rewritten, so the value on screen is updated from
-  // what the backend says it stored rather than from the local textarea.
-  const onSaved = async (result: CardEditResult) => {
-    setWarnings(result.warnings);
-    setLastVersion(result.version);
-    await load();
-  };
-
-  return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
-      <div
-        className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-6 w-[600px] max-h-[80vh] overflow-y-auto"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-bold text-[var(--accent)]">角色详情</h3>
-          <button
-            onClick={onClose}
-            className="text-[var(--fg-muted)] hover:text-[var(--fg)] text-lg transition-colors"
-          >
-            ✕
-          </button>
-        </div>
-
-        {loading && <div className="text-[var(--fg-muted)]">加载中…</div>}
-        {error && <div className="text-[var(--error)]">{error}</div>}
-
-        {warnings.length > 0 && (
-          <div className="mb-3 p-2 border border-[var(--warning,var(--border))] rounded text-xs text-[var(--fg-muted)] space-y-1">
-            <div className="text-[var(--fg)]">已保存，但请注意：</div>
-            {warnings.map((w, i) => (
-              <div key={i}>· {w.message}</div>
-            ))}
-          </div>
-        )}
-        {lastVersion !== null && (
-          <div className="mb-3 text-xs text-[var(--fg-muted)]">
-            已写入版本 v{lastVersion}，可在右侧「长期观察」面板查看历史或回退。
-          </div>
-        )}
-
-        {cardData && (
-          <div className="space-y-4">
-            <div className="border-b border-[var(--border)] pb-3">
-              <div className="text-xl font-bold text-[var(--fg)]">{cardData.core.name}</div>
-              <div className="text-sm text-[var(--fg-muted)]">{cardData.character_id} — {cardData.core.species}</div>
-            </div>
-
-            <div className="text-xs text-[var(--fg-muted)] border-b border-[var(--border)] pb-2">
-              手动编辑会作为新版本记入历史，随时可以回退。列表字段用 <code>; </code> 分隔多项。
-            </div>
-
-            {EDITABLE_CARD_FIELDS.map((f) => (
-              <CardFieldEditor
-                key={f.path}
-                field={f}
-                card={cardData}
-                onSaved={onSaved}
-                disabled={loading}
-              />
-            ))}
-
-            <div className="border-t border-[var(--border)] pt-3 text-xs text-[var(--fg-muted)]">
-              版本: {cardData.schema_version}
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 // --- New Story Dialog ---
 
 function NewStoryDialog({ onClose, onStart }: {
@@ -1645,6 +1326,56 @@ function Field({ label, value, onChange, placeholder, type = "text", password = 
 
 // --- Main App ---
 
+// ⭐ A roster entry's id has to be the runtime's own `char_…` id, not a
+// position in an array.
+//
+// The world dump writes `陆迟 (char_00000113) | 位置: …`, and the Tauri parser
+// keeps that whole left segment as the name and throws the id away. Synthesising
+// `char_${i}` from the array index — which is what this used to do — is a lie
+// that happens to look right: a card file is named by the real id, so a link
+// built from a synthesised one resolves to nothing. The id is recoverable from
+// the text that was kept, so it is recovered here rather than in Rust.
+const ROSTER_ID = /\((char_[0-9a-zA-Z]+)\)/;
+
+function rosterId(name: string, index: number): string {
+  const m = ROSTER_ID.exec(name);
+  return m ? m[1] : `char_${index}`;
+}
+
+/** The display name with the trailing `(char_…)` id removed when present. */
+function rosterName(raw: string): string {
+  return raw.replace(/\s*\((char_[0-9a-zA-Z]+)\)\s*$/, "").trim() || raw;
+}
+
+/**
+ * ⭐ The `#/character/<id>` route, read from the hash and kept in step with it.
+ *
+ * A hash route rather than a real path because the app is loaded from
+ * `tauri://localhost` with no server to rewrite paths — a `history.pushState`
+ * route would resolve to a file that does not exist on reload. The hash is the
+ * only part of the URL that survives both the load and a reload.
+ *
+ * Reading `hashchange` rather than only the initial hash is what makes the
+ * in-prose links (`#/character/…`) work: they change the hash without a
+ * re-render, so a page that never listened would sit there showing the chat.
+ */
+function useCharacterRoute(): string | null {
+  const read = useCallback(() => {
+    const m = /^#\/character\/(.+)$/.exec(window.location.hash);
+    return m ? decodeURIComponent(m[1]) : null;
+  }, []);
+
+  const [id, setId] = useState<string | null>(read);
+
+  useEffect(() => {
+    const onChange = () => setId(read());
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, [read]);
+
+  return id;
+}
+
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [characters, setCharacters] = useState<Character[]>([]);
@@ -1660,7 +1391,7 @@ export default function App() {
   const [chatStarted, setChatStarted] = useState(false);
   const [sessionName, setSessionName] = useState<string | undefined>();
   const [cardsDir, setCardsDir] = useState<string>("");
-  const [showCardModal, setShowCardModal] = useState<Character | null>(null);
+  const routeCharacterId = useCharacterRoute();
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [worldLocation, setWorldLocation] = useState<WorldLocation | null>(null);
   const consumedCount = useRef(0);
@@ -1684,8 +1415,8 @@ export default function App() {
         const world = await invoke<WorldState>("get_world_state");
         if (world && world.characters.length > 0) {
           setCharacters(world.characters.map((c, i) => ({
-            id: `char_${i}`,
-            name: c.name,
+            id: rosterId(c.name, i),
+            name: rosterName(c.name),
             active: true,
             health: c.health,
             location: c.location,
@@ -1801,7 +1532,10 @@ export default function App() {
   };
 
   const handleShowDetails = (char: Character) => {
-    setShowCardModal(char);
+    // A link, not a state flag: the in-prose links already point here, and two
+    // ways into one page would drift the moment either one gained a behaviour
+    // the other lacked.
+    window.location.hash = `#/character/${encodeURIComponent(char.id)}`;
   };
 
   const handleSaveSettings = async (s: AppSettings) => {
@@ -1869,12 +1603,19 @@ export default function App() {
         </div>
       )}
 
-      {showCardModal && (
-        <CharacterCardModal
-          character={showCardModal}
-          cardsDir={cardsDir}
-          onClose={() => setShowCardModal(null)}
-        />
+      {routeCharacterId && (
+        <div className="fixed inset-0 z-40 bg-[var(--bg)]">
+          <CharacterCardPage
+            characterId={routeCharacterId}
+            cardsDir={cardsDir}
+            runtime={
+              characters.find((c) => c.id === routeCharacterId) ?? null
+            }
+            onClose={() => {
+              window.location.hash = "";
+            }}
+          />
+        </div>
       )}
     </div>
   );
