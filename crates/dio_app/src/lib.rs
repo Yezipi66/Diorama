@@ -82,6 +82,10 @@ pub mod judge;
 pub mod long_term;
 pub mod memory;
 pub mod multi_char;
+/// Who is looking, passed rather than inferred. Nothing reads differently today
+/// — the default is the backend's own view — but the question is now answerable,
+/// which is what a second reader needs and what this process could not do.
+pub mod perspective;
 /// Terminal line editing. Present only in a `rich-input` build; a build without
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]
