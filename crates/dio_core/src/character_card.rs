@@ -246,6 +246,16 @@ pub struct Extensions {
     /// Reference to a character profile image (a ref string, not the image).
     #[serde(default)]
     pub profile_image_ref: Option<String>,
+    /// Reference to a cropped 1:1 avatar, when the author has framed one out of
+    /// the portrait.
+    ///
+    /// Separate from [`Self::profile_image_ref`] because the two are authored
+    /// separately: a card can carry a full-body portrait and no avatar, or a
+    /// cropped avatar whose portrait was later deleted. Deriving one from the
+    /// other would make that impossible to express, and would hand out a
+    /// full-body picture wearing an avatar's name.
+    #[serde(default)]
+    pub avatar_ref: Option<String>,
     /// Reference to a TTS voice profile (a ref string, not the audio).
     #[serde(default)]
     pub tts_profile_ref: Option<String>,
@@ -330,6 +340,10 @@ impl CharacterCard {
         out.push(format!(
             "extensions.profile_image_ref: {}",
             presence(&ext.profile_image_ref)
+        ));
+        out.push(format!(
+            "extensions.avatar_ref: {}",
+            presence(&ext.avatar_ref)
         ));
         out.push(format!(
             "extensions.tts_profile_ref: {}",
