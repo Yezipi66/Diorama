@@ -14,5 +14,6 @@ adaptive.default_emotional_state: absent
 adaptive.state_ownership: External
 extensions.rule_hooks: 0
 extensions.profile_image_ref: absent
+extensions.avatar_ref: absent
 extensions.tts_profile_ref: absent
 extensions.custom_modules: 0
