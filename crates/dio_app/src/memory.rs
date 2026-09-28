@@ -408,6 +408,7 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
             let outcome = retrieve_and_render_alpha(
                 &repo,
                 e5,
+                &library,
                 &query,
                 &kernel,
                 &args.character,

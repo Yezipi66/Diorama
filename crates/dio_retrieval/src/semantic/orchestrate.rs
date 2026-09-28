@@ -22,7 +22,9 @@ use std::collections::BTreeSet;
 
 use dio_core::memory::{ActiveMemoryHead, ActiveMemoryHeadSource};
 use dio_core::turn_render::{render_binding_with_memory_candidates, TurnInputs, TurnRender};
-use dio_core::{CharacterCard, CharacterId, SessionKernel};
+use dio_core::{CharacterCard, CharacterId, NameSource, SessionKernel};
+
+use crate::orchestrate::render_identity;
 
 use crate::attribution::{LexicalScoreEvidence, RetrievalAttribution};
 use crate::embedding::EmbeddingAdapter;
@@ -87,9 +89,13 @@ struct LexMatch {
 ///
 /// `query.current_user_input` is read-only (JI-2). The semantic branch degrades
 /// independently; only a genuine B5b render error aborts the turn.
-pub fn retrieve_and_render_alpha<S, A>(
+/// `names` is not a retrieval input: it decides only how a *found* body reads,
+/// never which bodies are found. See [`crate::orchestrate::render_identity`].
+#[allow(clippy::too_many_arguments)]
+pub fn retrieve_and_render_alpha<S, A, N>(
     source: &S,
     adapter: &A,
+    names: &N,
     query: &RetrievalQuery,
     kernel: &SessionKernel,
     character: &CharacterId,
@@ -99,6 +105,7 @@ pub fn retrieve_and_render_alpha<S, A>(
 where
     S: ActiveMemoryHeadSource + ?Sized,
     A: EmbeddingAdapter + ?Sized,
+    N: NameSource + ?Sized,
 {
     let mut diagnostics: Vec<SemanticDiagnostic> = Vec::new();
 
@@ -292,11 +299,12 @@ where
     let candidates: Vec<Annotated<MemoryCandidate>> = provisional_hybrid_view
         .iter()
         .filter_map(|h| gate.authorized.get(&h.memory))
-        .map(|head| {
+        // ⭐ Rendered here, not after: the body the model reads must not depend
+        // on whether an embedding backend was available. See `render_identity`.
+        .filter_map(|head| render_identity(&head.visible_text, names).ok())
+        .map(|text| {
             Annotated::new(
-                MemoryCandidate {
-                    text: head.visible_text.clone(),
-                },
+                MemoryCandidate { text },
                 Priority::Middle,
                 Compressibility::Summarizable,
             )

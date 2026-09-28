@@ -25,7 +25,7 @@
 //! [`ActiveMemoryHeadSource`] implementation.
 
 use dio_core::memory::ActiveMemoryHeadSource;
-use dio_core::placeholder::expand_for_model;
+use dio_core::placeholder::{expand_for_model, PlaceholderError};
 use dio_core::scope::MemoryCandidate;
 use dio_core::turn_render::{render_binding_with_memory_candidates, TurnInputs, TurnRender};
 use dio_core::{axes::Annotated, CharacterCard, CharacterId, NameSource, SessionKernel};
@@ -87,11 +87,27 @@ fn build_attributions(
 /// this function — the semantic index embeds stored bodies, not model-visible
 /// text — so nothing that searches by name is affected by the braces.
 ///
+/// The one place a memory body's references are rewritten for the model.
+///
+/// ⭐ An optional backend may change *which* memories are found. It must never
+/// change what a found memory *says*. When the semantic path skipped this and
+/// handed the raw body on, installing an embedding model silently swapped the
+/// output of `recall` — legacy `{{char:ID}}` spellings reached the model
+/// unrewritten, and a renamed character's old name survived in every memory
+/// written before the rename. Both paths now go through here, so a user's
+/// retrieval quality is a performance decision and not a correctness one.
+pub fn render_identity<N>(text: &str, names: &N) -> Result<String, PlaceholderError>
+where
+    N: NameSource + ?Sized,
+{
+    expand_for_model(text, names)
+}
+
 /// A body that cannot be rendered is omitted rather than repaired or passed
 /// through raw: injecting `{{...}}` would hand the model machinery it
 /// cannot read, and guessing at a repair would put words in a character's
 /// mouth. The omission is reported, never silent.
-fn render_identities<N>(
+pub fn render_identities<N>(
     matches: Vec<RetrievedMemory>,
     names: &N,
     diagnostics: &mut Vec<RetrievalDiagnostic>,
@@ -101,7 +117,7 @@ where
 {
     let mut kept = Vec::with_capacity(matches.len());
     for mut m in matches {
-        match expand_for_model(&m.visible_text, names) {
+        match render_identity(&m.visible_text, names) {
             Ok(text) => {
                 m.visible_text = text;
                 kept.push(m);

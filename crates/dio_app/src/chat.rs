@@ -2263,6 +2263,7 @@ where
                         dio_retrieval::semantic::orchestrate::retrieve_and_render_alpha(
                             &repo,
                             e5,
+                            &library,
                             &retrieval_query,
                             &kernel,
                             &target_character,
