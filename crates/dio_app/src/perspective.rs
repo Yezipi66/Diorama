@@ -1,6 +1,53 @@
 //! Who is looking, made explicit.
 //!
-//! # Why this exists at all
+//! # ⛔ NOT WIRED. This module is a draft, not a permission system.
+//!
+//! Read this before drawing any conclusion from the code or the tests below.
+//!
+//! **No production code calls anything in this file.** `pub mod perspective;`
+//! in `lib.rs` is a module declaration, not a call. `can_read`, `can_read_card`,
+//! `can_read_memory`, `card_for` and `explain_refusal` have zero callers. A
+//! read path that goes looking for a perspective will not find one, and the
+//! compiler will not tell you — nothing is missing because nothing asks.
+//!
+//! **Multiplayer permission tiers are not implemented.** Not partially, not
+//! behind a flag: the second reader does not exist yet, and this file is a
+//! description of what its access question will look like.
+//!
+//! ## What actually enforces permissions today
+//!
+//! Two real mechanisms, neither of which is this file:
+//!
+//! 1. **Write paths.** Tools return a marker rather than writing; the marker
+//!    carries no owner field, and `parse_*_marker(text, self_id)` rebinds it
+//!    from the caller's context. A model that forges marker text still cannot
+//!    forge an owner. This is the strong guarantee, and it predates this file.
+//! 2. **Read paths.** `observe_target` hands the target's `species` to `observe`
+//!    and nothing else — the other card fields are unreachable through the
+//!    function's signature, not checked and refused. Structural, not advisory.
+//!
+//! [`StateReadPolicy`](dio_core::scope) declares the field-level rules. The
+//! code below re-derives them; it is a second implementation of a policy that
+//! already has one, which is itself a reason not to grow the second copy before
+//! the first is known to be needed.
+//!
+//! ## Why the tests below prove nothing
+//!
+//! They assert against `StateReadPolicy` — the schema declares what is
+//! observable, and this module is checked against that declaration. That is a
+//! self-consistent check between a file and the rules it mirrors: it would pass
+//! if this module were deleted and rewritten to anything else that consults the
+//! same policy. It says nothing about the file being *in effect*.
+//!
+//! If you are about to build multiplayer on top of this, the first task is to
+//! decide whether a perspective parameter is really the right shape, and the
+//! second is to make `observe_target` and the read paths take it. Do not read
+//! the green tests as that work having been done.
+//!
+//! # Why this draft exists at all
+//!
+//! (Why this shape is worth keeping. Not an account of what is built — the
+//! notice at the top comes first.)
 //!
 //! Every read in the system is currently made *as somebody*, and that somebody
 //! is not written down anywhere. `get_own_card` reads `ctx.self_id` because the
@@ -30,14 +77,18 @@
 //! where the reader is, so a new read path is restricted by default only if
 //! somebody remembers to restrict it.
 //!
-//! # The default is today's behaviour
+//! # The default is today's behaviour — in principle, not in the code
 //!
-//! [`Perspective::operator`] is the default, and it is what the chat loop and
-//! the Tauri commands construct. It is deliberately *not* a special case in the
-//! code below: an operator can read anything a character can and more, so
-//! parameterising the perspective changes no existing answer. That is the
-//! property that makes this safe to land before there is anything to restrict —
-//! and [`Perspective::can_read`] is where a restricted perspective would start
+//! [`Perspective::operator`] is the value that would keep today's answers
+//! unchanged, and making it the default is the reason this shape is cheap to
+//! land. An operator can read anything a character can and more, so
+//! parameterising the perspective changes no existing answer.
+//!
+//! ⚠️ Two claims in the paragraph above are not true of the current tree, and
+//! are the reason this file is a draft: the chat loop and the Tauri commands
+//! do **not** construct an operator, because they never construct a
+//! `Perspective` at all. The property is available; nothing is relying on it
+//! yet. [`Perspective::can_read`] is where a restricted perspective would start
 //! differing, which is why the field-level policy stays in `dio_core::scope`
 //! where it already is and is consulted here rather than duplicated.
 
@@ -215,6 +266,14 @@ impl Perspective {
 mod tests {
     use super::*;
     use dio_core::scope::StateField;
+
+    // ⚠️ Every test in this module checks that this file agrees with
+    // `StateReadPolicy` — the schema's own declaration. That is a
+    // self-consistency check, not a proof of anything being enforced: these
+    // tests would still pass if the module were deleted and rewritten to any
+    // other implementation consulting the same policy. Nothing here exercises
+    // a real read path, because no read path calls this file. See the notice
+    // at the top of the module.
 
     fn someone() -> CharacterId {
         CharacterId::new("char_00000001")
