@@ -59,6 +59,11 @@ use dio_core::session::CharacterId;
 pub mod bg_jobs;
 pub mod card_apply;
 pub mod cards;
+/// `.char`: one character as one file. An export/import format, deliberately
+/// *not* a second storage layout — the cast on disk and the SQLite version chain
+/// remain the editing source, and this is the path a character takes to somebody
+/// else. The id never travels; it is minted on arrival.
+pub mod char_exchange;
 pub mod chat;
 pub mod chat_tools;
 pub mod config;

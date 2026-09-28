@@ -1039,9 +1039,16 @@ fn rollback_card_version(
         &session,
         &character,
         || {
-            Ok(
-                dio_app::card_apply::rollback(&repo, &character, target_version, &reason, recorded_at)?,
-            )
+            let revision = dio_app::card_apply::rollback(
+                &repo,
+                &character,
+                target_version,
+                &reason,
+                recorded_at,
+            )?;
+            // `commit_card_change` hands back the closure's first value; the
+            // caller here wants the version it produced.
+            Ok((revision.clone(), revision))
         },
     )
     .map_err(|e| format!("Rollback refused: {}", e))?;
@@ -1113,9 +1120,16 @@ fn edit_card_field(
     // the state's value and the baseline its divergence streak is counted
     // against, so a hand edit and an evaluation leave the same shape behind.
     let edit = dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
-        Ok(
-            dio_app::card_apply::apply_manual_edit(&repo, &character, &field, &value, recorded_at)?,
-        )
+        // The `ManualEdit` carries the revision it produced, so the pair is the
+        // same value twice rather than a value and a separate lookup.
+        let edit = dio_app::card_apply::apply_manual_edit(
+            &repo,
+            &character,
+            &field,
+            &value,
+            recorded_at,
+        )?;
+        Ok((edit.clone(), edit.revision.clone()))
     })
     .map_err(|e| format!("编辑被拒绝: {}", e))?;
     Ok(CardEditResult {
@@ -1132,6 +1146,136 @@ fn edit_card_field(
             })
             .collect(),
     })
+}
+
+/// ⭐ What an export or an import produced.
+///
+/// One struct for both directions because they answer the same question — "what
+/// happened to the character" — and a UI that has to branch on which was called
+/// in order to render a report is a UI with two report formats.
+#[derive(Debug, Clone, Serialize)]
+pub struct CharExchangeResult {
+    /// ⭐ The character, named for the report only. On export this is *not* what
+    /// the file says: the package carries no id at all. On import it is the
+    /// freshly minted one.
+    pub character_id: String,
+    /// ⭐ Bilingual-ready prose, so a person is told what happened in the
+    /// language they are already reading.
+    pub message: String,
+    /// The file written, or the file read.
+    pub path: String,
+    /// How many versions the package carries.
+    pub versions: usize,
+    /// Which version the package nominates as the starting point.
+    pub baseline_version: u64,
+    /// The character's name, so the report can say who rather than which id.
+    pub name: String,
+}
+
+/// ⭐ Write one character out as a single `.char` file.
+///
+/// The package carries the card and its whole version chain, and no id: ids are
+/// minted from a per-project counter, so two people who each built the same
+/// character both hold `char_00000001`, and an id that travelled would turn the
+/// second import into a collision with no honest resolution.
+///
+/// The `cards_dir` is read from the running session's config rather than taken as
+/// a parameter. A caller that named its own cast directory could export a card
+/// from one project into a file destined for another, and the resulting report
+/// would name a character the running session cannot see.
+#[tauri::command]
+fn export_character_char(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    out_path: String,
+) -> Result<CharExchangeResult, String> {
+    let repo = store_for(&state)?;
+    let cards_dir = cards_dir_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let name = character_name(&cards_dir, &character_id).unwrap_or_else(|| character_id.clone());
+    let summary = dio_app::char_exchange::export_char(&cards_dir, &repo, &character, &out_path)
+        .map_err(|e| format!("导出失败: {}", e))?;
+    Ok(CharExchangeResult {
+        character_id: character_id.clone(),
+        // ⭐ Bilingual-ready: the ids stay in Latin script, the sentence around
+        // them is what a person reads.
+        message: format!(
+            "{} 已导出为 {}（{} 个版本，基线 v{}）。包内不含 character_id，导入时由本地计数器重新分配。\
+             Exported {} to {} with {} version(s), baseline v{}. The package carries no \
+             character_id; the importing cast mints a new one.",
+            name,
+            out_path,
+            summary.versions,
+            summary.baseline_version,
+            name,
+            out_path,
+            summary.versions,
+            summary.baseline_version
+        ),
+        path: summary.path,
+        versions: summary.versions,
+        baseline_version: summary.baseline_version,
+        name,
+    })
+}
+
+/// ⭐ Read a `.char` file into the running cast.
+///
+/// Every hard check happens before an id is issued: an unsafe entry name, a
+/// missing `card.json`, a card with no `core.name`, or a baseline the package's
+/// own chain does not contain all refuse the file outright. That ordering is the
+/// point — minting advances the watermark, and a watermark advanced by a package
+/// that turned out to be malformed is a number burnt for nothing.
+#[tauri::command]
+fn import_character_char(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<CharExchangeResult, String> {
+    let repo = store_for(&state)?;
+    let cards_dir = cards_dir_for(&state)?;
+    let summary = dio_app::char_exchange::import_char(&cards_dir, &repo, &path)
+        .map_err(|e| format!("导入被拒绝: {}", e))?;
+    Ok(CharExchangeResult {
+        character_id: summary.character.to_string(),
+        message: format!(
+            "{} 已导入为 {}（{} 个版本，重编号后基线在 v{}）。包内的 ID 已被忽略，\
+             新 ID 由本地计数器分配。 Imported {} as {} with {} replayed version(s); \
+             the package's id was ignored and a new one minted locally.",
+            summary.name,
+            summary.character,
+            summary.versions,
+            summary.baseline_version,
+            summary.name,
+            summary.character,
+            summary.versions
+        ),
+        path: summary.path,
+        versions: summary.versions,
+        baseline_version: summary.baseline_version,
+        name: summary.name,
+    })
+}
+
+/// The running session's cast directory.
+fn cards_dir_for(state: &AppState) -> Result<String, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard
+        .as_ref()
+        .ok_or("No active chat session")
+        .map_err(|e| e.to_string())?;
+    Ok(config.cards_dir.clone())
+}
+
+/// A character's name, for a report that should say who rather than which id.
+///
+/// A missing card is not an error here: the caller is reporting on a character
+/// that exists in the store, and a card file that has not been written yet is a
+/// state this command already tolerates elsewhere.
+fn character_name(cards_dir: &str, character_id: &str) -> Option<String> {
+    let path = PathBuf::from(cards_dir).join(format!("{}.json", character_id));
+    let text = fs::read_to_string(&path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("core")?.get("name")?.as_str().map(str::to_owned)
 }
 
 // --- Map Approval Commands ---
@@ -1467,6 +1611,8 @@ pub fn run() {
             compare_card_versions,
             rollback_card_version,
             edit_card_field,
+            export_character_char,
+            import_character_char,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

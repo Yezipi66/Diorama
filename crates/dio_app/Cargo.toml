@@ -54,6 +54,11 @@ rustyline = { version = "14", optional = true }
 # `flag::register_conditional_default`, and `low_level::raise` in one test).
 signal-hook = { version = "0.3", optional = true }
 rand = "0.8"
+# The `.char` exchange container. A zip, not a PNG with base64 wedged into a
+# metadata chunk: the format exists to be extended (a second expression, a
+# voice line), and every extra file is free in a zip and a schema change plus a
+# 33% size penalty in a PNG.
+zip = { workspace = true }
 
 [dev-dependencies]
 # Card loading is a directory-shaped question, so its tests need real
