@@ -162,6 +162,9 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 3,
+            // A test session has no background queue, so the submit tools
+            // refuse in-character rather than pretending to have acted.
+            queue: None,
         }
     }
 }

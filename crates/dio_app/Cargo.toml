@@ -64,6 +64,9 @@ rand = "0.8"
 zip = { workspace = true }
 
 [dev-dependencies]
+# To read a session id straight out of the store in tests that assert on
+# what a real conversation persisted.
+rusqlite = { workspace = true }
 # Card loading is a directory-shaped question, so its tests need real
 # directories rather than fixtures checked into the tree.
 tempfile = "3"

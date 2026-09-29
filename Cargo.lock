@@ -426,6 +426,7 @@ dependencies = [
  "dio_retrieval",
  "dio_store",
  "rand 0.8.7",
+ "rusqlite",
  "rustyline",
  "serde",
  "serde_json",

@@ -67,6 +67,14 @@ pub struct ChatToolContext<'a> {
     pub repo: &'a SqliteCharacterMemoryRepository,
     /// The seq of the user turn this reply answers — marks anchor to it.
     pub current_seq: u64,
+    /// The background queue, for tools that *submit* work rather than doing it.
+    ///
+    /// ⭐ Present only for tools that hand a job to a background lane, and
+    /// added for `reconsider_the_world` rather than for the read-only tools
+    /// above. It is an `Option` because a session can run with no queue at all —
+    /// the same store path that fails to open leaves these tools unable to
+    /// submit, and they must say so rather than pretend to have acted.
+    pub queue: Option<&'a mut dio_bg_queue::Queue>,
 }
 
 /// The legal `status` strings, in the order the model is told about them.
@@ -117,6 +125,106 @@ pub struct SelfStateAction {
     pub timing: SelfStateTiming,
     /// The model's own account of why.
     pub reason: String,
+}
+
+/// ⭐ feat/worldview slice 4: the character asks for its own reading of the
+/// world to be refreshed.
+///
+/// The **second** of the two triggers; the round counter in
+/// `role_world_counter` is the first. They converge on the same queue, so a
+/// reading arrives on whichever fires first and the other is a no-op until the
+/// next interval.
+///
+/// # What this does and does not do
+///
+/// It submits. The generation happens on the write lane, and the character
+/// keeps speaking in this turn — deliberately, because a synchronous generation
+/// would put a model round trip inside a turn the user is waiting on, and would
+/// buy no consistency: asking the same model the same question twice gives two
+/// answers, not one.
+///
+/// # The prompt is frozen here
+///
+/// Assembled now, from the character's card, the world's rules and the recent
+/// window, and carried in the payload. A character asking "given what I have
+/// just seen" is answering about *this* moment; a handler reading the store a
+/// minute later would be answering about another. See `role_world_job`.
+///
+/// # Who may call it
+///
+/// Only the observer, and only for itself — the same rule the self-write tools
+/// use. A model that filled in a `target_id` is accepted only when it names the
+/// observer, so it is told plainly that it cannot aim this at someone else.
+fn reconsider_the_world(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
+    if let Some(target) = call.arg_str("target_id") {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                REFUSE_FOREIGN.replace("{self_id}", ctx.self_id.as_str()),
+            );
+        }
+    }
+
+    // ⭐ Built **before** the queue is borrowed. The two borrows of `ctx` are
+    // otherwise mutually exclusive — the queue is `&mut`, the prompt assembly
+    // needs `&` — so the order here is load-bearing, not stylistic.
+    let prompt = match build_role_world_prompt(ctx) {
+        Some(p) => p,
+        None => {
+            return (
+                false,
+                "你还看不清这个世界的规则，暂时想不出自己的理解".into(),
+            )
+        }
+    };
+
+    let Some(queue) = ctx.queue.as_deref_mut() else {
+        // ⭐ A refusal, not a silent success. Telling the model it worked would
+        // leave a character convinced it had reconsidered, with nothing
+        // reconsidered and nothing queued to do it later.
+        return (false, "这个世界理解暂时无法提交（后台队列不可用）".into());
+    };
+
+    match crate::role_world_tool::submit_role_world(
+        queue,
+        ctx.session.as_str(),
+        ctx.self_id.as_str(),
+        &prompt,
+        // ⭐ `Initial`, not `Periodic`: the character asked, rather than a
+        // schedule firing. The distinction is recorded on the stored reading so
+        // an operator can tell a position the character arrived at on its own
+        // from one it was asked for.
+        dio_lorebook::roleworld::RoleWorldSource::Initial,
+        ctx.current_seq as i64,
+    ) {
+        Ok(_) => (true, crate::role_world_tool::acknowledgement_result()),
+        // ⭐ Reported as a failure so the model can retry, and so the round
+        // counter — cleared only on a confirmed submit — stays armed. A
+        // character that believes it succeeded when nothing was queued would
+        // stop asking, and the reading would silently never happen.
+        Err(why) => (false, format!("这个世界理解没能提交：{why}")),
+    }
+}
+
+/// Assemble what this character has to base a reading on.
+///
+/// ⭐ A delegation, not a second implementation. The scheduled trigger in
+/// `chat.rs` assembles its prompt through `role_world_tool::assemble_prompt`,
+/// and the two must produce the same text: both readings land in the same
+/// column, and a difference between them would be invisible in the data and
+/// impossible to reason about later.
+fn build_role_world_prompt(ctx: &ChatToolContext<'_>) -> Option<String> {
+    use dio_core::session::SessionId;
+    use dio_core::CharacterId;
+
+    let session = SessionId::new(ctx.session.as_str());
+    let character = CharacterId::new(ctx.self_id.as_str());
+    let card = ctx
+        .roster
+        .iter()
+        .find(|(id, ..)| id == ctx.self_id)
+        .map(|(_, card, ..)| card);
+    crate::role_world_tool::assemble_prompt(ctx.repo, &session, &character, card)
 }
 
 /// Opening delimiter of the internal action marker.
@@ -829,6 +937,11 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             _ => (false, "缺少 target_id 或 summary 参数".into()),
         },
         crate::self_write::WRITE_OWN_MEMORY => write_own_memory(ctx, call),
+        // ⭐ feat/worldview slice 4: the second of the two role-world triggers.
+        // Synchronous by design — it only *submits*, so it costs a queue write
+        // and not a model round trip, and the character's own reply is not held
+        // up by the generation it schedules.
+        crate::role_world_tool::TOOL_NAME => reconsider_the_world(ctx, call),
         other => (false, format!("未知工具：{other}")),
     }
 }
@@ -1768,6 +1881,10 @@ mod tests {
             kernel,
             repo,
             current_seq: 7,
+            // A test fixture has no background queue, so a tool that submits
+            // work refuses in-character rather than reporting a success that
+            // queued nothing.
+            queue: None,
         }
     }
 

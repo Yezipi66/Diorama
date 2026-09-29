@@ -162,6 +162,10 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 4,
+            // A test fixture has no background queue, so a tool that submits
+            // work refuses in-character rather than reporting a success that
+            // queued nothing.
+            queue: None,
         }
     }
 

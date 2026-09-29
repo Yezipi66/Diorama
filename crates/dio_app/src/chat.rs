@@ -1485,6 +1485,30 @@ where
         &resolved.session,
         settings.divergence_config(),
     );
+
+    // ⭐ feat/worldview slice 4: the role-world round counter.
+    //
+    // Restored from the store rather than starting at zero, for the same
+    // reason the divergence watcher is: a streak that began before the last
+    // restart is still counting after it. Starting fresh would push every
+    // character's first reading one restart later, every time.
+    use dio_lorebook::roleworld::RoleWorldStore as _;
+    // ⭐ The counter store trait, re-exported through the counter module. Named
+    // here because the loop below calls two of its methods and a missing import
+    // would read as "this store has no such method" rather than "this scope
+    // cannot see it".
+    use crate::role_world_counter::Interval as RoleWorldInterval;
+    use crate::role_world_counter::RoleWorldCounterStore as _;
+    let mut role_world_counter = crate::role_world_counter::RoleWorldCounter::default();
+    for (id, _, _, _) in &characters {
+        if let Ok(Some(n)) = repo.load_role_world_count(&resolved.session, id) {
+            role_world_counter.restore(id, n);
+        }
+    }
+    // Who spoke this round, for the counter to advance. Separate from
+    // `round_speakers` because that one is drained by the cold-start block
+    // below and cannot be read twice.
+    let mut role_world_speakers: Vec<CharacterId> = Vec::new();
     if writer.is_some() || state_llm.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
@@ -2009,6 +2033,32 @@ where
                     }
                     crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
                         writeln!(out, "…长期评估失败（将重试）: {error}").map_err(io_failed)?;
+                    }
+                    // ⭐ A role-world settled. Reported rather than silent
+                    // because it changes what every later turn is rendered with:
+                    // a character who has just formed a position will speak
+                    // differently from one who has not, and the user would
+                    // otherwise see that shift with no explanation.
+                    crate::bg_jobs::BgJobOutcome::RoleWorldSettled {
+                        character, outcome, ..
+                    } => match *outcome {
+                        crate::role_world_prompt::RoleWorldOutcome::Stored { version } => {
+                            writeln!(
+                                out,
+                                "…{character} 重新理解了这个世界的运转方式（第 {version} 版）"
+                            )
+                            .map_err(io_failed)?;
+                        }
+                        // A decline prints nothing. The character formed no view
+                        // and nothing changed, so there is no event to report —
+                        // same treatment `Extracted::NotDue` gets.
+                        crate::role_world_prompt::RoleWorldOutcome::Declined => {}
+                    },
+                    crate::bg_jobs::BgJobOutcome::RoleWorldTrouble {
+                        character, error, ..
+                    } => {
+                        writeln!(out, "…{character} 的世界理解生成失败（将重试）: {error}")
+                            .map_err(io_failed)?;
                     }
                 }
             }
@@ -2549,6 +2599,11 @@ where
                         kernel: &kernel,
                         repo: &repo,
                         current_seq,
+                        // ⭐ The live queue, so a tool that *submits* work can.
+                        // `None` when no queue opened, and the submit tool then
+                        // refuses in-character rather than reporting a success
+                        // that queued nothing.
+                        queue: bg_queue.as_mut(),
                     };
                     // ⭐ One place that records "this call was answered with
                     // this text", because there are six branches below that
@@ -3039,6 +3094,13 @@ where
             // submits — reusing it would mean a character whose write trigger
             // fired mid-round silently stops counting rounds.
             round_speakers.insert(target_character.clone());
+            // ⭐ The role-world counter advances on the same condition, into
+            // its own set: `round_speakers` is drained by the cold-start block
+            // below, so reading it from the role-world block would find it
+            // empty.
+            if !role_world_speakers.contains(&target_character) {
+                role_world_speakers.push(target_character.clone());
+            }
 
             // ⭐ 首个角色完整回复后，轮次 +1 并锁死
             if !round_counted {
@@ -3421,6 +3483,92 @@ where
             }
         }
 
+        // ⭐ feat/worldview slice 4: the scheduled half of the role-world
+        // trigger. The character calling `reconsider_the_world` is the other
+        // half; both land on the same queue.
+        //
+        // Placed beside the cold-start counter for the same structural reasons:
+        // after the round is over, per speaker, once each.
+        //
+        // ⭐ And the order matters — the counter is cleared **only** inside the
+        // `Ok` arm below, i.e. only after the queue confirms the submit. A
+        // failed submit leaves the count standing, so the next round tries
+        // again. That is the opposite of what `observe_divergence` does a few
+        // lines up, and the difference is deliberate: see `role_world_counter`.
+        if let Some(queue) = bg_queue.as_mut() {
+            for id in std::mem::take(&mut role_world_speakers) {
+                role_world_counter.observe(&id);
+                // Whether a reading exists decides the interval: 20 rounds to
+                // the first, 50 between later ones. Read per character, not
+                // once for the round — two characters at 19 and 41 rounds are
+                // in different intervals.
+                let interval = match repo.read_role_world(&resolved.session, &id) {
+                    Ok(Some(_)) => RoleWorldInterval::BetweenReadings,
+                    _ => RoleWorldInterval::BeforeFirst,
+                };
+                if !role_world_counter.is_due(&id, interval) {
+                    continue;
+                }
+
+                // The prompt is assembled here, once, and travels in the
+                // payload. Nothing below this point can change what was asked.
+                let card = characters
+                    .iter()
+                    .find(|(c, ..)| c == &id)
+                    .map(|(_, card, ..)| card);
+                let Some(prompt) =
+                    crate::role_world_tool::assemble_prompt(&repo, &resolved.session, &id, card)
+                else {
+                    writeln!(out, "…{id} 还没有可依据的世界规则，跳过这次理解更新")
+                        .map_err(io_failed)?;
+                    continue;
+                };
+
+                match crate::role_world_tool::submit_role_world(
+                    queue,
+                    resolved.session.as_str(),
+                    id.as_str(),
+                    &prompt,
+                    dio_lorebook::roleworld::RoleWorldSource::Periodic,
+                    recorded as i64,
+                ) {
+                    Ok(_) => {
+                        // ⭐ The only place the count is cleared, and the order
+                        // is load-bearing.
+                        //
+                        // Clear in memory, then persist **that**. Persisting the
+                        // pre-clear value would leave 20 in the store, so a
+                        // restart would restore a character who is immediately
+                        // due again and queue a second reading for a position
+                        // that already exists — a duplicate nobody can see.
+                        //
+                        // And on a persist failure the in-memory clear is undone,
+                        // so the next round tries again rather than the process
+                        // holding a cleared count that nothing else knows about.
+                        role_world_counter.clear_after_submit(&id);
+                        if let Err(e) = repo.store_role_world_count(
+                            &resolved.session,
+                            &id,
+                            role_world_counter.count(&id),
+                        ) {
+                            role_world_counter.restore(&id, interval.rounds());
+                            writeln!(out, "⚠ {id} 的世界理解计数未能保存（下一轮重试）: {e}")
+                                .map_err(io_failed)?;
+                        }
+                    }
+                    // ⚠ Deliberately *not* clearing, and deliberately not
+                    // failing the round. The next round will try again, and
+                    // until one lands the character keeps its current reading —
+                    // which is stale, but the alternative is a position erased
+                    // with nothing to restore it.
+                    Err(why) => {
+                        writeln!(out, "⚠ {id} 的世界理解未能提交（下一轮重试）: {why}")
+                            .map_err(io_failed)?;
+                    }
+                }
+            }
+        }
+
         // ⭐ debt-2 phase 1: the cold-start lifecycle, counted and written once
         // per round.
         //
@@ -3539,6 +3687,31 @@ where
                         crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
                             writeln!(out, "…长期评估失败（将重试）（尾扫）: {error}")
                                 .map_err(io_failed)?;
+                        }
+                        // ⭐ Same wording as the mid-conversation arm, with the
+                        // tail-scan marker the others carry. A role-world that
+                        // landed while draining on exit is the *last* thing that
+                        // changed about the character, so the user leaving the
+                        // session should be the one who is told.
+                        crate::bg_jobs::BgJobOutcome::RoleWorldSettled {
+                            character,
+                            outcome,
+                            ..
+                        } => match **outcome {
+                            crate::role_world_prompt::RoleWorldOutcome::Stored { version } => {
+                                writeln!(out, "…{character} 重新理解了这个世界的运转方式（第 {version} 版）（尾扫）")
+                                    .map_err(io_failed)?;
+                            }
+                            crate::role_world_prompt::RoleWorldOutcome::Declined => {}
+                        },
+                        crate::bg_jobs::BgJobOutcome::RoleWorldTrouble {
+                            character, error, ..
+                        } => {
+                            writeln!(
+                                out,
+                                "…{character} 的世界理解生成失败（将重试）（尾扫）: {error}"
+                            )
+                            .map_err(io_failed)?;
                         }
                     },
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,

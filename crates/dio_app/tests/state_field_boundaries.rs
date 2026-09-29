@@ -163,6 +163,10 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 1,
+            // A test fixture has no background queue, so a tool that submits
+            // work refuses in-character rather than reporting a success that
+            // queued nothing.
+            queue: None,
         }
     }
 
@@ -647,6 +651,10 @@ fn a_written_emotional_state_is_invisible_to_other_characters() {
         kernel: &f.kernel,
         repo: &f.repo,
         current_seq: 1,
+        // A test fixture has no background queue, so a tool that submits
+        // work refuses in-character rather than reporting a success that
+        // queued nothing.
+        queue: None,
     };
     let (ok, text) = execute_chat_tool(
         &mut ctx,
