@@ -4,6 +4,7 @@
 mod card_revisions;
 mod codec;
 mod ids;
+mod lorebook;
 /// Slice 2B: SQLite implementation of the frozen `SemanticMappingStore`.
 ///
 /// Private because the module exposes no new public type -- it only provides a

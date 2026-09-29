@@ -99,6 +99,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         // place would make the v12 stage fail on a table that already exists.
         conn.execute_batch(
             "DROP TABLE card_revisions; \
+             DROP TABLE lore_revisions; \
              DROP TABLE divergence_counters;",
         )
         .unwrap();
@@ -112,7 +113,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 15, "v15 stores the evolvable interior");
+    assert_eq!(version, 16, "v16 stores the lorebook chain");
 
     let counters: i64 = conn
         .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))

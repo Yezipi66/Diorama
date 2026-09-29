@@ -146,7 +146,13 @@ fn on_disk_schema_version_is_current() {
     // account of its personality, principles and goals survives a restart
     // instead of being recomputed from the card. Additive and cumulative, like
     // every stage before it — a v14 database opens and gains three columns.
-    assert_eq!(SCHEMA_VERSION, 15);
+    // ⭐ feat/worldview slice 1 → v16: additive `lore_revisions`, one row per
+    // version of the world's own rules. The one table in this schema with **no
+    // character column**, because the lorebook is shared: two people in one
+    // room are reading the same laws. Applied cumulatively after v15; a v15
+    // database opens and gains an *empty* lorebook — migration must not invent
+    // a world nobody wrote.
+    assert_eq!(SCHEMA_VERSION, 16);
 }
 
 #[test]
@@ -409,7 +415,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 15);
+        assert_eq!(SCHEMA_VERSION, 16);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),

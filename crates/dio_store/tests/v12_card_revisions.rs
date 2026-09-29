@@ -147,8 +147,8 @@ fn row_count(path: &std::path::Path, table: &str) -> i64 {
 #[test]
 fn the_schema_carries_a_card_version_table() {
     assert_eq!(
-        SCHEMA_VERSION, 15,
-        "v12 is no longer the head; v13, v14 and v15 all came after"
+        SCHEMA_VERSION, 16,
+        "v12 is no longer the head; v13 through v16 all came after"
     );
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
@@ -176,7 +176,7 @@ fn a_v11_database_migrates_forward_and_gains_an_empty_version_table() {
         )
         .expect("a pre-existing memory");
         let conn = raw_conn(&db);
-        conn.execute_batch("DROP TABLE card_revisions;")
+        conn.execute_batch("DROP TABLE card_revisions; DROP TABLE lore_revisions;")
             .expect("a v11 database is prepared");
         rewind_character_states_to_pre_v13(&conn);
         conn.pragma_update(None, "user_version", 11).unwrap();
@@ -188,7 +188,7 @@ fn a_v11_database_migrates_forward_and_gains_an_empty_version_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 15, "v15 stores the evolvable interior");
+    assert_eq!(version, 16, "v16 stores the lorebook chain");
     assert_eq!(
         row_count(&db, "card_revisions"),
         0,

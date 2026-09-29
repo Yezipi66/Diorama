@@ -101,8 +101,8 @@ fn rewind_character_states_to_pre_v12(conn: &rusqlite::Connection) {
 #[test]
 fn the_schema_carries_the_cold_start_columns() {
     assert_eq!(
-        SCHEMA_VERSION, 15,
-        "this phase added v13; v14 and v15 came after"
+        SCHEMA_VERSION, 16,
+        "this phase added v13; v14 through v16 came after"
     );
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
@@ -138,6 +138,13 @@ fn a_v12_database_migrates_forward_and_leaves_old_rows_at_the_declared_defaults(
         // SQLite cannot drop a column a later migration needs, so a v12 database
         // is simulated by rebuilding the table without the v13 columns.
         rewind_character_states_to_pre_v12(&raw(&db));
+        // ⚠ `lore_revisions` (v16) must go for the same reason as the
+        // rewind above: a database stamped v12 is re-stamped by subtraction,
+        // so leaving a post-v12 table behind makes the cumulative migration
+        // CREATE it a second time and aborts.
+        raw(&db)
+            .execute_batch("DROP TABLE IF EXISTS lore_revisions;")
+            .expect("a v12 database is prepared");
         raw(&db)
             .pragma_update(None, "user_version", 12)
             .expect("a v12 database is prepared");
@@ -148,7 +155,7 @@ fn a_v12_database_migrates_forward_and_leaves_old_rows_at_the_declared_defaults(
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 15, "v15 stores the evolvable interior");
+    assert_eq!(version, 16, "v16 stores the lorebook chain");
 
     // The old row kept everything it held ...
     let (health, pos) = repo
@@ -199,6 +206,13 @@ fn a_migration_does_not_rewrite_the_card_files_it_reads() {
         repo.save_character_state(&s1(), &painter(), None, None)
             .ok();
         rewind_character_states_to_pre_v12(&raw(&db));
+        // ⚠ `lore_revisions` (v16) must go for the same reason as the
+        // rewind above: a database stamped v12 is re-stamped by subtraction,
+        // so leaving a post-v12 table behind makes the cumulative migration
+        // CREATE it a second time and aborts.
+        raw(&db)
+            .execute_batch("DROP TABLE IF EXISTS lore_revisions;")
+            .expect("a v12 database is prepared");
         raw(&db)
             .pragma_update(None, "user_version", 12)
             .expect("a v12 database is prepared");

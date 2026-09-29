@@ -6,6 +6,7 @@
 resolver = "2"
 members = [
     "crates/dio_core",
+    "crates/dio_lorebook",
     "crates/dio_store",
     "crates/dio_retrieval",
     "crates/dio_llm",
@@ -42,6 +43,7 @@ unicode-general-category = "0.6"
 # — nothing we write uses them, and refusing to read them is the smaller surface.
 zip = { version = "4", default-features = false, features = ["deflate"] }
 dio_core = { path = "crates/dio_core" }
+dio_lorebook = { path = "crates/dio_lorebook" }
 # B6c2-beta Persistence Slice 2B: `dio_store` implements the frozen
 # `SemanticMappingStore` contract that is *defined* in `dio_retrieval`.
 # The approved production direction is therefore

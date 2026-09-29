@@ -25,7 +25,7 @@ use super::StoreError;
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -518,6 +518,33 @@ ALTER TABLE character_states ADD COLUMN evolved_principles   TEXT NOT NULL DEFAU
 ALTER TABLE character_states ADD COLUMN evolved_long_term_goals TEXT NOT NULL DEFAULT '';
 ";
 
+/// v16: the lorebook — the world's own rules, and their version chain.
+///
+/// ⭐ **No character column, and that is the whole point.** The lorebook is one
+/// world's canon, shared: two people standing in the same room are reading the
+/// same laws. A per-character key here would be a design that a test written
+/// against one character could not catch, and the failure it invites is
+/// different laws in one room rather than an error anywhere.
+///
+/// The chain is a single line: `version` 0, 1, 2, … with `parent` naming the
+/// version each replaced, exactly as `card_revisions` does per character. A
+/// world has one history, so a second line would leave "which version is
+/// current" unanswerable — the same reason the card's chain is one line.
+///
+/// `recorded_at`/`reason` are kept rather than inferred, so an audit can say
+/// why a world's rules changed without a diff of the prose.
+const SCHEMA_V16: &str = "\
+CREATE TABLE lore_revisions (
+    version     INTEGER PRIMARY KEY,
+    parent      INTEGER,
+    canon       TEXT    NOT NULL,
+    rules       TEXT,
+    reason      TEXT    NOT NULL,
+    recorded_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -609,6 +636,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 15 {
                         tx.execute_batch(SCHEMA_V15)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 16 {
+                        tx.execute_batch(SCHEMA_V16)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
