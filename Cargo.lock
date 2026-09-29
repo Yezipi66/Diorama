@@ -422,6 +422,7 @@ dependencies = [
  "dio_bg_queue",
  "dio_core",
  "dio_llm",
+ "dio_lorebook",
  "dio_retrieval",
  "dio_store",
  "rand 0.8.7",

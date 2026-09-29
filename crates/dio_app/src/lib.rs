@@ -80,6 +80,7 @@ pub mod extract;
 pub mod interrupt;
 pub mod judge;
 pub mod long_term;
+pub mod lorebook_inject;
 pub mod memory;
 pub mod multi_char;
 /// Who is looking, passed rather than inferred. Nothing reads differently today

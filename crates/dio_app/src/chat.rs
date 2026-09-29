@@ -2234,7 +2234,11 @@ where
                 history
             };
 
-            let inputs = turn_inputs(&card, said, &history)?;
+            let mut inputs = turn_inputs(&card, said, &history)?;
+            // ⭐ The world's rules, on the first turn of the session and never
+            // again. After this the sliding window carries them out on its own,
+            // so nothing here — or anywhere else — has to keep them pinned.
+            crate::lorebook_inject::inject_lorebook(&mut inputs, &history, &path);
 
             let memory_scope =
                 CharacterMemoryScope::new(resolved.session.clone(), target_character.clone());
