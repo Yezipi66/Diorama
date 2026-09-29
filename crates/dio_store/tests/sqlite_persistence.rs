@@ -152,7 +152,14 @@ fn on_disk_schema_version_is_current() {
     // room are reading the same laws. Applied cumulatively after v15; a v15
     // database opens and gains an *empty* lorebook — migration must not invent
     // a world nobody wrote.
-    assert_eq!(SCHEMA_VERSION, 16);
+    // ⭐ feat/worldview slice 3 → v17: additive `role_worlds`, one row per
+    // (session, character), holding what that character has worked out about
+    // the world's rules. Keyed like `character_states` and deliberately not a
+    // column on it: everything in that table is a fact an observer could check,
+    // and a reading is not. Applied cumulatively after v16; a v16 database
+    // opens and gains an *empty* role-world — a migration must not invent an
+    // opinion the character never held.
+    assert_eq!(SCHEMA_VERSION, 17);
 }
 
 #[test]
@@ -415,7 +422,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 16);
+        assert_eq!(SCHEMA_VERSION, 17);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),

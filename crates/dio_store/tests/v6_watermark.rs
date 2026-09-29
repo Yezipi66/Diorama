@@ -350,6 +350,7 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
              DROP TABLE IF EXISTS card_revisions; \
              DROP TABLE IF EXISTS extraction_watermarks; \
              DROP TABLE IF EXISTS lore_revisions; \
+             DROP TABLE IF EXISTS role_worlds; \
              PRAGMA user_version = 5;",
         )
         .unwrap();

@@ -36,3 +36,4 @@
 //! without either reaching sideways.
 
 pub mod lorebook;
+pub mod roleworld;

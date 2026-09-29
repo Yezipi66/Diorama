@@ -12,6 +12,7 @@ mod lorebook;
 /// reach through `dio_retrieval::mapping::SemanticMappingStore`.
 mod mapping;
 mod repo;
+mod role_world;
 mod schema;
 /// v5: SQLite implementation of the frozen `TranscriptStore`.
 ///

@@ -25,7 +25,7 @@ use super::StoreError;
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -545,6 +545,32 @@ CREATE TABLE lore_revisions (
 CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
 ";
 
+/// v17: role-world — a character's own understanding of the world's rules.
+///
+/// ⭐ Keyed `(session, character)`, the same key as `character_states`, and
+/// deliberately **not** keyed by character alone. A character's reading of the
+/// world is a product of what happened to them: the soldier who watched the
+/// city fall and the one who never left home are the same character in two
+/// stories, and the second must not inherit the first's conclusion. Nor is it a
+/// column on `character_states` — everything in that table is a fact an
+/// observer could check, and this is a reading that may be wrong.
+///
+/// No `version` chain and no parent: a reading is current state, and what a
+/// character used to believe is held by the memory system, derived from the
+/// events that caused it. Keeping a second history here would be one nothing
+/// queries and that could disagree with the memories behind it.
+const SCHEMA_V17: &str = "\
+CREATE TABLE role_worlds (
+    session      TEXT    NOT NULL,
+    character    TEXT    NOT NULL,
+    content      TEXT    NOT NULL,
+    version      INTEGER NOT NULL DEFAULT 0,
+    source       TEXT    NOT NULL,
+    generated_at INTEGER NOT NULL,
+    PRIMARY KEY (session, character)
+) STRICT;
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
@@ -640,6 +666,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 16 {
                         tx.execute_batch(SCHEMA_V16)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 17 {
+                        tx.execute_batch(SCHEMA_V17)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
