@@ -192,6 +192,7 @@ where
         &ch,
         card,
         inputs(),
+        None,
     )
     .map_err(|e| format!("[{label}] pipeline failed: {e:?}"))?;
 
@@ -305,6 +306,7 @@ where
         &ch,
         card,
         inputs(),
+        None,
     )
     .map_err(|e| format!("[{label}] repeat pipeline failed: {e:?}"))?;
     let same_order = order_key(&out) == order_key(&again);

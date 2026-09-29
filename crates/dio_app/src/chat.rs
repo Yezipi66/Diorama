@@ -1499,6 +1499,7 @@ where
     // cannot see it".
     use crate::role_world_counter::Interval as RoleWorldInterval;
     use crate::role_world_counter::RoleWorldCounterStore as _;
+    use crate::role_world_inject;
     let mut role_world_counter = crate::role_world_counter::RoleWorldCounter::default();
     for (id, _, _, _) in &characters {
         if let Ok(Some(n)) = repo.load_role_world_count(&resolved.session, id) {
@@ -2310,6 +2311,21 @@ where
             let retrieval_query =
                 RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
 
+            // ⭐ feat/worldview slice 5: read the character's current reading once
+            // per turn, before the render, and hand it to whichever branch runs.
+            //
+            // Read here rather than inside each branch because the three branches
+            // below must not be able to disagree — a turn that got a reading
+            // because the embedding backend happened to be unavailable would make
+            // the character's opinion depend on the host's configuration.
+            //
+            // A read failure yields `None` and a line on the terminal, and the
+            // turn continues. The alternative is ending a conversation because a
+            // supplementary opinion could not be loaded, which is a bad trade for
+            // a few hundred characters of context.
+            let role_world =
+                role_world_inject::current_reading(&repo, &resolved.session, &target_character);
+
             let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
             let mut render = match embedding {
                 Ok(e5) => {
@@ -2323,6 +2339,7 @@ where
                             &target_character,
                             &card,
                             inputs.clone(),
+                            role_world.clone(),
                         );
                     match alpha_outcome {
                         Ok(outcome) => {
@@ -2334,12 +2351,13 @@ where
                         }
                         Err(e) => {
                             writeln!(out, "!! 记忆召回失败：{e}").map_err(io_failed)?;
-                            dio_core::turn_render::render_binding_with_memory_candidates(
+                            dio_core::turn_render::render_binding_with_memory_and_role_world(
                                 &kernel,
                                 &target_character,
                                 &card,
                                 inputs,
                                 Vec::new(),
+                                role_world.clone(),
                             )
                             .map_err(|e| AppError::Turn(e.to_string()))?
                         }
@@ -2355,6 +2373,7 @@ where
                         &target_character,
                         &card,
                         inputs,
+                        role_world.clone(),
                     )
                     .map_err(|e| AppError::Turn(e.to_string()))?;
                     outcome.render

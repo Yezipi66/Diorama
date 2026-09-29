@@ -92,6 +92,7 @@ pub mod perspective;
 #[cfg(feature = "rich-input")]
 pub mod rich_input;
 pub mod role_world_counter;
+pub mod role_world_inject;
 pub mod role_world_job;
 pub mod role_world_prompt;
 pub mod role_world_tool;

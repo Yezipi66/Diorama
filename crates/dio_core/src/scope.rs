@@ -761,6 +761,20 @@ pub struct CharacterScope {
     /// to `None`. See [`ColdStartProjection`].
     #[serde(default)]
     pub cold_start_projection: Option<ColdStartProjection>,
+    /// ⭐ feat/worldview slice 5: what this character has worked out about how
+    /// the world runs. Slot 75.
+    ///
+    /// A separate field rather than a column on `CharacterState`, and a separate
+    /// slot rather than a line inside that state, because the two are different
+    /// kinds of claim: everything in `CharacterState` is a fact an observer in
+    /// the room would agree on, and a reading is not. Two people can read the
+    /// same rule and conclude opposite things, and both are behaving correctly.
+    ///
+    /// `None` means **no reading has been formed**, which is not the same as an
+    /// empty one — the distinction `role_worlds` storage already preserves, and
+    /// the composer turns a `None` into no node at all.
+    #[serde(default)]
+    pub role_world: Option<Annotated<String>>,
 }
 
 // ---------------------------------------------------------------------------

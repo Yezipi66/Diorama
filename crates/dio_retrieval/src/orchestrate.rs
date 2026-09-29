@@ -27,7 +27,7 @@
 use dio_core::memory::ActiveMemoryHeadSource;
 use dio_core::placeholder::{expand_for_model, PlaceholderError};
 use dio_core::scope::MemoryCandidate;
-use dio_core::turn_render::{render_binding_with_memory_candidates, TurnInputs, TurnRender};
+use dio_core::turn_render::{render_binding_with_memory_and_role_world, TurnInputs, TurnRender};
 use dio_core::{axes::Annotated, CharacterCard, CharacterId, NameSource, SessionKernel};
 
 use crate::attribution::RetrievalAttribution;
@@ -210,6 +210,13 @@ where
 /// ⚠ Matching still runs on the **stored** body, so a query naming a character
 /// does not match a memory that stores that character as an id. That gap is
 /// older than this function and is not closed here.
+// ⚠ `role_world` is the eighth argument, and this is the one that pushed it
+// over. The sibling `retrieve_and_render_alpha` already carries the same allow
+// for the same shape — a retrieval call that has grown a parameter per concern
+// rather than a bag of options. A bag would hide which of these are load-bearing
+// for a reader of a call site, and the call sites are where the role-world has
+// to be visibly threaded, not hidden inside a struct a caller forgets to fill.
+#[allow(clippy::too_many_arguments)]
 pub fn retrieve_and_render<S, N>(
     source: &S,
     names: &N,
@@ -218,6 +225,7 @@ pub fn retrieve_and_render<S, N>(
     character: &CharacterId,
     card: &CharacterCard,
     inputs: TurnInputs,
+    role_world: Option<String>,
 ) -> Result<B6cTurnOutcome, B6cError>
 where
     S: ActiveMemoryHeadSource + ?Sized,
@@ -227,8 +235,15 @@ where
         retrieve_candidates(source, names, query)?;
 
     // Single authoritative B5b pipeline; a real render error is never masked.
-    let render =
-        render_binding_with_memory_candidates(kernel, character, card, inputs, candidates)?;
+    //
+    // ⭐ feat/worldview slice 5: `role_world` is threaded here rather than read
+    // inside. `dio_retrieval` cannot see the role-world store — the dependency
+    // runs the other way — so the caller reads it and passes it down. That keeps
+    // this function honest about what it depends on instead of reaching for a
+    // store it does not have.
+    let render = render_binding_with_memory_and_role_world(
+        kernel, character, card, inputs, candidates, role_world,
+    )?;
 
     Ok(B6cTurnOutcome {
         render,

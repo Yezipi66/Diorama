@@ -129,11 +129,20 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         60 => (Priority::HeadP2, Compressibility::Low),       // character.character_core
         65 => (Priority::HeadP2, Compressibility::Low),       // character.cold_start (DP3)
         70 => (Priority::HeadP2, Compressibility::Low),       // character.character_state
+        // ⭐ feat/worldview slice 5: the character's own reading of the world.
+        // Head P2 like the other character facts, and **after** character_state
+        // (70) so the world is settled before the character's interpretation of
+        // it. `Compressible`, not `Low`: this is the one character node that
+        // grows with the story, and it is the right thing to summarise first
+        // when a prompt is tight — a position in one line beats a whole room
+        // description. Slot 75 is between state and memory on purpose: it is a
+        // standing fact, not a remembered one.
+        75 => (Priority::HeadP2, Compressibility::Compressible), // character.role_world
         80 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
-        110 => (Priority::Low, Compressibility::Compressible), // conversation.recent_context
+        110 => (Priority::Low, Compressibility::Compressible),   // conversation.recent_context
         120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
-        150 => (Priority::Tail, Compressibility::Forbidden),  // user.current_user_input
-        170 => (Priority::Tail, Compressibility::Low),        // generation_policy
+        150 => (Priority::Tail, Compressibility::Forbidden),     // user.current_user_input
+        170 => (Priority::Tail, Compressibility::Low),           // generation_policy
         other => unreachable!("no static annotation for slot {other}"),
     }
 }
@@ -373,6 +382,28 @@ pub fn flatten_with_positions(
         let text = render_character_state(&state.node);
         if !text.is_empty() {
             push_annotated(&mut nodes, 70, 0, "character.character_state", text, state)?;
+        }
+    }
+
+    // ⭐ The character's reading of the world (slice 5). Slot 75, pushed right
+    // after `character_state` and before memory, so the ordering the plan asks
+    // for falls out of the traversal: the world's rules (slot 50/55) are
+    // pushed earlier still, and a reading is a character's interpretation of
+    // them rather than a setting in its own right.
+    //
+    // Rendered in the character's own voice because that is what the stored
+    // text is — a first-person account, not a summary the system wrote about
+    // them. Wrapping it in a label would misattribute it.
+    if let Some(reading) = &input.character.role_world {
+        if !reading.node.trim().is_empty() {
+            push_annotated(
+                &mut nodes,
+                75,
+                0,
+                "character.role_world",
+                reading.node.clone(),
+                reading,
+            )?;
         }
     }
 

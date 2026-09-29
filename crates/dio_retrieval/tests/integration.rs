@@ -119,8 +119,17 @@ fn matched_memory_is_projected_and_injected() {
     let kernel = active_kernel(&ch);
     let query = RetrievalQuery::new(mem_scope, "我们去喝茶吧", vec![], vec![]);
 
-    let outcome = retrieve_and_render(&repo, &NoNames, &query, &kernel, &ch, &card(), inputs())
-        .expect("render ok");
+    let outcome = retrieve_and_render(
+        &repo,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
 
     // "喝茶" bigram matches only the first memory.
     assert!(has_candidate_text(&outcome.render, "他喜欢喝茶和看书"));
@@ -140,8 +149,17 @@ fn no_match_renders_identically_to_candidate_free_binding() {
     let kernel = active_kernel(&ch);
     let query = RetrievalQuery::new(mem_scope, "完全无关的查询词", vec![], vec![]);
 
-    let outcome = retrieve_and_render(&repo, &NoNames, &query, &kernel, &ch, &card(), inputs())
-        .expect("render ok");
+    let outcome = retrieve_and_render(
+        &repo,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
     let baseline = render_binding(&kernel, &ch, &card(), inputs()).expect("baseline ok");
 
     assert!(outcome.attributions.is_empty());
@@ -157,8 +175,17 @@ fn empty_scope_is_a_normal_no_match() {
     let kernel = active_kernel(&ch);
     let query = RetrievalQuery::new(scope("s", CHAR), "喝茶", vec![], vec![]);
 
-    let outcome = retrieve_and_render(&repo, &NoNames, &query, &kernel, &ch, &card(), inputs())
-        .expect("render ok");
+    let outcome = retrieve_and_render(
+        &repo,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
     assert!(outcome.attributions.is_empty());
     assert!(outcome.retrieval_diagnostics.is_empty());
     assert_eq!(
@@ -190,8 +217,17 @@ fn complete_matched_set_injects_every_match_in_order() {
 
     let kernel = active_kernel(&ch);
     let query = RetrievalQuery::new(mem_scope, "喝茶", vec![], vec![]);
-    let outcome = retrieve_and_render(&repo, &NoNames, &query, &kernel, &ch, &card(), inputs())
-        .expect("render ok");
+    let outcome = retrieve_and_render(
+        &repo,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
 
     let injected = outcome
         .render
@@ -232,7 +268,7 @@ fn a_stored_identity_reaches_the_model_as_an_id_and_a_current_name() {
     let query = RetrievalQuery::new(mem_scope, "喝茶", vec![], vec![]);
     let cast = Cast::of(&[("char_00000002", "苏晚")]);
 
-    let outcome = retrieve_and_render(&repo, &cast, &query, &kernel, &ch, &card(), inputs())
+    let outcome = retrieve_and_render(&repo, &cast, &query, &kernel, &ch, &card(), inputs(), None)
         .expect("render ok");
 
     assert!(has_candidate_text(
@@ -266,7 +302,7 @@ fn a_stored_name_loses_to_the_current_one() {
     let query = RetrievalQuery::new(mem_scope, "喝茶", vec![], vec![]);
     let cast = Cast::of(&[("char_00000002", "陆迟")]);
 
-    let outcome = retrieve_and_render(&repo, &cast, &query, &kernel, &ch, &card(), inputs())
+    let outcome = retrieve_and_render(&repo, &cast, &query, &kernel, &ch, &card(), inputs(), None)
         .expect("render ok");
 
     assert!(has_candidate_text(
@@ -298,8 +334,17 @@ fn an_identity_with_no_card_reaches_the_model_as_a_tombstone() {
     let query = RetrievalQuery::new(mem_scope, "喝茶", vec![], vec![]);
 
     // A torn-up card costs the name, not the memory.
-    let outcome = retrieve_and_render(&repo, &NoNames, &query, &kernel, &ch, &card(), inputs())
-        .expect("render ok");
+    let outcome = retrieve_and_render(
+        &repo,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
 
     assert!(has_candidate_text(
         &outcome.render,
@@ -325,8 +370,17 @@ fn a_body_that_cannot_be_rendered_is_omitted_not_injected() {
     let kernel = active_kernel(&ch);
     let query = RetrievalQuery::new(mem_scope, "喝茶", vec![], vec![]);
 
-    let outcome = retrieve_and_render(&repo, &NoNames, &query, &kernel, &ch, &card(), inputs())
-        .expect("a bad body degrades the candidate, never the turn");
+    let outcome = retrieve_and_render(
+        &repo,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("a bad body degrades the candidate, never the turn");
 
     assert_eq!(candidate_count(&outcome.render), 0);
     assert!(outcome.attributions.is_empty());
@@ -365,7 +419,7 @@ fn omitting_a_candidate_leaves_the_positions_dense() {
     let query = RetrievalQuery::new(mem_scope, "喝茶", vec![], vec![]);
     let cast = Cast::of(&[("char_00000002", "苏晚"), ("char_00000003", "陆迟")]);
 
-    let outcome = retrieve_and_render(&repo, &cast, &query, &kernel, &ch, &card(), inputs())
+    let outcome = retrieve_and_render(&repo, &cast, &query, &kernel, &ch, &card(), inputs(), None)
         .expect("render ok");
 
     // Two survive, and they are numbered 0 and 1 -- not 0 and 2.
