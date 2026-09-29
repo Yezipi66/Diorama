@@ -153,3 +153,43 @@ pub trait RoleWorldStore {
         generated_at: i64,
     ) -> Result<RoleWorld, RoleWorldError>;
 }
+
+/// Persistence for the round count toward a character's next reading.
+///
+/// ⭐ Lives here rather than in the app crate for the only reason that matters:
+/// the SQLite implementation is in `dio_store`, which cannot depend on
+/// `dio_app`. A trait the store cannot name is a trait the store cannot
+/// implement.
+///
+/// ⭐ And it reuses the existing `divergence_counters` table — `(session,
+/// character, field)` with `field` pinned to [`COUNTER_FIELD`] — rather than
+/// adding a third table for a per-character integer. That table is already the
+/// home of exactly this shape of data, and a new table would be a second place
+/// a round count lives.
+pub trait RoleWorldCounterStore {
+    /// The stored count, or `None` when this character has never been counted.
+    ///
+    /// `None` and `Some(0)` are different: the first means "this character has
+    /// not been here", the second means "here, and the interval was just
+    /// closed". Restoring one as the other would push the first reading a whole
+    /// interval later for a character who was counted from the start.
+    fn load_role_world_count(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+    ) -> Result<Option<u32>, String>;
+
+    /// Store `count` for `character`.
+    fn store_role_world_count(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+        count: u32,
+    ) -> Result<(), String>;
+}
+
+/// The `divergence_counters.field` value role-world counts are stored under.
+///
+/// A namespace, not a name: that table is shared with per-field divergence
+/// counts, so the value has to be one no card field can collide with.
+pub const COUNTER_FIELD: &str = "role_world";

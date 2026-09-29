@@ -23,7 +23,10 @@
 //! See [`dio_lorebook::roleworld`] for why the character alone is not enough.
 
 use dio_core::session::{CharacterId, SessionId};
-use dio_lorebook::roleworld::{RoleWorld, RoleWorldError, RoleWorldSource, RoleWorldStore};
+use dio_lorebook::roleworld::{
+    RoleWorld, RoleWorldCounterStore, RoleWorldError, RoleWorldSource, RoleWorldStore,
+    COUNTER_FIELD,
+};
 use rusqlite::{params, OptionalExtension};
 
 use super::SqliteCharacterMemoryRepository;
@@ -32,6 +35,39 @@ use super::SqliteCharacterMemoryRepository;
 /// wording, which is what a user eventually reads.
 fn store_err(message: impl std::fmt::Display) -> RoleWorldError {
     RoleWorldError::Store(message.to_string())
+}
+
+// ⭐ Delegated to the existing divergence-count methods rather than repeating
+// their SQL. This is the reuse that makes adding a third counter free: the
+// table, the SET-not-increment discipline and the `updated_at` stamp are all
+// already correct there, and a second copy of the statement would be free to
+// drift from the first.
+impl RoleWorldCounterStore for SqliteCharacterMemoryRepository {
+    fn load_role_world_count(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+    ) -> Result<Option<u32>, String> {
+        use dio_core::divergence::DivergenceStore as _;
+        // The plural load is the only reader that exists, and it returns every
+        // streak for the session. Called once per character at startup rather
+        // than per character per turn, so the cost does not sit in the loop.
+        Ok(self
+            .load_divergence_counts(session)?
+            .into_iter()
+            .find(|(c, field, _)| c == character && field == COUNTER_FIELD)
+            .map(|(_, _, count)| count))
+    }
+
+    fn store_role_world_count(
+        &self,
+        session: &SessionId,
+        character: &CharacterId,
+        count: u32,
+    ) -> Result<(), String> {
+        use dio_core::divergence::DivergenceStore as _;
+        self.store_divergence_count(session, character, COUNTER_FIELD, count)
+    }
 }
 
 impl RoleWorldStore for SqliteCharacterMemoryRepository {
