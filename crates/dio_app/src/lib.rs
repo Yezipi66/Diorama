@@ -91,6 +91,10 @@ pub mod perspective;
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]
 pub mod rich_input;
+pub mod role_world_counter;
+pub mod role_world_job;
+pub mod role_world_prompt;
+pub mod role_world_tool;
 pub mod self_write;
 pub mod self_write_counter;
 pub mod session;

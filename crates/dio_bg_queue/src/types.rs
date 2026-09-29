@@ -24,6 +24,16 @@ pub enum JobKind {
     /// separate kind makes an unconsumed long-term job inert — durable and
     /// visible, but costing the conversation nothing.
     StateLongTerm,
+    /// A role-world generation: the write-llm pass that forms one character's
+    /// own understanding of the world's rules (feat/worldview slice 4).
+    ///
+    /// ⚠ Its own kind, for the same reason as `StateLongTerm` and not only that
+    /// one: the payloads are unrelated shapes. A long-term evaluation carries
+    /// `observations`/`field`/`detail`, a role-world job carries a frozen
+    /// `prompt`, and a reader for either would reject the other. Sharing a kind
+    /// would move that mismatch to consumption time, where it is a silent
+    /// skipped job rather than a refusal at submit time.
+    RoleWorld,
 }
 
 /// Job lifecycle status.
@@ -65,6 +75,7 @@ impl std::str::FromStr for JobKind {
             "write_llm" => Ok(JobKind::WriteLlm),
             "state_llm" => Ok(JobKind::StateLlm),
             "state_long_term" => Ok(JobKind::StateLongTerm),
+            "role_world" => Ok(JobKind::RoleWorld),
             other => Err(format!("unknown job kind: {other}")),
         }
     }
@@ -80,6 +91,7 @@ impl JobKind {
             JobKind::WriteLlm => "write_llm",
             JobKind::StateLlm => "state_llm",
             JobKind::StateLongTerm => "state_long_term",
+            JobKind::RoleWorld => "role_world",
         }
     }
 }
