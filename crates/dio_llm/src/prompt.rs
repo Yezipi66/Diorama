@@ -43,7 +43,7 @@ use crate::writer::MAX_PROPOSALS;
 /// v8 added chat-LLM marks section (feat/llm-tools Phase 7) and removed a
 /// duplicated instruction block the v7 compression left behind.
 /// v9 moved references from `{{char:ID}}` to `{{ID:名字}}`, id first.
-pub const PROMPT_VERSION: u32 = 9;
+pub const PROMPT_VERSION: u32 = 10;
 
 /// The vocabulary block: one `词 —— 释义` line per entry.
 pub fn vocabulary_block() -> String {
@@ -167,6 +167,51 @@ Output ONE JSON object, no code block, no explanation:
 /// Generates a rolling summary of conversation turns that fall outside the
 /// sliding window. Written from the character's perspective so the roleplay
 /// model can see the shape of the conversation it is walking into.
+/// ⭐ v10: ask the writing model to sit as a character inside a world and say
+/// what that character has worked out about how it runs.
+///
+/// # Why this is a separate prompt rather than a variant of another
+///
+/// The other two ask *about* text: judge a sentence, read a conversation, or
+/// compress turns that left the window. This one asks a model to **hold a
+/// position** and speak it. Those are different acts, and a template that tried
+/// to be both would compromise the closed vocabulary the other two depend on
+/// (see the module docs) and produce a reading phrased as a memory.
+///
+/// # Why the character speaks rather than the narrator
+///
+/// The output is rendered into the roleplay model's prompt as the character's
+/// own account, and read back to the user in-character. A third-person summary
+/// written here would be attributed to a character who would never phrase it
+/// that way, and the point of a role-world is that it is *theirs*.
+///
+/// # What it must not do
+///
+/// Restate the world's rules. They are already in the prompt, verbatim, from
+/// the lorebook. This output is the character's *reading* of them — which may
+/// be wrong, may be partial, and may disagree with another character's.
+pub fn role_world_system_prompt() -> String {
+    "你是故事中的一个角色。你会读到你的角色卡、你所处的世界规则，以及你最近亲历的事。\n\
+     \n\
+     请你代入这个角色，说出【你自己】对这个世界运转方式的理解：你认为什么是可信的、\
+     什么是不可能的、什么事会这样发展、什么事绝不会发生。\n\
+     \n\
+     【要求】\n\
+     - 用第一人称「我」，因为这是这个角色本人的想法\n\
+     - 直接说结论，不要复述世界规则原文\n\
+     - 200-400字\n\
+     - 如果你确实想不出任何看法，就回复空内容，不要编造"
+        .to_owned()
+}
+
+/// Compress turns that have fallen out of the sliding window.
+///
+/// ⭐ A doc comment of its own, added with the v10 role-world prompt. This
+/// function was previously the one directly after `role_world_system_prompt`
+/// and carried no doc comment, which is why `#![warn(missing_docs)]` did not
+/// fire: the lint checks the item, and an undocumented `pub fn` is a warning
+/// regardless of position — the new function simply made the existing gap
+/// visible by shifting what the lint reported first.
 pub fn summarize_system_prompt() -> String {
     "你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
      请用一段话（100-200字）总结这段对话的核心内容。

@@ -305,6 +305,15 @@ impl dio_llm::WriteModel for NoWriter {
             "the long-term lane must not summarize".to_string(),
         ))
     }
+
+    /// ⭐ Refused like the others: this fixture proves the card-revision lane
+    /// does not reach the write model, and a method that returned a value would
+    /// let that pass while the lane did the one thing it must not.
+    fn role_world(&self, _prompt: &str) -> Result<String, dio_llm::WriteModelError> {
+        Err(dio_llm::WriteModelError::Transport(
+            "the card-revision lane must not form a role-world".to_string(),
+        ))
+    }
 }
 
 /// A verdict that changes one declared field, cited and reasoned.

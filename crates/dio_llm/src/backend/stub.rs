@@ -239,6 +239,20 @@ impl WriteModel for StubWriteModel {
         }
         Ok("（早期对话的占位总结 — stub 不生成真实摘要）".to_owned())
     }
+
+    /// ⭐ Empty, not a placeholder string.
+    ///
+    /// A stub that returned a placeholder here would write a *position* that the
+    /// character never held, and it would render into every later prompt. An
+    /// empty answer means "no view", which the caller records as declined — the
+    /// same convention the other stubbed methods follow for output that would be
+    /// mistaken for real content.
+    fn role_world(&self, _prompt: &str) -> Result<String, WriteModelError> {
+        if let Some(e) = self.fault() {
+            return Err(e);
+        }
+        Ok(String::new())
+    }
 }
 
 #[cfg(test)]

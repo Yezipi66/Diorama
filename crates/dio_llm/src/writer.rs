@@ -449,4 +449,18 @@ pub trait WriteModel {
     /// ⛔ This is NOT for the current window — that is `recent_context`. This
     /// is for the turns *before* the window, the ones the sliding window drops.
     fn summarize(&self, turns: &[TurnRecord]) -> Result<String, WriteModelError>;
+
+    /// ⭐ Form one character's reading of the world's rules.
+    ///
+    /// `prompt` is the **frozen, fully assembled** input built at submit time —
+    /// the roleplay card, the lorebook and what the character has just lived
+    /// through — and it is passed through verbatim. Nothing is assembled here,
+    /// which is what makes a retried job mean the same thing twice: see
+    /// `dio_app::role_world_job` for why the prompt travels in the payload
+    /// instead of being rebuilt at consumption time.
+    ///
+    /// Total, like every other method on this trait. An **empty** return is a
+    /// legitimate answer meaning "this character has formed no view", and is
+    /// not an error — the caller records it as declined and must not retry.
+    fn role_world(&self, prompt: &str) -> Result<String, WriteModelError>;
 }

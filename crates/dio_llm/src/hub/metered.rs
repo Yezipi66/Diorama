@@ -121,6 +121,15 @@ impl<M: WriteModel> WriteModel for Metered<M> {
         let _lease = self.hub.acquire(&self.role).map_err(hub_error_to_write)?;
         self.inner.summarize(turns)
     }
+
+    /// ⭐ Takes a lease like every other method, which is the whole reason this
+    /// is a method on `WriteModel` and not a second trait. A role-world pass
+    /// spends the same quota as a memory pass, so a caller reaching it outside
+    /// the hub would be a route to a write model that costs nothing.
+    fn role_world(&self, prompt: &str) -> Result<String, WriteModelError> {
+        let _lease = self.hub.acquire(&self.role).map_err(hub_error_to_write)?;
+        self.inner.role_world(prompt)
+    }
 }
 
 /// Translate a hub failure into the write-side vocabulary.

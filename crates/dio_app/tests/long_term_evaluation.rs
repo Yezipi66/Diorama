@@ -981,6 +981,15 @@ impl dio_llm::WriteModel for NoWriter {
             "the long-term lane must not summarize".to_string(),
         ))
     }
+
+    /// ⭐ Refused like the others: this fixture exists to prove the long-term
+    /// lane does not touch the write model, and a method that quietly returned
+    /// a value would let it pass while the lane did the one thing it must not.
+    fn role_world(&self, _prompt: &str) -> Result<String, dio_llm::WriteModelError> {
+        Err(dio_llm::WriteModelError::Transport(
+            "the long-term lane must not form a role-world".to_string(),
+        ))
+    }
 }
 
 /// A State LLM whose transport always fails, to exercise the retry path.
