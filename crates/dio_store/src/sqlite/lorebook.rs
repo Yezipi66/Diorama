@@ -40,6 +40,7 @@
 //! the chain's own integrity, since those are exactly the refusals that a
 //! hand-written caller or a queue payload could otherwise route around.
 
+use dio_core::session::SessionId;
 use dio_lorebook::lorebook::{LoreError, LoreRevision, Lorebook, LorebookStore};
 use rusqlite::{params, OptionalExtension, Transaction};
 
@@ -222,5 +223,36 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
             .ok_or(LoreError::NoSuchVersion(target))?;
         self.append_lore(&restored, reason, recorded_at)
             .map_err(|e| LoreError::Store(e.to_string()))
+    }
+
+    fn arm_lore_replay(&self, session: &SessionId, armed_at: i64) -> Result<(), LoreError> {
+        self.conn()
+            .map_err(|e| LoreError::Store(e.to_string()))?
+            .execute(
+                "INSERT INTO lore_replay_flags (session, armed_at) VALUES (?1, ?2)
+                 ON CONFLICT(session) DO UPDATE SET armed_at = excluded.armed_at",
+                params![session.as_str(), armed_at],
+            )
+            .map(|_| ())
+            .map_err(|e| LoreError::Store(e.to_string()))
+    }
+
+    fn take_lore_replay(&self, session: &SessionId) -> Result<bool, LoreError> {
+        // ⭐ `RETURNING` inside the DELETE, so the removal and the answer are one
+        // statement. A SELECT followed by a DELETE would leave a window where a
+        // second turn could see the same flag — and two turns both replaying the
+        // world is a bug that would only show up under load, which is the worst
+        // place to find one.
+        let armed: Option<i64> = self
+            .conn()
+            .map_err(|e| LoreError::Store(e.to_string()))?
+            .query_row(
+                "DELETE FROM lore_replay_flags WHERE session = ?1 RETURNING armed_at",
+                params![session.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| LoreError::Store(e.to_string()))?;
+        Ok(armed.is_some())
     }
 }

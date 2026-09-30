@@ -112,7 +112,28 @@ pub fn inject_lorebook(
     history: &WindowedHistory,
     db_path: &Path,
 ) -> bool {
-    if !history_is_empty(history) {
+    inject_lorebook_for(inputs, history, db_path, None)
+}
+
+/// ⭐ feat/worldview: the same injection, with an explicit replay for one turn.
+///
+/// `replay` is what `take_lore_replay` returned for this turn — that is, the user
+/// ran `/lore` and this is the turn that spends it. It exists because the gate
+/// above is `history_is_empty`, and a conversation that has run for a hundred
+/// turns will never satisfy it again, so without a second door the user's only
+/// way to get the world back is to start a new story.
+///
+/// The flag is consumed by the caller *before* it is read here, so a turn that
+/// returns early — an error, an interrupt — still spends it. Spending a replay
+/// the user will not notice is the small cost; replaying the world on every
+/// later turn is not.
+pub fn inject_lorebook_for(
+    inputs: &mut dio_core::turn_render::TurnInputs,
+    history: &WindowedHistory,
+    db_path: &Path,
+    replay: Option<bool>,
+) -> bool {
+    if !history_is_empty(history) && replay != Some(true) {
         return false;
     }
     let Some(lore) = current_world(db_path) else {

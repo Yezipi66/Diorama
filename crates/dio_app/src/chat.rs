@@ -115,6 +115,7 @@
 //! guess is stated, and one keystroke agrees or declines. Somebody who was only
 //! clearing a half-typed line presses Enter and is back where they were.
 
+use dio_lorebook::lorebook::LorebookStore;
 use std::io::{BufRead, Write};
 
 use dio_core::axes::Annotated;
@@ -2289,7 +2290,29 @@ where
             // ⭐ The world's rules, on the first turn of the session and never
             // again. After this the sliding window carries them out on its own,
             // so nothing here — or anywhere else — has to keep them pinned.
-            crate::lorebook_inject::inject_lorebook(&mut inputs, &history, &path);
+            //
+            // ⭐ Read *before* the injection, and every turn. The flag is
+            // consumed on read, so a turn that returns early below still spends
+            // it rather than leaving it armed for a turn that already said its
+            // line.
+            let lore_replay = repo
+                .take_lore_replay(&resolved.session)
+                .unwrap_or_else(|e| {
+                    eprintln!("⚠ 读取设定重播标记失败：{e}");
+                    false
+                });
+            crate::lorebook_inject::inject_lorebook_for(
+                &mut inputs,
+                &history,
+                &path,
+                Some(lore_replay),
+            );
+            if lore_replay {
+                // Not a debug line. A replay the user cannot see is a world
+                // appearing and vanishing with no explanation, and the next
+                // thing they would do is assume the command did nothing.
+                writeln!(out, ">> 设定已重新注入本轮。").map_err(io_failed)?;
+            }
 
             let memory_scope =
                 CharacterMemoryScope::new(resolved.session.clone(), target_character.clone());

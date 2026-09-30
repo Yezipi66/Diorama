@@ -80,6 +80,7 @@ pub mod extract;
 pub mod interrupt;
 pub mod judge;
 pub mod long_term;
+pub mod lore;
 pub mod lorebook_inject;
 pub mod memory;
 pub mod multi_char;
@@ -358,6 +359,16 @@ pub fn help_text() -> String {
         [--session <ID>]      default: {DEFAULT_SESSION}
         [--key <TEXT>]        idempotency key; derived from the write if omitted
         [--store <PATH>]      default: $HOME/.diorama/memory.db
+  lore                  Replay the world's rules into the next turn
+        [--session <ID>]      default: {DEFAULT_SESSION}
+  lore set              Write a new version of the world
+        --text <TEXT>         required; the world's own rules
+        --reason <TEXT>       why this version; shown in `lore log`
+  lore log              List the version chain, newest first
+  lore revert           Restore an earlier version by appending it
+        --to <N>             required; the version to restore (0 is the first)
+        [--reason <TEXT>]     why
+        [--store <PATH>]      default: $HOME/.diorama/memory.db
   recall                Retrieve scope-bound candidates and render one turn
         --query <TEXT>        required; what is being asked
         --character <ID>      required; whose memory to search
@@ -433,6 +444,10 @@ pub fn dispatch(args: &[String]) -> Result<String, AppError> {
         Some("judge") => run_judge(&JudgeArgs::parse(&args[1..])?),
         Some("remember") => memory::run_remember(&RememberArgs::parse(&args[1..])?),
         Some("recall") => memory::run_recall(&RecallArgs::parse(&args[1..])?),
+        // ⭐ feat/worldview: the plan's fallback for a conversation that stopped
+        // behaving as if this world exists. Not a viewer — the world is a
+        // document the author wrote and has in the file they typed it into.
+        Some("lore") => lore::run_lore(&lore::LoreArgs::parse(&args[1..])?),
         _ => dio_core::dispatch(args).map_err(AppError::from),
     }
 }

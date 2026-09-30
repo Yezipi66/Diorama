@@ -25,7 +25,7 @@ use super::StoreError;
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -545,6 +545,31 @@ CREATE TABLE lore_revisions (
 CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
 ";
 
+/// v18: the `/lore` replay flag — a one-shot request to put the world back into
+/// the next turn's context.
+///
+/// ⭐ **Keyed by session, and consumed on read.** The lorebook itself is not
+/// per-session — two people in one room read the same laws — but whether it
+/// needs replaying is a property of a conversation: the user typed `/lore`
+/// because *this* conversation drifted, and a flag that survived into the next
+/// story would replay a world nobody asked about.
+///
+/// Consuming on read rather than clearing later is deliberate. The window that
+/// decides whether the world goes in is chosen a few lines above the injection
+/// point, so a flag cleared afterwards could be missed by a turn that returned
+/// early, and the next turn would replay instead. A read that returns the row
+/// removes it in the same transaction, so "armed" and "armed and this turn used
+/// it" cannot disagree.
+///
+/// No `recorded_at`: a flag that is consumed within one turn has no history
+/// worth auditing, and a timestamp would imply one.
+const SCHEMA_V18: &str = "\
+CREATE TABLE lore_replay_flags (
+    session    TEXT PRIMARY KEY,
+    armed_at   INTEGER NOT NULL
+) STRICT;
+";
+
 /// v17: role-world — a character's own understanding of the world's rules.
 ///
 /// ⭐ Keyed `(session, character)`, the same key as `character_states`, and
@@ -670,6 +695,10 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     }
                     if inner < 17 {
                         tx.execute_batch(SCHEMA_V17)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 18 {
+                        tx.execute_batch(SCHEMA_V18)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

@@ -1,0 +1,237 @@
+//! `/lore` — replay the world's rules into the next turn.
+//!
+//! # What this command is, and what it deliberately is not
+//!
+//! It is **not** "show the lorebook". The lorebook is a document the author
+//! wrote; the user can read it in the file they typed it into. What is missing
+//! is a way to say *the character is not behaving as if this world exists* and
+//! have that fixed for the next turn. So the command re-injects the world scope
+//! into the next render, exactly as the opening turn does, and the window then
+//! carries it out again on its own.
+//!
+//! # Why this exists at all, given that it was deferred
+//!
+//! Slice 5's own test prints the segment list for turn 1 and turn 2, and the
+//! lorebook is in turn 1's world scope and in **no segment of turn 2**. It does
+//! not even persist into the history. The plan assumed the world would ride the
+//! window out and still be there; it is gone, entirely, from turn 2.
+//!
+//! The plan named the consequence itself — "模型对世界规则的记忆依赖 RoleWorld
+//! 摘要" — and made `/lore` the fallback for exactly that. So this is not a new
+//! feature. It is the fallback the plan already committed to, and the deferral
+//! said to decide after measuring; the measurement is in
+//! `role_world_injection::what_does_the_reading_cost` (4.0% of a prompt, at
+//! three times the assumed length).
+//!
+//! # Scope
+//!
+//! One turn only. A persistent "always show the world" mode is a different
+//! design with a different cost profile, and the plan does not ask for it.
+
+use std::path::PathBuf;
+
+use dio_app::dispatch;
+use dio_lorebook::lorebook::{Lorebook, LorebookStore};
+use dio_store::SqliteCharacterMemoryRepository;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    db: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("story.db");
+    // A session that exists, so `/lore` has something to attach to.
+    let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
+    repo.write_lorebook(&Lorebook::new("钟楼敲十三下表示宵禁。"), "authored", 1_000)
+        .expect("world");
+    drop(repo);
+    Fixture { _dir: dir, db }
+}
+
+fn run(f: &Fixture, args: &[&str]) -> Result<String, String> {
+    let mut argv: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    argv.push("--store".to_owned());
+    argv.push(f.db.display().to_string());
+    dispatch(&argv).map_err(|e| e.to_string())
+}
+
+#[test]
+fn lore_replays_the_world_for_the_next_turn() {
+    let f = fixture();
+    let out = run(&f, &["lore"]).expect("lore runs");
+    // It reports what it did, in terms of what the user asked for: the world is
+    // back in play. Not "here is your document" — the file has that already.
+    assert!(
+        out.contains("钟楼敲十三下") || out.contains("已重新注入") || out.contains("设定"),
+        "the output should say the world is back in play: {out}"
+    );
+}
+
+#[test]
+fn lore_refuses_when_the_project_has_no_world() {
+    // A project with no lorebook is a real state, not a failure. The command
+    // says so plainly rather than injecting an empty world and reporting
+    // success — an empty world scope would look, to a reader, like a world whose
+    // rules happen to be blank.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("bare.db");
+    let f = Fixture { _dir: dir, db };
+    // ⚠ `Ok` or `Err`, both acceptable — what is being pinned is that neither one
+    // claims a replay happened. A store with no lorebook at all is a legitimately
+    // unanswerable project, and refusing loudly is as correct as explaining; what
+    // would be wrong is reporting success. The first draft of this test demanded
+    // `Ok` and failed for a reason worth knowing: `read_lorebook` on a store that
+    // has never had one is itself an error, so the friendly message is only
+    // reached by a project that had a world and lost it.
+    match run(&f, &["lore"]) {
+        Ok(out) => assert!(
+            !out.contains("已重新注入") && !out.contains("已设定"),
+            "must not claim a replay it did not do: {out}"
+        ),
+        Err(e) => assert!(
+            !e.contains("已重新注入"),
+            "an error must not read as a replay: {e}"
+        ),
+    }
+}
+
+#[test]
+fn the_help_lists_the_command() {
+    // A command nobody can find is not a feature. The help text is the only
+    // place a user learns this exists.
+    let help = dio_app::help_text();
+    assert!(help.contains("lore"), "help should list it:\n{help}");
+}
+
+/// ⭐ The one that matters: `/lore` has to change what the model is sent.
+///
+/// Everything above tests the command's own bookkeeping, which is the easy half.
+/// This asserts the end of the chain — arm, then a conversation turn, then the
+/// world in the rendered prompt — because the flag could be written correctly
+/// and read by nobody, which is exactly what a "0 callers" store method looks
+/// like from the outside.
+#[test]
+fn the_armed_flag_reaches_the_next_prompt() {
+    use dio_app::cards::{create_card_in, IdNamespace};
+    use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
+    use dio_core::render::RenderedInput;
+    use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
+    use std::sync::{Arc, Mutex};
+
+    struct Spy {
+        metadata: ChatModelMetadata,
+        captured: Arc<Mutex<Vec<RenderedInput>>>,
+    }
+    impl ChatModel for Spy {
+        fn metadata(&self) -> &ChatModelMetadata {
+            &self.metadata
+        }
+        fn reply(&self, req: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
+            self.captured.lock().unwrap().push(req.rendered.clone());
+            Ok(ChatReply {
+                text: "（沉默）".to_owned(),
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cards = dir.path().join("cast");
+    std::fs::create_dir_all(&cards).expect("cards");
+    let db = dir.path().join("story.db");
+    let session = "lore_story".to_owned();
+
+    let character = create_card_in(&cards, IdNamespace::Cast, "A", "human", "a soldier")
+        .expect("card")
+        .card
+        .character_id
+        .to_string();
+    let user = create_card_in(&cards, IdNamespace::User, "User", "human", "the player")
+        .expect("card")
+        .card
+        .character_id
+        .to_string();
+
+    {
+        let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
+        repo.write_lorebook(&Lorebook::new("钟楼敲十三下表示宵禁。"), "authored", 1_000)
+            .expect("world");
+    }
+
+    let world_in = |p: &RenderedInput| p.segments.iter().any(|s| s.text.contains("钟楼敲十三下"));
+
+    let run = |script: &str| -> Vec<RenderedInput> {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let model = Spy {
+            metadata: ChatModelMetadata {
+                provider: "spy".into(),
+                model: "cap".into(),
+            },
+            captured: captured.clone(),
+        };
+        let v = vec![
+            "--cards".to_owned(),
+            cards.display().to_string(),
+            "--character".to_owned(),
+            character.clone(),
+            "--user".to_owned(),
+            user.clone(),
+            "--store".to_owned(),
+            db.display().to_string(),
+            "--session".to_owned(),
+            session.clone(),
+        ];
+        let mut out: Vec<u8> = Vec::new();
+        run_chat_extracting(
+            &ChatArgs::parse(&v).expect("args"),
+            &dio_app::config::Settings::default(),
+            &mut PipedLines::new(script.as_bytes()),
+            &mut out,
+            &model,
+            "stub://offline",
+            None::<dio_llm::StubWriteModel>,
+        )
+        .expect("conversation runs");
+        drop(model);
+        let prompts = captured.lock().unwrap().clone();
+        prompts
+    };
+
+    // Turn 1 is the opening, so the world is there by the ordinary rule.
+    let opening = run("第一句\n");
+    assert!(world_in(&opening[0]), "the opening turn carries the world");
+
+    // Turn 2 does not: the world left the prompt entirely after the first turn.
+    let after = run("第二句\n");
+    assert!(!world_in(&after[0]), "and it is gone by turn 2");
+
+    // Arm, then the very next turn.
+    // Arm through the real command, with the same store the conversation uses.
+    let arm = dispatch(&[
+        "lore".to_owned(),
+        "--store".to_owned(),
+        db.display().to_string(),
+        "--session".to_owned(),
+        session.clone(),
+    ])
+    .expect("lore arms");
+    assert!(
+        arm.contains("已设定") || arm.contains("重播"),
+        "the command should say it armed something: {arm}"
+    );
+
+    let replayed = run("第三句\n");
+    assert!(
+        world_in(&replayed[0]),
+        "⭐ the whole point: after /lore the world is back in the prompt"
+    );
+
+    // And it is spent — one turn only, so the token cost is not permanent.
+    let spent = run("第四句\n");
+    assert!(
+        !world_in(&spent[0]),
+        "the replay is one-shot; turn 4 must not carry it again"
+    );
+}

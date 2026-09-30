@@ -159,7 +159,7 @@ fn on_disk_schema_version_is_current() {
     // and a reading is not. Applied cumulatively after v16; a v16 database
     // opens and gains an *empty* role-world — a migration must not invent an
     // opinion the character never held.
-    assert_eq!(SCHEMA_VERSION, 17);
+    assert_eq!(SCHEMA_VERSION, 18);
 }
 
 #[test]
@@ -422,7 +422,7 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 17);
+        assert_eq!(SCHEMA_VERSION, 18);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),

@@ -101,6 +101,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
             "DROP TABLE card_revisions; \
              DROP TABLE lore_revisions; \
              DROP TABLE role_worlds; \
+             DROP TABLE lore_replay_flags; \
              DROP TABLE divergence_counters;",
         )
         .unwrap();
@@ -114,7 +115,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 17, "v17 stores the role-world");
+    assert_eq!(version, 18, "v18 is the current schema");
 
     let counters: i64 = conn
         .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))

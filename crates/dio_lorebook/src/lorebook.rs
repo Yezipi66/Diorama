@@ -177,6 +177,8 @@ impl From<LoreError> for String {
 /// keyed by character, and the per-character chains it produced would all pass a
 /// test written against one of them while giving two people in one room
 /// different laws.
+use dio_core::session::SessionId;
+
 pub trait LorebookStore {
     /// The current version of the world's rules.
     ///
@@ -203,6 +205,26 @@ pub trait LorebookStore {
     ) -> Result<LoreRevision, LoreError>;
 
     /// Append a version restoring `target`, keeping the version it replaces.
+    /// Arm a one-shot replay of the world into `session`'s next turn.
+    ///
+    /// ⭐ The signature takes no owner. That is not an oversight to be fixed by
+    /// a later caller who happens to have one — it is the point: the plan puts
+    /// the permission decision and the write in one step, and the existing
+    /// marker mechanism in `chat_tools` already rebinds the authoriser from the
+    /// caller's context rather than from anything the text carries. A lorebook
+    /// author is the person holding the project, not a character in it, so this
+    /// is a user command rather than a tool, and the user is the authority.
+    fn arm_lore_replay(&self, session: &SessionId, armed_at: i64) -> Result<(), LoreError>;
+
+    /// Take the replay flag for `session`, removing it.
+    ///
+    /// ⭐ Returns `true` when a flag was armed. The removal is part of the read
+    /// rather than a separate call so that "armed" and "already spent" cannot
+    /// drift: a caller that armed and then failed to clear would replay the
+    /// world on every later turn, which is the opposite of what was asked for
+    /// and costs tokens silently.
+    fn take_lore_replay(&self, session: &SessionId) -> Result<bool, LoreError>;
+
     fn rollback_lorebook(
         &self,
         target: u64,
