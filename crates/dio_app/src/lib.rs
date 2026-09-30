@@ -81,6 +81,7 @@ pub mod interrupt;
 pub mod judge;
 pub mod long_term;
 pub mod lore;
+pub mod lore_ui;
 pub mod lorebook_inject;
 pub mod memory;
 pub mod multi_char;
