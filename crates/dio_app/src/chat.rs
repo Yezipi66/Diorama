@@ -1514,10 +1514,20 @@ where
     if writer.is_some() || state_llm.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
-            let queue_config = dio_bg_queue::QueueConfig {
+            // ⭐ The backoff is overridable so a test can exercise the retry
+            // path without waiting out the real five minutes. `None` everywhere
+            // in production leaves the queue's own default, which is the number
+            // that protects a rate-limited provider.
+            let mut queue_config = dio_bg_queue::QueueConfig {
                 db_path: path.clone(),
                 ..Default::default()
             };
+            if let Some(base) = settings.queue_retry_base_delay {
+                queue_config.base_delay = base;
+            }
+            if let Some(max) = settings.queue_retry_max_backoff {
+                queue_config.max_backoff = max;
+            }
             bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
             // The runner owns the state LLM from here on (BUG-3: state jobs
             // must be consumed in-process, not by an external binary).
@@ -1531,6 +1541,18 @@ where
                 // costs a clone of a map of parsed cards.
                 Some(library.clone()),
                 std::time::Duration::from_millis(100),
+                // ⭐ The one place the lanes learn their backoff. The runner used
+                // to build each of its three queue handles from the default
+                // config, so the overrides wired into `chat.rs` above reached
+                // nothing that retries — see the note on the parameter.
+                crate::bg_jobs::QueueBackoff {
+                    base_delay: settings
+                        .queue_retry_base_delay
+                        .unwrap_or(dio_bg_queue::QueueConfig::default().base_delay),
+                    max_backoff: settings
+                        .queue_retry_max_backoff
+                        .unwrap_or(dio_bg_queue::QueueConfig::default().max_backoff),
+                },
             ));
         }
     }
@@ -3379,7 +3401,23 @@ where
                 let outcome: Option<Result<crate::bg_jobs::BgJobOutcome, _>> = if deferred {
                     None
                 } else {
-                    Some(runner.wait_for_job(&settlement_job, std::time::Duration::from_secs(300)))
+                    // ⭐ How long a round waits for its settlement inline.
+                    //
+                    // Five minutes is the right production number: the head of the
+                    // state lane is ordered, and the next round's state depends
+                    // on this one having landed, so returning early would let a
+                    // later state be applied before an earlier one. That is a
+                    // correctness constraint, not a tuning choice.
+                    //
+                    // It is also the whole cost of that constraint when the
+                    // settlement *cannot* land — a rate-limited provider means
+                    // every round waits out the full budget, and a test that
+                    // drives two failing rounds spends ten minutes proving it.
+                    // Hence the setting: production leaves it at five minutes,
+                    // and a test shortens it. The ordering guarantee is unaffected
+                    // either way — a shorter deadline defers the wait to the next
+                    // round, it does not skip the state.
+                    Some(runner.wait_for_job(&settlement_job, settings.state_settle_wait))
                 };
                 match outcome {
                     Some(Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. })) => {
