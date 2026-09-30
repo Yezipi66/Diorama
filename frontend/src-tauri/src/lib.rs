@@ -1280,6 +1280,47 @@ fn character_name(cards_dir: &str, character_id: &str) -> Option<String> {
 
 // --- Map Approval Commands ---
 
+/// ⭐ feat/worldview: a character's own reading of the world's rules.
+///
+/// ⭐ Bilingual-ready. Separate from the state block rather than folded into it,
+/// because the two are different kinds of claim and the page already says so:
+/// the state is what an observer in the room would agree on, and a reading is
+/// what *this* character has worked out — possibly wrong, and possibly
+/// different from another character's in the same room.
+///
+/// `None` means no reading has been formed, which is the normal state for the
+/// first ~20 turns. It is reported as a null rather than an empty string so the
+/// page can say "not yet" instead of rendering a blank under a heading.
+#[tauri::command]
+fn get_role_world(
+    state: tauri::State<'_, AppState>,
+    character: String,
+) -> Result<Option<String>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+
+    // ⚠ The session comes from the running config, never from the caller. A
+    // role-world is keyed `(session, character)` precisely so one character can
+    // hold different readings in different stories, so a session passed in by the
+    // frontend would let the page show another conversation's opinion — or, if
+    // the flag is ever wired to something a model can reach, read one it should
+    // not. The same rule the plan states for lorebook writes.
+    let session = dio_core::session::SessionId::new(&config.session);
+    let character = dio_core::session::CharacterId::try_new(&character)
+        .map_err(|e| format!("character: {}", e))?;
+
+    use dio_lorebook::roleworld::RoleWorldStore;
+    let reading = repo
+        .read_role_world(&session, &character)
+        .map_err(|e| format!("Failed to read role world: {}", e))?;
+
+    Ok(reading
+        .filter(|r| !r.content.trim().is_empty())
+        .map(|r| r.content))
+}
+
 #[tauri::command]
 fn list_pending_changes(
     state: tauri::State<'_, AppState>,
@@ -1595,6 +1636,7 @@ pub fn run() {
             send_message,
             get_llm_status,
             get_world_state,
+            get_role_world,
             stop_chat,
             get_settings,
             save_settings,

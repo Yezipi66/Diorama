@@ -21,6 +21,7 @@ export interface CharacterRuntime {
   location?: string;
 }
 
+
 /**
  * ⭐ The character card page.
  *
@@ -46,6 +47,13 @@ export function CharacterCardPage({
   onClose: () => void;
 }) {
   const [card, setCard] = useState<CharacterCardData | null>(null);
+  // ⭐ Read once per character, and not re-read on a timer. A role-world changes
+  // every fifty turns, so polling for it would be polling far faster than it can
+  // possibly change — and this page has no notification when one lands. The
+  // honest shape is a fetch when the page opens; if a later pass wants it live,
+  // that wants an event from the write lane, not a tighter interval.
+  const [loadedReading, setLoadedReading] = useState<string | null>(null);
+  const [readingFailed, setReadingFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // ⭐ Consequences of edits just made, shown but never acted on. A blocking
@@ -94,6 +102,28 @@ export function CharacterCardPage({
     setPortraitError(null);
     setWarnings([]);
     setLastVersion(null);
+
+    // ⭐ Reset before fetching, so switching from a character who has a reading
+    // to one who does not shows "not yet" immediately rather than the previous
+    // character's opinion for as long as the fetch takes. The stale value would
+    // otherwise be on screen under a different name.
+    setLoadedReading(null);
+    setReadingFailed(false);
+
+    void (async () => {
+      try {
+        const reading = await invoke<string | null>("get_role_world", {
+          character: characterId,
+        });
+        setLoadedReading(reading);
+      } catch {
+        // ⚠ Reported as "cannot read", not as "no reading". A character with no
+        // reading and a store that would not answer are different facts, and the
+        // second one is worth knowing about — it is the difference between a
+        // character being new and the page being broken.
+        setReadingFailed(true);
+      }
+    })();
   }, [characterId]);
 
   const putPortrait = (asset: PortraitAsset) => {
@@ -246,6 +276,19 @@ export function CharacterCardPage({
                 </div>
               </div>
 
+              {/*
+                ⭐ Outside the `{card && ...}` guard on purpose. A role-world is
+                keyed by (session, character) and belongs to a story, not to a
+                card — and `project_character_state_only` sets it to None for
+                every card, so a character whose card failed to load can still
+                have an opinion the page should show. Gating it on the card would
+                hide exactly the case where there is something to say.
+              */}
+              <RoleWorldPanel
+                reading={loadedReading}
+                failed={readingFailed}
+              />
+
               {card && (
                 <div className="cc-section">
                   <SectionTitle>版本链</SectionTitle>
@@ -271,6 +314,61 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
     <div className="text-xs font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-2">
       {children}
+    </div>
+  );
+}
+
+/**
+ * ⭐ feat/worldview: this character's own reading of the world's rules.
+ *
+ * A block of prose rather than a `StateCell`, because it is a paragraph and not
+ * a value: a reading runs to a few sentences, and truncating it to a two-column
+ * grid cell would show a fragment of an opinion and present it as the whole of
+ * it.
+ *
+ * Its own section, below the state, for the reason the page already draws
+ * elsewhere — the state is facts an observer would agree on, and this is one
+ * character's conclusion, which may be wrong and may differ from a second
+ * character in the same room. The heading says which, so a reader does not have
+ * to know the difference.
+ *
+ * Three states, all distinguished: formed, not yet, and unreadable. "Not yet" is
+ * the ordinary case for roughly the first twenty turns and is not a defect, so
+ * it is not styled as one.
+ */
+function RoleWorldPanel({
+  reading,
+  failed,
+}: {
+  reading: string | null;
+  failed: boolean;
+}) {
+  if (failed) {
+    return (
+      <div className="cc-section">
+        <SectionTitle>角色立场</SectionTitle>
+        <p className="text-xs text-[var(--inactive)]">
+          读取失败 — 存储没有回答。这与「尚未形成立场」不同。
+        </p>
+      </div>
+    );
+  }
+  if (reading === null) {
+    return (
+      <div className="cc-section">
+        <SectionTitle>角色立场</SectionTitle>
+        <p className="text-xs text-[var(--inactive)]">
+          尚未形成 — 约二十轮后由后台生成，也可在对话中由角色自己要求重想。
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="cc-section">
+      <SectionTitle>角色立场（他怎么看这个世界）</SectionTitle>
+      <p className="text-xs leading-relaxed break-words whitespace-pre-wrap text-[var(--fg)]">
+        {reading}
+      </p>
     </div>
   );
 }
