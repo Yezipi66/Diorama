@@ -337,6 +337,26 @@ impl Clone for MultiCharDirector {
 
 #[cfg(test)]
 mod tests {
+    /// ⭐ These four tests set and remove the same two process-global variables.
+    ///
+    /// The test harness runs them on separate threads, and the environment is
+    /// shared by the whole process, so `decay_factor_from_env_var` could read a
+    /// value another test had just removed and fall back to the default — the
+    /// assertion then fails, or passes, depending on the interleaving. It was
+    /// a coin flip rather than a bug in either test.
+    ///
+    /// `std::env::set_var` is process-wide, so there is no way to scope this
+    /// per-test. Holding one mutex across each set/assert/remove is the fix:
+    /// it cannot make the tests wrong, only unable to overlap.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Take the environment lock, run `f`, and release it — including when `f`
+    /// panics, so a failing assertion does not leave every later test blocked.
+    fn with_env_lock(f: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        f();
+    }
+
     use super::*;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -452,30 +472,38 @@ mod tests {
 
     #[test]
     fn hard_cap_from_env_var() {
-        std::env::set_var("DIORAMA_HARD_CAP", "12");
-        assert_eq!(super::hard_cap(), 12);
-        std::env::remove_var("DIORAMA_HARD_CAP");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_HARD_CAP", "12");
+            assert_eq!(super::hard_cap(), 12);
+            std::env::remove_var("DIORAMA_HARD_CAP");
+        });
     }
 
     #[test]
     fn hard_cap_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
-        assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
-        std::env::remove_var("DIORAMA_HARD_CAP");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
+            assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
+            std::env::remove_var("DIORAMA_HARD_CAP");
+        });
     }
 
     #[test]
     fn decay_factor_from_env_var() {
-        std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
-        assert!((super::decay_factor() - 0.5).abs() < 0.001);
-        std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
+            assert!((super::decay_factor() - 0.5).abs() < 0.001);
+            std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        });
     }
 
     #[test]
     fn decay_factor_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
-        assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
-        std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
+            assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
+            std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        });
     }
 
     #[test]
