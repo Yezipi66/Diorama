@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./index.css";
 import { CharacterCardPage } from "./character/CharacterCardPage";
+import { WorldPage } from "./character/WorldPage";
 import { CardVersionView, DivergenceCount } from "./character/types";
 
 // --- Types ---
@@ -217,10 +218,11 @@ function CollapsibleSection({ title, children, defaultOpen = true, className = "
 
 // --- Components ---
 
-function TopBar({ sessionName, onNewStory, onOpenSettings, onStop, chatStarted }: {
+function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, chatStarted }: {
   sessionName?: string;
   onNewStory: () => void;
   onOpenSettings: () => void;
+  onOpenWorld: () => void;
   onStop: () => void;
   chatStarted: boolean;
 }) {
@@ -249,6 +251,12 @@ function TopBar({ sessionName, onNewStory, onOpenSettings, onStop, chatStarted }
           className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
         >
           + 新建故事
+        </button>
+        <button
+          onClick={onOpenWorld}
+          className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
+        >
+          世界设定
         </button>
         <button
           onClick={onOpenSettings}
@@ -1386,6 +1394,10 @@ export default function App() {
   ]);
   const [input, setInput] = useState("");
   const [showSettings, setShowSettings] = useState(false);
+  // ⭐ The world is shared by every character, so it is a top-level page rather
+  // than a panel on a character card — the card shows what one character makes of
+  // it, which is a different thing and lives there.
+  const [showWorld, setShowWorld] = useState(false);
   const [showNewStory, setShowNewStory] = useState(false);
   const [hoveredChar, setHoveredChar] = useState<Character | null>(null);
   const [chatStarted, setChatStarted] = useState(false);
@@ -1553,6 +1565,7 @@ export default function App() {
         sessionName={sessionName}
         onNewStory={() => setShowNewStory(true)}
         onOpenSettings={() => setShowSettings(true)}
+        onOpenWorld={() => setShowWorld(true)}
         onStop={handleStopChat}
         chatStarted={chatStarted}
       />
@@ -1584,6 +1597,28 @@ export default function App() {
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
         />
+      )}
+
+      {showWorld && (
+        <div
+          className="fixed inset-0 z-40 bg-[var(--bg)] overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowWorld(false);
+          }}
+        >
+          <div className="max-w-2xl mx-auto p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <span />
+              <button
+                onClick={() => setShowWorld(false)}
+                className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm"
+              >
+                关闭
+              </button>
+            </div>
+            <WorldPage />
+          </div>
+        </div>
       )}
 
       {hoveredChar && (

@@ -1321,6 +1321,72 @@ fn get_role_world(
         .map(|r| r.content))
 }
 
+/// The world and its version chain, for the world page.
+///
+/// ⭐ Reads the store and the session out of the running config; nothing about
+/// either is passed in. A store path from the frontend would let the page read
+/// a different project's world, and that is a capability the page has no
+/// business having.
+#[tauri::command]
+fn get_world_lorebook(
+    state: tauri::State<'_, AppState>,
+) -> Result<dio_app::lore_ui::WorldView, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::view_world(std::path::Path::new(&config.store))
+}
+
+/// Write a new version of the world. Returns the version number written.
+///
+/// ⭐ The reason is the author's own words and is kept rather than derived, so
+/// the chain stays auditable without diffing the prose. A page sends it; the
+/// store still owns the version number.
+#[tauri::command]
+fn set_world_lorebook(
+    state: tauri::State<'_, AppState>,
+    canon: String,
+    rules: Option<String>,
+    reason: String,
+) -> Result<u64, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::set_world(
+        std::path::Path::new(&config.store),
+        &canon,
+        rules.as_deref(),
+        &reason,
+    )
+}
+
+/// Restore an earlier version, by appending it as a new one.
+///
+/// ⭐ `to` is the version to restore, not the version to delete. A page that
+/// read this as "delete" would drop the mistake that prompted the revert, and
+/// the revert itself would be un-undoable.
+#[tauri::command]
+fn revert_world_lorebook(
+    state: tauri::State<'_, AppState>,
+    to: u64,
+    reason: String,
+) -> Result<u64, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::revert_world(std::path::Path::new(&config.store), to, &reason)
+}
+
+/// Replay the world into the next turn.
+///
+/// ⭐ The session is read from the config, never taken from the caller, for the
+/// same reason `get_role_world` does: the conversation the user is looking at
+/// is the one they mean, and a session passed in from the frontend would let
+/// the page arm a replay for a conversation nobody is in.
+#[tauri::command]
+fn arm_world_replay(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::arm_replay(std::path::Path::new(&config.store), &config.session)
+}
+
 #[tauri::command]
 fn list_pending_changes(
     state: tauri::State<'_, AppState>,
@@ -1637,6 +1703,10 @@ pub fn run() {
             get_llm_status,
             get_world_state,
             get_role_world,
+            get_world_lorebook,
+            set_world_lorebook,
+            revert_world_lorebook,
+            arm_world_replay,
             stop_chat,
             get_settings,
             save_settings,
