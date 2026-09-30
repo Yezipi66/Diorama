@@ -172,6 +172,28 @@ pub struct BgJobRunner {
     queue_path: Option<std::path::PathBuf>,
 }
 
+/// The backoff every lane uses, or the queue's own default when left unset.
+///
+/// A small struct rather than a `QueueConfig`, because the path is the runner's
+/// own business and a caller that supplied one would be handing over a second
+/// opinion about which database to use.
+#[derive(Debug, Clone, Copy)]
+pub struct QueueBackoff {
+    /// First retry delay; doubled each attempt up to the ceiling.
+    pub base_delay: Duration,
+    /// The ceiling doubling stops at.
+    pub max_backoff: Duration,
+}
+
+impl Default for QueueBackoff {
+    fn default() -> Self {
+        Self {
+            base_delay: dio_bg_queue::QueueConfig::default().base_delay,
+            max_backoff: dio_bg_queue::QueueConfig::default().max_backoff,
+        }
+    }
+}
+
 impl BgJobRunner {
     /// Spawn the lane consumers.
     ///
@@ -193,6 +215,16 @@ impl BgJobRunner {
         state_llm: Option<Box<dyn StateLlm>>,
         cards: Option<crate::cards::CardLibrary>,
         poll_interval: Duration,
+        // ⭐ The backoff for every lane below.
+        //
+        // Passed in rather than read from a `QueueConfig` default at each of the
+        // three call sites, because that is the bug this replaces: the overrides
+        // were wired into `chat.rs`'s own queue handle, which the lanes never
+        // touch — each opens its own handle to the same file with the default
+        // config. So a test could set a millisecond backoff and every lane kept
+        // the five-minute one, and nothing failed. The override looked applied
+        // and was not, in every lane that actually does the retrying.
+        queue_backoff: QueueBackoff,
     ) -> Self
     where
         X: WriteModel + Send + Sync + Clone + 'static,
@@ -211,7 +243,8 @@ impl BgJobRunner {
         if let Some(state) = state_llm {
             match Queue::open(QueueConfig {
                 db_path: queue_path.clone(),
-                ..Default::default()
+                base_delay: queue_backoff.base_delay,
+                max_backoff: queue_backoff.max_backoff,
             }) {
                 Ok(mut queue) => {
                     let state_arc: Arc<dyn StateLlm> = Arc::from(state);
@@ -246,7 +279,8 @@ impl BgJobRunner {
                     if let Some(cards) = cards {
                         match Queue::open(QueueConfig {
                             db_path: queue_path.clone(),
-                            ..Default::default()
+                            base_delay: queue_backoff.base_delay,
+                            max_backoff: queue_backoff.max_backoff,
                         }) {
                             Ok(mut queue) => {
                                 let long_arc = long_term_arc;
@@ -300,7 +334,8 @@ impl BgJobRunner {
         if let Some(w) = writer {
             match Queue::open(QueueConfig {
                 db_path: queue_path,
-                ..Default::default()
+                base_delay: queue_backoff.base_delay,
+                max_backoff: queue_backoff.max_backoff,
             }) {
                 Ok(mut queue) => {
                     let write_repo = repo;

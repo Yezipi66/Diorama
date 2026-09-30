@@ -225,6 +225,7 @@ fn run_long_term_raw(f: &Fixture, llm: ScriptedStateLlm) -> BgJobOutcome {
         Some(Box::new(llm)),
         Some(f.library()),
         Duration::from_millis(20),
+        dio_app::bg_jobs::QueueBackoff::default(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),
@@ -438,6 +439,7 @@ fn the_model_is_asked_once_per_evaluation_and_the_rest_is_mechanical() {
         Some(Box::new(llm)),
         Some(f.library()),
         Duration::from_millis(20),
+        dio_app::bg_jobs::QueueBackoff::default(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),

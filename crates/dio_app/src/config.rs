@@ -131,6 +131,40 @@ pub struct Settings {
     /// [`DEFAULT_CHAT_TIMEOUT`] for why the generic endpoint default is the
     /// wrong length for a reply somebody is waiting on.
     pub chat_timeout: Option<Duration>,
+    /// ⭐ How long a failed background job waits before the next attempt, and
+    /// the ceiling that doubling stops at.
+    ///
+    /// `None` means the queue's own default — 500 ms doubling to five minutes.
+    /// Those are the right numbers for a real session: a provider that is rate
+    /// limiting wants to be left alone, and hammering it is how a temporary
+    /// limit becomes a ban.
+    ///
+    /// It is here because a test cannot wait out five minutes, not because
+    /// production has any business changing it. A test that needs the retry path
+    /// sets this to milliseconds and still exercises the same scheduling code —
+    /// the backoff calculation, the deadline, the kick on a new submit — so what
+    /// is shortened is the wall clock and not the behaviour under test.
+    ///
+    /// ⚠ Nothing in the CLI sets it. If a value were ever read from the
+    /// environment, a user could set a zero backoff and turn the anti-hammer
+    /// protection off, which is exactly the failure the default exists to
+    /// prevent.
+    /// ⭐ How long one round waits for its state settlement before deferring.
+    ///
+    /// Five minutes in production: state changes are applied in narrative order,
+    /// so a round that returns before its settlement lets a later one overtake
+    /// it. Shortening this does not skip that state — the job stays ordered
+    /// behind the head and lands on a later round. It only moves the wait, which
+    /// is what makes it safe for a test to shorten: a provider that is failing
+    /// means every round otherwise waits out the full budget, and a test driving
+    /// two of them would spend ten minutes proving a fact that takes a
+    /// millisecond to check.
+    pub state_settle_wait: Duration,
+    /// The first retry delay for a failed background job; `None` keeps the
+    /// queue's own 500 ms.
+    pub queue_retry_base_delay: Option<Duration>,
+    /// The ceiling the doubling above stops at; `None` keeps five minutes.
+    pub queue_retry_max_backoff: Option<Duration>,
     /// Whether the conversation model is allowed to produce a reasoning trace.
     ///
     /// `false` by default, which asks the provider to skip it.
@@ -207,6 +241,9 @@ impl Default for Settings {
             chat_endpoint: DEFAULT_CHAT_ENDPOINT.to_owned(),
             chat_model: DEFAULT_CHAT_MODEL.to_owned(),
             chat_timeout: Some(DEFAULT_CHAT_TIMEOUT),
+            state_settle_wait: Duration::from_secs(300),
+            queue_retry_base_delay: None,
+            queue_retry_max_backoff: None,
             chat_thinking: false,
             director_endpoint: None,
             director_model: None,
@@ -254,6 +291,20 @@ impl Settings {
                 // the 20s endpoint default -- the exact value this crate went
                 // out of its way not to use.
                 .or(d.chat_timeout),
+            // ⭐ The queue backoff is `..d.queue_retry_*` and nothing else.
+            // Every other field here is settable from the environment; this one
+            // is not, and that is the point rather than an omission — a user who
+            // could set a zero backoff would turn off the anti-hammer protection
+            // that keeps a rate-limited provider from being hammered into a ban.
+            // The cost of a real five-minute backoff is paid by tests, which set
+            // the field directly.
+            // ⭐ Not overridable from the environment either, and for the same
+            // reason as the queue backoff below: a shorter wait is a test
+            // affordance, and a user who set it would be weakening the ordering
+            // guarantee above rather than tuning anything.
+            state_settle_wait: d.state_settle_wait,
+            queue_retry_base_delay: d.queue_retry_base_delay,
+            queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: non_empty_var(ENV_CHAT_THINKING)
                 .is_some_and(|v| v.eq_ignore_ascii_case("on")),
             director_endpoint: non_empty_var("DIORAMA_DIRECTOR_ENDPOINT"),
