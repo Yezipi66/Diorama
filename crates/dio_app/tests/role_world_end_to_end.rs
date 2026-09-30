@@ -353,3 +353,53 @@ fn nineteen_rounds_produce_nothing() {
     );
     assert_eq!(stored(&f), None, "and store nothing");
 }
+
+#[test]
+fn the_seventieth_round_regenerates_with_a_longer_interval() {
+    // ⭐ Plan acceptance: "第 70 轮重算". The remaining unverified line on the
+    // checklist, and the one place the two intervals have to be told apart.
+    //
+    // A reading lands at round 20. The next one is 50 rounds later, not 20 — so
+    // it is due at round 70. If both intervals were 20 the second pass would
+    // land at round 40 and this test would see two passes by round 70 as well,
+    // which is why the boundary is checked in both directions below rather than
+    // only counting.
+    let f = fixture();
+    write_world(&f);
+
+    let seventy: String = (1..=70).map(|i| format!("第{i}句\n")).collect();
+    let passes = run(&f, &seventy, vec![]);
+
+    assert_eq!(
+        passes.len(),
+        2,
+        "one pass at round 20 and one at round 70, not one and not three"
+    );
+    assert_eq!(
+        stored(&f).as_deref(),
+        Some("我以为蜀汉会赢，但我开始不确定了。"),
+        "the later pass is the character's current position"
+    );
+}
+
+#[test]
+fn sixty_nine_rounds_regenerate_only_once() {
+    // ⭐ The other direction, and the half that actually pins RECUR_INTERVAL.
+    //
+    // `the_seventieth_...` alone would also pass against a counter whose second
+    // interval was 20: it would fire at 40 and at 60, and 70 rounds would still
+    // contain at least the pass this file counts. Asserting the count is
+    // exactly 2 is what makes the second interval's length load-bearing — a
+    // 20-round repeat would produce 4.
+    let f = fixture();
+    write_world(&f);
+
+    let sixty_nine: String = (1..=69).map(|i| format!("第{i}句\n")).collect();
+    let passes = run(&f, &sixty_nine, vec![]);
+
+    assert_eq!(
+        passes.len(),
+        1,
+        "the follow-up is due at 70, so 69 rounds must produce only the first"
+    );
+}
