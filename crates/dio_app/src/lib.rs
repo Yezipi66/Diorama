@@ -363,7 +363,8 @@ pub fn help_text() -> String {
   lore                  Replay the world's rules into the next turn
         [--session <ID>]      default: {DEFAULT_SESSION}
   lore set              Write a new version of the world
-        --text <TEXT>         required; the world's own rules
+        --text <TEXT>         the canon; required unless the world already has one
+        --rules <TEXT>        true but not widely held; kept when omitted
         --reason <TEXT>       why this version; shown in `lore log`
   lore log              List the version chain, newest first
   lore revert           Restore an earlier version by appending it

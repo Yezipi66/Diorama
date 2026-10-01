@@ -54,8 +54,14 @@ pub enum LoreAction {
 pub struct LoreArgs {
     /// Which operation.
     pub action: LoreAction,
-    /// The world's rules, for `Set`.
+    /// The world's canon, for `Set`: what every character treats as true.
     pub text: Option<String>,
+    /// Optional detail that is true but not universally held, for `Set`.
+    ///
+    /// ⭐ Separate from `text` because they answer different questions, and a
+    /// writer with only `--text` had no way to say the second thing at all. The
+    /// field existed in the store, in the composer and on the page.
+    pub rules: Option<String>,
     /// Why this version, for `Set` and `Revert`. Kept rather than derived so an
     /// audit can say why the world changed without diffing the prose.
     pub reason: Option<String>,
@@ -98,6 +104,7 @@ impl LoreArgs {
         let mut session = DEFAULT_SESSION.to_owned();
         let mut store_path: Option<String> = None;
         let mut text: Option<String> = None;
+        let mut rules: Option<String> = None;
         let mut reason: Option<String> = None;
         let mut to: Option<u64> = None;
 
@@ -112,6 +119,7 @@ impl LoreArgs {
                     store_path = Some(crate::value_after(rest, i, "--store")?);
                 }
                 "--text" => text = Some(crate::value_after(rest, i, "--text")?),
+                "--rules" => rules = Some(crate::value_after(rest, i, "--rules")?),
                 "--reason" => reason = Some(crate::value_after(rest, i, "--reason")?),
                 "--to" => {
                     let raw = crate::value_after(rest, i, "--to")?;
@@ -140,6 +148,7 @@ impl LoreArgs {
         Ok(Self {
             action,
             text,
+            rules,
             reason,
             to,
             session,
@@ -163,24 +172,55 @@ pub fn run_lore(args: &LoreArgs) -> Result<String, AppError> {
 
 /// Write a new version of the world.
 fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
-    let text = args
+    // ⚠ `--text` alone is no longer the whole write. It used to be required,
+    // because there was nothing else to give it. Now that `--rules` exists, a
+    // missing `--text` means "leave the canon as it is" — which is what an
+    // author adding one detail to a finished world actually wants, and refusing
+    // it would make them restate the canon to add a rule and hope they match it.
+    let canon = args
         .text
-        .as_deref()
-        .ok_or_else(|| AppError::Usage("lore set requires --text <TEXT>".to_owned()))?;
-    // ⚠ Blank is refused rather than stored. `Lorebook::is_empty` exists so a
+        .clone()
+        .or_else(|| {
+            // No canon given: read the current one so a rules-only write keeps
+            // the world instead of blanking it.
+            repo.read_lorebook()
+                .ok()
+                .map(|l| l.canon)
+                .filter(|c| !c.trim().is_empty())
+        })
+        .ok_or_else(|| {
+            AppError::Usage(
+                "lore set: this project has no canon yet — pass --text <TEXT>".to_owned(),
+            )
+        })?;
+
+    // Blank is refused rather than stored. `Lorebook::is_empty` exists so a
     // project with no world renders as no world rather than as an error; an
     // author who clears the text to "start over" would get a project that
     // silently stops telling the model anything, and the prompt would look the
     // same as one that never had rules.
-    if text.trim().is_empty() {
+    if canon.trim().is_empty() {
         return Err(AppError::Usage(
             "lore set: --text must not be blank — a world with no rules is not a world".to_owned(),
         ));
     }
+    let rules = args
+        .rules
+        .clone()
+        .filter(|r| !r.trim().is_empty())
+        .or_else(|| repo.read_lorebook().ok().and_then(|l| l.rules));
     let reason = args.reason.as_deref().unwrap_or("未说明原因").to_owned();
+    let text = &canon;
 
     let revision = repo
-        .write_lorebook(&Lorebook::new(text), &reason, now())
+        .write_lorebook(
+            &Lorebook {
+                canon: canon.clone(),
+                rules,
+            },
+            &reason,
+            now(),
+        )
         .map_err(|e| AppError::Turn(e.to_string()))?;
 
     Ok(format!(

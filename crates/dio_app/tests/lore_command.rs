@@ -39,6 +39,15 @@ struct Fixture {
     db: PathBuf,
 }
 
+/// A project with a world already written.
+fn empty() -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    Fixture {
+        db: dir.path().join("story.db"),
+        _dir: dir,
+    }
+}
+
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("story.db");
@@ -234,4 +243,68 @@ fn the_armed_flag_reaches_the_next_prompt() {
         !world_in(&spent[0]),
         "the replay is one-shot; turn 4 must not carry it again"
     );
+}
+
+#[test]
+fn a_detail_can_be_written_without_replacing_the_canon() {
+    // ⭐ `lore set --text` builds a `Lorebook::new`, which fills canon and leaves
+    // `rules` as None. So the detail field existed in the store, in the composer
+    // and on the page — and there was no way to write it from the command line.
+    // A test that only ever wrote canon could not see this: slot 55 simply never
+    // fired, which reads the same as slot 55 being broken.
+    //
+    // The two fields answer different questions and both are wanted. canon is
+    // what everyone treats as true; rules is true but not widely held. Writing
+    // one must not silently clear the other, or an author adding a detail would
+    // lose the world.
+    // A project with no world yet, so the first write is the one under test.
+    let f = empty();
+    run(
+        &f,
+        &[
+            "lore",
+            "set",
+            "--text",
+            "魏国危在旦夕",
+            "--rules",
+            "钟楼敲十三下是城破",
+        ],
+    )
+    .expect("the write is accepted");
+    let db = f.db.clone();
+
+    let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
+    let lore = repo.read_lorebook().expect("read");
+    assert_eq!(lore.canon, "魏国危在旦夕");
+    assert_eq!(
+        lore.rules.as_deref(),
+        Some("钟楼敲十三下是城破"),
+        "the detail survives the write instead of being dropped"
+    );
+}
+
+#[test]
+fn a_second_write_can_add_a_detail_to_an_existing_world() {
+    // ⭐ The case the first test does not cover: the author already has a canon
+    // and comes back to add one rule. `--text` alone would replace the canon,
+    // which is what the flag says it does — so this test pins that adding a
+    // detail without naming `--text` leaves the canon standing.
+    let f = empty();
+    run(&f, &["lore", "set", "--text", "魏国危在旦夕"]).expect("first write");
+
+    let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    let before = repo.read_lorebook().expect("read").canon;
+    assert_eq!(before, "魏国危在旦夕");
+
+    run(&f, &["lore", "set", "--rules", "钟楼敲十三下是城破"]).expect("second write");
+
+    let after = SqliteCharacterMemoryRepository::open(&f.db)
+        .expect("store")
+        .read_lorebook()
+        .expect("read");
+    assert_eq!(
+        after.canon, before,
+        "adding a detail must not blank the canon"
+    );
+    assert_eq!(after.rules.as_deref(), Some("钟楼敲十三下是城破"));
 }
