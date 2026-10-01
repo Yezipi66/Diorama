@@ -403,3 +403,52 @@ fn sixty_nine_rounds_regenerate_only_once() {
         "the follow-up is due at 70, so 69 rounds must produce only the first"
     );
 }
+
+#[test]
+fn rounds_spent_are_durable_before_any_reading_is_owed() {
+    // ⭐ The production path, not the store's. A test that calls
+    // `store_role_world_count` directly proves the method works; it says nothing
+    // about whether the chat loop calls it — and the bug was exactly that it
+    // called it only at submit time, so nineteen rounds wrote nothing and
+    // `FIRST_INTERVAL` was unreachable across a restart.
+    //
+    // Two conversations, same session, each far short of the threshold. If the
+    // count is durable per round, the second one continues from where the first
+    // stopped rather than starting over.
+    use dio_lorebook::roleworld::RoleWorldCounterStore as _;
+
+    let f = fixture();
+    write_world(&f);
+
+    let first: String = (1..=5).map(|i| format!("第{i}句\n")).collect();
+    run(&f, &first, vec![]);
+
+    let after_first = {
+        let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+        repo.load_role_world_count(&latest_session(&f.db), &chara(&f))
+            .expect("load")
+    };
+    assert_eq!(
+        after_first,
+        Some(5),
+        "five rounds happened, so five are on disk whether or not a reading was due"
+    );
+
+    let second: String = (1..=5).map(|i| format!("再{i}句\n")).collect();
+    run(&f, &second, vec![]);
+
+    let after_second = {
+        let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+        repo.load_role_world_count(&latest_session(&f.db), &chara(&f))
+            .expect("load")
+    };
+    assert_eq!(
+        after_second,
+        Some(10),
+        "the second conversation continues the first: 5 + 5, not 5 again"
+    );
+}
+
+fn chara(f: &Fixture) -> dio_core::session::CharacterId {
+    dio_core::session::CharacterId::new(&f.character)
+}

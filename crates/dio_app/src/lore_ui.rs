@@ -32,18 +32,23 @@ use std::path::Path;
 use dio_lorebook::lorebook::{LoreRevision, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
-/// ⭐ Bilingual-ready: every string here is user-visible in the page, so the
-/// wording lives in one place and is written to be translatable.
+// ⭐ Bilingual-ready: every string here is user-visible in the page, so the
+// wording lives in one place and is written to be translatable.
 
 /// One version in the world's history, shaped for a list row.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorldVersion {
+    /// Position in the world's single line of versions, from 0.
     pub version: u64,
+    /// The version this one replaced. `None` only for version 0.
     pub parent: Option<u64>,
     /// The canon as it read at this version.
     pub canon: String,
+    /// Optional detail that is true but not universally held.
     pub rules: Option<String>,
+    /// Why this version exists, in the author's own words.
     pub reason: String,
+    /// When it was recorded, in seconds since the epoch.
     pub recorded_at: i64,
 }
 
@@ -63,14 +68,15 @@ impl From<&LoreRevision> for WorldVersion {
 /// The world as a page needs it: what it says now, and how it got here.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorldView {
-    /// `None` when no world has been written.
-    ///
-    /// ⭐ Reported separately from an empty canon because they are different
-    /// states with different consequences: "the author has not started" is
-    /// something a page can offer to fix, while "the author wrote a blank
-    /// world" is a world. Collapsing them makes the first look like the second.
+    // ⭐ Reported separately from an empty canon because they are different
+    // states with different consequences: "the author has not started" is
+    // something a page can offer to fix, while "the author wrote a blank
+    // world" is a world. Collapsing them makes the first look like the second.
+    /// `false` when no world has been written.
     pub present: bool,
+    /// What every character is told as true. Empty when there is no world.
     pub canon: String,
+    /// Optional detail that is true but not universally held.
     pub rules: Option<String>,
     /// Newest first, so a page renders the current version at the top without
     /// reversing. Empty when there is no world.

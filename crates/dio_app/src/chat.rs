@@ -3578,6 +3578,37 @@ where
         if let Some(queue) = bg_queue.as_mut() {
             for id in std::mem::take(&mut role_world_speakers) {
                 role_world_counter.observe(&id);
+
+                // ⭐ Persist the count **here**, every round, rather than when a
+                // reading is finally submitted.
+                //
+                // Writing it only at submit time made `FIRST_INTERVAL` unreachable
+                // across a restart: nineteen rounds wrote nothing, so a user who
+                // closed the app before the twentieth started again from zero —
+                // and nothing looked wrong until the one moment it mattered. The
+                // counter's own docs already claimed this count "must survive a
+                // restart", so the code was contradicting its own contract.
+                //
+                // Per round is the right granularity for a second reason: a count
+                // durable only once it has already decided something is not a
+                // count. If the process dies at nineteen, nineteen is what the
+                // next run has to start from.
+                //
+                // `entries()` filters to `count > 0`, so a character who has not
+                // spoken gets no row — this writes per speaking character, not
+                // per character in the cast.
+                //
+                // Failure is not propagated. A count that could not be saved this
+                // round is retried next round, and a read-only store must not stop
+                // the conversation from happening; the memory it costs is one
+                // threshold's worth of rounds, not the session.
+                if let Err(e) = repo.store_role_world_count(
+                    &resolved.session,
+                    &id,
+                    role_world_counter.count(&id),
+                ) {
+                    eprintln!("⚠ 无法持久化 {id} 的世界观轮次计数: {e}");
+                }
                 // Whether a reading exists decides the interval: 20 rounds to
                 // the first, 50 between later ones. Read per character, not
                 // once for the round — two characters at 19 and 41 rounds are
