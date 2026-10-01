@@ -1126,6 +1126,25 @@ impl dio_core::divergence::DivergenceStore for SqliteCharacterMemoryRepository {
             // A negative count cannot be written by the counter, and a row that
             // somehow holds one is clamped rather than surfaced: a corrupt
             // counter must not become a negative "streak".
+            //
+            // ⭐ `from_key` filters out rows nobody declared as a divergence
+            // field. `divergence_counters` is a shared table: the role-world
+            // round tally borrows it because both are a per-character,
+            // per-session integer that must survive a restart, and it keys its
+            // row as field='role_world'. Without this filter that row came back
+            // here and reached the UI as an English label climbing toward 20 and
+            // 50 — a number about how far a character has wandered, shown in a
+            // panel about a character's relationship and mood.
+            //
+            // Filtering by `from_key` rather than by naming `role_world` is the
+            // point: any borrowed counter drops out on its own, and the next one
+            // does too without a second edit. An exclusion list would have
+            // needed editing for every borrower, which is the same mistake as
+            // leaving the write un-persisted — a convention in prose that nothing
+            // enforces.
+            if dio_core::divergence::DivergenceField::from_key(&field).is_none() {
+                continue;
+            }
             out.push((
                 dio_core::session::CharacterId::new(character),
                 field,

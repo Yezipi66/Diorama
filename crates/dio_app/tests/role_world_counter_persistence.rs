@@ -140,3 +140,52 @@ fn the_world_and_its_counter_do_not_collide() {
         .expect("the world survived counter writes");
     assert!(!lore.canon.trim().is_empty());
 }
+
+#[test]
+fn a_role_world_count_never_reads_as_a_character_divergence() {
+    // ⭐ Two unrelated counters share `divergence_counters`, distinguished only
+    // by the `field` column. The role-world count is a round tally toward a
+    // reading; a divergence count is consecutive rounds a character drifted from
+    // their card. They are read by different code for different decisions.
+    //
+    // Without a filter, the UI listed an English `role_world` row beside 关系 and
+    // 情绪, climbing toward 20 and 50 — a number about how far a character has
+    // wandered that means nothing to the panel that showed it.
+    //
+    // Filtering by `from_key` rather than by an explicit exclusion list is the
+    // point: a borrowed counter that nobody declared as a divergence field drops
+    // out automatically, and the next one does too without a second edit.
+    use dio_core::divergence::DivergenceStore as _;
+
+    let db = store_path();
+    {
+        let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
+        repo.store_role_world_count(&session(), &chara(), 7)
+            .expect("a role world count");
+        // A real divergence, to prove the filter does not take everything with it.
+        repo.store_divergence_count(
+            &session(),
+            &chara(),
+            dio_core::divergence::DivergenceField::EmotionalState.as_key(),
+            3,
+        )
+        .expect("a divergence");
+    }
+
+    let repo = SqliteCharacterMemoryRepository::open(&db).expect("reopen");
+    let fields: Vec<String> = repo
+        .load_divergence_counts(&session())
+        .expect("load")
+        .into_iter()
+        .map(|(_, field, _)| field)
+        .collect();
+
+    assert!(
+        !fields.iter().any(|f| f == "role_world"),
+        "the role world tally is not a divergence and must not be listed as one: {fields:?}"
+    );
+    assert!(
+        fields.iter().any(|f| f == "emotional_state"),
+        "a real divergence still comes through: {fields:?}"
+    );
+}

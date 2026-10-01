@@ -37,26 +37,48 @@ fn store_err(message: impl std::fmt::Display) -> RoleWorldError {
     RoleWorldError::Store(message.to_string())
 }
 
-// ⭐ Delegated to the existing divergence-count methods rather than repeating
-// their SQL. This is the reuse that makes adding a third counter free: the
-// table, the SET-not-increment discipline and the `updated_at` stamp are all
-// already correct there, and a second copy of the statement would be free to
-// drift from the first.
+// ⭐ **Writes** go through the existing divergence-count methods rather than
+// repeating their SQL: the table, the SET-not-increment discipline and the
+// `updated_at` stamp are already correct there, and a second copy of the
+// statement would be free to drift from the first.
+//
+// **Reads do not**, and the asymmetry is load-bearing. `load_divergence_counts`
+// now filters to fields `DivergenceField::from_key` recognises, so a borrowed
+// counter stays out of the divergence panel. This row is a borrowed counter, so
+// reading it through that loader returned `None` for a count that had just been
+// written — the reuse was genuine and it was also the bug. The two readers want
+// opposite answers from one table, so sharing the query means sharing the
+// filter.
+//
+// If someone tidies these two methods into one helper, this comment is what the
+// tests say: `a_role_world_count_never_reads_as_a_character_divergence` and
+// `an_observed_round_is_durable_before_anything_is_submitted` pull in opposite
+// directions and cannot both survive a shared filter.
 impl RoleWorldCounterStore for SqliteCharacterMemoryRepository {
     fn load_role_world_count(
         &self,
         session: &SessionId,
         character: &CharacterId,
     ) -> Result<Option<u32>, String> {
-        use dio_core::divergence::DivergenceStore as _;
-        // The plural load is the only reader that exists, and it returns every
-        // streak for the session. Called once per character at startup rather
-        // than per character per turn, so the cost does not sit in the loop.
-        Ok(self
-            .load_divergence_counts(session)?
-            .into_iter()
-            .find(|(c, field, _)| c == character && field == COUNTER_FIELD)
-            .map(|(_, _, count)| count))
+        // ⚠ A direct read, deliberately NOT `load_divergence_counts`.
+        //
+        // That loader filters to fields `DivergenceField::from_key` recognises,
+        // which is what keeps a borrowed counter out of the divergence panel —
+        // and this row is a borrowed counter, so routing through it returned
+        // `None` for a count that had just been written. The reuse was real and
+        // it was also the bug: the two readers want opposite answers from the
+        // same table, so sharing the query shares the filter.
+        let conn = self.conn().map_err(store_err)?;
+        let count: Option<i64> = conn
+            .query_row(
+                r"SELECT count FROM divergence_counters
+                 WHERE session = ?1 AND character = ?2 AND field = ?3",
+                params![session.as_str(), character.as_str(), COUNTER_FIELD],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(store_err)?;
+        Ok(count.map(|c| c.max(0) as u32))
     }
 
     fn store_role_world_count(
