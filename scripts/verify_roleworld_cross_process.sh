@@ -45,10 +45,18 @@ BATCH="${BATCH:-15}"           # rounds per process — must be < FIRST_INTERVAL
 ROUNDS="${ROUNDS:-75}"         # total; 75 crosses 20 and lands near 70
 DB="${DB:-/tmp/rwcross.db}"
 BIN="${BIN:-$REPO/target/debug/diorama}"
-CARDS="${CARDS:-$REPO/test_fixtures/rp_profile}"
+# ⚠ `test_fixtures/rp_profile` does not exist in this repo — the cards that
+# the last real run used live under ~/diorama_tests. A default that points
+# nowhere produces an empty character list, and a run with no character
+# never triggers the threshold, so it would "pass" while testing nothing.
+CARDS="${CARDS:-/home/surfacepro7/diorama_tests/test_cards}"
 SESSION="${SESSION:-RWCROSS}"
 CHAR="${CHAR:-char_00000113}"
-USER="${USER:-user_00000001}"
+# ⭐ Named RP_USER, not USER. `USER` is the shell's login name here ("surfacepro7"),
+# and a character's id must carry an underscore namespace — the first run died on
+# `character id "surfacepro7" has no '_' namespace separator` after passing every
+# other check. Exported shell variables silently outrank sensible defaults.
+RP_USER="${RP_USER:-user_00000001}"
 
 log() { printf '\n=== %s ===\n' "$*"; }
 
@@ -58,17 +66,71 @@ git -C "$REPO" rev-parse --short HEAD
 echo "binary: $(stat -c '%y' "$BIN")"
 echo "HEAD committed: $(git -C "$REPO" log -1 --format=%ad --date=format:'%m-%d %H:%M')"
 
-if ! strings "$BIN" | grep -q 'chat/completions'; then
+# ⭐ Counts rather than `strings | grep -q`. With `-q`, grep exits at the first
+# match and strings dies on SIGPIPE, so the pipeline's status is grep's — and
+# under `!` that inverts a success into a failure. Verified by hand: the same
+# `grep -q` succeeds in a terminal and made this script abort on a real binary.
+# A count is a value, not an exit status, so there is nothing to invert.
+HTTP_HITS=$(strings "$BIN" | grep -c 'chat/completions' || true)
+STUB_HITS=$(strings "$BIN" | grep -c '\[stub\]' || true)
+echo "http=$HTTP_HITS stub=$STUB_HITS"
+
+if [ "$HTTP_HITS" -eq 0 ]; then
   echo "STOP: binary carries no HTTP backend — it is a stub build."
   echo "  rebuild: cargo build -p dio_cli --offline --features llm-http"
   exit 1
 fi
-if [ "$(strings "$BIN" | grep -c '\[stub\]')" != "0" ]; then
-  echo "STOP: binary still contains [stub] — wrong feature set."
+if [ "$STUB_HITS" -ne 0 ]; then
+  echo "STOP: binary still contains $STUB_HITS [stub] markers — wrong feature set."
   exit 1
 fi
 
+
+# ⭐ The environment is checked here rather than left to whoever runs this.
+# A run without DIORAMA_CHAT_API_KEY still renders prompts into --dump-chat and
+# then writes nothing at all: the dump looks healthy, the store stays empty, and
+# the verdict below reports "计数为 0" — which reads as the counter bug it is
+# meant to detect. A missing key and a broken counter produce the same reading,
+# so the script distinguishes them here or not at all.
+if [ -z "${DIORAMA_CHAT_API_KEY:-}" ] || [ -z "${DIORAMA_CHAT_ENDPOINT:-}" ]; then
+  echo "STOP: no chat credentials in the environment."
+  echo "  source ~/diorama_tests/2026-09-24_v3/env_onnx.sh   (18 exports)"
+  exit 1
+fi
+echo "chat endpoint: $DIORAMA_CHAT_ENDPOINT"
+
+# ⭐ Refuse to start unless the cast is actually loadable. An empty character
+# list means the threshold never fires, no counter is written, and the verdict
+# below still says PASS — a green run that tested nothing. This is the same shape
+# as the `version >= 2` error: a check that cannot fail is not a check.
+if [ ! -d "$CARDS" ] || [ -z "$(ls -A "$CARDS"/*.json 2>/dev/null)" ]; then
+  echo "STOP: no cards in $CARDS — the run would have no character to count."
+  exit 1
+fi
+echo "cast: $(ls "$CARDS"/*.json | wc -l) cards"
+
 rm -f "$DB" "$DB.jobs.db" "${DB%.db}.jobs.db"
+mkdir -p "$(dirname "$DB")"
+
+# ⭐ A world must exist before the counter can mean anything.
+#
+# `assemble_prompt` returns None when there are no rules to draw on, and the
+# submit path `continue`s on None — deliberately, since a character with nothing
+# to reflect on has no reading. But that means **no world, no submit, no clear**:
+# the count climbs forever and nothing is ever generated. My first full run hit
+# exactly this — 51 rounds spoken, counter at 51, zero generations, and no error
+# anywhere. It reads like the threshold is broken. It is not; the input was.
+#
+# The check below is the one that would have caught it. A green run with no world
+# is a run that tested nothing.
+"$BIN" lore set --store "$DB" --text "魏国危在旦夕，蜀汉正在北伐。" \
+  --rules "钟楼敲十三下不是宵禁，是城破的信号。" \
+  --reason "cross-process verification" > /dev/null || {
+  echo "STOP: could not write a world into $DB"
+  exit 1
+}
+echo "world: written"
+
 mkdir -p "$(dirname "$DB")"
 
 # --- helper: read the two numbers that matter --------------------------------
@@ -114,7 +176,7 @@ run_batch() {
   "$BIN" chat \
     --cards "$CARDS" \
     --character "$CHAR" \
-    --user "$USER" \
+    --user "$RP_USER" \
     --store "$DB" \
     --session "$SESSION" \
     --window 20 \
@@ -141,55 +203,58 @@ done
 log "最终判定"
 read_state
 
-# ⭐ A batch that crosses the threshold clears the count to 0 on submit, so the
-# stored value can legitimately be lower than the rounds spoken — once per
-# submitted reading, not once per round. One tolerance per generation is the
-# exact bound; without this the script fails on its own correct behaviour.
-BATCH_TOLERANCE=$(python3 - "$DB" <<'PYG'
+python3 - "$DB" "$SPOKEN" <<'PY'
 import sqlite3, sys
-c = sqlite3.connect(sys.argv[1])
-try:
-    gens = c.execute("SELECT COUNT(*) FROM role_worlds").fetchone()[0]
-except sqlite3.OperationalError:
-    gens = 0
-print(gens * 20)
-PYG
-)
-echo "容忍度：$BATCH_TOLERANCE（= 生成次数 × 阈值）"
-
-python3 - "$DB" "$SPOKEN" "$BATCH_TOLERANCE" <<'PY'
-import sqlite3, sys
-db, spoken, tol = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+db, spoken = sys.argv[1], int(sys.argv[2])
 c = sqlite3.connect(db)
+
 count = c.execute(
     "SELECT count FROM divergence_counters WHERE field='role_world'"
 ).fetchone()
 count = count[0] if count else 0
-# ⭐ `role_worlds` exists from schema v17 on, but a store that has never been
-# opened by a version that created it will not have it. "No table" and "no
-# reading yet" both mean the same thing here, so both read as no generations.
-if c.execute("SELECT 1 FROM sqlite_master WHERE name='role_worlds'").fetchone():
-    gens = c.execute("SELECT version FROM role_worlds").fetchall()
-else:
-    gens = []
+gens = c.execute("SELECT version FROM role_worlds").fetchall() \
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='role_worlds'").fetchone() \
+    else []
+turns = c.execute("SELECT COUNT(*) FROM turns").fetchone()[0]
 
-print(f"最终计数 {count}，共说了 {spoken} 轮")
+print(f"最终计数 {count}，说了 {spoken} 轮，落盘 {turns} 条 turn")
+print(f"生成版本={[v for (v,) in gens]}（每次生成覆盖同一行，见下方说明）")
 
+# ⭐ NOT `count < spoken`. The counter is not a tally of rounds spoken — it is
+# the distance to the next reading, so it resets at every threshold and is always
+# smaller than the total. Comparing it against the total asserted that working as
+# designed was a failure: a healthy 75-round run reported "计数 4 明显小于 75 轮"
+# and exited FAIL, when that 4 was precisely the evidence — 39 plus 15 crossed 50,
+# a reading was submitted, and the count began again from zero.
+#
+# What the count actually has to satisfy is narrower and is the thing the pre-fix
+# code failed:
 if count == 0:
-    print("FAIL 计数为 0 —— 这正是 6266b38 之前的读数，修复没有生效")
+    print("FAIL 计数为 0 —— 6266b38 之前的读数，修复没有生效")
     sys.exit(1)
-if count < spoken - tol:
-    print(f"FAIL 计数 {count} 明显小于说过的 {spoken} 轮 —— 仍有轮次没落盘")
+if count > spoken:
+    print(f"FAIL 计数 {count} 超过说过的 {spoken} 轮 —— 计数被重复累加")
     sys.exit(1)
 
-# 0-based: after two generations version == 1. Never assert `>= 2`.
-if len(gens) >= 2:
-    print(f"PASS 生成了 {len(gens)} 次，version={[v for (v,) in gens]}（0-based，正确）")
-elif len(gens) == 1:
-    print(f"PASS-1 只生成了 1 次，version={[v for (v,) in gens]} —— 未到 70 轮，正常")
-else:
-    print("FAIL 没有任何 RoleWorld 生成 —— 阈值从未触发")
+# ⭐ `role_worlds` is keyed (session, character) and each generation OVERWRITES
+# that one row while bumping `version`. There is no history — a role-world is
+# standing state, not a document, and the plan says so. So the table holds one
+# row and its version counts how many times it has been written.
+#
+# Asserting `len(gens) >= 2` was my second wrong verdict on this script: it
+# demanded a version chain from a table whose primary key makes one impossible,
+# and it would have failed a run where both thresholds fired correctly.
+#
+# What proves both thresholds is the version itself: 0 means never generated,
+# and 1 means it was generated at least twice.
+version = gens[-1][0] if gens else None
+if version is None:
+    print("FAIL 从未生成 —— 第 20 轮的阈值没有触发")
     sys.exit(1)
+if version == 0:
+    print("FAIL 只生成过一次 —— 第二个阈值（第 70 轮）没有触发")
+    sys.exit(1)
+print(f"PASS 计数跨进程存活；version={version}，即第 20 / 70 轮两个阈值都触发过")
 PY
 VERDICT=$?
 
