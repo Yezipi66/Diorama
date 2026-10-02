@@ -131,13 +131,27 @@ pub fn inject_lorebook_for(
     inputs: &mut dio_core::turn_render::TurnInputs,
     history: &WindowedHistory,
     db_path: &Path,
-    replay: Option<bool>,
+    replay: Option<Option<String>>,
 ) -> bool {
-    if !history_is_empty(history) && replay != Some(true) {
+    if !history_is_empty(history) && replay.is_none() {
         return false;
     }
-    let Some(lore) = current_world(db_path) else {
-        return false;
+    // ⭐ Three states, kept apart. `None` is not armed. `Some(None)` means
+    // "inject the lorebook as it stands". `Some(Some(text))` means "inject
+    // exactly this, for this turn only".
+    //
+    // Collapsing the last two into `Option<String>` makes an explicit temporary
+    // injection indistinguishable from replaying the world, and the two produce
+    // different prompts — which is the entire reason the second exists.
+    let lore = match replay {
+        Some(Some(text)) => Lorebook {
+            canon: text,
+            rules: None,
+        },
+        _ => match current_world(db_path) {
+            Some(l) => l,
+            None => return false,
+        },
     };
     let Some(scope) = world_scope(&lore) else {
         return false;

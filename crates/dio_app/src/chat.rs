@@ -1953,6 +1953,106 @@ where
         // does. A manual turn that reaches the store but not the counters reads
         // perfectly and times nothing — that character would never form a
         // reading, and nothing would throw.
+        // ⭐ /lore <character-id> [@file | text] — put one character back on
+        // the world for exactly one turn.
+        //
+        // ⭐ The character id is REQUIRED, even with one character on stage.
+        // There is no "assume the only one" form: that guess has to stay right
+        // as a cast grows, and a guess that silently succeeds is worse than one
+        // that refuses. It also removes an ambiguity — `/lore @story.md` cannot
+        // mean "read this file", because the first argument is always a
+        // character and `@` only means a file in the second position.
+        //
+        // ⭐ One-shot. The flag is spent on read, so there is nothing to cancel
+        // and no `/delore` to write: a cancel command for a state that does not
+        // persist would suggest one does.
+        //
+        // ⭐ Not an utterance. It does not name a speaker, does not reach the
+        // director, and does not advance any counter — the same treatment
+        // `/status` gets.
+        if said == "/lore" || said.starts_with("/lore ") {
+            let rest = said.strip_prefix("/lore").unwrap_or_default().trim();
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let wanted = parts.next().unwrap_or_default().trim();
+            let given = parts.next().unwrap_or_default().trim();
+
+            if wanted.is_empty() {
+                writeln!(out, "用法: /lore <角色ID> [@文件 | 文本]").map_err(io_failed)?;
+                continue;
+            }
+            // `@` in the first position is a mistyped filename, not an actor.
+            // Saying so beats reporting "no such character: @story.md".
+            let Some((actor, card, _, _)) = characters
+                .iter()
+                .find(|(id, _, _, _)| id.as_str() == wanted)
+            else {
+                if wanted.starts_with('@') {
+                    writeln!(
+                        out,
+                        "第一个参数是角色ID，不是文件。\n读文件请写：/lore {id} {wanted}",
+                        id = characters
+                            .first()
+                            .map(|(id, ..)| id.as_str())
+                            .unwrap_or("<角色ID>"),
+                        wanted = wanted
+                    )
+                    .map_err(io_failed)?;
+                } else {
+                    writeln!(out, "没有这个角色：{wanted}").map_err(io_failed)?;
+                }
+                writeln!(out, "用法: /lore <角色ID> [@文件 | 文本]").map_err(io_failed)?;
+                continue;
+            };
+
+            // ⭐ `@` reads a file; anything else is the text itself. Deciding
+            // this on the `@` and not on the shape of the path means
+            // `/lore id /etc/passwd` injects that string as prose rather than
+            // handing the CLI a filename the user did not mean as one.
+            let payload: Option<String> = if given.is_empty() {
+                None
+            } else if let Some(path) = given.strip_prefix('@') {
+                match std::fs::read_to_string(path.trim()) {
+                    Ok(text) if !text.trim().is_empty() => Some(text),
+                    Ok(_) => {
+                        writeln!(out, "文件是空的：{path}").map_err(io_failed)?;
+                        continue;
+                    }
+                    Err(e) => {
+                        writeln!(out, "读不到文件 {path}：{e}").map_err(io_failed)?;
+                        continue;
+                    }
+                }
+            } else {
+                Some(given.to_owned())
+            };
+
+            // ⭐ `Some("")` is refused above rather than stored: an empty
+            // injection produces the same prompt as none, and a flag that says
+            // "yes" while meaning "no" is worse than an absent one.
+            repo.arm_lore_replay(
+                &resolved.session,
+                actor.as_str(),
+                payload.as_deref(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            )
+            .map_err(|e| AppError::Turn(format!("无法设定重播：{e}")))?;
+
+            writeln!(
+                out,
+                "已设定：{} 下一轮会重新读{}。",
+                card.core.name,
+                match &payload {
+                    None => "设定集",
+                    Some(_) => "你给的内容",
+                }
+            )
+            .map_err(io_failed)?;
+            continue;
+        }
+
         if said == "/as" || said.starts_with("/as ") {
             // ⭐ trim BEFORE splitting: `splitn` does not skip leading
             // whitespace, so `/as char_x line` yields an empty first part and
@@ -2407,19 +2507,37 @@ where
             // consumed on read, so a turn that returns early below still spends
             // it rather than leaving it armed for a turn that already said its
             // line.
+            //
+            // ⭐ Keyed by the character about to answer, so `/lore <id>` puts
+            // one character back on the world instead of making the whole cast
+            // re-read it. Falls back to the session-wide row inside the store,
+            // which is what the world page's button arms.
+            //
+            // Three states, and `Some(None)` is not `Some(Some(""))`:
+            // nothing armed, armed with the lorebook, armed with text.
             let lore_replay = repo
-                .take_lore_replay(&resolved.session)
+                .take_lore_replay(&resolved.session, target_character.as_str())
                 .unwrap_or_else(|e| {
                     eprintln!("⚠ 读取设定重播标记失败：{e}");
-                    false
+                    None
                 });
             crate::lorebook_inject::inject_lorebook_for(
                 &mut inputs,
                 &history,
                 &path,
-                Some(lore_replay),
+                // ⭐ Passed through whole. `map(...unwrap_or_default())` would
+                // turn `Some(None)` and `Some(Some(""))` into the same value,
+                // which is the collapse the store's return type exists to
+                // prevent — replay the world and inject nothing are not the
+                // same prompt.
+                lore_replay.clone(),
             );
-            if lore_replay {
+            // ⭐ `is_some()` on a clone rather than the moved value: the flag
+            // has to stay readable after being handed to the injector, because
+            // "injected" and "the user was told" are the same fact and one of
+            // them would otherwise be a second lookup that can disagree.
+            let lore_was_armed = lore_replay.is_some();
+            if lore_was_armed {
                 // Not a debug line. A replay the user cannot see is a world
                 // appearing and vanishing with no explanation, and the next
                 // thing they would do is assume the command did nothing.

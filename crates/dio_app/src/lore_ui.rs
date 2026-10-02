@@ -189,8 +189,16 @@ pub fn revert_world(store_path: &Path, to: u64, reason: &str) -> Result<u64, Str
 /// page to show "already armed" as a state worth reporting.
 pub fn arm_replay(store_path: &Path, session: &str) -> Result<(), String> {
     let repo = open(store_path)?;
-    repo.arm_lore_replay(&dio_core::session::SessionId::new(session), now())
-        .map_err(|e| format!("设定召回失败: {e}"))
+    // ⭐ The session-wide row. The world page is "let this world be seen
+    // again", not "let this character see it again" — there is no character on
+    // the page to aim at. A per-character caller uses its id instead.
+    repo.arm_lore_replay(
+        &dio_core::session::SessionId::new(session),
+        dio_lorebook::lorebook::REPLAY_ALL,
+        None,
+        now(),
+    )
+    .map_err(|e| format!("设定召回失败: {e}"))
 }
 
 fn now() -> i64 {
