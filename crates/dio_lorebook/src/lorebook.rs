@@ -179,6 +179,12 @@ impl From<LoreError> for String {
 /// different laws.
 use dio_core::session::SessionId;
 
+/// ⭐ The reserved character for a session-wide replay.
+///
+/// Not a valid character id — ids are `char_NNNNNNNN` — so no real actor can
+/// collide with it, and a caller cannot accidentally target it by mistyping.
+pub const REPLAY_ALL: &str = "*";
+
 pub trait LorebookStore {
     /// The current version of the world's rules.
     ///
@@ -214,16 +220,44 @@ pub trait LorebookStore {
     /// caller's context rather than from anything the text carries. A lorebook
     /// author is the person holding the project, not a character in it, so this
     /// is a user command rather than a tool, and the user is the authority.
-    fn arm_lore_replay(&self, session: &SessionId, armed_at: i64) -> Result<(), LoreError>;
+    /// ⭐ `character` is required: there is no "everyone" shorthand here, and
+    /// the reserved value `'*'` is what the session-wide caller passes. A
+    /// default that guessed "all characters on stage" would have to keep being
+    /// correct as a cast grows, and a guess that silently succeeds is worse
+    /// than one that refuses.
+    ///
+    /// `payload` is `None` to inject the lorebook as it stands, or `Some(text)`
+    /// to inject exactly that for one turn. `Some("")` is refused by the caller
+    /// rather than stored — an empty injection is indistinguishable from none.
+    fn arm_lore_replay(
+        &self,
+        session: &SessionId,
+        character: &str,
+        payload: Option<&str>,
+        armed_at: i64,
+    ) -> Result<(), LoreError>;
 
     /// Take the replay flag for `session`, removing it.
     ///
     /// ⭐ Returns `true` when a flag was armed. The removal is part of the read
     /// rather than a separate call so that "armed" and "already spent" cannot
+    /// ⭐ The return has three states, and they are not decoration:
+    /// `None` means nothing was armed, `Some(None)` means "inject the
+    /// lorebook", `Some(Some(text))` means "inject exactly this". Collapsing
+    /// the two `Some`s into one would make "replay the world" and "inject
+    /// nothing" the same call, which is the failure a caller cannot detect.
+    ///
+    /// Falls back to the session-wide `'*'` row when `character` has none, so a
+    /// caller does not need two calls to cover both grains.
+    ///
     /// drift: a caller that armed and then failed to clear would replay the
     /// world on every later turn, which is the opposite of what was asked for
     /// and costs tokens silently.
-    fn take_lore_replay(&self, session: &SessionId) -> Result<bool, LoreError>;
+    fn take_lore_replay(
+        &self,
+        session: &SessionId,
+        character: &str,
+    ) -> Result<Option<Option<String>>, LoreError>;
 
     fn rollback_lorebook(
         &self,

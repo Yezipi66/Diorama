@@ -18,6 +18,7 @@
 //!   rejected. There is nowhere to park a branch, and "which version of the
 //!   world is current" has to stay answerable from the data alone.
 //!
+
 //! - **Making the decision and the write one step.** [`write_lorebook`] re-reads
 //!   the head and inserts in a single transaction. A version decided against one
 //!   head and written against another is a version whose `parent` never held.
@@ -41,6 +42,7 @@
 //! hand-written caller or a queue payload could otherwise route around.
 
 use dio_core::session::SessionId;
+use dio_lorebook::lorebook::REPLAY_ALL;
 use dio_lorebook::lorebook::{LoreError, LoreRevision, Lorebook, LorebookStore};
 use rusqlite::{params, OptionalExtension, Transaction};
 
@@ -225,34 +227,73 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
             .map_err(|e| LoreError::Store(e.to_string()))
     }
 
-    fn arm_lore_replay(&self, session: &SessionId, armed_at: i64) -> Result<(), LoreError> {
+    fn arm_lore_replay(
+        &self,
+        session: &SessionId,
+        character: &str,
+        payload: Option<&str>,
+        armed_at: i64,
+    ) -> Result<(), LoreError> {
         self.conn()
             .map_err(|e| LoreError::Store(e.to_string()))?
             .execute(
-                "INSERT INTO lore_replay_flags (session, armed_at) VALUES (?1, ?2)
-                 ON CONFLICT(session) DO UPDATE SET armed_at = excluded.armed_at",
-                params![session.as_str(), armed_at],
+                "INSERT INTO lore_replay_flags (session, character, armed_at, payload)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session, character) DO UPDATE SET
+                     armed_at = excluded.armed_at,
+                     payload  = excluded.payload",
+                params![session.as_str(), character, armed_at, payload],
             )
             .map(|_| ())
             .map_err(|e| LoreError::Store(e.to_string()))
     }
 
-    fn take_lore_replay(&self, session: &SessionId) -> Result<bool, LoreError> {
-        // ⭐ `RETURNING` inside the DELETE, so the removal and the answer are one
-        // statement. A SELECT followed by a DELETE would leave a window where a
-        // second turn could see the same flag — and two turns both replaying the
-        // world is a bug that would only show up under load, which is the worst
-        // place to find one.
-        let armed: Option<i64> = self
-            .conn()
-            .map_err(|e| LoreError::Store(e.to_string()))?
-            .query_row(
-                "DELETE FROM lore_replay_flags WHERE session = ?1 RETURNING armed_at",
-                params![session.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| LoreError::Store(e.to_string()))?;
-        Ok(armed.is_some())
+    fn take_lore_replay(
+        &self,
+        session: &SessionId,
+        character: &str,
+    ) -> Result<Option<Option<String>>, LoreError> {
+        // ⭐ Specific character first, session-wide second. Both in one
+        // statement so a flag cannot be read by the first query and spent by
+        // the second if another turn interleaves.
+        //
+        // `RETURNING payload` gives the two `Some` states apart: a NULL column
+        // means "inject the lorebook", a value means "inject this".
+        let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
+        let take = |who: &str| -> Result<Option<Option<String>>, rusqlite::Error> {
+            // ⭐ Read the column as `Value`, not `Option<String>`. rusqlite
+            // cannot infer a nullable column's type from a NULL and reports
+            // "Invalid column type Null" — which surfaces as a store error at
+            // the one moment the flag is being spent, i.e. the turn the user
+            // asked for. `Value` carries the null, and the two states below are
+            // exactly the two states the column holds.
+            let payload: Option<rusqlite::types::Value> = conn
+                .query_row(
+                    "DELETE FROM lore_replay_flags
+                     WHERE session = ?1 AND character = ?2
+                     RETURNING payload",
+                    params![session.as_str(), who],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(payload.map(|v| match v {
+                rusqlite::types::Value::Null => None,
+                rusqlite::types::Value::Text(s) => Some(s),
+                // A STRICT column admits nothing else, so this is unreachable
+                // rather than handled: a numeric payload would mean the schema
+                // changed underneath a stored flag.
+                other => Some(format!("{other:?}")),
+            }))
+        };
+
+        if let Some(hit) = take(character).map_err(|e| LoreError::Store(e.to_string()))? {
+            return Ok(Some(hit));
+        }
+        if character != REPLAY_ALL {
+            if let Some(hit) = take(REPLAY_ALL).map_err(|e| LoreError::Store(e.to_string()))? {
+                return Ok(Some(hit));
+            }
+        }
+        Ok(None)
     }
 }

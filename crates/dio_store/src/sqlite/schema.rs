@@ -563,10 +563,24 @@ CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
 ///
 /// No `recorded_at`: a flag that is consumed within one turn has no history
 /// worth auditing, and a timestamp would imply one.
+///
+/// ⭐ Keyed `(session, character)` so one character can be put back on the
+/// world without the whole cast re-reading it. `character` holds the reserved
+/// value `'*'` for the session-wide case the world page uses.
+///
+/// ⭐ `payload` distinguishes the two kinds of replay, and they must not
+/// collapse: NULL means "inject the lorebook as it stands", while a value means
+/// "inject exactly this, for this turn only". A column that stored an empty
+/// string for the second case would make "no payload" and "an empty injection"
+/// indistinguishable — and the second is not a thing worth distinguishing from
+/// the first.
 const SCHEMA_V18: &str = "\
 CREATE TABLE lore_replay_flags (
-    session    TEXT PRIMARY KEY,
-    armed_at   INTEGER NOT NULL
+    session    TEXT NOT NULL,
+    character  TEXT NOT NULL,
+    armed_at   INTEGER NOT NULL,
+    payload    TEXT,
+    PRIMARY KEY (session, character)
 ) STRICT;
 ";
 
