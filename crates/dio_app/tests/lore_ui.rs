@@ -170,12 +170,18 @@ fn arming_a_replay_twice_still_replays_once() {
 
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
     let sid = dio_core::session::SessionId::new(session);
-    assert!(
-        repo.take_lore_replay(&sid).expect("take"),
-        "an armed replay is pending"
+    // ⭐ The world page arms the session-wide row, so this asks for it by the
+    // reserved value rather than for some character — that fallback is the
+    // thing being tested, not an incidental detail of the call.
+    let all = dio_lorebook::lorebook::REPLAY_ALL;
+    assert_eq!(
+        repo.take_lore_replay(&sid, all).expect("take"),
+        Some(None),
+        "an armed replay is pending, with no payload — replay the world itself"
     );
-    assert!(
-        !repo.take_lore_replay(&sid).expect("take again"),
+    assert_eq!(
+        repo.take_lore_replay(&sid, all).expect("take again"),
+        None,
         "one arm means one replay, however many times it was clicked"
     );
 }

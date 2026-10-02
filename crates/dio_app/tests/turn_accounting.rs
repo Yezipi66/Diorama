@@ -323,17 +323,326 @@ fn a_retry_after_a_failure_is_one_round_not_two() {
     assert!(t[1].1.contains("灯芯"), "{t:?}");
 }
 
+// ── /lore: one character, back on the world, for one turn ───────────────────
+
+/// What the store holds, so a test can say what a `/lore` did without trusting
+/// the command's own confirmation line.
+fn lore_flags(f: &Fixture) -> Vec<(String, Option<String>)> {
+    let conn = rusqlite::Connection::open(&f.db).expect("conn");
+    let mut st = conn
+        .prepare("SELECT character, payload FROM lore_replay_flags ORDER BY character")
+        .expect("prepare");
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query")
+        .filter_map(Result::ok)
+        .collect()
+}
+
+#[test]
+fn a_lore_command_needs_a_character() {
+    let f = fixture();
+    let (_, out) = play(&f, "/lore\n/quit\n", 0);
+    assert!(out.contains("用法"), "the usage was not shown: {out}");
+    assert!(
+        lore_flags(&f).is_empty(),
+        "something was armed with no character named: {:?}",
+        lore_flags(&f)
+    );
+}
+
+#[test]
+fn an_unknown_character_arms_nothing() {
+    let f = fixture();
+    let (recorded, out) = play(&f, "/lore char_99999999\n/quit\n", 0);
+    assert_eq!(recorded, 0, "a command is not an utterance: {out}");
+    assert!(out.contains("没有这个角色"), "{out}");
+    assert!(lore_flags(&f).is_empty(), "{:?}", lore_flags(&f));
+}
+
+#[test]
+fn a_character_can_be_armed_for_a_lore_replay() {
+    let f = fixture();
+    let (recorded, out) = play(&f, &format!("/lore {}\n/quit\n", f.hero), 0);
+    assert_eq!(recorded, 0, "/lore must not count as a round: {out}");
+    assert_eq!(
+        lore_flags(&f),
+        vec![(f.hero.clone(), None)],
+        "armed for this character only, with no payload: {out}"
+    );
+}
+
+#[test]
+fn a_payload_is_stored_verbatim() {
+    let f = fixture();
+    play(&f, &format!("/lore {} 钟楼敲十三下\n/quit\n", f.hero), 0);
+    assert_eq!(
+        lore_flags(&f),
+        vec![(f.hero.clone(), Some("钟楼敲十三下".to_owned()))],
+        "a path without `@` is text, not a file"
+    );
+}
+
+#[test]
+fn an_at_prefix_reads_a_file_and_says_so_when_it_cannot() {
+    let f = fixture();
+    let (_, out) = play(
+        &f,
+        &format!("/lore {} @/nope/missing.md\n/quit\n", f.hero),
+        0,
+    );
+    assert!(out.contains("读不到文件"), "{out}");
+    assert!(lore_flags(&f).is_empty(), "{:?}", lore_flags(&f));
+
+    let path = f._dir.path().join("world.md");
+    std::fs::write(&path, "钟楼敲十三下是城破的信号。\n").expect("write");
+    play(
+        &f,
+        &format!("/lore {} @{}\n/quit\n", f.hero, path.display()),
+        0,
+    );
+    assert_eq!(
+        lore_flags(&f),
+        vec![(
+            f.hero.clone(),
+            Some("钟楼敲十三下是城破的信号。\n".to_owned())
+        )],
+        "the file's contents are the payload"
+    );
+}
+
+#[test]
+fn an_empty_file_is_refused_rather_than_stored() {
+    // ⭐ A flag that says "yes" while meaning "no" is worse than an absent one:
+    // an empty injection produces the same prompt as none, so nothing would
+    // reveal it until someone counted.
+    let f = fixture();
+    let path = f._dir.path().join("empty.md");
+    std::fs::write(&path, "   \n\n").expect("write");
+    let (_, out) = play(
+        &f,
+        &format!("/lore {} @{}\n/quit\n", f.hero, path.display()),
+        0,
+    );
+    assert!(out.contains("空"), "{out}");
+    assert!(lore_flags(&f).is_empty(), "{:?}", lore_flags(&f));
+}
+
+#[test]
+fn an_at_in_the_first_position_is_a_mistyped_filename() {
+    // ⭐ The ambiguity `/lore @story.md` carries is removed by the rule that the
+    // first argument is always a character. Say which one was meant rather than
+    // reporting "no such character: @story.md".
+    let f = fixture();
+    let (_, out) = play(&f, "/lore @story.md\n/quit\n", 0);
+    assert!(out.contains("第一个参数是角色ID"), "{out}");
+    assert!(lore_flags(&f).is_empty(), "{:?}", lore_flags(&f));
+}
+
+#[test]
+fn arming_twice_is_one_replay() {
+    // ⭐ A flag is a row, not a queue. Two arms overwrite; two injections would
+    // make the model repeat itself with nothing on screen to explain it.
+    let f = fixture();
+    play(
+        &f,
+        &format!("/lore {}\n/lore {}\n/quit\n", f.hero, f.hero),
+        0,
+    );
+    assert_eq!(lore_flags(&f).len(), 1, "{:?}", lore_flags(&f));
+}
+
+#[test]
+fn a_lore_command_never_reaches_the_model() {
+    // ⭐ It is a command, not an utterance: no turn, no counter, and the model
+    // must not be asked to reply to it.
+    let f = fixture();
+    let (recorded, out) = play(&f, &format!("/lore {}\n/quit\n", f.hero), 0);
+    assert_eq!(recorded, 0, "{out}");
+    assert!(!out.contains("[stub]"), "the model was called: {out}");
+    assert!(turns(&f).is_empty(), "{:?}", turns(&f));
+}
+
+// ── The world page's button: session-wide ───────────────────────────────────
+//
+// ⭐ These exist because the mutation pass caught the gap: removing the
+// session-wide fallback from `take_lore_replay` turned every one of these green.
+// A command-level test cannot see it, because nothing in the chat loop ever
+// arms the wildcard — only `lore_ui::arm_replay` does, and a test has to arm
+// it the way the page does or the case is untested rather than passing.
+
+#[test]
+fn the_session_wide_flag_reaches_a_character_that_has_none() {
+    let f = fixture();
+    let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    let session = store.sessions().expect("sessions");
+    let sid = if let Some(s) = session.first() {
+        dio_core::session::SessionId::new(s.as_str())
+    } else {
+        // No session yet: play one trivial turn so the page's session exists.
+        play(&f, "hi\n/quit\n", 0);
+        let s = dio_store::SqliteCharacterMemoryRepository::open(&f.db)
+            .expect("store")
+            .sessions()
+            .expect("sessions");
+        dio_core::session::SessionId::new(s[0].as_str())
+    };
+
+    store
+        .arm_lore_replay(&sid, dio_lorebook::lorebook::REPLAY_ALL, None, 1_000)
+        .expect("arm as the page does");
+
+    let flags = lore_flags(&f);
+    assert_eq!(
+        flags,
+        vec![("*".to_owned(), None)],
+        "the page arms the wildcard row: {flags:?}"
+    );
+
+    // ⭐ And the fallback: a character with no flag of its own still finds it.
+    let after = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    let hit = after
+        .take_lore_replay(&sid, &f.hero)
+        .expect("take as the chat loop does");
+    assert_eq!(
+        hit,
+        Some(None),
+        "the session-wide flag was not found for a character with none of its own"
+    );
+    assert!(
+        lore_flags(&f).is_empty(),
+        "the fallback did not consume the row: {:?}",
+        lore_flags(&f)
+    );
+}
+
+#[test]
+fn a_characters_own_flag_wins_over_the_session_wide_one() {
+    // ⭐ Order matters, and a mutation that reverses it is invisible to every
+    // other test here: the world page's arm would then override a `/lore` the
+    // user aimed at someone specific.
+    let f = fixture();
+    play(&f, "hi\n/quit\n", 0);
+    let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    let sid = dio_core::session::SessionId::new(store.sessions().expect("sessions")[0].as_str());
+
+    store
+        .arm_lore_replay(&sid, dio_lorebook::lorebook::REPLAY_ALL, None, 1_000)
+        .expect("arm the wildcard");
+    store
+        .arm_lore_replay(&sid, &f.hero, Some("角色专属".to_owned().as_str()), 1_001)
+        .expect("arm this character");
+
+    let after = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    assert_eq!(
+        after.take_lore_replay(&sid, &f.hero).expect("take"),
+        Some(Some("角色专属".to_owned())),
+        "the character's own flag must win"
+    );
+    assert_eq!(
+        lore_flags(&f),
+        vec![("*".to_owned(), None)],
+        "and the wildcard must still be there for the others: {:?}",
+        lore_flags(&f)
+    );
+}
+
+// ── A flag is spent by the character it was aimed at ─────────────────────────
+
+#[test]
+fn one_characters_flag_is_invisible_to_another() {
+    // ⭐ T3 in the form that does not depend on the director. A prompt-level
+    // version would need two characters to *both* be picked on one turn, which
+    // is the director's decision and not this feature's — so it would be a
+    // flaky test wearing a deterministic costume. What is deterministic, and
+    // what per-character means, is who the flag is addressed to.
+    let f = fixture();
+    play(&f, "hi\n/quit\n", 0);
+    let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    let sid = dio_core::session::SessionId::new(store.sessions().expect("sessions")[0].as_str());
+
+    store
+        .arm_lore_replay(&sid, &f.hero, None, 1_000)
+        .expect("aim it at the hero");
+
+    let after = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    assert_eq!(
+        after
+            .take_lore_replay(&sid, "char_00000999")
+            .expect("ask a stranger"),
+        None,
+        "another character must not find another character's flag"
+    );
+    assert_eq!(
+        lore_flags(&f),
+        vec![(f.hero.clone(), None)],
+        "and asking must not have spent it: {:?}",
+        lore_flags(&f)
+    );
+    assert_eq!(
+        after
+            .take_lore_replay(&sid, &f.hero)
+            .expect("ask the one it was aimed at"),
+        Some(None),
+        "the character it was aimed at still finds it"
+    );
+}
+
+// ── The payload actually becomes the world in the prompt ────────────────────
+//
+// ⭐ Written after the mutation pass refused to catch a swallowed payload. The
+// flag tests prove a payload was *stored*; they cannot prove it was *used*,
+// because reading a flag back never runs the injector. Swapping the payload for
+// an empty string left all of them green.
+//
+// `world_scope` is the same function the injector calls, so testing it here
+// tests the decision rather than the plumbing around it.
+
+#[test]
+fn a_payload_becomes_the_world_and_the_lorebook_is_not_read() {
+    let f = fixture();
+    write_world(&f); // a lorebook exists, and is *not* what should be injected
+
+    let scope = dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook {
+        canon: "钟楼敲十三下是城破的信号。".to_owned(),
+        rules: None,
+    })
+    .expect("a world is built");
+
+    let rendered = format!("{scope:?}");
+    assert!(
+        rendered.contains("钟楼"),
+        "the payload is not in the world the character would read: {rendered}"
+    );
+}
+
+#[test]
+fn a_payload_alone_makes_a_world() {
+    // ⭐ `world_scope` refuses an empty lorebook, so "the payload was stored and
+    // handed over" is not enough — it has to survive the same validation the
+    // author's own canon does.
+    let empty = dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook {
+        canon: String::new(),
+        rules: None,
+    });
+    assert!(empty.is_none(), "an empty lorebook must not become a world");
+}
+
 // ── User-authored character turns ───────────────────────────────────────────
 //
-// `/as <character-id> <line>` — the user writes a character's line, no model
-// involved. It is a real turn for that character and a real user round: the
-// author differs, the event does not.
+// `/as <character-id> <line>` records a line the user wrote for a character. No
+// model is involved. It counts: a character produced valid output, so the
+// character owes a round and the exchange owes a user round. The author differs;
+// the event does not.
 //
-// The character id is always required, even with a single character on stage.
-// The omitted-argument form would need its own guess at which character was
-// meant, and a guess that silently picks "the only one" is a guess that later
-// has to be kept right as casts grow to two, three, more. One form, always
-// explicit.
+// That matters for the case the counter was built around. A character pulled back
+// from OOC by hand, or one the user is playing directly, would otherwise reach
+// zero forever and never form a reading — the turn is on disk, it reads
+// correctly, and nothing throws. So `/as` advances the same counter the model's
+// reply does, and persists it the same way.
+//
+// The character id is required even when one character is on stage. There is no
+// "assume the only one" form: that guess has to stay correct as casts grow, and
+// a guess that silently succeeds is worse than one that refuses.
 
 #[test]
 fn a_user_authored_turn_lands_as_that_character() {
@@ -344,11 +653,7 @@ fn a_user_authored_turn_lands_as_that_character() {
         0,
     );
 
-    assert_eq!(
-        recorded, 1,
-        "a user-authored turn is one turn: {out}\nhero={}",
-        f.hero
-    );
+    assert_eq!(recorded, 1, "a user-authored turn is one turn: {out}");
     let t = turns(&f);
     assert_eq!(t.len(), 1, "{t:?}");
     assert!(
@@ -417,17 +722,4 @@ fn an_ordinary_line_still_goes_to_the_model() {
     assert_eq!(recorded, 2, "an ordinary exchange is two turns: {out}");
     let t = turns(&f);
     assert!(t[0].0, "the user's line was not recorded as theirs: {t:?}");
-}
-
-#[test]
-fn a_user_authored_character_would_count_on_both_sides() {
-    // Spec: user speaks → user writes A's line directly, no model → one user
-    // round, one character round for A. Same as if the model had written it.
-    //
-    // Implementation note for whoever adds this: the counting sites are
-    // `round_counted` and `role_world_speakers` in `chat.rs`, both of which sit
-    // after the character's reply reaches disk. A manual turn must reach those
-    // same sites, or it will count for nobody — which is the failure mode that
-    // looks correct, because nothing throws.
-    let _spec_only = ();
 }

@@ -308,3 +308,75 @@ fn a_second_write_can_add_a_detail_to_an_existing_world() {
     );
     assert_eq!(after.rules.as_deref(), Some("钟楼敲十三下是城破"));
 }
+
+// ── Two things the CLI used to do by accident ────────────────────────────────
+
+/// `LoreArgs::parse` takes the same `&[String]` the binary gets, so a test that
+/// wants to try a flag line has to build it the way a shell would.
+fn s(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(|l| (*l).to_owned()).collect()
+}
+
+#[test]
+fn asking_the_lore_command_for_help_does_not_change_the_story() {
+    // ⭐ `--help` and `-h` used to land in the same match arm as a bare
+    // `diorama lore`, which replays the world. Asking a command what it does
+    // armed a flag — so anyone tabbing through a terminal walked into it.
+    let args =
+        dio_app::lore::LoreArgs::parse(&s(&["--help", "--store", "/tmp/x.db"])).expect("parse");
+    assert_eq!(args.action, dio_app::lore::LoreAction::Help);
+}
+
+#[test]
+fn a_bare_lore_command_is_still_a_replay() {
+    // ⭐ The opposite half, and the one that must not move: mid-conversation
+    // this is what someone means, and the plan kept it.
+    let args = dio_app::lore::LoreArgs::parse(&s(&["--store", "/tmp/x.db"])).expect("parse");
+    assert_eq!(args.action, dio_app::lore::LoreAction::Replay);
+}
+
+#[test]
+fn a_replay_names_a_character_or_the_whole_session() {
+    let one = dio_app::lore::LoreArgs::parse(&s(&[
+        "replay",
+        "--character",
+        "char_1",
+        "--store",
+        "/tmp/x.db",
+    ]))
+    .expect("parse");
+    assert_eq!(one.character.as_deref(), Some("char_1"));
+
+    let all = dio_app::lore::LoreArgs::parse(&s(&["--store", "/tmp/x.db"])).expect("parse");
+    assert_eq!(all.character, None, "absent means the session-wide row");
+}
+
+#[test]
+fn a_set_with_neither_field_refuses_instead_of_writing_an_empty_revision() {
+    // ⭐ Append-only, so nothing is lost — but the version number moves and
+    // every `revert --to` after it is off by one from what the author counted.
+    // A typo'd flag name then looks like it edited nothing, which is exactly
+    // what it did.
+    let args = dio_app::lore::LoreArgs::parse(&s(&["set", "--store", "/tmp/x.db"])).expect("parse");
+    let err = dio_app::lore::run_lore(&args).expect_err("a no-op set must not succeed");
+    let text = err.to_string();
+    assert!(
+        text.contains("--text") && text.contains("--rules"),
+        "the error should name both fields it wanted: {text}"
+    );
+}
+
+#[test]
+fn a_set_with_one_field_is_still_allowed() {
+    // ⭐ A rules-only write is the ordinary case: an author adding one detail to
+    // a finished world should not have to restate the canon and hope it matches.
+    for flag in ["--text", "--rules"] {
+        let args =
+            dio_app::lore::LoreArgs::parse(&s(&["set", flag, "内容", "--store", "/tmp/x.db"]))
+                .expect("parse");
+        assert!(
+            args.text.is_some() || args.rules.is_some(),
+            "{flag} alone was dropped"
+        );
+    }
+}
