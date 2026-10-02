@@ -47,6 +47,9 @@ pub enum LoreAction {
     Log,
     /// Restore an earlier version by appending it.
     Revert,
+    /// Print usage. Never writes, never arms — asking a command what it does
+    /// should not change the story.
+    Help,
 }
 
 /// Arguments for `lore`.
@@ -69,9 +72,22 @@ pub struct LoreArgs {
     pub to: Option<u64>,
     /// The story to arm, for `Replay`.
     pub session: String,
+    /// ⭐ Who to put back on the world, for `Replay`. Absent means the whole
+    /// session, which is the `'*'` row — the CLI predates per-character replays
+    /// and a script arming "the next turn" has no character to name.
+    pub character: Option<String>,
     /// Database path override.
     pub store: Option<String>,
 }
+
+const USAGE: &str = "\
+diorama lore                 下一轮重新读设定集（全部角色）
+diorama lore --character ID  只让某个角色重新读
+diorama lore set --text T    改写 canon
+diorama lore set --rules R   改写 rules
+diorama lore log             列出版本链
+diorama lore revert --to N   把第 N 版重新追加为最新版
+对话内：/lore <角色ID> [@文件|文本]  只让该角色下一轮注入一次";
 
 impl LoreArgs {
     /// Parse `lore`'s arguments (everything after the subcommand).
@@ -88,7 +104,18 @@ impl LoreArgs {
         // than silently replaying the world, which is the failure a default
         // action makes easy otherwise.
         let (action, rest) = match args.first().map(String::as_str) {
-            None | Some("-h") | Some("--help") => (LoreAction::Replay, &args[0..]),
+            // ⭐ `--help` used to land here and *replay the world* — asking a
+            // command what it does used to change the story. Anyone tabbing
+            // through a terminal walked into it.
+            // ⭐ Bare `diorama lore` stays a replay: mid-conversation that is
+            // what someone means. Only the explicit help flags print help —
+            // those used to fall into the same arm, so asking the command what
+            // it does used to change the story.
+            None => (LoreAction::Replay, &args[0..]),
+            // ⭐ `rest` is empty, not `&args[0..]`. The flag loop would otherwise
+            // see `--help` again on its way through and refuse it as an unknown
+            // option, so the help flag would report that help does not exist.
+            Some("-h") | Some("--help") => (LoreAction::Help, &args[0..0]),
             Some("replay") => (LoreAction::Replay, &args[1..]),
             Some("set") => (LoreAction::Set, &args[1..]),
             Some("log") | Some("history") => (LoreAction::Log, &args[1..]),
@@ -102,6 +129,7 @@ impl LoreArgs {
         };
 
         let mut session = DEFAULT_SESSION.to_owned();
+        let mut character: Option<String> = None;
         let mut store_path: Option<String> = None;
         let mut text: Option<String> = None;
         let mut rules: Option<String> = None;
@@ -114,6 +142,9 @@ impl LoreArgs {
             match flag {
                 "--session" => {
                     session = crate::value_after(rest, i, "--session")?;
+                }
+                "--character" => {
+                    character = Some(crate::value_after(rest, i, "--character")?);
                 }
                 "--store" => {
                     store_path = Some(crate::value_after(rest, i, "--store")?);
@@ -152,6 +183,7 @@ impl LoreArgs {
             reason,
             to,
             session,
+            character,
             store: store_path,
         })
     }
@@ -167,11 +199,22 @@ pub fn run_lore(args: &LoreArgs) -> Result<String, AppError> {
         LoreAction::Set => run_set(&repo, args),
         LoreAction::Log => run_log(&repo),
         LoreAction::Revert => run_revert(&repo, args),
+        LoreAction::Help => Ok(USAGE.to_owned()),
     }
 }
 
 /// Write a new version of the world.
 fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
+    // ⭐ Neither field given is a no-op that still costs a revision. The write
+    // is append-only, so nothing is lost — but the version number moves and
+    // every `revert --to` after it is off by one from what the author counted.
+    // A typo'd flag name then looks like it edited nothing, which is exactly
+    // what it did.
+    if args.text.is_none() && args.rules.is_none() {
+        return Err(AppError::Usage(
+            "lore set 需要 --text 或 --rules 之一（都不给就什么都不写）".to_owned(),
+        ));
+    }
     // ⚠ `--text` alone is no longer the whole write. It used to be required,
     // because there was nothing else to give it. Now that `--rules` exists, a
     // missing `--text` means "leave the canon as it is" — which is what an
@@ -295,7 +338,14 @@ fn run_replay(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
         );
     }
 
-    repo.arm_lore_replay(&session, now())
+    // ⭐ `--character` names who to put back on the world; without it the whole
+    // session is armed, which is what this command did before per-character
+    // replays existed and what a script with no character in hand wants.
+    let target = args
+        .character
+        .clone()
+        .unwrap_or_else(|| dio_lorebook::lorebook::REPLAY_ALL.to_owned());
+    repo.arm_lore_replay(&session, &target, None, now())
         .map_err(|e| AppError::Turn(e.to_string()))?;
 
     Ok(format!(
