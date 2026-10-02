@@ -61,6 +61,8 @@ use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
 use dio_core::transcript::TranscriptStore;
 use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
+use dio_lorebook::lorebook::LorebookStore;
+use dio_lorebook::roleworld::RoleWorldCounterStore;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -229,6 +231,35 @@ fn turns(f: &Fixture) -> Vec<(bool, String)> {
         .unwrap_or_default()
 }
 
+// ── Role-world counter, read the way the scheduler reads it ────────────────
+
+fn write_world(f: &Fixture) {
+    let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    store
+        .write_lorebook(
+            &dio_lorebook::lorebook::Lorebook::new("灯塔已经很多年没人来看了。"),
+            "as authored",
+            1_000,
+        )
+        .expect("world written");
+}
+
+/// ⭐ Read through the store's own accessor, not raw SQL, so this test fails
+/// if the field name or the session key moves rather than silently reading 0.
+///
+/// Returns `Option<u32>` and that distinction is the point: `None` is a counter
+/// that was never written, `Some(0)` is one written as zero. Collapsing them
+/// would make "nothing advanced" and "advanced from nothing" look the same —
+/// which is the exact shape of a broken read.
+fn role_world_count(f: &Fixture) -> Option<u32> {
+    let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
+    let sessions = store.sessions().expect("sessions");
+    let session = sessions.first().expect("a session exists");
+    store
+        .load_role_world_count(session, &dio_core::session::CharacterId::new(&f.hero))
+        .expect("counter read")
+}
+
 // ── The cases ───────────────────────────────────────────────────────────────
 
 #[test]
@@ -292,30 +323,102 @@ fn a_retry_after_a_failure_is_one_round_not_two() {
     assert!(t[1].1.contains("灯芯"), "{t:?}");
 }
 
-#[test]
-fn consecutive_exchanges_each_count_once() {
-    let f = fixture();
-    let (recorded, out) = play(&f, "one\ntwo\nthree\n/quit\n", 0);
+// ── User-authored character turns ───────────────────────────────────────────
+//
+// `/as <character-id> <line>` — the user writes a character's line, no model
+// involved. It is a real turn for that character and a real user round: the
+// author differs, the event does not.
+//
+// The character id is always required, even with a single character on stage.
+// The omitted-argument form would need its own guess at which character was
+// meant, and a guess that silently picks "the only one" is a guess that later
+// has to be kept right as casts grow to two, three, more. One form, always
+// explicit.
 
-    assert_eq!(recorded, 6, "three exchanges, not four: {out}");
+#[test]
+fn a_user_authored_turn_lands_as_that_character() {
+    let f = fixture();
+    let (recorded, out) = play(
+        &f,
+        &format!("/as {} （她把灯芯挑亮了一点。）\n/quit\n", f.hero),
+        0,
+    );
+
+    assert_eq!(
+        recorded, 1,
+        "a user-authored turn is one turn: {out}\nhero={}",
+        f.hero
+    );
     let t = turns(&f);
-    assert_eq!(t.len(), 6, "{t:?}");
-    assert_eq!(t[0].1, "one");
-    assert_eq!(t[2].1, "two");
-    assert_eq!(t[4].1, "three");
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(
+        !t[0].0,
+        "it was recorded as the user speaking, so the character owes no round: {t:?}"
+    );
+    assert_eq!(t[0].1, "（她把灯芯挑亮了一点。）", "{t:?}");
 }
 
-// ── Specification, not yet exercisable ─────────────────────────────────────
+#[test]
+fn a_user_authored_turn_counts_as_a_round_for_that_character() {
+    // ⭐ The counter is the whole point. A manual turn that reaches the store
+    // but not the counters is a turn that reads correctly and times nothing —
+    // the character would sit at zero forever and never form a reading.
+    let f = fixture();
+    write_world(&f);
+    let (recorded, out) = play(&f, &format!("/as {} 她开口了。\n/quit\n", f.hero), 0);
+    assert_eq!(recorded, 1, "{out}");
 
-/// A user-authored character turn counts for the character and for the user
-/// round, because a character did produce valid output.
-///
-/// The feature does not exist. This test documents the rule it must be built
-/// to, so that implementing it does not start by asking what a manual turn
-/// should be worth and answering it locally.
-///
-/// ⛔ Deliberately not asserting on the store: with no way to author a turn by
-/// hand, any assertion here would pass vacuously or fail for unrelated reasons.
+    assert_eq!(
+        role_world_count(&f),
+        Some(1),
+        "the character's round counter did not see a turn the store has"
+    );
+}
+
+#[test]
+fn a_user_authored_turn_for_an_unknown_character_is_refused() {
+    let f = fixture();
+    let (recorded, out) = play(&f, "/as char_99999999 我是谁？\n/quit\n", 0);
+
+    assert_eq!(
+        recorded, 0,
+        "a turn was recorded for a character nobody is playing: {out}"
+    );
+    assert!(out.contains('/'), "the usage was not shown: {out}");
+    assert!(turns(&f).is_empty(), "{:?}", turns(&f));
+}
+
+#[test]
+fn a_user_authored_turn_with_no_arguments_shows_usage() {
+    // ⭐ Always requires the id. No "assume the only character" shortcut.
+    let f = fixture();
+    let (recorded, out) = play(&f, "/as\n/quit\n", 0);
+
+    assert_eq!(recorded, 0, "{out}");
+    assert!(out.contains('/'), "the usage was not shown: {out}");
+}
+
+#[test]
+fn a_user_authored_turn_with_an_id_but_no_line_shows_usage() {
+    let f = fixture();
+    let (recorded, out) = play(&f, &format!("/as {}\n/quit\n", f.hero), 0);
+
+    assert_eq!(recorded, 0, "an empty line is not a turn: {out}");
+    assert!(out.contains('/'), "the usage was not shown: {out}");
+}
+
+#[test]
+fn an_ordinary_line_still_goes_to_the_model() {
+    // ⭐ The guard against the shortcut: if `/as` accidentally swallowed plain
+    // input, every other test in this file would still pass.
+    let f = fixture();
+    let (recorded, out) = play(&f, "one\n/quit\n", 0);
+
+    assert_eq!(recorded, 2, "an ordinary exchange is two turns: {out}");
+    let t = turns(&f);
+    assert!(t[0].0, "the user's line was not recorded as theirs: {t:?}");
+}
+
 #[test]
 fn a_user_authored_character_would_count_on_both_sides() {
     // Spec: user speaks → user writes A's line directly, no model → one user

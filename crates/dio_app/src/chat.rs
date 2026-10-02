@@ -1936,6 +1936,96 @@ where
             continue;
         }
 
+        // ⭐ /as <character-id> <line> — a user-authored character turn.
+        //
+        // The user writes a character's line, no model involved. It counts: a
+        // character produced valid output, so the character owes a round and
+        // the exchange owes a user round. The author differs; the event does
+        // not. This is the manual half of what the model's half does — useful
+        // for pulling a character back from OOC, and for playing one directly.
+        //
+        // ⭐ The character id is REQUIRED even when one character is on stage.
+        // There is no "assume the only one" form: that guess has to stay
+        // correct as casts grow to two, three, more, and a guess that silently
+        // succeeds is worse than one that refuses. One form, always explicit.
+        //
+        // ⭐ It counts, and it counts through the same sites the model's reply
+        // does. A manual turn that reaches the store but not the counters reads
+        // perfectly and times nothing — that character would never form a
+        // reading, and nothing would throw.
+        if said == "/as" || said.starts_with("/as ") {
+            // ⭐ trim BEFORE splitting: `splitn` does not skip leading
+            // whitespace, so `/as char_x line` yields an empty first part and
+            // every call looked malformed. Silent, and it looked like the
+            // feature refusing valid input rather than a parser bug.
+            let rest = said.strip_prefix("/as").unwrap_or_default().trim();
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let wanted = parts.next().unwrap_or_default().trim();
+            let line = parts.next().unwrap_or_default().trim();
+
+            // Always show usage on a malformed call — including the id that
+            // nobody is playing. Naming the characters on stage is what makes
+            // the next attempt correct.
+            if wanted.is_empty() || line.is_empty() {
+                writeln!(out, "用法: /as <角色ID> <台词>").map_err(io_failed)?;
+                continue;
+            }
+            let Some((actor, card, _, _)) = characters
+                .iter()
+                .find(|(id, _, _, _)| id.as_str() == wanted)
+            else {
+                writeln!(out, "没有这个角色：{wanted}").map_err(io_failed)?;
+                writeln!(out, "用法: /as <角色ID> <台词>").map_err(io_failed)?;
+                continue;
+            };
+
+            let character_turn = NewTurn::new(
+                resolved.session.clone(),
+                actor.clone(),
+                SourceType::CharacterMessage,
+                line,
+            )
+            .map_err(|e| AppError::Turn(format!("无法记录代演的台词: {e}")))?;
+            repo.append_turn(character_turn)
+                .map_err(|e| AppError::Memory(format!("无法记录代演的台词: {e}")))?;
+            recorded += 1;
+
+            // ⭐ The counters. Same two sites as a model-authored reply, and
+            // for the same reason: the line is on disk, so the character has
+            // lived a round.
+            // ⭐ `round_counted` lives inside the round loop further down,
+            // which this branch never enters — it handles the whole exchange
+            // and returns. So the lock is re-established here, at the only
+            // place a user-authored turn can be recorded: one `/as` is one
+            // exchange, and there is no second one to lock out.
+            user_turn_count += 1;
+            round_speakers.insert(actor.clone());
+            self_write_counter.observe_round(std::iter::once(actor.clone()));
+
+            // ⭐ And the counter is advanced **and persisted here**, not by the
+            // block after the round loop. This branch `continue`s past that
+            // block, and `role_world_speakers` is drained there — so pushing to
+            // it and moving on leaves the count at zero while the store holds a
+            // turn. That reads correctly and times nothing: the character never
+            // reaches a reading, and nothing throws.
+            //
+            // Same rule as below: a count that could not be saved is retried
+            // next round rather than ending the conversation.
+            role_world_counter.observe(actor);
+            if let Err(e) = repo.store_role_world_count(
+                &resolved.session,
+                actor,
+                role_world_counter.count(actor),
+            ) {
+                eprintln!("⚠ 无法持久化 {actor} 的世界观轮次计数: {e}");
+            }
+            kernel
+                .record_turn_for(actor)
+                .map_err(|e| AppError::Turn(format!("无法推进会话时钟: {e}")))?;
+            writeln!(out, "（由你代演）[{}] {}", card.core.name, line).map_err(io_failed)?;
+            continue;
+        }
+
         if said.is_empty() {
             continue;
         }
