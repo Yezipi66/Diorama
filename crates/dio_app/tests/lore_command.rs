@@ -380,3 +380,57 @@ fn a_set_with_one_field_is_still_allowed() {
         );
     }
 }
+
+#[test]
+fn a_character_flag_on_the_wrong_subcommand_is_refused() {
+    // ⭐ Found by the Goose run: `lore set --character ID --text X` was accepted,
+    // the flag was dropped, and the *global* canon was rewritten anyway. It
+    // reads as "that character's world was set", and nothing said otherwise.
+    //
+    // A silently ignored flag is worse than a loud one — the user goes on
+    // believing an edit happened that did not, and to the wrong thing.
+    for argv in [
+        s(&[
+            "set",
+            "--character",
+            "char_1",
+            "--text",
+            "X",
+            "--store",
+            "/tmp/x.db",
+        ]),
+        s(&["log", "--character", "char_1", "--store", "/tmp/x.db"]),
+        s(&[
+            "revert",
+            "--to",
+            "0",
+            "--character",
+            "char_1",
+            "--store",
+            "/tmp/x.db",
+        ]),
+    ] {
+        let err = dio_app::lore::LoreArgs::parse(&argv)
+            .expect_err("a flag that does not apply must be refused");
+        let text = err.to_string();
+        assert!(
+            text.contains("--character") && text.contains("replay"),
+            "the error should say where the flag does belong: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_character_still_reaches_replay() {
+    // ⭐ The other half, and the one that must not move.
+    let args = dio_app::lore::LoreArgs::parse(&s(&[
+        "replay",
+        "--character",
+        "char_1",
+        "--store",
+        "/tmp/x.db",
+    ]))
+    .expect("parse");
+    assert_eq!(args.action, dio_app::lore::LoreAction::Replay);
+    assert_eq!(args.character.as_deref(), Some("char_1"));
+}

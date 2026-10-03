@@ -1117,6 +1117,7 @@ mod tests {
                 core_principles: vec!["不欠人情".into()],
                 role_anchors: vec!["画师".into()],
                 long_term_goals: Vec::new(),
+                gender: dio_core::character_card::Gender::Unspecified,
             },
             cold_start: None,
             adaptive_interface: dio_core::character_card::AdaptiveInterface {

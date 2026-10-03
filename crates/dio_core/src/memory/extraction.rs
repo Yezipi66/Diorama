@@ -384,6 +384,7 @@ mod tests {
             attempt: None,
             seq,
             created_at: None,
+            superseded_by: String::new(),
         }
     }
 

@@ -310,6 +310,7 @@ mod tests {
             body: body.to_owned(),
             attempt: None,
             seq,
+            superseded_by: String::new(),
             created_at: None,
         }
     }

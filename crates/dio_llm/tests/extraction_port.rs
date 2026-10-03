@@ -44,6 +44,7 @@ fn turn(seq: u64, speaker: &str, body: &str) -> TurnRecord {
         body: body.to_owned(),
         attempt: None,
         seq,
+        superseded_by: String::new(),
         created_at: None,
     }
 }

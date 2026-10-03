@@ -504,6 +504,7 @@ mod tests {
             core_principles: vec!["never lies to a guest".to_string()],
             role_anchors: vec!["tea-house keeper".to_string()],
             long_term_goals: Vec::new(),
+            gender: crate::character_card::Gender::Unspecified,
         }
     }
 
@@ -516,6 +517,7 @@ mod tests {
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
+            gender: crate::character_card::Gender::Unspecified,
         }
     }
 

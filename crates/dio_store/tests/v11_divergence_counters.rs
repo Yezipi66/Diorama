@@ -289,3 +289,178 @@ fn an_explicit_delete_removes_the_row() {
         0
     );
 }
+
+/// ⭐ v18 has to survive a database that reports itself older than v18 while
+/// already carrying v18's objects.
+///
+/// The failure this guards against is not hypothetical and not subtle: a
+/// `duplicate column name` at open means the file cannot be read at all, so
+/// every story in it is unreachable. Three shapes have to work —
+///
+/// 1. version rewound, column still there (a fixture, or a restored export);
+/// 2. version rewound, tables dropped (the older fixtures' way of simulating);
+/// 3. genuinely old, `turns` not created yet (a v7 database).
+#[test]
+fn v18_objects_are_added_at_most_once_whatever_the_version_says() {
+    for version in [7i64, 10, 17] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("story.db");
+        if version == 7 {
+            // ⭐ Hand-written, not "current schema minus some tables". A v7
+            // database genuinely has no `turns` table, and that is the shape
+            // that made an unguarded `ALTER TABLE turns` fail on a table that
+            // does not exist yet.
+            let conn = raw_conn(&path);
+            conn.execute_batch(
+                "CREATE TABLE character_states (
+                     session    TEXT NOT NULL,
+                     character  TEXT NOT NULL,
+                     PRIMARY KEY (session, character)
+                 ) STRICT;
+                 PRAGMA user_version = 7;",
+            )
+            .unwrap();
+        } else {
+            let repo = open(&path);
+            repo.save_relationship(&session(), &painter(), &healer(), "过命交情")
+                .unwrap();
+            let conn = raw_conn(&path);
+            conn.execute_batch(
+                "DROP TABLE card_revisions; \
+                 DROP TABLE lore_revisions; \
+                 DROP TABLE role_worlds; \
+                 DROP TABLE lore_replay_flags; \
+                 DROP TABLE divergence_counters; \
+                 DROP TABLE unanswered_user_turns;",
+            )
+            .unwrap();
+            rewind_character_states_to_pre_v13(&conn);
+            conn.pragma_update(None, "user_version", version).unwrap();
+        }
+
+        let repo = open(&path); // migrates forward
+        let conn = raw_conn(&path);
+        let now: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(now, SCHEMA_VERSION, "from v{version}");
+
+        // Opening twice must be as safe as opening once.
+        drop(repo);
+        let _again = open(&path);
+
+        let tables: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' \
+                 AND name IN ('lore_replay_flags','unanswered_user_turns','turns')",
+            )
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            tables.contains(&"unanswered_user_turns".to_owned()),
+            "v{version}: the marker table is missing: {tables:?}"
+        );
+    }
+}
+
+/// ⭐ The version number is not proof that the objects are there.
+///
+/// ⭐ This is the defect that shipped into the test above it. That test
+/// simulated old databases by rewinding `user_version` and dropping the v18
+/// tables — so it exercised `[7, 10, 17]` and called itself coverage while
+/// never touching the only version that was actually broken: a database that
+/// says 18 and does not have v18's objects.
+///
+/// The shape is not exotic. Any build that ships objects into an
+/// already-published version block produces it, and so does an export that was
+/// restored with its version intact and a table missing. The consequence was
+/// not a degraded feature: the file did not open at all, so every story in it
+/// was unreachable, and `/retry` failed on the first use rather than on some
+/// edge case.
+#[test]
+fn a_database_claiming_the_current_version_still_gets_what_it_is_missing() {
+    for missing in ["unanswered_user_turns", "lore_replay_flags"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("story.db");
+        {
+            let repo = open(&path);
+            repo.save_relationship(&session(), &painter(), &healer(), "过命交情")
+                .unwrap();
+            let conn = raw_conn(&path);
+            conn.execute_batch(&format!("DROP TABLE {missing};"))
+                .unwrap();
+            // The version is left alone. That is the whole point.
+        }
+
+        let repo = open(&path);
+        drop(repo);
+        let conn = raw_conn(&path);
+        let there: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?1",
+                [missing],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            there, 1,
+            "{missing} was not created on an open that claimed to be current"
+        );
+
+        // And a second open has to stay safe, not re-create what now exists.
+        let _ = open(&path);
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?1",
+                [missing],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "{missing} exists twice after a second open");
+    }
+}
+
+/// ⭐ A `turns` table without `superseded_by`, at the current version.
+///
+/// The column case is separated from the table cases because the guard reads
+/// `pragma_table_info('turns')` — a table that exists with a different shape is
+/// a different question from a table that does not exist.
+#[test]
+fn a_current_version_database_with_an_old_turns_table_gains_the_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    {
+        let _repo = open(&path);
+        let conn = raw_conn(&path);
+        // SQLite cannot drop a column, so the old shape is rebuilt by hand.
+        conn.execute_batch(
+            "ALTER TABLE turns RENAME TO turns_with_superseded_by;
+             CREATE TABLE turns (
+                 id         TEXT NOT NULL PRIMARY KEY,
+                 session    TEXT NOT NULL,
+                 speaker    TEXT NOT NULL,
+                 kind       TEXT NOT NULL,
+                 body       TEXT NOT NULL,
+                 attempt    INTEGER,
+                 seq        INTEGER NOT NULL,
+                 created_at TEXT
+             ) STRICT;",
+        )
+        .unwrap();
+    }
+
+    let repo = open(&path);
+    drop(repo);
+    let conn = raw_conn(&path);
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'superseded_by'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cols, 1, "the column was not added to an old turns table");
+}

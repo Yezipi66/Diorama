@@ -341,13 +341,20 @@ fn a_model_that_never_stops_calling_costs_the_turn_not_the_session() {
     // Two inputs: the first one the model never answers, the second proves the
     // loop was still reading afterwards.
     let (recorded, out) = play(&f, "hello?\nare you there?\n/quit\n", &model);
+    // ⭐ 8, not 6: the budget is 3 tool rounds, and a model that spends all of
+    // them without speaking gets asked once more for a line. That second chance
+    // is inside the budget, not on top of it — the bound above it is what stops
+    // this becoming unbounded, and this number is what notices if it does.
     assert!(
-        model.turns.get() <= 6,
+        model.turns.get() <= 8,
         "the budget did not cap the loop: {} turns",
         model.turns.get()
     );
     // Nothing was recorded rather than something empty, and the run finished
     // normally instead of failing the conversation.
-    assert_eq!(recorded, 0, "{out}");
+    // ⭐ 2 rows, not 0: the two lines the user typed are on disk even though
+    // nothing answered them. Losing them is the defect the Goose cross-process
+    // run measured — the input reached the dump and never reached the store.
+    assert_eq!(recorded, 2, "{out}");
     assert!(!out.contains("cannot record the reply"), "{out}");
 }

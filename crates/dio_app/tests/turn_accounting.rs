@@ -287,11 +287,16 @@ fn a_round_nobody_answered_is_not_a_round() {
     let f = fixture();
     let (recorded, out) = play(&f, "one\n/quit\n", 1);
 
-    assert_eq!(
-        recorded, 0,
-        "a round with no valid output recorded something: {out}"
-    );
-    assert!(turns(&f).is_empty(), "the store holds an unexchanged line");
+    // ⭐ One row, and it is the user's. `recorded` counts rows written — it is
+    // what the user is told on exit — so it is 1, and that is not a claim that a
+    // round happened. The round is decided by the character counters below.
+    assert_eq!(recorded, 1, "{out}");
+    // The Goose cross-process run is why the line survives at all: two of
+    // seventy-five rounds had the input in the dump and no row, because the
+    // write was after a reply that never came.
+    let t = turns(&f);
+    assert_eq!(t.len(), 1, "what was said should be on disk: {t:?}");
+    assert!(t[0].0, "recorded as the user's turn: {t:?}");
     assert!(out.contains("!!"), "the failure was not shown: {out}");
 }
 
@@ -306,21 +311,22 @@ fn a_retry_after_a_failure_is_one_round_not_two() {
     let f = fixture();
     let (recorded, out) = play(&f, "one\ntwo\n/quit\n", 1);
 
-    assert_eq!(
-        recorded, 2,
-        "the failed attempt and the retry are two rounds, not one: {out}"
-    );
+    // ⭐ Three rows and one round. The user typed twice; both lines are on disk,
+    // because both were said and the Goose run showed what losing one costs.
+    // `recorded` is rows, not rounds — the round is counted by the character
+    // below, and it is 1.
+    assert_eq!(recorded, 3, "{out}");
     let t = turns(&f);
-    assert_eq!(
-        t.len(),
-        2,
-        "only the exchange that happened is on disk: {t:?}"
+    assert_eq!(t.len(), 3, "both lines said, one character reply: {t:?}");
+    assert!(
+        t[0].0 && t[0].1 == "one",
+        "the first line is on disk: {t:?}"
     );
     assert!(
-        t[0].0 && t[0].1 == "two",
-        "the failed line was recorded: {t:?}"
+        t[1].0 && t[1].1 == "two",
+        "the retried line is on disk: {t:?}"
     );
-    assert!(t[1].1.contains("灯芯"), "{t:?}");
+    assert!(t[2].1.contains("灯芯"), "{t:?}");
 }
 
 // ── /lore: one character, back on the world, for one turn ───────────────────
@@ -627,6 +633,189 @@ fn a_payload_alone_makes_a_world() {
     assert!(empty.is_none(), "an empty lorebook must not become a world");
 }
 
+// ── A model that spends its whole budget on tools ────────────────────────────
+
+/// Calls tools every time until it has none left to call, then goes quiet.
+///
+/// ⭐ The shape the Goose cross-process run found: 75 rounds, two of them with
+/// no line in the transcript at all. The input was in the dump, so the product
+/// had it, and no `UserMessage` existed, so it was gone before the store — the
+/// turn ended at `break`, and the write was after the reply.
+struct ToolHungryChatModel {
+    metadata: ChatModelMetadata,
+    calls: AtomicUsize,
+    tool_rounds: usize,
+    silent_rounds: usize,
+}
+
+impl ChatModel for ToolHungryChatModel {
+    fn metadata(&self) -> &ChatModelMetadata {
+        &self.metadata
+    }
+
+    fn reply(&self, _request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if n < self.tool_rounds {
+            return Ok(ChatReply {
+                text: String::new(),
+                tool_calls: vec![dio_llm::ToolCallRequest {
+                    id: format!("call_{n}"),
+                    name: "get_own_state".to_owned(),
+                    arguments: serde_json::Map::new(),
+                }],
+            });
+        }
+        if n < self.tool_rounds + self.silent_rounds {
+            return Ok(ChatReply {
+                text: String::new(),
+                tool_calls: vec![dio_llm::ToolCallRequest {
+                    id: format!("call_{n}"),
+                    name: "get_own_state".to_owned(),
+                    arguments: serde_json::Map::new(),
+                }],
+            });
+        }
+        Ok(ChatReply {
+            text: "（她把灯芯挑亮了一点。）".to_owned(),
+            tool_calls: vec![],
+        })
+    }
+}
+
+fn play_with(f: &Fixture, script: &str, model: ToolHungryChatModel) -> (usize, String) {
+    let mut out: Vec<u8> = Vec::new();
+    let recorded = run_chat_extracting(
+        &args(f, &[]),
+        &dio_app::config::Settings::default(),
+        &mut PipedLines::new(script.as_bytes()),
+        &mut out,
+        &model,
+        "stub://offline",
+        None::<StubWriteModel>,
+    )
+    .expect("the conversation runs");
+    let text = String::from_utf8_lossy(&out).into_owned();
+    drop(out);
+    (recorded, text)
+}
+
+fn tool_hungry(tool_rounds: usize, silent_rounds: usize) -> ToolHungryChatModel {
+    ToolHungryChatModel {
+        metadata: ChatModelMetadata {
+            provider: "hungry".to_owned(),
+            model: "chat".to_owned(),
+        },
+        calls: AtomicUsize::new(0),
+        tool_rounds,
+        silent_rounds,
+    }
+}
+
+#[test]
+fn a_model_that_answers_on_the_second_chance_still_answers_normally() {
+    // ⭐ The fix, working: asked a second time, the model speaks, and nothing
+    // about the repair is visible. A degradation message here would be a lie —
+    // the user got their answer.
+    let f = fixture();
+    let (recorded, out) = play_with(&f, "one\n/quit\n", tool_hungry(2, 1));
+
+    assert_eq!(recorded, 2, "two rows — the line and the answer: {out}");
+    assert!(
+        out.contains("灯芯"),
+        "the second chance did not reach the model: {out}"
+    );
+    assert!(
+        !out.contains("沉思良久"),
+        "a degradation line was shown next to a real answer: {out}"
+    );
+    let t = turns(&f);
+    assert_eq!(t.len(), 2, "{t:?}");
+    assert_eq!(t[1].1, "（她把灯芯挑亮了一点。）", "{t:?}");
+}
+
+#[test]
+fn a_model_that_stays_silent_says_something_on_screen() {
+    // ⭐ A user who pressed enter and watched nothing happen cannot tell it
+    // from a crash. The line is not in the transcript — see the next test — but
+    // it is on the screen, which is the difference between "it stopped" and
+    // "it said nothing and I can see that it said nothing".
+    let f = fixture();
+    let (recorded, out) = play_with(&f, "one\n/quit\n", tool_hungry(2, 9));
+
+    assert!(
+        out.contains("沉思良久"),
+        "the silence was invisible to the user: {out}"
+    );
+    // ⭐ `recorded` counts completed exchanges and is 1 here because a later
+    // line in the same script did get answered — the point of this test is
+    // *which* turns are on disk, not how many ran.
+    let t = turns(&f);
+    assert!(
+        !t.iter().any(|(_, body)| body.contains("沉思良久")),
+        "the degradation line must not be recorded as dialogue: {t:?}"
+    );
+    assert!(
+        t.iter().any(|(is_user, body)| *is_user && body == "one"),
+        "and the user's own line must survive the silence: {t:?}"
+    );
+    let _ = recorded;
+}
+
+#[test]
+fn the_degradation_line_is_not_stored_as_speech() {
+    // ⭐ The same point, stated separately because it is the one that would be
+    // easy to get wrong: if it were stored, the next reading would find the
+    // character quoting her own silence back as something she said.
+    let f = fixture();
+    play_with(&f, "one\ntwo\n/quit\n", tool_hungry(2, 99));
+    for (_, body) in turns(&f) {
+        assert!(
+            !body.contains("沉思良久"),
+            "the system wrote in the character's voice: {body}"
+        );
+    }
+}
+
+#[test]
+fn a_silent_turn_does_not_take_the_users_line_with_it() {
+    // ⭐ The data-loss half. Independent of the degradation line: whether or not
+    // the screen says something, what the user typed is a fact.
+    let f = fixture();
+    let (recorded, out) = play_with(&f, "one\n/quit\n", tool_hungry(2, 99));
+
+    assert_eq!(recorded, 1, "only the user's line was written: {out}");
+    let t = turns(&f);
+    assert_eq!(t.len(), 1, "the user's line was dropped: {t:?}");
+    assert!(t[0].0, "recorded as the user's turn: {t:?}");
+    assert_eq!(t[0].1, "one", "{t:?}");
+}
+
+#[test]
+fn a_pronoun_comes_from_the_card_and_is_never_guessed() {
+    use dio_core::character_card::{CharacterCore, Gender};
+
+    let line = |g: Gender| {
+        dio_app::chat::forced_silence_line(&CharacterCore {
+            name: "林".to_owned(),
+            species: "human".to_owned(),
+            core_identity: String::new(),
+            core_personality: vec![],
+            core_principles: vec![],
+            role_anchors: vec![],
+            long_term_goals: vec![],
+            gender: g,
+        })
+    };
+
+    // ⭐ A card that never answers gives neutral wording, not a guess from the
+    // name. `林` is equally a man's and a woman's surname; picking one would
+    // make the system's one line about a character be wrong about them.
+    assert_eq!(line(Gender::Unspecified), "（TA沉思良久，没接上话）");
+    assert_eq!(line(Gender::Female), "（她沉思良久，没接上话）");
+    assert_eq!(line(Gender::Male), "（他沉思良久，没接上话）");
+    assert_eq!(line(Gender::Neutral), "（TA沉思良久，没接上话）");
+}
+
 // ── User-authored character turns ───────────────────────────────────────────
 //
 // `/as <character-id> <line>` records a line the user wrote for a character. No
@@ -722,4 +911,66 @@ fn an_ordinary_line_still_goes_to_the_model() {
     assert_eq!(recorded, 2, "an ordinary exchange is two turns: {out}");
     let t = turns(&f);
     assert!(t[0].0, "the user's line was not recorded as theirs: {t:?}");
+}
+
+#[test]
+fn a_line_nobody_answered_times_nothing() {
+    // ⭐ Goose review, and the original version of this test asserted almost
+    // nothing: it read the row count and whether a character spoke, and called
+    // that "not counted as an exchange". Neither is a counter. `recorded` is how
+    // many rows reached the store — by design it grows for a line nobody
+    // answered, because the user did say it.
+    //
+    // So the assertion that matters was missing entirely: the character's round
+    // counter must not move. That counter is what a reading is built from, and a
+    // line nobody answered is not something that happened to them.
+    let f = fixture();
+    write_world(&f);
+    let (recorded, out) = play(&f, "one\ntwo\n/quit\n", usize::MAX);
+    assert_eq!(recorded, 2, "both lines should be on disk: {out}");
+
+    assert_eq!(
+        role_world_count(&f),
+        None,
+        "two unanswered lines advanced the character's round counter: {out}"
+    );
+}
+
+#[test]
+fn the_silence_fallback_times_nothing_either() {
+    // ⭐ The silence line is the system reporting that the model produced no
+    // text. It is shown to the user so the turn does not look like a hang, and
+    // it is not the character speaking — so it must not reach the transcript,
+    // and it must not advance the counter a reading is built from.
+    //
+    // ⭐ Added because a mutation that advanced the counter on this path passed
+    // every other test in this file. "Nothing was recorded" is not the same
+    // claim as "nothing was counted", and only one of them was asserted.
+    let f = fixture();
+    write_world(&f);
+    let (recorded, out) = play_with(
+        &f,
+        "hello?\n/quit\n",
+        ToolHungryChatModel {
+            metadata: ChatModelMetadata {
+                provider: "tool-hungry".to_owned(),
+                model: "silent".to_owned(),
+            },
+            calls: AtomicUsize::new(0),
+            // every round spends the tool budget and says nothing, twice over
+            tool_rounds: 99,
+            silent_rounds: 99,
+        },
+    );
+
+    assert!(
+        out.contains("沉思良久"),
+        "the fallback line should have been shown: {out}"
+    );
+    assert_eq!(recorded, 1, "only the user's line should be on disk: {out}");
+    assert_eq!(
+        role_world_count(&f),
+        None,
+        "a fallback line advanced the character's round counter: {out}"
+    );
 }

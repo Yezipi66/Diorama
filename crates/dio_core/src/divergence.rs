@@ -818,6 +818,7 @@ mod tests {
                 core_principles: Vec::new(),
                 role_anchors: Vec::new(),
                 long_term_goals: Vec::new(),
+                gender: crate::character_card::Gender::Unspecified,
             },
             cold_start: None,
             adaptive_interface: Default::default(),
