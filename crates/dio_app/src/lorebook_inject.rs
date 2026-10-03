@@ -50,6 +50,14 @@ use std::path::Path;
 /// ⭐ The only argument is the window, deliberately. A character id would turn
 /// this into a per-character rule, and the lorebook is not per character.
 #[must_use]
+/// Whether there is a past worth answering.
+///
+/// ⭐ The caller is responsible for handing over a *past*. The window the chat
+/// loop reads from the store includes the line it just persisted, so the loop
+/// strips that turn before asking — see `said_turn_id` in `chat.rs`. Deciding
+/// it here instead would have meant this function second-guessing a window it
+/// does not know the provenance of, and every attempt to guess cost an
+/// injection test.
 pub fn history_is_empty(history: &WindowedHistory) -> bool {
     history.turns.is_empty()
 }

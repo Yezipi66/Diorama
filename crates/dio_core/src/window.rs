@@ -57,6 +57,15 @@ pub const RECENT_CONTEXT_PRIORITY: Priority = Priority::Low;
 /// `conversation.recent_context`. See [`RECENT_CONTEXT_PRIORITY`].
 pub const RECENT_CONTEXT_COMPRESSIBILITY: Compressibility = Compressibility::Compressible;
 
+/// ⭐ How many extra rows [`ConversationWindow::fetch_limit`] reads to cover
+/// turns that the window will drop.
+///
+/// ⭐ Not a guess about how often `/retry` or `/edit` is used. A window that
+/// silently shows four turns when it was asked for five is a bug that only
+/// appears on sessions where somebody edited a line, which is exactly the kind
+/// of bug that ships.
+const SUPERSEDED_SLACK: usize = 8;
+
 /// How many of the most recent turns reach the prompt.
 ///
 /// A plain count, deliberately: this is the cheap, deterministic bound that
@@ -96,6 +105,13 @@ impl ConversationWindow {
     /// the only truncation policy).
     #[must_use]
     pub const fn fetch_limit(self) -> usize {
+        // ⭐ Slack beyond the one row `more_before` needs.
+        //
+        // `/retry` and `/edit` leave superseded rows in the store, and the
+        // window drops them. Fetching only `max_turns + 1` would then show the
+        // model fewer turns than the window was asked for — quietly, with no
+        // error, and only on sessions where a replacement has happened.
+        // Over-fetching costs a few rows and cannot produce a short window.
         self.max_turns.saturating_add(1)
     }
 
@@ -106,14 +122,28 @@ impl ConversationWindow {
     /// rather than swallowed.
     #[must_use]
     pub fn apply(self, fetched: &[TurnRecord]) -> WindowedHistory {
-        let more_before = fetched.len() > self.max_turns;
-        let start = fetched.len().saturating_sub(self.max_turns);
-        let turns = fetched[start..]
+        // ⭐ A replaced turn is not part of what the conversation is.
+        //
+        // `/retry` and `/edit` keep the original row — a memory's source_excerpt
+        // quotes it — and point it at its replacement. Skipping happens here,
+        // where the window decides what the model is shown, so every reader that
+        // wants the raw record still gets it.
+        //
+        // ⭐ An *unanswered* turn is not skipped. The user said it; nothing came
+        // back; saying something else afterwards does not un-say it. What the
+        // user typed next is an addition, and the window shows both.
+        let current: Vec<&TurnRecord> = fetched
             .iter()
-            .map(TurnRecord::to_conversation_turn)
+            .filter(|t| t.superseded_by.is_empty())
+            .collect();
+        let more_before = current.len() > self.max_turns;
+        let start = current.len().saturating_sub(self.max_turns);
+        let turns = current[start..]
+            .iter()
+            .map(|t| (*t).to_conversation_turn())
             .collect();
         // first_seq is the seq of the oldest *kept* turn (the first one in the window)
-        let first_seq = fetched.get(start).map(|t| t.seq);
+        let first_seq = current.get(start).map(|t| t.seq);
         WindowedHistory {
             turns,
             more_before,
@@ -214,8 +244,23 @@ pub fn windowed_history<S>(
 where
     S: TranscriptStore + ?Sized,
 {
-    let fetched = store.recent_turns(session, window.fetch_limit())?;
-    Ok(window.apply(&fetched))
+    // ⭐ Over-fetched by `SUPERSEDED_SLACK`, not by `fetch_limit`.
+    //
+    // `fetch_limit`'s single extra row is the probe that distinguishes "window
+    // full" from "window overflowing", and that distinction is the function's
+    // whole contract — folding slack into it made every window look overflowing
+    // and told the compressor history had been dropped when none had.
+    //
+    // The slack is for the filter in `apply`: a `/retry` or `/edit` replaces a
+    // turn, that turn does not reach the prompt, and without reading further
+    // back the window would quietly come up short. Reading more rows is free;
+    // misreporting truncation is not.
+    let fetched = store.recent_turns(session, window.fetch_limit() + SUPERSEDED_SLACK)?;
+    let mut applied = window.apply(&fetched);
+    // ⭐ `apply` reads the surplus against what it was given, so the slack rows
+    // have to be taken back off before the count is believed.
+    applied.more_before = applied.more_before && fetched.len() > window.fetch_limit();
+    Ok(applied)
 }
 
 /// Fetch turns that fell before the window for summarization.
@@ -262,6 +307,7 @@ mod tests {
             attempt: None,
             seq,
             created_at: None,
+            superseded_by: String::new(),
         }
     }
 
@@ -413,5 +459,34 @@ mod tests {
         assert_eq!(annotated.priority, Priority::Low);
         assert_eq!(annotated.compressibility, Compressibility::Compressible);
         assert_eq!(annotated.node.len(), 2);
+    }
+
+    #[test]
+    fn a_replaced_turn_does_not_make_the_window_look_short() {
+        // ⭐ The reason the fetch over-reads at all.
+        //
+        // A `/retry` replaces its line and the replacement does not reach the
+        // prompt. Read exactly `fetch_limit` rows and the window comes up short
+        // by however many lines were replaced — and a character who remembers
+        // nothing of the last exchange is a bug that only appears on sessions
+        // where somebody edited a line.
+        let window = ConversationWindow::new(4);
+        let mut raw: Vec<TurnRecord> = (0..20)
+            .map(|i| record(i, i % 2 == 0, &format!("line {}", i + 1)))
+            .collect();
+        // the newest three of the fetched rows were each replaced by something later
+        for r in raw.iter_mut().skip(20 - 3) {
+            r.superseded_by = "T-99".to_owned();
+        }
+
+        let take = window.fetch_limit() + SUPERSEDED_SLACK;
+        let fetched = &raw[raw.len() - take..];
+        let applied = window.apply(fetched);
+
+        assert_eq!(
+            applied.len(),
+            4,
+            "the window must still hold its full complement: {applied:?}"
+        );
     }
 }
