@@ -105,6 +105,7 @@ pub mod state_llm;
 pub mod state_llm_http;
 pub mod store;
 pub mod tool_call;
+pub mod unanswered;
 pub mod voice;
 
 pub use cards::{CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
