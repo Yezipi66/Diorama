@@ -574,16 +574,6 @@ CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
 /// string for the second case would make "no payload" and "an empty injection"
 /// indistinguishable — and the second is not a thing worth distinguishing from
 /// the first.
-const SCHEMA_V18: &str = "\
-CREATE TABLE lore_replay_flags (
-    session    TEXT NOT NULL,
-    character  TEXT NOT NULL,
-    armed_at   INTEGER NOT NULL,
-    payload    TEXT,
-    PRIMARY KEY (session, character)
-) STRICT;
-";
-
 /// v17: role-world — a character's own understanding of the world's rules.
 ///
 /// ⭐ Keyed `(session, character)`, the same key as `character_states`, and
@@ -616,6 +606,140 @@ CREATE TABLE role_worlds (
 /// stamped only after every stage succeeds, so an interrupted migration leaves
 /// the database at its previous version rather than half-upgraded. Any other
 /// version is unsupported (no downgrade/legacy support, D4).
+/// The v18 stage, applied idempotently.
+///
+/// ⭐ Every object is guarded on its own. A guard on the stage as a whole would
+/// be simpler and wrong: a database can be missing the column while already
+/// having the table, which is what a restored export plus a partial rollback
+/// looks like.
+///
+/// ⭐ `pragma_table_info` rather than catching the error. A migration that
+/// swallows `duplicate column name` also swallows a *different* `duplicate
+/// column name` — one that means the table is not the table this stage
+/// expects — and turns a loud failure into a schema that is quietly wrong.
+fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "lore_replay_flags")? {
+        tx.execute_batch(
+            "CREATE TABLE lore_replay_flags (
+                 session    TEXT NOT NULL,
+                 character  TEXT NOT NULL,
+                 armed_at   INTEGER NOT NULL,
+                 payload    TEXT,
+                 PRIMARY KEY (session, character)
+             ) STRICT",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    // ⭐ A turn that was replaced, by /retry or /edit, points at its
+    // replacement. The old row stays: a transcript that can be rewritten is
+    // not evidence, and a memory's source_excerpt quotes these bodies — so the
+    // text the user first typed is still readable, it simply is not what the
+    // conversation is made of.
+    //
+    // `NOT NULL DEFAULT ''` keeps the read side free of NULL checks, which is
+    // why `NewTurn` has no such field: a turn nobody replaced is not a case.
+    // ⭐ Guarded on the table as well as the column: a v7 database has no
+    // `turns` yet, and asking a table that does not exist what columns it has
+    // is a query error, not an answer of "no such column".
+    //
+    // Skipping is correct rather than a papering-over. `turns` is created by a
+    // later stage, and a fresh row is already `''` because that is the column's
+    // default — a turn that has never been replaced cannot be marked as one.
+    if table_exists(tx, "turns")? && !column_exists(tx, "turns", "superseded_by")? {
+        tx.execute_batch("ALTER TABLE turns ADD COLUMN superseded_by TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    // ⭐ The last user line that nobody answered.
+    //
+    // `/retry` and `/edit` act on this and nothing else — they change what the
+    // user said before the reply landed, not any sentence in the story. One row
+    // per session, cleared the moment a character answers, so it cannot outlive
+    // the reply it was waiting for.
+    if !table_exists(tx, "unanswered_user_turns")? {
+        tx.execute_batch(
+            "CREATE TABLE unanswered_user_turns (
+                 session    TEXT NOT NULL PRIMARY KEY,
+                 turn_id    TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT ''
+             ) STRICT",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// ⭐ Whether v18's objects are all present, read without taking a write lock.
+///
+/// ⭐ The connection, not a `Transaction`: this is the check that decides
+/// whether to *skip* the write transaction, so it must be answerable while
+/// another connection holds the write lock. Asking through a transaction would
+/// mean starting one, which is the thing being avoided.
+///
+/// ⭐ `turns` is checked for the column rather than the table. A v7 database
+/// has no `turns` at all and does not need the column, so its absence is not a
+/// missing object — and `pragma_table_info` on a table that does not exist
+/// returns no rows, which reads the same as "the column is missing". The two
+/// cases are told apart by whether the table is there at all.
+fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+             AND name IN ('lore_replay_flags', 'unanswered_user_turns')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if n < 2 {
+        return Ok(false);
+    }
+    let has_turns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_turns == 0 {
+        return Ok(true);
+    }
+    let col: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'superseded_by'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(col > 0)
+}
+
+fn table_exists(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<bool, StoreError> {
+    let n: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n > 0)
+}
+
+fn column_exists(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> Result<bool, StoreError> {
+    let n: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            [table, column],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n > 0)
+}
+
 pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     let current: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -627,9 +751,38 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     // the upgrade path the day `SCHEMA_VERSION` becomes 7. The v5 -> v6 bump is
     // the third consecutive proof: the constant moved and four lines were
     // appended, and no arm here was touched.
+    // ⭐ There is no `v == SCHEMA_VERSION => Ok(())` short-circuit here, and
+    // there was never supposed to be one.
+    //
+    // The version number says how far a migration ran. It does not say the
+    // database has every object that version introduces: a build can ship
+    // objects into an already-published version block, an export can be
+    // restored with the number intact and a table missing, and a fixture can
+    // rewind the number while the objects stay. Every one of those databases
+    // reports "already v18", gets skipped, and then fails at the first query
+    // that touches what it never got.
+    //
+    // ⭐ The stages are individually guarded and cumulative, so running them on
+    // an up-to-date database costs three `pragma` lookups and changes nothing.
+    // That is the trade: an open that is marginally slower, or a file that does
+    // not open at all.
     match current {
-        v if v == SCHEMA_VERSION => Ok(()),
-        v if (0..SCHEMA_VERSION).contains(&v) => {
+        // ⭐ Read-only fast path, and it is a correctness requirement rather than
+        // a speed one.
+        //
+        // The version being current says nothing about the objects, so this arm
+        // cannot simply be "already v18, done" — but it can check that v18's
+        // objects are all present, which is a read that takes no write lock.
+        //
+        // ⭐ Without it, every `open` on an up-to-date database begins a write
+        // transaction. Writers contend on it, and a caller that already holds
+        // the write lock — `BEGIN IMMEDIATE` from another connection, which is
+        // exactly how the SQLite pool serializes writers — deadlocks against
+        // its own reader. That surfaced as `database is locked` on open rather
+        // than on the write that was blocked in the first place, which points
+        // at the wrong line entirely.
+        v if v == SCHEMA_VERSION && v18_objects_present(conn)? => Ok(()),
+        v if (0..SCHEMA_VERSION).contains(&v) || v == SCHEMA_VERSION => {
             let tx = conn
                 .transaction()
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -638,8 +791,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
             match inner {
-                v if v == SCHEMA_VERSION => {}
-                inner if (0..SCHEMA_VERSION).contains(&inner) => {
+                inner if (0..=SCHEMA_VERSION).contains(&inner) => {
                     // Cumulative: each stage runs iff the database predates it.
                     // Adding a v7 later means appending one block here, not
                     // editing the arms above.
@@ -711,10 +863,15 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                         tx.execute_batch(SCHEMA_V17)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
-                    if inner < 18 {
-                        tx.execute_batch(SCHEMA_V18)
-                            .map_err(|e| StoreError::Migration(e.to_string()))?;
-                    }
+                    // ⭐ Not `if inner < 18`. Every earlier stage is skipped when
+                    // the database is newer than they are, and that is correct —
+                    // they would re-create what is already there. This one is
+                    // different: it is guarded per object rather than per
+                    // version, so running it on a current database is a handful
+                    // of lookups that finds nothing to do.
+                    //
+                    // ⭐ Skipping it at version 18 is what made the file not open.
+                    apply_v18(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
