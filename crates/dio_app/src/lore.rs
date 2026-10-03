@@ -143,8 +143,28 @@ impl LoreArgs {
                 "--session" => {
                     session = crate::value_after(rest, i, "--session")?;
                 }
-                "--character" => {
+                // ⭐ Only `replay` has a character. `lore set --character ID`
+                // used to be accepted and silently ignored while still
+                // rewriting the *global* canon — which reads as "that
+                // character's world was set" and is not. Flags that do not
+                // apply to the chosen subcommand are refused rather than
+                // dropped, because a silently ignored flag is worse than a
+                // loud one: it leaves the user believing something happened.
+                // ⭐ Only `replay` has a character. `lore set --character ID`
+                // used to be accepted and silently ignored while still
+                // rewriting the *global* canon — which reads as "that
+                // character's world was set" and is not. A flag that does not
+                // apply to the chosen subcommand is refused rather than
+                // dropped, because a silently ignored flag is worse than a
+                // loud one: it leaves the user believing something happened.
+                "--character" if action == LoreAction::Replay => {
                     character = Some(crate::value_after(rest, i, "--character")?);
+                }
+                "--character" => {
+                    return Err(AppError::Usage(
+                        "--character 只对 lore replay 有意义（它决定哪一角色下一轮重新读）"
+                            .to_owned(),
+                    ));
                 }
                 "--store" => {
                     store_path = Some(crate::value_after(rest, i, "--store")?);
