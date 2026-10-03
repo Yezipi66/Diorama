@@ -111,6 +111,51 @@ pub struct CharacterCore {
     /// and the error names a line and column in a file that is perfectly valid.
     #[serde(default)]
     pub long_term_goals: Vec<String>,
+    /// ⭐ Grammatical gender, for the rare places the system itself has to
+    /// write about a character outside of dialogue.
+    ///
+    /// Declared rather than inferred. Inferring gender from a name or from
+    /// prose gets it wrong for exactly the characters an author cared enough to
+    /// write, and a wrong guess in a system-authored line is not recoverable by
+    /// the model the way an in-fiction one is.
+    ///
+    /// Default is `Unspecified`, which renders neutral wording rather than
+    /// picking one. An author who never fills this in gets `TA`, not a guess.
+    #[serde(default)]
+    pub gender: Gender,
+}
+
+/// ⭐ Grammatical gender of a character.
+///
+/// ⛔ Not identity, and not a claim about the author. It exists because
+/// Chinese third-person pronouns are grammatically required and the system
+/// writes at least one line about a character itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Gender {
+    /// No gender given. Renders neutral third-person wording.
+    #[default]
+    Unspecified,
+    Female,
+    Male,
+    /// ⭐ Rendered as `TA` rather than guessed. A card that states this is
+    /// stating that no pronoun fits, which is different from not answering.
+    Neutral,
+}
+
+impl Gender {
+    /// The third-person subject pronoun to use when the system writes *about*
+    /// this character rather than as them.
+    ///
+    /// ⭐ Only for system-authored lines. Dialogue the character speaks may use
+    /// whatever the character uses — that is their line, not ours.
+    pub fn subject(self) -> &'static str {
+        match self {
+            Gender::Female => "她",
+            Gender::Male => "他",
+            Gender::Neutral | Gender::Unspecified => "TA",
+        }
+    }
 }
 
 /// Cold Start — authoring-time relationship/scene initialization material.

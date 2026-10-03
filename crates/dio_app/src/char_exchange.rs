@@ -307,6 +307,14 @@ pub struct PortableCore {
     /// Long-term goal tendencies.
     #[serde(default)]
     pub long_term_goals: Vec<String>,
+    /// ⭐ Carried, not dropped.
+    ///
+    /// This struct is a reduced copy of [`CharacterCore`] for callers that
+    /// should not hold a whole card. Gender is small and the system writes one
+    /// line per silent turn using it, so leaving it here would mean an exported
+    /// character silently loses the one field the system itself needs.
+    #[serde(default)]
+    pub gender: dio_core::character_card::Gender,
 }
 
 impl Default for PortableCore {
@@ -321,6 +329,7 @@ impl Default for PortableCore {
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
+            gender: dio_core::character_card::Gender::Unspecified,
         }
     }
 }
@@ -337,6 +346,7 @@ impl PortableCard {
                 core_principles: card.core.core_principles.clone(),
                 role_anchors: card.core.role_anchors.clone(),
                 long_term_goals: card.core.long_term_goals.clone(),
+                gender: card.core.gender,
             },
             cold_start: card.cold_start.clone(),
             adaptive_interface: card.adaptive_interface.clone(),
@@ -357,6 +367,10 @@ impl PortableCard {
                 core_principles: self.core.core_principles,
                 role_anchors: self.core.role_anchors,
                 long_term_goals: self.core.long_term_goals,
+                // ⭐ Moved, not defaulted: this is the same character on the
+                // other side of an exchange, and dropping the field here would
+                // silently reset them to neutral.
+                gender: self.core.gender,
             },
             cold_start: self.cold_start,
             adaptive_interface: self.adaptive_interface,
