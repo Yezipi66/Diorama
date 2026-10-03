@@ -317,6 +317,42 @@ pub const STUB_PROVIDER: &str = "stub";
 /// endpoints running the same weights. It is the one part of an endpoint that is
 /// safe to print: credentials live behind `Endpoint::expose_key`, which is
 /// crate-private to `dio_llm`, so no key can reach this string.
+/// ⭐ The second chance, as an instruction the model can obey.
+///
+/// Says what is expected, not why the earlier rounds were dropped: a model told
+/// "you have already used your tool budget" starts apologising for the budget,
+/// and a model told why the turn was re-asked tends to repeat itself.
+/// ⭐ The line printed when a character was asked twice and said nothing.
+///
+/// Deliberately outside the model's voice: it is the system telling the user
+/// what happened, not the character performing silence. A character who
+/// "decides not to speak" is in-fiction; a model that spent its tool budget and
+/// produced no text is a fact about the machinery, and dressing it as the
+/// former would let the story explain away a failure.
+///
+/// ⭐ The pronoun comes from the card, never from the name. See [`Gender`].
+pub fn forced_silence_line(core: &dio_core::character_card::CharacterCore) -> String {
+    format!("（{}沉思良久，没接上话）", core.gender.subject())
+}
+const MUST_SPEAK_NOW: &str = "现在轮到你说话。直接输出这一轮你要说的内容，不要再调用任何工具。";
+
+/// What the terminal is told about which backend answered.
+///
+/// Was a constant, and could not stay one. It previously said that no networked
+/// chat backend existed, which was true and is no longer; but the fix is not to
+/// swap in a `cfg!`, because a `cfg!` describes **the build** and the honest
+/// answer is **the backend**. Those come apart exactly when it matters — a
+/// misconfigured `llm-http` build that fell back, a stub deliberately left in
+/// place — and a header that is wrong only in the interesting cases is worse
+/// than no header.
+///
+/// So this reads [`ChatModelMetadata`] off the object that is about to be asked.
+/// The label cannot drift from the answerer, because it is derived from it.
+///
+/// The base URL is included because a model name alone does not distinguish two
+/// endpoints running the same weights. It is the one part of an endpoint that is
+/// safe to print: credentials live behind `Endpoint::expose_key`, which is
+/// crate-private to `dio_llm`, so no key can reach this string.
 pub fn backend_note(metadata: &ChatModelMetadata, base_url: &str) -> String {
     if metadata.provider == STUB_PROVIDER {
         return format!(
@@ -1953,6 +1989,84 @@ where
         // does. A manual turn that reaches the store but not the counters reads
         // perfectly and times nothing — that character would never form a
         // reading, and nothing would throw.
+        // ⭐ /edit <text> — change the line nothing answered.
+        //
+        // ⭐ Only the unanswered line. Not `edit turn 3`: that reaches back past
+        // replies that already landed, and a transcript that can be rewritten is
+        // not evidence. This is "change what I said before the reply arrived".
+        //
+        // ⭐ The original row stays, marked as replaced. A memory's
+        // `source_excerpt` quotes it, and the window is the only thing that
+        // stops showing it — so the conversation changes without the record
+        // lying about what was typed.
+        if said.starts_with("/edit") {
+            let rest = said.strip_prefix("/edit").unwrap_or_default().trim();
+            if rest.is_empty() {
+                writeln!(out, "用法: /edit <改写后的内容>").map_err(io_failed)?;
+                writeln!(out, "只能改写最近一句没有收到回复的话。").map_err(io_failed)?;
+                continue;
+            }
+            let Some(previous) = crate::unanswered::current(&repo, &resolved.session) else {
+                writeln!(out, "没有待改写的话 —— 上一次发言已经收到回复。").map_err(io_failed)?;
+                continue;
+            };
+            // ⭐ Appending rather than rewriting: the new line is a new fact, and
+            // the old one becomes history the window no longer shows.
+            let replacement = NewTurn::new(
+                resolved.session.clone(),
+                args.user.clone(),
+                SourceType::UserMessage,
+                rest,
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+            let new_id = repo
+                .append_turn(replacement)
+                .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+            repo.supersede_turn(&previous, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot replace what you said: {e}")))?;
+            repo.remember_unanswered_user_turn(&resolved.session, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
+            recorded += 1;
+            writeln!(out, "已改写。").map_err(io_failed)?;
+            continue;
+        }
+
+        // ⭐ /retry [text] — send the unanswered line again.
+        //
+        // ⭐ ① and ③ are the same move: both name the unanswered line and put
+        // something in its place. With no argument the replacement is the line
+        // itself, which is why retrying reads in the window as one line and not
+        // as two — the first is marked replaced, and the window drops it.
+        if said == "/retry" || said.starts_with("/retry ") {
+            let Some(previous) = crate::unanswered::current(&repo, &resolved.session) else {
+                writeln!(out, "没有待重试的话 —— 上一次发言已经收到回复。").map_err(io_failed)?;
+                continue;
+            };
+            let body = said.strip_prefix("/retry").unwrap_or_default().trim();
+            let retry = NewTurn::new(
+                resolved.session.clone(),
+                args.user.clone(),
+                SourceType::UserMessage,
+                if body.is_empty() {
+                    repo.turn(&previous)
+                        .map_err(|e| AppError::Memory(format!("cannot read what you said: {e}")))?
+                        .body
+                } else {
+                    body.to_owned()
+                },
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+            let new_id = repo
+                .append_turn(retry)
+                .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+            repo.supersede_turn(&previous, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot replace what you said: {e}")))?;
+            repo.remember_unanswered_user_turn(&resolved.session, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
+            recorded += 1;
+            continue;
+        }
+
         // ⭐ /lore <character-id> [@file | text] — put one character back on
         // the world for exactly one turn.
         //
@@ -2290,6 +2404,37 @@ where
             .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?,
         );
 
+        // ⭐ The user's line is written here, before the model is called, not
+        // after it answers.
+        //
+        // It used to be written after, so a turn the model answered with
+        // nothing — HTTP 200, no text, which a refusal or an empty completion
+        // both look like — dropped the line as well. The Goose cross-process run
+        // lost two of seventy-five rounds exactly that way: the input was in the
+        // dump, so the product had it, and no UserMessage row existed, so it was
+        // gone before the store.
+        //
+        // Writing first does not charge a round. Rounds are counted below, from
+        // the characters who actually produced output; a stored line with no
+        // answer beside it is a fact about what was said, not an exchange.
+        //
+        // ⭐ `recorded` counts rows, not exchanges — it is what the user is
+        // told on exit ("2 turns recorded"), so it moves with the write. Whether
+        // the turn *counts* as a round is decided elsewhere, from the characters
+        // who produced output; conflating the two would report a failed round as
+        // a successful one.
+        let said_turn_id = repo
+            .append_turn(user_turn.take().expect("just built"))
+            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+        recorded += 1;
+        // ⭐ Named as the unanswered line until a character answers. `/retry`
+        // and `/edit` act on this, which is why it is recorded here rather than
+        // derived: the user looking at a failed turn is looking at *this* one,
+        // and a rule that guessed which line they meant would guess wrong the
+        // moment they said something else.
+        crate::unanswered::mark(&mut repo, &resolved.session, &said_turn_id)
+            .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
+
         // ⭐ Mentions that name nobody on stage are dropped here, so an
         // unresolvable `@` cannot force a bypass that leads nowhere.
         let initial_mentions = crate::director::resolvable_mentions(said, &known);
@@ -2498,7 +2643,34 @@ where
                 history
             };
 
-            let mut inputs = turn_inputs(&card, said, &history)?;
+            // ⭐ The window the model is shown must not contain the line this
+            // turn is answering.
+            //
+            // ⭐ The user's words are written before the model is called, so a
+            // turn that never completes still leaves a record — and the window
+            // read from the store therefore includes them. Without removing
+            // that line here it reaches the prompt twice: once as
+            // `conversation.recent_context` and again as
+            // `user.current_user_input`, and the second copy is the one the
+            // module contract says "is not marked as the thing being answered".
+            //
+            // ⭐ Built after the summary merge so it carries it. A summary of
+            // what came before the window is part of what the model is told,
+            // and dropping it here would have quietly capped the window at
+            // `max_turns` turns of the most recent conversation while the
+            // compressed remainder went unread.
+            //
+            // ⭐ By position, not by text: the window is read newest-last, a
+            // user line is written newest, and the perspective filter above
+            // passes user turns through untouched — so the last turn is the one
+            // just persisted. Matching on the body instead would drop an
+            // earlier identical line, which is exactly what `/retry` produces.
+            let past: WindowedHistory = WindowedHistory {
+                turns: history.turns[..history.turns.len().saturating_sub(1)].to_vec(),
+                ..history.clone()
+            };
+
+            let mut inputs = turn_inputs(&card, said, &past)?;
             // ⭐ The world's rules, on the first turn of the session and never
             // again. After this the sliding window carries them out on its own,
             // so nothing here — or anywhere else — has to keep them pinned.
@@ -2521,9 +2693,26 @@ where
                     eprintln!("⚠ 读取设定重播标记失败：{e}");
                     None
                 });
+            // ⭐ The world is told to the model once, on the opening turn, and
+            // after that it is left to the sliding window.
+            //
+            // ⭐ The window read above is the store, and the store now holds the
+            // line this turn is about to answer: the user's words are written
+            // before the model is called, so that a turn the model never
+            // completes still leaves a record. That makes a one-turn conversation
+            // indistinguishable from a one-turn history, and asking "is the
+            // window empty" here would answer "no" on the opening turn and stop
+            // the world being sent at all.
+            //
+            // ⭐ So the line in flight is removed before the question is asked.
+            // By position, not by text: the window is read newest-last, a user
+            // line is written newest, and the perspective filter above passes
+            // user turns through untouched — so the last turn is the one just
+            // persisted. Matching on the body instead would drop an earlier
+            // identical line, which is the very thing `--retry` produces.
             crate::lorebook_inject::inject_lorebook_for(
                 &mut inputs,
-                &history,
+                &past,
                 &path,
                 // ⭐ Passed through whole. `map(...unwrap_or_default())` would
                 // turn `Some(None)` and `Some(Some(""))` into the same value,
@@ -2721,6 +2910,15 @@ where
                 let mut iterations = 0usize;
                 let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
                 let mut final_reply: Option<dio_llm::ChatReply> = None;
+
+                // ⭐ Two flags for one problem: a model that spends the whole
+                // tool budget without ever speaking.
+                //
+                // `forced_speech` is the second chance. `forced_silence` records
+                // that the second chance was also taken and also produced nothing,
+                // which is what the writer needs in order to say so on screen.
+                let mut forced_speech = false;
+                let mut forced_silence = false;
                 // ⭐ The standard protocol's bookkeeping, carried across
                 // iterations of this one reply. A provider correlates a result
                 // with its call by `tool_call_id`, so the assistant turn that
@@ -2744,15 +2942,42 @@ where
                     } else {
                         render.rendered.clone()
                     };
+                    // ⭐ The second chance's instruction. Outside the tools
+                    // branch on purpose: a cast with no tools cannot spend a
+                    // budget on them, so this only ever fires where tools exist,
+                    // but putting it inside meant the shape of the fix depended
+                    // on a branch it does not belong to.
+                    let rendered = if forced_speech {
+                        let mut segments = rendered.segments.clone();
+                        segments.push(dio_core::render::RenderedSegment {
+                            label: "director.must_speak".into(),
+                            text: MUST_SPEAK_NOW.to_owned(),
+                            speaker: None,
+                        });
+                        dio_core::render::RenderedInput { segments }
+                    } else {
+                        rendered
+                    };
                     // ⭐ The tools ride as data on every iteration. Whether the
                     // provider can serve them is the backend's problem to
                     // discover and remember, not this loop's to guess; the text
                     // section above stays either way, so a provider that turns
                     // out not to support the field degrades to exactly the
                     // behaviour it has today instead of losing its tools.
-                    let request = ChatRequest::new(&rendered)
-                        .with_tools(crate::chat_tools::chat_tool_definitions())
-                        .with_tool_exchange(wire_calls.clone(), wire_results.clone());
+                    // ⭐ The second chance is offered with **no tools**. It asks
+                    // for a line, and handing over the tool list is how the
+                    // model spends another three iterations without speaking —
+                    // which is the exact thing being recovered from, and it makes
+                    // a runaway model cost more turns than the budget allows
+                    // rather than fewer.
+                    let request = if forced_speech {
+                        ChatRequest::new(&rendered)
+                            .with_tool_exchange(wire_calls.clone(), wire_results.clone())
+                    } else {
+                        ChatRequest::new(&rendered)
+                            .with_tools(crate::chat_tools::chat_tool_definitions())
+                            .with_tool_exchange(wire_calls.clone(), wire_results.clone())
+                    };
 
                     // ⭐ Dump each iteration's actual prompt (base + tool
                     // results + tools section), so --dump-chat observes the
@@ -2852,6 +3077,39 @@ where
                         // model that fails to reply: this round has no reply in
                         // it, so the loop waits for the next thing to say.
                         if cleaned.trim().is_empty() {
+                            // ⭐ The budget ran out on tool calls and the model
+                            // said nothing. Asking once more is not a retry of a
+                            // failure — it is the request "this round's text is
+                            // what you are for" being made enforceable, because
+                            // the loop's own instruction to answer is not.
+                            //
+                            // `final_reply = None` here would end the round with
+                            // no line in it: the user pressed enter, three model
+                            // calls ran, and the screen showed nothing at all.
+                            // That is not a degraded answer, it is a missing one,
+                            // and a user watching their own conversation go
+                            // silent cannot tell it from a crash.
+                            if !forced_speech && iterations < crate::tool_call::MAX_TOOL_ITERATIONS
+                            {
+                                // ⚠ Asked through the prompt, not as a tool
+                                // result: a tool result must carry the id of a
+                                // call the model made, and there is no call to
+                                // answer here. Inventing one would put a message
+                                // in the wire history about a tool nobody called.
+                                //
+                                // ⭐ The bound matters. Without it the second
+                                // chance is a fourth iteration, and a model that
+                                // never stops calling tools costs a turn more
+                                // than the budget allows — the runaway this
+                                // loop is capped against.
+                                forced_speech = true;
+                                continue;
+                            }
+                            // ⭐ Asked twice and still silent. The line is
+                            // written below rather than left off the screen, but
+                            // this is a failure, not a turn — see
+                            // `forced_silence` at the writer.
+                            forced_silence = true;
                             final_reply = None;
                         } else {
                             final_reply = Some(dio_llm::ChatReply::new(cleaned));
@@ -3142,12 +3400,10 @@ where
                                 director.remove_character(&action.character);
                             }
                         }
-                        if let Some(ut) = user_turn.take() {
-                            repo.append_turn(ut).map_err(|e| {
-                                AppError::Memory(format!("cannot record what you said: {e}"))
-                            })?;
-                            recorded += 1;
-                        }
+                        // ⭐ No write here. The user's line is written once,
+                        // before the model is called; this branch used to be
+                        // where that happened, and leaving it would write it
+                        // twice for a round where `timing=now` fired.
                     }
                     if characters.len() == 1 {
                         break;
@@ -3158,6 +3414,33 @@ where
 
                 match final_reply {
                     Some(r) => r,
+                    None if forced_silence => {
+                        // ⭐ Asked twice, still nothing. The user pressed enter and
+                        // is watching a conversation go quiet — a silent turn is
+                        // indistinguishable from a crash, so it says something.
+                        //
+                        // It does not count as a round: nobody produced output,
+                        // and a line that exists only to say "nothing happened"
+                        // is not the character answering. It is not written to
+                        // the transcript either, for the same reason — otherwise
+                        // the next reading would find the character quoting her
+                        // own silence.
+                        // ⭐ No `record_interaction_for` here. The silence line
+                        // is the system reporting that the model produced no
+                        // text; the character did not speak, so nothing happened
+                        // to them and the counter must not move. A character
+                        // whose reading is built from rounds would otherwise
+                        // form a conclusion out of the machinery failing.
+
+                        writeln!(out, "{}", forced_silence_line(&card.core)).map_err(io_failed)?;
+                        // ⭐ `break`, not `continue`. This is the end of the user's
+                        // turn: asking again would read the next line as if the
+                        // user had meant to add to a sentence the character never
+                        // spoke. The model had its second chance already; going
+                        // back for a third would be the loop retrying something
+                        // the user did not ask it to retry.
+                        break;
+                    }
                     None => {
                         // ⭐ Single-char mode: don't retry, get new user input
                         if characters.len() == 1 {
@@ -3177,14 +3460,6 @@ where
                 writeln!(out, "{}", reply.text).map_err(io_failed)?;
             } else {
                 writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
-            }
-
-            // ⭐ BUGFIX-UserTurn: 首个角色回复后，先追加用户输入再追加角色回复
-            // 保证顺序：问题在回答之前；且失败时不写
-            if let Some(ut) = user_turn.take() {
-                repo.append_turn(ut)
-                    .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
-                recorded += 1;
             }
 
             let character_turn = NewTurn::new(
@@ -3207,6 +3482,12 @@ where
                 .record_interaction_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance relation depth: {e}")))?;
             recorded += 1;
+            // ⭐ The line has been answered, so it is no longer the line a
+            // /retry or /edit would touch. Clearing here rather than only in the
+            // commands is what stops the marker naming a turn the conversation
+            // has already moved past.
+            crate::unanswered::clear(&mut repo, &resolved.session)
+                .map_err(|e| AppError::Memory(format!("cannot clear the retry marker: {e}")))?;
 
             // ⭐ timing=after_reply: the reply is accepted and on disk, so the
             // self-owned state change lands now. Applying it here (not before
