@@ -16,6 +16,14 @@ export interface CharacterCardData {
     core_principles: string[];
     role_anchors: string[];
     long_term_goals?: string[];
+    /**
+     * ⭐ Always present as a lowercase wire form (`"female"`, `"male"`,
+     * `"neutral"`, `"unspecified"`) — the backend has no
+     * `skip_serializing_if`, so a card that never set it still serialises as
+     * `"unspecified"`. Typed as optional only so a payload cached from before
+     * the field existed does not read as a type error.
+     */
+    gender?: "female" | "male" | "neutral" | "unspecified";
   };
   cold_start: any;
   adaptive_interface: any;
@@ -39,6 +47,15 @@ export interface CardFieldSpec {
   counterKey: string | null;
   read: (card: CharacterCardData) => string;
   write: (typed: string) => string;
+  /**
+   * ⭐ The accepted values, when the field has a closed vocabulary.
+   *
+   * A free-text box for a field the backend will refuse is a textbox that only
+   * exists to be wrong: the user types `femlae`, the save fails, and the field
+   * silently keeps whatever it had. With a list the invalid value cannot be
+   * expressed, so the error path is not needed at all.
+   */
+  choices?: { value: string; label: string }[];
 }
 
 /**
@@ -68,6 +85,24 @@ export const CARD_FIELDS: CardFieldSpec[] = [
     counterKey: null,
     read: (c) => c.core.species,
     write: (v) => v,
+  },
+  {
+    label: "性别",
+    path: "core.gender",
+    counterKey: null,
+    // ⭐ Only read by the silence line, and only when the model produced no
+    // text — so an unset value is a real state rather than a missing one, and
+    // the option is offered rather than defaulted. The labels say what each one
+    // means for the text that gets written, because "中性" and "未指定" are the
+    // same word in a dropdown and not the same thing.
+    read: (c) => c.core.gender ?? "unspecified",
+    write: (v) => v,
+    choices: [
+      { value: "unspecified", label: "未指定（用 TA）" },
+      { value: "female", label: "女（用 她）" },
+      { value: "male", label: "男（用 他）" },
+      { value: "neutral", label: "中性（用 TA）" },
+    ],
   },
   {
     label: "核心身份",
