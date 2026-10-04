@@ -1313,6 +1313,25 @@ where
                 }
             }
         }
+        // ⭐ A roster field added after this character was bound has nothing in
+        // its interior, and `initialize_evolved` above will not touch it — it
+        // refuses to write twice, which is what stops a restart from restoring
+        // the card over a character that has moved. So the comparison of that
+        // field would read `Undefined` for the rest of the story, and a counter
+        // reading `Undefined` is not a counter at zero, it is no counter.
+        //
+        // Filling only the empty fields is what makes this safe to run every
+        // round: a field that has a value keeps it.
+        let backfilled = kernel
+            .backfill_evolved(id, &current)
+            .map_err(|e| AppError::Turn(format!("cannot backfill the interior of {id}: {e}")))?;
+        if !backfilled.is_empty() {
+            if let Some(interior) = kernel.evolved_interior(id) {
+                if let Err(e) = repo.save_evolved_interior(&resolved.session, id, &interior) {
+                    eprintln!("⚠ 无法持久化 {id} 的补种字段: {e}");
+                }
+            }
+        }
         // ⭐ feat/llm-tools Phase 1: persist the bound state so the write
         // lane's perspective filter (visible_turns) has a position to filter
         // with. Without this row the filter fails open and every character
@@ -3222,19 +3241,20 @@ where
                         // never `now`: becoming somebody else does not interrupt
                         // a sentence.
                         if ok {
-                            let parsed = [
-                                dio_core::scope::EvolvedField::Personality,
-                                dio_core::scope::EvolvedField::Principles,
-                                dio_core::scope::EvolvedField::LongTermGoals,
-                            ]
-                            .into_iter()
-                            .find_map(|field| {
-                                crate::chat_tools::parse_self_evolved_marker(
-                                    &result,
-                                    &target_character,
-                                    field,
-                                )
-                            });
+                            // ⭐ The roster, not a list typed out here: the
+                            // fourth field would otherwise be silently
+                            // unwritable, which is the dead counter again —
+                            // a field the model can be asked about and can
+                            // never answer.
+                            let parsed = dio_core::scope::EvolvedField::ROSTER
+                                .into_iter()
+                                .find_map(|field| {
+                                    crate::chat_tools::parse_self_evolved_marker(
+                                        &result,
+                                        &target_character,
+                                        field,
+                                    )
+                                });
                             if let Some(action) = parsed {
                                 let ack = match action.field {
                                     dio_core::scope::EvolvedField::Personality => {
@@ -3245,6 +3265,9 @@ where
                                     }
                                     dio_core::scope::EvolvedField::LongTermGoals => {
                                         "（你记下了自己现在的长期目标）"
+                                    }
+                                    dio_core::scope::EvolvedField::RoleAnchors => {
+                                        "（你记下了自己现在扮演的角色）"
                                     }
                                 };
                                 answer!(

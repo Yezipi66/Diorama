@@ -527,6 +527,9 @@ impl SessionKernel {
     ) -> SessionResult<CharacterState> {
         let mut state = self.character_state(character)?;
         state.apply_card_identity(card);
+        // ⭐ A roster field added after this character was bound reads
+        // `Undefined` forever without a fill-in — see [`Self::backfill_evolved`],
+        // which the bind path calls because this one only has `&self`.
         Ok(state)
     }
 
@@ -553,6 +556,46 @@ impl SessionKernel {
         }
         binding.evolved = Some(evolved);
         Ok(true)
+    }
+
+    /// ⭐ Seed a field that a *later version* added to the roster, without
+    /// disturbing the fields that already have values.
+    ///
+    /// [`initialize_evolved`] writes once and refuses to write again, which is
+    /// what keeps a restart from restoring the card's values over a character
+    /// that has moved. That refusal has a consequence when the roster grows: a
+    /// character bound before the new field existed has an interior without it,
+    /// so every comparison of that field reads `Undefined` forever — the
+    /// counter is not stuck at zero, it is absent, and no amount of running the
+    /// story will ever produce a value for it.
+    ///
+    /// So the fill-in is per field rather than per interior: a field with
+    /// nothing in it takes the card's value, and a field that has something is
+    /// left alone. Re-running it is harmless, which is why it can sit on the
+    /// path that already runs rather than on a migration that cannot know what
+    /// the card said.
+    ///
+    /// Returns the fields it wrote.
+    pub fn backfill_evolved(
+        &mut self,
+        character: &CharacterId,
+        card: &crate::character_card::CharacterCard,
+    ) -> SessionResult<Vec<crate::scope::EvolvedField>> {
+        let binding = self.binding_mut(character)?;
+        let Some(evolved) = binding.evolved.as_mut() else {
+            // Never baselined. `initialize_evolved` owns that case and writes
+            // the whole roster; doing it here would answer a question this
+            // method was not asked.
+            return Ok(Vec::new());
+        };
+        let mut written = Vec::new();
+        for field in crate::scope::EvolvedField::ROSTER {
+            if evolved.get(field).is_empty() {
+                evolved.set(field, field.value_in_card(card));
+                written.push(field);
+            }
+        }
+        Ok(written)
     }
 
     /// Restore a stored interior over this binding, replacing whatever baseline

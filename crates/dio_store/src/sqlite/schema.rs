@@ -25,7 +25,7 @@ use super::StoreError;
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -533,6 +533,23 @@ ALTER TABLE character_states ADD COLUMN evolved_long_term_goals TEXT NOT NULL DE
 ///
 /// `recorded_at`/`reason` are kept rather than inferred, so an audit can say
 /// why a world's rules changed without a diff of the prose.
+/// v19 — 角色定位成为第四个可演化字段。
+///
+/// ⭐ 这一列修的是 Goose review 报出的第二个缺陷，而且**只修一半**。
+/// `role_anchors` 原来和 `core_identity` 一起每轮从卡重投影，于是
+/// 拿状态和卡比永远是同一个值，偏离计数器在数学上不可能触发。
+///
+/// 修复方式是**让角色定位有非卡的写入者**：第 1 轮由 `initialize_evolved`
+/// 从卡播种一次，之后由 State LLM 自己写，不再被卡覆盖。这样它才能真的
+/// 变化，变化也能被观察到。
+///
+/// ⚠ `core_identity` 故意不加列，也故意留在每轮重投影的名单里：那是作者写的
+/// 设定（职业、来历），故事不该改写它。它的偏离检查已改为 `Undefined`，
+/// 理由见 `divergence.rs` 的 `is_observed`。
+const SCHEMA_V19: &str = "\
+ALTER TABLE character_states ADD COLUMN evolved_role_anchors TEXT NOT NULL DEFAULT '';
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -617,6 +634,31 @@ CREATE TABLE role_worlds (
 /// swallows `duplicate column name` also swallows a *different* `duplicate
 /// column name` — one that means the table is not the table this stage
 /// expects — and turns a loud failure into a schema that is quietly wrong.
+/// v19 — one more evolvable column, guarded the way v18 is.
+///
+/// ⭐ Same reasoning as [`apply_v18`], and the reason it is a function rather
+/// than a version number: SQLite has no `ADD COLUMN IF NOT EXISTS`, so running
+/// this on a database that already has the column raises `duplicate column
+/// name`. That error is also what a genuinely wrong table raises, so it is
+/// checked against `pragma_table_info` instead of being swallowed.
+fn apply_v19(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "character_states")? {
+        return Ok(());
+    }
+    let has: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') WHERE name = ?1",
+            ["evolved_role_anchors"],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has == 0 {
+        tx.execute_batch(SCHEMA_V19)
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if !table_exists(tx, "lore_replay_flags")? {
         tx.execute_batch(
@@ -682,7 +724,50 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
 /// missing object — and `pragma_table_info` on a table that does not exist
 /// returns no rows, which reads the same as "the column is missing". The two
 /// cases are told apart by whether the table is there at all.
+/// Whether the objects v19 promises are already in place.
+///
+/// ⭐ The table is checked as well as the column, and for the reason v18's
+/// check is: `pragma_table_info` on an absent table returns no rows, which is
+/// the same answer as "the column is missing" and would send the migration
+/// after a table that is not there.
+fn v19_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'character_states'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_table == 0 {
+        return Ok(true);
+    }
+    let has_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') \
+             WHERE name = 'evolved_role_anchors'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_column > 0)
+}
+
 fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    // ⭐ v19's objects are checked here too, and the name is now a misnomer.
+    // The fast path means "everything the current version promises is
+    // already here"; a check that only knew about v18 would let a
+    // database stamped 19 open without the column v19 added, and the
+    // failure would surface as a query against a missing column much
+    // later rather than here.
+    if !v19_objects_present(conn)? {
+        return Ok(false);
+    }
+    // ⭐ v19's objects are checked here too, and the name is now a misnomer.
+    // The fast path says "everything the current version promises is already
+    // here"; a check that only knew about v18 would let a database stamped 19
+    // open without the column v19 added, and the failure would surface as a
+    // query against a missing column much later rather than here.
+
     let n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
@@ -872,6 +957,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     //
                     // ⭐ Skipping it at version 18 is what made the file not open.
                     apply_v18(&tx)?;
+                    apply_v19(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

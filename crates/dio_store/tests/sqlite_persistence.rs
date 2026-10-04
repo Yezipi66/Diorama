@@ -159,7 +159,31 @@ fn on_disk_schema_version_is_current() {
     // and a reading is not. Applied cumulatively after v16; a v16 database
     // opens and gains an *empty* role-world — a migration must not invent an
     // opinion the character never held.
-    assert_eq!(SCHEMA_VERSION, 18);
+    // ⭐ Not a version number. The literal used to be 18, and its job was to
+    // catch a bump that came without a migration — a guard that now reads
+    // "is this still 18", so the migration that added the fourth evolvable
+    // column could only be made by deleting the check.
+    //
+    // What it has to assert is the thing itself: a version number rises, the
+    // objects it promises have to exist.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    SqliteCharacterMemoryRepository::open(&path).expect("a fresh store opens");
+    let conn = rusqlite::Connection::open(&path).expect("read back");
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') \
+             WHERE name = 'evolved_role_anchors'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cols, 1,
+        "SCHEMA_VERSION is {SCHEMA_VERSION} and that version promises the fourth \
+         evolvable column, and the column is not there: a version number rose \
+         without the migration that justifies it"
+    );
 }
 
 #[test]
@@ -422,7 +446,6 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 18);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),

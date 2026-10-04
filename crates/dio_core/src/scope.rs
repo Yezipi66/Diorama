@@ -428,14 +428,27 @@ pub enum EvolvedField {
     Principles,
     /// `core.long_term_goals`.
     LongTermGoals,
+    /// `core.role_anchors` — the role this character plays in this story.
+    ///
+    /// Added after review, and it was the other half of a dead counter: it sat
+    /// in the divergence roster while being re-projected from the card on every
+    /// round, so state and baseline were the same value by construction.
+    ///
+    /// It belongs here and `core_identity` does not. Across the card corpus this
+    /// field names the part the character plays (`鬼差`, `画师`, `捕快`) and a
+    /// story can move a character out of it; `core_identity` carries the
+    /// office and its history (`京城的捕快，破案无数但得罪了权贵`), which the
+    /// author owns. So this one is the model's to write and the identity is not.
+    RoleAnchors,
 }
 
 impl EvolvedField {
     /// Every evolvable field, in card-field order.
-    pub const ROSTER: [EvolvedField; 3] = [
+    pub const ROSTER: [EvolvedField; 4] = [
         EvolvedField::Personality,
         EvolvedField::Principles,
         EvolvedField::LongTermGoals,
+        EvolvedField::RoleAnchors,
     ];
 
     /// The divergence counter's key for this field.
@@ -448,6 +461,7 @@ impl EvolvedField {
             EvolvedField::Personality => "core_personality",
             EvolvedField::Principles => "core_principles",
             EvolvedField::LongTermGoals => "long_term_goals",
+            EvolvedField::RoleAnchors => "role_anchors",
         }
     }
 
@@ -458,6 +472,7 @@ impl EvolvedField {
             EvolvedField::Personality => "core.core_personality",
             EvolvedField::Principles => "core.core_principles",
             EvolvedField::LongTermGoals => "core.long_term_goals",
+            EvolvedField::RoleAnchors => "core.role_anchors",
         }
     }
 
@@ -487,6 +502,7 @@ impl EvolvedField {
             EvolvedField::Personality => card.core.core_personality.clone(),
             EvolvedField::Principles => card.core.core_principles.clone(),
             EvolvedField::LongTermGoals => card.core.long_term_goals.clone(),
+            EvolvedField::RoleAnchors => card.core.role_anchors.clone(),
         }
     }
 
@@ -496,6 +512,7 @@ impl EvolvedField {
             EvolvedField::Personality => state.personality = values,
             EvolvedField::Principles => state.principles = values,
             EvolvedField::LongTermGoals => state.long_term_goals = values,
+            EvolvedField::RoleAnchors => state.role_anchors = values,
         }
     }
 
@@ -506,6 +523,7 @@ impl EvolvedField {
             EvolvedField::Personality => &state.personality,
             EvolvedField::Principles => &state.principles,
             EvolvedField::LongTermGoals => &state.long_term_goals,
+            EvolvedField::RoleAnchors => &state.role_anchors,
         }
     }
 }
@@ -547,7 +565,9 @@ impl CharacterState {
         self.core_identity = Some(card.core.core_identity.clone());
         self.personality = card.core.core_personality.clone();
         self.principles = card.core.core_principles.clone();
-        self.role_anchors = card.core.role_anchors.clone();
+        // ⭐ `role_anchors` used to be here, which made it a copy of the card
+        // and its divergence counter unable to fire. It is an
+        // [`EvolvedField`] now: seeded once, then written by the state model.
         self.long_term_goals = card.core.long_term_goals.clone();
     }
 
@@ -571,7 +591,9 @@ impl CharacterState {
         self.name = Some(card.core.name.clone());
         self.species = Some(card.core.species.clone());
         self.core_identity = Some(card.core.core_identity.clone());
-        self.role_anchors = card.core.role_anchors.clone();
+        // ⭐ `role_anchors` used to be here, which made it a copy of the card
+        // and its divergence counter unable to fire. It is an
+        // [`EvolvedField`] now: seeded once, then written by the state model.
     }
 
     /// A state with this card's identity and interior fields already projected.

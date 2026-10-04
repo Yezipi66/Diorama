@@ -156,7 +156,8 @@ fn a_diverging_character_below_the_threshold_submits_nothing() {
     }
 
     assert_eq!(queue.stats().unwrap().pending, 0, "the queue stays empty");
-    let counter = dio_core::divergence::DivergenceCounter::restore(&repo, &session());
+    let counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(counter.get(&painter(), "relationship_state"), 4);
 }
 
@@ -256,7 +257,8 @@ fn the_counter_is_cleared_after_the_trigger() {
         .unwrap();
     }
 
-    let counter = dio_core::divergence::DivergenceCounter::restore(&repo, &session());
+    let counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(
         counter.get(&painter(), "relationship_state"),
         0,
@@ -318,7 +320,8 @@ fn clearing_one_field_leaves_the_others_alone() {
     // Count an unrelated field up by hand — emotional_state has no runtime
     // writer, so the watcher can never produce it, which is exactly why the
     // clear must be field-scoped rather than character-scoped.
-    let mut counter = dio_core::divergence::DivergenceCounter::restore(&repo, &session());
+    let mut counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
     for _ in 0..5 {
         counter.observe(&painter(), "emotional_state", true);
     }
@@ -337,7 +340,8 @@ fn clearing_one_field_leaves_the_others_alone() {
         .unwrap();
     }
 
-    let after = dio_core::divergence::DivergenceCounter::restore(&repo, &session());
+    let after =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(after.get(&painter(), "relationship_state"), 0);
     assert_eq!(
         after.get(&painter(), "emotional_state"),
@@ -384,7 +388,8 @@ fn returning_to_the_baseline_resets_the_streak_before_the_threshold() {
     .unwrap();
     assert!(fired.is_empty());
 
-    let counter = dio_core::divergence::DivergenceCounter::restore(&repo, &session());
+    let counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(counter.get(&painter(), "relationship_state"), 0);
 
     // Two fresh divergent rounds start from one, not from three.
@@ -398,7 +403,8 @@ fn returning_to_the_baseline_resets_the_streak_before_the_threshold() {
         &mut w,
     )
     .unwrap();
-    let counter = dio_core::divergence::DivergenceCounter::restore(&repo, &session());
+    let counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(counter.get(&painter(), "relationship_state"), 1);
 }
 
@@ -428,7 +434,8 @@ fn a_card_without_a_baseline_is_never_counted() {
         assert!(fired.is_empty(), "no baseline means no divergence to count");
     }
     assert_eq!(queue.stats().unwrap().pending, 0);
-    let counter = dio_core::divergence::DivergenceCounter::restore(&repo, &session());
+    let counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(counter.get(&painter(), "relationship_state"), 0);
 }
 

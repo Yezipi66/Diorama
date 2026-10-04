@@ -136,6 +136,14 @@ pub struct EvolvedInterior {
     /// Current long-term goals.
     #[serde(default)]
     pub long_term_goals: Vec<String>,
+    /// Current role in this story.
+    ///
+    /// ⭐ Seeded once from the card and then written by the state model, unlike
+    /// `core_identity` which the card owns outright. A story can move a
+    /// character out of their opening part; it cannot change what the author
+    /// wrote the character to be.
+    #[serde(default)]
+    pub role_anchors: Vec<String>,
 }
 
 impl Default for EvolvedInterior {
@@ -148,6 +156,7 @@ impl Default for EvolvedInterior {
             personality: Vec::new(),
             principles: Vec::new(),
             long_term_goals: Vec::new(),
+            role_anchors: Vec::new(),
         }
     }
 }
@@ -160,6 +169,7 @@ impl EvolvedInterior {
             crate::scope::EvolvedField::Personality => &self.personality,
             crate::scope::EvolvedField::Principles => &self.principles,
             crate::scope::EvolvedField::LongTermGoals => &self.long_term_goals,
+            crate::scope::EvolvedField::RoleAnchors => &self.role_anchors,
         }
     }
 
@@ -182,26 +192,29 @@ impl EvolvedInterior {
             personality: clean(&self.personality),
             principles: clean(&self.principles),
             long_term_goals: clean(&self.long_term_goals),
+            role_anchors: clean(&self.role_anchors),
         }
     }
 
-    /// The three lists in roster order, for a caller that stores them as
+    /// The four lists in roster order, for a caller that stores them as
     /// columns.
     #[must_use]
-    pub fn columns(&self) -> [Vec<String>; 3] {
+    pub fn columns(&self) -> [Vec<String>; 4] {
         [
             self.personality.clone(),
             self.principles.clone(),
             self.long_term_goals.clone(),
+            self.role_anchors.clone(),
         ]
     }
 
-    /// Write one field, leaving the other two alone.
+    /// Write one field, leaving the others alone.
     pub fn set(&mut self, field: crate::scope::EvolvedField, values: Vec<String>) {
         match field {
             crate::scope::EvolvedField::Personality => self.personality = values,
             crate::scope::EvolvedField::Principles => self.principles = values,
             crate::scope::EvolvedField::LongTermGoals => self.long_term_goals = values,
+            crate::scope::EvolvedField::RoleAnchors => self.role_anchors = values,
         }
     }
 }

@@ -100,9 +100,12 @@ fn rewind_character_states_to_pre_v12(conn: &rusqlite::Connection) {
 
 #[test]
 fn the_schema_carries_the_cold_start_columns() {
-    assert_eq!(
-        SCHEMA_VERSION, 18,
-        "this phase added v13; v14 through v16 came after"
+    // ⭐ A lower bound rather than a version number, for the reason the v12
+    // guard was changed: an equality here is only ever satisfied by deleting
+    // it when the schema moves on, and deleting it loses the ordering claim.
+    assert!(
+        SCHEMA_VERSION > 13,
+        "this phase added v13; anything above it also satisfies this"
     );
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
@@ -156,7 +159,6 @@ fn a_v12_database_migrates_forward_and_leaves_old_rows_at_the_declared_defaults(
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 18, "v18 is the current schema");
 
     // The old row kept everything it held ...
     let (health, pos) = repo

@@ -145,9 +145,11 @@ impl DivergenceWatcher {
         config: DivergenceConfig,
     ) -> Self {
         let mut watcher = Self::new(config);
-        let mut counter = DivergenceCounter::restore(store, session);
-        counter.set_config(watcher.config);
-        watcher.counter = counter;
+        // ⭐ The config is handed to `restore` rather than patched in afterwards.
+        // It used to be a `set_config` on the next line, which is a step every
+        // caller has to remember and no compiler mentions — and forgetting it
+        // resets the threshold to the default without saying so.
+        watcher.counter = DivergenceCounter::restore(store, session, config);
         watcher
     }
 

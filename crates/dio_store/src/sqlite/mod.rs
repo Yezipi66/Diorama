@@ -511,12 +511,14 @@ impl SqliteCharacterMemoryRepository {
         let render = |values: &[String]| -> String { render_evolved_list(values) };
         conn.execute(
             "INSERT INTO character_states (session, character, evolved_personality, \
-             evolved_principles, evolved_long_term_goals, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             evolved_principles, evolved_long_term_goals, \
+             evolved_role_anchors, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
              ON CONFLICT(session, character) DO UPDATE SET \
                evolved_personality = excluded.evolved_personality, \
                evolved_principles = excluded.evolved_principles, \
                evolved_long_term_goals = excluded.evolved_long_term_goals, \
+               evolved_role_anchors = excluded.evolved_role_anchors, \
                updated_at = excluded.updated_at",
             params![
                 session.as_str(),
@@ -524,6 +526,7 @@ impl SqliteCharacterMemoryRepository {
                 render(&interior.personality),
                 render(&interior.principles),
                 render(&interior.long_term_goals),
+                render(&interior.role_anchors),
                 now.to_string(),
             ],
         )
@@ -545,16 +548,17 @@ impl SqliteCharacterMemoryRepository {
         character: &dio_core::session::CharacterId,
     ) -> Result<Option<EvolvedInterior>, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let row: Option<(String, String, String)> = conn
+        let row: Option<(String, String, String, String)> = conn
             .query_row(
-                "SELECT evolved_personality, evolved_principles, evolved_long_term_goals \
+                "SELECT evolved_personality, evolved_principles, evolved_long_term_goals, \
+                 evolved_role_anchors \
                  FROM character_states WHERE session = ?1 AND character = ?2",
                 params![session.as_str(), character.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let Some((personality, principles, goals)) = row else {
+        let Some((personality, principles, goals, anchors)) = row else {
             return Ok(None);
         };
         let split = |raw: String| -> Vec<String> {
@@ -564,7 +568,12 @@ impl SqliteCharacterMemoryRepository {
                 .map(str::to_string)
                 .collect()
         };
-        if personality.trim().is_empty() && principles.trim().is_empty() && goals.trim().is_empty()
+        // ⭐ Four columns, one verdict: a character whose only written value is
+        // its role has still been baselined, so the check counts all four.
+        if personality.trim().is_empty()
+            && principles.trim().is_empty()
+            && goals.trim().is_empty()
+            && anchors.trim().is_empty()
         {
             return Ok(None);
         }
@@ -572,6 +581,7 @@ impl SqliteCharacterMemoryRepository {
             personality: split(personality),
             principles: split(principles),
             long_term_goals: split(goals),
+            role_anchors: split(anchors),
         }))
     }
 
@@ -618,6 +628,7 @@ impl SqliteCharacterMemoryRepository {
         let (column, rendered) = match field {
             F::Personality => ("evolved_personality", render_evolved_list(values)),
             F::Principles => ("evolved_principles", render_evolved_list(values)),
+            F::RoleAnchors => ("evolved_role_anchors", render_evolved_list(values)),
             F::LongTermGoals => ("evolved_long_term_goals", render_evolved_list(values)),
         };
         // The column is chosen from a closed enum, never from caller text, so it
@@ -665,13 +676,14 @@ impl SqliteCharacterMemoryRepository {
         &self,
         session: &dio_core::session::SessionId,
         character: &dio_core::session::CharacterId,
-    ) -> Result<(String, String, String), StoreError> {
+    ) -> Result<(String, String, String, String), StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         conn.query_row(
-            "SELECT evolved_personality, evolved_principles, evolved_long_term_goals \
+            "SELECT evolved_personality, evolved_principles, evolved_long_term_goals, \
+             evolved_role_anchors \
              FROM character_states WHERE session = ?1 AND character = ?2",
             params![session.as_str(), character.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(|e| StoreError::Sqlite(e.to_string()))?

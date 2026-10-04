@@ -390,7 +390,15 @@ fn each_evolvable_field_fires_on_its_own_interval() {
         fields, expected,
         "every field that moved gets its own evaluation"
     );
-    assert_eq!(story.queue.stats().unwrap().pending, 3);
+    // ⭐ The roster's length rather than a literal. A fourth evolvable field
+    // has to come with a fourth job; a count written out here would have gone
+    // on asserting three while four were queued, which reads as a passing test
+    // about a field nobody was evaluating.
+    assert_eq!(
+        story.queue.stats().unwrap().pending,
+        EvolvedField::ROSTER.len(),
+        "one job per evolvable field, no more and no fewer"
+    );
 }
 
 /// And the value survives: a streak that a restart silently zeroed is not
@@ -519,8 +527,11 @@ fn the_stored_streak_and_the_live_streak_agree() {
     let live = story
         .watcher
         .streak(who, EvolvedField::Personality.as_key());
-    let stored =
-        dio_core::divergence::DivergenceCounter::restore(&story.repo, &SessionId::new("s1"));
+    let stored = dio_core::divergence::DivergenceCounter::restore(
+        &story.repo,
+        &SessionId::new("s1"),
+        Default::default(),
+    );
     assert_eq!(live, 4);
     assert_eq!(stored.get(who, EvolvedField::Personality.as_key()), live);
     drop(repo);

@@ -113,7 +113,6 @@ fn v9_to_v10_upgrade_preserves_data_and_adds_an_empty_table() {
     // Asserting 10 here would pass while silently skipping the v11 through v15
     // stages — which is the failure this line exists to make loud.
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 18, "v18 is the current schema");
     assert_eq!(table_count(&conn, "character_relationships"), 1);
     assert_eq!(
         table_count(&conn, "divergence_counters"),

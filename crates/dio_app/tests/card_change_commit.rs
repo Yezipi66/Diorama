@@ -85,6 +85,7 @@ fn baseline(repo: &SqliteCharacterMemoryRepository, character: &CharacterId) {
             personality: card().core.core_personality.clone(),
             principles: card().core.core_principles.clone(),
             long_term_goals: card().core.long_term_goals.clone(),
+            role_anchors: card().core.role_anchors.clone(),
         },
     )
     .unwrap();
@@ -154,7 +155,7 @@ fn a_manual_edit_rebases_the_state_and_clears_that_field_only() {
         "an untouched field keeps its own value"
     );
 
-    let after = DivergenceCounter::restore(&repo, &session());
+    let after = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(
         after.get(&painter(), EvolvedField::Personality.as_key()),
         0,
@@ -198,7 +199,7 @@ fn an_edit_to_a_field_with_no_state_copy_still_clears_its_streak() {
     })
     .unwrap();
 
-    let after = DivergenceCounter::restore(&repo, &session());
+    let after = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(
         after.get(&painter(), "core_identity"),
         0,
@@ -263,7 +264,7 @@ fn a_long_term_evaluation_rebases_and_clears_through_the_same_exit() {
         .unwrap()
         .unwrap();
     assert_eq!(interior.personality, vec!["健谈"]);
-    let after = DivergenceCounter::restore(&repo, &session());
+    let after = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(after.get(&painter(), EvolvedField::Personality.as_key()), 0);
 }
 
@@ -307,7 +308,7 @@ fn a_rollback_rebases_and_clears_through_the_same_exit() {
         vec!["寡言"],
         "a rollback re-bases exactly as an edit does"
     );
-    let after = DivergenceCounter::restore(&repo, &session());
+    let after = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(after.get(&painter(), EvolvedField::Personality.as_key()), 0);
 }
 
@@ -347,7 +348,7 @@ fn a_refused_claim_rebases_nothing() {
     });
     assert!(err.is_err(), "an undeclared field must be refused");
     assert_eq!(
-        DivergenceCounter::restore(&repo, &session())
+        DivergenceCounter::restore(&repo, &session(), Default::default())
             .get(&painter(), EvolvedField::Personality.as_key()),
         10,
         "a refused claim must not zero a live streak"

@@ -147,9 +147,14 @@ fn row_count(path: &std::path::Path, table: &str) -> i64 {
 
 #[test]
 fn the_schema_carries_a_card_version_table() {
-    assert_eq!(
-        SCHEMA_VERSION, 18,
-        "v12 is no longer the head; v13 through v16 all came after"
+    // ⭐ A lower bound, not a version number. The literal that stood here was
+    // 18, and its intent was "v12 is no longer the head" - which is a claim
+    // about ordering. Stating it as an equality means every later migration
+    // turns this into a failing assertion that has to be deleted, and deleting
+    // it is what happened. The ordering is the thing worth guarding.
+    assert!(
+        SCHEMA_VERSION > 12,
+        "v12 is no longer the head; anything above it also satisfies this"
     );
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
@@ -192,7 +197,6 @@ fn a_v11_database_migrates_forward_and_gains_an_empty_version_table() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .expect("user_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 18, "v18 is the current schema");
     assert_eq!(
         row_count(&db, "card_revisions"),
         0,

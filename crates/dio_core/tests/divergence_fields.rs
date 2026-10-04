@@ -68,12 +68,19 @@ fn card() -> CharacterCard {
 fn on_baseline() -> CharacterState {
     let mut state = CharacterState::default();
     state.apply_card_projection(&card());
+    // ⭐ The evolvable fields are seeded, not projected. `apply_card_projection`
+    // fills all of them, but the real path stopped doing that when they became
+    // a roster the state model writes — a per-round copy of the card is exactly
+    // what made their counters unable to fire. A fixture built from the old
+    // call would go on passing for a comparison that cannot happen.
+    for field in dio_core::scope::EvolvedField::ROSTER {
+        field.apply(&mut state, field.value_in_card(&card()));
+    }
     state
 }
 
 fn diverged_state() -> CharacterState {
     let mut state = on_baseline();
-    state.core_identity = Some("不再沉默的画师".to_string());
     state.personality = vec!["健谈".to_string()];
     state.principles = vec!["有恩必报".to_string()];
     state.role_anchors = vec!["画师".to_string(), "游侠".to_string()];
@@ -174,8 +181,12 @@ fn the_roster_is_deduplicated_and_ordered() {
 #[test]
 fn every_evolvable_field_compares_for_real() {
     let card = card();
-    let cases: [(DivergenceField, &str); 7] = [
-        (DivergenceField::CoreIdentity, "core_identity"),
+    // ⭐ Six, not seven: `core_identity` left the observed roster. It is
+    // re-projected from the card every round, so a state that differed from the
+    // card was a state nothing could produce — the counter read zero forever.
+    // It is not given a writer either: that field is the author's statement
+    // about who the character is, and a story does not rewrite it.
+    let cases: [(DivergenceField, &str); 6] = [
         (DivergenceField::CorePersonality, "core_personality"),
         (DivergenceField::CorePrinciples, "core_principles"),
         (DivergenceField::RoleAnchors, "role_anchors"),
@@ -200,13 +211,14 @@ fn every_evolvable_field_compares_for_real() {
 /// The detail has to name both sides, or a trigger record is a shrug.
 #[test]
 fn the_detail_names_the_baseline_and_the_current_value() {
-    match divergence_of(DivergenceField::CoreIdentity, &card(), &diverged_state()) {
+    // ⭐ `role_anchors`, not `core_identity`: the detail format has to be
+    // exercised on a field that can actually differ, and the identity is no
+    // longer one — it is re-projected from the card every round, so a state
+    // that disagreed with it was not a state any code could produce.
+    match divergence_of(DivergenceField::RoleAnchors, &card(), &diverged_state()) {
         FieldDivergence::Diverges { detail } => {
-            assert!(detail.contains("沉默的画师"), "baseline missing: {detail}");
-            assert!(
-                detail.contains("不再沉默的画师"),
-                "current value missing: {detail}"
-            );
+            assert!(detail.contains("画师"), "baseline missing: {detail}");
+            assert!(detail.contains("游侠"), "current value missing: {detail}");
         }
         other => panic!("expected Diverges, got {other:?}"),
     }

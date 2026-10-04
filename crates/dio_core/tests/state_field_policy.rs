@@ -233,10 +233,26 @@ fn the_derived_sets_match_the_roster() {
 /// All seven `core` fields land in the state, with the card's own values. A
 /// state that carries three of them is what made the divergence counter a
 /// yes/no question about relationships and nothing else.
+///
+/// ⭐ Through the two paths that actually run, not one projection call. The
+/// fields split: `name`, `species` and `core_identity` are re-projected from
+/// the card every round, while the four evolvable fields are seeded once and
+/// then owned by the state model — a per-round copy of the card is what made
+/// their counters unable to fire. A fixture built from the old single call
+/// would keep passing for a shape the product no longer has.
 #[test]
 fn the_state_carries_all_seven_core_fields() {
     let mut state = body_state();
-    state.apply_card_projection(&card());
+    state.apply_card_identity(&card());
+    // ⭐ The four the card seeds once and the state model then owns. They are
+    // not projected every round: a per-round copy of the card is exactly what
+    // made their divergence counters unable to fire. Filling them here, the
+    // way the bind path does, is what the fixture has to look like — built from
+    // the old single projection it went on passing for a shape the product no
+    // longer has.
+    for field in dio_core::scope::EvolvedField::ROSTER {
+        field.apply(&mut state, field.value_in_card(&card()));
+    }
 
     assert_eq!(state.name.as_deref(), Some("画师"));
     assert_eq!(state.species.as_deref(), Some("human"));
@@ -245,6 +261,17 @@ fn the_state_carries_all_seven_core_fields() {
     assert_eq!(state.principles, vec!["不欠人情"]);
     assert_eq!(state.role_anchors, vec!["画师"]);
     assert_eq!(state.long_term_goals, vec!["把画完成"]);
+
+    // ⭐ And the projection does not drag them back to the card, which is the
+    // property that makes them evolvable rather than a copy.
+    dio_core::scope::EvolvedField::RoleAnchors.apply(&mut state, vec!["游侠".to_string()]);
+    state.apply_card_identity(&card());
+    assert_eq!(
+        state.role_anchors,
+        vec!["游侠"],
+        "the next round put the card's role back: the field is a copy, and its \
+         counter can never fire"
+    );
 }
 
 /// The projection is one-way and narrow: it fills the card's fields and touches

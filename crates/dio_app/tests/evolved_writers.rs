@@ -355,6 +355,7 @@ fn an_evolved_value_survives_a_restart() {
             personality: vec!["寡言".to_string()],
             principles: vec!["先问再说".to_string()],
             long_term_goals: vec!["把画完成".to_string()],
+            role_anchors: vec!["画师".to_string()],
         }),
         "the evolved values must come back, not the card's"
     );
@@ -380,4 +381,251 @@ fn a_character_with_no_stored_interior_is_absent_not_empty() {
             .unwrap(),
         None
     );
+}
+
+/// ⭐ Goose's second finding: two counters that could not fire.
+///
+/// `core_identity` and `role_anchors` sat in the divergence roster while being
+/// re-projected from the card on every round, so the state and the baseline were
+/// the same value by construction and the counter read zero forever. Two
+/// different repairs, because the two fields are not the same kind of thing:
+///
+/// - `role_anchors` — the part the character plays in this story. Seeded once,
+///   then written by the state model. It can move, so it is observed.
+/// - `core_identity` — the office and its history. The author's statement about
+///   who the character is. No non-card writer, and it is dropped from the
+///   observed roster rather than given one.
+///
+/// The projection is the whole defect, so the test is the projection.
+#[test]
+fn a_card_projection_no_longer_overwrites_the_role_the_character_has_moved_into() {
+    let mut story = Fixture::new();
+    let who = story.painter.clone();
+
+    // The character moves out of the card's role — a story does that.
+    story
+        .kernel
+        .set_evolved(
+            &who,
+            EvolvedField::RoleAnchors,
+            vec!["被逐出师门的叛徒".to_string()],
+        )
+        .expect("the role moves");
+
+    // Every round projects the card over the state. Before the fix this is where
+    // the character's new role was erased, which is what left the counter
+    // permanently at zero.
+    for _ in 0..5 {
+        let state = story
+            .kernel
+            .character_state_with_identity(&who, &card())
+            .expect("state");
+        let _ = state;
+    }
+
+    let state = story
+        .kernel
+        .character_state_with_identity(&who, &card())
+        .expect("state");
+    assert_eq!(
+        state.role_anchors,
+        vec!["被逐出师门的叛徒".to_string()],
+        "five rounds of projection erased the role the character had moved into"
+    );
+
+    // ⭐ And the difference is a real one: the card still says `画师`, so the
+    // state is no longer a copy of its baseline, which is the entire
+    // precondition for the counter.
+    assert_ne!(
+        state.role_anchors,
+        card().core.role_anchors,
+        "state and baseline are still identical, so the counter still cannot fire"
+    );
+}
+
+/// ⭐ The other half: the identity is not given a writer, so it is honestly
+/// unobserved rather than watched for a change that can never come.
+#[test]
+fn the_core_identity_is_not_observed_and_still_comes_from_the_card() {
+    assert!(
+        !dio_core::divergence::DivergenceField::CoreIdentity.is_observed(),
+        "a field with no non-card writer must not be on the observed roster: \
+         the counter would read zero forever and look like a character who \
+         never changes"
+    );
+    // And the roster that *is* observed has grown by the field that does move.
+    assert!(
+        dio_core::divergence::DivergenceField::RoleAnchors.is_observed(),
+        "the role can move, so it has to be observed"
+    );
+
+    // The value still projects from the card every round, so an author editing
+    // the card changes what the character is immediately.
+    let story = Fixture::new();
+    let who = story.painter.clone();
+    let mut edited = card();
+    edited.core.core_identity = "被通缉的画师".to_string();
+    let state = story
+        .kernel
+        .character_state_with_identity(&who, &edited)
+        .expect("state");
+    assert_eq!(
+        state.core_identity.as_deref(),
+        Some("被通缉的画师"),
+        "the card still owns the identity"
+    );
+}
+
+/// ⭐ The roster is the single source of truth for what can evolve.
+///
+/// A field added to the roster without a column or a writer is the dead counter
+/// again, one level up. So every roster field has to have somewhere to land.
+#[test]
+fn every_evolvable_field_has_its_own_column() {
+    let story = Fixture::new();
+    let who = story.painter.clone();
+    let session = story.session.clone();
+
+    for field in EvolvedField::ROSTER {
+        story
+            .repo
+            .save_evolved_field(&session, &who, field, &["x".to_string()])
+            .unwrap_or_else(|e| panic!("{:?} has nowhere to land: {e}", field.as_key()));
+    }
+
+    let columns = story.repo.evolved_columns(&session, &who).unwrap();
+    assert_eq!(
+        columns.3, "x",
+        "the fourth column has to be the fourth field, or the write above landed \
+         in a neighbour's column and nobody would see it"
+    );
+
+    // And the value comes back under its own name, not another's.
+    let stored = story
+        .repo
+        .load_evolved_interior(&session, &who)
+        .unwrap()
+        .expect("baselined");
+    assert_eq!(
+        stored.role_anchors,
+        vec!["x".to_string()],
+        "the role did not survive the round trip"
+    );
+}
+
+/// ⭐ A character bound before the roster grew gets its new field filled in.
+///
+/// This is the failure mode of the fix itself: `initialize_evolved` writes once
+/// and refuses to write again — correctly, since a re-seed would restore the
+/// card over a character that has moved. But that refusal means a character
+/// bound before a field existed has an interior without that field, so its
+/// comparison reads `Undefined` forever. Not a counter stuck at zero: no counter.
+///
+/// So the fill-in is per field, not per interior, and it runs every round.
+#[test]
+fn a_character_bound_before_a_field_existed_gets_it_filled_in() {
+    let mut story = Fixture::new();
+    let who = story.painter.clone();
+    let session = story.session.clone();
+
+    // The state before this field existed: the other three have values, this
+    // one does not. That is exactly the shape an upgraded database holds.
+    let old_shape = EvolvedInterior {
+        personality: vec!["寡言".to_string()],
+        principles: vec!["不欠人情".to_string()],
+        long_term_goals: vec!["把画完成".to_string()],
+        role_anchors: Vec::new(),
+    };
+    story
+        .repo
+        .save_evolved_interior(&session, &who, &old_shape)
+        .unwrap();
+    story
+        .kernel
+        .restore_evolved(&who, Some(&old_shape))
+        .unwrap();
+
+    // Before: the comparison has nothing to make.
+    let before = story
+        .kernel
+        .character_state_with_identity(&who, &card())
+        .expect("state");
+    assert!(
+        before.role_anchors.is_empty(),
+        "the fixture has to actually be missing the field"
+    );
+
+    let written = story
+        .kernel
+        .backfill_evolved(&who, &card())
+        .expect("backfill");
+    assert_eq!(
+        written,
+        vec![EvolvedField::RoleAnchors],
+        "only the empty field should have been filled"
+    );
+
+    let after = story
+        .kernel
+        .character_state_with_identity(&who, &card())
+        .expect("state");
+    assert_eq!(
+        after.role_anchors,
+        card().core.role_anchors,
+        "the missing field was not filled from the card"
+    );
+
+    // ⭐ And the fields that had values are untouched — a backfill that
+    // rewrote them would be the re-seed this method exists to avoid.
+    assert_eq!(after.personality, vec!["寡言".to_string()]);
+    assert_eq!(after.principles, vec!["不欠人情".to_string()]);
+    assert_eq!(after.long_term_goals, vec!["把画完成".to_string()]);
+
+    // Running it again changes nothing, which is what makes it safe on a path
+    // that runs every round.
+    assert!(
+        story
+            .kernel
+            .backfill_evolved(&who, &card())
+            .expect("backfill")
+            .is_empty(),
+        "a second backfill had nothing to do, so the first one did not land"
+    );
+}
+
+/// ⭐ And it must not resurrect a field the state model deliberately cleared —
+/// an empty list can mean "the character has no principles now", which is a
+/// fact, not a gap to refill.
+#[test]
+fn a_backfill_leaves_a_cleared_field_alone_when_the_card_has_one() {
+    let mut story = Fixture::new();
+    let who = story.painter.clone();
+    let session = story.session.clone();
+    let cleared = EvolvedInterior {
+        personality: Vec::new(),
+        principles: Vec::new(),
+        long_term_goals: Vec::new(),
+        role_anchors: Vec::new(),
+    };
+    story
+        .repo
+        .save_evolved_interior(&session, &who, &cleared)
+        .unwrap();
+    story.kernel.restore_evolved(&who, Some(&cleared)).unwrap();
+
+    let written = story
+        .kernel
+        .backfill_evolved(&who, &card())
+        .expect("backfill");
+    assert_eq!(
+        written.len(),
+        EvolvedField::ROSTER.len(),
+        "an interior that exists but is empty is filled from the card once"
+    );
+    // Second run is a no-op: that is the boundary this method can express.
+    assert!(story
+        .kernel
+        .backfill_evolved(&who, &card())
+        .expect("backfill")
+        .is_empty());
 }

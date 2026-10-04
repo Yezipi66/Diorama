@@ -196,8 +196,18 @@ impl DivergenceField {
     pub const fn is_observed(self) -> bool {
         matches!(
             self,
-            DivergenceField::CoreIdentity
-                | DivergenceField::CorePersonality
+            // ⭐ `CoreIdentity` used to be here and was a counter that could
+            // not fire: the state value was re-projected from the card on every
+            // round, so the two sides were the same value by construction.
+            //
+            // Unlike `RoleAnchors`, it is not given a non-card writer. Across the
+            // card corpus this field holds the office and its history — `京城
+            // 的捕快，破案无数但得罪了权贵` — which is the author's statement
+            // about who the character is, and a story does not get to rewrite
+            // it. So it is honestly unobserved: the editor changes it, and the
+            // next comparison against the new baseline counts from zero, which
+            // is what a card revision is.
+            DivergenceField::CorePersonality
                 | DivergenceField::CorePrinciples
                 | DivergenceField::RoleAnchors
                 | DivergenceField::LongTermGoals
@@ -617,8 +627,20 @@ impl DivergenceCounter {
     /// dropped rather than carried: a count for a field nothing compares can
     /// never change, and keeping it would let a stale number be read as a live
     /// one after a downgrade.
-    pub fn restore<S: DivergenceStore + ?Sized>(store: &S, session: &SessionId) -> Self {
-        let mut counter = Self::new(DivergenceConfig::default());
+    /// ⭐ `config` is a parameter, not something the caller remembers.
+    ///
+    /// It used to default to [`DivergenceConfig::default`] and the only
+    /// production caller had to write `set_config` on the next line. That works
+    /// exactly once, and the failure mode of forgetting is a threshold silently
+    /// reset to 10 — which reads as "the streak never built up" rather than as
+    /// a mistake, and so survives review. Making it an argument means there is
+    /// no version of this call that can forget.
+    pub fn restore<S: DivergenceStore + ?Sized>(
+        store: &S,
+        session: &SessionId,
+        config: DivergenceConfig,
+    ) -> Self {
+        let mut counter = Self::new(config);
         let Ok(rows) = store.load_divergence_counts(session) else {
             // A store that cannot be read starts at zero rather than taking
             // the session down; the next `persist` rewrites what it can.

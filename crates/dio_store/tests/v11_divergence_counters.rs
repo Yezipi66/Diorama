@@ -114,8 +114,9 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
+    // ⭐ The constant, not a version number typed out here: a literal next to
+    // this one goes stale on the next migration and fails for the wrong reason.
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 18, "v18 is the current schema");
 
     let counters: i64 = conn
         .query_row("SELECT COUNT(*) FROM divergence_counters", [], |r| r.get(0))
@@ -149,7 +150,7 @@ fn a_counter_survives_a_round_trip_through_the_store() {
     }
 
     let reopened = open(&path);
-    let restored = DivergenceCounter::restore(&reopened, &session());
+    let restored = DivergenceCounter::restore(&reopened, &session(), Default::default());
     assert_eq!(
         restored.get(&painter(), "relationship_state"),
         7,
@@ -182,7 +183,8 @@ fn persisting_twice_updates_one_row_rather_than_accumulating() {
         .unwrap();
     assert_eq!(rows, 1, "one (session, character, field) key, one row");
     assert_eq!(
-        DivergenceCounter::restore(&repo, &session()).get(&painter(), "relationship_state"),
+        DivergenceCounter::restore(&repo, &session(), Default::default())
+            .get(&painter(), "relationship_state"),
         3
     );
 }
@@ -199,7 +201,7 @@ fn two_characters_persist_as_two_rows() {
     counter.observe(&healer(), "relationship_state", true);
     counter.persist(&repo, &session()).unwrap();
 
-    let restored = DivergenceCounter::restore(&repo, &session());
+    let restored = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(restored.get(&painter(), "relationship_state"), 1);
     assert_eq!(restored.get(&healer(), "relationship_state"), 1);
 }
@@ -218,12 +220,14 @@ fn counters_are_scoped_by_session() {
 
     let other = SessionId::new("s2");
     assert_eq!(
-        DivergenceCounter::restore(&repo, &other).get(&painter(), "relationship_state"),
+        DivergenceCounter::restore(&repo, &other, Default::default())
+            .get(&painter(), "relationship_state"),
         0,
         "another story starts from zero"
     );
     assert_eq!(
-        DivergenceCounter::restore(&repo, &session()).get(&painter(), "relationship_state"),
+        DivergenceCounter::restore(&repo, &session(), Default::default())
+            .get(&painter(), "relationship_state"),
         2
     );
 }
@@ -234,7 +238,7 @@ fn counters_are_scoped_by_session() {
 fn an_unrecorded_key_reads_zero() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir.path().join("story.db"));
-    let counter = DivergenceCounter::restore(&repo, &session());
+    let counter = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(counter.get(&painter(), "relationship_state"), 0);
     assert!(counter.triggers().is_empty());
 }
@@ -285,7 +289,8 @@ fn an_explicit_delete_removes_the_row() {
         .unwrap();
     assert_eq!(rows, 0);
     assert_eq!(
-        DivergenceCounter::restore(&repo, &session()).get(&painter(), "relationship_state"),
+        DivergenceCounter::restore(&repo, &session(), Default::default())
+            .get(&painter(), "relationship_state"),
         0
     );
 }
@@ -463,4 +468,112 @@ fn a_current_version_database_with_an_old_turns_table_gains_the_column() {
         )
         .unwrap();
     assert_eq!(cols, 1, "the column was not added to an old turns table");
+}
+
+/// ⭐ A restored counter carries the configuration it was given.
+///
+/// ⭐ This is what the third parameter is for. `restore` used to hand back a
+/// counter built from `DivergenceConfig::default()` and trust the caller to
+/// patch it on the next line — one step every caller has to remember, that no
+/// compiler mentions, and whose omission resets a configured threshold to 10
+/// without saying anything. The symptom would read as "the streak never
+/// builds up" rather than as a mistake, so it survives review.
+///
+/// Passing the config in makes the wrong version uncallable rather than
+/// merely unlikely.
+#[test]
+fn a_restored_counter_keeps_the_threshold_it_was_restored_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    let session = session();
+    let painter = painter();
+    {
+        let repo = open(&path);
+        let mut counter =
+            DivergenceCounter::new(DivergenceConfig::new(3).expect("a valid threshold"));
+        counter.observe(&painter, "relationship_state", true);
+        counter.persist(&repo, &session).unwrap();
+    }
+
+    let repo = open(&path);
+    for threshold in [3u32, 7, 10] {
+        let restored = DivergenceCounter::restore(
+            &repo,
+            &session,
+            DivergenceConfig::new(threshold).expect("a valid threshold"),
+        );
+        assert_eq!(
+            restored.config().threshold(),
+            threshold,
+            "restore handed back a counter with the default threshold instead of \
+             the one it was given"
+        );
+        // The streaks survive too, which is the other half of the claim.
+        assert_eq!(
+            restored.get(&painter, "relationship_state"),
+            1,
+            "a streak was lost on restore"
+        );
+    }
+}
+
+/// ⭐ v19 — the role-anchors column, added at most once, whatever the version.
+///
+/// The failure is v18's and just as total: a `duplicate column name` at open
+/// means the file cannot be read at all, so every story in it is unreachable.
+///
+/// The shapes are reached by opening a real database, dropping the column and
+/// rewinding `user_version` — not by hand-writing a file. A hand-written v7 has
+/// only the tables its author remembered, and the earlier migrations then try
+/// to create the rest and fail, which measures the fixture rather than the
+/// guard under test. What is being varied is the version, and the version is
+/// the only thing that decides which path `ensure_schema` takes.
+#[test]
+fn the_role_anchors_column_is_added_at_most_once_whatever_the_version_says() {
+    // ⭐ 17 and up. Below 17 the earlier stages re-run, and several of those
+    // `CREATE TABLE` without a guard — a rewound database then fails on
+    // `lore_revisions already exists`, which is a real fragility but a
+    // pre-existing one, and fixing the v14-v17 migrations is not what this
+    // column is about. The versions that matter for v19 are the ones where only
+    // v18 and v19 can be the deciding path.
+    for version in [17i64, 18, 19] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("story.db");
+
+        // A real database, then rewound to look older than it is.
+        open(&path);
+        let conn = raw_conn(&path);
+        // ⭐ Rewound by rebuilding the table rather than by dropping a column:
+        // `DROP COLUMN` is not available on every SQLite this builds against,
+        // and the v12 shape is what a genuinely older file has.
+        rewind_character_states_to_pre_v13(&conn);
+        conn.pragma_update(None, "user_version", version).unwrap();
+        drop(conn);
+
+        // Twice: the second open must find the column and do nothing.
+        open(&path);
+        open(&path);
+
+        let n: i64 = raw_conn(&path)
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('character_states') \
+                 WHERE name = 'evolved_role_anchors'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            n, 1,
+            "declared version {version}: expected exactly one column, got {n}"
+        );
+
+        // And the stamped version moved forward regardless of where it started.
+        let stamped: i64 = raw_conn(&path)
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            stamped, SCHEMA_VERSION,
+            "declared version {version} stayed put"
+        );
+    }
 }

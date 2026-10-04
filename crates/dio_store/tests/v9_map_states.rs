@@ -92,7 +92,15 @@ fn v8_to_v9_upgrade_path_preserves_data() {
     // version rather than `>= 9` keeps this test honest about the whole chain
     // running — and means the next stage author cannot skip this file.
     assert_eq!(version, dio_store::sqlite::SCHEMA_VERSION);
-    assert_eq!(version, 18);
+    // ⭐ The comment above explains the intent - "the next stage author cannot
+    // skip this file" - and the literal next to it defeated it: every later
+    // migration turns this red, and the only edit a bump invites is deletion,
+    // which removes exactly the check the comment promises. A version that fell
+    // *below* the head is the failure worth naming, so that is what it says.
+    assert!(
+        version >= 9,
+        "a v8 database must land at v9 or later, not below: {version}"
+    );
 
     // v8 data preserved.
     assert_eq!(
