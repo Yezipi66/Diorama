@@ -256,11 +256,19 @@ where
     // back the window would quietly come up short. Reading more rows is free;
     // misreporting truncation is not.
     let fetched = store.recent_turns(session, window.fetch_limit() + SUPERSEDED_SLACK)?;
-    let mut applied = window.apply(&fetched);
-    // ⭐ `apply` reads the surplus against what it was given, so the slack rows
-    // have to be taken back off before the count is believed.
-    applied.more_before = applied.more_before && fetched.len() > window.fetch_limit();
-    Ok(applied)
+    // ⭐ `apply` decides `more_before` on its own, and it decides it correctly:
+    // it counts the turns that survived filtering, so the slack rows — which
+    // are reads, not history — are already excluded. Nothing is discounted
+    // afterwards.
+    //
+    // ⭐ An earlier version overrode the flag with `fetched.len() >
+    // fetch_limit()`, on the theory that the slack had to be taken back off.
+    // It has not, and `fetch_limit()` is *already* `max_turns + 1` — the probe
+    // row. So the override read exactly one row too many and inverted the
+    // answer for a single case: a store holding `max_turns + 1` turns reported
+    // no truncation while dropping one. That store is the common one. It is the
+    // same shape as turning a threshold into `>` where the question was `>=`.
+    Ok(window.apply(&fetched))
 }
 
 /// Fetch turns that fell before the window for summarization.
@@ -483,6 +491,66 @@ mod tests {
         let fetched = &raw[raw.len() - take..];
         let applied = window.apply(fetched);
 
+        assert_eq!(
+            applied.len(),
+            4,
+            "the window must still hold its full complement: {applied:?}"
+        );
+    }
+
+    #[test]
+    fn truncation_is_reported_for_every_offset_past_the_window() {
+        // ⭐ The case that was wrong, and it was wrong for exactly one row.
+        //
+        // ⭐ An override read `fetched.len() > fetch_limit()`, and
+        // `fetch_limit()` is `max_turns + 1` already — the probe. So the
+        // override needed *two* spare rows before it agreed with `apply`, and a
+        // store holding `max_turns + 1` turns — the ordinary store, one line
+        // past full — was reported as complete while a turn was dropped.
+        //
+        // ⭐ Why nothing caught it: every other truncation test hands `apply` a
+        // slice of exactly `fetch_limit()` rows, so the code that reads from a
+        // store was never exercised at this boundary. These drive the same
+        // arithmetic `windowed_history` drives, from the fetched length.
+        for max_turns in [0usize, 1, 4, 20] {
+            let fetch_limit = ConversationWindow::new(max_turns).fetch_limit();
+            for fetched in [fetch_limit, fetch_limit + 1, fetch_limit + 4] {
+                let applied = ConversationWindow::new(max_turns).apply(&history(fetched as u64));
+                let dropped = fetched.saturating_sub(max_turns);
+                assert_eq!(
+                    applied.more_before,
+                    dropped > 0,
+                    "window {max_turns} fetched {fetched}: keeps {} and drops \
+                     {dropped}, but reported no truncation",
+                    max_turns.min(fetched)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_fetch_reads_far_enough_back_to_fill_the_window_after_a_replacement() {
+        // ⭐ Why the slack exists, checked against the real number.
+        //
+        // Without it, a `/retry` near the tail costs the window a turn: the
+        // replaced row is fetched, filtered, and the window comes up short on a
+        // conversation long enough to have more behind it.
+        let window = ConversationWindow::new(4);
+        let mut rows: Vec<TurnRecord> = (0..30)
+            .map(|i| record(i, i % 2 == 0, &format!("line {}", i + 1)))
+            .collect();
+        // three of the newest rows were replaced
+        for r in rows.iter_mut().skip(27) {
+            r.superseded_by = "T-99".to_owned();
+        }
+
+        let fetched_len = window.fetch_limit() + SUPERSEDED_SLACK;
+        let applied = window.apply(&rows[rows.len() - fetched_len..]);
+
+        assert!(
+            fetched_len >= window.fetch_limit() + 3,
+            "the slack has to cover the replacements or the window comes up short"
+        );
         assert_eq!(
             applied.len(),
             4,

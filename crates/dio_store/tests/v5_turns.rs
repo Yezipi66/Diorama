@@ -343,3 +343,123 @@ fn a_write_outside_a_conversation_records_no_turn_at_all() {
         None
     );
 }
+
+/// ⭐ Truncation is reported at every offset, measured through the store.
+///
+/// ⭐ Goose's review, and it is a defect I introduced rather than one that
+/// survived: an override on `more_before` read `fetched.len() > fetch_limit()`,
+/// and `fetch_limit()` is *already* `max_turns + 1` — the probe row. The
+/// override therefore needed two spare rows before it agreed with `apply`, and
+/// inverted the answer for the ordinary case of a store holding exactly one
+/// turn more than the window.
+///
+/// ⭐ The tests that cover truncation pass a slice straight to `apply`, so they
+/// cannot see it: the wrong line lives in the function that *reads* from the
+/// store. Every assertion here goes through `windowed_history`, because a test
+/// that skips the read cannot fail on a bug in the read.
+#[test]
+fn a_store_one_turn_past_the_window_reports_that_it_dropped_one() {
+    for stored in [4usize, 5, 6, 9] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("story.db");
+        let session = SessionId::new("s1");
+        {
+            let mut repo = open(&path);
+            for i in 0..stored {
+                repo.append_turn(
+                    NewTurn::new(
+                        session.clone(),
+                        CharacterId::new("char_00000002"),
+                        SourceType::UserMessage,
+                        format!("line {}", i + 1),
+                    )
+                    .expect("REASON"),
+                )
+                .expect("turn stored");
+            }
+        }
+
+        let repo = open(&path);
+        let applied = dio_core::window::windowed_history(
+            &repo,
+            &session,
+            dio_core::window::ConversationWindow::new(4),
+        )
+        .expect("window built");
+
+        assert_eq!(applied.turns.len(), 4.min(stored), "kept at {stored}");
+        assert_eq!(
+            applied.more_before,
+            stored > 4,
+            "{stored} stored, 4 kept, {} dropped — reporting no truncation means the \
+             summariser never runs and the dropped turns are gone for good",
+            stored.saturating_sub(4)
+        );
+    }
+}
+
+/// ⭐ A `/retry` near the tail must not cost the window a turn.
+///
+/// The replaced row is fetched, filtered, and dropped. Without reading further
+/// back the window comes up short — and the shortfall looks exactly like a
+/// conversation that ended, so nothing would prompt the summariser.
+#[test]
+fn a_replaced_turn_does_not_leave_the_window_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.db");
+    let session = SessionId::new("s1");
+    let first;
+    let retry;
+    {
+        let mut repo = open(&path);
+        for i in 0..6 {
+            repo.append_turn(
+                NewTurn::new(
+                    session.clone(),
+                    CharacterId::new("char_00000002"),
+                    SourceType::UserMessage,
+                    format!("line {}", i + 1),
+                )
+                .expect("REASON"),
+            )
+            .expect("turn stored");
+        }
+        first = repo.recent_turns(&session, 1).expect("read")[0].id.clone();
+        retry = repo
+            .append_turn(
+                NewTurn::new(
+                    session.clone(),
+                    CharacterId::new("char_00000002"),
+                    SourceType::UserMessage,
+                    "line 7".to_owned(),
+                )
+                .expect("REASON"),
+            )
+            .expect("turn stored");
+        repo.supersede_turn(&first, &retry).expect("marked");
+    }
+
+    let repo = open(&path);
+    let applied = dio_core::window::windowed_history(
+        &repo,
+        &session,
+        dio_core::window::ConversationWindow::new(4),
+    )
+    .expect("window built");
+
+    let texts: Vec<&str> = applied
+        .turns
+        .iter()
+        .map(|turn| turn.text.as_str())
+        .collect();
+    assert!(
+        !texts.contains(&"line 6"),
+        "the replaced turn must not reach the prompt: {texts:?}"
+    );
+    assert_eq!(
+        applied.len(),
+        4,
+        "and the window must still be full — a short window reads like an \
+         ended conversation: {texts:?}"
+    );
+}
