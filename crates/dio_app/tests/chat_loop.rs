@@ -101,10 +101,6 @@ fn say(f: &Fixture, extra: &[&str], script: &str) -> (usize, String) {
     (recorded, String::from_utf8(out).expect("output is utf-8"))
 }
 
-/// How many messages the stub says it was given, once per reply.
-///
-/// The stub reports its own input size, which makes the prompt's *shape*
-/// observable from outside without this test knowing how a turn is composed.
 /// What the window would show the model, as body text.
 ///
 /// ⭐ Reads through `windowed_history` rather than scraping the prompt: the
@@ -124,7 +120,10 @@ fn window_bodies(f: &Fixture, limit: usize) -> Vec<String> {
         .expect("window built");
     history.turns.into_iter().map(|t| t.text).collect()
 }
-
+/// How many messages the stub says it was given, once per reply.
+///
+/// The stub reports its own input size, which makes the prompt's *shape*
+/// observable from outside without this test knowing how a turn is composed.
 fn message_counts(out: &str) -> Vec<usize> {
     // ⚠ Found anywhere in the line, not at its start. The prompt is written
     // without a newline -- that is the whole point of a prompt -- so the reply

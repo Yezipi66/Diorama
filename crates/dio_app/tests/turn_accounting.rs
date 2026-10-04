@@ -665,14 +665,20 @@ impl ChatModel for ToolHungryChatModel {
                 }],
             });
         }
+        // ⭐ Silent is **not** the same as tool-hungry, and having both as a
+        // tool call hid the case that matters. A model that spends its budget
+        // calling tools and then returns empty text is the shape the Goose
+        // cross-process run actually measured; a model that returns empty text
+        // with no tool call is not the same thing, and the second chance is
+        // offered for both while only one of them looks like a malfunction.
+        //
+        // With both branches returning a tool call, `silent_rounds` was a
+        // second copy of `tool_rounds` — the parameter named for the fallback
+        // could not produce the fallback.
         if n < self.tool_rounds + self.silent_rounds {
             return Ok(ChatReply {
                 text: String::new(),
-                tool_calls: vec![dio_llm::ToolCallRequest {
-                    id: format!("call_{n}"),
-                    name: "get_own_state".to_owned(),
-                    arguments: serde_json::Map::new(),
-                }],
+                tool_calls: Vec::new(),
             });
         }
         Ok(ChatReply {
@@ -746,9 +752,15 @@ fn a_model_that_stays_silent_says_something_on_screen() {
         out.contains("沉思良久"),
         "the silence was invisible to the user: {out}"
     );
-    // ⭐ `recorded` counts completed exchanges and is 1 here because a later
-    // line in the same script did get answered — the point of this test is
-    // *which* turns are on disk, not how many ran.
+    // ⭐ `recorded` is dropped below on purpose no longer: it used to be
+    // asserted as 1 "because a later line got answered", and there is no later
+    // line — the script is `one` and `one` is the one that went unanswered. The
+    // comment described a case the test did not run, and the number it defended
+    // was the number nobody was reading.
+    assert_eq!(
+        recorded, 1,
+        "exactly one row should be on disk — the user's line, and nothing else: {out}"
+    );
     let t = turns(&f);
     assert!(
         !t.iter().any(|(_, body)| body.contains("沉思良久")),
