@@ -149,6 +149,39 @@ impl Gender {
     ///
     /// ⭐ Only for system-authored lines. Dialogue the character speaks may use
     /// whatever the character uses — that is their line, not ours.
+    /// ⭐ The wire form, matching the `lowercase` serde rename.
+    ///
+    /// ⭐ Round-trips with [`Gender::parse`]. The card store addresses fields by
+    /// string, so a value that came out of `card_field_value` has to go back
+    /// into `set_card_field_value` unchanged — anything else makes the second
+    /// edit of a field fail for a reason that has nothing to do with the edit.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::Female => "female",
+            Self::Male => "male",
+            Self::Neutral => "neutral",
+        }
+    }
+
+    /// Read a gender from its wire form, case-insensitively.
+    ///
+    /// ⭐ `None` for anything unrecognised, and the caller is expected to refuse
+    /// rather than default. The difference between "this character is neutral"
+    /// and "nobody answered this question" is the whole reason the enum has
+    /// four arms, so collapsing a typo into `Unspecified` would quietly pick
+    /// the one answer that looks like an absence.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "unspecified" | "" => Some(Self::Unspecified),
+            "female" => Some(Self::Female),
+            "male" => Some(Self::Male),
+            "neutral" => Some(Self::Neutral),
+            _ => None,
+        }
+    }
+
     pub fn subject(self) -> &'static str {
         match self {
             Gender::Female => "她",

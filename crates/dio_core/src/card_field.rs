@@ -30,7 +30,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::character_card::{CharacterCard, CARD_SCHEMA_VERSION};
+use crate::character_card::{CharacterCard, Gender, CARD_SCHEMA_VERSION};
 use crate::session::CharacterId;
 
 /// Every field path a candidate may be written against, in a fixed order.
@@ -42,6 +42,10 @@ use crate::session::CharacterId;
 pub const CARD_FIELD_PATHS: &[&str] = &[
     "core.name",
     "core.species",
+    // ⭐ Editable because it is only read when the system has to write *about*
+    // the character — the silence line. Nothing in the fiction depends on it,
+    // so a person setting it after the fact is not contradicting themselves.
+    "core.gender",
     "core.core_identity",
     "core.core_personality",
     "core.core_principles",
@@ -86,6 +90,21 @@ pub enum FieldWriteError {
         /// The path that was named.
         field: String,
     },
+    /// ⭐ A field whose value has a vocabulary, written with something outside it.
+    ///
+    /// ⭐ Refused rather than defaulted. `core.gender` distinguishes "neutral"
+    /// from "unspecified", so a typo that fell back would produce the one answer
+    /// that reads as an absence — and the caller would see a save that reported
+    /// success.
+    BadValue {
+        /// The path that was named.
+        field: String,
+        /// The value that was rejected, kept whole so the message can quote
+        /// what the caller actually sent.
+        value: String,
+        /// The accepted values, for the message.
+        expected: &'static str,
+    },
 }
 
 impl std::fmt::Display for FieldWriteError {
@@ -96,6 +115,16 @@ impl std::fmt::Display for FieldWriteError {
                 write!(f, "{field} cannot be written as an empty value")
             }
             Self::EmptyList { field } => write!(f, "{field} cannot be written with no elements"),
+            Self::BadValue {
+                field,
+                value,
+                expected,
+            } => {
+                write!(
+                    f,
+                    "{field} cannot be written as `{value}`; expected {expected}"
+                )
+            }
         }
     }
 }
@@ -113,6 +142,9 @@ pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
     match field {
         "core.name" => Some(card.core.name.clone()),
         "core.species" => Some(card.core.species.clone()),
+        // ⭐ Serialised lowercase (`"female"`), matching `Gender`'s serde so the
+        // GUI can send back exactly what `get_card` showed it.
+        "core.gender" => Some(card.core.gender.as_str().to_owned()),
         "core.core_identity" => Some(card.core.core_identity.clone()),
         "core.core_personality" => Some(card.core.core_personality.join(LIST_SEPARATOR)),
         "core.core_principles" => Some(card.core.core_principles.join(LIST_SEPARATOR)),
@@ -170,6 +202,17 @@ pub fn set_card_field_value(
     match field {
         "core.name" => card.core.name = value.to_string(),
         "core.species" => card.core.species = value.to_string(),
+        // ⭐ An unparseable value is refused rather than silently becoming
+        // `Unspecified`. A typo in a GUI dropdown would otherwise look like a
+        // save that worked and leave the card saying nothing about the one
+        // field the user just chose.
+        "core.gender" => {
+            card.core.gender = Gender::parse(value).ok_or(FieldWriteError::BadValue {
+                field: field.to_string(),
+                value: value.to_string(),
+                expected: "one of female, male, neutral, unspecified",
+            })?;
+        }
         "core.core_identity" => card.core.core_identity = value.to_string(),
         "core.core_personality" => card.core.core_personality = list(field)?,
         "core.core_principles" => card.core.core_principles = list(field)?,
