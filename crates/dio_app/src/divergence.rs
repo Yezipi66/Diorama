@@ -45,7 +45,7 @@ use dio_core::divergence::{
     divergence_of, DivergenceConfig, DivergenceCounter, DivergenceField, DivergenceStore,
     DIVERGENCE_FIELDS,
 };
-use dio_core::scope::CharacterState;
+use dio_core::scope::{CharacterState, EvolvedField};
 use dio_core::session::{CharacterId, SessionId};
 use serde::{Deserialize, Serialize};
 
@@ -193,10 +193,32 @@ pub fn observe_divergence<S: DivergenceStore + ?Sized>(
     card: &CharacterCard,
     state: &CharacterState,
     watcher: &mut DivergenceWatcher,
+    written: &[EvolvedField],
 ) -> Result<Vec<LongTermEvaluationRequest>, String> {
     let mut submitted = Vec::new();
 
+    // ⭐ 2026-10-05 用户裁决：任何一次状态变更都清零该字段计数。
+    //
+    // 计数器数的是"多少轮没人管，状态自己漂了"。本轮谁写过这个字段，
+    // 谁就管过了它 —— Chat LLM 用工具写、State LLM 评估落库、用户手动改卡，
+    // 三者一样。写入后的那个值本身可能仍与基线不同，但那是**已被记录过的**
+    // 不同，不是需要再问一次的未知。让它在这里 +1 会把"角色自己反复重写"
+    // 误读成"角色在变化"，攒够阈值后触发一次并无新信息的长期评估。
+    //
+    // 逐字段清零：角色写了性格，不该把它的原则一并清掉。
+    for field in written {
+        watcher.counter.clear_field(character, field.as_key());
+    }
+
     for field in DIVERGENCE_FIELDS {
+        // ⭐ A field written this round is not observed this round either. The
+        // clear above stands on its own: observing it immediately afterwards
+        // would add one back on the very round that reset it, so a writer that
+        // never stopped writing would still climb to its threshold and never
+        // look unattended — which is the exact reading this clears it to avoid.
+        if written.iter().any(|w| w.as_key() == field.as_key()) {
+            continue;
+        }
         let observation = divergence_of(*field, card, state);
         // Undefined is not comparable: neither a divergence nor a match. Passing
         // it as either would be a lie the counter would then count.

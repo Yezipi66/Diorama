@@ -39,7 +39,7 @@ use dio_core::character_card::{
     AdaptiveInterface, CharacterCard, CharacterCore, ColdStart, ExpiryPolicy,
 };
 use dio_core::divergence::{DivergenceConfig, DIVERGENCE_FIELDS};
-use dio_core::scope::{CharacterState, DirectedRelationship};
+use dio_core::scope::{CharacterState, DirectedRelationship, EvolvedField};
 use dio_core::session::{CharacterId, SessionId};
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -150,6 +150,7 @@ fn a_diverging_character_below_the_threshold_submits_nothing() {
             &card,
             &diverged_state(),
             &mut w,
+            &[],
         )
         .unwrap();
         assert!(fired.is_empty(), "no trigger may fire below the threshold");
@@ -188,6 +189,7 @@ fn reaching_the_threshold_submits_one_persisted_long_term_evaluation() {
                 &card,
                 &diverged_state(),
                 &mut w,
+                &[],
             )
             .unwrap(),
         );
@@ -253,6 +255,7 @@ fn the_counter_is_cleared_after_the_trigger() {
             &card,
             &diverged_state(),
             &mut w,
+            &[],
         )
         .unwrap();
     }
@@ -278,6 +281,7 @@ fn the_counter_is_cleared_after_the_trigger() {
             &card,
             &diverged_state(),
             &mut w,
+            &[],
         )
         .unwrap();
         assert!(fired.is_empty(), "a cleared counter must not re-fire");
@@ -292,6 +296,7 @@ fn the_counter_is_cleared_after_the_trigger() {
         &card,
         &diverged_state(),
         &mut w,
+        &[],
     )
     .unwrap();
     assert!(
@@ -336,6 +341,7 @@ fn clearing_one_field_leaves_the_others_alone() {
             &card,
             &diverged_state(),
             &mut w,
+            &[],
         )
         .unwrap();
     }
@@ -373,6 +379,7 @@ fn returning_to_the_baseline_resets_the_streak_before_the_threshold() {
             &card,
             &diverged_state(),
             &mut w,
+            &[],
         )
         .unwrap();
     }
@@ -384,6 +391,7 @@ fn returning_to_the_baseline_resets_the_streak_before_the_threshold() {
         &card,
         &on_baseline_state(),
         &mut w,
+        &[],
     )
     .unwrap();
     assert!(fired.is_empty());
@@ -401,6 +409,7 @@ fn returning_to_the_baseline_resets_the_streak_before_the_threshold() {
         &card,
         &diverged_state(),
         &mut w,
+        &[],
     )
     .unwrap();
     let counter =
@@ -429,6 +438,7 @@ fn a_card_without_a_baseline_is_never_counted() {
             &card,
             &diverged_state(),
             &mut w,
+            &[],
         )
         .unwrap();
         assert!(fired.is_empty(), "no baseline means no divergence to count");
@@ -474,6 +484,7 @@ fn a_triggered_evaluation_job_changes_nothing_on_its_own() {
         &card,
         &diverged_state(),
         &mut w,
+        &[],
     )
     .unwrap();
     assert_eq!(fired.len(), 1);
@@ -560,6 +571,7 @@ fn the_threshold_is_threaded_through_from_configuration() {
                 &card,
                 &diverged_state(),
                 &mut w,
+                &[],
             )
             .unwrap()
             .len();
@@ -628,6 +640,7 @@ fn the_shipped_threshold_fires_on_the_tenth_user_turn_and_not_before() {
                 &card,
                 &diverged_state(),
                 &mut w,
+                &[],
             )
             .unwrap()
             .len();
@@ -674,4 +687,115 @@ fn the_watcher_considers_every_comparable_field() {
             "{field:?} is evolvable on the card but never counted"
         );
     }
+}
+
+// ⭐ 2026-10-05 用户裁决：任何一次状态变更都清零该字段计数。
+//
+// 计数器数的是"多少轮没人管，状态自己漂了"。谁写过这个字段，谁就管过了它
+// —— Chat LLM 用工具写、State LLM 评估落库、用户手动改卡，三者一样。
+// 写入后的值本身可能仍与基线不同，但那是**已被记录过的**不同，不是需要
+// 再问一次的未知。让它在那里 +1 会把"角色自己反复重写"误读成"角色在变化"。
+//
+// 下面三个测试一起锁住这件事的两面：该清的清，不该碰的照旧。
+
+/// A state that has drifted from the card in personality *and* principles, so
+/// a test can tell "cleared the one it wrote" from "cleared everything".
+fn diverged_evolved_state() -> CharacterState {
+    let mut state = CharacterState::default();
+    state.personality = vec!["妩媚".to_string(), "狡黠".to_string()];
+    state.principles = vec!["有恩必还".to_string()];
+    state
+}
+
+#[test]
+fn a_chat_llm_write_clears_the_field_it_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir.path().join("story.db"));
+    let mut queue = open_queue(&dir.path().join("story.jobs.db"));
+    let mut w = watcher(10);
+    let card = card_with_baseline();
+
+    // 攒两轮：状态偏离卡，没人干预。
+    for _ in 0..2 {
+        let fired = observe_divergence(
+            &repo, &mut queue, &session(), &painter(), &card,
+            &diverged_evolved_state(), &mut w, &[],
+        ).unwrap();
+        assert!(fired.is_empty(), "below threshold");
+    }
+    assert_eq!(w.streak(&painter(), "core_personality"), 2, "two unattended rounds");
+
+    // 第三轮：Chat LLM 主动重写了性格。写入即管过，不该再往上加。
+    let fired = observe_divergence(
+        &repo, &mut queue, &session(), &painter(), &card,
+        &diverged_evolved_state(), &mut w,
+        &[EvolvedField::Personality],
+    ).unwrap();
+    assert!(fired.is_empty(), "a write must not push it over the threshold");
+
+    assert_eq!(
+        w.streak(&painter(), "core_personality"), 0,
+        "Chat LLM 写了性格 → 计数清零，而不是从 2 涨到 3"
+    );
+}
+
+/// 清零是逐字段的：写了性格，原则的计数不该被连带清掉。
+#[test]
+fn a_chat_llm_write_only_clears_its_own_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir.path().join("story.db"));
+    let mut queue = open_queue(&dir.path().join("story.jobs.db"));
+    let mut w = watcher(10);
+    let card = card_with_baseline();
+
+    for _ in 0..2 {
+        observe_divergence(
+            &repo, &mut queue, &session(), &painter(), &card,
+            &diverged_evolved_state(), &mut w, &[],
+        ).unwrap();
+    }
+    assert_eq!(w.streak(&painter(), "core_principles"), 2);
+
+    observe_divergence(
+        &repo, &mut queue, &session(), &painter(), &card,
+        &diverged_evolved_state(), &mut w,
+        &[EvolvedField::Personality],
+    ).unwrap();
+
+    assert_eq!(w.streak(&painter(), "core_personality"), 0, "written field cleared");
+    // 原则没人写，所以它照常累加：第三轮仍然是一次无人干预的偏移。
+    // 它没有被"顺带"清掉——这才是逐字段的意思。
+    assert_eq!(
+        w.streak(&painter(), "core_principles"), 3,
+        "a field nobody wrote keeps accumulating, it is not cleared in passing"
+    );
+}
+
+/// 回归护栏：没人写时行为不变，仍然照常累加并触发。否则这个"清零"会把整个
+/// 机制变成永不触发的死代码。
+#[test]
+fn with_no_write_the_streak_still_accumulates_and_fires() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir.path().join("story.db"));
+    let mut queue = open_queue(&dir.path().join("story.jobs.db"));
+    let mut w = watcher(3);
+    let card = card_with_baseline();
+
+    let mut fired = 0;
+    for _ in 0..2 {
+        fired += observe_divergence(
+            &repo, &mut queue, &session(), &painter(), &card,
+            &diverged_evolved_state(), &mut w, &[],
+        ).unwrap().len();
+    }
+    assert_eq!(fired, 0);
+
+    let fired = observe_divergence(
+        &repo, &mut queue, &session(), &painter(), &card,
+        &diverged_evolved_state(), &mut w, &[],
+    ).unwrap();
+    assert_eq!(
+        fired.len(), 2,
+        "both drifted fields reach three unattended rounds together"
+    );
 }

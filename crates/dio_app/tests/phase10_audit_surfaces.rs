@@ -146,6 +146,7 @@ fn run_rounds(
             &card_with_baseline(),
             &diverged_state(),
             &mut watcher,
+        &[],
         )
         .expect("observation persists");
     }
@@ -250,6 +251,7 @@ fn the_audit_read_reports_the_streak_the_counter_is_counting() {
             &card_with_baseline(),
             &diverged_state(),
             &mut watcher,
+        &[],
         )
         .unwrap();
     }
@@ -290,6 +292,7 @@ fn a_returned_to_baseline_character_is_reported_as_zero_not_absent() {
             &card_with_baseline(),
             &diverged_state(),
             &mut watcher,
+        &[],
         )
         .unwrap();
     }
@@ -302,6 +305,7 @@ fn a_returned_to_baseline_character_is_reported_as_zero_not_absent() {
         &card_with_baseline(),
         &CharacterState::default(),
         &mut watcher,
+    &[],
     )
     .unwrap();
 

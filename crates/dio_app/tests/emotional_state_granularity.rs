@@ -377,6 +377,7 @@ impl Story {
             &card,
             &state,
             &mut self.watcher,
+        &[],
         )
         .expect("the store and the queue accept the observation")
     }
@@ -490,6 +491,7 @@ fn the_backoff_does_not_silence_a_different_character() {
             &painter_card,
             &state,
             &mut story.watcher,
+        &[],
         )
         .expect("observe")
         .len();
@@ -509,6 +511,7 @@ fn the_backoff_does_not_silence_a_different_character() {
             &healer_card,
             &healer_state,
             &mut story.watcher,
+        &[],
         )
         .expect("observe the healer")
         .len();

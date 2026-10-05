@@ -120,7 +120,7 @@ use std::io::{BufRead, Write};
 
 use dio_core::axes::Annotated;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
-use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
+use dio_core::scope::{ConversationScope, ConversationTurn, EvolvedField, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, TranscriptStore};
 use dio_core::window::{
@@ -1199,6 +1199,13 @@ where
     M: ChatModel,
     X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
 {
+
+    // ⭐ Which fields this round's characters wrote themselves, read by the
+    // divergence sweep once the inner loop ends. A field somebody wrote has
+    // been attended to, so its unattended-drift streak restarts from zero
+    // instead of counting the write as one more round of drift.
+    let mut self_written_fields: Vec<EvolvedField> = Vec::new();
+
     #[allow(unused_variables)]
     let _base_url = base_url;
     let path = store::resolve(args.store.as_deref())?;
@@ -2919,6 +2926,11 @@ where
             // talkative now" and "and I have changed what I want" in the same
             // reply, and a single slot would silently drop the second.
             let mut deferred_evolved: Vec<crate::chat_tools::EvolvedAction> = Vec::new();
+            // ⭐ Which fields this round's characters wrote themselves, recorded
+            // as they are taken below and read by the divergence sweep further
+            // down. A field somebody wrote has been attended to, so its
+            // unattended-drift streak restarts from zero instead of counting the
+            // write as one more round of drift.
             // ⭐ M1: the character's own memory write. Deferred like the rest,
             // and the reason is stronger than the rest: a memory outlives the
             // process, so one recorded against a reply that is thrown away is a
@@ -3583,6 +3595,9 @@ where
             // invented. The three fields have three separate tools precisely so
             // that each has one writer; the save side has to keep that promise
             // or the separation is only true in memory.
+
+
+            self_written_fields.extend(deferred_evolved.iter().map(|a| a.field));
             for action in std::mem::take(&mut deferred_evolved) {
                 let values = action.values.clone();
                 match kernel.set_evolved(&action.owner, action.field, values.clone()) {
@@ -3873,6 +3888,7 @@ where
         // It is deliberately independent of keyword matching: the complete
         // transcript and current roster are the settlement input.
         if has_state_worker {
+
             if let (Some(ref mut queue), Some(runner)) = (bg_queue.as_mut(), bg_runner.as_ref()) {
                 let transcript = repo.recent_turns(&resolved.session, 10_000).map_err(|e| {
                     AppError::Memory(format!("cannot read state settlement transcript: {e}"))
@@ -4055,6 +4071,7 @@ where
                         &current,
                         &state,
                         &mut divergence_watcher,
+                        &self_written_fields,
                     ) {
                         Ok(submitted) => {
                             for request in submitted {
