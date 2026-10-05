@@ -577,7 +577,27 @@ pub fn parse_self_state_marker(text: &str, self_id: &CharacterId) -> Option<Self
 /// The CoC-style listen check: same zone, different scene → roll for clarity.
 /// Success = you hear the conversation; failure = muffled fragments (randomly
 /// redacted); critical failure = nothing at all.
-pub fn chat_tool_specs() -> Vec<ToolSpec> {
+/// ⭐ `current_user_turn` is how many user turns this session has had, and
+/// `unlock_at` is the threshold — zero for either disables the gate.
+///
+/// ⭐ Both are parameters rather than read here from settings and the
+/// environment. An earlier version read the threshold from inside this
+/// function, and the tests that pinned the gate therefore had to set a process
+/// environment variable to say anything at all — which does not work under
+/// `cargo test`'s default threading, where one test's `set_var` and another
+/// test's `remove_var` interleave and the gate opens or shuts at random. The
+/// symptom was a test that passed alone and failed in the suite.
+///
+/// The caller resolves configuration exactly once and passes the number down,
+/// which is also the only way two callers can be sure they are looking at the
+/// same threshold. The first user turn on which the
+/// `set_own_role_anchors` tool appears. Before it, the model has no way to
+/// write the role it has moved into, which is the intent: a story does not
+/// tell a character who it is in the first few lines, and a value the model
+/// invents early is one it then has to defend for the rest of the session.
+/// Every other field is available from turn one — this is the only gated one,
+/// and it is gated by configuration rather than by a constant.
+pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> {
     vec![
         ToolSpec::no_params(
             "perceive_nearby",
@@ -728,6 +748,24 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         ToolSpec::with_params(
+            "set_own_role_anchors",
+            "记录你在这个故事里现在扮演的角色（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在扮演的角色，多项用「; 」分开（例如：妖修; 寻人者; 债主）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
             "set_own_principles",
             "记录你自己现在遵循的原则（只能写你自己的；用你自己的话写，它不告诉任何人）",
             vec![
@@ -812,6 +850,17 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             ],
         ),
     ]
+    .into_iter()
+    // ⭐ The gate. Below the unlock turn the tool is not in the list at all,
+    // which is the whole point: an offered tool is an invitation, and this one
+    // is withheld until the story has run long enough for a role to have
+    // changed into. `role_anchor_unlock_turn == 0` disables the gate, which is
+    // what a caller that has no turn count (tests, one-shot tool inspection)
+    // wants.
+    .filter(|spec| {
+        spec.name != "set_own_role_anchors" || current_user_turn == 0 || current_user_turn >= unlock_at
+    })
+    .collect()
 }
 
 /// The tool surface as the standard protocol spells it.
@@ -822,7 +871,7 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
 /// schema that disagreed with the prompt example would reintroduce exactly the
 /// mismatch this move exists to remove.
 pub fn chat_tool_definitions() -> Vec<dio_llm::ToolDefinition> {
-    chat_tool_specs()
+    chat_tool_specs(0, 0)
         .iter()
         .map(|spec| dio_llm::ToolDefinition {
             name: spec.name.to_owned(),
@@ -917,6 +966,17 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
         "set_own_personality" => set_own_evolved(
             ctx,
             EvolvedField::Personality,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
+        // ⭐ The same writer as the two fields beside it. The gate is on the
+        // *tool being offered*, not on the write being rejected: a model that
+        // cannot see the tool never asks, so there is nothing to refuse and no
+        // refusal text that could leak the existence of a field it was not
+        // meant to know about yet.
+        "set_own_role_anchors" => set_own_evolved(
+            ctx,
+            EvolvedField::RoleAnchors,
             call.arg_str("value"),
             call.arg_str("target_id"),
         ),
@@ -2120,7 +2180,7 @@ mod tests {
 
     #[test]
     fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
-        let specs = chat_tool_specs();
+        let specs = chat_tool_specs(0, 0);
         // ⭐ The surface went 9 → 10 with `set_own_emotional_state`, then
         // 10 → 13 with the three evolvable-interior writers. The rule this test
         // guards is unchanged and is the reason the count moved rather than a
@@ -2133,7 +2193,10 @@ mod tests {
         // counters for personality, principles and long-term goals able to read
         // anything at all: without a writer outside the card, the state's value
         // for those fields was a copy of the baseline it was compared against.
-        assert_eq!(specs.len(), 14);
+        // ⭐ 14 → 15 with the role-anchor writer. Literal on purpose: see
+        // `pre_speech_self_check.rs` for why a count derived from a production
+        // constant could not catch the commit that added this tool.
+        assert_eq!(specs.len(), 15);
         for name in [
             "perceive_nearby",
             "observe_target",

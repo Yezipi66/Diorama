@@ -103,6 +103,22 @@ pub const ENV_DIVERGENCE_THRESHOLD: &str = "DIORAMA_DIVERGENCE_THRESHOLD";
 /// fifty exchanges — can set it.
 pub const ENV_SELF_WRITE_ROUNDS: &str = "DIORAMA_SELF_WRITE_ROUNDS";
 
+/// Environment variable overriding [`Settings::role_anchor_unlock_turn`].
+///
+/// ⭐ The first user turn on which a character is offered the tool that writes
+/// its own role anchors. Same reason as the other two knobs: it is a tuning
+/// value, and a tuning value that can only be changed by editing source is not
+/// one. Zero means "offer it from the first turn", which is what a test that
+/// wants the tool without typing fifty exchanges sets.
+pub const ENV_ROLE_ANCHOR_UNLOCK_TURN: &str = "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN";
+
+/// ⭐ The shipped default for [`Settings::role_anchor_unlock_turn`].
+///
+/// Fifty user turns. Below that, a role has not had time to become anything
+/// the author did not write on the card, and a value the model supplies that
+/// early is one it then defends for the rest of the session.
+pub const DEFAULT_ROLE_ANCHOR_UNLOCK_TURN: u32 = 50;
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -230,6 +246,21 @@ pub struct Settings {
     ///
     /// Defaults to [`crate::self_write_counter::SELF_WRITE_ROUNDS`].
     pub self_write_rounds: u32,
+    /// ⭐ The first user turn on which a character is offered
+    /// `set_own_role_anchors`.
+    ///
+    /// The role a character has moved into is the slowest thing about it to
+    /// become, so it is the one field the model is not asked to supply early.
+    /// Before this turn the tool is absent from the tool list entirely rather
+    /// than rejecting a call: a model that cannot see a tool does not ask for
+    /// it, and nothing has to explain a field it was not yet meant to hold.
+    ///
+    /// Zero means "offer it from the first turn" and is *not* rejected: unlike a
+    /// threshold, zero here is a coherent reading (no wait at all), and a test
+    /// that wants the tool without typing fifty exchanges needs it.
+    ///
+    /// Defaults to [`DEFAULT_ROLE_ANCHOR_UNLOCK_TURN`].
+    pub role_anchor_unlock_turn: u32,
 }
 
 impl Default for Settings {
@@ -256,6 +287,7 @@ impl Default for Settings {
             state_max_retries: 3,
             state_retry_base_delay: Duration::from_millis(500),
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
         }
     }
@@ -351,6 +383,14 @@ impl Settings {
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(d.self_write_rounds),
+            // ⭐ No `filter(|n| *n > 0)` here, unlike the two thresholds above.
+            // For those, zero is a busy loop. For this one, zero is the plain
+            // meaning of "do not wait" — and it is the only way a test gets the
+            // tool without typing fifty exchanges. Filtering it would make the
+            // knob un-turnable-down, which is the opposite of what a knob is for.
+            role_anchor_unlock_turn: non_empty_var(ENV_ROLE_ANCHOR_UNLOCK_TURN)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(d.role_anchor_unlock_turn),
         }
     }
 
@@ -635,4 +675,18 @@ mod tests {
         assert_eq!(ep.model(), "tiny");
         assert_eq!(ep.timeout(), Duration::from_secs(7));
     }
+}
+
+/// ⭐ The first user turn on which a character is offered
+/// `set_own_role_anchors`, read the same way [`Settings`] resolves every other
+/// knob: the settings file first, then the environment, then the shipped
+/// default.
+///
+/// Lives here rather than being passed into the tool list so that the gate has
+/// exactly one definition. Two callers each resolving it would be two places
+/// to forget, and the failure would be a gate that opens or stays shut
+/// depending on who asked.
+#[must_use]
+pub fn role_anchor_unlock_turn() -> u32 {
+    Settings::from_env().role_anchor_unlock_turn
 }

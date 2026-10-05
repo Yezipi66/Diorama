@@ -119,7 +119,7 @@ impl Story {
             &card,
             &state,
             &mut self.watcher,
-        &[],
+            &[],
         )
         .expect("the store and the queue accept the observation")
     }

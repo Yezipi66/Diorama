@@ -106,7 +106,7 @@ impl Story {
             &card,
             &state,
             &mut self.watcher,
-        &[],
+            &[],
         )
         .expect("the store and the queue accept the observation")
     }
@@ -447,7 +447,7 @@ fn a_streak_survives_a_restart_and_keeps_counting() {
                 &baseline_card,
                 &state,
                 &mut watcher,
-            &[],
+                &[],
             )
             .unwrap();
         }
@@ -496,7 +496,7 @@ fn a_streak_survives_a_restart_and_keeps_counting() {
         &baseline_card,
         &state,
         &mut watcher,
-    &[],
+        &[],
     )
     .unwrap();
     assert!(

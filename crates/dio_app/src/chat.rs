@@ -1199,7 +1199,6 @@ where
     M: ChatModel,
     X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
 {
-
     // ⭐ Which fields this round's characters wrote themselves, read by the
     // divergence sweep once the inner loop ends. A field somebody wrote has
     // been attended to, so its unattended-drift streak restarts from zero
@@ -2899,8 +2898,59 @@ where
             // ⭐ 工具注入 — 始终启用（单角色也是多角色的特例）。
             // 早期设计限制 characters.len() > 1 才注入工具，
             // 现在单角色走 run_chat_multi_char(vec![one])，应统一行为。
+            // ⭐ How many user turns this session has already had. This is the
+            // same unit the divergence counter and the self-write backstop both
+            // use — one user turn, however many characters answered it — so the
+            // role-anchor gate and those two agree on what "turn 50" is without
+            // any of them being rescaled to character replies.
+            // ⭐ Counted from the transcript rather than kept in a counter of
+            // our own, so it survives a restart and cannot drift from the
+            // record. `u32::MAX` as the limit rather than a real number: this
+            // reads the whole session, and a session that overflowed a u32
+            // would have to be one where the gate was already satisfied long
+            // ago. Only user turns count — a turn where three characters all
+            // answered is still one turn, which is the same unit the divergence
+            // counter and the self-write backstop use.
+            // ⭐ Read at most `unlock_at + 1` turns, not the whole session. The
+            // count only has to distinguish "before the gate" from "at or after
+            // it", so anything past that is a number nobody looks at — and
+            // reading a 700-turn transcript on every tool-loop iteration is a
+            // cost that grows with the story for no gain. `+ 1` is what makes
+            // the comparison exact: a session with `unlock_at` user turns
+            // already has the tool, and that case is distinguished from one
+            // turn short of it.
+            let user_turns_so_far = {
+                // Zero means the gate is off and the count is unused.
+                let cap = settings.role_anchor_unlock_turn.saturating_add(1);
+                let mut seen = 0_u32;
+                if cap > 0 {
+                    if let Ok(turns) = repo.recent_turns(
+                        &resolved.session,
+                        // A user turn plus its replies, generously.
+                        cap as usize * 8 + 64,
+                    ) {
+                        for turn in &turns {
+                            if turn.kind == dio_core::memory::SourceType::UserMessage {
+                                seen += 1;
+                                if seen >= cap {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                seen
+            };
+
             let tools_section = Some(crate::tool_call::render_tools_section(
-                &crate::chat_tools::chat_tool_specs(),
+                &crate::chat_tools::chat_tool_specs(
+                    // ⭐ The turn this reply belongs to. `user_turns_so_far`
+                    // counts what is already on disk, and this reply's user turn
+                    // is persisted before the model is called, so it is already
+                    // included — adding one would skip the tool's first turn.
+                    user_turns_so_far,
+                    settings.role_anchor_unlock_turn,
+                ),
             ));
 
             // ⭐ Self-owned state actions. The chat LLM may change its own
@@ -3596,7 +3646,6 @@ where
             // that each has one writer; the save side has to keep that promise
             // or the separation is only true in memory.
 
-
             self_written_fields.extend(deferred_evolved.iter().map(|a| a.field));
             for action in std::mem::take(&mut deferred_evolved) {
                 let values = action.values.clone();
@@ -3888,7 +3937,6 @@ where
         // It is deliberately independent of keyword matching: the complete
         // transcript and current roster are the settlement input.
         if has_state_worker {
-
             if let (Some(ref mut queue), Some(runner)) = (bg_queue.as_mut(), bg_runner.as_ref()) {
                 let transcript = repo.recent_turns(&resolved.session, 10_000).map_err(|e| {
                     AppError::Memory(format!("cannot read state settlement transcript: {e}"))

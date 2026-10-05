@@ -719,23 +719,44 @@ fn a_chat_llm_write_clears_the_field_it_wrote() {
     // 攒两轮：状态偏离卡，没人干预。
     for _ in 0..2 {
         let fired = observe_divergence(
-            &repo, &mut queue, &session(), &painter(), &card,
-            &diverged_evolved_state(), &mut w, &[],
-        ).unwrap();
+            &repo,
+            &mut queue,
+            &session(),
+            &painter(),
+            &card,
+            &diverged_evolved_state(),
+            &mut w,
+            &[],
+        )
+        .unwrap();
         assert!(fired.is_empty(), "below threshold");
     }
-    assert_eq!(w.streak(&painter(), "core_personality"), 2, "two unattended rounds");
+    assert_eq!(
+        w.streak(&painter(), "core_personality"),
+        2,
+        "two unattended rounds"
+    );
 
     // 第三轮：Chat LLM 主动重写了性格。写入即管过，不该再往上加。
     let fired = observe_divergence(
-        &repo, &mut queue, &session(), &painter(), &card,
-        &diverged_evolved_state(), &mut w,
+        &repo,
+        &mut queue,
+        &session(),
+        &painter(),
+        &card,
+        &diverged_evolved_state(),
+        &mut w,
         &[EvolvedField::Personality],
-    ).unwrap();
-    assert!(fired.is_empty(), "a write must not push it over the threshold");
+    )
+    .unwrap();
+    assert!(
+        fired.is_empty(),
+        "a write must not push it over the threshold"
+    );
 
     assert_eq!(
-        w.streak(&painter(), "core_personality"), 0,
+        w.streak(&painter(), "core_personality"),
+        0,
         "Chat LLM 写了性格 → 计数清零，而不是从 2 涨到 3"
     );
 }
@@ -751,23 +772,41 @@ fn a_chat_llm_write_only_clears_its_own_field() {
 
     for _ in 0..2 {
         observe_divergence(
-            &repo, &mut queue, &session(), &painter(), &card,
-            &diverged_evolved_state(), &mut w, &[],
-        ).unwrap();
+            &repo,
+            &mut queue,
+            &session(),
+            &painter(),
+            &card,
+            &diverged_evolved_state(),
+            &mut w,
+            &[],
+        )
+        .unwrap();
     }
     assert_eq!(w.streak(&painter(), "core_principles"), 2);
 
     observe_divergence(
-        &repo, &mut queue, &session(), &painter(), &card,
-        &diverged_evolved_state(), &mut w,
+        &repo,
+        &mut queue,
+        &session(),
+        &painter(),
+        &card,
+        &diverged_evolved_state(),
+        &mut w,
         &[EvolvedField::Personality],
-    ).unwrap();
+    )
+    .unwrap();
 
-    assert_eq!(w.streak(&painter(), "core_personality"), 0, "written field cleared");
+    assert_eq!(
+        w.streak(&painter(), "core_personality"),
+        0,
+        "written field cleared"
+    );
     // 原则没人写，所以它照常累加：第三轮仍然是一次无人干预的偏移。
     // 它没有被"顺带"清掉——这才是逐字段的意思。
     assert_eq!(
-        w.streak(&painter(), "core_principles"), 3,
+        w.streak(&painter(), "core_principles"),
+        3,
         "a field nobody wrote keeps accumulating, it is not cleared in passing"
     );
 }
@@ -785,18 +824,34 @@ fn with_no_write_the_streak_still_accumulates_and_fires() {
     let mut fired = 0;
     for _ in 0..2 {
         fired += observe_divergence(
-            &repo, &mut queue, &session(), &painter(), &card,
-            &diverged_evolved_state(), &mut w, &[],
-        ).unwrap().len();
+            &repo,
+            &mut queue,
+            &session(),
+            &painter(),
+            &card,
+            &diverged_evolved_state(),
+            &mut w,
+            &[],
+        )
+        .unwrap()
+        .len();
     }
     assert_eq!(fired, 0);
 
     let fired = observe_divergence(
-        &repo, &mut queue, &session(), &painter(), &card,
-        &diverged_evolved_state(), &mut w, &[],
-    ).unwrap();
+        &repo,
+        &mut queue,
+        &session(),
+        &painter(),
+        &card,
+        &diverged_evolved_state(),
+        &mut w,
+        &[],
+    )
+    .unwrap();
     assert_eq!(
-        fired.len(), 2,
+        fired.len(),
+        2,
         "both drifted fields reach three unattended rounds together"
     );
 }

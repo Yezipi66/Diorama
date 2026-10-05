@@ -344,7 +344,7 @@ fn the_chat_llm_observes_other_characters_and_reads_nothing_deeper() {
 /// to put it in.
 #[test]
 fn the_only_relationship_write_is_the_callers_own_and_names_no_owner() {
-    let specs = chat_tool_specs();
+    let specs = chat_tool_specs(0, 0);
     let writer = specs
         .iter()
         .find(|s| s.name == "set_own_relationship")

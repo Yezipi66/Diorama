@@ -159,6 +159,11 @@ pub struct AppSettings {
     // `Settings::from_env` parses. Zero is never written — see the env
     // fallback in `config.rs`.
     pub divergence_threshold: u32,
+    /// ⭐ The first user turn on which a character is offered the tool that
+    /// writes its own role anchors. Mirrors `divergence_threshold`: the runtime
+    /// resolves it from the env file this command writes, so a value typed here
+    /// is the value the next `diorama chat` reads.
+    pub role_anchor_unlock_turn: u32,
 }
 
 impl Default for AppSettings {
@@ -190,6 +195,7 @@ impl Default for AppSettings {
             hard_cap: 8,
             decay_factor: 0.7,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
         }
     }
 }
@@ -675,6 +681,14 @@ fn get_settings() -> Result<AppSettings, String> {
             .ok()
             .filter(|n| *n > 0)
             .unwrap_or(dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD),
+        // ⭐ No `filter(|n| *n > 0)`, unlike the threshold above: zero here is
+        // the plain meaning of "do not wait", and it is the only way to reach
+        // the tool without typing fifty exchanges. The box offers it; the
+        // runtime honours it.
+        role_anchor_unlock_turn: get_env("DIORAMA_ROLE_ANCHOR_UNLOCK_TURN")
+            .parse::<u32>()
+            .ok()
+            .unwrap_or(dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN),
     })
 }
 
@@ -819,6 +833,16 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
             &settings.divergence_threshold.to_string(),
         );
     }
+
+    // ⭐ Written unguarded, unlike the threshold above: zero is a value the
+    // runtime reads back as "no wait". Guarding it would mean the user could
+    // set 0, see it in the box, and have it silently replaced by 50 at the
+    // next launch — the box showing a number nothing is running with.
+    push(
+        &mut lines,
+        "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
+        &settings.role_anchor_unlock_turn.to_string(),
+    );
 
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;

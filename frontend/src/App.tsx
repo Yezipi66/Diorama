@@ -109,6 +109,7 @@ interface AppSettings {
   // character's long-term evaluation is due. Minimum 1 — the runtime refuses
   // zero, so the UI does not offer it.
   divergence_threshold: number;
+  role_anchor_unlock_turn: number;
 }
 
 const defaultSettings: AppSettings = {
@@ -138,6 +139,7 @@ const defaultSettings: AppSettings = {
   hard_cap: 8,
   decay_factor: 0.7,
   divergence_threshold: 10,
+  role_anchor_unlock_turn: 50,
 };
 
 // --- Resizable Sidebar Hooks ---
@@ -1274,6 +1276,18 @@ function SettingsPage({ onClose, onSave }: {
               <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
                 一个角色的某个字段连续偏离角色卡基线多少轮后，触发一次 State LLM 长期评估。
                 最小为 1：轮换掉一只是时钟，不是阈值。修改后下次启动生效。
+              </p>
+              <Field
+                label="角色定位解锁轮 Role Anchor Unlock (轮)"
+                value={settings.role_anchor_unlock_turn}
+                onChange={(v) => update("role_anchor_unlock_turn", Math.max(0, parseInt(v) || 0))}
+                placeholder="50"
+                type="number"
+              />
+              <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                第几轮之后，角色才可以自己写下它在这个故事里扮演的角色
+                （妖修 / 寻人者 / 债主）。此前这个工具根本不提供给模型。
+                填 0 表示从第一轮就开放。修改后下次启动生效。
               </p>
             </div>
           </section>

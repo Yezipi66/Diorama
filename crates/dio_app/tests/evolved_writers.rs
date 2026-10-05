@@ -154,7 +154,7 @@ const WRITERS: [(&str, EvolvedField); 3] = [
 /// model that guessed one would be writing a field it has no business naming.
 #[test]
 fn each_evolvable_field_has_its_own_advertised_writer() {
-    let specs = chat_tool_specs();
+    let specs = chat_tool_specs(0, 0);
     for (name, _) in WRITERS {
         assert!(
             specs.iter().any(|s| s.name == name),
@@ -168,7 +168,7 @@ fn each_evolvable_field_has_its_own_advertised_writer() {
 #[test]
 fn no_evolved_writer_names_an_owner() {
     for (name, _) in WRITERS {
-        let spec = chat_tool_specs()
+        let spec = chat_tool_specs(0, 0)
             .into_iter()
             .find(|s| s.name == name)
             .expect("advertised");
@@ -628,4 +628,115 @@ fn a_backfill_leaves_a_cleared_field_alone_when_the_card_has_one() {
         .backfill_evolved(&who, &card())
         .expect("backfill")
         .is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// ⭐ The role-anchor gate: the tool appears at the configured turn and not before
+// ---------------------------------------------------------------------------
+
+/// ⭐ Tool *names*, because the spec type is not exported and exporting it for
+/// a test would be a wider door than the assertion needs.
+fn names_at(current_user_turn: u32, unlock_at: u32) -> Vec<String> {
+    chat_tool_specs(current_user_turn, unlock_at)
+        .into_iter()
+        .map(|s| s.name.to_string())
+        .collect()
+}
+
+/// The tool is *absent*, not disabled. A model that cannot see a tool does not
+/// ask for it, so there is nothing to refuse and no refusal text that could
+/// hint at a field it was not yet meant to hold.
+#[test]
+fn the_role_anchor_tool_is_absent_before_the_unlock_turn() {
+    for turn in [1_u32, 25, 49] {
+        let names = names_at(turn, 50);
+        assert!(
+            !names.iter().any(|n| n == "set_own_role_anchors"),
+            "turn {turn}: the tool must not exist yet"
+        );
+    }
+}
+
+#[test]
+fn the_role_anchor_tool_appears_at_the_unlock_turn() {
+    for turn in [50_u32, 51, 500] {
+        let names = names_at(turn, 50);
+        assert!(
+            names.iter().any(|n| n == "set_own_role_anchors"),
+            "turn {turn}: the tool must exist"
+        );
+    }
+}
+
+/// The threshold is a parameter, so a different value moves the gate. This is
+/// the whole reason the knob exists, and it is also why this test needs no
+/// process environment: an earlier version drove the gate from `from_env()`
+/// and set a variable to test it, which `cargo test`'s threading made
+/// unreliable — the gate opened or shut depending on which test happened to be
+/// running.
+#[test]
+fn the_unlock_turn_is_configurable() {
+    assert!(
+        !names_at(5, 50).iter().any(|n| n == "set_own_role_anchors"),
+        "turn 5 with a gate of 50"
+    );
+    assert!(
+        names_at(5, 3).iter().any(|n| n == "set_own_role_anchors"),
+        "turn 5 with a gate of 3 — the same turn, a different setting"
+    );
+}
+
+/// Zero for either argument disables the gate. A knob that cannot be turned
+/// down is not a knob, and this is the only way a test reaches the tool
+/// without fifty exchanges.
+#[test]
+fn zero_turn_disables_the_gate() {
+    for (turn, gate) in [(0_u32, 50_u32), (1, 0)] {
+        let names = names_at(turn, gate);
+        assert!(
+            names.iter().any(|n| n == "set_own_role_anchors"),
+            "turn {turn}, gate {gate}: the gate must be off"
+        );
+    }
+}
+
+/// The gate moves exactly one tool. Every other writer — including the two
+/// evolvable fields it sits between — is available from turn one, so the gate
+/// cannot be widened by accident into "the character may not record itself".
+#[test]
+fn the_gate_moves_exactly_one_tool() {
+    let early_names = names_at(1, 50);
+    let late_names = names_at(50, 50);
+
+    // ⭐ Direction: the gate *withholds*, so the role-anchor tool is what the
+    // later list has and the earlier one does not. Written the other way round
+    // first, which produced a test that failed for a reason that had nothing to
+    // do with the gate — the diff was empty because both lists were identical,
+    // not because nothing was withheld.
+    let withheld: Vec<String> = late_names
+        .iter()
+        .filter(|n| !early_names.contains(n))
+        .cloned()
+        .collect();
+    let appeared: Vec<String> = early_names
+        .iter()
+        .filter(|n| !late_names.contains(n))
+        .cloned()
+        .collect();
+
+    assert_eq!(
+        withheld,
+        vec!["set_own_role_anchors".to_string()],
+        "exactly one tool is withheld before the unlock turn"
+    );
+    assert!(
+        appeared.is_empty(),
+        "and nothing is withdrawn by waiting: {appeared:?}"
+    );
+    assert!(
+        early_names.iter().any(|n| n == "set_own_personality")
+            && early_names.iter().any(|n| n == "set_own_principles")
+            && early_names.iter().any(|n| n == "set_own_emotional_state"),
+        "the other self-writers are never gated"
+    );
 }
