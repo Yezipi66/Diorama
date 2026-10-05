@@ -150,16 +150,29 @@ try:
     turns = c.execute("SELECT COUNT(*) FROM turns").fetchone()[0]
 except sqlite3.OperationalError:
     turns = 0
+# ⭐ A missing table is a verdict, not an empty result.
+#
+# This used to read `FROM jobs`, but the queue's table is `background_jobs`,
+# and the `except` clause turned that OperationalError into `JOBS=[]`. Two real
+# role_world jobs were reported as zero. The failure mode is the dangerous
+# direction: a real fault also prints zero, so "everything is fine" and
+# "we looked in the wrong place" are indistinguishable — which is exactly how
+# a broken cross-process check survives several rounds of review.
+#
+# So: no table, no rows → an explicit MISSING marker that no assertion reads as
+# "none happened".
 try:
     gens = c.execute("SELECT version, length(content) FROM role_worlds").fetchall()
-except sqlite3.OperationalError:
-    gens = []
+except sqlite3.OperationalError as e:
+    gens = f"UNREADABLE ({e})"
 try:
     jobs = c.execute(
-        "SELECT kind, status, retry_count FROM jobs WHERE kind LIKE '%role%'"
+        "SELECT kind, status, retry_count FROM background_jobs WHERE kind LIKE '%role%'"
     ).fetchall()
-except sqlite3.OperationalError:
-    jobs = []
+except sqlite3.OperationalError as e:
+    jobs = f"UNREADABLE ({e})"
+if jobs == []:
+    jobs = "NONE-FOUND"
 print(f"COUNTER={count} TURNS={turns} GENS={gens} JOBS={jobs}")
 PY
 }

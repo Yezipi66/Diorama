@@ -103,8 +103,12 @@ try:
     tail = c.execute(
         "SELECT length(body) FROM turns WHERE kind='CharacterMessage' ORDER BY seq DESC LIMIT 1"
     ).fetchone()
-except sqlite3.OperationalError:
-    got, tail = 0, None
+except sqlite3.OperationalError as e:
+    # Same reason as verify_roleworld_cross_process.sh: a read that fails is a
+    # verdict about the probe, not a zero. Printing 0 here would report "the
+    # boundary is at 0" for a database the probe never opened.
+    print("UNREADABLE", e)
+    sys.exit(2)
 print(got, tail[0] if tail else 0)
 PY
 }
