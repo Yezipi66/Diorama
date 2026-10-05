@@ -3818,13 +3818,13 @@ where
                                     // 同文件 role_world 在 submit 失败时明确不清
                                     // 计数（"立场被抹掉且无法恢复更糟"），这里同规则。
                                     self_write_counter.record_write(character);
+                                    writeln!(out, "…回想中").map_err(io_failed)?;
                                 }
                                 Err(e) => {
                                     writeln!(out, "…回想失败（任务未入队：{e}）")
                                         .map_err(io_failed)?;
                                 }
                             }
-                            writeln!(out, "…回想中").map_err(io_failed)?;
                             // ⭐ Single-char mode: drain the queue synchronously so the result
                             // appears before the next user input (matches old behavior).
                             if characters.len() == 1 {
