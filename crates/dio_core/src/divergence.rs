@@ -98,8 +98,8 @@ pub const DEFAULT_DIVERGENCE_THRESHOLD: u32 = 10;
 /// somebody can reintroduce by adding a roster entry. They are not in
 /// [`DIVERGENCE_FIELDS`], and `divergence_of` answers `Undefined` for all three.
 ///
-/// ⭐ Declaration order is the roster order: the seven observed variants come
-/// first, in the order [`DIVERGENCE_FIELDS`] spells them, and the three
+/// ⭐ Declaration order is the roster order: the observed variants come
+/// first, in the order [`DIVERGENCE_FIELDS`] spells them, and the
 /// unobserved ones after. `ROSTER` is derived from that ordering and the
 /// property is asserted, because a roster that merely happened to be sorted
 /// would fail silently the day somebody appended an out-of-order field.
@@ -138,8 +138,19 @@ impl DivergenceField {
     /// sequence of counter keys. The property is asserted rather than trusted:
     /// a roster that is not sorted is still deterministic, so nothing would fail
     /// loudly if someone appended an out-of-order field.
-    pub const ROSTER: [DivergenceField; 7] = [
-        DivergenceField::CoreIdentity,
+    // ⭐ This is the observed roster, and `ROSTER.len()` is the count of
+    // fields a counter actually tracks. `CoreIdentity` used to sit here with
+    // `is_observed` excluding it — which left it in every loop that iterates
+    // the roster, so each round still allocated its key and `persist` still
+    // wrote a `count=0` row for a field nothing compares. The filter and the
+    // roster have to be the same list, or the exclusion is only half a change:
+    // a row in the database saying "core_identity: being counted, zero times"
+    // is read back by anything auditing the table as the opposite of the truth.
+    //
+    // A field belongs here when [`Self::is_observed`] admits it. Adding one to
+    // `is_observed` without adding it here is the same bug wearing a different
+    // hat, and `the_roster_is_exactly_the_observed_fields` below fails if so.
+    pub const ROSTER: [DivergenceField; 6] = [
         DivergenceField::CorePersonality,
         DivergenceField::CorePrinciples,
         DivergenceField::RoleAnchors,
@@ -224,6 +235,23 @@ impl fmt::Display for DivergenceField {
 }
 
 /// The observed field roster, as a slice. The shape callers actually want.
+/// Every declared variant, observed or not. Tests iterate this to check the
+/// roster against [`DivergenceField::is_observed`]; production iterates
+/// [`DIVERGENCE_FIELDS`].
+#[cfg(test)]
+pub const ALL_DIVERGENCE_FIELDS: &[DivergenceField] = &[
+    DivergenceField::CoreIdentity,
+    DivergenceField::CorePersonality,
+    DivergenceField::CorePrinciples,
+    DivergenceField::RoleAnchors,
+    DivergenceField::LongTermGoals,
+    DivergenceField::RelationshipState,
+    DivergenceField::EmotionalState,
+    DivergenceField::Health,
+    DivergenceField::Position,
+    DivergenceField::ColdStart,
+];
+
 pub const DIVERGENCE_FIELDS: &[DivergenceField] = &DivergenceField::ROSTER;
 
 /// The result of comparing one field's current value against its baseline.
@@ -802,6 +830,29 @@ mod tests {
 
     fn character(id: &str) -> CharacterId {
         CharacterId::new(id)
+    }
+
+    #[test]
+    /// ⭐ The roster and `is_observed` must be the same list.
+    ///
+    /// Keeping them apart is how `CoreIdentity` ended up writing a `count=0`
+    /// row every round: it was excluded from observation but still present in
+    /// the roster, so every loop over the roster allocated its key and
+    /// `persist` wrote it. Adding a field to `is_observed` without adding it to
+    /// `ROSTER` (or the reverse) is the same bug in a new coat.
+    #[test]
+    fn the_roster_is_exactly_the_observed_fields() {
+        let declared: Vec<DivergenceField> = DivergenceField::ROSTER.to_vec();
+        let observed: Vec<DivergenceField> = ALL_DIVERGENCE_FIELDS
+            .iter()
+            .copied()
+            .filter(|f| f.is_observed())
+            .collect();
+        assert_eq!(
+            declared, observed,
+            "ROSTER and is_observed disagree — a field is iterated but not \
+             compared, or compared but not iterated"
+        );
     }
 
     #[test]

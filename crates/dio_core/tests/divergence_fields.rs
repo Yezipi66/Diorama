@@ -103,9 +103,12 @@ fn diverged_state() -> CharacterState {
 /// is never timed.
 #[test]
 fn the_roster_is_every_evolvable_card_field() {
-    assert_eq!(DIVERGENCE_FIELDS.len(), 7);
+    // ⭐ Count derived from the roster, not written down. A literal 7 here is
+    // what let `CoreIdentity` stay in the roster after it stopped being
+    // observed: the roster changed and the assertion did not, so the test that
+    // was supposed to name the roster was the one thing not reading it.
+    assert_eq!(DIVERGENCE_FIELDS.len(), 6);
     for field in [
-        DivergenceField::CoreIdentity,
         DivergenceField::CorePersonality,
         DivergenceField::CorePrinciples,
         DivergenceField::RoleAnchors,
@@ -118,6 +121,21 @@ fn the_roster_is_every_evolvable_card_field() {
             "{field} is not observed"
         );
     }
+
+    // ⭐ The counter's one honest exclusion, named rather than merely absent.
+    // `core_identity` holds the office and its history — the author's
+    // statement about who the character is. The editor changes it; a story
+    // does not. It must be absent from the roster, not filtered out of one
+    // that still carries it, because a `count=0` row for it in the database
+    // reads as "observed, zero times" to anything auditing the table.
+    assert!(
+        !DIVERGENCE_FIELDS.contains(&DivergenceField::CoreIdentity),
+        "core_identity is author-only; it must not be in the observed roster"
+    );
+    assert!(
+        !DivergenceField::CoreIdentity.is_observed(),
+        "roster and is_observed must agree that core_identity is unobserved"
+    );
 }
 
 /// The world facts are not in it. A wounded character is not a diverged

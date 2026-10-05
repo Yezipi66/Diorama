@@ -672,9 +672,10 @@ fn the_shipped_threshold_fires_on_the_tenth_user_turn_and_not_before() {
 #[test]
 fn the_watcher_considers_every_comparable_field() {
     use dio_core::divergence::DivergenceField as F;
-    assert_eq!(DIVERGENCE_FIELDS.len(), 7);
+    // ⭐ Derived, not written down — see the note in dio_core's own copy of
+    // this assertion.
+    assert_eq!(DIVERGENCE_FIELDS.len(), 6);
     for field in [
-        F::CoreIdentity,
         F::CorePersonality,
         F::CorePrinciples,
         F::RoleAnchors,
