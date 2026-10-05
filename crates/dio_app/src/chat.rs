@@ -3806,7 +3806,19 @@ where
                             // 否则计数器清零会在「根本没入队」的情况下发生
                             // （后面的清零依赖这个 Ok 信号）。
                             match queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None) {
-                                Ok(_) => {}
+                                Ok(_) => {
+                                    // ⭐ 只有真正入队才清零。
+                                    //
+                                    // 旧代码把这个清零放在 `if let Some(writer)`
+                                    // 块之外无条件执行，于是「没配 write model」
+                                    // 「没有队列」「submit 失败」三条路径都会清掉
+                                    // 一整个 SELF_WRITE_ROUNDS 周期（默认 50 用户轮）
+                                    // ——角色以为回顾过了，实际什么都没发生。
+                                    //
+                                    // 同文件 role_world 在 submit 失败时明确不清
+                                    // 计数（"立场被抹掉且无法恢复更糟"），这里同规则。
+                                    self_write_counter.record_write(character);
+                                }
                                 Err(e) => {
                                     writeln!(out, "…回想失败（任务未入队：{e}）")
                                         .map_err(io_failed)?;
@@ -3918,15 +3930,18 @@ where
                 // Reset the trigger's own bookkeeping.
                 participating.clear();
                 write_triggered_this_turn = true;
-                // ⭐ M2: a scheduled backstop is a fresh start for the silence
-                // it was scheduled against. Resetting to zero rather than to
-                // just-under-the-threshold means the next backstop is a full
-                // threshold away — the same rule a self-write follows, and for
-                // the same reason: the question is "how long has this character
-                // gone unrecorded", and a pass has just recorded it.
-                for character in self_write_counter.due() {
-                    self_write_counter.record_write(&character);
-                }
+                // ⭐ 角色级清零已移入上面的 submit 成功分支。
+                //
+                // 旧代码在这里无条件遍历 due() 清零，位置在 `if let Some(writer)`
+                // 之外——于是没配 writer / 没有队列 / submit 失败三条路径都会白清
+                // 一整个 SELF_WRITE_ROUNDS 周期（默认 50 用户轮）：角色以为回顾过了，
+                // 实际什么都没发生。现在只有真正入队的角色才被记为「已回顾」。
+                //
+                // 同文件 role_world 在 submit 失败时明确不清计数（「立场被抹掉且无法恢复
+                // 更糟」），这里同规则。
+                //
+                // ⚠ submit 分支里的 record_write 会改动计数器，但本块不再读它，
+                // 所以没有副作用。
             }
 
             // ⭐ BUG-5 fix, still holding: the old "per-character write" block
