@@ -3802,7 +3802,16 @@ where
                                 "card": card.clone(),
                                 "dump_path": args.dump.clone(),
                             });
-                            let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None);
+                            // ⭐ 不丢弃返回值：提交失败必须让上层知道，
+                            // 否则计数器清零会在「根本没入队」的情况下发生
+                            // （后面的清零依赖这个 Ok 信号）。
+                            match queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None) {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    writeln!(out, "…回想失败（任务未入队：{e}）")
+                                        .map_err(io_failed)?;
+                                }
+                            }
                             writeln!(out, "…回想中").map_err(io_failed)?;
                             // ⭐ Single-char mode: drain the queue synchronously so the result
                             // appears before the next user input (matches old behavior).
