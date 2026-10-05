@@ -1520,10 +1520,21 @@ where
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
-    let mut circuit_breaker: std::collections::HashMap<String, (u32, u32)> =
-        std::collections::HashMap::new();
-    const MAX_CONSECUTIVE_FAILURES: u32 = 3;
-    const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
+    // ⭐ 2026-10-05：提取熔断器已删除。
+    //
+    // 它记两个数：`failures`（连续失败次数）和 `skipped`（已跳过轮数），意图是
+    // 「失败 3 次就跳过后续 10 轮」。但 `failures` 全文件里只在两处出现——读取和
+    // 原值传递，从不自增——所以 `failures >= MAX_CONSECUTIVE_FAILURES` 恒为
+    // false，整个分支一次都没执行过，`SKIP_TURNS_BEFORE_RETRY = 10` 是死常量，
+    // 用户可见的「…回想中（连续 N 次提取失败，已跳过 M）」也从未打印过。
+    //
+    // 为什么删掉而不是接上：重试职责由队列唯一承担
+    // （`crates/dio_bg_queue/src/recovery.rs`：500ms → 2^n → 上限 300s，±25%
+    // jitter）。在这里再加一套失败策略等于让两个策略互相竞争。
+    //
+    // ⚠ 若将来要恢复这个保护机制：先在生产环境确认「提取连续失败」的实际现象
+    // 究竟是什么——频率？是否与模型/配额相关？跳过 10 轮是否真能缓解？那个问题
+    // 需要真实流量才能回答，答案属于这几行注释，不要靠猜。
 
     // ⭐ Phase 4: Background job queue for state_llm + write_llm (SQLite-backed, FIFO, retry).
     //
@@ -3782,20 +3793,7 @@ where
                         if !self_write_counter.is_due(character) {
                             continue;
                         }
-                        let scope_key =
-                            format!("{}:{}", resolved.session.as_str(), character.as_str());
-                        let (failures, skipped) =
-                            circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
-
-                        if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY
-                        {
-                            circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
-                            writeln!(
-                                out,
-                                "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
-                            )
-                            .map_err(io_failed)?;
-                        } else if let Some(ref mut queue) = bg_queue {
+                        if let Some(ref mut queue) = bg_queue {
                             // ⭐ Submit to background queue instead of spawning thread
                             let payload = serde_json::json!({
                                 "session_id": resolved.session.as_str(),
