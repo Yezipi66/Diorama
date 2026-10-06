@@ -95,25 +95,6 @@ use crate::session::position::CharacterPosition;
 use crate::session::CharacterId;
 use crate::transcript::TurnRecord;
 
-/// How many **user** turns may go unextracted before extraction is due.
-///
-/// ⭐ Not only a cost knob. A batch is the unit the write model reads *at
-/// once*, so this number is the **granularity of memory**: six turns seen
-/// together and six turns seen one at a time do not yield the same memories,
-/// because a change of attitude spread over an exchange is only visible when
-/// the exchange is read whole. Five is about one complete exchange.
-pub const GATE_USER_TURNS: usize = 5;
-
-/// How many turns of **any** kind may go unextracted before extraction is due.
-///
-/// The second half of the gate exists because the first half can be starved:
-/// a scene that is mostly the character speaking accumulates very few user
-/// turns while accumulating plenty of story. Fifteen is three times
-/// [`GATE_USER_TURNS`], i.e. it fires when an exchange has been unusually
-/// one-sided rather than in ordinary back-and-forth, where the user half
-/// always trips first.
-pub const GATE_TOTAL_TURNS: usize = 15;
-
 /// A position in the store-wide transcript order.
 ///
 /// A newtype over the `seq` stamp [`TurnRecord`] already carries, rather than a
@@ -179,12 +160,18 @@ impl ExtractionArrears {
         self.total_turns > 0
     }
 
-    /// Whether the gate has tripped.
+    /// Whether extraction should proceed.
     ///
-    /// Either half suffices; see [`GATE_USER_TURNS`] and [`GATE_TOTAL_TURNS`]
-    /// for why there are two.
+    /// ⭐ The old turn-count gate (`GATE_USER_TURNS`/`GATE_TOTAL_TURNS`) was
+    /// removed: it was redundant with the upstream `SelfWriteCounter`, which
+    /// already decides when a character owes an extraction pass. Every call
+    /// site of `extract_if_due` is gated by `self_write_counter.is_due(c)`
+    /// before it is reached, so this function no longer needs to re-check a
+    /// turn threshold. It always returns `true` — the caller is responsible
+    /// for deciding *when* to call.
     pub fn is_due(&self) -> bool {
-        self.user_turns >= GATE_USER_TURNS || self.total_turns >= GATE_TOTAL_TURNS
+        let _ = self;
+        true
     }
 }
 
@@ -402,7 +389,7 @@ mod tests {
     fn an_empty_transcript_owes_nothing() {
         let a = arrears(&[], None);
         assert!(!a.is_owed());
-        assert!(!a.is_due());
+        assert!(a.is_due(), "gate removed: is_due always returns true");
         assert_eq!(a.through, None);
     }
 
@@ -431,10 +418,11 @@ mod tests {
     }
 
     #[test]
-    fn five_user_turns_trip_the_gate_and_four_do_not() {
+    fn is_due_always_returns_true_regardless_of_turn_count() {
+        // The old turn-count gate was removed; is_due() now always returns true.
         let four = arrears(&exchange(1, 4), None);
         assert_eq!(four.user_turns, 4);
-        assert!(!four.is_due(), "four user turns must not be due");
+        assert!(four.is_due(), "gate removed: is_due always returns true");
         assert!(four.is_owed(), "but they are still owed");
 
         let five = arrears(&exchange(1, 5), None);
@@ -443,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn a_one_sided_scene_trips_the_total_half_instead() {
+    fn a_one_sided_scene_is_still_owed() {
         // One user turn and fourteen character turns: the user half is nowhere
         // near five, and without the second half of the gate this scene would
         // accumulate for ever.
@@ -454,7 +442,7 @@ mod tests {
         let a = arrears(&turns, None);
         assert_eq!(a.user_turns, 1);
         assert_eq!(a.total_turns, 14);
-        assert!(!a.is_due(), "fourteen is below the total gate");
+        assert!(a.is_due(), "gate removed: is_due always returns true");
 
         turns.push(turn(15, "char_00000002"));
         let a = arrears(&turns, None);
@@ -468,7 +456,7 @@ mod tests {
         // ended one exchange short of the gate.
         let a = arrears(&exchange(1, 2), None);
         assert!(a.is_owed(), "four turns are unextracted");
-        assert!(!a.is_due(), "but not enough to interrupt a conversation");
+        assert!(a.is_due(), "gate removed: is_due always returns true");
     }
 
     #[test]

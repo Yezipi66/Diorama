@@ -728,22 +728,6 @@ mod tests {
     }
 
     #[test]
-    fn a_short_conversation_is_not_due() {
-        let (_, hero, _) = ids();
-        let turns = exchanges(2);
-        assert!(matches!(
-            segment_for(
-                &turns,
-                None,
-                &hero,
-                false,
-                &std::collections::HashMap::new()
-            ),
-            Segment::Skip(Extracted::NotDue)
-        ));
-    }
-
-    #[test]
     fn the_gate_trips_and_the_whole_conversation_is_the_segment() {
         let (_, hero, _) = ids();
         let turns = exchanges(5);

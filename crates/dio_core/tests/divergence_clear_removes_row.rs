@@ -9,9 +9,7 @@
 //! 2. 物理删除后 restore 读回 0
 //! 3. 删除后重新观察从 1 开始
 
-use dio_core::divergence::{
-    DivergenceConfig, DivergenceCounter, DivergenceField,
-};
+use dio_core::divergence::{DivergenceConfig, DivergenceCounter, DivergenceField};
 use dio_core::session::CharacterId;
 
 fn character(id: &str) -> CharacterId {
@@ -56,7 +54,10 @@ fn memory_only_clear_resurrects_the_old_streak() {
     for (ch, field, count) in counter.entries() {
         db.insert((ch.clone(), field.to_string()), count);
     }
-    assert_eq!(db.get(&(painter.clone(), "core_personality".to_string())), Some(&5));
+    assert_eq!(
+        db.get(&(painter.clone(), "core_personality".to_string())),
+        Some(&5)
+    );
 
     // 旧代码：clear_field 只清内存，不删 DB 行
     counter.clear_field(&painter, "core_personality");
@@ -91,7 +92,10 @@ fn physical_delete_survives_restore() {
     for (ch, field, count) in counter.entries() {
         db.insert((ch.clone(), field.to_string()), count);
     }
-    assert_eq!(db.get(&(painter.clone(), "core_personality".to_string())), Some(&5));
+    assert_eq!(
+        db.get(&(painter.clone(), "core_personality".to_string())),
+        Some(&5)
+    );
 
     // ⭐ 修复后：clear_field 返回键，调用方物理删除 DB 行
     let (ch, key) = counter.clear_field(&painter, "core_personality");

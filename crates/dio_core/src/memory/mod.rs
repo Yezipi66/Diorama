@@ -62,7 +62,7 @@ pub use content::MemoryContent;
 pub use error::{MemoryError, MemoryResult};
 pub use extraction::{
     arrears, bind_proposal, visible_turns, ExtractionArrears, ExtractionPass, ExtractionReceipt,
-    TurnSeq, GATE_TOTAL_TURNS, GATE_USER_TURNS,
+    TurnSeq,
 };
 pub use head_source::{ActiveMemoryHead, ActiveMemoryHeadSource};
 pub use ids::{
