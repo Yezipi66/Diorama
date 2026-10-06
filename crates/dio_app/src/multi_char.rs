@@ -294,10 +294,39 @@ impl MultiCharDirector {
         self.characters.get(idx).cloned()
     }
 
-    /// Record that a character spoke (increments consecutive counter + round_robin_index).
-    pub fn record_speaker(&mut self, _character: &CharacterId) {
-        self.consecutive_responses += 1;
+    /// Advance the round-robin index (call when a character is selected).
+    ///
+    /// This is the rotation pointer — it must move at selection time so the
+    /// next `decide_responder` picks the following character in rotation,
+    /// regardless of whether the selected character's reply succeeds.
+    pub fn advance_round_robin(&mut self) {
         self.round_robin_index += 1;
+    }
+
+    /// Record that a character actually spoke (call after reply is persisted).
+    ///
+    /// This is the decay counter — it must only move when a reply truly
+    /// lands, so that transport failures, silence, and `timing=now` do not
+    /// consume a `hard_cap` slot. Without this, `hard_cap` counts attempts
+    /// rather than actual speech, and the two counters diverge permanently
+    /// on failure paths.
+    pub fn record_speech(&mut self, _character: &CharacterId) {
+        self.consecutive_responses += 1;
+    }
+
+    /// Record that a character spoke (increments consecutive counter + round_robin_index).
+    ///
+    /// **Deprecated:** use [`advance_round_robin`](Self::advance_round_robin) at
+    /// selection time and [`record_speech`](Self::record_speech) after the reply
+    /// is persisted. This wrapper is kept for backward compatibility with
+    /// existing tests.
+    #[deprecated(
+        since = "0.1.0",
+        note = "use advance_round_robin at selection time and record_speech after reply persists"
+    )]
+    pub fn record_speaker(&mut self, character: &CharacterId) {
+        self.advance_round_robin();
+        self.record_speech(character);
     }
 
     /// Record that the user spoke (resets consecutive counter + decay,

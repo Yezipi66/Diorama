@@ -2631,7 +2631,7 @@ where
                 .map(|(_, c, _, _)| c.clone())
                 .unwrap_or_else(|| characters[0].1.clone());
 
-            director.record_speaker(&target_character);
+            director.advance_round_robin();
 
             let history = windowed_history(&repo, &resolved.session, window)
                 .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
@@ -3567,6 +3567,12 @@ where
             .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
             repo.append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            // ⭐ The reply is on disk — the character has actually spoken.
+            // This is the same criterion as `user_turn_count`: the two counters
+            // no longer diverge on failure paths. Placed outside the
+            // `round_counted` lock so multiple characters in one user turn
+            // each get counted.
+            director.record_speech(&target_character);
             kernel
                 .record_turn_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
