@@ -239,6 +239,15 @@ impl MultiCharDirector {
         rng.gen::<f64>() <= probability
     }
 
+    /// Check whether the hard ceiling has been reached, ignoring decay.
+    ///
+    /// `force_next_selection` needs this: it wants to give the next character
+    /// one more chance, not to ignore the ceiling. The old code reused
+    /// `should_continue`, which skipped the hard-cap check entirely.
+    pub fn within_hard_cap(&self) -> bool {
+        self.consecutive_responses < self.hard_cap
+    }
+
     /// Peek at the current round-robin index (for fallback pickers).
     pub fn round_robin_index(&self) -> usize {
         self.round_robin_index

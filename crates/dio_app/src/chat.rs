@@ -2501,7 +2501,9 @@ where
             } else if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay)
                 director.decide_responder(&current_mentions, &known, &mut rng)
-            } else if !director.should_continue(&mut rng) && !force_next_selection {
+            } else if (!force_next_selection && !director.should_continue(&mut rng))
+                || !director.within_hard_cap()
+            {
                 // Decay says stop → hand the mic back to the user
                 None
             } else if let Some(llm) = director_llm
