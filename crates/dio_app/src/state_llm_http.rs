@@ -78,12 +78,16 @@ fn build_state_prompt_with_proposal(
             health,
             position,
         ));
-        if !card.core.core_personality.is_empty() {
-            system.push_str(&format!(
-                "  personality: {}\n",
-                card.core.core_personality.join(", ")
-            ));
-        }
+        // ⭐ 决策 B（2026-10-05）：State LLM 保持 GOD'S-EYE VIEW，
+        // 但只给"该有的字段"。
+        //
+        // scope.rs:247-263 的 read_policy() 把 personality / core_identity /
+        // principles / relationships / emotional_state 全部标为 SelfOnly
+        // —— Chat LLM 被禁止读，State LLM 也不该读。它全知的是客观世界
+        // 事实（谁在哪、谁健康如何），不是角色的内心。
+        //
+        // 这与上方 "you see objective world facts, never character memories"
+        // 的自称一致——之前是自称与实际输入矛盾。
     }
 
     // ⭐ Tools — 可选辅助工具（放在最后）
