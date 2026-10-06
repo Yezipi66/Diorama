@@ -38,8 +38,8 @@ use dio_bg_queue::{JobKind, Queue, QueueConfig};
 use dio_core::character_card::{
     AdaptiveInterface, CharacterCard, CharacterCore, ColdStart, ExpiryPolicy,
 };
-use dio_core::divergence::{DivergenceConfig, DIVERGENCE_FIELDS};
-use dio_core::scope::{CharacterState, DirectedRelationship, EvolvedField};
+use dio_core::divergence::{DivergenceConfig, DivergenceField, DIVERGENCE_FIELDS};
+use dio_core::scope::{CharacterState, DirectedRelationship};
 use dio_core::session::{CharacterId, SessionId};
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -746,7 +746,7 @@ fn a_chat_llm_write_clears_the_field_it_wrote() {
         &card,
         &diverged_evolved_state(),
         &mut w,
-        &[EvolvedField::Personality],
+        &[DivergenceField::CorePersonality],
     )
     .unwrap();
     assert!(
@@ -793,7 +793,7 @@ fn a_chat_llm_write_only_clears_its_own_field() {
         &card,
         &diverged_evolved_state(),
         &mut w,
-        &[EvolvedField::Personality],
+        &[DivergenceField::CorePersonality],
     )
     .unwrap();
 
