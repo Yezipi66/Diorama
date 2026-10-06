@@ -33,6 +33,7 @@ pub struct Worker {
     queue: Queue,
     config: WorkerConfig,
     handlers: std::collections::HashMap<JobKind, JobHandler>,
+    kinds: Vec<JobKind>,
 }
 
 impl Worker {
@@ -42,11 +43,15 @@ impl Worker {
             queue,
             config,
             handlers: std::collections::HashMap::new(),
+            kinds: Vec::new(),
         }
     }
 
     /// Register a handler for a specific job kind.
     pub fn register_handler(&mut self, kind: JobKind, handler: JobHandler) {
+        if !self.kinds.contains(&kind) {
+            self.kinds.push(kind.clone());
+        }
         self.handlers.insert(kind, handler);
     }
 
@@ -54,34 +59,30 @@ impl Worker {
     ///
     /// Returns the number of jobs processed (0 or 1).
     pub fn poll_once(&mut self) -> Result<usize, QueueError> {
-        let job = self.queue.fetch_next()?;
-
-        if let Some(job) = job {
-            if let Some(handler) = self.handlers.get(&job.kind) {
-                match handler(&job) {
-                    Ok(()) => {
-                        self.queue.mark_done(&job.id)?;
-                    }
-                    Err(e) => {
-                        let will_retry = self.queue.mark_failed(&job.id, &e)?;
-                        if !will_retry {
-                            log::error!(
-                                "Job {}/{:?} exceeded max retries: {}",
-                                job.id,
-                                job.kind,
-                                e
-                            );
+        for kind in &self.kinds {
+            if let Some(job) = self.queue.fetch_next_of(kind.clone(), true)? {
+                if let Some(handler) = self.handlers.get(&job.kind) {
+                    match handler(&job) {
+                        Ok(()) => {
+                            self.queue.mark_done(&job.id)?;
+                        }
+                        Err(e) => {
+                            let will_retry = self.queue.mark_failed(&job.id, &e)?;
+                            if !will_retry {
+                                log::error!(
+                                    "Job {}/{:?} exceeded max retries: {}",
+                                    job.id,
+                                    job.kind,
+                                    e
+                                );
+                            }
                         }
                     }
                 }
-            } else {
-                // No handler registered — mark as failed
-                self.queue.mark_failed(&job.id, "No handler registered")?;
+                return Ok(1);
             }
-            Ok(1)
-        } else {
-            Ok(0)
         }
+        Ok(0)
     }
 
     /// Run the worker loop continuously.
