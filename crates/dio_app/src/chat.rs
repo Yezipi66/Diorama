@@ -119,8 +119,9 @@ use dio_lorebook::lorebook::LorebookStore;
 use std::io::{BufRead, Write};
 
 use dio_core::axes::Annotated;
+use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
-use dio_core::scope::{ConversationScope, ConversationTurn, EvolvedField, TurnSpeaker};
+use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, TranscriptStore};
 use dio_core::window::{
@@ -1203,7 +1204,7 @@ where
     // divergence sweep once the inner loop ends. A field somebody wrote has
     // been attended to, so its unattended-drift streak restarts from zero
     // instead of counting the write as one more round of drift.
-    let mut self_written_fields: Vec<EvolvedField> = Vec::new();
+    let mut self_written_fields: Vec<DivergenceField> = Vec::new();
 
     #[allow(unused_variables)]
     let _base_url = base_url;
@@ -3627,6 +3628,7 @@ where
                 match kernel.set_relationship(&action.owner, &action.target, action.summary.clone())
                 {
                     Ok(()) => {
+                        self_written_fields.push(DivergenceField::RelationshipState);
                         if let Err(e) = repo.save_relationship(
                             &resolved.session,
                             &action.owner,
@@ -3663,7 +3665,11 @@ where
             // that each has one writer; the save side has to keep that promise
             // or the separation is only true in memory.
 
-            self_written_fields.extend(deferred_evolved.iter().map(|a| a.field));
+            self_written_fields.extend(
+                deferred_evolved
+                    .iter()
+                    .map(|a| DivergenceField::from_key(&a.field.as_key()).unwrap()),
+            );
             for action in std::mem::take(&mut deferred_evolved) {
                 let values = action.values.clone();
                 match kernel.set_evolved(&action.owner, action.field, values.clone()) {
@@ -3729,6 +3735,7 @@ where
             if let Some(action) = deferred_self_emotional.take() {
                 match kernel.set_emotional_state(&action.owner, action.emotional_state.clone()) {
                     Ok(()) => {
+                        self_written_fields.push(DivergenceField::EmotionalState);
                         if let Err(e) = repo.save_emotional_state(
                             &resolved.session,
                             &action.owner,

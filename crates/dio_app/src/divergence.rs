@@ -45,7 +45,7 @@ use dio_core::divergence::{
     divergence_of, DivergenceConfig, DivergenceCounter, DivergenceField, DivergenceStore,
     DIVERGENCE_FIELDS,
 };
-use dio_core::scope::{CharacterState, EvolvedField};
+use dio_core::scope::CharacterState;
 use dio_core::session::{CharacterId, SessionId};
 use serde::{Deserialize, Serialize};
 
@@ -193,7 +193,7 @@ pub fn observe_divergence<S: DivergenceStore + ?Sized>(
     card: &CharacterCard,
     state: &CharacterState,
     watcher: &mut DivergenceWatcher,
-    written: &[EvolvedField],
+    written: &[DivergenceField],
 ) -> Result<Vec<LongTermEvaluationRequest>, String> {
     let mut submitted = Vec::new();
 
