@@ -783,10 +783,16 @@ impl DivergenceCounter {
     /// that is exactly the "this field is settled again" event the hold waits
     /// for — keeping it would mean a card edit could not re-arm the very counter
     /// whose rebase it caused.
-    pub fn clear_field(&mut self, character: &CharacterId, field: &str) {
+    ///
+    /// ⭐ Returns the `(character, field)` key that was cleared, so the caller
+    /// can physically delete the DB row. Without this, `persist` only writes
+    /// live entries and the old row stays in `divergence_counters`, so `restore`
+    /// reads the old streak back — "clearing" is only in memory.
+    pub fn clear_field(&mut self, character: &CharacterId, field: &str) -> (CharacterId, String) {
         let key = (character.clone(), field.to_string());
         self.counts.remove(&key);
         self.cooled.remove(&key);
+        key
     }
 
     /// Forget every streak of one character.

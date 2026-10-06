@@ -206,8 +206,11 @@ pub fn observe_divergence<S: DivergenceStore + ?Sized>(
     // 误读成"角色在变化"，攒够阈值后触发一次并无新信息的长期评估。
     //
     // 逐字段清零：角色写了性格，不该把它的原则一并清掉。
+    // ⭐ 物理删除 DB 行，否则 persist 只写活条目，旧行留在表里，
+    // 下次 restore 会读回旧 streak。
     for field in written {
-        watcher.counter.clear_field(character, field.as_key());
+        let (ch, key) = watcher.counter.clear_field(character, field.as_key());
+        store.delete_divergence_count(session, &ch, &key)?;
     }
 
     for field in DIVERGENCE_FIELDS {
