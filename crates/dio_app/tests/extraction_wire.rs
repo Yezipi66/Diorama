@@ -122,7 +122,7 @@ fn say(f: &Fixture, extra: &[&str], script: &str) -> String {
     String::from_utf8(out).expect("output is utf-8")
 }
 
-/// Six exchanges: past `GATE_USER_TURNS`, so the gate trips at least once.
+/// Six exchanges: enough turns to trigger extraction at least once.
 const LONG: &str = "灯塔亮着吗\n你一个人住多久了\n海上有船经过吗\n冬天冷不冷\n\
                     你有养猫吗\n明天我还来\n/quit\n";
 
