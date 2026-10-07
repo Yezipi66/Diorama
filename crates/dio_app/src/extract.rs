@@ -26,14 +26,14 @@
 //! conversation resumes" rule [`dio_core::memory::ExtractionArrears::is_owed`]
 //! exists for, applied one layer up.
 //!
-//! ⭐ That gap is **not** data loss and the distinction is the whole reason this
+//! That gap is **not** data loss and the distinction is the whole reason this
 //! shape is acceptable. The proposal row is durable and carries its content, its
 //! cites and its provenance; what is missing is only its promotion, and
 //! [`dio_core::memory::CharacterMemoryRepository::promote_proposal`] is
 //! idempotent on the proposal id. The failure mode is *pending*, not *lost* —
 //! the same thing `record_extraction` says about a replayed pass.
 //!
-//! ⛔ The promotion is deliberately **not** folded into the transaction. That
+//! The promotion is deliberately **not** folded into the transaction. That
 //! would mean changing `record_extraction`, which is already on disk in schema
 //! v6 and already carries the one invariant that mattered (memories and
 //! watermark commit together or not at all). Widening a landed transaction to
@@ -54,14 +54,14 @@
 //! model wrote, and "the character remembers" would remain false while the
 //! database filled up with evidence that it should have been true.
 //!
-//! ⚠ What the gate checks is **storability**, not truth: that the body parses,
+//! What the gate checks is **storability**, not truth: that the body parses,
 //! names somebody, names nobody who was absent, and cites turns that exist. A
 //! body describing something that never happened satisfies every one of those.
 //! Hallucinated *content* is not detectable here and this module does not
 //! pretend otherwise — see [`crate::dump`], which exists so the question can at
 //! least be *looked* at.
 //!
-//! # ⚠ What this step makes true for the first time
+//! # What this step makes true for the first time
 //!
 //! [`dio_core::memory::visible_turns`] returns **every** turn in the session. It
 //! has always done that, and until now it did not matter: nothing called it, so
@@ -71,7 +71,7 @@
 //! This module calls it. From here on, a segment offered to the extractor is the
 //! whole conversation, and if a scene ever has a character step out of the room
 //! — or a second character in the same session — that character's memories will
-//! be extracted from turns they were not present for. ⛔ **This step does not fix
+//! be extracted from turns they were not present for. **This step does not fix
 //! that**, deliberately: presence has no table, no column and no notion of a
 //! scene anywhere in the tree, and inventing one here would be inventing a
 //! model of the world inside a wiring cut.
@@ -116,13 +116,13 @@ const CONTENT_SCHEMA_VERSION: u32 = 1;
 
 /// How much of the prompt already-known memories may occupy, in characters.
 ///
-/// ⭐ A **size** budget and not a count, because the count was never the unit
+/// A **size** budget and not a count, because the count was never the unit
 /// that mattered: thirty short memories and thirty long ones differ by an order
 /// of magnitude in the only resource actually at stake. Budgeting by size makes
 /// the prompt the same shape either way — a store full of terse facts sends many
 /// and a store full of paragraphs sends few, and neither one blows the window.
 ///
-/// ⚠ This number is a knob and the Owner has not measured it. It is chosen to
+/// This number is a knob and the Owner has not measured it. It is chosen to
 /// keep the known-memory block a minority of the request; what it is *not* is a
 /// judgement about how many memories are useful to see, which is a question no
 /// one can answer before a real conversation has been read.
@@ -136,7 +136,7 @@ pub const KNOWN_BUDGET_CHARS: usize = 4000;
 /// behind — where it is what stops one read from pulling an entire history into
 /// memory.
 ///
-/// ⛔ When the ceiling *is* hit, this module refuses the pass rather than
+/// When the ceiling *is* hit, this module refuses the pass rather than
 /// extracting the part it can see. See [`Extracted::OutOfReach`].
 pub const BACKLOG_FETCH_LIMIT: usize = 4096;
 
@@ -171,7 +171,7 @@ pub enum Extracted {
     Stale,
     /// The unextracted tail is deeper than one read reaches.
     ///
-    /// ⛔ Refused rather than partially extracted. Advancing the watermark to
+    /// Refused rather than partially extracted. Advancing the watermark to
     /// the newest turn would mark every turn below it extracted, including the
     /// ones this read never saw — which is not a slow pass, it is silent,
     /// permanent memory loss.
@@ -189,7 +189,7 @@ pub enum Extracted {
 
 /// Watches one pass go by.
 ///
-/// ⭐ One trait with two methods rather than two closures, for a borrow-checker
+/// One trait with two methods rather than two closures, for a borrow-checker
 /// reason that is really a design reason: both things a caller wants to do here
 /// — say "thinking" before the wait and record the answer after it — need the
 /// same output handle, and two closures cannot hold it at once. Bundling them
@@ -279,7 +279,7 @@ where
 
 /// The provenance reference for one recorded turn.
 ///
-/// ⭐ The attempt slot carries the **turn id**. In this runtime no turn has an
+/// The attempt slot carries the **turn id**. In this runtime no turn has an
 /// `OutputAttemptId` at all — `NewTurn` enforces its absence for every user turn
 /// and `chat` supplies none for the character's — so the turn is the finest
 /// grained source identity that exists here, which is exactly what the slot is
@@ -309,14 +309,14 @@ fn batch_key(scope: &CharacterMemoryScope, through: TurnSeq) -> BatchIdempotency
 
 /// Translate one model proposal into a storable one.
 ///
-/// ⭐ This is where line numbers become identities. `cites` arrive as indices
+/// This is where line numbers become identities. `cites` arrive as indices
 /// into the segment because that is all a model can honestly produce — it was
 /// shown numbered lines and can echo a number, and it has no way to invent a
 /// `TurnId` it was never told. Resolving them is the caller's job precisely
 /// because the caller is the one holding the segment, and doing it here means
 /// the pairing of index to turn is made once, next to the slice it indexes.
 ///
-/// ⚠ It is also the last moment the pairing exists. Provenance can only be
+/// It is also the last moment the pairing exists. Provenance can only be
 /// captured at the write; afterwards there is no record anywhere of which turns
 /// a body came out of, and no later pass can reconstruct it.
 fn bind(
@@ -361,7 +361,7 @@ fn bind(
         source_turn: Some(cited[0].id.clone()),
     };
 
-    // ⭐ Derive subject_ref from the first placeholder in the body.
+    // Derive subject_ref from the first placeholder in the body.
     // Extraction prompt requires at least one placeholder per memory,
     // and Chinese objective statements naturally place the subject first.
     let subject_ref = placeholder::participants(&proposal.body)
@@ -437,7 +437,7 @@ pub fn segment_for<'a>(
     reached_limit: bool,
     positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
 ) -> Segment<'a> {
-    // ⭐ Checked before the gate, not after. A window that does not reach back
+    // Checked before the gate, not after. A window that does not reach back
     // to the watermark under-counts the arrears, so both "the gate has not
     // tripped" and "the gate tripped, here is the segment" would be answers
     // about a segment that is missing its beginning.
@@ -489,7 +489,7 @@ pub fn segment_for<'a>(
 /// memories together with the watermark. Returns what happened; the caller
 /// decides what to show.
 ///
-/// ⛔ Never fails the caller's turn on a model problem. The only errors here are
+/// Never fails the caller's turn on a model problem. The only errors here are
 /// a store that could not be read or written, which is a different kind of
 /// trouble entirely — if the database is unusable the conversation has bigger
 /// problems than a missed memory.
@@ -532,7 +532,7 @@ where
     // Step 3: ask.
     let known = known_bodies(repo, &scope)?;
     let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
-    // ⭐ feat/llm-tools Phase 7: the caller supplies this scope's unconsumed
+    // feat/llm-tools Phase 7: the caller supplies this scope's unconsumed
     // chat marks (the generic `S` has no marks store; the concrete SQLite
     // path pre-loads them). They travel into the request below.
     let request = ExtractionRequest {
@@ -557,7 +557,7 @@ where
         Err(err) => {
             let why = classify_extract_error(&err);
             observer.answered(&request, Err(why.as_str()));
-            // ⭐ BUG-13 fix: transport-level errors (503, timeout, DNS) must
+            // BUG-13 fix: transport-level errors (503, timeout, DNS) must
             // propagate as Err so the queue's retry mechanism fires. The
             // old code wrapped everything in Ok(Declined), which made the
             // queue mark the job done — "write model unreachable" became
@@ -566,7 +566,7 @@ where
         }
     };
 
-    // ⭐ Structural dedup: drop proposals that already exist in this scope's
+    // Structural dedup: drop proposals that already exist in this scope's
     // recorded memories. The "cool-down" — once a fact is recorded, it won't be
     // re-extracted. This is a whitespace-normalized match against
     // `known_bodies`, which is the same set the model was shown.
@@ -618,7 +618,7 @@ where
         promoted += 1;
     }
 
-    // ⭐ feat/llm-tools Phase 7: the pass committed — report the delivered
+    // feat/llm-tools Phase 7: the pass committed — report the delivered
     // mark count back through `Committed` so the CALLER (which owns the
     // concrete marks store) can flip them to consumed. Declined / NotDue
     // return above leave them pending for the next pass.
@@ -631,7 +631,7 @@ where
 
 /// Classify a write-model error into a user-safe message.
 ///
-/// ⭐ Bilingual-ready: the returned string is a keyed message template, not a
+/// Bilingual-ready: the returned string is a keyed message template, not a
 /// raw error. The caller (or a future i18n layer) can render it in any language.
 fn classify_extract_error(err: &WriteModelError) -> String {
     match err {
@@ -662,7 +662,7 @@ fn classify_extract_error(err: &WriteModelError) -> String {
         WriteModelError::TooManyCategories { max, actual } => {
             format!("write model returned {actual} categories (max {max})")
         }
-        // ⚠ non_exhaustive — future variants fall here rather than silently
+        // non_exhaustive — future variants fall here rather than silently
         // inheriting a wrong message.
         other => format!("write model error: {}", other),
     }
@@ -671,7 +671,7 @@ fn classify_extract_error(err: &WriteModelError) -> String {
 /// The line shown when a pass has just committed, or `None` when it is not worth
 /// interrupting for.
 ///
-/// ⛔ `NotDue` and `Stale` print nothing: they are the answer on most turns, and
+/// `NotDue` and `Stale` print nothing: they are the answer on most turns, and
 /// a loop that narrates every non-event teaches the reader to stop reading it.
 pub fn note(outcome: &Extracted) -> Option<String> {
     match outcome {
@@ -703,7 +703,7 @@ mod tests {
     fn ids() -> (SessionId, CharacterId, CharacterId) {
         (
             SessionId::new("s1"),
-            // ⭐ Eight body symbols, not six: `CHARACTER_ID_BODY_LEN` is fixed
+            // Eight body symbols, not six: `CHARACTER_ID_BODY_LEN` is fixed
             // and a short body is rejected outright, never zero-padded.
             CharacterId::try_new("char_00000001").expect("cast id"),
             CharacterId::try_new("user_00000001").expect("persona id"),

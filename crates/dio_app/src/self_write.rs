@@ -10,7 +10,7 @@
 //! there cannot get the emphasis wrong, because it is writing from inside the
 //! moment rather than summarising it afterwards.
 //!
-//! ⭐ But the same door lets three specific failures through, and each is
+//! But the same door lets three specific failures through, and each is
 //! handled by a different mechanism, which is why the two verdicts below are
 //! not interchangeable:
 //!
@@ -30,7 +30,7 @@
 //!
 //! # The body carries ids, because "who did it" is the least forgiving part
 //!
-//! ⭐ A memory body names its actors by [`CharacterId`], never by name. Names
+//! A memory body names its actors by [`CharacterId`], never by name. Names
 //! repeat — the roster may hold two characters called 阿宁 — and they change,
 //! via `commit_card_change`, with nothing in the store updated. A body that
 //! said 「那个背弓的人」 is therefore ambiguous across two characters' worth of
@@ -48,7 +48,7 @@ use dio_core::session::{CharacterId, SessionId};
 
 /// How long one field of a self-write may be, in `char`s.
 ///
-/// ⭐ A size cap and not a count of fields, for the reason
+/// A size cap and not a count of fields, for the reason
 /// [`crate::chat_tools::EMOTIONAL_STATE_MAX_CHARS`] gives: the model handed one
 /// of these tools a whole paragraph and a length cap is the only backstop that
 /// catches a run-on with no punctuation in it. The cap is loose on purpose —
@@ -141,7 +141,7 @@ pub enum AuditOutcome {
     Refused {
         /// Which of the three required parts is missing or wrong.
         reason: Refusal,
-        /// ⭐ Bilingual-ready: the text the *model* reads, so it has to be able
+        /// Bilingual-ready: the text the *model* reads, so it has to be able
         /// to act on it. Never shown to a user.
         message: String,
     },
@@ -160,7 +160,7 @@ pub enum Repair {
     Whitespace,
 }
 
-/// ⭐ The tool a character calls to record one of its own memories.
+/// The tool a character calls to record one of its own memories.
 ///
 /// The name lives here rather than as a bare literal in three places — the
 /// spec, the dispatcher and the protocol scrubber — because the scrubber treats
@@ -169,10 +169,10 @@ pub enum Repair {
 pub const WRITE_OWN_MEMORY: &str = "write_own_memory";
 
 impl Repair {
-    /// ⭐ The note shown alongside a repaired write, so a reader can tell a
+    /// The note shown alongside a repaired write, so a reader can tell a
     /// write the model produced cleanly from one that needed a hand.
     ///
-    /// ⭐ Bilingual-ready: this is read by the **model**, which has to be able
+    /// Bilingual-ready: this is read by the **model**, which has to be able
     /// to act on it. It is never shown to a user — the user sees a line from
     /// [`crate::voice`], not a report about the container.
     pub fn note(self) -> &'static str {
@@ -187,7 +187,7 @@ impl Repair {
 
 /// A word that names a feeling and nothing else.
 ///
-/// ⭐ The list is short on purpose. It exists to catch 「我很感动」, which is
+/// The list is short on purpose. It exists to catch 「我很感动」, which is
 /// the observed shape: a mood with the event stripped out of it. A long list
 /// would start refusing real memories, because a memory is *allowed* to name a
 /// feeling as long as it also names what happened — and the length rule below
@@ -239,7 +239,7 @@ const VAGUE_PHRASES: &[&str] = &[
     "很多事",
 ];
 
-/// ⭐ Bilingual-ready: one refusal text per [`Refusal`].
+/// Bilingual-ready: one refusal text per [`Refusal`].
 ///
 /// A model that is told only 「不合格」 will produce the same sentence again;
 /// each message names the missing part and shows a body that has it, because
@@ -327,7 +327,7 @@ pub fn audit(
         owner: owner.clone(),
         body: format!("{actor_id} {action}，{outcome}"),
     };
-    // ⭐ Whitespace collapse is reported as a repair rather than done silently,
+    // Whitespace collapse is reported as a repair rather than done silently,
     // so a reader can tell a body the model wrote cleanly from one it did not.
     if write.body != raw_unnormalized(raw) {
         return AuditOutcome::Repaired {
@@ -354,7 +354,7 @@ fn too_short(field: &str) -> bool {
 
 /// Collapse whitespace runs and trim, without touching anything else.
 ///
-/// ⭐ Narrow on purpose. Trimming and collapsing is reversible: the model wrote
+/// Narrow on purpose. Trimming and collapsing is reversible: the model wrote
 /// these characters, and the only thing removed is space nobody meant. Case
 /// folding and punctuation rewriting are not — they change the words — and
 /// belong to a decision about content, which is the other verdict.
@@ -389,7 +389,7 @@ pub fn normalize_id(raw: &str) -> String {
 
 /// Whether an action is a judgement about a person rather than an event.
 ///
-/// ⭐ The pattern is a copula with 「人」 as its predicate — 「是个勇敢的人」,
+/// The pattern is a copula with 「人」 as its predicate — 「是个勇敢的人」,
 /// 「是一个很坏的人」. That shape is decidable without understanding the
 /// sentence, and it is the shape the observed failure had. A copula with any
 /// other predicate (「刀是钝的」) is left alone: that is a fact somebody could
@@ -601,7 +601,7 @@ fn close_open_brackets(line: &str) -> Option<String> {
 
 /// Commit one validated self-write to the store.
 ///
-/// ⭐ A **force write**, and the authority is [`WriteAuthority::SlashCommand`]
+/// A **force write**, and the authority is [`WriteAuthority::SlashCommand`]
 /// — the tier that means "somebody asked for this deliberately and nothing
 /// arbitrated its worth". That is exactly the situation: the character was
 /// there, the gate has decided the body is a real event, and the only thing
@@ -647,13 +647,13 @@ where
 
     let source = SourceRef::new(
         session.clone(),
-        // ⭐ The turn, not a minted attempt id. The character wrote this while
+        // The turn, not a minted attempt id. The character wrote this while
         // answering turn `turn_seq`, and the turn is the finest-grained source
         // identity that exists here — a minted number would resolve to nothing.
         OutputAttemptId::new(format!("{key}:{}", write.owner.as_str())),
         write.owner.clone(),
     );
-    // ⭐ The subject is read out of the body rather than passed in, because the
+    // The subject is read out of the body rather than passed in, because the
     // gate has already established that the body names its actor by id. A body
     // the scanner cannot read a participant out of gets no subject rather than
     // a wrong one.
@@ -698,7 +698,7 @@ const CONTENT_SCHEMA_VERSION: u32 = 1;
 /// two different writes would share a key and the second would be swallowed as
 /// a replay of the first.
 ///
-/// ⭐ The turn is in the key, so the *same sentence* written at two different
+/// The turn is in the key, so the *same sentence* written at two different
 /// moments is two memories rather than one. A character can genuinely write
 /// 「他把伞递了过来」 twice, in two different scenes, and those are two facts;
 /// collapsing them would lose the fact that it happened again, and a memory
@@ -1067,7 +1067,7 @@ mod tests {
         );
     }
 
-    /// ⭐ The stored body keeps the id **because** recall and dedup resolve by
+    /// The stored body keeps the id **because** recall and dedup resolve by
     /// it. This is the half of the two-path split that lives in the store, and
     /// it is asserted on the row that was actually written rather than on the
     /// string the gate produced.
@@ -1099,7 +1099,7 @@ mod tests {
         assert_eq!(r.memories_for(&scope).unwrap().len(), 1);
     }
 
-    /// ⭐ The same sentence at two different turns is two facts. A character can
+    /// The same sentence at two different turns is two facts. A character can
     /// hand over the same umbrella twice in a long story, and a store that
     /// collapsed those would quietly stop being able to say how often something
     /// happened.

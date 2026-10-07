@@ -5,7 +5,7 @@
 //! so memories and state changes actually happen without any external worker
 //! binary. The separate `dio_bg_worker` binary remains as an operator tool.
 //!
-//! ⭐ BUG-5 lane design: two consumer threads share one SQLite file but each
+//! BUG-5 lane design: two consumer threads share one SQLite file but each
 //! fetches only its own kind, so a slow write job never delays a state job:
 //!
 //! ```text
@@ -14,7 +14,7 @@
 //!   └── write lane: watermark-serialized,   100ms poll ← batch
 //! ```
 //!
-//! ⭐ BUG-7 god's-eye view: the state LLM evaluates the FULL conversation
+//! BUG-7 god's-eye view: the state LLM evaluates the FULL conversation
 //! once per job — state is objective world fact (if the painter is injured,
 //! he is injured whether or not the apothecary saw it), unlike memory which
 //! is per-character witness. One LLM call replaces N per-character calls.
@@ -84,7 +84,7 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
-    /// ⭐ debt-2 phase 7: a long-term evaluation finished. Carries the
+    /// debt-2 phase 7: a long-term evaluation finished. Carries the
     /// *validated* result — candidates that passed every mechanical check,
     /// each pinned to the card version it was checked against.
     ///
@@ -105,7 +105,7 @@ pub enum BgJobOutcome {
         // grew past the size where returning an outcome is a copy — and every
         // handler returning `Handled` paid for the growth, not just this one.
         evaluation: Box<crate::long_term::LongTermEvaluation>,
-        /// ⭐ debt-2 phase 8: the card version the accepted candidates became,
+        /// debt-2 phase 8: the card version the accepted candidates became,
         /// or `None` when none of them applied.
         ///
         /// A compact summary rather than the full outcome for the same reason
@@ -129,7 +129,7 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
-    /// ⭐ A role-world was written, or the model declined to form one.
+    /// A role-world was written, or the model declined to form one.
     ///
     /// Boxed for the reason given on `LongTermEvaluated`: this enum crosses a
     /// thread on every poll, and the reading is whole prose. A variant added
@@ -146,7 +146,7 @@ pub enum BgJobOutcome {
     },
     /// A role-world pass failed; the queue will retry it.
     ///
-    /// ⚠ A separate variant from `RoleWorldSettled`, and not cosmetic: the
+    /// A separate variant from `RoleWorldSettled`, and not cosmetic: the
     /// settled half also carries `Declined`, so reporting a failure through it
     /// would tell the user the character formed no view when in fact the pass is
     /// still queued. Mirrors the `LongTermEvaluated`/`LongTermTrouble` pair.
@@ -215,7 +215,7 @@ impl BgJobRunner {
         state_llm: Option<Box<dyn StateLlm>>,
         cards: Option<crate::cards::CardLibrary>,
         poll_interval: Duration,
-        // ⭐ The backoff for every lane below.
+        // The backoff for every lane below.
         //
         // Passed in rather than read from a `QueueConfig` default at each of the
         // three call sites, because that is the bug this replaces: the overrides
@@ -238,7 +238,7 @@ impl BgJobRunner {
         // their own handles to the same file.
         let probe_path = queue_path.clone();
 
-        // ⭐ State lane: strict temporal order — an "injure" must never be
+        // State lane: strict temporal order — an "injure" must never be
         // applied after a later "heal". Faster poll (soft-real-time).
         if let Some(state) = state_llm {
             match Queue::open(QueueConfig {
@@ -270,7 +270,7 @@ impl BgJobRunner {
                     }));
                     any_lane = true;
 
-                    // ⭐ debt-2 phase 7: the long-term lane. A *third* lane, not
+                    // debt-2 phase 7: the long-term lane. A *third* lane, not
                     // a second fetch inside the state lane: this one is
                     // low-frequency, unbounded by the settlement barrier, and
                     // gated on a card library existing. Sharing the state lane
@@ -290,7 +290,7 @@ impl BgJobRunner {
                                 let long_poll = poll_interval * 5;
                                 handles.push(std::thread::spawn(move || {
                                     while !long_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                                        // ⭐ `strict_order = false`. Ordering
+                                        // `strict_order = false`. Ordering
                                         // is a property of *applying* state
                                         // ("injure" before "heal"); this lane
                                         // applies nothing, and a long-term
@@ -320,7 +320,7 @@ impl BgJobRunner {
                     }
                 }
                 Err(e) => {
-                    // ⭐ Bilingual-ready: lane unavailable means its jobs stay
+                    // Bilingual-ready: lane unavailable means its jobs stay
                     // pending on disk — nothing is lost, but nothing progresses
                     // until the next chat starts (or dio_bg_worker is run).
                     eprintln!("⚠ 后台队列 state 道启动失败（任务将保留在队列中）: {e}");
@@ -328,7 +328,7 @@ impl BgJobRunner {
             }
         }
 
-        // ⭐ Write lane: no strict order — the extraction watermark naturally
+        // Write lane: no strict order — the extraction watermark naturally
         // serializes passes (a later pass covers an earlier un-extracted
         // segment; the earlier job then returns Stale).
         if let Some(w) = writer {
@@ -343,7 +343,7 @@ impl BgJobRunner {
                     let write_stop = stop.clone();
                     handles.push(std::thread::spawn(move || {
                         while !write_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                            // ⭐ RoleWorld is polled on this same lane and by
+                            // RoleWorld is polled on this same lane and by
                             // the same write model, one job at a time. Two
                             // reasons it is not its own thread: the model is a
                             // single leased resource, so a second consumer would
@@ -401,7 +401,7 @@ impl BgJobRunner {
 
     /// Is the state lane parked on a job that is still inside its backoff?
     ///
-    /// ⭐ The question the chat loop has to ask *before* it waits on its own
+    /// The question the chat loop has to ask *before* it waits on its own
     /// settlement. The state lane is `strict_order`: while the oldest job is
     /// backing off, nothing behind it runs. So after one rate-limited round,
     /// every later round's settlement is queued but unrunnable until that
@@ -507,7 +507,7 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
             let _ = tx.send(o);
         }
         Err((o, why)) => {
-            // ⭐ Transient trouble → the queue retries (backoff cap 5min is
+            // Transient trouble → the queue retries (backoff cap 5min is
             // the breaker). max_retries=None on our submissions means this
             // never parks.
             let _ = queue.mark_failed(&job.id, &why);
@@ -569,11 +569,11 @@ fn handle_write<X: WriteModel>(
     // and safe alongside the main thread's repo.
     let mut repo = repo.clone();
     let session = SessionId::new(session);
-    // ⭐ BUG-14 fix: if the payload carries a dump_path, use a real
+    // BUG-14 fix: if the payload carries a dump_path, use a real
     // DumpObserver; otherwise fall back to the no-op unit observer.
     // The old code always passed &mut () so --dump was silently ignored
     // on the queue path.
-    // ⭐ feat/llm-tools Phase 1: build the current position map from
+    // feat/llm-tools Phase 1: build the current position map from
     // character_states so extraction filters by character perspective.
     // Missing rows (single-character sessions never write them) simply
     // stay absent → visible_turns fails open → old behaviour preserved.
@@ -587,7 +587,7 @@ fn handle_write<X: WriteModel>(
         }
     }
 
-    // ⭐ feat/llm-tools Phase 7: pre-load this scope's unconsumed chat marks.
+    // feat/llm-tools Phase 7: pre-load this scope's unconsumed chat marks.
     let pending = repo
         .pending_marks_for(&session, &character, 8)
         .unwrap_or_default();
@@ -618,7 +618,7 @@ fn handle_write<X: WriteModel>(
             &positions,
             &marks,
         );
-        // ⭐ Consume marks only on a commit: Declined/NotDue/Stale leave them
+        // Consume marks only on a commit: Declined/NotDue/Stale leave them
         // pending so the next pass sees them again.
         if matches!(result, Ok(Extracted::Committed { .. })) {
             let _ = repo.mark_consumed(&mark_ids);
@@ -707,7 +707,7 @@ fn handle_role_world<X: WriteModel>(
     repo: &SqliteCharacterMemoryRepository,
     writer: &X,
 ) -> Handled {
-    // ⚠ Both unparseable-payload and unusable-character are **not retryable**:
+    // Both unparseable-payload and unusable-character are **not retryable**:
     // each is re-read identically on every attempt, so retrying spends the whole
     // backoff schedule to arrive at the same refusal. They are reported as
     // troubles so the job fails visibly instead of looping quietly — and as
@@ -860,7 +860,7 @@ fn handle_state(
         });
     }
 
-    // ⭐ feat/llm-tools Phase 6: a chat-LLM proposal, if the job carries one,
+    // feat/llm-tools Phase 6: a chat-LLM proposal, if the job carries one,
     // routes through evaluate_state_with_proposal — the god's-eye judge
     // verifies the claim against the transcript.
     let proposal: Option<crate::state_llm::StateProposal> = job
@@ -985,7 +985,7 @@ fn handle_long_term(
         }
     };
 
-    // ⭐ The card is read from the *library*, not from the payload. Phase 6's
+    // The card is read from the *library*, not from the payload. Phase 6's
     // trigger deliberately submitted a pointer and some evidence, never a copy
     // of the card: a frozen copy would let a candidate be computed against a
     // version that has since moved, and the only honest baseline is the one on
@@ -1010,7 +1010,7 @@ fn handle_long_term(
     match state_llm.evaluate_long_term(&context) {
         Ok(verdict) => {
             let evaluation = crate::long_term::validate(&context, &verdict);
-            // ⭐ Phase 8: the accepted candidates become a card version. This is
+            // Phase 8: the accepted candidates become a card version. This is
             // the only place in the crate that writes a card, it runs *after*
             // validation, and it is a separate module with no model in scope —
             // see `card_apply`'s header for why the handover is a value crossing
@@ -1067,7 +1067,7 @@ fn apply_long_term(
         );
         return None;
     }
-    // ⭐ Through `commit_card_change`, not `apply_evaluation` directly. The
+    // Through `commit_card_change`, not `apply_evaluation` directly. The
     // evaluation decided the card was out of date; the version it produces is a
     // new baseline, and the state's copy of the changed field plus that field's
     // divergence streak both have to follow it. The streak in particular is the

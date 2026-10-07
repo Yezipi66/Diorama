@@ -39,7 +39,7 @@ fn build_state_prompt(
 /// framed as a claim to VERIFY, not an order to execute — the same
 /// "非必要不变更" rule applies to it.
 ///
-/// ⭐ BUG-A fix (feat/llm-tools): the whole prompt used to travel as one
+/// BUG-A fix (feat/llm-tools): the whole prompt used to travel as one
 /// system message, which strict OpenAI-compatible providers reject
 /// (sensenova: HTTP 400). Split the way the write backend already splits:
 /// role + roster + tool protocol + output contract = system; conversation +
@@ -51,14 +51,14 @@ fn build_state_prompt_with_proposal(
 ) -> (String, String) {
     let mut system = String::new();
 
-    // ⭐ Role — 角色设定，明确决策权限
+    // Role — character settings, explicit decision authority
     system.push_str(
         "You are the state manager of an RPG world. Your job is to evaluate the \
          conversation and decide if any character or world state MUST change right now.\n\n",
     );
 
-    // ⭐ Context — 这是角色扮演游戏的客观世界层
-    // 你的决定是最终权威：改错状态比不改代价更大（召回错了远远比没有召回代价大）
+    // Context — this is the objective world layer of the role-playing game
+    // Your decision is the final authority: changing state wrongly costs more than not changing it (a wrong recall is far worse than no recall)
     system.push_str(
         "## Context\n\
          - This is an RP session. State changes are HIGH-STAKES: killing a healthy \
@@ -68,7 +68,7 @@ fn build_state_prompt_with_proposal(
          Sleeping and Absent are special states.\n\n",
     );
 
-    // ⭐ Character roster — 决策依据
+    // Character roster — decision basis
     system.push_str("## Characters\n");
     for (id, card, health, position) in characters {
         system.push_str(&format!(
@@ -78,25 +78,25 @@ fn build_state_prompt_with_proposal(
             health,
             position,
         ));
-        // ⭐ 决策 B（2026-10-05）：State LLM 保持 GOD'S-EYE VIEW，
-        // 但只给"该有的字段"。
+        // Decision B (2026-10-05): State LLM keeps GOD'S-EYE VIEW,
+        // but only gives "the fields that should be there".
         //
-        // scope.rs:247-263 的 read_policy() 把 personality / core_identity /
-        // principles / relationships / emotional_state 全部标为 SelfOnly
-        // —— Chat LLM 被禁止读，State LLM 也不该读。它全知的是客观世界
-        // 事实（谁在哪、谁健康如何），不是角色的内心。
+        // scope.rs:247-263's read_policy() marks personality / core_identity /
+        // principles / relationships / emotional_state all as SelfOnly
+        // — Chat LLM is forbidden to read, State LLM should not read either. What it knows is the objective world
+        // facts (who is where, who is healthy), not the character's interior.
         //
-        // 这与上方 "you see objective world facts, never character memories"
-        // 的自称一致——之前是自称与实际输入矛盾。
+        // This is consistent with the above "you see objective world facts, never character memories"
+        // claim — previously the claim contradicted the actual input.
     }
 
-    // ⭐ Tools — 可选辅助工具（放在最后）
+    // Tools — optional auxiliary tools (placed last)
     system.push_str(&format!(
         "\n{}\n",
         crate::tool_call::render_tools_section(&state_tool_specs())
     ));
 
-    // ⭐ Response Guidelines — 决策规则（最重要的部分）
+    // Response Guidelines — decision rules (the most important part)
     system.push_str(
         "\n## Response Guidelines\n\
          - CONSERVATIVE: If in doubt, do nothing. Direct evidence required.\n\
@@ -107,7 +107,7 @@ fn build_state_prompt_with_proposal(
          - If two characters are fighting and both are unharmed, health stays Normal.\n\n",
     );
 
-    // ⭐ Output Contract — 输出格式（严格枚举，不允许自由文本）
+    // Output Contract — output format (strict enumeration, no free text allowed)
     system.push_str(
         "## Decision required\n\
          Reply with EXACTLY ONE JSON object:\n\n\
@@ -132,7 +132,7 @@ fn build_state_prompt_with_proposal(
         }
     }
 
-    // ⭐ feat/llm-tools Phase 6: the chat LLM's proposal, framed as a claim.
+    // feat/llm-tools Phase 6: the chat LLM's proposal, framed as a claim.
     if let Some(p) = proposal {
         user.push_str(&format!(
             "\n## Claim to verify\n\
@@ -256,7 +256,7 @@ fn parse_state_response(text: &str) -> Result<StateChange, StateError> {
         // Extract character and health
         let character = extract_json_string(text, "character").unwrap_or_default();
         let health_str = extract_json_string(text, "health").unwrap_or_default();
-        // ⭐ BUG-12 fix: strict matching — unknown values must NOT be
+        // BUG-12 fix: strict matching — unknown values must NOT be
         // silently mapped to Normal. A character's health is high-stakes
         // data; if the LLM returns "Healed" or "Wounded" instead of one
         // of the six valid options, reject it and let the caller know.
@@ -356,7 +356,7 @@ impl<M: ChatModel + Send + Sync> StateLlm for HttpStateLlm<M> {
         Ok(true)
     }
 
-    /// ⭐ debt-2 phase 7: the long-term evaluation itself.
+    /// debt-2 phase 7: the long-term evaluation itself.
     ///
     /// One call, no tool loop. The context already carries the whole
     /// interval — dialogue, state, relationships, memories, the card and its
@@ -384,7 +384,7 @@ impl<M: ChatModel> HttpStateLlm<M> {
     /// The shared evaluation path (feat/llm-tools Phase 6): prompt (with
     /// optional proposal) → read-tool loop → final JSON verdict. The verdict
     /// stays the classic single-JSON format, so BUG-12's strict parsing is
-    /// untouched. ⭐ BUG-7 note: the whole roster goes in — god's-eye view;
+    /// untouched. BUG-7 note: the whole roster goes in — god's-eye view;
     /// the old observer-only prompt was the bug.
     fn evaluate_state_inner(
         &self,
@@ -400,7 +400,7 @@ impl<M: ChatModel> HttpStateLlm<M> {
         let (base_system, base_user) =
             build_state_prompt_with_proposal(characters, visible_turns, proposal);
 
-        // ⭐ feat/llm-tools Phase 6: the read-tool loop. The state LLM may
+        // feat/llm-tools Phase 6: the read-tool loop. The state LLM may
         // search the transcript before its verdict. No history source is
         // injectable through the trait today, so get_state_history reports
         // "unavailable" — scan_dialog carries the evidence-finding load.
@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn parse_set_health_unknown_variant_rejected() {
-        // ⭐ BUG-12 regression test: "Healed" is NOT a valid health value.
+        // BUG-12 regression test: "Healed" is NOT a valid health value.
         // The old code silently mapped it to Normal; the fix must reject it.
         let json = r#"{"type": "set_health", "character": "char_00000001", "health": "Healed"}"#;
         let result = parse_state_response(json);
@@ -717,7 +717,7 @@ mod tests {
         }
         impl ChatModel for CaptureModel {
             fn reply(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
-                // ⭐ BUG-A fix: capture ALL segments, not just the first,
+                // BUG-A fix: capture ALL segments, not just the first,
                 // so tests can inspect system and user content separately.
                 self.seen
                     .lock()
@@ -752,7 +752,7 @@ mod tests {
         );
         assert!(result.unwrap().is_empty(), "none verdict → no changes");
         let seen = llm.model.seen.lock().unwrap();
-        // ⭐ BUG-A fix: prompt is now split into system + user segments;
+        // BUG-A fix: prompt is now split into system + user segments;
         // the claim ("Claim to verify") lives in the user segment.
         assert!(
             seen.iter().any(|s| s.contains("Claim to verify")),
