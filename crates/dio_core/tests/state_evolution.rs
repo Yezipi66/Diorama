@@ -133,11 +133,11 @@ fn the_baseline_is_written_once_and_a_second_call_leaves_an_evolved_value_alone(
 
 #[test]
 fn every_evolved_field_has_its_own_writer_and_its_own_card_path() {
-    // ⭐ The roster is a roster, not a convention — but "len == 3" was checking
+    // The roster is a roster, not a convention — but "len == 3" was checking
     // a number, not the property. A field added to the roster passes it whether
     // or not anything can write it, which is the bug this guard exists for.
     //
-    // ⭐ So the guard is: every roster field writes and reads back on its own,
+    // So the guard is: every roster field writes and reads back on its own,
     // through the same `apply` / `value_in_state` pair the runtime uses. A
     // field with no storage behind it fails here rather than at the first
     // comparison, and it fails whichever number the roster happens to be.

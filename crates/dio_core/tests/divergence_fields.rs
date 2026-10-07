@@ -68,7 +68,7 @@ fn card() -> CharacterCard {
 fn on_baseline() -> CharacterState {
     let mut state = CharacterState::default();
     state.apply_card_projection(&card());
-    // ⭐ The evolvable fields are seeded, not projected. `apply_card_projection`
+    // The evolvable fields are seeded, not projected. `apply_card_projection`
     // fills all of them, but the real path stopped doing that when they became
     // a roster the state model writes — a per-round copy of the card is exactly
     // what made their counters unable to fire. A fixture built from the old
@@ -103,7 +103,7 @@ fn diverged_state() -> CharacterState {
 /// is never timed.
 #[test]
 fn the_roster_is_every_evolvable_card_field() {
-    // ⭐ Count derived from the roster, not written down. A literal 7 here is
+    // Count derived from the roster, not written down. A literal 7 here is
     // what let `CoreIdentity` stay in the roster after it stopped being
     // observed: the roster changed and the assertion did not, so the test that
     // was supposed to name the roster was the one thing not reading it.
@@ -122,7 +122,7 @@ fn the_roster_is_every_evolvable_card_field() {
         );
     }
 
-    // ⭐ The counter's one honest exclusion, named rather than merely absent.
+    // The counter's one honest exclusion, named rather than merely absent.
     // `core_identity` holds the office and its history — the author's
     // statement about who the character is. The editor changes it; a story
     // does not. It must be absent from the roster, not filtered out of one
@@ -193,13 +193,13 @@ fn the_roster_is_deduplicated_and_ordered() {
 // Real comparison, per field
 // ---------------------------------------------------------------------------
 
-/// ⭐ Each evolvable field produces `Diverges` when the state has moved and
+/// Each evolvable field produces `Diverges` when the state has moved and
 /// `Matches` when it has not. Written one field at a time because a loop over
 /// the roster cannot tell you which field regressed.
 #[test]
 fn every_evolvable_field_compares_for_real() {
     let card = card();
-    // ⭐ Six, not seven: `core_identity` left the observed roster. It is
+    // Six, not seven: `core_identity` left the observed roster. It is
     // re-projected from the card every round, so a state that differed from the
     // card was a state nothing could produce — the counter read zero forever.
     // It is not given a writer either: that field is the author's statement
@@ -229,7 +229,7 @@ fn every_evolvable_field_compares_for_real() {
 /// The detail has to name both sides, or a trigger record is a shrug.
 #[test]
 fn the_detail_names_the_baseline_and_the_current_value() {
-    // ⭐ `role_anchors`, not `core_identity`: the detail format has to be
+    // `role_anchors`, not `core_identity`: the detail format has to be
     // exercised on a field that can actually differ, and the identity is no
     // longer one — it is re-projected from the card every round, so a state
     // that disagreed with it was not a state any code could produce.
@@ -413,7 +413,7 @@ fn a_blank_current_value_is_undefined() {
 
 use dio_core::divergence::{DivergenceConfig, DivergenceCounter};
 
-/// ⭐ After the State LLM writes a new card version, the state projected from
+/// After the State LLM writes a new card version, the state projected from
 /// that new card matches its new baseline, and the streak clears on the next
 /// observation. This is what makes the counter an interval rather than a
 /// permanent verdict.

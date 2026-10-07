@@ -98,7 +98,7 @@ fn a_zero_threshold_is_rejected_rather_than_firing_every_round() {
 /// The shipped default is a named constant, asserted so a change to it is a
 /// deliberate edit rather than drift.
 ///
-/// ⭐ S1: ten, not fifty. Fifty user turns is longer than most sessions last, so
+/// S1: ten, not fifty. Fifty user turns is longer than most sessions last, so
 /// the evaluation the counter exists to schedule never happened inside the story
 /// that needed it — the drift was noticed, counted, and then the session ended.
 #[test]
@@ -111,7 +111,7 @@ fn the_shipped_default_threshold_is_ten_user_turns() {
     );
 }
 
-/// ⭐ S1: what the number counts is stated here rather than left to the call
+/// S1: what the number counts is stated here rather than left to the call
 /// site, because the count is the thing that was wrong.
 ///
 /// One observation is one **user turn** — one line the user typed, for which the

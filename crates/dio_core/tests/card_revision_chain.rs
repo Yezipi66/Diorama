@@ -1143,7 +1143,7 @@ fn a_version_summary_names_the_character_the_version_the_parent_and_the_change()
 
 // ── core.gender ─────────────────────────────────────────────────────────────
 
-/// ⭐ The field the GUI edits, end to end through the card store's addressing.
+/// The field the GUI edits, end to end through the card store's addressing.
 ///
 /// A character card is edited by *field path*, and a field the store cannot
 /// address is a field the GUI cannot save — `edit_card_field` would refuse it
@@ -1170,7 +1170,7 @@ fn a_gender_reads_and_writes_as_its_wire_form() {
     }
 }
 
-/// ⭐ A card written before the field existed still loads, and still edits.
+/// A card written before the field existed still loads, and still edits.
 ///
 /// `Gender` is `#[serde(default)]`, so an old card is `Unspecified` rather than
 /// a load error. Without that, adding a pronoun to a system with saved
@@ -1202,7 +1202,7 @@ fn a_card_without_a_gender_loads_and_can_still_be_edited() {
     assert_eq!(card.core.gender, Gender::Female);
 }
 
-/// ⭐ A typo is refused, and says what it wanted.
+/// A typo is refused, and says what it wanted.
 ///
 /// The failure this prevents is a dropdown that sends `femlae`, the card going
 /// back to `unspecified`, and the save reporting success — the user has chosen
