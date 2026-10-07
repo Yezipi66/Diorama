@@ -1,4 +1,4 @@
-//! submit 的失败必须可观测：调用方不能把 Err 丢掉。
+//! Submit failures must be observable: the caller must not silently drop Err.
 
 use dio_bg_queue::{JobKind, Queue, QueueConfig};
 
@@ -16,8 +16,8 @@ fn submit_hands_the_caller_a_job_id() {
         "character_id": "char_00000113",
     });
 
-    // Ok 分支必须给出 job id —— 修复后 chat.rs 用这个 Ok 来决定是否清零，
-    // 所以「Ok 意味着确实入队了」这个语义必须成立。
+    // The Ok branch must return a job id — after the fix, chat.rs uses this Ok to decide
+    // whether to reset the counter, so the semantics "Ok means the job was actually enqueued" must hold.
     let id = queue
         .submit(JobKind::WriteLlm, payload, None)
         .expect("⭐ 正常提交必须返回 Ok 和 job id");

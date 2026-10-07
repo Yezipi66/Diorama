@@ -5,7 +5,7 @@ use chrono::Utc;
 use rand::Rng;
 use rusqlite::{Connection, OptionalExtension};
 
-/// ⭐ Crash recovery + parked-job replay (BUG-6 + failed contract).
+/// Crash recovery + parked-job replay (BUG-6 + failed contract).
 ///
 /// On every open:
 /// - `running` → `pending`: a job caught mid-flight by a crash/kill is

@@ -18,7 +18,7 @@ pub enum JobKind {
     /// drifted from a card baseline for a configured number of consecutive
     /// observations (debt-2 phase 6).
     ///
-    /// ⚠ Its own kind on purpose. The `StateLlm` lane runs `strict_order`, so
+    /// Its own kind on purpose. The `StateLlm` lane runs `strict_order`, so
     /// an older pending state job blocks every later one; a long-term job that
     /// no handler consumes yet would wedge the entire settlement lane. A
     /// separate kind makes an unconsumed long-term job inert — durable and
@@ -27,7 +27,7 @@ pub enum JobKind {
     /// A role-world generation: the write-llm pass that forms one character's
     /// own understanding of the world's rules (feat/worldview slice 4).
     ///
-    /// ⚠ Its own kind, for the same reason as `StateLongTerm` and not only that
+    /// Its own kind, for the same reason as `StateLongTerm` and not only that
     /// one: the payloads are unrelated shapes. A long-term evaluation carries
     /// `observations`/`field`/`detail`, a role-world job carries a frozen
     /// `prompt`, and a reader for either would reject the other. Sharing a kind

@@ -1,12 +1,13 @@
-//! ⭐ 熔断器已删除：提取任务没有「跳过」分支。
+//! The circuit breaker has been removed: extraction jobs have no "skip" branch.
 //!
-//! 删除前，`chat.rs` 的 `circuit_breaker` 的 `failures` 只被读取和原值传递，
-//! 从不自增，所以 `failures >= MAX_CONSECUTIVE_FAILURES` 恒为 false，
-//! `SKIP_TURNS_BEFORE_RETRY` 是死常量。
+//! Before removal, `chat.rs`'s `circuit_breaker` field `failures` was only read and
+//! passed through, never incremented, so `failures >= MAX_CONSECUTIVE_FAILURES` was
+//! always false and `SKIP_TURNS_BEFORE_RETRY` was a dead constant.
 //!
-//! 这个测试驱动真实的 `Queue`，证明队列层从来没有任何「跳过提交」的机制：
-//! 重试是队列的职责，且无限重试的任务从不 park 成 failed。既然队列层没有跳过，
-//! 那么「跳过」只可能来自调用方——而它已经不存在了。
+//! This test drives the real `Queue` to prove the queue layer never had any
+//! "skip submission" mechanism: retry is the queue's responsibility, and unlimited-retry
+//! jobs are never parked as failed. Since the queue layer has no skip, any "skip" could
+//! only come from the caller — and that caller no longer exists.
 
 use dio_bg_queue::{JobKind, JobStatus, Queue, QueueConfig};
 use std::path::Path;
@@ -29,9 +30,9 @@ fn every_submission_reaches_the_queue_whatever_came_before() {
         "character_id": "char_00000113",
     });
 
-    // 旧代码里熔断器会在「连续失败 3 次」后跳过后续 10 轮的提交。
-    // 队列层没有失败计数、没有跳过、没有 park——所以「跳过」只可能来自调用方。
-    // 连续提交 20 次（远超旧阈值 3+10），全部必须成功入队。
+    // The old circuit breaker would skip submissions for 10 rounds after 3 consecutive failures.
+    // The queue layer has no failure count, no skip, no park — so "skip" could only come from the caller.
+    // Submit 20 times (well beyond the old 3+10 threshold); all must be accepted into the queue.
     let mut ids = Vec::new();
     for _ in 0..20 {
         let id = queue
@@ -58,9 +59,10 @@ fn an_unlimited_retry_job_is_never_parked_as_failed() {
         "character_id": "char_00000113",
     });
 
-    // max_retries = None 是生产里 write_llm 的唯一用法。
-    // 队列层对这类任务永不 park 成 failed——所以「调用方以为提交了但其实没入队」
-    // 这种状态不存在，失败一定会在队列里留下重试记录。
+    // max_retries = None is the only usage for write_llm in production.
+    // The queue layer never parks such jobs as failed — so the state where "the caller
+    // thinks it submitted but the job never entered the queue" does not exist;
+    // failures always leave a retry record in the queue.
     let id = queue
         .submit(JobKind::WriteLlm, payload, None)
         .expect("submit");
