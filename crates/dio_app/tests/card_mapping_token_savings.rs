@@ -1,7 +1,7 @@
-//! ⭐ 角色卡字段必须通过 core_summary 映射，不能直接注入原始字段。
+//! Character card fields must be mapped through core_summary, not injected as raw fields.
 //!
-//! 设计目标：角色卡持续全量输入会消耗大量 token，
-//! 应该通过映射机制只注入必要的字段。
+//! Design goal: continuously inputting the full character card would consume many tokens,
+//! so only necessary fields should be injected via the mapping mechanism.
 
 use dio_app::divergence::LongTermEvaluationRequest;
 use dio_app::long_term::LongTermContext;
@@ -80,7 +80,7 @@ fn role_world_prompt_uses_core_summary_not_raw_fields() {
     let prompt = role_world_tool::assemble_prompt(&repo, &session, &character, Some(&c))
         .expect("prompt assembles");
 
-    // core_summary 格式存在
+    // core_summary format exists
     assert!(
         prompt.contains("Name:"),
         "prompt 应包含 core_summary 的 Name 标签: {prompt}"
@@ -98,7 +98,7 @@ fn role_world_prompt_uses_core_summary_not_raw_fields() {
         "prompt 应包含 core_summary 的 Personality 标签: {prompt}"
     );
 
-    // 原始字段名不存在
+    // raw field name does not exist
     assert!(
         !prompt.contains("core_identity"),
         "不应直接注入 core_identity: {prompt}"
@@ -116,7 +116,7 @@ fn role_world_prompt_uses_core_summary_not_raw_fields() {
         "不应直接注入 role_anchors: {prompt}"
     );
 
-    // depth 1 不包含 principles/role_anchors
+    // depth 1 does not include principles/role_anchors
     assert!(
         !prompt.contains("Principles:"),
         "depth 1 不应包含 Principles: {prompt}"
@@ -132,7 +132,7 @@ fn long_term_evaluation_uses_core_summary_not_raw_fields() {
     let ctx = long_term_context();
     let prompt = ctx.prompt();
 
-    // core_summary 格式存在
+    // core_summary format exists
     assert!(
         prompt.user.contains("Name:"),
         "prompt 应包含 core_summary 的 Name 标签: {}",
@@ -154,10 +154,10 @@ fn long_term_evaluation_uses_core_summary_not_raw_fields() {
         prompt.user
     );
 
-    // 原始字段名不存在（render_declared_fields 合法列出字段路径，不检查）
-    // 只检查 core_summary 格式存在，不检查原始字段名不存在
+    // raw field name does not exist (render_declared_fields legitimately lists field paths, not checked)
+    // only check core_summary format exists, not that raw field name does not exist
 
-    // depth 1 不包含 principles/role_anchors
+    // depth 1 does not include principles/role_anchors
     assert!(
         !prompt.user.contains("Principles:"),
         "depth 1 不应包含 Principles: {}",

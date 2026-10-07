@@ -61,7 +61,7 @@ const HEALER: &str = "char_00000102";
 // Compiled-time invariants
 // ---------------------------------------------------------------------------
 
-/// ⭐ The long-term dialogue window is bounded — as a compile-time fact, not a
+/// The long-term dialogue window is bounded — as a compile-time fact, not a
 /// test.
 ///
 /// This was a `#[test]` asserting on a `const`, which clippy flagged as
@@ -213,7 +213,7 @@ fn assert_no_secrets(what: &str, text: &str) {
 // Chat LLM
 // ---------------------------------------------------------------------------
 
-/// ⭐ The Chat LLM's own card is fully readable — this is the capability half.
+/// The Chat LLM's own card is fully readable — this is the capability half.
 ///
 /// It is here so the leak tests below cannot be satisfied by a Chat LLM that has
 /// simply been given nothing. A boundary that holds because the model is blind
@@ -232,7 +232,7 @@ fn the_chat_llm_reads_its_own_card_in_full() {
     }
 }
 
-/// ⭐ And it reads its own state and its own relationship.
+/// And it reads its own state and its own relationship.
 #[test]
 fn the_chat_llm_reads_its_own_state_and_its_own_relationship() {
     let f = Fixture::new();
@@ -257,7 +257,7 @@ fn the_chat_llm_reads_its_own_state_and_its_own_relationship() {
     );
 }
 
-/// ⭐ The other half: another character's card is unreachable, however it is
+/// The other half: another character's card is unreachable, however it is
 /// asked for.
 ///
 /// Named for the refusal that must be *explained*. A bare "no" would be
@@ -339,7 +339,7 @@ fn the_chat_llm_observes_other_characters_and_reads_nothing_deeper() {
 /// The only write tool in the surface is the one that writes the caller's own
 /// relationship, and it takes no owner argument.
 ///
-/// ⭐ The absence of an `owner_id` parameter is the boundary. A model physically
+/// The absence of an `owner_id` parameter is the boundary. A model physically
 /// cannot name a target of someone else's feeling, because there is no argument
 /// to put it in.
 #[test]
@@ -436,7 +436,7 @@ impl ChatModel for SpyChatModel {
     }
 }
 
-/// ⭐ The director sees who exists, who can speak, and how often they have
+/// The director sees who exists, who can speak, and how often they have
 /// spoken — and no relationship, ever.
 ///
 /// The director's candidate tuple carries a card, and the prompt builder prints
@@ -582,7 +582,7 @@ impl Fixture {
 // State LLM
 // ---------------------------------------------------------------------------
 
-/// ⭐ The state lane has no way to write a relationship, and the type says so.
+/// The state lane has no way to write a relationship, and the type says so.
 ///
 /// This is a structural check, and deliberately so. There is no prompt to grep
 /// and no tool to call: the guarantee is that `StateChange` has no relationship
@@ -595,7 +595,7 @@ fn the_state_lane_has_no_relationship_write() {
     // Exhaustive: adding a StateChange variant breaks this match, which is the
     // point. A `matches!` here would keep compiling and quietly permit it.
     fn describe(change: &StateChange) -> &'static str {
-        // ⭐ Exhaustive with no catch-all, deliberately. A `_ =>` arm here
+        // Exhaustive with no catch-all, deliberately. A `_ =>` arm here
         // would keep compiling after somebody added a variant, and the new
         // variant would silently escape the question this match exists to ask.
         // With no arm to fall into, adding one is a compile error here — which
@@ -616,7 +616,7 @@ fn the_state_lane_has_no_relationship_write() {
     assert_eq!(describe(&health), "health");
 }
 
-/// ⭐ The State LLM's long-term context holds the subject's own world and
+/// The State LLM's long-term context holds the subject's own world and
 /// nobody else's inner life.
 ///
 /// Assembled by the real `gather_context` over a real store and a real card on
@@ -784,7 +784,7 @@ fn a_long_term_claim_is_refused_against_a_baseline_that_has_moved() {
 // Write LLM
 // ---------------------------------------------------------------------------
 
-/// ⭐ The Write LLM's request carries the transcript, not anybody's inner life.
+/// The Write LLM's request carries the transcript, not anybody's inner life.
 ///
 /// `ExtractionRequest` is the whole of what the write model is shown, so
 /// asserting on its fields is asserting on its entire input — there is no
@@ -817,7 +817,7 @@ fn the_write_llm_request_carries_the_transcript_and_nothing_else() {
 
 /// The Write LLM proposes card suggestions; it does not apply them.
 ///
-/// ⭐ `Extraction` carries `card_suggestions`, and this asserts that nothing in
+/// `Extraction` carries `card_suggestions`, and this asserts that nothing in
 /// the write lane applies one. An applied card suggestion would be a model
 /// editing a character's long-term model directly — precisely the thing the
 /// State LLM's evaluated, mechanically-checked handover exists to prevent.
@@ -867,7 +867,7 @@ fn a_card_suggestion_from_the_write_model_is_a_proposal_and_nothing_applies_it()
 // The four boundaries together
 // ---------------------------------------------------------------------------
 
-/// ⭐ One test, one assertion per role, so a regression names the role it broke.
+/// One test, one assertion per role, so a regression names the role it broke.
 ///
 /// The four sections above each isolate one role. This one exists because the
 /// failure mode that matters most is a *swap* — two roles quietly trading a

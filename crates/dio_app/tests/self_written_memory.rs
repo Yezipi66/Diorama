@@ -46,7 +46,7 @@ const PAINTER: &str = "char_00000101";
 const HEALER: &str = "char_00000102";
 const TWIN: &str = "char_00000003";
 
-/// ⭐ A card whose personality is unmistakably a hard soldier's. Every test that
+/// A card whose personality is unmistakably a hard soldier's. Every test that
 /// checks the user-facing line uses this, because the Owner named "a soft line
 /// handed to a hard man" as the failure to design out and a test that used a
 /// neutral card would not catch it.
@@ -106,7 +106,7 @@ impl Fixture {
                 .expect("bind");
         }
 
-        // ⭐ The twin carries the healer's name on purpose: the roster may hold
+        // The twin carries the healer's name on purpose: the roster may hold
         // two people called 医者, and every association in this file has to
         // survive that.
         let mut healer_card = stoic_card(HEALER);
@@ -244,7 +244,7 @@ fn a_conformant_write_reaches_the_writers_own_memory() {
     );
 }
 
-/// ⭐ Each observed bad body is refused, and refusal means the store is
+/// Each observed bad body is refused, and refusal means the store is
 /// untouched — a gate that refused but still wrote would pass every
 /// message-shape test and be completely broken.
 #[test]
@@ -307,7 +307,7 @@ fn a_refusal_says_which_part_is_missing() {
 // 2. M3 — mechanical faults are repaired, not refused
 // ---------------------------------------------------------------------------
 
-/// ⭐ A truncated call still writes. This is the whole of M3: the model meant a
+/// A truncated call still writes. This is the whole of M3: the model meant a
 /// real event, mangled the container, and refusing it would teach it the tool
 /// is unreliable — which is how a model stops calling a tool at all.
 #[test]
@@ -372,7 +372,7 @@ fn the_tool_name_is_scrubbed_from_the_characters_own_speech() {
 // 3. ⭐ The two paths are different
 // ---------------------------------------------------------------------------
 
-/// ⭐ The property the whole design turns on, asserted end to end through the
+/// The property the whole design turns on, asserted end to end through the
 /// real store and the real recall tool: the model reads the id, the user reads
 /// a name, and the *same* stored body produces both.
 #[test]
@@ -399,7 +399,7 @@ fn the_model_reads_the_id_and_the_user_reads_a_name() {
     assert!(for_the_user.contains("医者"), "{for_the_user}");
 }
 
-/// ⭐ Duplicate names. The two 医者 each resolve to their own entry, and neither
+/// Duplicate names. The two 医者 each resolve to their own entry, and neither
 /// id crosses over — which is exactly what a name-keyed substitution would get
 /// wrong, and what makes the id worth carrying in the first place.
 #[test]
@@ -419,7 +419,7 @@ fn two_characters_with_the_same_name_do_not_cross_over_on_display() {
     assert!(shown_first.contains("医者") && shown_second.contains("医者"));
 }
 
-/// ⚠ A rename changes the name and not the id, so a body written before it
+/// A rename changes the name and not the id, so a body written before it
 /// resolves to the **current** name. That is the correct answer — the id is what
 /// the body recorded and it did not change — and it is why no migration is
 /// needed when a character is renamed.
@@ -464,7 +464,7 @@ fn an_unresolvable_id_never_reaches_the_user_as_an_id() {
 // 4. ⭐ M6 — the user sees no mechanism
 // ---------------------------------------------------------------------------
 
-/// ⭐ The line the user is shown in place of the tool call. The card is a hard
+/// The line the user is shown in place of the tool call. The card is a hard
 /// soldier's, and the assertion is on the absence of every soft marker — the
 /// failure the Owner named explicitly.
 #[test]
@@ -560,7 +560,7 @@ fn fx_healer() -> CharacterId {
 /// through which a model could aim at somebody else, because the owner is the
 /// caller.
 ///
-/// ⭐ The count is a literal on purpose — see the note in
+/// The count is a literal on purpose — see the note in
 /// `pre_speech_self_check.rs` about why it is not derived from a constant. A
 /// derived count would be true by construction and could not catch the commit
 /// that adds a tool and forgets that adding a tool is a decision.

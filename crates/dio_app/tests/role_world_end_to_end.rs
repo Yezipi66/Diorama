@@ -48,7 +48,7 @@ impl ChatModel for ScriptedChatModel {
 
 /// A write model that always answers with the same reading, and counts calls.
 ///
-/// ⭐ `Clone` because `run_chat_extracting`'s bound requires it — the write model
+/// `Clone` because `run_chat_extracting`'s bound requires it — the write model
 /// is moved into the background lane, and the counter is shared through an
 /// `Arc` so the clone observes the same calls.
 #[derive(Clone)]
@@ -207,7 +207,7 @@ fn a_character_that_asks_gets_a_reading_written() {
     let f = fixture();
     write_world(&f);
 
-    // ⭐ The tool path. One call, on the first turn.
+    // The tool path. One call, on the first turn.
     let tool =
         dio_llm::ToolCallRequest::parsed("call_1", dio_app::role_world_tool::TOOL_NAME, "{}");
     let prompts = run(&f, "现在怎么办？\n", vec![vec![tool]]);
@@ -232,7 +232,7 @@ fn a_character_that_asks_gets_a_reading_written() {
 #[test]
 fn a_story_with_no_world_forms_no_reading() {
     let f = fixture();
-    // ⚠ No `write_world`. A character must not be able to hold a view of rules
+    // No `write_world`. A character must not be able to hold a view of rules
     // it was never shown, and the tool must say so rather than queue a prompt
     // assembled from nothing.
     let tool =
@@ -247,7 +247,7 @@ fn a_story_with_no_world_forms_no_reading() {
 
 #[test]
 fn the_reading_survives_and_is_readable_after_the_conversation_ends() {
-    // ⭐ The property the whole thing is for: a position that outlives the
+    // The property the whole thing is for: a position that outlives the
     // session that formed it. If this fails, the reading was only ever visible
     // inside the run that produced it.
     let f = fixture();
@@ -270,7 +270,7 @@ fn the_reading_survives_and_is_readable_after_the_conversation_ends() {
 
 #[test]
 fn twenty_rounds_of_silence_produce_a_reading_on_the_twentieth() {
-    // ⭐ The scheduled trigger, end to end — the one path in this slice that
+    // The scheduled trigger, end to end — the one path in this slice that
     // unit tests cannot reach, because it lives in the chat loop's end-of-round
     // block and needs twenty real turns to get there.
     //
@@ -279,7 +279,7 @@ fn twenty_rounds_of_silence_produce_a_reading_on_the_twentieth() {
     let f = fixture();
     write_world(&f);
 
-    // ⚠ All twenty turns in **one** conversation. Splitting this into "nineteen
+    // All twenty turns in **one** conversation. Splitting this into "nineteen
     // then one" is a bug I wrote and then caught: the counter is keyed by
     // `(session, character)`, so a second conversation is a second session and
     // its first turn is turn one, not turn twenty. The test would have gone
@@ -306,7 +306,7 @@ fn twenty_rounds_of_silence_produce_a_reading_on_the_twentieth() {
 
 #[test]
 fn a_second_conversation_does_not_immediately_regenerate() {
-    // ⭐ The counter's persistence, end to end. The reading exists, so the next
+    // The counter's persistence, end to end. The reading exists, so the next
     // interval is 50 rounds rather than 20 — and the count that was persisted
     // at the first clear is what makes the second conversation start from 0
     // rather than from 19. Without that persistence a restart would leave the
@@ -334,7 +334,7 @@ fn a_second_conversation_does_not_immediately_regenerate() {
 
 #[test]
 fn nineteen_rounds_produce_nothing() {
-    // ⭐ The assertion that actually pins the threshold.
+    // The assertion that actually pins the threshold.
     //
     // `twenty_rounds_...` alone does not: with the interval set to 5 the count
     // would still be 1, because the first pass lands at round 5, the reading is
@@ -356,7 +356,7 @@ fn nineteen_rounds_produce_nothing() {
 
 #[test]
 fn the_seventieth_round_regenerates_with_a_longer_interval() {
-    // ⭐ Plan acceptance: "第 70 轮重算". The remaining unverified line on the
+    // Plan acceptance: "recompute at round 70". The remaining unverified line on the
     // checklist, and the one place the two intervals have to be told apart.
     //
     // A reading lands at round 20. The next one is 50 rounds later, not 20 — so
@@ -384,7 +384,7 @@ fn the_seventieth_round_regenerates_with_a_longer_interval() {
 
 #[test]
 fn sixty_nine_rounds_regenerate_only_once() {
-    // ⭐ The other direction, and the half that actually pins RECUR_INTERVAL.
+    // The other direction, and the half that actually pins RECUR_INTERVAL.
     //
     // `the_seventieth_...` alone would also pass against a counter whose second
     // interval was 20: it would fire at 40 and at 60, and 70 rounds would still
@@ -406,7 +406,7 @@ fn sixty_nine_rounds_regenerate_only_once() {
 
 #[test]
 fn rounds_spent_are_durable_before_any_reading_is_owed() {
-    // ⭐ The production path, not the store's. A test that calls
+    // The production path, not the store's. A test that calls
     // `store_role_world_count` directly proves the method works; it says nothing
     // about whether the chat loop calls it — and the bug was exactly that it
     // called it only at submit time, so nineteen rounds wrote nothing and

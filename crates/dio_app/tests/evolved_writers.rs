@@ -163,7 +163,7 @@ fn each_evolvable_field_has_its_own_advertised_writer() {
     }
 }
 
-/// ⭐ No owner parameter, on any of the three — the same rule as
+/// No owner parameter, on any of the three — the same rule as
 /// `set_own_emotional_state`, and the reason is structural rather than a check.
 #[test]
 fn no_evolved_writer_names_an_owner() {
@@ -298,7 +298,7 @@ fn a_write_touches_only_its_own_field() {
     assert_eq!(state.long_term_goals, vec!["把画完成"]);
 }
 
-/// ⭐ The durable half: what the kernel holds is what the store holds, and a
+/// The durable half: what the kernel holds is what the store holds, and a
 /// fresh repository over the same database reads the same value back.
 ///
 /// Without this the state lives only in memory, and a restart hands the
@@ -383,7 +383,7 @@ fn a_character_with_no_stored_interior_is_absent_not_empty() {
     );
 }
 
-/// ⭐ Goose's second finding: two counters that could not fire.
+/// Goose's second finding: two counters that could not fire.
 ///
 /// `core_identity` and `role_anchors` sat in the divergence roster while being
 /// re-projected from the card on every round, so the state and the baseline were
@@ -433,7 +433,7 @@ fn a_card_projection_no_longer_overwrites_the_role_the_character_has_moved_into(
         "five rounds of projection erased the role the character had moved into"
     );
 
-    // ⭐ And the difference is a real one: the card still says `画师`, so the
+    // And the difference is a real one: the card still says `画师`, so the
     // state is no longer a copy of its baseline, which is the entire
     // precondition for the counter.
     assert_ne!(
@@ -443,7 +443,7 @@ fn a_card_projection_no_longer_overwrites_the_role_the_character_has_moved_into(
     );
 }
 
-/// ⭐ The other half: the identity is not given a writer, so it is honestly
+/// The other half: the identity is not given a writer, so it is honestly
 /// unobserved rather than watched for a change that can never come.
 #[test]
 fn the_core_identity_is_not_observed_and_still_comes_from_the_card() {
@@ -476,7 +476,7 @@ fn the_core_identity_is_not_observed_and_still_comes_from_the_card() {
     );
 }
 
-/// ⭐ The roster is the single source of truth for what can evolve.
+/// The roster is the single source of truth for what can evolve.
 ///
 /// A field added to the roster without a column or a writer is the dead counter
 /// again, one level up. So every roster field has to have somewhere to land.
@@ -513,7 +513,7 @@ fn every_evolvable_field_has_its_own_column() {
     );
 }
 
-/// ⭐ A character bound before the roster grew gets its new field filled in.
+/// A character bound before the roster grew gets its new field filled in.
 ///
 /// This is the failure mode of the fix itself: `initialize_evolved` writes once
 /// and refuses to write again — correctly, since a re-seed would restore the
@@ -575,7 +575,7 @@ fn a_character_bound_before_a_field_existed_gets_it_filled_in() {
         "the missing field was not filled from the card"
     );
 
-    // ⭐ And the fields that had values are untouched — a backfill that
+    // And the fields that had values are untouched — a backfill that
     // rewrote them would be the re-seed this method exists to avoid.
     assert_eq!(after.personality, vec!["寡言".to_string()]);
     assert_eq!(after.principles, vec!["不欠人情".to_string()]);
@@ -593,7 +593,7 @@ fn a_character_bound_before_a_field_existed_gets_it_filled_in() {
     );
 }
 
-/// ⭐ And it must not resurrect a field the state model deliberately cleared —
+/// And it must not resurrect a field the state model deliberately cleared —
 /// an empty list can mean "the character has no principles now", which is a
 /// fact, not a gap to refill.
 #[test]
@@ -631,10 +631,10 @@ fn a_backfill_leaves_a_cleared_field_alone_when_the_card_has_one() {
 }
 
 // ---------------------------------------------------------------------------
-// ⭐ The role-anchor gate: the tool appears at the configured turn and not before
+// The role-anchor gate: the tool appears at the configured turn and not before
 // ---------------------------------------------------------------------------
 
-/// ⭐ Tool *names*, because the spec type is not exported and exporting it for
+/// Tool *names*, because the spec type is not exported and exporting it for
 /// a test would be a wider door than the assertion needs.
 fn names_at(current_user_turn: u32, unlock_at: u32) -> Vec<String> {
     chat_tool_specs(current_user_turn, unlock_at)
@@ -708,7 +708,7 @@ fn the_gate_moves_exactly_one_tool() {
     let early_names = names_at(1, 50);
     let late_names = names_at(50, 50);
 
-    // ⭐ Direction: the gate *withholds*, so the role-anchor tool is what the
+    // Direction: the gate *withholds*, so the role-anchor tool is what the
     // later list has and the earlier one does not. Written the other way round
     // first, which produced a test that failed for a reason that had nothing to
     // do with the gate — the diff was empty because both lists were identical,

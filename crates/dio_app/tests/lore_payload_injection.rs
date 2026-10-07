@@ -1,4 +1,4 @@
-//! ⭐ A `/lore <character> <text>` payload reaches the prompt — and reaches it
+//! A `/lore <character> <text>` payload reaches the prompt — and reaches it
 //! *instead of* the lorebook, not alongside it.
 //!
 //! # Why this file exists separately from `turn_accounting`
@@ -112,7 +112,7 @@ impl ChatModel for SpyChatModel {
 }
 
 fn render_of(request: &ChatRequest<'_>) -> RenderedInput {
-    // ⭐ The request owns the segments it was handed; this is the same shape
+    // The request owns the segments it was handed; this is the same shape
     // `run_chat_extracting` hands the model, so what the test reads is what a
     // real backend would send.
     RenderedInput {
@@ -163,7 +163,7 @@ fn prompts_for(f: &Fixture, script: &str) -> Vec<String> {
     )
     .expect("the conversation runs");
     drop(out);
-    // ⭐ `model` is dropped first: it borrows `captured`, and the return value
+    // `model` is dropped first: it borrows `captured`, and the return value
     // has to outlive it. A borrow error here rather than a test failure, so it
     // reads as noise but the ordering is load-bearing.
     drop(model);
@@ -192,7 +192,7 @@ fn a_payload_reaches_the_prompt_instead_of_the_lorebook() {
     let canon = "灯塔已经很多年没人来看了。";
     write_world(&f, canon);
 
-    // ⭐ Two steps in one session: arm the payload, then speak. The arming turn
+    // Two steps in one session: arm the payload, then speak. The arming turn
     // itself does not reach the model — it is a command — so the first prompt
     // captured is the one after it, which is where the flag is spent.
     let payload = "钟楼敲十三下是城破的信号。";
@@ -215,7 +215,7 @@ fn a_bare_lore_command_puts_the_lorebook_back() {
     let canon = "灯塔已经很多年没人来看了。";
     write_world(&f, canon);
 
-    // ⭐ The first turn already injects the world, so this asserts the flag
+    // The first turn already injects the world, so this asserts the flag
     // adds nothing new rather than that it worked — the companion to the test
     // above, and the one that would catch a payload branch that fell through to
     // the lorebook on every turn.

@@ -116,7 +116,7 @@ impl Story {
 // The comparison can be false
 // ---------------------------------------------------------------------------
 
-/// ⭐ The single assertion the rest of this file rests on: with the character
+/// The single assertion the rest of this file rests on: with the character
 /// moved, the state's own field and the card's baseline genuinely disagree, and
 /// `divergence_of` says so.
 ///
@@ -182,7 +182,7 @@ fn field_key(field: EvolvedField) -> dio_core::divergence::DivergenceField {
 // The counter moves, and it stops
 // ---------------------------------------------------------------------------
 
-/// ⭐ A character that has become somebody else, observed every round, reaches
+/// A character that has become somebody else, observed every round, reaches
 /// the threshold and submits exactly one long-term evaluation — for the field
 /// that actually moved, carrying how long it took.
 #[test]
@@ -297,7 +297,7 @@ fn a_character_on_its_baseline_never_fires() {
     );
 }
 
-/// ⭐ Moving and then coming back resets the streak entirely, because the
+/// Moving and then coming back resets the streak entirely, because the
 /// question the counter answers is "how long *continuously*". A drift, a return,
 /// and a second drift is two short drifts — not one long one.
 #[test]
@@ -391,7 +391,7 @@ fn each_evolvable_field_fires_on_its_own_interval() {
         fields, expected,
         "every field that moved gets its own evaluation"
     );
-    // ⭐ The roster's length rather than a literal. A fourth evolvable field
+    // The roster's length rather than a literal. A fourth evolvable field
     // has to come with a fourth job; a count written out here would have gone
     // on asserting three while four were queued, which reads as a passing test
     // about a field nobody was evaluating.

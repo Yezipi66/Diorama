@@ -55,7 +55,7 @@ fn card() -> CharacterCard {
             gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
-        // ⭐ A model may only write a field the card itself declares mutable.
+        // A model may only write a field the card itself declares mutable.
         // Without this the State LLM's claim is refused by the chain for a
         // reason that has nothing to do with the re-base under test, and the
         // test would pass for the wrong one.
@@ -74,7 +74,7 @@ fn open(path: &Path) -> SqliteCharacterMemoryRepository {
 /// Give the character a stored interior equal to the card's — the bind-time
 /// baseline — so a change to it later is observable.
 fn baseline(repo: &SqliteCharacterMemoryRepository, character: &CharacterId) {
-    // ⭐ A card write needs a chain to revise: "restore an earlier version" and
+    // A card write needs a chain to revise: "restore an earlier version" and
     // "edit the current one" are both operations on a head, and a character with
     // no versions has none.
     card_apply::seed_baseline(repo, character, &card(), 1_000).unwrap();
@@ -111,7 +111,7 @@ fn drifting() -> DivergenceCounter {
 // The single exit itself
 // ---------------------------------------------------------------------------
 
-/// ⭐ Editing a field by hand moves the state's copy of that field to the new
+/// Editing a field by hand moves the state's copy of that field to the new
 /// card value, and zeroes that field's streak.
 ///
 /// Both halves, in one test, because they are one decision: a new card value is
@@ -211,7 +211,7 @@ fn an_edit_to_a_field_with_no_state_copy_still_clears_its_streak() {
 // Every entry goes through it
 // ---------------------------------------------------------------------------
 
-/// ⭐ The State LLM's long-term evaluation is the second entry, and the one the
+/// The State LLM's long-term evaluation is the second entry, and the one the
 /// divergence mechanism was built to feed. When it decides the card is out of
 /// date, the counter that asked the question must stop counting — otherwise the
 /// trigger re-fires on every subsequent round for a field that has just been
@@ -268,7 +268,7 @@ fn a_long_term_evaluation_rebases_and_clears_through_the_same_exit() {
     assert_eq!(after.get(&painter(), EvolvedField::Personality.as_key()), 0);
 }
 
-/// ⭐ Rollback is the third entry, and the one this file exists for. A rollback
+/// Rollback is the third entry, and the one this file exists for. A rollback
 /// is a card write like any other — it changes what the character believes, and
 /// the state has to follow it or the character is left holding a personality the
 /// card no longer declares. Its streak has to be cleared for the same reason.
@@ -329,7 +329,7 @@ fn a_refused_claim_rebases_nothing() {
     counter.persist(&repo, &session()).unwrap();
 
     card_apply::seed_baseline(&repo, &painter(), &card(), 1_000).unwrap();
-    // ⭐ A hand edit to a field the card does not declare mutable is refused,
+    // A hand edit to a field the card does not declare mutable is refused,
     // which is the ordinary way a write fails to become a version. (A model
     // claim with a stale `before` is refused by the chain itself, and reaches
     // the same branch through `apply_evaluation`.)

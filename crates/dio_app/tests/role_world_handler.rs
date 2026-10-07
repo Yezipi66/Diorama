@@ -62,7 +62,7 @@ fn a_generated_reading_is_stored_against_its_character_and_session() {
 
 #[test]
 fn a_blank_generation_is_refused_rather_than_stored() {
-    // ⭐ The failure this prevents: the model returns an empty string, the
+    // The failure this prevents: the model returns an empty string, the
     // handler dutifully writes it, and the character is left holding a
     // position that says nothing — rendered into every later prompt, and
     // indistinguishable from a real (if very short) conclusion.
@@ -70,7 +70,7 @@ fn a_blank_generation_is_refused_rather_than_stored() {
     for blank in ["", "   ", "\n\t "] {
         let (_dir, repo) = repo();
         let outcome = apply_role_world(&repo, &job("the prompt is irrelevant here"), blank);
-        // ⭐ Declined, not Err. A model that answers nothing has *not* failed —
+        // Declined, not Err. A model that answers nothing has *not* failed —
         // it declined, and the queue must not retry a question it already
         // answered. The invariant is that nothing lands in the store, not that
         // the call looks like a failure.

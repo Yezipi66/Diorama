@@ -20,7 +20,7 @@
 //!   test above this line while making the program unusable. See
 //!   [`a_short_conversation_is_silent`].
 //!
-//! ⚠ What no test in this file can check is whether the memories are any
+//! What no test in this file can check is whether the memories are any
 //! *good*. The stub proposes mechanically, so this proves the wire and not the
 //! judgement; the judgement is what `--dump` exists to put in front of a person.
 
@@ -87,7 +87,7 @@ fn parsed(f: &Fixture, extra: &[&str]) -> ChatArgs {
     ChatArgs::parse(&v).expect("arguments parse")
 }
 
-/// ⭐ The backstop threshold this fixture runs at.
+/// The backstop threshold this fixture runs at.
 ///
 /// The stub chat model never calls `write_own_memory` — it has no tool use at
 /// all — so the *only* path to a memory in this file is the write-LLM backstop.
@@ -152,7 +152,7 @@ fn a_long_conversation_becomes_memories() {
         "a six-exchange conversation left nothing on file; output was:\n{out}"
     );
 
-    // ⭐ The bodies are in **placeholder** form, which is the whole point of
+    // The bodies are in **placeholder** form, which is the whole point of
     // storing them at all: a memory that hardcoded a display name would be
     // wrong the moment the card was renamed. Checking for a brace here is
     // checking that the write side never got a rendered string.
@@ -182,7 +182,7 @@ fn a_short_conversation_is_silent() {
     let f = fixture();
     let out = say(&f, &[], "灯塔亮着吗\n/quit\n");
 
-    // ⛔ Not "extracted nothing" — *asked* nothing. One exchange is below the
+    // Not "extracted nothing" — *asked* nothing. One exchange is below the
     // gate, and a wire that called the model here would be spending a provider
     // request on every single turn.
     assert!(
@@ -241,7 +241,7 @@ fn the_dump_carries_no_credential_shaped_thing() {
     say(&f, &["--dump", &path.display().to_string()], LONG);
 
     let text = std::fs::read_to_string(&path).expect("the dump was written");
-    // ⛔ The real guarantee is structural — `Dump` is never given a `Hub`, an
+    // The real guarantee is structural — `Dump` is never given a `Hub`, an
     // `Endpoint` or a `Settings`, so it has nothing to leak. This is the
     // cheap second line: a dump is a file people paste into messages, and a
     // header block appearing in it later would be an easy edit to make and an

@@ -1,4 +1,4 @@
-//! ⭐ `force_next_selection` must not bypass the hard ceiling.
+//! `force_next_selection` must not bypass the hard ceiling.
 //!
 //! Before the fix, `timing=now` set `force_next_selection = true`, which
 //! caused `chat.rs` to skip `should_continue` entirely — including the

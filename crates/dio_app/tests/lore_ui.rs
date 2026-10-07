@@ -36,7 +36,7 @@ const RULES: &str = "钟楼敲十三下不是宵禁，是城破的信号。";
 
 #[test]
 fn a_project_with_no_world_says_so_rather_than_failing() {
-    // ⭐ A world nobody has written yet is a state a page can act on — it can
+    // A world nobody has written yet is a state a page can act on — it can
     // offer an editor. Reporting it as an error would make the page show a
     // failure on a project that is merely new.
     let v: WorldView = view_world(&store()).expect("a fresh project reads");
@@ -63,7 +63,7 @@ fn writing_a_world_makes_it_present_and_readable() {
 
 #[test]
 fn a_blank_world_is_refused() {
-    // ⭐ The distinction `Lorebook::is_empty` exists for. A saved-but-empty
+    // The distinction `Lorebook::is_empty` exists for. A saved-but-empty
     // world and a world that was never written produce the same prompt — the
     // model is told nothing either way — so a page that let an author save blank
     // would leave them unable to tell which state they are in.
@@ -103,7 +103,7 @@ fn each_save_is_a_new_version_and_the_history_is_newest_first() {
 
 #[test]
 fn reverting_appends_rather_than_rewinding() {
-    // ⭐ The property that makes a version chain worth having. A revert that
+    // The property that makes a version chain worth having. A revert that
     // rewound would delete the mistake that prompted it, and the revert itself
     // would be un-undoable.
     let db = store();
@@ -125,7 +125,7 @@ fn reverting_appends_rather_than_rewinding() {
 
 #[test]
 fn reverting_to_a_version_that_does_not_exist_is_refused() {
-    // ⭐ Explicitly refused, not treated as an empty world. Otherwise "go back
+    // Explicitly refused, not treated as an empty world. Otherwise "go back
     // to my original" silently becomes "become a world with no rules", and the
     // author cannot tell those two apart — they both read as nothing there.
     let db = store();
@@ -157,7 +157,7 @@ fn a_reason_is_recorded_even_when_the_author_gives_none() {
 
 #[test]
 fn arming_a_replay_twice_still_replays_once() {
-    // ⭐ A one-shot flag. An author who clicks the button twice must not get the
+    // A one-shot flag. An author who clicks the button twice must not get the
     // world injected on two consecutive turns — the second injection would cost
     // tokens and read as the model insisting.
     use dio_lorebook::lorebook::LorebookStore;
@@ -170,7 +170,7 @@ fn arming_a_replay_twice_still_replays_once() {
 
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
     let sid = dio_core::session::SessionId::new(session);
-    // ⭐ The world page arms the session-wide row, so this asks for it by the
+    // The world page arms the session-wide row, so this asks for it by the
     // reserved value rather than for some character — that fallback is the
     // thing being tested, not an incidental detail of the call.
     let all = dio_lorebook::lorebook::REPLAY_ALL;

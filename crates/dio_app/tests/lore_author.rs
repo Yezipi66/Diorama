@@ -4,7 +4,7 @@
 //!
 //! Until now `write_lorebook` had **no production caller**: the lorebook could
 //! be created by a Rust test and by nothing else. The plan puts the author in
-//! charge — "第一版 Lorebook 只读，用户手动改" — and this is that "manually".
+//! charge — "first version Lorebook is read-only, user manually edits" — and this is that "manually".
 //!
 //! # Why the command takes no owner
 //!
@@ -63,11 +63,11 @@ fn an_author_can_write_a_world() {
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     let world = repo.read_lorebook().expect("readable");
     assert_eq!(world.canon, FIRST);
-    // ⭐ The version lives on `LoreRevision`, not on `Lorebook` — the world itself
+    // The version lives on `LoreRevision`, not on `Lorebook` — the world itself
     // carries no number, because a rollback that rewound the world would then
     // have to invent one. The chain is the only place a version is written down.
     //
-    // ⭐ Version 0, not 1. The first draft was expected to be 1 and the test caught
+    // Version 0, not 1. The first draft was expected to be 1 and the test caught
     // it; the code is right and the expectation was wrong. `card_revisions` starts
     // at 0 too, and the lorebook copied that deliberately — one convention across
     // both chains is worth more than an intuitive start, because "which number is
@@ -81,7 +81,7 @@ fn an_author_can_write_a_world() {
 
 #[test]
 fn a_second_write_appends_a_version_rather_than_replacing() {
-    // ⭐ The plan asks for a version chain with a diff, so an author can see what
+    // The plan asks for a version chain with a diff, so an author can see what
     // the world used to say. Overwriting in place would make that impossible and
     // would lose a rule nobody thought to copy down.
     let f = fixture();
@@ -135,7 +135,7 @@ fn the_versions_can_be_listed() {
 
 #[test]
 fn a_world_can_be_rolled_back_to_an_earlier_version() {
-    // ⭐ Plan acceptance: "Lorebook revision 可回退". Rollback appends rather than
+    // Plan acceptance: "Lorebook revision is rollbackable". Rollback appends rather than
     // deletes — the version that was current becomes history, so a rollback is
     // itself undoable.
     let f = fixture();
@@ -153,7 +153,7 @@ fn a_world_can_be_rolled_back_to_an_earlier_version() {
     )
     .expect("second");
 
-    // ⭐ `--to 0`, not `--to 1`. The first draft of this test asked for 1 and the
+    // `--to 0`, not `--to 1`. The first draft of this test asked for 1 and the
     // assertion failed — correctly. Version 1 *is* the mistaken one, so `--to 1`
     // was a no-op that looked like a success, and it restored the wrong text
     // without any error. That is exactly the failure mode the plan warns about:
@@ -187,7 +187,7 @@ fn a_world_can_be_rolled_back_to_an_earlier_version() {
 
 #[test]
 fn reverting_to_a_version_that_does_not_exist_is_refused() {
-    // ⚠ Not an error to swallow. A rollback that guessed would answer "restore the
+    // Not an error to swallow. A rollback that guessed would answer "restore the
     // world as authored" with a blank world, and the author would have no way to
     // tell that from having authored a blank world.
     let f = fixture();
@@ -221,7 +221,7 @@ fn a_blank_world_is_refused() {
 
 #[test]
 fn lore_refuses_an_owner_flag() {
-    // ⭐ There is no permission boundary on this command, so accepting `--owner`
+    // There is no permission boundary on this command, so accepting `--owner`
     // would advertise one that does not exist. Refusing it loudly is the honest
     // shape, and this test is what stops a future author from "helpfully"
     // adding the flag.

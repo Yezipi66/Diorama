@@ -99,7 +99,7 @@ fn a_project_with_no_lorebook_still_builds_a_prompt() {
 
 #[test]
 fn an_empty_window_is_what_decides_it_not_a_counter() {
-    // ⭐ This is the assertion that matters most, and it is about the
+    // This is the assertion that matters most, and it is about the
     // *absence* of state. A process-local turn counter also answers true for
     // the first turn — and then answers true again after a restart, which
     // silently doubles the world's rules in a resumed session. Reading the

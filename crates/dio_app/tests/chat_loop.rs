@@ -103,7 +103,7 @@ fn say(f: &Fixture, extra: &[&str], script: &str) -> (usize, String) {
 
 /// What the window would show the model, as body text.
 ///
-/// ⭐ Reads through `windowed_history` rather than scraping the prompt: the
+/// Reads through `windowed_history` rather than scraping the prompt: the
 /// prompt is a rendering, and a test that asserts on a rendering measures the
 /// renderer. `superseded_by` is decided by the window, so the window is the
 /// thing to ask.
@@ -125,7 +125,7 @@ fn window_bodies(f: &Fixture, limit: usize) -> Vec<String> {
 /// The stub reports its own input size, which makes the prompt's *shape*
 /// observable from outside without this test knowing how a turn is composed.
 fn message_counts(out: &str) -> Vec<usize> {
-    // ⚠ Found anywhere in the line, not at its start. The prompt is written
+    // Found anywhere in the line, not at its start. The prompt is written
     // without a newline -- that is the whole point of a prompt -- so the reply
     // lands on the same line as the `> ` that asked for it. Anchoring this to
     // the start of the line matched nothing at all, and an empty result is the
@@ -211,7 +211,7 @@ fn a_new_story_is_a_second_world_and_says_so() {
 
 #[test]
 fn the_input_being_answered_is_not_also_in_the_window() {
-    // ⭐ The one test here that a plausible wrong implementation fails.
+    // The one test here that a plausible wrong implementation fails.
     //
     // Recording the input and *then* reading the window puts the current
     // sentence in `recent_context` as well as in `current_user_input` — the
@@ -219,7 +219,7 @@ fn the_input_being_answered_is_not_also_in_the_window() {
     // being answered. Nothing errors; the transcript is right; only the prompt
     // is wrong.
     //
-    // ⭐ SPEC CHANGE. The user's line is now written *before* the model is
+    // SPEC CHANGE. The user's line is now written *before* the model is
     // called — the Goose cross-process run put 75 inputs through and 73 arrived,
     // the two missing ones present in the dump and absent from the store. So the
     // sentence being answered is on disk while the prompt is being built.
@@ -237,7 +237,7 @@ fn the_input_being_answered_is_not_also_in_the_window() {
     let (_, windowed_raw) = say(&f, &["--new"], "hello?\n/quit\n");
     let windowed = message_counts(&windowed_raw);
 
-    // ⭐ Read the segments themselves, not their number.
+    // Read the segments themselves, not their number.
     //
     // This assertion used to compare `windowed.len()` against `baseline.len()`
     // after both were pinned to 1, which is true by construction and was true
@@ -245,7 +245,7 @@ fn the_input_being_answered_is_not_also_in_the_window() {
     // was written for was live the whole time. Counting cannot see a repeated
     // line; reading the segments can.
     let baseline = message_counts(&baseline);
-    // ⭐ A windowed first turn must produce exactly what a zero-window run
+    // A windowed first turn must produce exactly what a zero-window run
     // produces. Not "one more": the opening turn has nothing legitimate for the
     // window to contribute, so the two runs are supposed to be indistinguishable,
     // and a run that adds anything is showing the current sentence twice.
@@ -255,7 +255,7 @@ fn the_input_being_answered_is_not_also_in_the_window() {
          against {baseline:?} — the sentence being answered is in the window too"
     );
 
-    // ⭐ The sentence being answered, in the window.
+    // The sentence being answered, in the window.
     //
     // A user message carrying the current input is always present —
     // `current_user_input`. What must not be there is a *second* copy of the
@@ -350,7 +350,7 @@ fn a_persona_that_is_not_on_file_is_refused_before_a_turn_is_recorded() {
 // ---------------------------------------------------------------------------
 // Orphan turns: what a *failed* exchange leaves behind.
 //
-// ⭐ None of the tests above can fail here, and that is the point. They all go
+// None of the tests above can fail here, and that is the point. They all go
 // through `run_chat`, which builds its own model, and the model the offline
 // build gets is a healthy stub — so "the provider did not answer" was
 // unreachable through the public API. The first real session against a
@@ -429,12 +429,12 @@ fn a_failed_exchange_records_neither_half() {
     let (recorded, out) = say_to(&f, &[], "hello?\n/quit\n", StubChatMode::Transport);
 
     assert!(out.contains("!!"), "the failure was not shown: {out}");
-    // ⭐ `recorded` counts rows on disk, which is what the user is told on exit.
+    // `recorded` counts rows on disk, which is what the user is told on exit.
     // One row — the user's own line — and no exchange. See the note below on why
     // the line survives.
     assert_eq!(recorded, 1, "{out}");
 
-    // ⭐ SPEC CHANGE. This used to assert "nothing at all is on disk — a story
+    // SPEC CHANGE. This used to assert "nothing at all is on disk — a story
     // with no turns does not exist". That is no longer true, and the reason is
     // a measured defect: the Goose cross-process run put 75 rounds of input
     // through the binary and 73 arrived in the transcript, with the missing two
@@ -475,7 +475,7 @@ fn a_failure_does_not_end_the_conversation() {
 
 #[test]
 fn the_turn_after_a_failure_sees_the_line_that_nobody_answered() {
-    // ⭐ SPEC CHANGE, and the reverse of what this used to assert.
+    // SPEC CHANGE, and the reverse of what this used to assert.
     //
     // It used to require that a failed line stayed *out* of the window, on the
     // reasoning that the model should not see a sentence nobody answered. The
@@ -484,7 +484,7 @@ fn the_turn_after_a_failure_sees_the_line_that_nobody_answered() {
     // traveller already asked is a character answering a question they were
     // never asked.
     //
-    // ⭐ So this is case ②. Case ① — the window showing one line — is
+    // So this is case ②. Case ① — the window showing one line — is
     // `/retry`, and lives in `turn_accounting.rs`, because it has to name the
     // unanswered line to get there.
     let f = fixture();
@@ -504,7 +504,7 @@ fn the_turn_after_a_failure_sees_the_line_that_nobody_answered() {
         bodies[1], "hello?",
         "the retry is a second line, not an edit: {bodies:?}"
     );
-    // ⭐ The answer being on disk at all is the proof the retry reached a model:
+    // The answer being on disk at all is the proof the retry reached a model:
     // the first call refused, so the third row exists only if a second call ran.
 }
 
@@ -529,7 +529,7 @@ fn the_question_is_stored_before_the_answer_to_it() {
 // ---------------------------------------------------------------------------
 // Cancelling a line: what Ctrl-C does now that it is not the kernel doing it.
 //
-// ⭐ None of the tests above can reach this, for the same reason the orphan
+// None of the tests above can reach this, for the same reason the orphan
 // block above exists: they all read from a pipe, and a pipe has no key for
 // "forget what I typed". `Spoken::Cancelled` is unreachable through `run_chat`
 // and `run_chat_with` both — it exists only because `LineSource` is a public
@@ -541,7 +541,7 @@ fn the_question_is_stored_before_the_answer_to_it() {
 // not end. Each of those four is a way this could plausibly be written wrong,
 // and not one of them would throw.
 //
-// ⭐ These scripts were written when Ctrl-C was defined as "abandon the line,
+// These scripts were written when Ctrl-C was defined as "abandon the line,
 // never a way out", and they say `Spoken::Cancelled` where they mean "the user
 // cancelled and stayed". That is now **two** steps, because the loop asks: the
 // key, and then an answer to `LEAVE_CONFIRM_PROMPT`. So the scripts below spell
@@ -587,7 +587,7 @@ fn line(s: &str) -> Spoken {
 
 /// Ctrl-C, and then declining the offer to leave.
 ///
-/// ⭐ Spelled as a pair everywhere, because that is what "cancel a line and
+/// Spelled as a pair everywhere, because that is what "cancel a line and
 /// carry on" costs now, and a script that writes only the first half is a
 /// script whose next line gets eaten by the confirmation. Declining with an
 /// empty line rather than `n` is deliberate: it is what a real user presses,
@@ -686,11 +686,11 @@ fn a_cancelled_line_leaves_no_trace() {
 
 #[test]
 fn cancelling_does_not_end_the_conversation() {
-    // ⭐ The behaviour this replaces: without a line editor, Ctrl-C is the
+    // The behaviour this replaces: without a line editor, Ctrl-C is the
     // kernel ending the process right here, and the two exchanges below become
     // zero. That is what a user lost for wanting to retype a sentence.
     //
-    // ⚠ The two cancels at the top are deliberately *separated by a decline*.
+    // The two cancels at the top are deliberately *separated by a decline*.
     // Written back to back they would now mean the opposite — see
     // `pressing_ctrl_c_twice_leaves_without_asking_twice` — and this test would
     // be passing for a reason that has nothing to do with its name.
@@ -769,7 +769,7 @@ fn a_cancel_asks_again() {
     // A cancel that did not redraw the prompt would leave the user looking at a
     // terminal with no prompt on it, unsure whether anything is still listening.
     //
-    // ⚠ The decline is spelled out rather than letting `/quit` answer the
+    // The decline is spelled out rather than letting `/quit` answer the
     // confirmation. It would: `/quit` is not a yes, so it declines and the loop
     // carries on — and this test would then be counting prompts in a run where
     // the quit command was silently eaten instead of obeyed.
@@ -792,7 +792,7 @@ fn cancelling_forever_records_nothing_and_still_returns() {
     // The degenerate case: someone leaning on Ctrl-C. It must accumulate
     // nothing, and it must terminate.
     //
-    // ⭐ It now terminates on the *second* keystroke rather than the fiftieth,
+    // It now terminates on the *second* keystroke rather than the fiftieth,
     // and that is the point rather than an accident: a user holding down the
     // key wants out, and gets out. The other 48 are never read. What this still
     // pins is the part that would be a bug either way — that leaning on Ctrl-C
@@ -807,7 +807,7 @@ fn cancelling_forever_records_nothing_and_still_returns() {
 // ---------------------------------------------------------------------------
 // Leaving by Ctrl-C: the half the block above deliberately does not cover.
 //
-// ⭐ Ctrl-C at an empty prompt very often does mean "I am done here", and a
+// Ctrl-C at an empty prompt very often does mean "I am done here", and a
 // loop that answers that with a fresh prompt forever is not keeping a shell
 // convention, it is refusing to listen. It is also not *always* what was meant,
 // which is why the answer is a question. What is pinned here is that both
@@ -840,7 +840,7 @@ fn saying_yes_after_ctrl_c_ends_the_conversation() {
 
 #[test]
 fn pressing_ctrl_c_twice_leaves_without_asking_twice() {
-    // ⭐ The arm that keeps the confirmation from being a trap. Somebody who
+    // The arm that keeps the confirmation from being a trap. Somebody who
     // presses Ctrl-C twice is not asking to be questioned twice — and if the
     // key that raised the question cannot answer it, the only way out of a
     // dialog about leaving is to type a word, which is the complaint filed
@@ -933,7 +933,7 @@ fn the_reader_is_asked_for_the_prompt_and_writes_it_itself() {
 
 #[test]
 fn an_unanswered_line_stays_in_the_window_when_the_user_says_something_else() {
-    // ⭐ ②. The line was said. Nothing came back, and saying something else
+    // ②. The line was said. Nothing came back, and saying something else
     // afterwards does not un-say it — a window that hid it would leave the
     // character unable to know the traveller had already asked.
     let f = fixture();
@@ -952,7 +952,7 @@ fn an_unanswered_line_stays_in_the_window_when_the_user_says_something_else() {
 
 #[test]
 fn an_unanswered_line_is_not_counted_as_an_exchange() {
-    // ⭐ The companion, because "it stays" must not quietly become "it counts".
+    // The companion, because "it stays" must not quietly become "it counts".
     // The character counters are what a reading is built from, and a line nobody
     // answered is not something that happened to them.
     let f = fixture();
@@ -966,11 +966,11 @@ fn an_unanswered_line_is_not_counted_as_an_exchange() {
 
 #[test]
 fn a_retry_replaces_the_line_nobody_answered() {
-    // ⭐ ①. `/retry` with no argument re-sends the same text, so the window
+    // ①. `/retry` with no argument re-sends the same text, so the window
     // cannot show the question twice — a character told the traveller asked
     // twice when they asked once answers a question nobody asked.
     //
-    // ⭐ The script has nothing after `/retry` but the retry itself: an earlier
+    // The script has nothing after `/retry` but the retry itself: an earlier
     // version of this test typed a third line, which put a *second* real
     // question in the window and made the count look like a leak.
     let f = fixture();
@@ -987,7 +987,7 @@ fn a_retry_replaces_the_line_nobody_answered() {
 
 #[test]
 fn a_retry_keeps_the_original_line_in_the_store() {
-    // ⭐ The other half of the same move, and the reason it is not a delete: a
+    // The other half of the same move, and the reason it is not a delete: a
     // memory's `source_excerpt` quotes these bodies, so the record of what was
     // typed outlives the conversation that stopped using it.
     let f = fixture();
@@ -1005,7 +1005,7 @@ fn a_retry_keeps_the_original_line_in_the_store() {
 
 #[test]
 fn an_edit_replaces_the_line_nobody_answered() {
-    // ⭐ ③. Same mechanism, different text.
+    // ③. Same mechanism, different text.
     let f = fixture();
     let (_, out) = against(
         &f,
@@ -1036,7 +1036,7 @@ fn an_edit_replaces_the_line_nobody_answered() {
 
 #[test]
 fn an_edit_with_nothing_to_edit_says_so_and_stores_nothing() {
-    // ⭐ Using the command early is not a fault.
+    // Using the command early is not a fault.
     let f = fixture();
     let (recorded, out) = say_to(&f, &[], "/edit something\n/quit\n", StubChatMode::Healthy);
 
@@ -1057,9 +1057,9 @@ fn an_edit_with_nothing_to_edit_says_so_and_stores_nothing() {
 
 #[test]
 fn saying_something_else_after_a_failure_puts_both_lines_in_the_window() {
-    // ⭐ Case ②, read through the window.
+    // Case ②, read through the window.
     //
-    // ⭐ This behaviour was specified, and two same-named tests existed that
+    // This behaviour was specified, and two same-named tests existed that
     // both read the *store* — which is right either way, so neither could fail.
     // Only the window decides what the character is shown, so only the window
     // can assert it.

@@ -187,7 +187,7 @@ fn a_cast_on_disk_turns_a_stored_id_into_a_name() {
     assert!(outcome.retrieval_diagnostics.is_empty());
 }
 
-/// ⭐ The model is given the id on purpose — that is the change. What it must
+/// The model is given the id on purpose — that is the change. What it must
 /// never be given is a **stale** name, because a name in the prompt is a name
 /// the model will speak, and a renamed character whose old name is still in the
 /// memory is a character the model keeps calling by the wrong one.
@@ -328,7 +328,7 @@ fn a_card_torn_out_of_the_directory_leaves_a_tombstone_and_the_memory() {
     )
     .expect("turn renders");
 
-    // ⭐ The memory keeps the name it was written with. The card is gone, so
+    // The memory keeps the name it was written with. The card is gone, so
     // there is nothing left to correct it — and "陆迟" is still a truer thing to
     // read than "一位佚名者", which says the memory lost its author. The id
     // stays too, so if she comes back the memory reattaches to her.

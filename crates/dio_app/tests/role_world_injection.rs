@@ -65,7 +65,7 @@ struct Fixture {
     user: String,
     /// One session for every conversation in this fixture.
     ///
-    /// ⭐ Without it each `prompts_for` call opens a *new* session, which puts
+    /// Without it each `prompts_for` call opens a *new* session, which puts
     /// the lorebook back on its first turn every time — and then a test
     /// asserting the world is absent would pass for the wrong reason. Pinning
     /// it makes "the world was already said once" a property of the fixture
@@ -106,7 +106,7 @@ const READING: &str = "钟楼敲十三下不是宵禁，是城破的信号。";
 
 /// The world, written **before** the first turn.
 ///
-/// ⭐ Order is load-bearing. The lorebook goes in on a session's opening turn
+/// Order is load-bearing. The lorebook goes in on a session's opening turn
 /// and then rides the history out, so a world written after that turn has
 /// already happened is simply never shown — which is correct, and is why a test
 /// that writes it late and then expects it in turn 2 is testing its own setup
@@ -168,7 +168,7 @@ fn prompts_for(f: &Fixture, script: &str) -> Vec<RenderedInput> {
     )
     .expect("conversation runs");
     drop(out);
-    // ⚠ `model` is dropped first. It borrows `captured`, and the return value
+    // `model` is dropped first. It borrows `captured`, and the return value
     // has to outlive it — a borrow-checker error here rather than a test
     // failure, so it reads as noise but means the ordering is load-bearing.
     drop(model);
@@ -188,7 +188,7 @@ fn readings_in(input: &RenderedInput) -> Vec<&str> {
 
 /// How many times the reading appears across the whole prompt.
 ///
-/// ⭐ Counts **occurrences**, not segments. A segment count is the weaker
+/// Counts **occurrences**, not segments. A segment count is the weaker
 /// assertion and it is the one that lets a real bug through: duplicating the
 /// text inside one segment, or two segments that both carry it, both leave
 /// "how many segments match" at one while the model sees the position twice.
@@ -218,7 +218,7 @@ fn reading_occurrences(input: &RenderedInput) -> usize {
 #[test]
 fn the_opening_turn_carries_the_reading_once() {
     let f = fixture();
-    // ⭐ Written *after* a first conversation, so the session exists and the
+    // Written *after* a first conversation, so the session exists and the
     // lorebook is no longer on its first turn — the situation slice 2 leaves
     // behind. The reading must be present even there, because it is standing
     // state and does not ride the window.
@@ -269,7 +269,7 @@ fn a_character_with_no_reading_carries_none() {
         readings_in(&prompts[0]).is_empty(),
         "no reading may be invented for a character that has none"
     );
-    // ⭐ And the world is not collateral damage. It was in the **world scope** on
+    // And the world is not collateral damage. It was in the **world scope** on
     // turn 1 and is in the **history** on turn 2 — that is the whole point of
     // slice 2: the lorebook says itself once and then rides the window, so
     // "absent from the world scope on turn 2" is correct and "absent from the
@@ -278,7 +278,7 @@ fn a_character_with_no_reading_carries_none() {
     // This distinction is the reason the two features need separate tests. A
     // reading that vanished from the scope would lose the character an opinion;
     // a world that leaves the scope has simply changed rooms.
-    // ⭐ Absent from the world scope on turn 2, and absent from the prompt
+    // Absent from the world scope on turn 2, and absent from the prompt
     // entirely. Verified rather than assumed: a separate run of this file
     // printed the segment list for turns 1 and 2 and found the world in turn
     // 1's scope and in no segment of turn 2.
@@ -300,12 +300,12 @@ fn a_character_with_no_reading_carries_none() {
 
 #[test]
 fn the_world_is_rendered_before_the_reading() {
-    // ⭐ Plan acceptance: on conflict the world's rules come first, because they
+    // Plan acceptance: on conflict the world's rules come first, because they
     // are the first principle and the reading is a character's interpretation of
     // them. If the order flipped, a model could read a character's conclusion as
     // the setting itself.
     //
-    // ⚠ Both are written **before** the first turn, which is the only turn where
+    // Both are written **before** the first turn, which is the only turn where
     // they can both be present: the world enters the prompt once and then rides
     // out of the window, while the reading is standing state and stays. Comparing
     // their order on a later turn tests nothing, because the world is not there
@@ -332,7 +332,7 @@ fn the_world_is_rendered_before_the_reading() {
 
 #[test]
 fn the_reading_survives_a_restart() {
-    // ⭐ The property that makes "every turn" safe: it is read from the store
+    // The property that makes "every turn" safe: it is read from the store
     // each turn, so a resumed session does not need the previous process to
     // still be alive to keep saying it.
     let f = fixture();
@@ -345,7 +345,7 @@ fn the_reading_survives_a_restart() {
     assert_eq!(reading_occurrences(&prompts[0]), 1);
 }
 
-/// ⭐ Slice 5's own open question, measured rather than estimated.
+/// Slice 5's own open question, measured rather than estimated.
 ///
 /// The plan defers `/lore` ("let the model recall the world on demand") on the
 /// grounds that a per-turn standing position has to earn its cost first. This

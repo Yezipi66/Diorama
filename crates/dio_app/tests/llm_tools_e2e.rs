@@ -212,7 +212,7 @@ fn say_with_models<S: AsRef<[u8]>>(
             )
         })
         .collect::<Vec<_>>();
-    // ⭐ A backoff of milliseconds. The queue's real default doubles from 500 ms
+    // A backoff of milliseconds. The queue's real default doubles from 500 ms
     // to five minutes, and a test that waits out the ceiling takes ten minutes
     // and then fails on a loaded machine — which is the failure this whole change
     // exists to remove. What is under test is the scheduling: the calculation,
@@ -285,7 +285,7 @@ fn try_say_with_models<S: AsRef<[u8]>>(
             )
         })
         .collect::<Vec<_>>();
-    // ⭐ A backoff of milliseconds — see the note on `try_say_with_models`.
+    // A backoff of milliseconds — see the note on `try_say_with_models`.
     let settings = dio_app::Settings {
         state_settle_wait: std::time::Duration::from_millis(200),
         queue_retry_base_delay: Some(std::time::Duration::from_millis(10)),
@@ -378,7 +378,7 @@ impl dio_app::director_llm::DirectorLlm for CapturingDirector {
 
 #[test]
 fn director_candidates_refresh_health_but_keep_the_reply_tally() {
-    // ⭐ debt-2 phase 5: the fourth candidate field is the reply tally
+    // debt-2 phase 5: the fourth candidate field is the reply tally
     // (`interaction_count`), not `relation_depth`. It is still kernel-derived
     // and still per-decision, so the staleness guarantee this test exists for
     // is unchanged — only the meaning of the number is.
@@ -622,7 +622,7 @@ fn next_director_decision_waits_for_exact_state_settlement_but_not_write_jobs() 
 
 /// A state settlement the provider refused must not end the story.
 ///
-/// ⭐ Regression guard for a defect introduced in 7a21992, which turned a
+/// Regression guard for a defect introduced in 7a21992, which turned a
 /// settlement failure into `return Err` and made one 429 kill a whole session.
 /// The queue's own contract is the opposite: the job is kept, backed off, and
 /// replayed. Ending the process throws away the dialogue that the settlement

@@ -104,7 +104,7 @@ fn card_with_baseline() -> CharacterCard {
         }),
         adaptive_interface: AdaptiveInterface {
             default_relationship_state: Some("与所有人保持距离".to_string()),
-            // ⭐ The card must *declare* the field mutable before any change to
+            // The card must *declare* the field mutable before any change to
             // it can apply. Phase 9's gate is not advisory: an undeclared field
             // is refused even by a perfectly substantiated claim, which is what
             // stops an evaluation from rewriting a character's identity because
@@ -157,7 +157,7 @@ fn run_rounds(
 // The setting reaches the runtime
 // ---------------------------------------------------------------------------
 
-/// ⭐ The sharpest test in this file.
+/// The sharpest test in this file.
 ///
 /// A configured threshold must decide *when* a long-term evaluation is due. The
 /// two runs below are identical in every respect but the number in the settings
@@ -406,7 +406,7 @@ fn two_version_chain(repo: &SqliteCharacterMemoryRepository) {
     let now = SqliteCharacterMemoryRepository::card_revision_now_millis();
     card_apply::seed_baseline(repo, &painter(), &card_with_baseline(), now).unwrap();
 
-    // ⭐ The claim is applied through `CardRevisionStore` — the same trait the
+    // The claim is applied through `CardRevisionStore` — the same trait the
     // runtime applies through — and pinned to the baseline it was computed
     // against, which is what makes a stale claim refuseable.
     let baseline = card_apply::history(repo, &painter())

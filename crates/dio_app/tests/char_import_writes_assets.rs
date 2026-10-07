@@ -1,4 +1,4 @@
-//! ⭐ Importing a `.char` must land its images in the cards directory.
+//! Importing a `.char` must land its images in the cards directory.
 //!
 //! The defect: `import_char` read `package.assets` and dropped them, so a
 //! portrait packed into a `.char` was lost on import. The exporter wrote the
@@ -95,7 +95,7 @@ fn imported_portrait_lands_in_the_cards_directory() {
     )
     .expect("import");
 
-    // ⭐ The images must be on disk in the target cast's cards directory.
+    // The images must be on disk in the target cast's cards directory.
     let portrait_path = target_cards.join("portrait.png");
     let avatar_path = target_cards.join("avatar.png");
     assert!(

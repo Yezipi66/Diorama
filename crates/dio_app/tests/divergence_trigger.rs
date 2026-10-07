@@ -602,7 +602,7 @@ fn the_threshold_is_threaded_through_from_configuration() {
 /// site, so "configurable for a future frontend setting" has something concrete
 /// to configure.
 ///
-/// ⭐ S1: it is ten. Not a cosmetic number — fifty user turns outlasts most
+/// S1: it is ten. Not a cosmetic number — fifty user turns outlasts most
 /// sessions, so the drift was counted and the session ended before the
 /// evaluation the counter exists to schedule ever ran.
 #[test]
@@ -613,7 +613,7 @@ fn the_default_threshold_is_a_named_value() {
     assert!(DivergenceConfig::new(DEFAULT_DIVERGENCE_THRESHOLD).is_ok());
 }
 
-/// ⭐ S1: ten user turns of unresolved drift fire the long-term evaluation, and
+/// S1: ten user turns of unresolved drift fire the long-term evaluation, and
 /// nine do not.
 ///
 /// This is the acceptance criterion stated as a test, end to end over a real
@@ -664,7 +664,7 @@ fn the_shipped_threshold_fires_on_the_tenth_user_turn_and_not_before() {
 /// exercise. If a field were silently skipped by the watcher, a character could
 /// drift in it forever with nothing ever counting it.
 ///
-/// ⭐ debt-2 phase 2 widened this from 2 to the 7 evolvable card fields: the
+/// debt-2 phase 2 widened this from 2 to the 7 evolvable card fields: the
 /// state now carries the card's interior, so those fields finally have a
 /// runtime value to compare against the card baseline. `health`, `position` and
 /// the cold-start counters are deliberately absent — a world fact or a lifecycle
@@ -672,7 +672,7 @@ fn the_shipped_threshold_fires_on_the_tenth_user_turn_and_not_before() {
 #[test]
 fn the_watcher_considers_every_comparable_field() {
     use dio_core::divergence::DivergenceField as F;
-    // ⭐ Derived, not written down — see the note in dio_core's own copy of
+    // Derived, not written down — see the note in dio_core's own copy of
     // this assertion.
     assert_eq!(DIVERGENCE_FIELDS.len(), 6);
     for field in [
@@ -690,14 +690,14 @@ fn the_watcher_considers_every_comparable_field() {
     }
 }
 
-// ⭐ 2026-10-05 用户裁决：任何一次状态变更都清零该字段计数。
+// 2026-10-05 user ruling: any state change clears that field's counter.
 //
-// 计数器数的是"多少轮没人管，状态自己漂了"。谁写过这个字段，谁就管过了它
-// —— Chat LLM 用工具写、State LLM 评估落库、用户手动改卡，三者一样。
-// 写入后的值本身可能仍与基线不同，但那是**已被记录过的**不同，不是需要
-// 再问一次的未知。让它在那里 +1 会把"角色自己反复重写"误读成"角色在变化"。
+// The counter counts "how many rounds no one managed, state drifted on its own". Whoever wrote this field has managed it
+// — Chat LLM writes via tools, State LLM evaluates and persists, user manually edits card, all three are the same.
+// The value after writing may still differ from baseline, but that is a **recorded** difference, not something
+// unknown that needs asking again. Letting it +1 there would misread "character repeatedly rewrites itself" as "character is changing".
 //
-// 下面三个测试一起锁住这件事的两面：该清的清，不该碰的照旧。
+// The three tests below lock both sides of this: what should be cleared is cleared, what should not be touched stays.
 
 /// A state that has drifted from the card in personality *and* principles, so
 /// a test can tell "cleared the one it wrote" from "cleared everything".
@@ -716,7 +716,7 @@ fn a_chat_llm_write_clears_the_field_it_wrote() {
     let mut w = watcher(10);
     let card = card_with_baseline();
 
-    // 攒两轮：状态偏离卡，没人干预。
+    // Accumulate two rounds: state deviates from card, no one intervenes.
     for _ in 0..2 {
         let fired = observe_divergence(
             &repo,
@@ -737,7 +737,7 @@ fn a_chat_llm_write_clears_the_field_it_wrote() {
         "two unattended rounds"
     );
 
-    // 第三轮：Chat LLM 主动重写了性格。写入即管过，不该再往上加。
+    // Third round: Chat LLM actively rewrote personality. Writing means managed, should not keep adding.
     let fired = observe_divergence(
         &repo,
         &mut queue,
@@ -761,7 +761,7 @@ fn a_chat_llm_write_clears_the_field_it_wrote() {
     );
 }
 
-/// 清零是逐字段的：写了性格，原则的计数不该被连带清掉。
+/// Clearing is per-field: writing personality should not clear principles's counter.
 #[test]
 fn a_chat_llm_write_only_clears_its_own_field() {
     let dir = tempfile::tempdir().unwrap();
@@ -802,8 +802,8 @@ fn a_chat_llm_write_only_clears_its_own_field() {
         0,
         "written field cleared"
     );
-    // 原则没人写，所以它照常累加：第三轮仍然是一次无人干预的偏移。
-    // 它没有被"顺带"清掉——这才是逐字段的意思。
+    // No one wrote principles, so it accumulates as usual: the third round is still an unattended drift.
+    // It was not "incidentally" cleared — that is what per-field means.
     assert_eq!(
         w.streak(&painter(), "core_principles"),
         3,
@@ -811,8 +811,8 @@ fn a_chat_llm_write_only_clears_its_own_field() {
     );
 }
 
-/// 回归护栏：没人写时行为不变，仍然照常累加并触发。否则这个"清零"会把整个
-/// 机制变成永不触发的死代码。
+/// Regression guard: when no one writes, behavior is unchanged, still accumulates and triggers as usual. Otherwise this "clearing" would turn the whole
+/// mechanism into dead code that never triggers.
 #[test]
 fn with_no_write_the_streak_still_accumulates_and_fires() {
     let dir = tempfile::tempdir().unwrap();

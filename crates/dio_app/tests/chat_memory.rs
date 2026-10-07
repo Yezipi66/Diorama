@@ -173,7 +173,7 @@ fn reopen(f: &Fixture) -> SqliteCharacterMemoryRepository {
 }
 
 // ---------------------------------------------------------------------------
-// 1. 有记忆时进入 ChatModel 输入
+// 1. With memory, enters ChatModel input
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -201,7 +201,7 @@ fn a_memory_reaches_the_chat_model() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. 无记忆时保持原行为
+// 2. Without memory, preserves original behavior
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -223,7 +223,7 @@ fn an_empty_store_keeps_the_original_behaviour() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. 不同角色之间隔离
+// 3. Isolation between different characters
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -281,7 +281,7 @@ fn a_character_cannot_see_another_characters_memories() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. 不同 Session 之间隔离
+// 4. Isolation between different Sessions
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -325,7 +325,7 @@ fn a_session_cannot_see_another_sessions_memories() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. 当前输入不重复
+// 5. Current input is not duplicated
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -363,7 +363,7 @@ fn the_current_input_appears_only_once_at_the_tail() {
     );
 
     // And it's at the tail of the user input (just before tools.available).
-    // ⭐ 现在 tools 始终注入，current_user_input 倒数第二，tools.available 最后。
+    // Now tools are always injected, current_user_input is second-to-last, tools.available is last.
     let last_idx = request.segments.len() - 1;
     assert_eq!(
         request.segments[last_idx - 1].label,
@@ -374,7 +374,7 @@ fn the_current_input_appears_only_once_at_the_tail() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. 检索结果经过已有 Memory Candidate 槽位
+// 6. Retrieval results go through existing Memory Candidate slot
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -419,7 +419,7 @@ fn retrieved_memories_enter_through_the_memory_candidate_slot() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. 跨窗口召回：记忆写入多轮后，原 turns 已离开窗口，但仍被召回
+// 7. Cross-window recall: after memory is written for many turns, original turns have left the window but are still recalled
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -472,7 +472,7 @@ fn a_memory_outside_the_window_is_still_recalled() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. 默认配置 + llm-http feature 下离线执行 (由 cargo test 框架保证)
+// 8. Default config + llm-http feature runs offline (guaranteed by cargo test framework)
 // ---------------------------------------------------------------------------
 
 // The whole file is runnable offline: the spy never dials a provider, and the

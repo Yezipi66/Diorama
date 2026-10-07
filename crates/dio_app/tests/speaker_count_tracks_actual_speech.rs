@@ -1,4 +1,4 @@
-//! ⭐ hard_cap must count actual speech, not attempts.
+//! hard_cap must count actual speech, not attempts.
 //!
 //! Before the fix, `record_speaker` ran right after selection (before the
 //! model was called), so transport failures, silence, and `timing=now` all

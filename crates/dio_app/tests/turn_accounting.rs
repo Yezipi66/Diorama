@@ -1,4 +1,4 @@
-//! ⭐ What counts as a round, on each side.
+//! What counts as a round, on each side.
 //!
 //! # The rule
 //!
@@ -244,7 +244,7 @@ fn write_world(f: &Fixture) {
         .expect("world written");
 }
 
-/// ⭐ Read through the store's own accessor, not raw SQL, so this test fails
+/// Read through the store's own accessor, not raw SQL, so this test fails
 /// if the field name or the session key moves rather than silently reading 0.
 ///
 /// Returns `Option<u32>` and that distinction is the point: `None` is a counter
@@ -281,13 +281,13 @@ fn an_exchange_is_one_round_on_each_side() {
 
 #[test]
 fn a_round_nobody_answered_is_not_a_round() {
-    // ⭐ The rule this file exists for. The user spoke and got an HTTP error.
+    // The rule this file exists for. The user spoke and got an HTTP error.
     // They have received nothing, the character produced nothing, so nothing
     // counts — on either side.
     let f = fixture();
     let (recorded, out) = play(&f, "one\n/quit\n", 1);
 
-    // ⭐ One row, and it is the user's. `recorded` counts rows written — it is
+    // One row, and it is the user's. `recorded` counts rows written — it is
     // what the user is told on exit — so it is 1, and that is not a claim that a
     // round happened. The round is decided by the character counters below.
     assert_eq!(recorded, 1, "{out}");
@@ -302,7 +302,7 @@ fn a_round_nobody_answered_is_not_a_round() {
 
 #[test]
 fn a_retry_after_a_failure_is_one_round_not_two() {
-    // ⭐ The case that charges a story for an exchange that never happened.
+    // The case that charges a story for an exchange that never happened.
     //
     // ```text
     // one   → 429, nothing valid came back  → counts for nobody
@@ -311,7 +311,7 @@ fn a_retry_after_a_failure_is_one_round_not_two() {
     let f = fixture();
     let (recorded, out) = play(&f, "one\ntwo\n/quit\n", 1);
 
-    // ⭐ Three rows and one round. The user typed twice; both lines are on disk,
+    // Three rows and one round. The user typed twice; both lines are on disk,
     // because both were said and the Goose run showed what losing one costs.
     // `recorded` is rows, not rounds — the round is counted by the character
     // below, and it is 1.
@@ -418,7 +418,7 @@ fn an_at_prefix_reads_a_file_and_says_so_when_it_cannot() {
 
 #[test]
 fn an_empty_file_is_refused_rather_than_stored() {
-    // ⭐ A flag that says "yes" while meaning "no" is worse than an absent one:
+    // A flag that says "yes" while meaning "no" is worse than an absent one:
     // an empty injection produces the same prompt as none, so nothing would
     // reveal it until someone counted.
     let f = fixture();
@@ -435,7 +435,7 @@ fn an_empty_file_is_refused_rather_than_stored() {
 
 #[test]
 fn an_at_in_the_first_position_is_a_mistyped_filename() {
-    // ⭐ The ambiguity `/lore @story.md` carries is removed by the rule that the
+    // The ambiguity `/lore @story.md` carries is removed by the rule that the
     // first argument is always a character. Say which one was meant rather than
     // reporting "no such character: @story.md".
     let f = fixture();
@@ -446,7 +446,7 @@ fn an_at_in_the_first_position_is_a_mistyped_filename() {
 
 #[test]
 fn arming_twice_is_one_replay() {
-    // ⭐ A flag is a row, not a queue. Two arms overwrite; two injections would
+    // A flag is a row, not a queue. Two arms overwrite; two injections would
     // make the model repeat itself with nothing on screen to explain it.
     let f = fixture();
     play(
@@ -459,7 +459,7 @@ fn arming_twice_is_one_replay() {
 
 #[test]
 fn a_lore_command_never_reaches_the_model() {
-    // ⭐ It is a command, not an utterance: no turn, no counter, and the model
+    // It is a command, not an utterance: no turn, no counter, and the model
     // must not be asked to reply to it.
     let f = fixture();
     let (recorded, out) = play(&f, &format!("/lore {}\n/quit\n", f.hero), 0);
@@ -470,7 +470,7 @@ fn a_lore_command_never_reaches_the_model() {
 
 // ── The world page's button: session-wide ───────────────────────────────────
 //
-// ⭐ These exist because the mutation pass caught the gap: removing the
+// These exist because the mutation pass caught the gap: removing the
 // session-wide fallback from `take_lore_replay` turned every one of these green.
 // A command-level test cannot see it, because nothing in the chat loop ever
 // arms the wildcard — only `lore_ui::arm_replay` does, and a test has to arm
@@ -504,7 +504,7 @@ fn the_session_wide_flag_reaches_a_character_that_has_none() {
         "the page arms the wildcard row: {flags:?}"
     );
 
-    // ⭐ And the fallback: a character with no flag of its own still finds it.
+    // And the fallback: a character with no flag of its own still finds it.
     let after = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     let hit = after
         .take_lore_replay(&sid, &f.hero)
@@ -523,7 +523,7 @@ fn the_session_wide_flag_reaches_a_character_that_has_none() {
 
 #[test]
 fn a_characters_own_flag_wins_over_the_session_wide_one() {
-    // ⭐ Order matters, and a mutation that reverses it is invisible to every
+    // Order matters, and a mutation that reverses it is invisible to every
     // other test here: the world page's arm would then override a `/lore` the
     // user aimed at someone specific.
     let f = fixture();
@@ -556,7 +556,7 @@ fn a_characters_own_flag_wins_over_the_session_wide_one() {
 
 #[test]
 fn one_characters_flag_is_invisible_to_another() {
-    // ⭐ T3 in the form that does not depend on the director. A prompt-level
+    // T3 in the form that does not depend on the director. A prompt-level
     // version would need two characters to *both* be picked on one turn, which
     // is the director's decision and not this feature's — so it would be a
     // flaky test wearing a deterministic costume. What is deterministic, and
@@ -595,7 +595,7 @@ fn one_characters_flag_is_invisible_to_another() {
 
 // ── The payload actually becomes the world in the prompt ────────────────────
 //
-// ⭐ Written after the mutation pass refused to catch a swallowed payload. The
+// Written after the mutation pass refused to catch a swallowed payload. The
 // flag tests prove a payload was *stored*; they cannot prove it was *used*,
 // because reading a flag back never runs the injector. Swapping the payload for
 // an empty string left all of them green.
@@ -623,7 +623,7 @@ fn a_payload_becomes_the_world_and_the_lorebook_is_not_read() {
 
 #[test]
 fn a_payload_alone_makes_a_world() {
-    // ⭐ `world_scope` refuses an empty lorebook, so "the payload was stored and
+    // `world_scope` refuses an empty lorebook, so "the payload was stored and
     // handed over" is not enough — it has to survive the same validation the
     // author's own canon does.
     let empty = dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook {
@@ -637,7 +637,7 @@ fn a_payload_alone_makes_a_world() {
 
 /// Calls tools every time until it has none left to call, then goes quiet.
 ///
-/// ⭐ The shape the Goose cross-process run found: 75 rounds, two of them with
+/// The shape the Goose cross-process run found: 75 rounds, two of them with
 /// no line in the transcript at all. The input was in the dump, so the product
 /// had it, and no `UserMessage` existed, so it was gone before the store — the
 /// turn ended at `break`, and the write was after the reply.
@@ -665,7 +665,7 @@ impl ChatModel for ToolHungryChatModel {
                 }],
             });
         }
-        // ⭐ Silent is **not** the same as tool-hungry, and having both as a
+        // Silent is **not** the same as tool-hungry, and having both as a
         // tool call hid the case that matters. A model that spends its budget
         // calling tools and then returns empty text is the shape the Goose
         // cross-process run actually measured; a model that returns empty text
@@ -719,7 +719,7 @@ fn tool_hungry(tool_rounds: usize, silent_rounds: usize) -> ToolHungryChatModel 
 
 #[test]
 fn a_model_that_answers_on_the_second_chance_still_answers_normally() {
-    // ⭐ The fix, working: asked a second time, the model speaks, and nothing
+    // The fix, working: asked a second time, the model speaks, and nothing
     // about the repair is visible. A degradation message here would be a lie —
     // the user got their answer.
     let f = fixture();
@@ -741,7 +741,7 @@ fn a_model_that_answers_on_the_second_chance_still_answers_normally() {
 
 #[test]
 fn a_model_that_stays_silent_says_something_on_screen() {
-    // ⭐ A user who pressed enter and watched nothing happen cannot tell it
+    // A user who pressed enter and watched nothing happen cannot tell it
     // from a crash. The line is not in the transcript — see the next test — but
     // it is on the screen, which is the difference between "it stopped" and
     // "it said nothing and I can see that it said nothing".
@@ -752,7 +752,7 @@ fn a_model_that_stays_silent_says_something_on_screen() {
         out.contains("沉思良久"),
         "the silence was invisible to the user: {out}"
     );
-    // ⭐ `recorded` is dropped below on purpose no longer: it used to be
+    // `recorded` is dropped below on purpose no longer: it used to be
     // asserted as 1 "because a later line got answered", and there is no later
     // line — the script is `one` and `one` is the one that went unanswered. The
     // comment described a case the test did not run, and the number it defended
@@ -775,7 +775,7 @@ fn a_model_that_stays_silent_says_something_on_screen() {
 
 #[test]
 fn the_degradation_line_is_not_stored_as_speech() {
-    // ⭐ The same point, stated separately because it is the one that would be
+    // The same point, stated separately because it is the one that would be
     // easy to get wrong: if it were stored, the next reading would find the
     // character quoting her own silence back as something she said.
     let f = fixture();
@@ -790,7 +790,7 @@ fn the_degradation_line_is_not_stored_as_speech() {
 
 #[test]
 fn a_silent_turn_does_not_take_the_users_line_with_it() {
-    // ⭐ The data-loss half. Independent of the degradation line: whether or not
+    // The data-loss half. Independent of the degradation line: whether or not
     // the screen says something, what the user typed is a fact.
     let f = fixture();
     let (recorded, out) = play_with(&f, "one\n/quit\n", tool_hungry(2, 99));
@@ -819,7 +819,7 @@ fn a_pronoun_comes_from_the_card_and_is_never_guessed() {
         })
     };
 
-    // ⭐ A card that never answers gives neutral wording, not a guess from the
+    // A card that never answers gives neutral wording, not a guess from the
     // name. `林` is equally a man's and a woman's surname; picking one would
     // make the system's one line about a character be wrong about them.
     assert_eq!(line(Gender::Unspecified), "（TA沉思良久，没接上话）");
@@ -866,7 +866,7 @@ fn a_user_authored_turn_lands_as_that_character() {
 
 #[test]
 fn a_user_authored_turn_counts_as_a_round_for_that_character() {
-    // ⭐ The counter is the whole point. A manual turn that reaches the store
+    // The counter is the whole point. A manual turn that reaches the store
     // but not the counters is a turn that reads correctly and times nothing —
     // the character would sit at zero forever and never form a reading.
     let f = fixture();
@@ -896,7 +896,7 @@ fn a_user_authored_turn_for_an_unknown_character_is_refused() {
 
 #[test]
 fn a_user_authored_turn_with_no_arguments_shows_usage() {
-    // ⭐ Always requires the id. No "assume the only character" shortcut.
+    // Always requires the id. No "assume the only character" shortcut.
     let f = fixture();
     let (recorded, out) = play(&f, "/as\n/quit\n", 0);
 
@@ -915,7 +915,7 @@ fn a_user_authored_turn_with_an_id_but_no_line_shows_usage() {
 
 #[test]
 fn an_ordinary_line_still_goes_to_the_model() {
-    // ⭐ The guard against the shortcut: if `/as` accidentally swallowed plain
+    // The guard against the shortcut: if `/as` accidentally swallowed plain
     // input, every other test in this file would still pass.
     let f = fixture();
     let (recorded, out) = play(&f, "one\n/quit\n", 0);
@@ -927,7 +927,7 @@ fn an_ordinary_line_still_goes_to_the_model() {
 
 #[test]
 fn a_line_nobody_answered_times_nothing() {
-    // ⭐ Goose review, and the original version of this test asserted almost
+    // Goose review, and the original version of this test asserted almost
     // nothing: it read the row count and whether a character spoke, and called
     // that "not counted as an exchange". Neither is a counter. `recorded` is how
     // many rows reached the store — by design it grows for a line nobody
@@ -950,12 +950,12 @@ fn a_line_nobody_answered_times_nothing() {
 
 #[test]
 fn the_silence_fallback_times_nothing_either() {
-    // ⭐ The silence line is the system reporting that the model produced no
+    // The silence line is the system reporting that the model produced no
     // text. It is shown to the user so the turn does not look like a hang, and
     // it is not the character speaking — so it must not reach the transcript,
     // and it must not advance the counter a reading is built from.
     //
-    // ⭐ Added because a mutation that advanced the counter on this path passed
+    // Added because a mutation that advanced the counter on this path passed
     // every other test in this file. "Nothing was recorded" is not the same
     // claim as "nothing was counted", and only one of them was asserted.
     let f = fixture();
