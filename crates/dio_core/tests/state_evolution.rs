@@ -49,6 +49,7 @@ fn card() -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把画完成".to_string()],
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
         adaptive_interface: Default::default(),
@@ -132,11 +133,24 @@ fn the_baseline_is_written_once_and_a_second_call_leaves_an_evolved_value_alone(
 
 #[test]
 fn every_evolved_field_has_its_own_writer_and_its_own_card_path() {
-    // The three are a roster, not a convention: a fourth evolvable field added
-    // to a card without being added here would be a field with a card baseline
-    // and no way to record a current value — the exact shape of the bug above.
-    assert_eq!(EvolvedField::ROSTER.len(), 3);
+    // ⭐ The roster is a roster, not a convention — but "len == 3" was checking
+    // a number, not the property. A field added to the roster passes it whether
+    // or not anything can write it, which is the bug this guard exists for.
+    //
+    // ⭐ So the guard is: every roster field writes and reads back on its own,
+    // through the same `apply` / `value_in_state` pair the runtime uses. A
+    // field with no storage behind it fails here rather than at the first
+    // comparison, and it fails whichever number the roster happens to be.
     for field in EvolvedField::ROSTER {
+        let mut state = CharacterState::default();
+        field.apply(&mut state, vec!["written-alone".to_string()]);
+        assert_eq!(
+            field.value_in_state(&state),
+            ["written-alone".to_string()],
+            "{} has no storage of its own: writing it left {} untouched",
+            field.as_key(),
+            field.card_path()
+        );
         assert_eq!(
             EvolvedField::from_card_path(field.card_path()),
             Some(field),

@@ -146,7 +146,44 @@ fn on_disk_schema_version_is_current() {
     // account of its personality, principles and goals survives a restart
     // instead of being recomputed from the card. Additive and cumulative, like
     // every stage before it — a v14 database opens and gains three columns.
-    assert_eq!(SCHEMA_VERSION, 15);
+    // ⭐ feat/worldview slice 1 → v16: additive `lore_revisions`, one row per
+    // version of the world's own rules. The one table in this schema with **no
+    // character column**, because the lorebook is shared: two people in one
+    // room are reading the same laws. Applied cumulatively after v15; a v15
+    // database opens and gains an *empty* lorebook — migration must not invent
+    // a world nobody wrote.
+    // ⭐ feat/worldview slice 3 → v17: additive `role_worlds`, one row per
+    // (session, character), holding what that character has worked out about
+    // the world's rules. Keyed like `character_states` and deliberately not a
+    // column on it: everything in that table is a fact an observer could check,
+    // and a reading is not. Applied cumulatively after v16; a v16 database
+    // opens and gains an *empty* role-world — a migration must not invent an
+    // opinion the character never held.
+    // ⭐ Not a version number. The literal used to be 18, and its job was to
+    // catch a bump that came without a migration — a guard that now reads
+    // "is this still 18", so the migration that added the fourth evolvable
+    // column could only be made by deleting the check.
+    //
+    // What it has to assert is the thing itself: a version number rises, the
+    // objects it promises have to exist.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    SqliteCharacterMemoryRepository::open(&path).expect("a fresh store opens");
+    let conn = rusqlite::Connection::open(&path).expect("read back");
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') \
+             WHERE name = 'evolved_role_anchors'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cols, 1,
+        "SCHEMA_VERSION is {SCHEMA_VERSION} and that version promises the fourth \
+         evolvable column, and the column is not there: a version number rose \
+         without the migration that justifies it"
+    );
 }
 
 #[test]
@@ -409,7 +446,6 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 15);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),

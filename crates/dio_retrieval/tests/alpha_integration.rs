@@ -128,9 +128,18 @@ fn the_semantic_path_renders_identities_the_same_way_the_lexical_one_does() {
     let stub = StubEmbeddingBackend::default();
     let query = RetrievalQuery::new(sc, "伞", vec![], vec![]);
 
-    let out =
-        retrieve_and_render_alpha(&repo, &stub, &cast, &query, &kernel, &ch, &card(), inputs())
-            .expect("render ok");
+    let out = retrieve_and_render_alpha(
+        &repo,
+        &stub,
+        &cast,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
 
     let injected = injected_texts(&out.render);
     assert!(
@@ -166,6 +175,7 @@ fn healthy_alpha_reports_three_views_and_injects_hybrid() {
         &ch,
         &card(),
         inputs(),
+        None,
     )
     .expect("render ok");
 
@@ -203,6 +213,7 @@ fn semantic_fault_keeps_lexical_and_keeps_rendering() {
         &ch,
         &card(),
         inputs(),
+        None,
     )
     .expect("render still ok");
 
@@ -263,6 +274,7 @@ fn authority_race_r1_is_never_injected() {
         &ch,
         &card(),
         inputs(),
+        None,
     )
     .expect("render ok");
 

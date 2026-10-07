@@ -98,8 +98,8 @@ pub const DEFAULT_DIVERGENCE_THRESHOLD: u32 = 10;
 /// somebody can reintroduce by adding a roster entry. They are not in
 /// [`DIVERGENCE_FIELDS`], and `divergence_of` answers `Undefined` for all three.
 ///
-/// ⭐ Declaration order is the roster order: the seven observed variants come
-/// first, in the order [`DIVERGENCE_FIELDS`] spells them, and the three
+/// ⭐ Declaration order is the roster order: the observed variants come
+/// first, in the order [`DIVERGENCE_FIELDS`] spells them, and the
 /// unobserved ones after. `ROSTER` is derived from that ordering and the
 /// property is asserted, because a roster that merely happened to be sorted
 /// would fail silently the day somebody appended an out-of-order field.
@@ -138,8 +138,19 @@ impl DivergenceField {
     /// sequence of counter keys. The property is asserted rather than trusted:
     /// a roster that is not sorted is still deterministic, so nothing would fail
     /// loudly if someone appended an out-of-order field.
-    pub const ROSTER: [DivergenceField; 7] = [
-        DivergenceField::CoreIdentity,
+    // ⭐ This is the observed roster, and `ROSTER.len()` is the count of
+    // fields a counter actually tracks. `CoreIdentity` used to sit here with
+    // `is_observed` excluding it — which left it in every loop that iterates
+    // the roster, so each round still allocated its key and `persist` still
+    // wrote a `count=0` row for a field nothing compares. The filter and the
+    // roster have to be the same list, or the exclusion is only half a change:
+    // a row in the database saying "core_identity: being counted, zero times"
+    // is read back by anything auditing the table as the opposite of the truth.
+    //
+    // A field belongs here when [`Self::is_observed`] admits it. Adding one to
+    // `is_observed` without adding it here is the same bug wearing a different
+    // hat, and `the_roster_is_exactly_the_observed_fields` below fails if so.
+    pub const ROSTER: [DivergenceField; 6] = [
         DivergenceField::CorePersonality,
         DivergenceField::CorePrinciples,
         DivergenceField::RoleAnchors,
@@ -196,8 +207,18 @@ impl DivergenceField {
     pub const fn is_observed(self) -> bool {
         matches!(
             self,
-            DivergenceField::CoreIdentity
-                | DivergenceField::CorePersonality
+            // ⭐ `CoreIdentity` used to be here and was a counter that could
+            // not fire: the state value was re-projected from the card on every
+            // round, so the two sides were the same value by construction.
+            //
+            // Unlike `RoleAnchors`, it is not given a non-card writer. Across the
+            // card corpus this field holds the office and its history — `京城
+            // 的捕快，破案无数但得罪了权贵` — which is the author's statement
+            // about who the character is, and a story does not get to rewrite
+            // it. So it is honestly unobserved: the editor changes it, and the
+            // next comparison against the new baseline counts from zero, which
+            // is what a card revision is.
+            DivergenceField::CorePersonality
                 | DivergenceField::CorePrinciples
                 | DivergenceField::RoleAnchors
                 | DivergenceField::LongTermGoals
@@ -214,6 +235,23 @@ impl fmt::Display for DivergenceField {
 }
 
 /// The observed field roster, as a slice. The shape callers actually want.
+/// Every declared variant, observed or not. Tests iterate this to check the
+/// roster against [`DivergenceField::is_observed`]; production iterates
+/// [`DIVERGENCE_FIELDS`].
+#[cfg(test)]
+pub const ALL_DIVERGENCE_FIELDS: &[DivergenceField] = &[
+    DivergenceField::CoreIdentity,
+    DivergenceField::CorePersonality,
+    DivergenceField::CorePrinciples,
+    DivergenceField::RoleAnchors,
+    DivergenceField::LongTermGoals,
+    DivergenceField::RelationshipState,
+    DivergenceField::EmotionalState,
+    DivergenceField::Health,
+    DivergenceField::Position,
+    DivergenceField::ColdStart,
+];
+
 pub const DIVERGENCE_FIELDS: &[DivergenceField] = &DivergenceField::ROSTER;
 
 /// The result of comparing one field's current value against its baseline.
@@ -617,8 +655,20 @@ impl DivergenceCounter {
     /// dropped rather than carried: a count for a field nothing compares can
     /// never change, and keeping it would let a stale number be read as a live
     /// one after a downgrade.
-    pub fn restore<S: DivergenceStore + ?Sized>(store: &S, session: &SessionId) -> Self {
-        let mut counter = Self::new(DivergenceConfig::default());
+    /// ⭐ `config` is a parameter, not something the caller remembers.
+    ///
+    /// It used to default to [`DivergenceConfig::default`] and the only
+    /// production caller had to write `set_config` on the next line. That works
+    /// exactly once, and the failure mode of forgetting is a threshold silently
+    /// reset to 10 — which reads as "the streak never built up" rather than as
+    /// a mistake, and so survives review. Making it an argument means there is
+    /// no version of this call that can forget.
+    pub fn restore<S: DivergenceStore + ?Sized>(
+        store: &S,
+        session: &SessionId,
+        config: DivergenceConfig,
+    ) -> Self {
+        let mut counter = Self::new(config);
         let Ok(rows) = store.load_divergence_counts(session) else {
             // A store that cannot be read starts at zero rather than taking
             // the session down; the next `persist` rewrites what it can.
@@ -733,10 +783,16 @@ impl DivergenceCounter {
     /// that is exactly the "this field is settled again" event the hold waits
     /// for — keeping it would mean a card edit could not re-arm the very counter
     /// whose rebase it caused.
-    pub fn clear_field(&mut self, character: &CharacterId, field: &str) {
+    ///
+    /// ⭐ Returns the `(character, field)` key that was cleared, so the caller
+    /// can physically delete the DB row. Without this, `persist` only writes
+    /// live entries and the old row stays in `divergence_counters`, so `restore`
+    /// reads the old streak back — "clearing" is only in memory.
+    pub fn clear_field(&mut self, character: &CharacterId, field: &str) -> (CharacterId, String) {
         let key = (character.clone(), field.to_string());
         self.counts.remove(&key);
         self.cooled.remove(&key);
+        key
     }
 
     /// Forget every streak of one character.
@@ -783,6 +839,29 @@ mod tests {
     }
 
     #[test]
+    /// ⭐ The roster and `is_observed` must be the same list.
+    ///
+    /// Keeping them apart is how `CoreIdentity` ended up writing a `count=0`
+    /// row every round: it was excluded from observation but still present in
+    /// the roster, so every loop over the roster allocated its key and
+    /// `persist` wrote it. Adding a field to `is_observed` without adding it to
+    /// `ROSTER` (or the reverse) is the same bug in a new coat.
+    #[test]
+    fn the_roster_is_exactly_the_observed_fields() {
+        let declared: Vec<DivergenceField> = DivergenceField::ROSTER.to_vec();
+        let observed: Vec<DivergenceField> = ALL_DIVERGENCE_FIELDS
+            .iter()
+            .copied()
+            .filter(|f| f.is_observed())
+            .collect();
+        assert_eq!(
+            declared, observed,
+            "ROSTER and is_observed disagree — a field is iterated but not \
+             compared, or compared but not iterated"
+        );
+    }
+
+    #[test]
     fn the_roster_is_deduplicated_and_ordered() {
         let mut sorted = DivergenceField::ROSTER.to_vec();
         sorted.sort();
@@ -818,6 +897,7 @@ mod tests {
                 core_principles: Vec::new(),
                 role_anchors: Vec::new(),
                 long_term_goals: Vec::new(),
+                gender: crate::character_card::Gender::Unspecified,
             },
             cold_start: None,
             adaptive_interface: Default::default(),

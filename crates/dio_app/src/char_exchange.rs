@@ -307,6 +307,14 @@ pub struct PortableCore {
     /// Long-term goal tendencies.
     #[serde(default)]
     pub long_term_goals: Vec<String>,
+    /// ⭐ Carried, not dropped.
+    ///
+    /// This struct is a reduced copy of [`CharacterCore`] for callers that
+    /// should not hold a whole card. Gender is small and the system writes one
+    /// line per silent turn using it, so leaving it here would mean an exported
+    /// character silently loses the one field the system itself needs.
+    #[serde(default)]
+    pub gender: dio_core::character_card::Gender,
 }
 
 impl Default for PortableCore {
@@ -321,6 +329,7 @@ impl Default for PortableCore {
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
+            gender: dio_core::character_card::Gender::Unspecified,
         }
     }
 }
@@ -337,6 +346,7 @@ impl PortableCard {
                 core_principles: card.core.core_principles.clone(),
                 role_anchors: card.core.role_anchors.clone(),
                 long_term_goals: card.core.long_term_goals.clone(),
+                gender: card.core.gender,
             },
             cold_start: card.cold_start.clone(),
             adaptive_interface: card.adaptive_interface.clone(),
@@ -357,6 +367,10 @@ impl PortableCard {
                 core_principles: self.core.core_principles,
                 role_anchors: self.core.role_anchors,
                 long_term_goals: self.core.long_term_goals,
+                // ⭐ Moved, not defaulted: this is the same character on the
+                // other side of an exchange, and dropping the field here would
+                // silently reset them to neutral.
+                gender: self.core.gender,
             },
             cold_start: self.cold_start,
             adaptive_interface: self.adaptive_interface,
@@ -630,7 +644,10 @@ fn copy_asset<W: Write + std::io::Seek>(
     let path = Path::new(cards_dir).join(reference);
     let Ok(bytes) = std::fs::read(&path) else {
         // A dangling ref is a card whose picture was deleted, not a broken
-        // package. The character is still shareable without it.
+        // package. The character is still shareable without it — but the
+        // silence is the problem: the author set a ref, the file is gone, and
+        // the export looks identical to one that never had a picture. Warn.
+        eprintln!("warning: asset reference {reference:?} does not resolve to a file; skipping");
         return Ok(0);
     };
     zip.start_file(entry, options)
@@ -666,6 +683,9 @@ pub struct CharPackage {
     pub baseline_version: u64,
     /// Image entries the package carried, by entry name.
     pub assets: Vec<String>,
+    /// The bytes of each image entry, paired with its name. Read here so that
+    /// [`import_char`] can land them without re-opening the archive.
+    pub asset_bytes: Vec<(String, Vec<u8>)>,
 }
 
 /// Read and check a package, installing nothing.
@@ -745,17 +765,39 @@ pub fn read_package(path: &str) -> Result<CharPackage, CharError> {
         });
     }
 
-    let assets = names
+    let asset_names: Vec<String> = names
         .iter()
         .filter(|n| n.as_str() == PORTRAIT_ENTRY || n.as_str() == AVATAR_ENTRY)
         .cloned()
         .collect();
 
+    // Read the bytes of every image entry now, while the archive is open.
+    // import_char needs them to land the pictures in the cards directory;
+    // reading them here means the archive is opened once, not twice.
+    let mut asset_bytes = Vec::new();
+    for name in &asset_names {
+        let mut entry = archive
+            .by_name(name)
+            .map_err(|e| CharError::EntryUnreadable {
+                name: name.clone(),
+                cause: e.to_string(),
+            })?;
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|e| CharError::EntryUnreadable {
+                name: name.clone(),
+                cause: e.to_string(),
+            })?;
+        asset_bytes.push((name.clone(), bytes));
+    }
+
     Ok(CharPackage {
         character: card_doc.character,
         revisions,
         baseline_version: baseline,
-        assets,
+        assets: asset_names,
+        asset_bytes,
     })
 }
 
@@ -834,6 +876,25 @@ pub fn import_char(
         cause: e.to_string(),
     })?;
 
+    // ⭐ Land the package's images in the cards directory. The exporter wrote
+    // them because the card's profile_image_ref / avatar_ref pointed at them;
+    // the importer must put them back, or the pictures arrive and are lost.
+    // Each name is checked with entry_is_safe before a byte is written — the
+    // same check the whole-archive scan already ran, repeated here because
+    // the writer is a different trust boundary from the reader.
+    let mut landed_assets = 0usize;
+    for (name, bytes) in &package.asset_bytes {
+        if !entry_is_safe(name) {
+            return Err(CharError::UnsafeEntry { name: name.clone() });
+        }
+        let asset_path = dir.join(name);
+        std::fs::write(&asset_path, bytes).map_err(|e| CharError::Unwritable {
+            path: asset_path.display().to_string(),
+            cause: e.to_string(),
+        })?;
+        landed_assets += 1;
+    }
+
     // Replay oldest first. Each insert re-parents onto whatever the store says
     // the head is, so the order is the only thing that has to be right.
     let mut replayed = 0usize;
@@ -864,6 +925,7 @@ pub fn import_char(
         versions: replayed,
         baseline_version: package.baseline_version,
         name: card.core.name,
+        assets: landed_assets,
     })
 }
 
@@ -880,4 +942,6 @@ pub struct ImportSummary {
     pub baseline_version: u64,
     /// The character's name, for a report.
     pub name: String,
+    /// How many image files were landed in the cards directory.
+    pub assets: usize,
 }

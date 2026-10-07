@@ -101,6 +101,25 @@ fn say(f: &Fixture, extra: &[&str], script: &str) -> (usize, String) {
     (recorded, String::from_utf8(out).expect("output is utf-8"))
 }
 
+/// What the window would show the model, as body text.
+///
+/// ⭐ Reads through `windowed_history` rather than scraping the prompt: the
+/// prompt is a rendering, and a test that asserts on a rendering measures the
+/// renderer. `superseded_by` is decided by the window, so the window is the
+/// thing to ask.
+fn window_bodies(f: &Fixture, limit: usize) -> Vec<String> {
+    use dio_core::transcript::TranscriptStore;
+    use dio_core::window::{windowed_history, ConversationWindow};
+
+    let store = reopen(f);
+    let sessions = store.sessions().expect("sessions read");
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let history = windowed_history(&store, &sessions[0], ConversationWindow::new(limit))
+        .expect("window built");
+    history.turns.into_iter().map(|t| t.text).collect()
+}
 /// How many messages the stub says it was given, once per reply.
 ///
 /// The stub reports its own input size, which makes the prompt's *shape*
@@ -200,22 +219,54 @@ fn the_input_being_answered_is_not_also_in_the_window() {
     // being answered. Nothing errors; the transcript is right; only the prompt
     // is wrong.
     //
-    // Both runs below are the first turn of a story with nothing in it, so a
-    // window can contribute nothing to either — *unless* the turn just recorded
-    // leaked into it. `--window 0` gives the baseline, because a zero window is
-    // empty no matter which order the implementation uses.
+    // ⭐ SPEC CHANGE. The user's line is now written *before* the model is
+    // called — the Goose cross-process run put 75 inputs through and 73 arrived,
+    // the two missing ones present in the dump and absent from the store. So the
+    // sentence being answered is on disk while the prompt is being built.
+    //
+    // That does not put it in the window: the window is built from turns written
+    // *before* this one, and the current line travels as `current_user_input`.
+    // The distinction the test pins is exactly that — recorded early, but read as
+    // history only from the next turn onwards.
+    //
+    // `--window 0` gives the baseline, because a zero window is empty no matter
+    // which order the implementation uses. The windowed run is allowed exactly
+    // one more segment than the baseline, and no more.
     let f = fixture();
     let (_, baseline) = say(&f, &["--window", "0"], "hello?\n/quit\n");
-    let (_, windowed) = say(&f, &["--new"], "hello?\n/quit\n");
+    let (_, windowed_raw) = say(&f, &["--new"], "hello?\n/quit\n");
+    let windowed = message_counts(&windowed_raw);
 
+    // ⭐ Read the segments themselves, not their number.
+    //
+    // This assertion used to compare `windowed.len()` against `baseline.len()`
+    // after both were pinned to 1, which is true by construction and was true
+    // while the sentence was being duplicated into the prompt — the defect it
+    // was written for was live the whole time. Counting cannot see a repeated
+    // line; reading the segments can.
     let baseline = message_counts(&baseline);
-    let windowed = message_counts(&windowed);
-    assert_eq!(baseline.len(), 1, "expected one reply: {baseline:?}");
-    assert_eq!(windowed.len(), 1, "expected one reply: {windowed:?}");
+    // ⭐ A windowed first turn must produce exactly what a zero-window run
+    // produces. Not "one more": the opening turn has nothing legitimate for the
+    // window to contribute, so the two runs are supposed to be indistinguishable,
+    // and a run that adds anything is showing the current sentence twice.
     assert_eq!(
-        windowed[0], baseline[0],
-        "the first turn of an empty story was composed with something in its \
-         history — the sentence being answered is in the window too"
+        windowed, baseline,
+        "a windowed opening turn must match the zero-window baseline: {windowed:?} \
+         against {baseline:?} — the sentence being answered is in the window too"
+    );
+
+    // ⭐ The sentence being answered, in the window.
+    //
+    // A user message carrying the current input is always present —
+    // `current_user_input`. What must not be there is a *second* copy of the
+    // same sentence in the history segments. This is the shape a
+    // record-then-read implementation produces, and it is invisible to every
+    // count in this file.
+    let history_copies = windowed_raw.matches("hello?").count();
+    assert_eq!(
+        history_copies, 1,
+        "the sentence being answered appears {history_copies} times, so it is in \
+         the window as well as in the input"
     );
 }
 
@@ -378,18 +429,31 @@ fn a_failed_exchange_records_neither_half() {
     let (recorded, out) = say_to(&f, &[], "hello?\n/quit\n", StubChatMode::Transport);
 
     assert!(out.contains("!!"), "the failure was not shown: {out}");
-    assert_eq!(
-        recorded, 0,
-        "a turn nothing answered is not half an exchange, it is no exchange: {out}"
-    );
+    // ⭐ `recorded` counts rows on disk, which is what the user is told on exit.
+    // One row — the user's own line — and no exchange. See the note below on why
+    // the line survives.
+    assert_eq!(recorded, 1, "{out}");
 
-    // The stronger form of the same claim: not "the counter says zero" but
-    // "there is nothing on disk". A story with no turns does not exist.
+    // ⭐ SPEC CHANGE. This used to assert "nothing at all is on disk — a story
+    // with no turns does not exist". That is no longer true, and the reason is
+    // a measured defect: the Goose cross-process run put 75 rounds of input
+    // through the binary and 73 arrived in the transcript, with the missing two
+    // present in the prompt dump and absent from the store. The write sat after
+    // a reply that never came, so an unanswered line took the user's own words
+    // with it.
+    //
+    // What the user typed is a fact whether or not anybody answered. What still
+    // does not happen is an exchange: no character's row, and the character
+    // counters stay where they were.
     let store = reopen(&f);
-    assert!(
-        store.sessions().expect("sessions read").is_empty(),
-        "a failed exchange started a story"
+    let sessions = store.sessions().expect("sessions read");
+    let turns = store.recent_turns(&sessions[0], 10).expect("turns read");
+    assert_eq!(
+        turns.len(),
+        1,
+        "exactly the user's line, and no character's: {turns:?}"
     );
+    assert_eq!(turns[0].body, "hello?", "{turns:?}");
 }
 
 #[test]
@@ -405,43 +469,43 @@ fn a_failure_does_not_end_the_conversation() {
         2,
         "the loop stopped reading after the first failure: {out}"
     );
-    assert_eq!(recorded, 0, "{out}");
+    // Two inputs, two lines on disk, two failures shown, no exchanges.
+    assert_eq!(recorded, 2, "{out}");
 }
 
 #[test]
-fn the_turn_after_a_failure_does_not_see_a_ghost_of_it() {
-    // ⭐ The test this cut exists for, and the one a plausible wrong
-    // implementation fails.
+fn the_turn_after_a_failure_sees_the_line_that_nobody_answered() {
+    // ⭐ SPEC CHANGE, and the reverse of what this used to assert.
     //
-    // Say the same sentence twice: the first attempt fails, the second
-    // succeeds. If the failed attempt was recorded anyway, it is in the window
-    // the second attempt is composed against — so the model is told the
-    // traveller already said this, by a turn that nothing ever answered.
+    // It used to require that a failed line stayed *out* of the window, on the
+    // reasoning that the model should not see a sentence nobody answered. The
+    // user settled it the other way: the line was said, saying something else
+    // afterwards does not un-say it, and a character who cannot see that the
+    // traveller already asked is a character answering a question they were
+    // never asked.
     //
-    // Measured against a baseline that never failed at all: the successful
-    // exchange must be composed from exactly the same number of messages
-    // whether or not a failure preceded it.
+    // ⭐ So this is case ②. Case ① — the window showing one line — is
+    // `/retry`, and lives in `turn_accounting.rs`, because it has to name the
+    // unanswered line to get there.
     let f = fixture();
-    let (recorded, after_failure) =
-        against(&f, &[], "hello?\nhello?\n/quit\n", &RefusesFirstCall::new());
-    let (clean_recorded, clean) = say_to(&f, &["--new"], "hello?\n/quit\n", StubChatMode::Healthy);
+    let (_, after_failure) = against(&f, &[], "hello?\nhello?\n/quit\n", &RefusesFirstCall::new());
 
-    assert_eq!(recorded, 2, "the retry was not recorded: {after_failure}");
-    assert_eq!(clean_recorded, 2, "{clean}");
-
-    let after_failure = message_counts(&after_failure);
-    let clean = message_counts(&clean);
+    let store = reopen(&f);
+    let sessions = store.sessions().expect("sessions read");
+    let turns = store.recent_turns(&sessions[0], 10).expect("turns read");
+    let bodies: Vec<_> = turns.iter().map(|t| t.body.as_str()).collect();
     assert_eq!(
-        after_failure.len(),
-        1,
-        "expected one reply: {after_failure:?}"
+        bodies.len(),
+        3,
+        "both lines the user typed, plus the answer: {bodies:?} — {after_failure}"
     );
-    assert_eq!(clean.len(), 1, "expected one reply: {clean:?}");
+    assert_eq!(bodies[0], "hello?", "{bodies:?}");
     assert_eq!(
-        after_failure[0], clean[0],
-        "the turn that failed is in the window of the turn that retried it — \
-         the model is being shown a sentence nothing answered"
+        bodies[1], "hello?",
+        "the retry is a second line, not an edit: {bodies:?}"
     );
+    // ⭐ The answer being on disk at all is the proof the retry reached a model:
+    // the first call refused, so the third row exists only if a second call ran.
 }
 
 #[test]
@@ -849,5 +913,166 @@ fn the_reader_is_asked_for_the_prompt_and_writes_it_itself() {
     assert!(
         out.ends_with(PROMPT),
         "the prompt was not written by the reader: {out:?}"
+    );
+}
+
+// ── The three cases a failed line can end up in ─────────────────────────────
+//
+// ```text
+// ① the user retries                 → the window holds one line (the retry)
+// ② the user says something else     → the window holds two lines
+// ③ the user edits what they said    → the window holds one line (the edit)
+// ```
+//
+// ① is ③ with the same text typed again, which is what makes them one mechanism:
+// both name the unanswered line and replace it. ② is what happens when the user
+// does not.
+//
+// The line is never deleted. It stays in the store because a memory's
+// `source_excerpt` quotes it; what changed is only whether the model sees it.
+
+#[test]
+fn an_unanswered_line_stays_in_the_window_when_the_user_says_something_else() {
+    // ⭐ ②. The line was said. Nothing came back, and saying something else
+    // afterwards does not un-say it — a window that hid it would leave the
+    // character unable to know the traveller had already asked.
+    let f = fixture();
+    let (_, out) = say_to(&f, &[], "one\ntwo\n/quit\n", StubChatMode::Transport);
+
+    let store = reopen(&f);
+    let sessions = store.sessions().expect("sessions read");
+    let turns = store.recent_turns(&sessions[0], 10).expect("turns read");
+    let bodies: Vec<_> = turns.iter().map(|t| t.body.as_str()).collect();
+    assert_eq!(
+        bodies,
+        vec!["one", "two"],
+        "both lines are what the user said, and both are on disk: {out}"
+    );
+}
+
+#[test]
+fn an_unanswered_line_is_not_counted_as_an_exchange() {
+    // ⭐ The companion, because "it stays" must not quietly become "it counts".
+    // The character counters are what a reading is built from, and a line nobody
+    // answered is not something that happened to them.
+    let f = fixture();
+    let (recorded, out) = say_to(&f, &[], "one\ntwo\n/quit\n", StubChatMode::Transport);
+    assert_eq!(recorded, 2, "two rows on disk: {out}");
+    assert!(
+        !out.contains('（'),
+        "nobody answered, so nothing should read as a character speaking: {out}"
+    );
+}
+
+#[test]
+fn a_retry_replaces_the_line_nobody_answered() {
+    // ⭐ ①. `/retry` with no argument re-sends the same text, so the window
+    // cannot show the question twice — a character told the traveller asked
+    // twice when they asked once answers a question nobody asked.
+    //
+    // ⭐ The script has nothing after `/retry` but the retry itself: an earlier
+    // version of this test typed a third line, which put a *second* real
+    // question in the window and made the count look like a leak.
+    let f = fixture();
+    let (_, out) = against(&f, &[], "hello?\n/retry\n/quit\n", &RefusesFirstCall::new());
+
+    let window = window_bodies(&f, 20);
+    let helloes = window.iter().filter(|b| b.as_str() == "hello?").count();
+    assert_eq!(
+        helloes, 1,
+        "the window shows the question {helloes} times — the replaced line is \
+         still in it: {window:?} — {out}"
+    );
+}
+
+#[test]
+fn a_retry_keeps_the_original_line_in_the_store() {
+    // ⭐ The other half of the same move, and the reason it is not a delete: a
+    // memory's `source_excerpt` quotes these bodies, so the record of what was
+    // typed outlives the conversation that stopped using it.
+    let f = fixture();
+    let (_, out) = against(&f, &[], "hello?\n/retry\n/quit\n", &RefusesFirstCall::new());
+
+    let store = reopen(&f);
+    let sessions = store.sessions().expect("sessions read");
+    let turns = store.recent_turns(&sessions[0], 10).expect("turns read");
+    let helloes = turns.iter().filter(|t| t.body.as_str() == "hello?").count();
+    assert_eq!(
+        helloes, 2,
+        "both copies should be readable: {turns:?} — {out}"
+    );
+}
+
+#[test]
+fn an_edit_replaces_the_line_nobody_answered() {
+    // ⭐ ③. Same mechanism, different text.
+    let f = fixture();
+    let (_, out) = against(
+        &f,
+        &[],
+        "hello?\n/edit 这灯塔怎么了？\n/quit\n",
+        &RefusesFirstCall::new(),
+    );
+
+    let store = reopen(&f);
+    let sessions = store.sessions().expect("sessions read");
+    let turns = store.recent_turns(&sessions[0], 10).expect("turns read");
+    let bodies: Vec<_> = turns.iter().map(|t| t.body.as_str()).collect();
+    assert!(
+        bodies.contains(&"hello?") && bodies.contains(&"这灯塔怎么了？"),
+        "the original is kept and the edit is added: {bodies:?} — {out}"
+    );
+
+    let window = window_bodies(&f, 20);
+    assert!(
+        !window.iter().any(|b| b == "hello?"),
+        "the edited line is still in the window: {window:?}"
+    );
+    assert!(
+        window.iter().any(|b| b == "这灯塔怎么了？"),
+        "the edit is not in the window: {window:?}"
+    );
+}
+
+#[test]
+fn an_edit_with_nothing_to_edit_says_so_and_stores_nothing() {
+    // ⭐ Using the command early is not a fault.
+    let f = fixture();
+    let (recorded, out) = say_to(&f, &[], "/edit something\n/quit\n", StubChatMode::Healthy);
+
+    assert!(
+        out.contains("没有待改写"),
+        "the refusal was not explained: {out}"
+    );
+    let store = reopen(&f);
+    let sessions = store.sessions().expect("sessions read");
+    let turns = if sessions.is_empty() {
+        Vec::new()
+    } else {
+        store.recent_turns(&sessions[0], 10).expect("turns read")
+    };
+    assert!(turns.is_empty(), "{turns:?}");
+    assert_eq!(recorded, 0, "{out}");
+}
+
+#[test]
+fn saying_something_else_after_a_failure_puts_both_lines_in_the_window() {
+    // ⭐ Case ②, read through the window.
+    //
+    // ⭐ This behaviour was specified, and two same-named tests existed that
+    // both read the *store* — which is right either way, so neither could fail.
+    // Only the window decides what the character is shown, so only the window
+    // can assert it.
+    let f = fixture();
+    let (_, out) = against(&f, &[], "第一句\n第二句\n/quit\n", &RefusesFirstCall::new());
+
+    let window = window_bodies(&f, 20);
+    assert!(
+        window.iter().any(|b| b == "第一句"),
+        "the line nobody answered is missing from the window: {window:?} — {out}"
+    );
+    assert!(
+        window.iter().any(|b| b == "第二句"),
+        "the line that did get answered is missing: {window:?} — {out}"
     );
 }

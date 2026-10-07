@@ -89,6 +89,7 @@ fn card() -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把画完成".to_string()],
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {
@@ -153,6 +154,10 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 1,
+            // A test fixture has no background queue, so a tool that submits
+            // work refuses in-character rather than reporting a success that
+            // queued nothing.
+            queue: None,
         }
     }
 }
@@ -298,7 +303,7 @@ fn every_ordinary_mood_is_accepted() {
 /// the tool is unreliable.
 #[test]
 fn the_tool_description_states_what_the_value_may_be() {
-    let spec = chat_tool_specs()
+    let spec = chat_tool_specs(0, 0)
         .into_iter()
         .find(|s| s.name == "set_own_emotional_state")
         .expect("advertised");
@@ -372,6 +377,7 @@ impl Story {
             &card,
             &state,
             &mut self.watcher,
+            &[],
         )
         .expect("the store and the queue accept the observation")
     }
@@ -485,6 +491,7 @@ fn the_backoff_does_not_silence_a_different_character() {
             &painter_card,
             &state,
             &mut story.watcher,
+            &[],
         )
         .expect("observe")
         .len();
@@ -504,6 +511,7 @@ fn the_backoff_does_not_silence_a_different_character() {
             &healer_card,
             &healer_state,
             &mut story.watcher,
+            &[],
         )
         .expect("observe the healer")
         .len();

@@ -262,7 +262,7 @@ fn a_character_alone_is_not_asked_to_check_itself() {
 /// test green, which is the outcome it exists to prevent.
 #[test]
 fn the_self_check_added_no_tool() {
-    let names: Vec<String> = dio_app::chat_tools::chat_tool_specs()
+    let names: Vec<String> = dio_app::chat_tools::chat_tool_specs(0, 0)
         .into_iter()
         .map(|s| s.name.to_string())
         .collect();
@@ -281,6 +281,7 @@ fn the_self_check_added_no_tool() {
                     | "set_own_state"
                     | "set_own_emotional_state"
                     | "set_own_personality"
+                    | "set_own_role_anchors"
                     | "set_own_principles"
                     | "set_own_long_term_goals"
                     | "set_own_relationship"

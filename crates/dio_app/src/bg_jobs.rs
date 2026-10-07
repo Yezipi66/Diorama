@@ -129,6 +129,35 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
+    /// ⭐ A role-world was written, or the model declined to form one.
+    ///
+    /// Boxed for the reason given on `LongTermEvaluated`: this enum crosses a
+    /// thread on every poll, and the reading is whole prose. A variant added
+    /// inline would grow the `Err` half of every handler's `Handled` past the
+    /// size clippy refuses, and every handler would pay for a change only this
+    /// lane reports.
+    RoleWorldSettled {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+        /// Whose reading was formed.
+        character: CharacterId,
+        /// What happened, as a compact outcome rather than the text.
+        outcome: Box<crate::role_world_prompt::RoleWorldOutcome>,
+    },
+    /// A role-world pass failed; the queue will retry it.
+    ///
+    /// ⚠ A separate variant from `RoleWorldSettled`, and not cosmetic: the
+    /// settled half also carries `Declined`, so reporting a failure through it
+    /// would tell the user the character formed no view when in fact the pass is
+    /// still queued. Mirrors the `LongTermEvaluated`/`LongTermTrouble` pair.
+    RoleWorldTrouble {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+        /// Whose reading was being formed.
+        character: CharacterId,
+        /// User-safe description of the failure.
+        error: String,
+    },
 }
 
 /// The in-process queue consumer. Drop it to stop both lane threads
@@ -141,6 +170,28 @@ pub struct BgJobRunner {
     /// Where the jobs live, so the chat loop can *ask* the state lane a question
     /// without joining it. `None` when the queue could not be opened at all.
     queue_path: Option<std::path::PathBuf>,
+}
+
+/// The backoff every lane uses, or the queue's own default when left unset.
+///
+/// A small struct rather than a `QueueConfig`, because the path is the runner's
+/// own business and a caller that supplied one would be handing over a second
+/// opinion about which database to use.
+#[derive(Debug, Clone, Copy)]
+pub struct QueueBackoff {
+    /// First retry delay; doubled each attempt up to the ceiling.
+    pub base_delay: Duration,
+    /// The ceiling doubling stops at.
+    pub max_backoff: Duration,
+}
+
+impl Default for QueueBackoff {
+    fn default() -> Self {
+        Self {
+            base_delay: dio_bg_queue::QueueConfig::default().base_delay,
+            max_backoff: dio_bg_queue::QueueConfig::default().max_backoff,
+        }
+    }
 }
 
 impl BgJobRunner {
@@ -164,6 +215,16 @@ impl BgJobRunner {
         state_llm: Option<Box<dyn StateLlm>>,
         cards: Option<crate::cards::CardLibrary>,
         poll_interval: Duration,
+        // ⭐ The backoff for every lane below.
+        //
+        // Passed in rather than read from a `QueueConfig` default at each of the
+        // three call sites, because that is the bug this replaces: the overrides
+        // were wired into `chat.rs`'s own queue handle, which the lanes never
+        // touch — each opens its own handle to the same file with the default
+        // config. So a test could set a millisecond backoff and every lane kept
+        // the five-minute one, and nothing failed. The override looked applied
+        // and was not, in every lane that actually does the retrying.
+        queue_backoff: QueueBackoff,
     ) -> Self
     where
         X: WriteModel + Send + Sync + Clone + 'static,
@@ -182,7 +243,8 @@ impl BgJobRunner {
         if let Some(state) = state_llm {
             match Queue::open(QueueConfig {
                 db_path: queue_path.clone(),
-                ..Default::default()
+                base_delay: queue_backoff.base_delay,
+                max_backoff: queue_backoff.max_backoff,
             }) {
                 Ok(mut queue) => {
                     let state_arc: Arc<dyn StateLlm> = Arc::from(state);
@@ -217,7 +279,8 @@ impl BgJobRunner {
                     if let Some(cards) = cards {
                         match Queue::open(QueueConfig {
                             db_path: queue_path.clone(),
-                            ..Default::default()
+                            base_delay: queue_backoff.base_delay,
+                            max_backoff: queue_backoff.max_backoff,
                         }) {
                             Ok(mut queue) => {
                                 let long_arc = long_term_arc;
@@ -271,7 +334,8 @@ impl BgJobRunner {
         if let Some(w) = writer {
             match Queue::open(QueueConfig {
                 db_path: queue_path,
-                ..Default::default()
+                base_delay: queue_backoff.base_delay,
+                max_backoff: queue_backoff.max_backoff,
             }) {
                 Ok(mut queue) => {
                     let write_repo = repo;
@@ -279,13 +343,39 @@ impl BgJobRunner {
                     let write_stop = stop.clone();
                     handles.push(std::thread::spawn(move || {
                         while !write_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                            match queue.fetch_next_of(JobKind::WriteLlm, false) {
+                            // ⭐ RoleWorld is polled on this same lane and by
+                            // the same write model, one job at a time. Two
+                            // reasons it is not its own thread: the model is a
+                            // single leased resource, so a second consumer would
+                            // contend for the same quota; and a role-world pass is
+                            // rare enough that giving it a lane would leave that
+                            // lane idle almost always.
+                            //
+                            // Polled first, because a role-world is worth more to
+                            // the next turn than a memory is: it is rendered into
+                            // the prompt, whereas a memory is recalled on demand.
+                            let mut idle = true;
+                            match queue.fetch_next_of(JobKind::RoleWorld, false) {
                                 Ok(Some(job)) => {
-                                    let outcome = handle_write(&job, &write_repo, &w);
+                                    let outcome = handle_role_world(&job, &write_repo, &w);
                                     finish(&mut queue, &job, outcome, &write_tx);
+                                    idle = false;
                                 }
-                                Ok(None) => std::thread::sleep(poll_interval),
-                                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                                Ok(None) => {}
+                                Err(_) => {
+                                    idle = false;
+                                    std::thread::sleep(Duration::from_millis(200));
+                                }
+                            }
+                            if idle {
+                                match queue.fetch_next_of(JobKind::WriteLlm, false) {
+                                    Ok(Some(job)) => {
+                                        let outcome = handle_write(&job, &write_repo, &w);
+                                        finish(&mut queue, &job, outcome, &write_tx);
+                                    }
+                                    Ok(None) => std::thread::sleep(poll_interval),
+                                    Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                                }
                             }
                         }
                     }));
@@ -361,7 +451,9 @@ impl BgJobRunner {
                 | BgJobOutcome::StateEvaluated { job_id: id, .. }
                 | BgJobOutcome::StateTrouble { job_id: id, .. }
                 | BgJobOutcome::LongTermEvaluated { job_id: id, .. }
-                | BgJobOutcome::LongTermTrouble { job_id: id, .. } => id == job_id,
+                | BgJobOutcome::LongTermTrouble { job_id: id, .. }
+                | BgJobOutcome::RoleWorldSettled { job_id: id, .. }
+                | BgJobOutcome::RoleWorldTrouble { job_id: id, .. } => id == job_id,
             };
             if matches {
                 return Ok(outcome);
@@ -592,6 +684,99 @@ fn trouble_no_retry(job: &Job, why: &str) -> (BgJobOutcome, String) {
         },
         why,
     )
+}
+
+/// Process one RoleWorld job: ask the write model what this character has
+/// worked out about the world's rules, and store it.
+///
+/// # Why the prompt is not built here
+///
+/// The payload carries the assembled prompt, frozen at submit time. That is the
+/// whole reason a retry means the same thing twice — a handler that re-read the
+/// store would ask a slightly different question on each attempt, and a role-
+/// world is a *settled position* that every later prompt renders. See
+/// `role_world_job`.
+///
+/// # Why a decline is a success
+///
+/// An empty answer means the character formed no view. Retrying would re-ask a
+/// question already answered, so this reports `Declined` and the queue finishes
+/// the job — the same distinction `WriteModel::extract` draws.
+fn handle_role_world<X: WriteModel>(
+    job: &Job,
+    repo: &SqliteCharacterMemoryRepository,
+    writer: &X,
+) -> Handled {
+    // ⚠ Both unparseable-payload and unusable-character are **not retryable**:
+    // each is re-read identically on every attempt, so retrying spends the whole
+    // backoff schedule to arrive at the same refusal. They are reported as
+    // troubles so the job fails visibly instead of looping quietly — and as
+    // `RoleWorldTrouble` rather than `WriteTrouble`, so a role-world failure is
+    // not filed under memory extraction in whatever reads these.
+    let parsed = match crate::role_world_job::RoleWorldJob::from_payload(&job.payload) {
+        Ok(p) => p,
+        Err(why) => {
+            return Err((
+                BgJobOutcome::RoleWorldTrouble {
+                    job_id: job.id.clone(),
+                    character: CharacterId::new("char_00000000"),
+                    error: why.clone(),
+                },
+                why,
+            ));
+        }
+    };
+
+    let character = match parsed.character() {
+        Ok(c) => c,
+        Err(why) => {
+            return Err((
+                BgJobOutcome::RoleWorldTrouble {
+                    job_id: job.id.clone(),
+                    character: CharacterId::new("char_00000000"),
+                    error: why.clone(),
+                },
+                why,
+            ));
+        }
+    };
+
+    let answer = match writer.role_world(&parsed.prompt) {
+        Ok(a) => a,
+        // Retryable: a transport failure says nothing about the question, and
+        // the queue's backoff is the right place to absorb it.
+        Err(e) => {
+            let why = format!("write model failed on a role-world pass: {e}");
+            return Err((
+                BgJobOutcome::RoleWorldTrouble {
+                    job_id: job.id.clone(),
+                    character,
+                    error: why.clone(),
+                },
+                why,
+            ));
+        }
+    };
+
+    match crate::role_world_prompt::apply_role_world(repo, &parsed, &answer) {
+        Ok(outcome) => Ok(BgJobOutcome::RoleWorldSettled {
+            job_id: job.id.clone(),
+            character,
+            outcome: Box::new(outcome),
+        }),
+        // A store refusal here is retryable in principle and pointless in
+        // practice — but it is reported as a trouble rather than a decline,
+        // because "the position could not be written" and "the character formed
+        // no view" are different facts and the user must not be told the latter.
+        Err(why) => Err((
+            BgJobOutcome::RoleWorldTrouble {
+                job_id: job.id.clone(),
+                character,
+                error: why.clone(),
+            },
+            why,
+        )),
+    }
 }
 
 /// Process one StateLlm job (BUG-7: god's-eye view).

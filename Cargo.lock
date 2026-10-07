@@ -422,9 +422,11 @@ dependencies = [
  "dio_bg_queue",
  "dio_core",
  "dio_llm",
+ "dio_lorebook",
  "dio_retrieval",
  "dio_store",
  "rand 0.8.7",
+ "rusqlite",
  "rustyline",
  "serde",
  "serde_json",
@@ -491,6 +493,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dio_lorebook"
+version = "0.0.0"
+dependencies = [
+ "dio_core",
+ "serde",
+]
+
+[[package]]
 name = "dio_retrieval"
 version = "0.0.0"
 dependencies = [
@@ -510,6 +520,7 @@ name = "dio_store"
 version = "0.0.0"
 dependencies = [
  "dio_core",
+ "dio_lorebook",
  "dio_retrieval",
  "r2d2",
  "r2d2_sqlite",

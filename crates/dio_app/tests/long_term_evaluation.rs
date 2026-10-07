@@ -120,6 +120,7 @@ fn card() -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把没画完的画完".to_string()],
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {
@@ -775,6 +776,7 @@ fn a_persisted_trigger_job_is_consumed_and_leaves_the_card_untouched() {
         ))),
         Some(f.library()),
         Duration::from_millis(20),
+        dio_app::bg_jobs::QueueBackoff::default(),
     );
 
     let mut queue = Queue::open(QueueConfig {
@@ -828,6 +830,7 @@ fn a_consumer_that_cannot_answer_keeps_the_job_for_retry() {
         Some(Box::new(FailingStateLlm)),
         Some(f.library()),
         Duration::from_millis(20),
+        dio_app::bg_jobs::QueueBackoff::default(),
     );
 
     let mut queue = Queue::open(QueueConfig {
@@ -909,6 +912,7 @@ fn a_job_for_a_character_with_no_card_is_trouble_not_a_silent_success() {
         ))),
         Some(f.library()),
         Duration::from_millis(20),
+        dio_app::bg_jobs::QueueBackoff::default(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),
@@ -979,6 +983,15 @@ impl dio_llm::WriteModel for NoWriter {
     ) -> Result<String, dio_llm::WriteModelError> {
         Err(dio_llm::WriteModelError::Transport(
             "the long-term lane must not summarize".to_string(),
+        ))
+    }
+
+    /// ⭐ Refused like the others: this fixture exists to prove the long-term
+    /// lane does not touch the write model, and a method that quietly returned
+    /// a value would let it pass while the lane did the one thing it must not.
+    fn role_world(&self, _prompt: &str) -> Result<String, dio_llm::WriteModelError> {
+        Err(dio_llm::WriteModelError::Transport(
+            "the long-term lane must not form a role-world".to_string(),
         ))
     }
 }

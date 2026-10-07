@@ -212,7 +212,18 @@ fn say_with_models<S: AsRef<[u8]>>(
             )
         })
         .collect::<Vec<_>>();
-    let settings = dio_app::Settings::default();
+    // ⭐ A backoff of milliseconds. The queue's real default doubles from 500 ms
+    // to five minutes, and a test that waits out the ceiling takes ten minutes
+    // and then fails on a loaded machine — which is the failure this whole change
+    // exists to remove. What is under test is the scheduling: the calculation,
+    // the deadline, and the kick when a new job arrives. Only the wall clock
+    // changes.
+    let settings = dio_app::Settings {
+        state_settle_wait: std::time::Duration::from_millis(200),
+        queue_retry_base_delay: Some(std::time::Duration::from_millis(10)),
+        queue_retry_max_backoff: Some(std::time::Duration::from_millis(60)),
+        ..dio_app::Settings::default()
+    };
     let recorded = run_chat_multi_char(
         &args(f, extra),
         &settings,
@@ -274,7 +285,13 @@ fn try_say_with_models<S: AsRef<[u8]>>(
             )
         })
         .collect::<Vec<_>>();
-    let settings = dio_app::Settings::default();
+    // ⭐ A backoff of milliseconds — see the note on `try_say_with_models`.
+    let settings = dio_app::Settings {
+        state_settle_wait: std::time::Duration::from_millis(200),
+        queue_retry_base_delay: Some(std::time::Duration::from_millis(10)),
+        queue_retry_max_backoff: Some(std::time::Duration::from_millis(60)),
+        ..dio_app::Settings::default()
+    };
     let recorded = run_chat_multi_char(
         &args(f, extra),
         &settings,

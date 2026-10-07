@@ -86,13 +86,31 @@ export function CardFieldRow({
   return (
     <div>
       <div className="text-sm font-semibold text-[var(--fg-muted)] mb-1">{field.label}</div>
-      <textarea
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        disabled={saving || disabled}
-        rows={2}
-        className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
-      />
+      {field.choices ? (
+        // ⭐ A dropdown, because the backend has a closed vocabulary here and a
+        // textbox for one is a control whose only other behaviour is refusing
+        // what was typed. Every option is a value the store will accept.
+        <select
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          disabled={saving || disabled}
+          className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
+        >
+          {field.choices.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <textarea
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          disabled={saving || disabled}
+          rows={2}
+          className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
+        />
+      )}
       {error && <div className="text-xs text-[var(--error)] mt-1">{error}</div>}
       <div className="flex items-center gap-2 mt-1">
         <button

@@ -62,6 +62,7 @@ fn stoic_card(id: &str) -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把画完成".to_string()],
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
         adaptive_interface: Default::default(),
@@ -151,6 +152,9 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 1,
+            // A test session has no background queue, so the submit tools
+            // refuse in-character rather than pretending to have acted.
+            queue: None,
         }
     }
 
@@ -550,13 +554,20 @@ fn fx_healer() -> CharacterId {
 // 6. The tool surface
 // ---------------------------------------------------------------------------
 
-/// The surface moved 13 → 14, and the new tool is self-owned like every other:
-/// there is no parameter through which a model could aim a memory at somebody
-/// else, because the owner is the caller.
+/// The surface moved 13 → 14 → 15. The fourteenth was the role-anchor writer
+/// (gated behind its unlock turn, so this call with `0` sees it). Every
+/// self-write tool is self-owned like every other: there is no parameter
+/// through which a model could aim at somebody else, because the owner is the
+/// caller.
+///
+/// ⭐ The count is a literal on purpose — see the note in
+/// `pre_speech_self_check.rs` about why it is not derived from a constant. A
+/// derived count would be true by construction and could not catch the commit
+/// that adds a tool and forgets that adding a tool is a decision.
 #[test]
-fn the_tool_surface_is_fourteen_and_the_new_one_is_self_owned() {
-    let specs = dio_app::chat_tools::chat_tool_specs();
-    assert_eq!(specs.len(), 14);
+fn the_tool_surface_is_fifteen_and_the_new_one_is_self_owned() {
+    let specs = dio_app::chat_tools::chat_tool_specs(0, 0);
+    assert_eq!(specs.len(), 15);
 
     let spec = specs
         .iter()

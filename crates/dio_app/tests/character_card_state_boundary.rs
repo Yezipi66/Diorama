@@ -162,6 +162,9 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 3,
+            // A test session has no background queue, so the submit tools
+            // refuse in-character rather than pretending to have acted.
+            queue: None,
         }
     }
 }
@@ -174,7 +177,7 @@ fn call(name: &str, args: serde_json::Value) -> ToolCall {
 }
 
 fn spec_names() -> Vec<String> {
-    chat_tool_specs()
+    chat_tool_specs(0, 0)
         .into_iter()
         .map(|s| s.name.to_string())
         .collect()

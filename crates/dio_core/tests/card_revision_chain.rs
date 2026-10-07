@@ -32,7 +32,7 @@ use dio_core::card_revision::{
     warnings_for, AppliedClaim, ApplyRefusal, CardRevision, CardRevisionStore, HistoryError,
 };
 use dio_core::character_card::{
-    AdaptiveInterface, CharacterCard, CharacterCore, CARD_SCHEMA_VERSION,
+    AdaptiveInterface, CharacterCard, CharacterCore, Gender, CARD_SCHEMA_VERSION,
 };
 use dio_core::session::CharacterId;
 
@@ -59,6 +59,7 @@ fn card() -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把没画完的画完".to_string()],
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {
@@ -1138,4 +1139,89 @@ fn a_version_summary_names_the_character_the_version_the_parent_and_the_change()
     assert!(s.contains("parent 0"), "{s}");
     assert!(s.contains("core.core_personality"), "{s}");
     assert!(h[0].summary().contains("无字段变更"), "{}", h[0].summary());
+}
+
+// ── core.gender ─────────────────────────────────────────────────────────────
+
+/// ⭐ The field the GUI edits, end to end through the card store's addressing.
+///
+/// A character card is edited by *field path*, and a field the store cannot
+/// address is a field the GUI cannot save — `edit_card_field` would refuse it
+/// while looking like it worked. So the round trip is the assertion: read what
+/// `get_card` would show, write it back unchanged, get the same character.
+#[test]
+fn a_gender_reads_and_writes_as_its_wire_form() {
+    for (written, read) in [
+        (Gender::Female, "female"),
+        (Gender::Male, "male"),
+        (Gender::Neutral, "neutral"),
+        (Gender::Unspecified, "unspecified"),
+    ] {
+        let mut shown = card();
+        shown.core.gender = written;
+        assert_eq!(
+            card_field_value(&shown, "core.gender").as_deref(),
+            Some(read),
+            "the value the GUI is shown must be the value it can send back"
+        );
+        let mut back = card();
+        set_card_field_value(&mut back, "core.gender", read).expect("a wire form writes");
+        assert_eq!(back.core.gender, written);
+    }
+}
+
+/// ⭐ A card written before the field existed still loads, and still edits.
+///
+/// `Gender` is `#[serde(default)]`, so an old card is `Unspecified` rather than
+/// a load error. Without that, adding a pronoun to a system with saved
+/// characters would have been a data-loss event.
+#[test]
+fn a_card_without_a_gender_loads_and_can_still_be_edited() {
+    let raw = serde_json::json!({
+        "schema_version": CARD_SCHEMA_VERSION,
+        "character_id": "char_00000001",
+        "adaptive_interface": {
+            "default_relationship_state": "初识",
+            "default_emotional_state": "平静"
+        },
+        "core": {
+            "name": "Ling",
+            "species": "human",
+            "core_identity": "a lighthouse keeper",
+            "core_personality": ["patient"],
+            "core_principles": ["answer what was asked"],
+            "role_anchors": [],
+            "long_term_goals": []
+        }
+    });
+    let card: CharacterCard = serde_json::from_value(raw).expect("an old card still loads");
+    assert_eq!(card.core.gender, Gender::Unspecified);
+
+    let mut card = card;
+    set_card_field_value(&mut card, "core.gender", "female").expect("editable after load");
+    assert_eq!(card.core.gender, Gender::Female);
+}
+
+/// ⭐ A typo is refused, and says what it wanted.
+///
+/// The failure this prevents is a dropdown that sends `femlae`, the card going
+/// back to `unspecified`, and the save reporting success — the user has chosen
+/// a pronoun and the character has none, with nothing to notice.
+#[test]
+fn a_misspelled_gender_is_refused_rather_than_becoming_unspecified() {
+    let mut card = card();
+    card.core.gender = Gender::Female;
+
+    let err = set_card_field_value(&mut card, "core.gender", "femlae")
+        .expect_err("a misspelling is not a gender");
+    assert!(matches!(err, FieldWriteError::BadValue { .. }), "{err:?}");
+    assert!(
+        err.to_string().contains("femlae"),
+        "the message has to quote what was sent, not just what was wanted: {err}"
+    );
+    assert_eq!(
+        card.core.gender,
+        Gender::Female,
+        "a refused write must leave the card alone"
+    );
 }

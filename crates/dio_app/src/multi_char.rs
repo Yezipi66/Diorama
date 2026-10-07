@@ -239,6 +239,15 @@ impl MultiCharDirector {
         rng.gen::<f64>() <= probability
     }
 
+    /// Check whether the hard ceiling has been reached, ignoring decay.
+    ///
+    /// `force_next_selection` needs this: it wants to give the next character
+    /// one more chance, not to ignore the ceiling. The old code reused
+    /// `should_continue`, which skipped the hard-cap check entirely.
+    pub fn within_hard_cap(&self) -> bool {
+        self.consecutive_responses < self.hard_cap
+    }
+
     /// Peek at the current round-robin index (for fallback pickers).
     pub fn round_robin_index(&self) -> usize {
         self.round_robin_index
@@ -294,10 +303,39 @@ impl MultiCharDirector {
         self.characters.get(idx).cloned()
     }
 
-    /// Record that a character spoke (increments consecutive counter + round_robin_index).
-    pub fn record_speaker(&mut self, _character: &CharacterId) {
-        self.consecutive_responses += 1;
+    /// Advance the round-robin index (call when a character is selected).
+    ///
+    /// This is the rotation pointer — it must move at selection time so the
+    /// next `decide_responder` picks the following character in rotation,
+    /// regardless of whether the selected character's reply succeeds.
+    pub fn advance_round_robin(&mut self) {
         self.round_robin_index += 1;
+    }
+
+    /// Record that a character actually spoke (call after reply is persisted).
+    ///
+    /// This is the decay counter — it must only move when a reply truly
+    /// lands, so that transport failures, silence, and `timing=now` do not
+    /// consume a `hard_cap` slot. Without this, `hard_cap` counts attempts
+    /// rather than actual speech, and the two counters diverge permanently
+    /// on failure paths.
+    pub fn record_speech(&mut self, _character: &CharacterId) {
+        self.consecutive_responses += 1;
+    }
+
+    /// Record that a character spoke (increments consecutive counter + round_robin_index).
+    ///
+    /// **Deprecated:** use [`advance_round_robin`](Self::advance_round_robin) at
+    /// selection time and [`record_speech`](Self::record_speech) after the reply
+    /// is persisted. This wrapper is kept for backward compatibility with
+    /// existing tests.
+    #[deprecated(
+        since = "0.1.0",
+        note = "use advance_round_robin at selection time and record_speech after reply persists"
+    )]
+    pub fn record_speaker(&mut self, character: &CharacterId) {
+        self.advance_round_robin();
+        self.record_speech(character);
     }
 
     /// Record that the user spoke (resets consecutive counter + decay,
@@ -337,6 +375,26 @@ impl Clone for MultiCharDirector {
 
 #[cfg(test)]
 mod tests {
+    /// ⭐ These four tests set and remove the same two process-global variables.
+    ///
+    /// The test harness runs them on separate threads, and the environment is
+    /// shared by the whole process, so `decay_factor_from_env_var` could read a
+    /// value another test had just removed and fall back to the default — the
+    /// assertion then fails, or passes, depending on the interleaving. It was
+    /// a coin flip rather than a bug in either test.
+    ///
+    /// `std::env::set_var` is process-wide, so there is no way to scope this
+    /// per-test. Holding one mutex across each set/assert/remove is the fix:
+    /// it cannot make the tests wrong, only unable to overlap.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Take the environment lock, run `f`, and release it — including when `f`
+    /// panics, so a failing assertion does not leave every later test blocked.
+    fn with_env_lock(f: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        f();
+    }
+
     use super::*;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -452,30 +510,38 @@ mod tests {
 
     #[test]
     fn hard_cap_from_env_var() {
-        std::env::set_var("DIORAMA_HARD_CAP", "12");
-        assert_eq!(super::hard_cap(), 12);
-        std::env::remove_var("DIORAMA_HARD_CAP");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_HARD_CAP", "12");
+            assert_eq!(super::hard_cap(), 12);
+            std::env::remove_var("DIORAMA_HARD_CAP");
+        });
     }
 
     #[test]
     fn hard_cap_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
-        assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
-        std::env::remove_var("DIORAMA_HARD_CAP");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
+            assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
+            std::env::remove_var("DIORAMA_HARD_CAP");
+        });
     }
 
     #[test]
     fn decay_factor_from_env_var() {
-        std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
-        assert!((super::decay_factor() - 0.5).abs() < 0.001);
-        std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
+            assert!((super::decay_factor() - 0.5).abs() < 0.001);
+            std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        });
     }
 
     #[test]
     fn decay_factor_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
-        assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
-        std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
+            assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
+            std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        });
     }
 
     #[test]

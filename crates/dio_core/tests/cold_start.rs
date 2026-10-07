@@ -212,6 +212,7 @@ fn unresolved_policy_propagates_diagnostic_without_blocking() {
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: Some(ColdStart {
             enabled: true,

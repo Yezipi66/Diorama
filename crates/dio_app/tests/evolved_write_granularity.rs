@@ -55,6 +55,7 @@ fn card() -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把画完成".to_string()],
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
         adaptive_interface: Default::default(),
@@ -118,6 +119,7 @@ impl Story {
             &card,
             &state,
             &mut self.watcher,
+            &[],
         )
         .expect("the store and the queue accept the observation")
     }
@@ -125,7 +127,7 @@ impl Story {
     /// The three evolvable columns as the store holds them, read straight from
     /// SQLite rather than through the loader, so a test cannot be satisfied by
     /// the reader recomputing what the writer wrote.
-    fn columns(&self) -> (String, String, String) {
+    fn columns(&self) -> (String, String, String, String) {
         self.repo
             .evolved_columns(&self.session, &painter())
             .expect("the row exists")
@@ -142,11 +144,12 @@ impl Story {
 /// so that a reordering of the tuple cannot silently re-point these assertions
 /// at the wrong field — a test that keeps passing against the wrong column is
 /// worse than no test.
-fn column_of(columns: &(String, String, String), field: EvolvedField) -> &str {
+fn column_of(columns: &(String, String, String, String), field: EvolvedField) -> &str {
     match field {
         EvolvedField::Personality => &columns.0,
         EvolvedField::Principles => &columns.1,
         EvolvedField::LongTermGoals => &columns.2,
+        EvolvedField::RoleAnchors => &columns.3,
     }
 }
 
@@ -191,7 +194,7 @@ fn writing_one_evolved_field_leaves_the_other_two_columns_untouched() {
         )
         .unwrap();
 
-    let (personality, principles, goals) = story.columns();
+    let (personality, principles, goals, _anchors) = story.columns();
     assert_ne!(
         personality, before.0,
         "the written field must actually change"
@@ -284,7 +287,7 @@ fn a_field_scoped_write_preserves_a_neighbour_that_is_empty() {
         &["先问再问".to_string()],
     )
     .unwrap();
-    let (_, principles, goals) = repo.evolved_columns(&session, &who).unwrap();
+    let (_, principles, goals, _anchors) = repo.evolved_columns(&session, &who).unwrap();
     assert_eq!(principles, "先问再问");
     assert_eq!(
         goals, "",
@@ -401,7 +404,14 @@ fn the_three_fields_trigger_independently() {
     let mut expected: Vec<&str> = EvolvedField::ROSTER.iter().map(|f| f.as_key()).collect();
     expected.sort_unstable();
     assert_eq!(fields, expected, "each field owes its own evaluation");
-    assert_eq!(submitted.len(), 3, "one job per field, not one job for all");
+    // ⭐ The roster's own length, not a literal: a fourth field added to the
+    // roster would otherwise be silently left out of the count, which is the
+    // dead-counter shape again — a field the loop believes it covered.
+    assert_eq!(
+        submitted.len(),
+        EvolvedField::ROSTER.len(),
+        "one job per field, not one job for all"
+    );
 }
 
 /// A field that moved and a field that did not must not be evaluated together.

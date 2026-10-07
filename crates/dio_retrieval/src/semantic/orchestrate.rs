@@ -21,7 +21,7 @@
 use std::collections::BTreeSet;
 
 use dio_core::memory::{ActiveMemoryHead, ActiveMemoryHeadSource};
-use dio_core::turn_render::{render_binding_with_memory_candidates, TurnInputs, TurnRender};
+use dio_core::turn_render::{render_binding_with_memory_and_role_world, TurnInputs, TurnRender};
 use dio_core::{CharacterCard, CharacterId, NameSource, SessionKernel};
 
 use crate::orchestrate::render_identity;
@@ -101,6 +101,11 @@ pub fn retrieve_and_render_alpha<S, A, N>(
     character: &CharacterId,
     card: &CharacterCard,
     inputs: TurnInputs,
+    // ⭐ feat/worldview slice 5, threaded for the same reason as the lexical
+    // path: this crate cannot see the role-world store, so the caller reads and
+    // passes. Both retrieval paths must carry it or the character's opinion
+    // would depend on which one ran.
+    role_world: Option<String>,
 ) -> Result<B6c2AlphaOutcome, B6cError>
 where
     S: ActiveMemoryHeadSource + ?Sized,
@@ -115,8 +120,14 @@ where
         // A Read #1 backend failure degrades everything to empty + continue.
         Err(_) => {
             diagnostics.push(SemanticDiagnostic::BackendUnavailable);
-            let render =
-                render_binding_with_memory_candidates(kernel, character, card, inputs, Vec::new())?;
+            let render = render_binding_with_memory_and_role_world(
+                kernel,
+                character,
+                card,
+                inputs,
+                Vec::new(),
+                role_world.clone(),
+            )?;
             return Ok(B6c2AlphaOutcome {
                 render,
                 lexical_matched_view: Vec::new(),
@@ -187,8 +198,14 @@ where
         Err(GateError::ReadFailed(_)) | Err(GateError::ScopeMismatch) => {
             // Read #2 failed / integrity violation: inject nothing, keep rendering.
             diagnostics.push(SemanticDiagnostic::BackendUnavailable);
-            let render =
-                render_binding_with_memory_candidates(kernel, character, card, inputs, Vec::new())?;
+            let render = render_binding_with_memory_and_role_world(
+                kernel,
+                character,
+                card,
+                inputs,
+                Vec::new(),
+                role_world.clone(),
+            )?;
             return Ok(B6c2AlphaOutcome {
                 render,
                 lexical_matched_view: Vec::new(),
@@ -311,8 +328,14 @@ where
         })
         .collect();
 
-    let render =
-        render_binding_with_memory_candidates(kernel, character, card, inputs, candidates)?;
+    let render = render_binding_with_memory_and_role_world(
+        kernel,
+        character,
+        card,
+        inputs,
+        candidates,
+        role_world.clone(),
+    )?;
 
     Ok(B6c2AlphaOutcome {
         render,

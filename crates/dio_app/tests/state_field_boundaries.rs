@@ -163,6 +163,10 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 1,
+            // A test fixture has no background queue, so a tool that submits
+            // work refuses in-character rather than reporting a success that
+            // queued nothing.
+            queue: None,
         }
     }
 
@@ -476,7 +480,7 @@ fn get_own_state_still_refuses_another_character() {
 /// have.
 #[test]
 fn the_owner_has_a_tool_to_record_its_own_emotional_state() {
-    let names: Vec<String> = chat_tool_specs()
+    let names: Vec<String> = chat_tool_specs(0, 0)
         .into_iter()
         .map(|s| s.name.to_string())
         .collect();
@@ -490,7 +494,7 @@ fn the_owner_has_a_tool_to_record_its_own_emotional_state() {
 /// physically cannot name whose emotion it is writing.
 #[test]
 fn the_emotional_writer_names_no_owner() {
-    let spec = chat_tool_specs()
+    let spec = chat_tool_specs(0, 0)
         .into_iter()
         .find(|s| s.name == "set_own_emotional_state")
         .expect("advertised");
@@ -647,6 +651,10 @@ fn a_written_emotional_state_is_invisible_to_other_characters() {
         kernel: &f.kernel,
         repo: &f.repo,
         current_seq: 1,
+        // A test fixture has no background queue, so a tool that submits
+        // work refuses in-character rather than reporting a success that
+        // queued nothing.
+        queue: None,
     };
     let (ok, text) = execute_chat_tool(
         &mut ctx,

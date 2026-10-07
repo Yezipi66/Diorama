@@ -159,6 +159,11 @@ pub struct AppSettings {
     // `Settings::from_env` parses. Zero is never written — see the env
     // fallback in `config.rs`.
     pub divergence_threshold: u32,
+    /// ⭐ The first user turn on which a character is offered the tool that
+    /// writes its own role anchors. Mirrors `divergence_threshold`: the runtime
+    /// resolves it from the env file this command writes, so a value typed here
+    /// is the value the next `diorama chat` reads.
+    pub role_anchor_unlock_turn: u32,
 }
 
 impl Default for AppSettings {
@@ -190,6 +195,7 @@ impl Default for AppSettings {
             hard_cap: 8,
             decay_factor: 0.7,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
         }
     }
 }
@@ -463,6 +469,54 @@ fn parse_world_state(output: &str) -> Option<WorldState> {
 
 // --- Commands ---
 
+/// Encode bytes as base64, for returning image data to the frontend.
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        result.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        result.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            result.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(ALPHABET[(n & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+/// Whether an image path stays inside the cards directory.
+///
+/// ⭐ Mirrors `entry_is_safe` in `char_exchange.rs`: the same traversal
+/// protections apply to reading as to writing.
+fn is_safe_image_path(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') {
+        return false;
+    }
+    if name.contains('\\') {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    if name.starts_with('/') {
+        return false;
+    }
+    !name
+        .split('/')
+        .any(|segment| segment == ".." || segment == ".")
+}
+
 #[tauri::command]
 fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<String, String> {
     let mut process_guard = state.chat_process.lock().unwrap();
@@ -675,6 +729,14 @@ fn get_settings() -> Result<AppSettings, String> {
             .ok()
             .filter(|n| *n > 0)
             .unwrap_or(dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD),
+        // ⭐ No `filter(|n| *n > 0)`, unlike the threshold above: zero here is
+        // the plain meaning of "do not wait", and it is the only way to reach
+        // the tool without typing fifty exchanges. The box offers it; the
+        // runtime honours it.
+        role_anchor_unlock_turn: get_env("DIORAMA_ROLE_ANCHOR_UNLOCK_TURN")
+            .parse::<u32>()
+            .ok()
+            .unwrap_or(dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN),
     })
 }
 
@@ -819,6 +881,16 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
             &settings.divergence_threshold.to_string(),
         );
     }
+
+    // ⭐ Written unguarded, unlike the threshold above: zero is a value the
+    // runtime reads back as "no wait". Guarding it would mean the user could
+    // set 0, see it in the box, and have it silently replaced by 50 at the
+    // next launch — the box showing a number nothing is running with.
+    push(
+        &mut lines,
+        "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
+        &settings.role_anchor_unlock_turn.to_string(),
+    );
 
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;
@@ -1280,6 +1352,113 @@ fn character_name(cards_dir: &str, character_id: &str) -> Option<String> {
 
 // --- Map Approval Commands ---
 
+/// ⭐ feat/worldview: a character's own reading of the world's rules.
+///
+/// ⭐ Bilingual-ready. Separate from the state block rather than folded into it,
+/// because the two are different kinds of claim and the page already says so:
+/// the state is what an observer in the room would agree on, and a reading is
+/// what *this* character has worked out — possibly wrong, and possibly
+/// different from another character's in the same room.
+///
+/// `None` means no reading has been formed, which is the normal state for the
+/// first ~20 turns. It is reported as a null rather than an empty string so the
+/// page can say "not yet" instead of rendering a blank under a heading.
+#[tauri::command]
+fn get_role_world(
+    state: tauri::State<'_, AppState>,
+    character: String,
+) -> Result<Option<String>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+
+    // ⚠ The session comes from the running config, never from the caller. A
+    // role-world is keyed `(session, character)` precisely so one character can
+    // hold different readings in different stories, so a session passed in by the
+    // frontend would let the page show another conversation's opinion — or, if
+    // the flag is ever wired to something a model can reach, read one it should
+    // not. The same rule the plan states for lorebook writes.
+    let session = dio_core::session::SessionId::new(&config.session);
+    let character = dio_core::session::CharacterId::try_new(&character)
+        .map_err(|e| format!("character: {}", e))?;
+
+    use dio_lorebook::roleworld::RoleWorldStore;
+    let reading = repo
+        .read_role_world(&session, &character)
+        .map_err(|e| format!("Failed to read role world: {}", e))?;
+
+    Ok(reading
+        .filter(|r| !r.content.trim().is_empty())
+        .map(|r| r.content))
+}
+
+/// The world and its version chain, for the world page.
+///
+/// ⭐ Reads the store and the session out of the running config; nothing about
+/// either is passed in. A store path from the frontend would let the page read
+/// a different project's world, and that is a capability the page has no
+/// business having.
+#[tauri::command]
+fn get_world_lorebook(
+    state: tauri::State<'_, AppState>,
+) -> Result<dio_app::lore_ui::WorldView, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::view_world(std::path::Path::new(&config.store))
+}
+
+/// Write a new version of the world. Returns the version number written.
+///
+/// ⭐ The reason is the author's own words and is kept rather than derived, so
+/// the chain stays auditable without diffing the prose. A page sends it; the
+/// store still owns the version number.
+#[tauri::command]
+fn set_world_lorebook(
+    state: tauri::State<'_, AppState>,
+    canon: String,
+    rules: Option<String>,
+    reason: String,
+) -> Result<u64, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::set_world(
+        std::path::Path::new(&config.store),
+        &canon,
+        rules.as_deref(),
+        &reason,
+    )
+}
+
+/// Restore an earlier version, by appending it as a new one.
+///
+/// ⭐ `to` is the version to restore, not the version to delete. A page that
+/// read this as "delete" would drop the mistake that prompted the revert, and
+/// the revert itself would be un-undoable.
+#[tauri::command]
+fn revert_world_lorebook(
+    state: tauri::State<'_, AppState>,
+    to: u64,
+    reason: String,
+) -> Result<u64, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::revert_world(std::path::Path::new(&config.store), to, &reason)
+}
+
+/// Replay the world into the next turn.
+///
+/// ⭐ The session is read from the config, never taken from the caller, for the
+/// same reason `get_role_world` does: the conversation the user is looking at
+/// is the one they mean, and a session passed in from the frontend would let
+/// the page arm a replay for a conversation nobody is in.
+#[tauri::command]
+fn arm_world_replay(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::arm_replay(std::path::Path::new(&config.store), &config.session)
+}
+
 #[tauri::command]
 fn list_pending_changes(
     state: tauri::State<'_, AppState>,
@@ -1399,6 +1578,31 @@ fn get_character_card(
     let current = serde_json::to_value(&head.card)
         .map_err(|e| format!("Failed to render the current card: {}", e))?;
     Ok(merge_visible_fields(authored, current))
+}
+
+/// ⭐ Read an image file from the cards directory, base64-encoded.
+///
+/// The frontend needs this to display portraits that were landed in the
+/// cards directory by `import_char`. The path is validated against
+/// traversal attacks before any file is read.
+#[tauri::command]
+fn read_card_image(cards_dir: String, image_path: String) -> Result<String, String> {
+    if !is_safe_image_path(&image_path) {
+        return Err(format!("Unsafe image path: {}", image_path));
+    }
+    let path = PathBuf::from(&cards_dir).join(&image_path);
+    // Verify the resolved path is still within cards_dir
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve path: {}", e))?;
+    let cards_canonical = PathBuf::from(&cards_dir)
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve cards dir: {}", e))?;
+    if !canonical.starts_with(&cards_canonical) {
+        return Err("Path escapes cards directory".to_string());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read image: {}", e))?;
+    Ok(base64_encode(&bytes))
 }
 
 /// Overlay the head's values onto the authored card's shape.
@@ -1595,6 +1799,11 @@ pub fn run() {
             send_message,
             get_llm_status,
             get_world_state,
+            get_role_world,
+            get_world_lorebook,
+            set_world_lorebook,
+            revert_world_lorebook,
+            arm_world_replay,
             stop_chat,
             get_settings,
             save_settings,
@@ -1604,6 +1813,7 @@ pub fn run() {
             reject_map_change,
             summon_character,
             get_character_card,
+            read_card_image,
             add_character_to_session,
             get_divergence_counts,
             get_long_term_triggers,

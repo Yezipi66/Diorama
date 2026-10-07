@@ -103,6 +103,22 @@ pub const ENV_DIVERGENCE_THRESHOLD: &str = "DIORAMA_DIVERGENCE_THRESHOLD";
 /// fifty exchanges — can set it.
 pub const ENV_SELF_WRITE_ROUNDS: &str = "DIORAMA_SELF_WRITE_ROUNDS";
 
+/// Environment variable overriding [`Settings::role_anchor_unlock_turn`].
+///
+/// ⭐ The first user turn on which a character is offered the tool that writes
+/// its own role anchors. Same reason as the other two knobs: it is a tuning
+/// value, and a tuning value that can only be changed by editing source is not
+/// one. Zero means "offer it from the first turn", which is what a test that
+/// wants the tool without typing fifty exchanges sets.
+pub const ENV_ROLE_ANCHOR_UNLOCK_TURN: &str = "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN";
+
+/// ⭐ The shipped default for [`Settings::role_anchor_unlock_turn`].
+///
+/// Fifty user turns. Below that, a role has not had time to become anything
+/// the author did not write on the card, and a value the model supplies that
+/// early is one it then defends for the rest of the session.
+pub const DEFAULT_ROLE_ANCHOR_UNLOCK_TURN: u32 = 50;
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -131,6 +147,40 @@ pub struct Settings {
     /// [`DEFAULT_CHAT_TIMEOUT`] for why the generic endpoint default is the
     /// wrong length for a reply somebody is waiting on.
     pub chat_timeout: Option<Duration>,
+    /// ⭐ How long a failed background job waits before the next attempt, and
+    /// the ceiling that doubling stops at.
+    ///
+    /// `None` means the queue's own default — 500 ms doubling to five minutes.
+    /// Those are the right numbers for a real session: a provider that is rate
+    /// limiting wants to be left alone, and hammering it is how a temporary
+    /// limit becomes a ban.
+    ///
+    /// It is here because a test cannot wait out five minutes, not because
+    /// production has any business changing it. A test that needs the retry path
+    /// sets this to milliseconds and still exercises the same scheduling code —
+    /// the backoff calculation, the deadline, the kick on a new submit — so what
+    /// is shortened is the wall clock and not the behaviour under test.
+    ///
+    /// ⚠ Nothing in the CLI sets it. If a value were ever read from the
+    /// environment, a user could set a zero backoff and turn the anti-hammer
+    /// protection off, which is exactly the failure the default exists to
+    /// prevent.
+    /// ⭐ How long one round waits for its state settlement before deferring.
+    ///
+    /// Five minutes in production: state changes are applied in narrative order,
+    /// so a round that returns before its settlement lets a later one overtake
+    /// it. Shortening this does not skip that state — the job stays ordered
+    /// behind the head and lands on a later round. It only moves the wait, which
+    /// is what makes it safe for a test to shorten: a provider that is failing
+    /// means every round otherwise waits out the full budget, and a test driving
+    /// two of them would spend ten minutes proving a fact that takes a
+    /// millisecond to check.
+    pub state_settle_wait: Duration,
+    /// The first retry delay for a failed background job; `None` keeps the
+    /// queue's own 500 ms.
+    pub queue_retry_base_delay: Option<Duration>,
+    /// The ceiling the doubling above stops at; `None` keeps five minutes.
+    pub queue_retry_max_backoff: Option<Duration>,
     /// Whether the conversation model is allowed to produce a reasoning trace.
     ///
     /// `false` by default, which asks the provider to skip it.
@@ -196,6 +246,21 @@ pub struct Settings {
     ///
     /// Defaults to [`crate::self_write_counter::SELF_WRITE_ROUNDS`].
     pub self_write_rounds: u32,
+    /// ⭐ The first user turn on which a character is offered
+    /// `set_own_role_anchors`.
+    ///
+    /// The role a character has moved into is the slowest thing about it to
+    /// become, so it is the one field the model is not asked to supply early.
+    /// Before this turn the tool is absent from the tool list entirely rather
+    /// than rejecting a call: a model that cannot see a tool does not ask for
+    /// it, and nothing has to explain a field it was not yet meant to hold.
+    ///
+    /// Zero means "offer it from the first turn" and is *not* rejected: unlike a
+    /// threshold, zero here is a coherent reading (no wait at all), and a test
+    /// that wants the tool without typing fifty exchanges needs it.
+    ///
+    /// Defaults to [`DEFAULT_ROLE_ANCHOR_UNLOCK_TURN`].
+    pub role_anchor_unlock_turn: u32,
 }
 
 impl Default for Settings {
@@ -207,6 +272,9 @@ impl Default for Settings {
             chat_endpoint: DEFAULT_CHAT_ENDPOINT.to_owned(),
             chat_model: DEFAULT_CHAT_MODEL.to_owned(),
             chat_timeout: Some(DEFAULT_CHAT_TIMEOUT),
+            state_settle_wait: Duration::from_secs(300),
+            queue_retry_base_delay: None,
+            queue_retry_max_backoff: None,
             chat_thinking: false,
             director_endpoint: None,
             director_model: None,
@@ -219,6 +287,7 @@ impl Default for Settings {
             state_max_retries: 3,
             state_retry_base_delay: Duration::from_millis(500),
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
         }
     }
@@ -254,6 +323,20 @@ impl Settings {
                 // the 20s endpoint default -- the exact value this crate went
                 // out of its way not to use.
                 .or(d.chat_timeout),
+            // ⭐ The queue backoff is `..d.queue_retry_*` and nothing else.
+            // Every other field here is settable from the environment; this one
+            // is not, and that is the point rather than an omission — a user who
+            // could set a zero backoff would turn off the anti-hammer protection
+            // that keeps a rate-limited provider from being hammered into a ban.
+            // The cost of a real five-minute backoff is paid by tests, which set
+            // the field directly.
+            // ⭐ Not overridable from the environment either, and for the same
+            // reason as the queue backoff below: a shorter wait is a test
+            // affordance, and a user who set it would be weakening the ordering
+            // guarantee above rather than tuning anything.
+            state_settle_wait: d.state_settle_wait,
+            queue_retry_base_delay: d.queue_retry_base_delay,
+            queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: non_empty_var(ENV_CHAT_THINKING)
                 .is_some_and(|v| v.eq_ignore_ascii_case("on")),
             director_endpoint: non_empty_var("DIORAMA_DIRECTOR_ENDPOINT"),
@@ -300,6 +383,14 @@ impl Settings {
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(d.self_write_rounds),
+            // ⭐ No `filter(|n| *n > 0)` here, unlike the two thresholds above.
+            // For those, zero is a busy loop. For this one, zero is the plain
+            // meaning of "do not wait" — and it is the only way a test gets the
+            // tool without typing fifty exchanges. Filtering it would make the
+            // knob un-turnable-down, which is the opposite of what a knob is for.
+            role_anchor_unlock_turn: non_empty_var(ENV_ROLE_ANCHOR_UNLOCK_TURN)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(d.role_anchor_unlock_turn),
         }
     }
 
@@ -584,4 +675,18 @@ mod tests {
         assert_eq!(ep.model(), "tiny");
         assert_eq!(ep.timeout(), Duration::from_secs(7));
     }
+}
+
+/// ⭐ The first user turn on which a character is offered
+/// `set_own_role_anchors`, read the same way [`Settings`] resolves every other
+/// knob: the settings file first, then the environment, then the shipped
+/// default.
+///
+/// Lives here rather than being passed into the tool list so that the gate has
+/// exactly one definition. Two callers each resolving it would be two places
+/// to forget, and the failure would be a gate that opens or stays shut
+/// depending on who asked.
+#[must_use]
+pub fn role_anchor_unlock_turn() -> u32 {
+    Settings::from_env().role_anchor_unlock_turn
 }

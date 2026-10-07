@@ -91,6 +91,7 @@ fn card_with_baseline() -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: Vec::new(),
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: Some(ColdStart {
             enabled: false,
@@ -145,6 +146,7 @@ fn run_rounds(
             &card_with_baseline(),
             &diverged_state(),
             &mut watcher,
+            &[],
         )
         .expect("observation persists");
     }
@@ -249,6 +251,7 @@ fn the_audit_read_reports_the_streak_the_counter_is_counting() {
             &card_with_baseline(),
             &diverged_state(),
             &mut watcher,
+            &[],
         )
         .unwrap();
     }
@@ -289,6 +292,7 @@ fn a_returned_to_baseline_character_is_reported_as_zero_not_absent() {
             &card_with_baseline(),
             &diverged_state(),
             &mut watcher,
+            &[],
         )
         .unwrap();
     }
@@ -301,6 +305,7 @@ fn a_returned_to_baseline_character_is_reported_as_zero_not_absent() {
         &card_with_baseline(),
         &CharacterState::default(),
         &mut watcher,
+        &[],
     )
     .unwrap();
 

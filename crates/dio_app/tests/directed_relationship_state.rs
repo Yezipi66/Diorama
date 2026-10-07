@@ -162,6 +162,10 @@ impl Fixture {
             kernel: &self.kernel,
             repo: &self.repo,
             current_seq: 4,
+            // A test fixture has no background queue, so a tool that submits
+            // work refuses in-character rather than reporting a success that
+            // queued nothing.
+            queue: None,
         }
     }
 
@@ -188,7 +192,7 @@ fn call(name: &str, args: serde_json::Value) -> ToolCall {
 }
 
 fn spec_names() -> Vec<String> {
-    chat_tool_specs()
+    chat_tool_specs(0, 0)
         .into_iter()
         .map(|s| s.name.to_string())
         .collect()
@@ -220,7 +224,7 @@ fn the_owning_character_has_a_tool_to_record_its_own_relationship() {
 /// `owner_id` parameter to aim it at somebody else.
 #[test]
 fn the_tool_has_no_owner_parameter_to_aim_at_another_character() {
-    let spec = chat_tool_specs()
+    let spec = chat_tool_specs(0, 0)
         .into_iter()
         .find(|s| s.name == "set_own_relationship")
         .expect("the spec exists");

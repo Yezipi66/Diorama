@@ -1,18 +1,13 @@
-// ⭐ Where a portrait and its avatar crop live until the backend grows a place
-// to put them.
+// ⭐ Where a portrait and its avatar crop live.
 //
-// The card schema already has `extensions.profile_image_ref` and it is an empty
-// shell — nothing writes it, nothing reads it. The `.char` package spec puts
-// `portrait.png` / `avatar.png` in the archive, but that format is not built
-// yet. So the page needs somewhere to put a picture *now* without inventing a
-// Tauri command the backend agent would have to agree to.
-//
-// The answer is deliberately the weakest one that works: the browser's own
-// storage, keyed by character id, holding a downscaled data URL. Weak because it
-// is per-machine and per-browser-profile, and because a data URL is not a file
-// the exporter could pick up. It is the right first step anyway: the crop
-// interaction, the layout and the skin all have to exist before there is
-// anything worth persisting, and a second migration later costs one module.
+// The `.char` package puts `portrait.png` / `avatar.png` in the archive, and
+// `import_char` lands them in the cards directory. The frontend reads them
+// from there via `loadPortraitFromCards`, falling back to localStorage for
+// backwards compatibility with portraits saved before the cards directory
+// existed.
+
+import { invoke } from "@tauri-apps/api/core";
+import { CharacterCardData } from "./types";
 
 /** ⭐ A portrait reduced to what the UI needs, plus the crop the avatar uses. */
 export interface PortraitAsset {
@@ -68,6 +63,57 @@ export function loadPortrait(characterId: string): PortraitAsset | null {
     // A corrupt entry is a missing entry. Storage is a cache of a picture the
     // user can re-import in two clicks; refusing to render the page over it
     // would be the larger loss.
+    return null;
+  }
+}
+
+/**
+ * Read a portrait from the cards directory, via the card's
+ * `extensions.profile_image_ref`.
+ *
+ * Returns null when the card has no ref, the file cannot be read, or the
+ * backend is unreachable — the caller is expected to fall back to
+ * localStorage in that case.
+ */
+export async function loadPortraitFromCards(
+  characterId: string,
+  cardsDir: string,
+): Promise<PortraitAsset | null> {
+  try {
+    const card = await invoke<CharacterCardData>("get_character_card", {
+      cardsDir,
+      characterId,
+    });
+    const ref = card?.extensions?.profile_image_ref;
+    if (!ref || typeof ref !== "string") return null;
+    const base64 = await invoke<string>("read_card_image", {
+      cardsDir,
+      imagePath: ref,
+    });
+    const ext = ref.toLowerCase().split(".").pop();
+    const mime =
+      ext === "png"
+        ? "image/png"
+        : ext === "jpg" || ext === "jpeg"
+          ? "image/jpeg"
+          : ext === "webp"
+            ? "image/webp"
+            : "image/png";
+    const dataUrl = `data:${mime};base64,${base64}`;
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        resolve({
+          dataUrl,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          avatar: defaultCropFor(img.naturalWidth, img.naturalHeight),
+        });
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  } catch {
     return null;
   }
 }

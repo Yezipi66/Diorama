@@ -140,6 +140,16 @@ impl RuntimeInput {
                 state.compressibility,
             ));
         }
+        // ⭐ feat/worldview slice 5. Reported because a node that composes but
+        // does not report is invisible in a dump, and a dump is where "the
+        // reading is missing" gets diagnosed.
+        if let Some(reading) = &self.character.role_world {
+            out.push(axis_line(
+                "character.role_world",
+                reading.priority,
+                reading.compressibility,
+            ));
+        }
         for (i, cand) in self
             .character
             .character_memory_candidates

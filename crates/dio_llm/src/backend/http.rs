@@ -210,6 +210,15 @@ impl WriteModel for HttpWriteModel {
         let raw = self.send(prompt::summarize_system_prompt(), turns_text)?;
         Ok(raw.trim().to_owned())
     }
+
+    fn role_world(&self, prompt: &str) -> Result<String, WriteModelError> {
+        // The caller's prompt is already the whole instruction, so it goes in
+        // the user slot with the system prompt asking the model to occupy the
+        // role — the same shape as `summarize`, whose turns also arrive
+        // pre-assembled.
+        let raw = self.send(prompt::role_world_system_prompt(), prompt.to_owned())?;
+        Ok(raw.trim().to_owned())
+    }
 }
 
 impl HttpWriteModel {

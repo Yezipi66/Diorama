@@ -101,6 +101,7 @@ fn card() -> CharacterCard {
             core_principles: vec!["不欠人情".to_string()],
             role_anchors: vec!["画师".to_string()],
             long_term_goals: Vec::new(),
+            gender: dio_core::character_card::Gender::Unspecified,
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {
@@ -225,6 +226,7 @@ fn run_long_term_raw(f: &Fixture, llm: ScriptedStateLlm) -> BgJobOutcome {
         Some(Box::new(llm)),
         Some(f.library()),
         Duration::from_millis(20),
+        dio_app::bg_jobs::QueueBackoff::default(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),
@@ -303,6 +305,15 @@ impl dio_llm::WriteModel for NoWriter {
     ) -> Result<String, dio_llm::WriteModelError> {
         Err(dio_llm::WriteModelError::Transport(
             "the long-term lane must not summarize".to_string(),
+        ))
+    }
+
+    /// ⭐ Refused like the others: this fixture proves the card-revision lane
+    /// does not reach the write model, and a method that returned a value would
+    /// let that pass while the lane did the one thing it must not.
+    fn role_world(&self, _prompt: &str) -> Result<String, dio_llm::WriteModelError> {
+        Err(dio_llm::WriteModelError::Transport(
+            "the card-revision lane must not form a role-world".to_string(),
         ))
     }
 }
@@ -429,6 +440,7 @@ fn the_model_is_asked_once_per_evaluation_and_the_rest_is_mechanical() {
         Some(Box::new(llm)),
         Some(f.library()),
         Duration::from_millis(20),
+        dio_app::bg_jobs::QueueBackoff::default(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),

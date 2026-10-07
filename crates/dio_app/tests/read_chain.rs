@@ -174,6 +174,7 @@ fn a_cast_on_disk_turns_a_stored_id_into_a_name() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 
@@ -225,6 +226,7 @@ fn the_name_the_model_sees_is_the_current_one_not_the_stored_one() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 
@@ -273,6 +275,7 @@ fn no_segment_carries_placeholder_machinery() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 
@@ -321,6 +324,7 @@ fn a_card_torn_out_of_the_directory_leaves_a_tombstone_and_the_memory() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 
@@ -360,6 +364,7 @@ fn an_empty_store_is_a_turn_with_nothing_recalled_not_a_failure() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 

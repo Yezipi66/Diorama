@@ -194,7 +194,7 @@ impl LongTermContext {
         ));
         user.push_str(&format!(
             "\n## The card's current content\n{}\n",
-            render_card(&self.card)
+            dio_core::projection::core_summary(&self.card.core, 1)
         ));
         user.push_str(&format!(
             "\n## Current state\nhealth={}, position={}\n",
@@ -959,26 +959,6 @@ fn render_declared_fields(card: &CharacterCard) -> String {
         .join("\n")
 }
 
-fn render_card(card: &CharacterCard) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("- name: {}\n", card.core.name));
-    out.push_str(&format!("- species: {}\n", card.core.species));
-    out.push_str(&format!("- core_identity: {}\n", card.core.core_identity));
-    out.push_str(&format!(
-        "- core_personality: {}\n",
-        card.core.core_personality.join("; ")
-    ));
-    out.push_str(&format!(
-        "- core_principles: {}\n",
-        card.core.core_principles.join("; ")
-    ));
-    out.push_str(&format!(
-        "- role_anchors: {}\n",
-        card.core.role_anchors.join("; ")
-    ));
-    out
-}
-
 fn render_relationships(relationships: &[DirectedRelationship]) -> String {
     if relationships.is_empty() {
         return "（这个角色还没有表达过对任何人的感受）\n\
@@ -1117,6 +1097,7 @@ mod tests {
                 core_principles: vec!["不欠人情".into()],
                 role_anchors: vec!["画师".into()],
                 long_term_goals: Vec::new(),
+                gender: dio_core::character_card::Gender::Unspecified,
             },
             cold_start: None,
             adaptive_interface: dio_core::character_card::AdaptiveInterface {

@@ -115,9 +115,11 @@
 //! guess is stated, and one keystroke agrees or declines. Somebody who was only
 //! clearing a half-typed line presses Enter and is back where they were.
 
+use dio_lorebook::lorebook::LorebookStore;
 use std::io::{BufRead, Write};
 
 use dio_core::axes::Annotated;
+use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
@@ -298,6 +300,42 @@ impl<R: BufRead> LineSource for PipedLines<R> {
 /// of [`backend_note`] is to describe whatever object turned up, so it must be
 /// able to recognise the stub without being told which build it is in.
 pub const STUB_PROVIDER: &str = "stub";
+
+/// What the terminal is told about which backend answered.
+///
+/// Was a constant, and could not stay one. It previously said that no networked
+/// chat backend existed, which was true and is no longer; but the fix is not to
+/// swap in a `cfg!`, because a `cfg!` describes **the build** and the honest
+/// answer is **the backend**. Those come apart exactly when it matters — a
+/// misconfigured `llm-http` build that fell back, a stub deliberately left in
+/// place — and a header that is wrong only in the interesting cases is worse
+/// than no header.
+///
+/// So this reads [`ChatModelMetadata`] off the object that is about to be asked.
+/// The label cannot drift from the answerer, because it is derived from it.
+///
+/// The base URL is included because a model name alone does not distinguish two
+/// endpoints running the same weights. It is the one part of an endpoint that is
+/// safe to print: credentials live behind `Endpoint::expose_key`, which is
+/// crate-private to `dio_llm`, so no key can reach this string.
+/// ⭐ The second chance, as an instruction the model can obey.
+///
+/// Says what is expected, not why the earlier rounds were dropped: a model told
+/// "you have already used your tool budget" starts apologising for the budget,
+/// and a model told why the turn was re-asked tends to repeat itself.
+/// ⭐ The line printed when a character was asked twice and said nothing.
+///
+/// Deliberately outside the model's voice: it is the system telling the user
+/// what happened, not the character performing silence. A character who
+/// "decides not to speak" is in-fiction; a model that spent its tool budget and
+/// produced no text is a fact about the machinery, and dressing it as the
+/// former would let the story explain away a failure.
+///
+/// ⭐ The pronoun comes from the card, never from the name. See [`Gender`].
+pub fn forced_silence_line(core: &dio_core::character_card::CharacterCore) -> String {
+    format!("（{}沉思良久，没接上话）", core.gender.subject())
+}
+const MUST_SPEAK_NOW: &str = "现在轮到你说话。直接输出这一轮你要说的内容，不要再调用任何工具。";
 
 /// What the terminal is told about which backend answered.
 ///
@@ -1162,6 +1200,12 @@ where
     M: ChatModel,
     X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
 {
+    // ⭐ Which fields this round's characters wrote themselves, read by the
+    // divergence sweep once the inner loop ends. A field somebody wrote has
+    // been attended to, so its unattended-drift streak restarts from zero
+    // instead of counting the write as one more round of drift.
+    let mut self_written_fields: Vec<DivergenceField> = Vec::new();
+
     #[allow(unused_variables)]
     let _base_url = base_url;
     let path = store::resolve(args.store.as_deref())?;
@@ -1273,6 +1317,25 @@ where
             if let Some(interior) = kernel.evolved_interior(id) {
                 if let Err(e) = repo.save_evolved_interior(&resolved.session, id, &interior) {
                     eprintln!("⚠ 无法持久化 {id} 的性格基线: {e}");
+                }
+            }
+        }
+        // ⭐ A roster field added after this character was bound has nothing in
+        // its interior, and `initialize_evolved` above will not touch it — it
+        // refuses to write twice, which is what stops a restart from restoring
+        // the card over a character that has moved. So the comparison of that
+        // field would read `Undefined` for the rest of the story, and a counter
+        // reading `Undefined` is not a counter at zero, it is no counter.
+        //
+        // Filling only the empty fields is what makes this safe to run every
+        // round: a field that has a value keeps it.
+        let backfilled = kernel
+            .backfill_evolved(id, &current)
+            .map_err(|e| AppError::Turn(format!("cannot backfill the interior of {id}: {e}")))?;
+        if !backfilled.is_empty() {
+            if let Some(interior) = kernel.evolved_interior(id) {
+                if let Err(e) = repo.save_evolved_interior(&resolved.session, id, &interior) {
+                    eprintln!("⚠ 无法持久化 {id} 的补种字段: {e}");
                 }
             }
         }
@@ -1458,10 +1521,21 @@ where
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
-    let mut circuit_breaker: std::collections::HashMap<String, (u32, u32)> =
-        std::collections::HashMap::new();
-    const MAX_CONSECUTIVE_FAILURES: u32 = 3;
-    const SKIP_TURNS_BEFORE_RETRY: u32 = 10;
+    // ⭐ 2026-10-05：提取熔断器已删除。
+    //
+    // 它记两个数：`failures`（连续失败次数）和 `skipped`（已跳过轮数），意图是
+    // 「失败 3 次就跳过后续 10 轮」。但 `failures` 全文件里只在两处出现——读取和
+    // 原值传递，从不自增——所以 `failures >= MAX_CONSECUTIVE_FAILURES` 恒为
+    // false，整个分支一次都没执行过，`SKIP_TURNS_BEFORE_RETRY = 10` 是死常量，
+    // 用户可见的「…回想中（连续 N 次提取失败，已跳过 M）」也从未打印过。
+    //
+    // 为什么删掉而不是接上：重试职责由队列唯一承担
+    // （`crates/dio_bg_queue/src/recovery.rs`：500ms → 2^n → 上限 300s，±25%
+    // jitter）。在这里再加一套失败策略等于让两个策略互相竞争。
+    //
+    // ⚠ 若将来要恢复这个保护机制：先在生产环境确认「提取连续失败」的实际现象
+    // 究竟是什么——频率？是否与模型/配额相关？跳过 10 轮是否真能缓解？那个问题
+    // 需要真实流量才能回答，答案属于这几行注释，不要靠猜。
 
     // ⭐ Phase 4: Background job queue for state_llm + write_llm (SQLite-backed, FIFO, retry).
     //
@@ -1485,13 +1559,48 @@ where
         &resolved.session,
         settings.divergence_config(),
     );
+
+    // ⭐ feat/worldview slice 4: the role-world round counter.
+    //
+    // Restored from the store rather than starting at zero, for the same
+    // reason the divergence watcher is: a streak that began before the last
+    // restart is still counting after it. Starting fresh would push every
+    // character's first reading one restart later, every time.
+    use dio_lorebook::roleworld::RoleWorldStore as _;
+    // ⭐ The counter store trait, re-exported through the counter module. Named
+    // here because the loop below calls two of its methods and a missing import
+    // would read as "this store has no such method" rather than "this scope
+    // cannot see it".
+    use crate::role_world_counter::Interval as RoleWorldInterval;
+    use crate::role_world_counter::RoleWorldCounterStore as _;
+    use crate::role_world_inject;
+    let mut role_world_counter = crate::role_world_counter::RoleWorldCounter::default();
+    for (id, _, _, _) in &characters {
+        if let Ok(Some(n)) = repo.load_role_world_count(&resolved.session, id) {
+            role_world_counter.restore(id, n);
+        }
+    }
+    // Who spoke this round, for the counter to advance. Separate from
+    // `round_speakers` because that one is drained by the cold-start block
+    // below and cannot be read twice.
+    let mut role_world_speakers: Vec<CharacterId> = Vec::new();
     if writer.is_some() || state_llm.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
-            let queue_config = dio_bg_queue::QueueConfig {
+            // ⭐ The backoff is overridable so a test can exercise the retry
+            // path without waiting out the real five minutes. `None` everywhere
+            // in production leaves the queue's own default, which is the number
+            // that protects a rate-limited provider.
+            let mut queue_config = dio_bg_queue::QueueConfig {
                 db_path: path.clone(),
                 ..Default::default()
             };
+            if let Some(base) = settings.queue_retry_base_delay {
+                queue_config.base_delay = base;
+            }
+            if let Some(max) = settings.queue_retry_max_backoff {
+                queue_config.max_backoff = max;
+            }
             bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
             // The runner owns the state LLM from here on (BUG-3: state jobs
             // must be consumed in-process, not by an external binary).
@@ -1505,6 +1614,18 @@ where
                 // costs a clone of a map of parsed cards.
                 Some(library.clone()),
                 std::time::Duration::from_millis(100),
+                // ⭐ The one place the lanes learn their backoff. The runner used
+                // to build each of its three queue handles from the default
+                // config, so the overrides wired into `chat.rs` above reached
+                // nothing that retries — see the note on the parameter.
+                crate::bg_jobs::QueueBackoff {
+                    base_delay: settings
+                        .queue_retry_base_delay
+                        .unwrap_or(dio_bg_queue::QueueConfig::default().base_delay),
+                    max_backoff: settings
+                        .queue_retry_max_backoff
+                        .unwrap_or(dio_bg_queue::QueueConfig::default().max_backoff),
+                },
             ));
         }
     }
@@ -1888,6 +2009,274 @@ where
             continue;
         }
 
+        // ⭐ /as <character-id> <line> — a user-authored character turn.
+        //
+        // The user writes a character's line, no model involved. It counts: a
+        // character produced valid output, so the character owes a round and
+        // the exchange owes a user round. The author differs; the event does
+        // not. This is the manual half of what the model's half does — useful
+        // for pulling a character back from OOC, and for playing one directly.
+        //
+        // ⭐ The character id is REQUIRED even when one character is on stage.
+        // There is no "assume the only one" form: that guess has to stay
+        // correct as casts grow to two, three, more, and a guess that silently
+        // succeeds is worse than one that refuses. One form, always explicit.
+        //
+        // ⭐ It counts, and it counts through the same sites the model's reply
+        // does. A manual turn that reaches the store but not the counters reads
+        // perfectly and times nothing — that character would never form a
+        // reading, and nothing would throw.
+        // ⭐ /edit <text> — change the line nothing answered.
+        //
+        // ⭐ Only the unanswered line. Not `edit turn 3`: that reaches back past
+        // replies that already landed, and a transcript that can be rewritten is
+        // not evidence. This is "change what I said before the reply arrived".
+        //
+        // ⭐ The original row stays, marked as replaced. A memory's
+        // `source_excerpt` quotes it, and the window is the only thing that
+        // stops showing it — so the conversation changes without the record
+        // lying about what was typed.
+        if said.starts_with("/edit") {
+            let rest = said.strip_prefix("/edit").unwrap_or_default().trim();
+            if rest.is_empty() {
+                writeln!(out, "用法: /edit <改写后的内容>").map_err(io_failed)?;
+                writeln!(out, "只能改写最近一句没有收到回复的话。").map_err(io_failed)?;
+                continue;
+            }
+            let Some(previous) = crate::unanswered::current(&repo, &resolved.session) else {
+                writeln!(out, "没有待改写的话 —— 上一次发言已经收到回复。").map_err(io_failed)?;
+                continue;
+            };
+            // ⭐ Appending rather than rewriting: the new line is a new fact, and
+            // the old one becomes history the window no longer shows.
+            let replacement = NewTurn::new(
+                resolved.session.clone(),
+                args.user.clone(),
+                SourceType::UserMessage,
+                rest,
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+            let new_id = repo
+                .append_turn(replacement)
+                .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+            repo.supersede_turn(&previous, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot replace what you said: {e}")))?;
+            repo.remember_unanswered_user_turn(&resolved.session, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
+            recorded += 1;
+            writeln!(out, "已改写。").map_err(io_failed)?;
+            continue;
+        }
+
+        // ⭐ /retry [text] — send the unanswered line again.
+        //
+        // ⭐ ① and ③ are the same move: both name the unanswered line and put
+        // something in its place. With no argument the replacement is the line
+        // itself, which is why retrying reads in the window as one line and not
+        // as two — the first is marked replaced, and the window drops it.
+        if said == "/retry" || said.starts_with("/retry ") {
+            let Some(previous) = crate::unanswered::current(&repo, &resolved.session) else {
+                writeln!(out, "没有待重试的话 —— 上一次发言已经收到回复。").map_err(io_failed)?;
+                continue;
+            };
+            let body = said.strip_prefix("/retry").unwrap_or_default().trim();
+            let retry = NewTurn::new(
+                resolved.session.clone(),
+                args.user.clone(),
+                SourceType::UserMessage,
+                if body.is_empty() {
+                    repo.turn(&previous)
+                        .map_err(|e| AppError::Memory(format!("cannot read what you said: {e}")))?
+                        .body
+                } else {
+                    body.to_owned()
+                },
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?;
+            let new_id = repo
+                .append_turn(retry)
+                .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+            repo.supersede_turn(&previous, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot replace what you said: {e}")))?;
+            repo.remember_unanswered_user_turn(&resolved.session, &new_id)
+                .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
+            recorded += 1;
+            continue;
+        }
+
+        // ⭐ /lore <character-id> [@file | text] — put one character back on
+        // the world for exactly one turn.
+        //
+        // ⭐ The character id is REQUIRED, even with one character on stage.
+        // There is no "assume the only one" form: that guess has to stay right
+        // as a cast grows, and a guess that silently succeeds is worse than one
+        // that refuses. It also removes an ambiguity — `/lore @story.md` cannot
+        // mean "read this file", because the first argument is always a
+        // character and `@` only means a file in the second position.
+        //
+        // ⭐ One-shot. The flag is spent on read, so there is nothing to cancel
+        // and no `/delore` to write: a cancel command for a state that does not
+        // persist would suggest one does.
+        //
+        // ⭐ Not an utterance. It does not name a speaker, does not reach the
+        // director, and does not advance any counter — the same treatment
+        // `/status` gets.
+        if said == "/lore" || said.starts_with("/lore ") {
+            let rest = said.strip_prefix("/lore").unwrap_or_default().trim();
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let wanted = parts.next().unwrap_or_default().trim();
+            let given = parts.next().unwrap_or_default().trim();
+
+            if wanted.is_empty() {
+                writeln!(out, "用法: /lore <角色ID> [@文件 | 文本]").map_err(io_failed)?;
+                continue;
+            }
+            // `@` in the first position is a mistyped filename, not an actor.
+            // Saying so beats reporting "no such character: @story.md".
+            let Some((actor, card, _, _)) = characters
+                .iter()
+                .find(|(id, _, _, _)| id.as_str() == wanted)
+            else {
+                if wanted.starts_with('@') {
+                    writeln!(
+                        out,
+                        "第一个参数是角色ID，不是文件。\n读文件请写：/lore {id} {wanted}",
+                        id = characters
+                            .first()
+                            .map(|(id, ..)| id.as_str())
+                            .unwrap_or("<角色ID>"),
+                        wanted = wanted
+                    )
+                    .map_err(io_failed)?;
+                } else {
+                    writeln!(out, "没有这个角色：{wanted}").map_err(io_failed)?;
+                }
+                writeln!(out, "用法: /lore <角色ID> [@文件 | 文本]").map_err(io_failed)?;
+                continue;
+            };
+
+            // ⭐ `@` reads a file; anything else is the text itself. Deciding
+            // this on the `@` and not on the shape of the path means
+            // `/lore id /etc/passwd` injects that string as prose rather than
+            // handing the CLI a filename the user did not mean as one.
+            let payload: Option<String> = if given.is_empty() {
+                None
+            } else if let Some(path) = given.strip_prefix('@') {
+                match std::fs::read_to_string(path.trim()) {
+                    Ok(text) if !text.trim().is_empty() => Some(text),
+                    Ok(_) => {
+                        writeln!(out, "文件是空的：{path}").map_err(io_failed)?;
+                        continue;
+                    }
+                    Err(e) => {
+                        writeln!(out, "读不到文件 {path}：{e}").map_err(io_failed)?;
+                        continue;
+                    }
+                }
+            } else {
+                Some(given.to_owned())
+            };
+
+            // ⭐ `Some("")` is refused above rather than stored: an empty
+            // injection produces the same prompt as none, and a flag that says
+            // "yes" while meaning "no" is worse than an absent one.
+            repo.arm_lore_replay(
+                &resolved.session,
+                actor.as_str(),
+                payload.as_deref(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            )
+            .map_err(|e| AppError::Turn(format!("无法设定重播：{e}")))?;
+
+            writeln!(
+                out,
+                "已设定：{} 下一轮会重新读{}。",
+                card.core.name,
+                match &payload {
+                    None => "设定集",
+                    Some(_) => "你给的内容",
+                }
+            )
+            .map_err(io_failed)?;
+            continue;
+        }
+
+        if said == "/as" || said.starts_with("/as ") {
+            // ⭐ trim BEFORE splitting: `splitn` does not skip leading
+            // whitespace, so `/as char_x line` yields an empty first part and
+            // every call looked malformed. Silent, and it looked like the
+            // feature refusing valid input rather than a parser bug.
+            let rest = said.strip_prefix("/as").unwrap_or_default().trim();
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let wanted = parts.next().unwrap_or_default().trim();
+            let line = parts.next().unwrap_or_default().trim();
+
+            // Always show usage on a malformed call — including the id that
+            // nobody is playing. Naming the characters on stage is what makes
+            // the next attempt correct.
+            if wanted.is_empty() || line.is_empty() {
+                writeln!(out, "用法: /as <角色ID> <台词>").map_err(io_failed)?;
+                continue;
+            }
+            let Some((actor, card, _, _)) = characters
+                .iter()
+                .find(|(id, _, _, _)| id.as_str() == wanted)
+            else {
+                writeln!(out, "没有这个角色：{wanted}").map_err(io_failed)?;
+                writeln!(out, "用法: /as <角色ID> <台词>").map_err(io_failed)?;
+                continue;
+            };
+
+            let character_turn = NewTurn::new(
+                resolved.session.clone(),
+                actor.clone(),
+                SourceType::CharacterMessage,
+                line,
+            )
+            .map_err(|e| AppError::Turn(format!("无法记录代演的台词: {e}")))?;
+            repo.append_turn(character_turn)
+                .map_err(|e| AppError::Memory(format!("无法记录代演的台词: {e}")))?;
+            recorded += 1;
+
+            // ⭐ The counters. Same two sites as a model-authored reply, and
+            // for the same reason: the line is on disk, so the character has
+            // lived a round.
+            // ⭐ `round_counted` lives inside the round loop further down,
+            // which this branch never enters — it handles the whole exchange
+            // and returns. So the lock is re-established here, at the only
+            // place a user-authored turn can be recorded: one `/as` is one
+            // exchange, and there is no second one to lock out.
+            user_turn_count += 1;
+            round_speakers.insert(actor.clone());
+            self_write_counter.observe_round(std::iter::once(actor.clone()));
+
+            // ⭐ And the counter is advanced **and persisted here**, not by the
+            // block after the round loop. This branch `continue`s past that
+            // block, and `role_world_speakers` is drained there — so pushing to
+            // it and moving on leaves the count at zero while the store holds a
+            // turn. That reads correctly and times nothing: the character never
+            // reaches a reading, and nothing throws.
+            //
+            // Same rule as below: a count that could not be saved is retried
+            // next round rather than ending the conversation.
+            role_world_counter.observe(actor);
+            if let Err(e) = repo.store_role_world_count(
+                &resolved.session,
+                actor,
+                role_world_counter.count(actor),
+            ) {
+                eprintln!("⚠ 无法持久化 {actor} 的世界观轮次计数: {e}");
+            }
+            kernel
+                .record_turn_for(actor)
+                .map_err(|e| AppError::Turn(format!("无法推进会话时钟: {e}")))?;
+            writeln!(out, "（由你代演）[{}] {}", card.core.name, line).map_err(io_failed)?;
+            continue;
+        }
+
         if said.is_empty() {
             continue;
         }
@@ -2010,6 +2399,32 @@ where
                     crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
                         writeln!(out, "…长期评估失败（将重试）: {error}").map_err(io_failed)?;
                     }
+                    // ⭐ A role-world settled. Reported rather than silent
+                    // because it changes what every later turn is rendered with:
+                    // a character who has just formed a position will speak
+                    // differently from one who has not, and the user would
+                    // otherwise see that shift with no explanation.
+                    crate::bg_jobs::BgJobOutcome::RoleWorldSettled {
+                        character, outcome, ..
+                    } => match *outcome {
+                        crate::role_world_prompt::RoleWorldOutcome::Stored { version } => {
+                            writeln!(
+                                out,
+                                "…{character} 重新理解了这个世界的运转方式（第 {version} 版）"
+                            )
+                            .map_err(io_failed)?;
+                        }
+                        // A decline prints nothing. The character formed no view
+                        // and nothing changed, so there is no event to report —
+                        // same treatment `Extracted::NotDue` gets.
+                        crate::role_world_prompt::RoleWorldOutcome::Declined => {}
+                    },
+                    crate::bg_jobs::BgJobOutcome::RoleWorldTrouble {
+                        character, error, ..
+                    } => {
+                        writeln!(out, "…{character} 的世界理解生成失败（将重试）: {error}")
+                            .map_err(io_failed)?;
+                    }
                 }
             }
         }
@@ -2025,6 +2440,37 @@ where
             )
             .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?,
         );
+
+        // ⭐ The user's line is written here, before the model is called, not
+        // after it answers.
+        //
+        // It used to be written after, so a turn the model answered with
+        // nothing — HTTP 200, no text, which a refusal or an empty completion
+        // both look like — dropped the line as well. The Goose cross-process run
+        // lost two of seventy-five rounds exactly that way: the input was in the
+        // dump, so the product had it, and no UserMessage row existed, so it was
+        // gone before the store.
+        //
+        // Writing first does not charge a round. Rounds are counted below, from
+        // the characters who actually produced output; a stored line with no
+        // answer beside it is a fact about what was said, not an exchange.
+        //
+        // ⭐ `recorded` counts rows, not exchanges — it is what the user is
+        // told on exit ("2 turns recorded"), so it moves with the write. Whether
+        // the turn *counts* as a round is decided elsewhere, from the characters
+        // who produced output; conflating the two would report a failed round as
+        // a successful one.
+        let said_turn_id = repo
+            .append_turn(user_turn.take().expect("just built"))
+            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+        recorded += 1;
+        // ⭐ Named as the unanswered line until a character answers. `/retry`
+        // and `/edit` act on this, which is why it is recorded here rather than
+        // derived: the user looking at a failed turn is looking at *this* one,
+        // and a rule that guessed which line they meant would guess wrong the
+        // moment they said something else.
+        crate::unanswered::mark(&mut repo, &resolved.session, &said_turn_id)
+            .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
 
         // ⭐ Mentions that name nobody on stage are dropped here, so an
         // unresolvable `@` cannot force a bypass that leads nowhere.
@@ -2055,7 +2501,9 @@ where
             } else if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay)
                 director.decide_responder(&current_mentions, &known, &mut rng)
-            } else if !director.should_continue(&mut rng) && !force_next_selection {
+            } else if (!force_next_selection && !director.should_continue(&mut rng))
+                || !director.within_hard_cap()
+            {
                 // Decay says stop → hand the mic back to the user
                 None
             } else if let Some(llm) = director_llm
@@ -2186,7 +2634,7 @@ where
                 .map(|(_, c, _, _)| c.clone())
                 .unwrap_or_else(|| characters[0].1.clone());
 
-            director.record_speaker(&target_character);
+            director.advance_round_robin();
 
             let history = windowed_history(&repo, &resolved.session, window)
                 .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
@@ -2234,7 +2682,95 @@ where
                 history
             };
 
-            let inputs = turn_inputs(&card, said, &history)?;
+            // ⭐ The window the model is shown must not contain the line this
+            // turn is answering.
+            //
+            // ⭐ The user's words are written before the model is called, so a
+            // turn that never completes still leaves a record — and the window
+            // read from the store therefore includes them. Without removing
+            // that line here it reaches the prompt twice: once as
+            // `conversation.recent_context` and again as
+            // `user.current_user_input`, and the second copy is the one the
+            // module contract says "is not marked as the thing being answered".
+            //
+            // ⭐ Built after the summary merge so it carries it. A summary of
+            // what came before the window is part of what the model is told,
+            // and dropping it here would have quietly capped the window at
+            // `max_turns` turns of the most recent conversation while the
+            // compressed remainder went unread.
+            //
+            // ⭐ By position, not by text: the window is read newest-last, a
+            // user line is written newest, and the perspective filter above
+            // passes user turns through untouched — so the last turn is the one
+            // just persisted. Matching on the body instead would drop an
+            // earlier identical line, which is exactly what `/retry` produces.
+            let past: WindowedHistory = WindowedHistory {
+                turns: history.turns[..history.turns.len().saturating_sub(1)].to_vec(),
+                ..history.clone()
+            };
+
+            let mut inputs = turn_inputs(&card, said, &past)?;
+            // ⭐ The world's rules, on the first turn of the session and never
+            // again. After this the sliding window carries them out on its own,
+            // so nothing here — or anywhere else — has to keep them pinned.
+            //
+            // ⭐ Read *before* the injection, and every turn. The flag is
+            // consumed on read, so a turn that returns early below still spends
+            // it rather than leaving it armed for a turn that already said its
+            // line.
+            //
+            // ⭐ Keyed by the character about to answer, so `/lore <id>` puts
+            // one character back on the world instead of making the whole cast
+            // re-read it. Falls back to the session-wide row inside the store,
+            // which is what the world page's button arms.
+            //
+            // Three states, and `Some(None)` is not `Some(Some(""))`:
+            // nothing armed, armed with the lorebook, armed with text.
+            let lore_replay = repo
+                .take_lore_replay(&resolved.session, target_character.as_str())
+                .unwrap_or_else(|e| {
+                    eprintln!("⚠ 读取设定重播标记失败：{e}");
+                    None
+                });
+            // ⭐ The world is told to the model once, on the opening turn, and
+            // after that it is left to the sliding window.
+            //
+            // ⭐ The window read above is the store, and the store now holds the
+            // line this turn is about to answer: the user's words are written
+            // before the model is called, so that a turn the model never
+            // completes still leaves a record. That makes a one-turn conversation
+            // indistinguishable from a one-turn history, and asking "is the
+            // window empty" here would answer "no" on the opening turn and stop
+            // the world being sent at all.
+            //
+            // ⭐ So the line in flight is removed before the question is asked.
+            // By position, not by text: the window is read newest-last, a user
+            // line is written newest, and the perspective filter above passes
+            // user turns through untouched — so the last turn is the one just
+            // persisted. Matching on the body instead would drop an earlier
+            // identical line, which is the very thing `--retry` produces.
+            crate::lorebook_inject::inject_lorebook_for(
+                &mut inputs,
+                &past,
+                &path,
+                // ⭐ Passed through whole. `map(...unwrap_or_default())` would
+                // turn `Some(None)` and `Some(Some(""))` into the same value,
+                // which is the collapse the store's return type exists to
+                // prevent — replay the world and inject nothing are not the
+                // same prompt.
+                lore_replay.clone(),
+            );
+            // ⭐ `is_some()` on a clone rather than the moved value: the flag
+            // has to stay readable after being handed to the injector, because
+            // "injected" and "the user was told" are the same fact and one of
+            // them would otherwise be a second lookup that can disagree.
+            let lore_was_armed = lore_replay.is_some();
+            if lore_was_armed {
+                // Not a debug line. A replay the user cannot see is a world
+                // appearing and vanishing with no explanation, and the next
+                // thing they would do is assume the command did nothing.
+                writeln!(out, ">> 设定已重新注入本轮。").map_err(io_failed)?;
+            }
 
             let memory_scope =
                 CharacterMemoryScope::new(resolved.session.clone(), target_character.clone());
@@ -2256,6 +2792,21 @@ where
             let retrieval_query =
                 RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
 
+            // ⭐ feat/worldview slice 5: read the character's current reading once
+            // per turn, before the render, and hand it to whichever branch runs.
+            //
+            // Read here rather than inside each branch because the three branches
+            // below must not be able to disagree — a turn that got a reading
+            // because the embedding backend happened to be unavailable would make
+            // the character's opinion depend on the host's configuration.
+            //
+            // A read failure yields `None` and a line on the terminal, and the
+            // turn continues. The alternative is ending a conversation because a
+            // supplementary opinion could not be loaded, which is a bad trade for
+            // a few hundred characters of context.
+            let role_world =
+                role_world_inject::current_reading(&repo, &resolved.session, &target_character);
+
             let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
             let mut render = match embedding {
                 Ok(e5) => {
@@ -2269,6 +2820,7 @@ where
                             &target_character,
                             &card,
                             inputs.clone(),
+                            role_world.clone(),
                         );
                     match alpha_outcome {
                         Ok(outcome) => {
@@ -2280,12 +2832,13 @@ where
                         }
                         Err(e) => {
                             writeln!(out, "!! 记忆召回失败：{e}").map_err(io_failed)?;
-                            dio_core::turn_render::render_binding_with_memory_candidates(
+                            dio_core::turn_render::render_binding_with_memory_and_role_world(
                                 &kernel,
                                 &target_character,
                                 &card,
                                 inputs,
                                 Vec::new(),
+                                role_world.clone(),
                             )
                             .map_err(|e| AppError::Turn(e.to_string()))?
                         }
@@ -2301,6 +2854,7 @@ where
                         &target_character,
                         &card,
                         inputs,
+                        role_world.clone(),
                     )
                     .map_err(|e| AppError::Turn(e.to_string()))?;
                     outcome.render
@@ -2358,8 +2912,59 @@ where
             // ⭐ 工具注入 — 始终启用（单角色也是多角色的特例）。
             // 早期设计限制 characters.len() > 1 才注入工具，
             // 现在单角色走 run_chat_multi_char(vec![one])，应统一行为。
+            // ⭐ How many user turns this session has already had. This is the
+            // same unit the divergence counter and the self-write backstop both
+            // use — one user turn, however many characters answered it — so the
+            // role-anchor gate and those two agree on what "turn 50" is without
+            // any of them being rescaled to character replies.
+            // ⭐ Counted from the transcript rather than kept in a counter of
+            // our own, so it survives a restart and cannot drift from the
+            // record. `u32::MAX` as the limit rather than a real number: this
+            // reads the whole session, and a session that overflowed a u32
+            // would have to be one where the gate was already satisfied long
+            // ago. Only user turns count — a turn where three characters all
+            // answered is still one turn, which is the same unit the divergence
+            // counter and the self-write backstop use.
+            // ⭐ Read at most `unlock_at + 1` turns, not the whole session. The
+            // count only has to distinguish "before the gate" from "at or after
+            // it", so anything past that is a number nobody looks at — and
+            // reading a 700-turn transcript on every tool-loop iteration is a
+            // cost that grows with the story for no gain. `+ 1` is what makes
+            // the comparison exact: a session with `unlock_at` user turns
+            // already has the tool, and that case is distinguished from one
+            // turn short of it.
+            let user_turns_so_far = {
+                // Zero means the gate is off and the count is unused.
+                let cap = settings.role_anchor_unlock_turn.saturating_add(1);
+                let mut seen = 0_u32;
+                if cap > 0 {
+                    if let Ok(turns) = repo.recent_turns(
+                        &resolved.session,
+                        // A user turn plus its replies, generously.
+                        cap as usize * 8 + 64,
+                    ) {
+                        for turn in &turns {
+                            if turn.kind == dio_core::memory::SourceType::UserMessage {
+                                seen += 1;
+                                if seen >= cap {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                seen
+            };
+
             let tools_section = Some(crate::tool_call::render_tools_section(
-                &crate::chat_tools::chat_tool_specs(),
+                &crate::chat_tools::chat_tool_specs(
+                    // ⭐ The turn this reply belongs to. `user_turns_so_far`
+                    // counts what is already on disk, and this reply's user turn
+                    // is persisted before the model is called, so it is already
+                    // included — adding one would skip the tool's first turn.
+                    user_turns_so_far,
+                    settings.role_anchor_unlock_turn,
+                ),
             ));
 
             // ⭐ Self-owned state actions. The chat LLM may change its own
@@ -2385,6 +2990,11 @@ where
             // talkative now" and "and I have changed what I want" in the same
             // reply, and a single slot would silently drop the second.
             let mut deferred_evolved: Vec<crate::chat_tools::EvolvedAction> = Vec::new();
+            // ⭐ Which fields this round's characters wrote themselves, recorded
+            // as they are taken below and read by the divergence sweep further
+            // down. A field somebody wrote has been attended to, so its
+            // unattended-drift streak restarts from zero instead of counting the
+            // write as one more round of drift.
             // ⭐ M1: the character's own memory write. Deferred like the rest,
             // and the reason is stronger than the rest: a memory outlives the
             // process, so one recorded against a reply that is thrown away is a
@@ -2395,6 +3005,15 @@ where
                 let mut iterations = 0usize;
                 let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
                 let mut final_reply: Option<dio_llm::ChatReply> = None;
+
+                // ⭐ Two flags for one problem: a model that spends the whole
+                // tool budget without ever speaking.
+                //
+                // `forced_speech` is the second chance. `forced_silence` records
+                // that the second chance was also taken and also produced nothing,
+                // which is what the writer needs in order to say so on screen.
+                let mut forced_speech = false;
+                let mut forced_silence = false;
                 // ⭐ The standard protocol's bookkeeping, carried across
                 // iterations of this one reply. A provider correlates a result
                 // with its call by `tool_call_id`, so the assistant turn that
@@ -2418,15 +3037,42 @@ where
                     } else {
                         render.rendered.clone()
                     };
+                    // ⭐ The second chance's instruction. Outside the tools
+                    // branch on purpose: a cast with no tools cannot spend a
+                    // budget on them, so this only ever fires where tools exist,
+                    // but putting it inside meant the shape of the fix depended
+                    // on a branch it does not belong to.
+                    let rendered = if forced_speech {
+                        let mut segments = rendered.segments.clone();
+                        segments.push(dio_core::render::RenderedSegment {
+                            label: "director.must_speak".into(),
+                            text: MUST_SPEAK_NOW.to_owned(),
+                            speaker: None,
+                        });
+                        dio_core::render::RenderedInput { segments }
+                    } else {
+                        rendered
+                    };
                     // ⭐ The tools ride as data on every iteration. Whether the
                     // provider can serve them is the backend's problem to
                     // discover and remember, not this loop's to guess; the text
                     // section above stays either way, so a provider that turns
                     // out not to support the field degrades to exactly the
                     // behaviour it has today instead of losing its tools.
-                    let request = ChatRequest::new(&rendered)
-                        .with_tools(crate::chat_tools::chat_tool_definitions())
-                        .with_tool_exchange(wire_calls.clone(), wire_results.clone());
+                    // ⭐ The second chance is offered with **no tools**. It asks
+                    // for a line, and handing over the tool list is how the
+                    // model spends another three iterations without speaking —
+                    // which is the exact thing being recovered from, and it makes
+                    // a runaway model cost more turns than the budget allows
+                    // rather than fewer.
+                    let request = if forced_speech {
+                        ChatRequest::new(&rendered)
+                            .with_tool_exchange(wire_calls.clone(), wire_results.clone())
+                    } else {
+                        ChatRequest::new(&rendered)
+                            .with_tools(crate::chat_tools::chat_tool_definitions())
+                            .with_tool_exchange(wire_calls.clone(), wire_results.clone())
+                    };
 
                     // ⭐ Dump each iteration's actual prompt (base + tool
                     // results + tools section), so --dump-chat observes the
@@ -2526,6 +3172,39 @@ where
                         // model that fails to reply: this round has no reply in
                         // it, so the loop waits for the next thing to say.
                         if cleaned.trim().is_empty() {
+                            // ⭐ The budget ran out on tool calls and the model
+                            // said nothing. Asking once more is not a retry of a
+                            // failure — it is the request "this round's text is
+                            // what you are for" being made enforceable, because
+                            // the loop's own instruction to answer is not.
+                            //
+                            // `final_reply = None` here would end the round with
+                            // no line in it: the user pressed enter, three model
+                            // calls ran, and the screen showed nothing at all.
+                            // That is not a degraded answer, it is a missing one,
+                            // and a user watching their own conversation go
+                            // silent cannot tell it from a crash.
+                            if !forced_speech && iterations < crate::tool_call::MAX_TOOL_ITERATIONS
+                            {
+                                // ⚠ Asked through the prompt, not as a tool
+                                // result: a tool result must carry the id of a
+                                // call the model made, and there is no call to
+                                // answer here. Inventing one would put a message
+                                // in the wire history about a tool nobody called.
+                                //
+                                // ⭐ The bound matters. Without it the second
+                                // chance is a fourth iteration, and a model that
+                                // never stops calling tools costs a turn more
+                                // than the budget allows — the runaway this
+                                // loop is capped against.
+                                forced_speech = true;
+                                continue;
+                            }
+                            // ⭐ Asked twice and still silent. The line is
+                            // written below rather than left off the screen, but
+                            // this is a failure, not a turn — see
+                            // `forced_silence` at the writer.
+                            forced_silence = true;
                             final_reply = None;
                         } else {
                             final_reply = Some(dio_llm::ChatReply::new(cleaned));
@@ -2545,6 +3224,11 @@ where
                         kernel: &kernel,
                         repo: &repo,
                         current_seq,
+                        // ⭐ The live queue, so a tool that *submits* work can.
+                        // `None` when no queue opened, and the submit tool then
+                        // refuses in-character rather than reporting a success
+                        // that queued nothing.
+                        queue: bg_queue.as_mut(),
                     };
                     // ⭐ One place that records "this call was answered with
                     // this text", because there are six branches below that
@@ -2633,19 +3317,20 @@ where
                         // never `now`: becoming somebody else does not interrupt
                         // a sentence.
                         if ok {
-                            let parsed = [
-                                dio_core::scope::EvolvedField::Personality,
-                                dio_core::scope::EvolvedField::Principles,
-                                dio_core::scope::EvolvedField::LongTermGoals,
-                            ]
-                            .into_iter()
-                            .find_map(|field| {
-                                crate::chat_tools::parse_self_evolved_marker(
-                                    &result,
-                                    &target_character,
-                                    field,
-                                )
-                            });
+                            // ⭐ The roster, not a list typed out here: the
+                            // fourth field would otherwise be silently
+                            // unwritable, which is the dead counter again —
+                            // a field the model can be asked about and can
+                            // never answer.
+                            let parsed = dio_core::scope::EvolvedField::ROSTER
+                                .into_iter()
+                                .find_map(|field| {
+                                    crate::chat_tools::parse_self_evolved_marker(
+                                        &result,
+                                        &target_character,
+                                        field,
+                                    )
+                                });
                             if let Some(action) = parsed {
                                 let ack = match action.field {
                                     dio_core::scope::EvolvedField::Personality => {
@@ -2656,6 +3341,9 @@ where
                                     }
                                     dio_core::scope::EvolvedField::LongTermGoals => {
                                         "（你记下了自己现在的长期目标）"
+                                    }
+                                    dio_core::scope::EvolvedField::RoleAnchors => {
+                                        "（你记下了自己现在扮演的角色）"
                                     }
                                 };
                                 answer!(
@@ -2811,12 +3499,10 @@ where
                                 director.remove_character(&action.character);
                             }
                         }
-                        if let Some(ut) = user_turn.take() {
-                            repo.append_turn(ut).map_err(|e| {
-                                AppError::Memory(format!("cannot record what you said: {e}"))
-                            })?;
-                            recorded += 1;
-                        }
+                        // ⭐ No write here. The user's line is written once,
+                        // before the model is called; this branch used to be
+                        // where that happened, and leaving it would write it
+                        // twice for a round where `timing=now` fired.
                     }
                     if characters.len() == 1 {
                         break;
@@ -2827,6 +3513,33 @@ where
 
                 match final_reply {
                     Some(r) => r,
+                    None if forced_silence => {
+                        // ⭐ Asked twice, still nothing. The user pressed enter and
+                        // is watching a conversation go quiet — a silent turn is
+                        // indistinguishable from a crash, so it says something.
+                        //
+                        // It does not count as a round: nobody produced output,
+                        // and a line that exists only to say "nothing happened"
+                        // is not the character answering. It is not written to
+                        // the transcript either, for the same reason — otherwise
+                        // the next reading would find the character quoting her
+                        // own silence.
+                        // ⭐ No `record_interaction_for` here. The silence line
+                        // is the system reporting that the model produced no
+                        // text; the character did not speak, so nothing happened
+                        // to them and the counter must not move. A character
+                        // whose reading is built from rounds would otherwise
+                        // form a conclusion out of the machinery failing.
+
+                        writeln!(out, "{}", forced_silence_line(&card.core)).map_err(io_failed)?;
+                        // ⭐ `break`, not `continue`. This is the end of the user's
+                        // turn: asking again would read the next line as if the
+                        // user had meant to add to a sentence the character never
+                        // spoke. The model had its second chance already; going
+                        // back for a third would be the loop retrying something
+                        // the user did not ask it to retry.
+                        break;
+                    }
                     None => {
                         // ⭐ Single-char mode: don't retry, get new user input
                         if characters.len() == 1 {
@@ -2848,14 +3561,6 @@ where
                 writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
             }
 
-            // ⭐ BUGFIX-UserTurn: 首个角色回复后，先追加用户输入再追加角色回复
-            // 保证顺序：问题在回答之前；且失败时不写
-            if let Some(ut) = user_turn.take() {
-                repo.append_turn(ut)
-                    .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
-                recorded += 1;
-            }
-
             let character_turn = NewTurn::new(
                 resolved.session.clone(),
                 target_character.clone(),
@@ -2865,6 +3570,12 @@ where
             .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
             repo.append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            // ⭐ The reply is on disk — the character has actually spoken.
+            // This is the same criterion as `user_turn_count`: the two counters
+            // no longer diverge on failure paths. Placed outside the
+            // `round_counted` lock so multiple characters in one user turn
+            // each get counted.
+            director.record_speech(&target_character);
             kernel
                 .record_turn_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
@@ -2876,6 +3587,12 @@ where
                 .record_interaction_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance relation depth: {e}")))?;
             recorded += 1;
+            // ⭐ The line has been answered, so it is no longer the line a
+            // /retry or /edit would touch. Clearing here rather than only in the
+            // commands is what stops the marker naming a turn the conversation
+            // has already moved past.
+            crate::unanswered::clear(&mut repo, &resolved.session)
+                .map_err(|e| AppError::Memory(format!("cannot clear the retry marker: {e}")))?;
 
             // ⭐ timing=after_reply: the reply is accepted and on disk, so the
             // self-owned state change lands now. Applying it here (not before
@@ -2913,6 +3630,7 @@ where
                 match kernel.set_relationship(&action.owner, &action.target, action.summary.clone())
                 {
                     Ok(()) => {
+                        self_written_fields.push(DivergenceField::RelationshipState);
                         if let Err(e) = repo.save_relationship(
                             &resolved.session,
                             &action.owner,
@@ -2948,6 +3666,12 @@ where
             // invented. The three fields have three separate tools precisely so
             // that each has one writer; the save side has to keep that promise
             // or the separation is only true in memory.
+
+            self_written_fields.extend(
+                deferred_evolved
+                    .iter()
+                    .map(|a| DivergenceField::from_key(&a.field.as_key()).unwrap()),
+            );
             for action in std::mem::take(&mut deferred_evolved) {
                 let values = action.values.clone();
                 match kernel.set_evolved(&action.owner, action.field, values.clone()) {
@@ -3013,6 +3737,7 @@ where
             if let Some(action) = deferred_self_emotional.take() {
                 match kernel.set_emotional_state(&action.owner, action.emotional_state.clone()) {
                     Ok(()) => {
+                        self_written_fields.push(DivergenceField::EmotionalState);
                         if let Err(e) = repo.save_emotional_state(
                             &resolved.session,
                             &action.owner,
@@ -3035,6 +3760,13 @@ where
             // submits — reusing it would mean a character whose write trigger
             // fired mid-round silently stops counting rounds.
             round_speakers.insert(target_character.clone());
+            // ⭐ The role-world counter advances on the same condition, into
+            // its own set: `round_speakers` is drained by the cold-start block
+            // below, so reading it from the role-world block would find it
+            // empty.
+            if !role_world_speakers.contains(&target_character) {
+                role_world_speakers.push(target_character.clone());
+            }
 
             // ⭐ 首个角色完整回复后，轮次 +1 并锁死
             if !round_counted {
@@ -3076,20 +3808,7 @@ where
                         if !self_write_counter.is_due(character) {
                             continue;
                         }
-                        let scope_key =
-                            format!("{}:{}", resolved.session.as_str(), character.as_str());
-                        let (failures, skipped) =
-                            circuit_breaker.get(&scope_key).copied().unwrap_or((0, 0));
-
-                        if failures >= MAX_CONSECUTIVE_FAILURES && skipped < SKIP_TURNS_BEFORE_RETRY
-                        {
-                            circuit_breaker.insert(scope_key.clone(), (failures, skipped + 1));
-                            writeln!(
-                                out,
-                                "…回想中（连续 {failures} 次提取失败，已跳过 {skipped}）"
-                            )
-                            .map_err(io_failed)?;
-                        } else if let Some(ref mut queue) = bg_queue {
+                        if let Some(ref mut queue) = bg_queue {
                             // ⭐ Submit to background queue instead of spawning thread
                             let payload = serde_json::json!({
                                 "session_id": resolved.session.as_str(),
@@ -3098,8 +3817,29 @@ where
                                 "card": card.clone(),
                                 "dump_path": args.dump.clone(),
                             });
-                            let _ = queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None);
-                            writeln!(out, "…回想中").map_err(io_failed)?;
+                            // ⭐ 不丢弃返回值：提交失败必须让上层知道，
+                            // 否则计数器清零会在「根本没入队」的情况下发生
+                            // （后面的清零依赖这个 Ok 信号）。
+                            match queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None) {
+                                Ok(_) => {
+                                    // ⭐ 只有真正入队才清零。
+                                    //
+                                    // 旧代码把这个清零放在 `if let Some(writer)`
+                                    // 块之外无条件执行，于是「没配 write model」
+                                    // 「没有队列」「submit 失败」三条路径都会清掉
+                                    // 一整个 SELF_WRITE_ROUNDS 周期（默认 50 用户轮）
+                                    // ——角色以为回顾过了，实际什么都没发生。
+                                    //
+                                    // 同文件 role_world 在 submit 失败时明确不清
+                                    // 计数（"立场被抹掉且无法恢复更糟"），这里同规则。
+                                    self_write_counter.record_write(character);
+                                    writeln!(out, "…回想中").map_err(io_failed)?;
+                                }
+                                Err(e) => {
+                                    writeln!(out, "…回想失败（任务未入队：{e}）")
+                                        .map_err(io_failed)?;
+                                }
+                            }
                             // ⭐ Single-char mode: drain the queue synchronously so the result
                             // appears before the next user input (matches old behavior).
                             if characters.len() == 1 {
@@ -3205,15 +3945,18 @@ where
                 // Reset the trigger's own bookkeeping.
                 participating.clear();
                 write_triggered_this_turn = true;
-                // ⭐ M2: a scheduled backstop is a fresh start for the silence
-                // it was scheduled against. Resetting to zero rather than to
-                // just-under-the-threshold means the next backstop is a full
-                // threshold away — the same rule a self-write follows, and for
-                // the same reason: the question is "how long has this character
-                // gone unrecorded", and a pass has just recorded it.
-                for character in self_write_counter.due() {
-                    self_write_counter.record_write(&character);
-                }
+                // ⭐ 角色级清零已移入上面的 submit 成功分支。
+                //
+                // 旧代码在这里无条件遍历 due() 清零，位置在 `if let Some(writer)`
+                // 之外——于是没配 writer / 没有队列 / submit 失败三条路径都会白清
+                // 一整个 SELF_WRITE_ROUNDS 周期（默认 50 用户轮）：角色以为回顾过了，
+                // 实际什么都没发生。现在只有真正入队的角色才被记为「已回顾」。
+                //
+                // 同文件 role_world 在 submit 失败时明确不清计数（「立场被抹掉且无法恢复
+                // 更糟」），这里同规则。
+                //
+                // ⚠ submit 分支里的 record_write 会改动计数器，但本块不再读它，
+                // 所以没有副作用。
             }
 
             // ⭐ BUG-5 fix, still holding: the old "per-character write" block
@@ -3271,7 +4014,23 @@ where
                 let outcome: Option<Result<crate::bg_jobs::BgJobOutcome, _>> = if deferred {
                     None
                 } else {
-                    Some(runner.wait_for_job(&settlement_job, std::time::Duration::from_secs(300)))
+                    // ⭐ How long a round waits for its settlement inline.
+                    //
+                    // Five minutes is the right production number: the head of the
+                    // state lane is ordered, and the next round's state depends
+                    // on this one having landed, so returning early would let a
+                    // later state be applied before an earlier one. That is a
+                    // correctness constraint, not a tuning choice.
+                    //
+                    // It is also the whole cost of that constraint when the
+                    // settlement *cannot* land — a rate-limited provider means
+                    // every round waits out the full budget, and a test that
+                    // drives two failing rounds spends ten minutes proving it.
+                    // Hence the setting: production leaves it at five minutes,
+                    // and a test shortens it. The ordering guarantee is unaffected
+                    // either way — a shorter deadline defers the wait to the next
+                    // round, it does not skip the state.
+                    Some(runner.wait_for_job(&settlement_job, settings.state_settle_wait))
                 };
                 match outcome {
                     Some(Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. })) => {
@@ -3397,6 +4156,7 @@ where
                         &current,
                         &state,
                         &mut divergence_watcher,
+                        &self_written_fields,
                     ) {
                         Ok(submitted) => {
                             for request in submitted {
@@ -3412,6 +4172,123 @@ where
                             writeln!(out, "⚠ 偏离计数未能保存（本轮跳过）: {why}")
                                 .map_err(io_failed)?;
                         }
+                    }
+                }
+            }
+        }
+
+        // ⭐ feat/worldview slice 4: the scheduled half of the role-world
+        // trigger. The character calling `reconsider_the_world` is the other
+        // half; both land on the same queue.
+        //
+        // Placed beside the cold-start counter for the same structural reasons:
+        // after the round is over, per speaker, once each.
+        //
+        // ⭐ And the order matters — the counter is cleared **only** inside the
+        // `Ok` arm below, i.e. only after the queue confirms the submit. A
+        // failed submit leaves the count standing, so the next round tries
+        // again. That is the opposite of what `observe_divergence` does a few
+        // lines up, and the difference is deliberate: see `role_world_counter`.
+        if let Some(queue) = bg_queue.as_mut() {
+            for id in std::mem::take(&mut role_world_speakers) {
+                role_world_counter.observe(&id);
+
+                // ⭐ Persist the count **here**, every round, rather than when a
+                // reading is finally submitted.
+                //
+                // Writing it only at submit time made `FIRST_INTERVAL` unreachable
+                // across a restart: nineteen rounds wrote nothing, so a user who
+                // closed the app before the twentieth started again from zero —
+                // and nothing looked wrong until the one moment it mattered. The
+                // counter's own docs already claimed this count "must survive a
+                // restart", so the code was contradicting its own contract.
+                //
+                // Per round is the right granularity for a second reason: a count
+                // durable only once it has already decided something is not a
+                // count. If the process dies at nineteen, nineteen is what the
+                // next run has to start from.
+                //
+                // `entries()` filters to `count > 0`, so a character who has not
+                // spoken gets no row — this writes per speaking character, not
+                // per character in the cast.
+                //
+                // Failure is not propagated. A count that could not be saved this
+                // round is retried next round, and a read-only store must not stop
+                // the conversation from happening; the memory it costs is one
+                // threshold's worth of rounds, not the session.
+                if let Err(e) = repo.store_role_world_count(
+                    &resolved.session,
+                    &id,
+                    role_world_counter.count(&id),
+                ) {
+                    eprintln!("⚠ 无法持久化 {id} 的世界观轮次计数: {e}");
+                }
+                // Whether a reading exists decides the interval: 20 rounds to
+                // the first, 50 between later ones. Read per character, not
+                // once for the round — two characters at 19 and 41 rounds are
+                // in different intervals.
+                let interval = match repo.read_role_world(&resolved.session, &id) {
+                    Ok(Some(_)) => RoleWorldInterval::BetweenReadings,
+                    _ => RoleWorldInterval::BeforeFirst,
+                };
+                if !role_world_counter.is_due(&id, interval) {
+                    continue;
+                }
+
+                // The prompt is assembled here, once, and travels in the
+                // payload. Nothing below this point can change what was asked.
+                let card = characters
+                    .iter()
+                    .find(|(c, ..)| c == &id)
+                    .map(|(_, card, ..)| card);
+                let Some(prompt) =
+                    crate::role_world_tool::assemble_prompt(&repo, &resolved.session, &id, card)
+                else {
+                    writeln!(out, "…{id} 还没有可依据的世界规则，跳过这次理解更新")
+                        .map_err(io_failed)?;
+                    continue;
+                };
+
+                match crate::role_world_tool::submit_role_world(
+                    queue,
+                    resolved.session.as_str(),
+                    id.as_str(),
+                    &prompt,
+                    dio_lorebook::roleworld::RoleWorldSource::Periodic,
+                    recorded as i64,
+                ) {
+                    Ok(_) => {
+                        // ⭐ The only place the count is cleared, and the order
+                        // is load-bearing.
+                        //
+                        // Clear in memory, then persist **that**. Persisting the
+                        // pre-clear value would leave 20 in the store, so a
+                        // restart would restore a character who is immediately
+                        // due again and queue a second reading for a position
+                        // that already exists — a duplicate nobody can see.
+                        //
+                        // And on a persist failure the in-memory clear is undone,
+                        // so the next round tries again rather than the process
+                        // holding a cleared count that nothing else knows about.
+                        role_world_counter.clear_after_submit(&id);
+                        if let Err(e) = repo.store_role_world_count(
+                            &resolved.session,
+                            &id,
+                            role_world_counter.count(&id),
+                        ) {
+                            role_world_counter.restore(&id, interval.rounds());
+                            writeln!(out, "⚠ {id} 的世界理解计数未能保存（下一轮重试）: {e}")
+                                .map_err(io_failed)?;
+                        }
+                    }
+                    // ⚠ Deliberately *not* clearing, and deliberately not
+                    // failing the round. The next round will try again, and
+                    // until one lands the character keeps its current reading —
+                    // which is stale, but the alternative is a position erased
+                    // with nothing to restore it.
+                    Err(why) => {
+                        writeln!(out, "⚠ {id} 的世界理解未能提交（下一轮重试）: {why}")
+                            .map_err(io_failed)?;
                     }
                 }
             }
@@ -3535,6 +4412,31 @@ where
                         crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
                             writeln!(out, "…长期评估失败（将重试）（尾扫）: {error}")
                                 .map_err(io_failed)?;
+                        }
+                        // ⭐ Same wording as the mid-conversation arm, with the
+                        // tail-scan marker the others carry. A role-world that
+                        // landed while draining on exit is the *last* thing that
+                        // changed about the character, so the user leaving the
+                        // session should be the one who is told.
+                        crate::bg_jobs::BgJobOutcome::RoleWorldSettled {
+                            character,
+                            outcome,
+                            ..
+                        } => match **outcome {
+                            crate::role_world_prompt::RoleWorldOutcome::Stored { version } => {
+                                writeln!(out, "…{character} 重新理解了这个世界的运转方式（第 {version} 版）（尾扫）")
+                                    .map_err(io_failed)?;
+                            }
+                            crate::role_world_prompt::RoleWorldOutcome::Declined => {}
+                        },
+                        crate::bg_jobs::BgJobOutcome::RoleWorldTrouble {
+                            character, error, ..
+                        } => {
+                            writeln!(
+                                out,
+                                "…{character} 的世界理解生成失败（将重试）（尾扫）: {error}"
+                            )
+                            .map_err(io_failed)?;
                         }
                     },
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,

@@ -468,6 +468,12 @@ fn project_character_full(
         perception: None,
         character_memory_candidates: Vec::new(),
         cold_start_projection,
+        // ⭐ `None`, and deliberately: this projects a **card**, and a card
+        // carries no reading of the world. The reading is a runtime fact stored
+        // per (session, character) and set by whoever assembles the prompt — see
+        // `role_world_inject`. Defaulting it to something derived from the card
+        // would be the system inventing an opinion the character never formed.
+        role_world: None,
     };
 
     ProjectionOutput { scope, diagnostics }
@@ -498,6 +504,7 @@ mod tests {
             core_principles: vec!["never lies to a guest".to_string()],
             role_anchors: vec!["tea-house keeper".to_string()],
             long_term_goals: Vec::new(),
+            gender: crate::character_card::Gender::Unspecified,
         }
     }
 
@@ -510,6 +517,7 @@ mod tests {
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
+            gender: crate::character_card::Gender::Unspecified,
         }
     }
 

@@ -207,6 +207,16 @@ pub struct TurnRecord {
     /// same stamp, and so ordering never depends on a timestamp that may be
     /// absent by design.
     pub seq: u64,
+    /// ⭐ The turn that replaced this one, if any.
+    ///
+    /// Empty for every current turn — which is all of them unless `/retry` or
+    /// `/edit` acted on this one.
+    ///
+    /// ⭐ The row is not modified when this is set. A transcript that can be
+    /// rewritten is not evidence, and a memory's `source_excerpt` quotes these
+    /// bodies: the text first typed stays readable, it just stops being part of
+    /// what the conversation *is*. The window skips it; nothing else does.
+    pub superseded_by: String,
     /// The in-world instant, if one was supplied.
     pub created_at: Option<GameTime>,
 }
@@ -334,6 +344,7 @@ mod tests {
             attempt: None,
             seq: 1,
             created_at: None,
+            superseded_by: String::new(),
         };
         assert!(rec.is_from_user());
     }
@@ -348,6 +359,7 @@ mod tests {
             attempt: None,
             seq: 1,
             created_at: None,
+            superseded_by: String::new(),
         }
     }
 

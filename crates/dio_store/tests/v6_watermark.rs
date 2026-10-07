@@ -329,6 +329,11 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
         // second time, and the whole upgrade aborts. Any future stage added to
         // this list must be dropped here too.
         //
+        // ⚠ `lore_revisions` (v16, feat/worldview slice 1) is in this list for
+        // that same reason: it is the one table in this schema with no
+        // character column, and leaving it behind while stamping
+        // user_version = 5 makes the cumulative migration CREATE it twice.
+        //
         // ⚠ `divergence_counters` (v11, debt-2 phase 6) is in this list for
         // that exact reason. This list is the price of a cumulative migration
         // with unguarded `CREATE TABLE`, and it grows by one per stage: a v5
@@ -344,6 +349,9 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
              DROP TABLE IF EXISTS divergence_counters; \
              DROP TABLE IF EXISTS card_revisions; \
              DROP TABLE IF EXISTS extraction_watermarks; \
+             DROP TABLE IF EXISTS lore_revisions; \
+             DROP TABLE IF EXISTS role_worlds; \
+             DROP TABLE IF EXISTS lore_replay_flags; \
              PRAGMA user_version = 5;",
         )
         .unwrap();

@@ -414,6 +414,12 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
                 &args.character,
                 &card,
                 inputs,
+                // ⭐ No reading: this is the `recall` dump, not a speaking turn.
+                // Its job is to show what retrieval found, and putting a
+                // character's standing opinion into that output would make the
+                // dump a worse diagnostic — a reader could not tell a recalled
+                // memory from a standing claim.
+                None,
             )
             .map_err(|e| AppError::Turn(e.to_string()))?;
             let text = candidate_text(&outcome.render);
@@ -436,6 +442,8 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
                 &args.character,
                 &card,
                 inputs,
+                // ⭐ As above: a recall dump, not a speaking turn.
+                None,
             )
             .map_err(|e| AppError::Turn(e.to_string()))?;
             let text = candidate_text(&outcome.render);
