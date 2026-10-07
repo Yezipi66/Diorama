@@ -71,7 +71,7 @@ pub fn cold_start_runtime(facts: ColdStartFacts) -> ColdStartRuntime {
         }
         ColdStartFacts::OnLeaveInitialStateUnknown => ColdStartRuntime::OnLeaveInitialState(None),
         ColdStartFacts::CustomUnsupported => ColdStartRuntime::Custom,
-        // ⭐ debt-2 phase 1: a retired binding is reported as retired, and the
+        // debt-2 phase 1: a retired binding is reported as retired, and the
         // projection reads that rather than re-deriving the threshold. There is
         // no count to pass through and no mode to pair it with — the decision
         // was made when the round was counted, and it was stored.
@@ -272,7 +272,7 @@ pub fn render_binding_with_memory_candidates(
     render_binding_impl(kernel, character, card, inputs, candidates, None)
 }
 
-/// ⭐ feat/worldview slice 5: as
+/// feat/worldview slice 5: as
 /// [`render_binding_with_memory_candidates`], plus the character's current
 /// reading of the world.
 ///
@@ -353,7 +353,7 @@ fn render_binding_impl(
         diagnostics,
     } = crate::projection::project_character_state_only(card, &runtime, Some(&state));
     scope.character_memory_candidates = candidates;
-    // ⭐ Assigned, never appended to, so a second render with a reading cannot
+    // Assigned, never appended to, so a second render with a reading cannot
     // leave two behind — and a re-render within one turn (the tool loop does
     // this) carries one or none, decided entirely by what the caller read this
     // time. A blank is dropped rather than rendered: the store already refuses to
@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(got, ColdStartRuntime::Custom);
     }
 
-    /// ⭐ debt-2 phase 1. The mapping is what stops a retired cold start from
+    /// debt-2 phase 1. The mapping is what stops a retired cold start from
     /// being rebuilt at read time, so it is pinned at the seam: a `Retired` fact
     /// carries no mode and no count, because there is nothing left for an
     /// evaluator to derive the decision from.

@@ -35,7 +35,7 @@
 //!   and what is stored belong to `dio_core::memory::extraction` and the
 //!   repository, where the watermark makes them a single transaction.
 //!
-//! ⚠ **Changed in prompt version 2.** Body authoring used to be listed here as
+//! **Changed in prompt version 2.** Body authoring used to be listed here as
 //! out of scope, and for [`WriteModel::judge`] it still is — that call never
 //! touches the text it is given. But an extractor that reads a conversation has
 //! nothing to judge *until* something is written, so the writing conventions

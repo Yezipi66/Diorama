@@ -18,7 +18,7 @@
 //! contention problem that does not exist yet, and each one adds a way for a
 //! request to disappear.
 //!
-//! ⚠ More importantly, this is the *wrong layer* to solve throughput at. If the
+//! More importantly, this is the *wrong layer* to solve throughput at. If the
 //! user out-types the memory writer, the fix is to decide whether a turn is worth
 //! recording **before** paying for a model call — not to run more model calls.
 //! This module is a backstop that keeps one role from harming another; it is not
@@ -38,7 +38,7 @@ use super::{HubError, Role};
 
 /// Per-role concurrency accounting.
 ///
-/// ⭐ `Clone` via `Arc<Mutex>` so `Hub` (and `Metered`) can be cloned for
+/// `Clone` via `Arc<Mutex>` so `Hub` (and `Metered`) can be cloned for
 /// background-thread use.
 #[derive(Debug)]
 pub struct Quota {

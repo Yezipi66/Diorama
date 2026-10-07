@@ -35,7 +35,7 @@
 //! being able to say so. One extra row costs a single utterance of I/O and turns
 //! that silence into [`WindowedHistory::more_before`].
 //!
-//! ⛔ Out of scope here: token counting, budget arithmetic, and the A2 §8
+//! Out of scope here: token counting, budget arithmetic, and the A2 §8
 //! degradation order. Those act on the *rendered* node list, after this window
 //! has already decided which turns exist at all.
 
@@ -57,10 +57,10 @@ pub const RECENT_CONTEXT_PRIORITY: Priority = Priority::Low;
 /// `conversation.recent_context`. See [`RECENT_CONTEXT_PRIORITY`].
 pub const RECENT_CONTEXT_COMPRESSIBILITY: Compressibility = Compressibility::Compressible;
 
-/// ⭐ How many extra rows [`ConversationWindow::fetch_limit`] reads to cover
+/// How many extra rows [`ConversationWindow::fetch_limit`] reads to cover
 /// turns that the window will drop.
 ///
-/// ⭐ Not a guess about how often `/retry` or `/edit` is used. A window that
+/// Not a guess about how often `/retry` or `/edit` is used. A window that
 /// silently shows four turns when it was asked for five is a bug that only
 /// appears on sessions where somebody edited a line, which is exactly the kind
 /// of bug that ships.
@@ -97,7 +97,7 @@ impl ConversationWindow {
     /// How many rows a caller must fetch for [`apply`](Self::apply) to be able
     /// to report [`WindowedHistory::more_before`] correctly.
     ///
-    /// ⚠ Fetching fewer than this silently under-reports `more_before`: the
+    /// Fetching fewer than this silently under-reports `more_before`: the
     /// window cannot see history that was never handed to it. Callers should
     /// pass this value straight to the store rather than picking their own
     /// limit, so that the store executes a bound the window chose instead of
@@ -105,7 +105,7 @@ impl ConversationWindow {
     /// the only truncation policy).
     #[must_use]
     pub const fn fetch_limit(self) -> usize {
-        // ⭐ Slack beyond the one row `more_before` needs.
+        // Slack beyond the one row `more_before` needs.
         //
         // `/retry` and `/edit` leave superseded rows in the store, and the
         // window drops them. Fetching only `max_turns + 1` would then show the
@@ -122,14 +122,14 @@ impl ConversationWindow {
     /// rather than swallowed.
     #[must_use]
     pub fn apply(self, fetched: &[TurnRecord]) -> WindowedHistory {
-        // ⭐ A replaced turn is not part of what the conversation is.
+        // A replaced turn is not part of what the conversation is.
         //
         // `/retry` and `/edit` keep the original row — a memory's source_excerpt
         // quotes it — and point it at its replacement. Skipping happens here,
         // where the window decides what the model is shown, so every reader that
         // wants the raw record still gets it.
         //
-        // ⭐ An *unanswered* turn is not skipped. The user said it; nothing came
+        // An *unanswered* turn is not skipped. The user said it; nothing came
         // back; saying something else afterwards does not un-say it. What the
         // user typed next is an addition, and the window shows both.
         let current: Vec<&TurnRecord> = fetched
@@ -168,7 +168,7 @@ pub struct WindowedHistory {
     pub turns: Vec<ConversationTurn>,
     /// Whether older turns existed beyond what the window kept.
     ///
-    /// ⚠ Only as truthful as the fetch: see
+    /// Only as truthful as the fetch: see
     /// [`ConversationWindow::fetch_limit`].
     pub more_before: bool,
     /// The seq of the first turn in the window (the oldest kept turn).
@@ -233,7 +233,7 @@ impl WindowedHistory {
 /// Works against any [`TranscriptStore`], so the in-memory oracle and the
 /// persistent store window identically.
 ///
-/// ⚠ This function does NOT generate the rolling summary — that requires a
+/// This function does NOT generate the rolling summary — that requires a
 /// model call and is the caller's responsibility. Use [`WindowedHistory::summary`]
 /// to attach one before passing to [`super::composer`].
 pub fn windowed_history<S>(
@@ -244,7 +244,7 @@ pub fn windowed_history<S>(
 where
     S: TranscriptStore + ?Sized,
 {
-    // ⭐ Over-fetched by `SUPERSEDED_SLACK`, not by `fetch_limit`.
+    // Over-fetched by `SUPERSEDED_SLACK`, not by `fetch_limit`.
     //
     // `fetch_limit`'s single extra row is the probe that distinguishes "window
     // full" from "window overflowing", and that distinction is the function's
@@ -256,12 +256,12 @@ where
     // back the window would quietly come up short. Reading more rows is free;
     // misreporting truncation is not.
     let fetched = store.recent_turns(session, window.fetch_limit() + SUPERSEDED_SLACK)?;
-    // ⭐ `apply` decides `more_before` on its own, and it decides it correctly:
+    // `apply` decides `more_before` on its own, and it decides it correctly:
     // it counts the turns that survived filtering, so the slack rows — which
     // are reads, not history — are already excluded. Nothing is discounted
     // afterwards.
     //
-    // ⭐ An earlier version overrode the flag with `fetched.len() >
+    // An earlier version overrode the flag with `fetched.len() >
     // fetch_limit()`, on the theory that the slack had to be taken back off.
     // It has not, and `fetch_limit()` is *already* `max_turns + 1` — the probe
     // row. So the override read exactly one row too many and inverted the
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_replaced_turn_does_not_make_the_window_look_short() {
-        // ⭐ The reason the fetch over-reads at all.
+        // The reason the fetch over-reads at all.
         //
         // A `/retry` replaces its line and the replacement does not reach the
         // prompt. Read exactly `fetch_limit` rows and the window comes up short
@@ -500,15 +500,15 @@ mod tests {
 
     #[test]
     fn truncation_is_reported_for_every_offset_past_the_window() {
-        // ⭐ The case that was wrong, and it was wrong for exactly one row.
+        // The case that was wrong, and it was wrong for exactly one row.
         //
-        // ⭐ An override read `fetched.len() > fetch_limit()`, and
+        // An override read `fetched.len() > fetch_limit()`, and
         // `fetch_limit()` is `max_turns + 1` already — the probe. So the
         // override needed *two* spare rows before it agreed with `apply`, and a
         // store holding `max_turns + 1` turns — the ordinary store, one line
         // past full — was reported as complete while a turn was dropped.
         //
-        // ⭐ Why nothing caught it: every other truncation test hands `apply` a
+        // Why nothing caught it: every other truncation test hands `apply` a
         // slice of exactly `fetch_limit()` rows, so the code that reads from a
         // store was never exercised at this boundary. These drive the same
         // arithmetic `windowed_history` drives, from the fetched length.
@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn the_fetch_reads_far_enough_back_to_fill_the_window_after_a_replacement() {
-        // ⭐ Why the slack exists, checked against the real number.
+        // Why the slack exists, checked against the real number.
         //
         // Without it, a `/retry` near the tail costs the window a turn: the
         // replaced row is fetched, filtered, and the window comes up short on a

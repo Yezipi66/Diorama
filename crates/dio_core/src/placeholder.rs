@@ -9,7 +9,7 @@
 //! {{char_00000003:陆迟}} 看到 {{char_00000002:苏晚}} 在 {{user_00000001:旅人}} 面前弹了一首歌。
 //! ```
 //!
-//! ⭐ **The id comes first, and that order is the design.** A Markdown link
+//! **The id comes first, and that order is the design.** A Markdown link
 //! (`[苏晚](char_00000002)`) would put the snapshot where a model reads first
 //! and the identity in a destination attribute; a renamed character would then
 //! go on being called by the old name, because the visible text is the part a
@@ -253,7 +253,7 @@ pub struct Placeholder {
     pub id: CharacterId,
     /// The display name written beside the id, empty for the legacy form.
     ///
-    /// ⭐ A **snapshot, not the truth**. It is what the text said when the text
+    /// A **snapshot, not the truth**. It is what the text said when the text
     /// was written, and a reader that prefers it over the cast is a reader that
     /// cannot follow a rename — the whole reason the id is there. It is kept
     /// only so a character who has since left the cast still reads as a name
@@ -263,12 +263,12 @@ pub struct Placeholder {
 
 /// Whether a word is trying to be an id, as opposed to a namespace.
 ///
-/// ⭐ A prefix test and not a parse, because a parse is exactly what already
+/// A prefix test and not a parse, because a parse is exactly what already
 /// failed by the time this is consulted. `char_0000002` and `char_abc` are both
 /// attempts; `char` and `user` are the legacy namespaces and must stay
 /// recognized as such, or every pre-existing memory stops parsing.
 fn looks_like_an_id(word: &str) -> bool {
-    // ⭐ With the trailing underscore, and this is the whole reason the function
+    // With the trailing underscore, and this is the whole reason the function
     // exists: `NS_CHAR` is `"char"` and the id prefix is `"char_"`, so a bare
     // `starts_with(NS_CHAR)` also matches the legacy namespace and would send
     // every old memory down the malformed-id path.
@@ -306,7 +306,7 @@ pub fn scan(text: &str) -> Result<Vec<Placeholder>, PlaceholderError> {
                     body: body.to_string(),
                 })?;
 
-        // ⭐ Two spellings share one scanner, and which one this is is decided by
+        // Two spellings share one scanner, and which one this is is decided by
         // whether the text left of the `:` is itself a valid id — not by looking
         // for a `char_` prefix. `{{char:char_00000002}}` and
         // `{{char_00000002:苏晚}}` both have a `:` and both are legal; the
@@ -321,7 +321,7 @@ pub fn scan(text: &str) -> Result<Vec<Placeholder>, PlaceholderError> {
                 (id, display.to_string())
             }
             Err(_) => {
-                // ⭐ A left side that *looks* like an id and does not parse is a
+                // A left side that *looks* like an id and does not parse is a
                 // malformed id, not an unknown namespace. `{{char_0000002:苏晚}}`
                 // is someone typing a seven-digit id, and being told the
                 // namespace `char_0000002` is unknown sends them looking for a
@@ -385,7 +385,7 @@ pub fn scan(text: &str) -> Result<Vec<Placeholder>, PlaceholderError> {
 /// idea what `{{char_00000002:苏晚}}` is, so searching for a character by name
 /// cannot match a body that never spells one.
 ///
-/// ⭐ The model does **not** read this. It reads [`expand_for_model`], which
+/// The model does **not** read this. It reads [`expand_for_model`], which
 /// keeps the id. This function is for readers that resolve nothing by id.
 pub fn expand<S>(text: &str, names: &S) -> Result<String, PlaceholderError>
 where
@@ -420,7 +420,7 @@ where
 
 /// Render `text` the way the **model** reads it: `{{char_00000002:苏晚}}`.
 ///
-/// ⭐ This is the one rendering the LLM sees, and the id comes first on
+/// This is the one rendering the LLM sees, and the id comes first on
 /// purpose. The name is the display layer — it is in the text so a reference
 /// reads as a person, and it is written next to the id rather than instead of
 /// it, so a rename is corrected by the cast at read time and two characters
@@ -459,12 +459,12 @@ where
 /// The name one placeholder reads as: the cast's answer first, then the name
 /// written beside the id, then the tombstone.
 ///
-/// ⭐ The order is the whole point. The cast wins so a rename propagates to
+/// The order is the whole point. The cast wins so a rename propagates to
 /// every body written before it; the written name is the second choice so a
 /// character who has since left the cast still reads as a person instead of as
 /// a stranger; the tombstone is last because it is the only one of the three
 /// that says nothing.
-/// ⭐ One lifetime for all three inputs, because the answer may borrow from
+/// One lifetime for all three inputs, because the answer may borrow from
 /// any of them: the cast's name, the name written in the text, or the
 /// tombstone. Giving the placeholder its own shorter lifetime is what the
 /// borrow checker asks for and what makes this impossible.
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(out, "{{char_00000002:苏晚}} 在东京住了三年。");
     }
 
-    /// ⭐ A rename must reach every body written before it. The name in the
+    /// A rename must reach every body written before it. The name in the
     /// text is a snapshot; the cast is the truth, and the cast wins.
     #[test]
     fn a_rename_corrects_a_stale_name_in_a_stored_body() {
@@ -752,7 +752,7 @@ mod tests {
         ));
     }
 
-    /// ⭐ A left side that tries to be an id and is not one is reported as a bad
+    /// A left side that tries to be an id and is not one is reported as a bad
     /// id. `char_abc` is someone typing a name where the number goes; being told
     /// the namespace is unknown would send them looking for a vocabulary problem
     /// they do not have.

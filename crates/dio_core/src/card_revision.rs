@@ -236,7 +236,7 @@ pub enum ApplyRefusal {
     ValueRejected {
         /// The field it named.
         field: String,
-        /// ⭐ Bilingual-ready: what is wrong with the value, in prose.
+        /// Bilingual-ready: what is wrong with the value, in prose.
         reason: String,
     },
     /// The head does not hold the value the claim says it holds.
@@ -348,7 +348,7 @@ impl std::error::Error for ApplyRefusal {}
 
 /// A consequence of an applied change that the person who made it should know.
 ///
-/// ⭐ Bilingual-ready. Not a refusal and not a log line: the change *happened*,
+/// Bilingual-ready. Not a refusal and not a log line: the change *happened*,
 /// and this is the honest report of what it costs. The reason this exists as a
 /// value rather than as "don't let them do that" is that the person editing a
 /// character in a UI is the character's author. They wrote this being. A rule
@@ -365,7 +365,7 @@ impl std::error::Error for ApplyRefusal {}
 pub struct ApplyWarning {
     /// The field the warning is about.
     pub field: String,
-    /// ⭐ Bilingual-ready: the consequence, in prose a person can act on.
+    /// Bilingual-ready: the consequence, in prose a person can act on.
     pub message: String,
 }
 

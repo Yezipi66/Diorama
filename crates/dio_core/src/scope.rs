@@ -565,7 +565,7 @@ impl CharacterState {
         self.core_identity = Some(card.core.core_identity.clone());
         self.personality = card.core.core_personality.clone();
         self.principles = card.core.core_principles.clone();
-        // ⭐ `role_anchors` used to be here, which made it a copy of the card
+        // `role_anchors` used to be here, which made it a copy of the card
         // and its divergence counter unable to fire. It is an
         // [`EvolvedField`] now: seeded once, then written by the state model.
         self.long_term_goals = card.core.long_term_goals.clone();
@@ -591,7 +591,7 @@ impl CharacterState {
         self.name = Some(card.core.name.clone());
         self.species = Some(card.core.species.clone());
         self.core_identity = Some(card.core.core_identity.clone());
-        // ⭐ `role_anchors` used to be here, which made it a copy of the card
+        // `role_anchors` used to be here, which made it a copy of the card
         // and its divergence counter unable to fire. It is an
         // [`EvolvedField`] now: seeded once, then written by the state model.
     }
@@ -783,7 +783,7 @@ pub struct CharacterScope {
     /// to `None`. See [`ColdStartProjection`].
     #[serde(default)]
     pub cold_start_projection: Option<ColdStartProjection>,
-    /// ⭐ feat/worldview slice 5: what this character has worked out about how
+    /// feat/worldview slice 5: what this character has worked out about how
     /// the world runs. Slot 75.
     ///
     /// A separate field rather than a column on `CharacterState`, and a separate

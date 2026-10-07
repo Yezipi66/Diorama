@@ -111,7 +111,7 @@ pub struct CharacterCore {
     /// and the error names a line and column in a file that is perfectly valid.
     #[serde(default)]
     pub long_term_goals: Vec<String>,
-    /// ⭐ Grammatical gender, for the rare places the system itself has to
+    /// Grammatical gender, for the rare places the system itself has to
     /// write about a character outside of dialogue.
     ///
     /// Declared rather than inferred. Inferring gender from a name or from
@@ -125,9 +125,9 @@ pub struct CharacterCore {
     pub gender: Gender,
 }
 
-/// ⭐ Grammatical gender of a character.
+/// Grammatical gender of a character.
 ///
-/// ⛔ Not identity, and not a claim about the author. It exists because
+/// Not identity, and not a claim about the author. It exists because
 /// Chinese third-person pronouns are grammatically required and the system
 /// writes at least one line about a character itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -138,7 +138,7 @@ pub enum Gender {
     Unspecified,
     Female,
     Male,
-    /// ⭐ Rendered as `TA` rather than guessed. A card that states this is
+    /// Rendered as `TA` rather than guessed. A card that states this is
     /// stating that no pronoun fits, which is different from not answering.
     Neutral,
 }
@@ -147,11 +147,11 @@ impl Gender {
     /// The third-person subject pronoun to use when the system writes *about*
     /// this character rather than as them.
     ///
-    /// ⭐ Only for system-authored lines. Dialogue the character speaks may use
+    /// Only for system-authored lines. Dialogue the character speaks may use
     /// whatever the character uses — that is their line, not ours.
-    /// ⭐ The wire form, matching the `lowercase` serde rename.
+    /// The wire form, matching the `lowercase` serde rename.
     ///
-    /// ⭐ Round-trips with [`Gender::parse`]. The card store addresses fields by
+    /// Round-trips with [`Gender::parse`]. The card store addresses fields by
     /// string, so a value that came out of `card_field_value` has to go back
     /// into `set_card_field_value` unchanged — anything else makes the second
     /// edit of a field fail for a reason that has nothing to do with the edit.
@@ -167,7 +167,7 @@ impl Gender {
 
     /// Read a gender from its wire form, case-insensitively.
     ///
-    /// ⭐ `None` for anything unrecognised, and the caller is expected to refuse
+    /// `None` for anything unrecognised, and the caller is expected to refuse
     /// rather than default. The difference between "this character is neutral"
     /// and "nobody answered this question" is the whole reason the enum has
     /// four arms, so collapsing a typo into `Unspecified` would quietly pick
