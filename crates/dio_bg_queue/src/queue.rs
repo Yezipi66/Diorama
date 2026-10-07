@@ -666,20 +666,37 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_old_done_jobs() {
+    fn cleanup_deletes_only_done_jobs_older_than_threshold() {
         let (mut q, _dir) = test_queue();
-        let id = q
+        let id1 = q
+            .submit(JobKind::WriteLlm, serde_json::json!({}), Some(3))
+            .unwrap();
+        let id2 = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), Some(3))
             .unwrap();
 
         q.fetch_next().unwrap();
-        q.mark_done(&id).unwrap();
+        q.mark_done(&id1).unwrap();
+        q.fetch_next().unwrap();
+        q.mark_done(&id2).unwrap();
 
-        // Cleanup jobs older than 0 seconds (immediate — but job was just updated, so won't be cleaned)
-        let cleaned = q.cleanup(Duration::from_secs(0)).unwrap();
-        assert_eq!(cleaned, 0); // Job was just updated, not older than 0 seconds
+        // Backdate job2 by 2 hours so it is unambiguously older than the 1-hour
+        // threshold. The previous version called Utc::now() in both mark_done and
+        // cleanup and failed whenever the two reads straddled a second boundary
+        // (~5% of runs); backdating keeps the comparison off the wall clock.
+        // The 1-hour threshold sits between the 2-hour-old job and the this-second
+        // job, leaving an hour of slack on each side.
+        q.conn
+            .execute(
+                "UPDATE background_jobs SET updated_at = updated_at - 7200 WHERE id = ?1",
+                rusqlite::params![id2],
+            )
+            .unwrap();
+
+        let cleaned = q.cleanup(Duration::from_secs(3600)).unwrap();
+        assert_eq!(cleaned, 1); // Only the backdated job is old enough
 
         let stats = q.stats().unwrap();
-        assert_eq!(stats.done, 1); // Still there
+        assert_eq!(stats.done, 1); // The recent job survives
     }
 }

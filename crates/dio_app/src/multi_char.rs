@@ -461,7 +461,13 @@ mod tests {
 
     #[test]
     fn hard_cap_forces_user_input() {
-        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        // Pin the cap explicitly rather than relying on the env-derived default:
+        // `DIORAMA_HARD_CAP` is process-global, and another test in this module
+        // sets and removes it. This test asserts the cap's *behaviour*, not its
+        // default value (that is `hard_cap_invalid_env_var_uses_default`'s job),
+        // so pinning makes the outcome independent of test interleaving.
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")])
+            .with_hard_cap(8);
         for _ in 0..10 {
             d.record_speaker(&cid("char_00000001"));
         }
