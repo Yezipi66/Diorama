@@ -17,7 +17,7 @@
 //! every following turn *and every memory written in it* somewhere the author
 //! cannot see. Starting a world is therefore an explicit act — `--new`.
 //!
-//! ⚠ A story with **no turns in it does not exist** as far as anything on disk
+//!  A story with **no turns in it does not exist** as far as anything on disk
 //! is concerned; the `turns` table is the only record that a session was ever
 //! spoken in. That is why `--new` mints an id inside this command rather than
 //! there being a separate "create a story" command: a command whose only job
@@ -37,7 +37,7 @@
 //!
 //! # Why nothing is recorded until the reply is in hand
 //!
-//! ⭐ This is a **reversal**. Until now the user's turn was appended before the
+//!  This is a **reversal**. Until now the user's turn was appended before the
 //! model was asked, on the reasoning that a failed generation should leave the
 //! transcript saying the true thing: they spoke, nothing answered. Twenty real
 //! turns against a provider showed what that actually produces — an *orphan*:
@@ -55,14 +55,14 @@
 //! before the model is called, because construction is validation and there is
 //! no point paying a provider for a body [`NewTurn`] will refuse.
 //!
-//! ⚠ The consequence to keep in view: a reply that arrives and then fails to
+//!  The consequence to keep in view: a reply that arrives and then fails to
 //! persist loses both halves rather than one. That is the trade taken
 //! knowingly — a store that cannot be written to is a broken session either
 //! way, whereas orphans were happening on every transient 429.
 //!
 //! # The ways out, and why only some of them can run code
 //!
-//! ⭐⭐ This is the constraint that decides what may live at the end of the
+//!  This is the constraint that decides what may live at the end of the
 //! loop, so it is written down here rather than rediscovered.
 //!
 //! | how it ends | what arrives | how much of this file runs |
@@ -76,7 +76,7 @@
 //! | `kill` | `SIGTERM`, same | **none** |
 //! | `kill -9`, or the power goes out | nothing, or `SIGKILL` | **none** |
 //!
-//! ⚠ Ctrl-C is on three rows because it means three different things depending
+//!  Ctrl-C is on three rows because it means three different things depending
 //! on who is holding the terminal and how many times it has been pressed.
 //! Inside `readline` the line editor sees the key and reports it. During the
 //! wait for a reply the kernel sees it, and [`crate::interrupt`] is what stands
@@ -86,7 +86,7 @@
 //!
 //! Four of the eight still run nothing at all, and the conclusion is unchanged:
 //!
-//! > ⛔ **Anything that is only done on the way out is skipped in half the ways
+//! >  **Anything that is only done on the way out is skipped in half the ways
 //! > out. A thing that is only correct if it runs there is not correct.**
 //!
 //! So the exit point exists ([`Leaving`]) and is deliberately a place to put
@@ -94,16 +94,16 @@
 //! correctness has to be somewhere both survivable and repeatable: at the
 //! **start** of the next session, which every one of them leads to.
 //!
-//! ⚠ The case against a handler was strong and is worth keeping, because it is
+//!  The case against a handler was strong and is worth keeping, because it is
 //! what the design had to answer rather than ignore: a handler that does slow
 //! work (asking a provider anything) makes Ctrl-C appear to hang, which teaches
 //! the user to press it twice — and the second press used to be the one that
 //! killed the process mid-write, so the clean exit would get rarer rather than
-//! commoner. ⭐ The answer is that the handler does no work at all. It sets a
+//! commoner.  The answer is that the handler does no work at all. It sets a
 //! flag and restores the default, so the second press still kills the process,
 //! and the clean exit is not competing with it. See [`crate::interrupt`].
 //!
-//! ⭐ What Ctrl-C at the prompt *does* mean was got wrong once and is worth
+//!  What Ctrl-C at the prompt *does* mean was got wrong once and is worth
 //! recording. It was first written as "abandon the line, never a way out",
 //! because that is what the Python shell, `psql` and `sqlite3` do. But those
 //! are shells, where the way out is a command you already know; the objection
@@ -181,7 +181,7 @@ const YES_ANSWERS: [&str; 2] = ["y", "yes"];
 
 /// Why the conversation loop stopped.
 ///
-/// ⭐ The loop used to leave through a bare `break`, twice, and a bare `break`
+///  The loop used to leave through a bare `break`, twice, and a bare `break`
 /// carries nothing: the code after the loop could not tell "the user typed
 /// `/quit`" from "the input ran out", and — the reason this type exists —
 /// anything that must happen *once, on the way out* had to be written at every
@@ -192,7 +192,7 @@ const YES_ANSWERS: [&str; 2] = ["y", "yes"];
 /// does not carry one of these. That is the whole of the change: no behaviour
 /// moves, and the next exit added cannot forget the exit work.
 ///
-/// ⚠ This describes only the *clean* ways out. A signal (SIGHUP, SIGTERM, or a
+///  This describes only the *clean* ways out. A signal (SIGHUP, SIGTERM, or a
 /// Ctrl-C pressed while a reply is in flight rather than at the prompt) runs
 /// none of this code, and neither does the power going out — which is why
 /// nothing that must be correct may live here. See the module header.
@@ -227,7 +227,7 @@ pub enum Spoken {
     Line(String),
     /// The user pressed Ctrl-C at a terminal.
     ///
-    /// ⭐ Reports the key, and decides nothing. What it means is the loop's
+    ///  Reports the key, and decides nothing. What it means is the loop's
     /// business — it asks — and the split matters: a line editor can
     /// see a keystroke but has no idea whether the session it belongs to is
     /// worth keeping. This arm said "the user abandoned the line, and this is
@@ -240,7 +240,7 @@ pub enum Spoken {
 
 /// Where the next thing the user says comes from.
 ///
-/// ⭐ Reading a line looks like it belongs to [`BufRead`], and for a pipe it
+///  Reading a line looks like it belongs to [`BufRead`], and for a pipe it
 /// does. For a terminal it does not: line editing means the reader must own the
 /// cursor, which means it must draw the prompt itself (it cannot place the
 /// cursor without knowing how wide the prompt is), and it must be able to report
@@ -318,12 +318,12 @@ pub const STUB_PROVIDER: &str = "stub";
 /// endpoints running the same weights. It is the one part of an endpoint that is
 /// safe to print: credentials live behind `Endpoint::expose_key`, which is
 /// crate-private to `dio_llm`, so no key can reach this string.
-/// ⭐ The second chance, as an instruction the model can obey.
+///  The second chance, as an instruction the model can obey.
 ///
 /// Says what is expected, not why the earlier rounds were dropped: a model told
 /// "you have already used your tool budget" starts apologising for the budget,
 /// and a model told why the turn was re-asked tends to repeat itself.
-/// ⭐ The line printed when a character was asked twice and said nothing.
+///  The line printed when a character was asked twice and said nothing.
 ///
 /// Deliberately outside the model's voice: it is the system telling the user
 /// what happened, not the character performing silence. A character who
@@ -331,7 +331,7 @@ pub const STUB_PROVIDER: &str = "stub";
 /// produced no text is a fact about the machinery, and dressing it as the
 /// former would let the story explain away a failure.
 ///
-/// ⭐ The pronoun comes from the card, never from the name. See [`Gender`].
+///  The pronoun comes from the card, never from the name. See [`Gender`].
 pub fn forced_silence_line(core: &dio_core::character_card::CharacterCore) -> String {
     format!("（{}沉思良久，没接上话）", core.gender.subject())
 }
@@ -384,14 +384,14 @@ pub struct ChatArgs {
     pub store: Option<String>,
     /// Where to append a readable record of every extraction, if anywhere.
     ///
-    /// ⭐ Off unless asked for. What it writes is a conversation in full,
+    ///  Off unless asked for. What it writes is a conversation in full,
     /// so a dump that appeared by default would be a second copy of the
     /// transcript in a place the user did not choose. See [`crate::dump`] for
     /// what it does and does not carry.
     pub dump: Option<String>,
     /// Where to append the full prompt sent to the chat model, if anywhere.
     ///
-    /// ⭐ Off unless asked for. This includes character card, memory candidates,
+    ///  Off unless asked for. This includes character card, memory candidates,
     /// conversation window, and the user's current input — everything the chat
     /// model sees. Useful for verifying memory injection and cold start expiry.
     pub dump_chat: Option<String>,
@@ -541,7 +541,7 @@ impl ChatArgs {
         let user =
             CharacterId::try_new(&user).map_err(|e| AppError::Usage(format!("--user: {e}")))?;
 
-        // ⭐ The namespace *is* the check. `is_user()` is what decides whether a
+        //  The namespace *is* the check. `is_user()` is what decides whether a
         // recorded turn comes back as `TurnSpeaker::User` or as a character
         // speaking, so a `char_` id passed here would not be rejected anywhere
         // downstream — it would silently make every sentence the human types
@@ -607,7 +607,7 @@ impl ChatArgs {
 /// [`cards::mint_character_id`] goes to considerable trouble to prevent, and it
 /// deserves the same answer.
 ///
-/// ⚠ Not safe against two processes minting at the same instant, because the
+///  Not safe against two processes minting at the same instant, because the
 /// read and the first write are not one transaction. Recorded rather than
 /// hidden: the CLI is one interactive session per person, and the honest fix is
 /// a session table, which is where this moves when a story has to carry its
@@ -692,7 +692,7 @@ pub fn means_yes(answer: &str) -> bool {
 ///
 /// `Some(_)` to leave, `None` to carry on with the conversation.
 ///
-/// ⚠ Reads through the same [`LineSource`] as everything else rather than
+///  Reads through the same [`LineSource`] as everything else rather than
 /// reaching for the terminal directly. That is what keeps this testable from a
 /// pipe, and it is also the only way the second Ctrl-C below can be seen at
 /// all — a raw read would not report one.
@@ -758,7 +758,7 @@ fn turn_inputs(
         // empty vector, which is what the Composer wants: an absent slot means
         // "there is nothing here".
         recent_context: history.recent_context(),
-        // ⭐ Rolling summary: the summary of turns that fell before the window.
+        //  Rolling summary: the summary of turns that fell before the window.
         // This is the "conversation cue" — it gives the roleplay model a
         // compressed view of the conversation it is walking into.
         conversation_cue: history.summary.as_ref().map(|s| {
@@ -798,7 +798,7 @@ where
 
 /// Run the conversation loop, reading through a [`LineSource`].
 ///
-/// ⭐ [`run_chat`] is one line over this. The split is what lets the terminal
+///  [`run_chat`] is one line over this. The split is what lets the terminal
 /// build swap the reader without touching how the model is built: which
 /// provider answers and which keyboard is typing are two questions, and before
 /// this they were one function. A caller that has a terminal passes
@@ -851,7 +851,7 @@ where
         #[cfg(not(feature = "llm-http"))]
         let w_model = Some(hub.meter(&Role::write(), StubWriteModel::new())?);
 
-        // ⭐ Phase 3: Director LLM is required for multi-character mode
+        //  Phase 3: Director LLM is required for multi-character mode
         #[cfg(feature = "llm-http")]
         let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> =
             if settings.director_endpoint.is_some() && settings.director_model.is_some() {
@@ -878,7 +878,7 @@ where
         #[cfg(not(feature = "llm-http"))]
         let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> = None;
 
-        // ⭐ Phase 4: State LLM for world/character state evolution
+        //  Phase 4: State LLM for world/character state evolution
         #[cfg(feature = "llm-http")]
         let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
             if settings.state_endpoint.is_some() && settings.state_model.is_some() {
@@ -955,7 +955,7 @@ where
     let model = hub.meter(&role, StubChatModel::new())?;
 
     // A second handle, on the write role, built exactly the way `judge` builds
-    // its own. ⭐ It is a *different* role and not a reuse of the chat one: the
+    // its own.  It is a *different* role and not a reuse of the chat one: the
     // two have different concurrency leases and different failure policies, and
     // the whole point of `Hub` is that "which model answers a write" is settled
     // in one place rather than by whichever object happened to be nearby.
@@ -977,7 +977,7 @@ where
 
 /// The conversation loop, against a model the caller supplies.
 ///
-/// ⭐ Split out of [`run_chat`] so that **failure** is reachable from a test.
+///  Split out of [`run_chat`] so that **failure** is reachable from a test.
 /// `run_chat` builds its model from [`Settings`], and the model the offline
 /// build gets is a healthy stub — which means the one path that matters most
 /// here, "the provider did not answer", had no way to be exercised through the
@@ -1013,7 +1013,7 @@ where
 
 /// The conversation loop, against a model *and* a reader the caller supplies.
 ///
-/// ⭐ [`run_chat_with`] is now one line over this, and deliberately kept: every
+///  [`run_chat_with`] is now one line over this, and deliberately kept: every
 /// test written before [`LineSource`] existed still calls it, unchanged, which
 /// is the evidence that opening this seam moved no behaviour. A pipe reaches
 /// this function through `PipedLines`; a terminal reaches it through a reader
@@ -1040,7 +1040,7 @@ where
 
 /// The conversation loop, with the write model that turns it into memories.
 ///
-/// ⭐ [`run_chat_lines`] is one line over this and keeps its signature exactly,
+///  [`run_chat_lines`] is one line over this and keeps its signature exactly,
 /// for the same reason it kept [`run_chat_with`]'s: every chat test in the tree
 /// calls it unchanged, and a suite that still passes without being edited is the
 /// evidence that adding extraction moved nothing about how a conversation runs.
@@ -1050,7 +1050,7 @@ where
 /// gets a loop that talks and records turns and remembers nothing, which is what
 /// `dio chat` did up to here.
 ///
-/// ⚠ Extraction is **synchronous**: the loop waits for it. That is a real pause
+///  Extraction is **synchronous**: the loop waits for it. That is a real pause
 /// in a conversation, and it is chosen over a background task because the
 /// alternative is a write racing the next turn's read, in a store where "the
 /// memories and the watermark commit together" is the one invariant the design
@@ -1092,7 +1092,7 @@ where
     let health = HealthStatus::Normal;
     let one_character = vec![(args.character.clone(), card, position, health)];
 
-    // ⭐ State LLM — 单角色也是多角色特例，状态变更同样需要评估
+    // State LLM — single-character is a special case of multi-character, state changes also need evaluation
     #[cfg(feature = "llm-http")]
     let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
         if settings.state_endpoint.is_some() && settings.state_model.is_some() {
@@ -1144,7 +1144,7 @@ fn io_failed(e: std::io::Error) -> AppError {
 /// Build the state-LLM settlement payload for one completed chat round.
 ///
 /// The transcript and the live roster are the whole input: settlement is
-/// deliberately independent of keyword matching, so "nobody said 受伤" can
+/// deliberately independent of keyword matching, so "nobody said injured" can
 /// never mean "nobody changed".
 fn state_settlement_payload(
     session: &SessionId,
@@ -1200,7 +1200,7 @@ where
     M: ChatModel,
     X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
 {
-    // ⭐ Which fields this round's characters wrote themselves, read by the
+    //  Which fields this round's characters wrote themselves, read by the
     // divergence sweep once the inner loop ends. A field somebody wrote has
     // been attended to, so its unattended-drift streak restarts from zero
     // instead of counting the write as one more round of drift.
@@ -1229,7 +1229,7 @@ where
 
     // Bind all characters, restoring state from DB if available
     for (id, card, position, health) in &characters {
-        // ⭐ Restore state from DB if it exists (persistence across restarts)
+        //  Restore state from DB if it exists (persistence across restarts)
         let saved_state = repo
             .load_character_state(&resolved.session, id)
             .map_err(|e| AppError::Turn(format!("cannot load state for {id}: {e}")))?;
@@ -1255,7 +1255,7 @@ where
             .set_health(id, health)
             .map_err(|e| AppError::Turn(format!("cannot set health for {id}: {e}")))?;
 
-        // ⭐ debt-2 phase 1: restore the cold-start lifecycle, or declare it.
+        //  debt-2 phase 1: restore the cold-start lifecycle, or declare it.
         //
         // Two sources, and the distinction between them is the whole point. A
         // row means an earlier run already decided how many rounds this
@@ -1285,7 +1285,7 @@ where
                 )))
             }
         }
-        // ⭐ Restore the character's own interior, or baseline it from the card.
+        //  Restore the character's own interior, or baseline it from the card.
         //
         // This is the only place a card's values are copied into the state.
         // Everything after it — the character's own `set_own_*` writes, and the
@@ -1312,7 +1312,7 @@ where
             .initialize_evolved(id, &current)
             .map_err(|e| AppError::Turn(format!("cannot baseline the interior of {id}: {e}")))?
         {
-            // ⭐ A fresh baseline is written straight away, so the *first* run
+            //  A fresh baseline is written straight away, so the *first* run
             // and the second agree about what this character's interior is.
             if let Some(interior) = kernel.evolved_interior(id) {
                 if let Err(e) = repo.save_evolved_interior(&resolved.session, id, &interior) {
@@ -1320,7 +1320,7 @@ where
                 }
             }
         }
-        // ⭐ A roster field added after this character was bound has nothing in
+        //  A roster field added after this character was bound has nothing in
         // its interior, and `initialize_evolved` above will not touch it — it
         // refuses to write twice, which is what stops a restart from restoring
         // the card over a character that has moved. So the comparison of that
@@ -1339,7 +1339,7 @@ where
                 }
             }
         }
-        // ⭐ feat/llm-tools Phase 1: persist the bound state so the write
+        //  feat/llm-tools Phase 1: persist the bound state so the write
         // lane's perspective filter (visible_turns) has a position to filter
         // with. Without this row the filter fails open and every character
         // sees every turn — the omniscience Phase 1 exists to remove.
@@ -1357,7 +1357,7 @@ where
         }
     }
 
-    // ⭐ debt-2 phase 5: restore each character's own directed relationships.
+    //  debt-2 phase 5: restore each character's own directed relationships.
     //
     // A **second pass, after every character is bound**: a relationship toward
     // a character that is bound later in the roster would be refused as an
@@ -1369,7 +1369,7 @@ where
     // A row whose target is not bound at all is dropped rather than restored
     // as a feeling about nobody. A relationship that vanished on restart would
     // be a relationship the character does not have.
-    // ⭐ debt-2 phase 2: restore each character's own emotional state, on the
+    //  debt-2 phase 2: restore each character's own emotional state, on the
     // same second pass as the relationships and for the same reason — a
     // relationship toward a character bound later would be refused as an unbound
     // target from inside the bind loop and silently dropped.
@@ -1427,7 +1427,7 @@ where
     // Director LLM was passed in from caller
     // (built in run_chat_source to avoid duplicate construction)
 
-    // ⭐ BUG-9 fix: the director LLM Box NEVER moves after construction.
+    //  BUG-9 fix: the director LLM Box NEVER moves after construction.
     // The old take/backup dance dropped the Box on degradation and the
     // re-arm branch was dead code (double take() emptied the backup in the
     // same breath). Degradation is now a plain flag: the Box stays put,
@@ -1499,7 +1499,7 @@ where
 
     let mut recorded = 0usize;
     let mut user_turn_count: usize = 0;
-    // ⭐ M2: per-character silence counters for the self-write backstop. This
+    //  M2: per-character silence counters for the self-write backstop. This
     // *replaces* the old global five-round / twenty-interaction rule rather than
     // sitting beside it: the global rule was the main path, and a backstop that
     // runs on a fixed cadence is not a backstop.
@@ -1508,7 +1508,7 @@ where
     );
     let mut participating: std::collections::HashSet<CharacterId> =
         std::collections::HashSet::new();
-    // ⭐ debt-2 phase 1: who spoke in the round now ending. Distinct from
+    //  debt-2 phase 1: who spoke in the round now ending. Distinct from
     // `participating`, which the dual-trigger block empties as soon as it
     // submits, and from `round_counted`, which answers "did anybody speak at
     // all". This one answers "which characters lived through *this* round", which
@@ -1521,23 +1521,23 @@ where
     let mut recent_memory_ids: Vec<(String, usize)> = Vec::new();
     let cooldown_turns: usize = 5;
     let penalty_turns: usize = 20;
-    // ⭐ 2026-10-05：提取熔断器已删除。
+    // 2026-10-05: The extraction circuit breaker has been removed.
     //
-    // 它记两个数：`failures`（连续失败次数）和 `skipped`（已跳过轮数），意图是
-    // 「失败 3 次就跳过后续 10 轮」。但 `failures` 全文件里只在两处出现——读取和
-    // 原值传递，从不自增——所以 `failures >= MAX_CONSECUTIVE_FAILURES` 恒为
-    // false，整个分支一次都没执行过，`SKIP_TURNS_BEFORE_RETRY = 10` 是死常量，
-    // 用户可见的「…回想中（连续 N 次提取失败，已跳过 M）」也从未打印过。
+    // It tracked two numbers: `failures` (consecutive failure count) and `skipped` (rounds already skipped),
+    // intending to "skip the next 10 rounds after 3 failures". But `failures` only appears twice in the
+    // entire file — read and passed by value, never incremented — so `failures >= MAX_CONSECUTIVE_FAILURES`
+    // is always false, the entire branch never executed, `SKIP_TURNS_BEFORE_RETRY = 10` is a dead constant,
+    // and the user-visible "…recalling (N consecutive extraction failures, M skipped)" was never printed.
     //
-    // 为什么删掉而不是接上：重试职责由队列唯一承担
-    // （`crates/dio_bg_queue/src/recovery.rs`：500ms → 2^n → 上限 300s，±25%
-    // jitter）。在这里再加一套失败策略等于让两个策略互相竞争。
+    // Why delete rather than fix: retry responsibility belongs solely to the queue
+    // (`crates/dio_bg_queue/src/recovery.rs`: 500ms → 2^n → cap 300s, ±25%
+    // jitter). Adding another failure strategy here would make two strategies compete.
     //
-    // ⚠ 若将来要恢复这个保护机制：先在生产环境确认「提取连续失败」的实际现象
-    // 究竟是什么——频率？是否与模型/配额相关？跳过 10 轮是否真能缓解？那个问题
-    // 需要真实流量才能回答，答案属于这几行注释，不要靠猜。
+    // If this protection mechanism is ever restored: first confirm in production what the actual
+    // phenomenon of "consecutive extraction failures" is — frequency? Related to model/quota? Does
+    // skipping 10 rounds really help? That question can only be answered with real traffic; the answer
 
-    // ⭐ Phase 4: Background job queue for state_llm + write_llm (SQLite-backed, FIFO, retry).
+    //  Phase 4: Background job queue for state_llm + write_llm (SQLite-backed, FIFO, retry).
     //
     // BUG-3 fix: the chat process CONSUMES its own queue. A BgJobRunner thread
     // polls the same SQLite file this loop submits to, so write_llm passes and
@@ -1548,7 +1548,7 @@ where
     let mut bg_runner: Option<crate::bg_jobs::BgJobRunner> = None;
     let has_state_worker = state_llm.is_some();
 
-    // ⭐ debt-2 phase 10: the divergence watcher. Built once, from the
+    //  debt-2 phase 10: the divergence watcher. Built once, from the
     // *configured* threshold, and restored from the store so a streak that
     // started before the last restart is still counting after it. Restoring
     // with `Settings::divergence_config()` rather than the default is what
@@ -1560,14 +1560,14 @@ where
         settings.divergence_config(),
     );
 
-    // ⭐ feat/worldview slice 4: the role-world round counter.
+    //  feat/worldview slice 4: the role-world round counter.
     //
     // Restored from the store rather than starting at zero, for the same
     // reason the divergence watcher is: a streak that began before the last
     // restart is still counting after it. Starting fresh would push every
     // character's first reading one restart later, every time.
     use dio_lorebook::roleworld::RoleWorldStore as _;
-    // ⭐ The counter store trait, re-exported through the counter module. Named
+    //  The counter store trait, re-exported through the counter module. Named
     // here because the loop below calls two of its methods and a missing import
     // would read as "this store has no such method" rather than "this scope
     // cannot see it".
@@ -1587,7 +1587,7 @@ where
     if writer.is_some() || state_llm.is_some() {
         let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
         if let Some(path) = queue_path {
-            // ⭐ The backoff is overridable so a test can exercise the retry
+            //  The backoff is overridable so a test can exercise the retry
             // path without waiting out the real five minutes. `None` everywhere
             // in production leaves the queue's own default, which is the number
             // that protects a rate-limited provider.
@@ -1609,12 +1609,12 @@ where
                 repo.clone(),
                 writer.clone(),
                 state_llm.take(),
-                // ⭐ debt-2 phase 7: the long-term lane needs the cast on
+                //  debt-2 phase 7: the long-term lane needs the cast on
                 // disk. A library is already loaded here, and handing it over
                 // costs a clone of a map of parsed cards.
                 Some(library.clone()),
                 std::time::Duration::from_millis(100),
-                // ⭐ The one place the lanes learn their backoff. The runner used
+                //  The one place the lanes learn their backoff. The runner used
                 // to build each of its three queue handles from the default
                 // config, so the overrides wired into `chat.rs` above reached
                 // nothing that retries — see the note on the parameter.
@@ -1630,7 +1630,7 @@ where
         }
     }
 
-    // ⭐ M6: the id → name map for every user-visible string this loop prints.
+    //  M6: the id → name map for every user-visible string this loop prints.
     // Built once from the roster because the roster is the only place a name
     // lives, and rebuilt nowhere: a rename goes through `commit_card_change`
     // and a new process, so a stale map here costs one process's worth of
@@ -1662,7 +1662,7 @@ where
             break Leaving::Quit;
         }
 
-        // ⭐ 命令处理 — 单角色也是多角色特例，命令统一可用
+        // Command handling — single-character is a special case of multi-character, commands are uniformly available
         if said == "/status" {
             writeln!(out, "=== 角色状态 ===").map_err(io_failed)?;
             for (id, card, _, _) in &characters {
@@ -1710,7 +1710,7 @@ where
                     kernel
                         .set_position(&target, pos.clone())
                         .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
-                    // ⭐ 持久化到 DB，否则重启后位置丢失
+                    // Persist to DB, otherwise position is lost after restart
                     repo.save_character_state(&resolved.session, &target, Some(&pos), None)
                         .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
                     if let Ok(health) = kernel.health(&target) {
@@ -1758,7 +1758,7 @@ where
                     kernel
                         .set_health(&target, health)
                         .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
-                    // ⭐ 持久化到 DB
+                    // Persist to DB
                     repo.save_character_state(&resolved.session, &target, None, Some(health))
                         .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
                     if let Ok(pos) = kernel.position(&target) {
@@ -1771,7 +1771,7 @@ where
                         )
                         .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
                     }
-                    // 同步导演轮次：非 communicative 角色移出，communicative 角色加回
+                    // Sync director rotation: non-communicative characters removed, communicative characters added back
                     if dio_core::session::position::is_communicative(health) {
                         director.add_character(target.clone());
                     } else {
@@ -1787,10 +1787,10 @@ where
             continue;
         }
 
-        // ⭐ /set 命令：手动修改状态 + 可选对话注入
-        // 用法: /set <角色ID> <状态> （可选对话文本）
-        // 示例: /set char_00000101 injured （一刀捅向他，他虽然躲闪，但是还是受伤了）
-        // 先用 /status 查看角色 ID
+        // /set command: manually modify state + optional dialogue injection
+        // Usage: /set <character-id> <status> (optional dialogue text)
+        // Example: /set char_00000101 injured (stabbed at him, he dodged but still got injured)
+        // Use /status first to view character ID
         if said == "/set" {
             writeln!(out, "用法: /set <角色ID> <状态> （可选对话文本）").map_err(io_failed)?;
             writeln!(out, "示例: /set char_00000101 injured （一刀捅向他）").map_err(io_failed)?;
@@ -1800,7 +1800,7 @@ where
         if let Some(rest) = said.strip_prefix("/set ") {
             let text = rest.trim();
 
-            // 先检查是否有括号内的对话文本
+            // First check if there is dialogue text in parentheses
             let (main_part, inject_text) = if let Some(paren_start) = text.find('（') {
                 let (main, paren) = text.split_at(paren_start);
                 let paren = paren.trim();
@@ -1829,13 +1829,13 @@ where
                 (text, None)
             };
 
-            // 解析 main_part: <角色ID> <状态>
+            // Parse main_part: <character-id> <status>
             let parts: Vec<&str> = main_part.splitn(3, ' ').collect();
             if parts.len() >= 2 {
                 let target_id_str = parts[0];
                 let status_str = parts[1].to_lowercase();
 
-                // 解析状态
+                // Parse status
                 let health = match &*status_str {
                     "正常" | "normal" => HealthStatus::Normal,
                     "受伤" | "injured" => HealthStatus::Injured,
@@ -1850,17 +1850,17 @@ where
                     }
                 };
 
-                // 查找角色：必须用 ID
+                // Find character: must use ID
                 if let Ok(target) = CharacterId::try_new(target_id_str) {
-                    // 检查角色是否存在
+                    // Check if character exists
                     let found = characters.iter().any(|(id, _, _, _)| id == &target);
                     if found {
-                        // 修改状态
+                        // Modify status
                         kernel.set_health(&target, health).map_err(|e| {
                             AppError::Turn(format!("cannot set health for {target}: {e}"))
                         })?;
 
-                        // ⭐ 持久化到 DB
+                        // Persist to DB
                         if let Err(e) = repo.save_character_state(
                             &resolved.session,
                             &target,
@@ -1881,7 +1881,7 @@ where
                             }
                         }
 
-                        // 同步导演轮次
+                        // Sync director rotation
                         if dio_core::session::position::is_communicative(health) {
                             director.add_character(target.clone());
                         } else {
@@ -1891,7 +1891,7 @@ where
                         writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
                             .map_err(io_failed)?;
 
-                        // 如果有注入文本，作为用户输入送入 Chat LLM
+                        // If there is injected text, send it as user input to the Chat LLM
                         if let Some(inject) = inject_text {
                             writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
                         }
@@ -1912,7 +1912,7 @@ where
             continue;
         }
 
-        // ⭐ 地图变更审批命令 — 单角色也是多角色特例，命令统一可用
+        // Map change approval command — single-character is a special case of multi-character, commands are uniformly available
         if said == "/pending" {
             let pending = repo
                 .list_pending_map_changes()
@@ -2009,7 +2009,7 @@ where
             continue;
         }
 
-        // ⭐ /as <character-id> <line> — a user-authored character turn.
+        //  /as <character-id> <line> — a user-authored character turn.
         //
         // The user writes a character's line, no model involved. It counts: a
         // character produced valid output, so the character owes a round and
@@ -2017,22 +2017,22 @@ where
         // not. This is the manual half of what the model's half does — useful
         // for pulling a character back from OOC, and for playing one directly.
         //
-        // ⭐ The character id is REQUIRED even when one character is on stage.
+        //  The character id is REQUIRED even when one character is on stage.
         // There is no "assume the only one" form: that guess has to stay
         // correct as casts grow to two, three, more, and a guess that silently
         // succeeds is worse than one that refuses. One form, always explicit.
         //
-        // ⭐ It counts, and it counts through the same sites the model's reply
+        //  It counts, and it counts through the same sites the model's reply
         // does. A manual turn that reaches the store but not the counters reads
         // perfectly and times nothing — that character would never form a
         // reading, and nothing would throw.
-        // ⭐ /edit <text> — change the line nothing answered.
+        //  /edit <text> — change the line nothing answered.
         //
-        // ⭐ Only the unanswered line. Not `edit turn 3`: that reaches back past
+        //  Only the unanswered line. Not `edit turn 3`: that reaches back past
         // replies that already landed, and a transcript that can be rewritten is
         // not evidence. This is "change what I said before the reply arrived".
         //
-        // ⭐ The original row stays, marked as replaced. A memory's
+        //  The original row stays, marked as replaced. A memory's
         // `source_excerpt` quotes it, and the window is the only thing that
         // stops showing it — so the conversation changes without the record
         // lying about what was typed.
@@ -2047,7 +2047,7 @@ where
                 writeln!(out, "没有待改写的话 —— 上一次发言已经收到回复。").map_err(io_failed)?;
                 continue;
             };
-            // ⭐ Appending rather than rewriting: the new line is a new fact, and
+            //  Appending rather than rewriting: the new line is a new fact, and
             // the old one becomes history the window no longer shows.
             let replacement = NewTurn::new(
                 resolved.session.clone(),
@@ -2068,9 +2068,9 @@ where
             continue;
         }
 
-        // ⭐ /retry [text] — send the unanswered line again.
+        //  /retry [text] — send the unanswered line again.
         //
-        // ⭐ ① and ③ are the same move: both name the unanswered line and put
+        //  ① and ③ are the same move: both name the unanswered line and put
         // something in its place. With no argument the replacement is the line
         // itself, which is why retrying reads in the window as one line and not
         // as two — the first is marked replaced, and the window drops it.
@@ -2104,21 +2104,21 @@ where
             continue;
         }
 
-        // ⭐ /lore <character-id> [@file | text] — put one character back on
+        //  /lore <character-id> [@file | text] — put one character back on
         // the world for exactly one turn.
         //
-        // ⭐ The character id is REQUIRED, even with one character on stage.
+        //  The character id is REQUIRED, even with one character on stage.
         // There is no "assume the only one" form: that guess has to stay right
         // as a cast grows, and a guess that silently succeeds is worse than one
         // that refuses. It also removes an ambiguity — `/lore @story.md` cannot
         // mean "read this file", because the first argument is always a
         // character and `@` only means a file in the second position.
         //
-        // ⭐ One-shot. The flag is spent on read, so there is nothing to cancel
+        //  One-shot. The flag is spent on read, so there is nothing to cancel
         // and no `/delore` to write: a cancel command for a state that does not
         // persist would suggest one does.
         //
-        // ⭐ Not an utterance. It does not name a speaker, does not reach the
+        //  Not an utterance. It does not name a speaker, does not reach the
         // director, and does not advance any counter — the same treatment
         // `/status` gets.
         if said == "/lore" || said.starts_with("/lore ") {
@@ -2155,7 +2155,7 @@ where
                 continue;
             };
 
-            // ⭐ `@` reads a file; anything else is the text itself. Deciding
+            //  `@` reads a file; anything else is the text itself. Deciding
             // this on the `@` and not on the shape of the path means
             // `/lore id /etc/passwd` injects that string as prose rather than
             // handing the CLI a filename the user did not mean as one.
@@ -2177,7 +2177,7 @@ where
                 Some(given.to_owned())
             };
 
-            // ⭐ `Some("")` is refused above rather than stored: an empty
+            //  `Some("")` is refused above rather than stored: an empty
             // injection produces the same prompt as none, and a flag that says
             // "yes" while meaning "no" is worse than an absent one.
             repo.arm_lore_replay(
@@ -2205,7 +2205,7 @@ where
         }
 
         if said == "/as" || said.starts_with("/as ") {
-            // ⭐ trim BEFORE splitting: `splitn` does not skip leading
+            //  trim BEFORE splitting: `splitn` does not skip leading
             // whitespace, so `/as char_x line` yields an empty first part and
             // every call looked malformed. Silent, and it looked like the
             // feature refusing valid input rather than a parser bug.
@@ -2241,10 +2241,10 @@ where
                 .map_err(|e| AppError::Memory(format!("无法记录代演的台词: {e}")))?;
             recorded += 1;
 
-            // ⭐ The counters. Same two sites as a model-authored reply, and
+            //  The counters. Same two sites as a model-authored reply, and
             // for the same reason: the line is on disk, so the character has
             // lived a round.
-            // ⭐ `round_counted` lives inside the round loop further down,
+            //  `round_counted` lives inside the round loop further down,
             // which this branch never enters — it handles the whole exchange
             // and returns. So the lock is re-established here, at the only
             // place a user-authored turn can be recorded: one `/as` is one
@@ -2253,7 +2253,7 @@ where
             round_speakers.insert(actor.clone());
             self_write_counter.observe_round(std::iter::once(actor.clone()));
 
-            // ⭐ And the counter is advanced **and persisted here**, not by the
+            //  And the counter is advanced **and persisted here**, not by the
             // block after the round loop. This branch `continue`s past that
             // block, and `role_world_speakers` is drained there — so pushing to
             // it and moving on leaves the count at zero while the store holds a
@@ -2283,12 +2283,12 @@ where
 
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
-        // ⭐ 轮次计数移到内层循环中（首个角色完整回复后）
+        // Round counting moved into the inner loop (after the first character's complete reply)
         // (write gate flag is born here, false for each new turn)
         #[allow(unused_assignments)]
         let mut write_triggered_this_turn = false;
 
-        // ⭐ BUG-9 fix: degradation is per-turn. A new user turn clears the
+        //  BUG-9 fix: degradation is per-turn. A new user turn clears the
         // flag, so the director LLM (which never moved out of its Option)
         // gets retried on the very next decision. "Don't retry within the
         // same turn" — not "silence it forever".
@@ -2297,7 +2297,7 @@ where
             writeln!(out, "⚠ 导演 LLM 重新启用（新的一轮）").map_err(io_failed)?;
         }
 
-        // ⭐ BUG-3 fix: collect finished background jobs. State changes are
+        //  BUG-3 fix: collect finished background jobs. State changes are
         // applied to the kernel HERE (main thread — the kernel never crosses
         // a thread boundary); write results are just reported.
         if let Some(runner) = bg_runner.as_ref() {
@@ -2354,7 +2354,7 @@ where
                     crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                         writeln!(out, "…世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
                     }
-                    // ⭐ debt-2 phases 7 and 8: a long-term evaluation finished
+                    //  debt-2 phases 7 and 8: a long-term evaluation finished
                     // and its accepted candidates were applied. The chat loop
                     // reports which version the card reached; it decides
                     // nothing, and holds no card.
@@ -2399,7 +2399,7 @@ where
                     crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
                         writeln!(out, "…长期评估失败（将重试）: {error}").map_err(io_failed)?;
                     }
-                    // ⭐ A role-world settled. Reported rather than silent
+                    //  A role-world settled. Reported rather than silent
                     // because it changes what every later turn is rendered with:
                     // a character who has just formed a position will speak
                     // differently from one who has not, and the user would
@@ -2429,7 +2429,7 @@ where
             }
         }
 
-        // BUGFIX-StateLLM: 移到内层循环结束后提交
+        // BUGFIX-StateLLM: commit after the inner loop ends
 
         let mut user_turn = Some(
             NewTurn::new(
@@ -2441,7 +2441,7 @@ where
             .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?,
         );
 
-        // ⭐ The user's line is written here, before the model is called, not
+        //  The user's line is written here, before the model is called, not
         // after it answers.
         //
         // It used to be written after, so a turn the model answered with
@@ -2455,7 +2455,7 @@ where
         // the characters who actually produced output; a stored line with no
         // answer beside it is a fact about what was said, not an exchange.
         //
-        // ⭐ `recorded` counts rows, not exchanges — it is what the user is
+        //  `recorded` counts rows, not exchanges — it is what the user is
         // told on exit ("2 turns recorded"), so it moves with the write. Whether
         // the turn *counts* as a round is decided elsewhere, from the characters
         // who produced output; conflating the two would report a failed round as
@@ -2464,7 +2464,7 @@ where
             .append_turn(user_turn.take().expect("just built"))
             .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
         recorded += 1;
-        // ⭐ Named as the unanswered line until a character answers. `/retry`
+        //  Named as the unanswered line until a character answers. `/retry`
         // and `/edit` act on this, which is why it is recorded here rather than
         // derived: the user looking at a failed turn is looking at *this* one,
         // and a rule that guessed which line they meant would guess wrong the
@@ -2472,7 +2472,7 @@ where
         crate::unanswered::mark(&mut repo, &resolved.session, &said_turn_id)
             .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
 
-        // ⭐ Mentions that name nobody on stage are dropped here, so an
+        //  Mentions that name nobody on stage are dropped here, so an
         // unresolvable `@` cannot force a bypass that leads nowhere.
         let initial_mentions = crate::director::resolvable_mentions(said, &known);
         let mut mentions = initial_mentions;
@@ -2487,16 +2487,16 @@ where
 
             // Decide who responds: @-mention → director_llm → round-robin
             //
-            // ⭐ Decay is checked BEFORE the director LLM so the inner loop can
+            //  Decay is checked BEFORE the director LLM so the inner loop can
             // actually stop. Without this, the LLM path would bypass decay
             // entirely and run forever (regression: 20k+ calls per user turn).
             let mut director_result: Option<CharacterId> = None;
-            // ⭐ BUG-1 fix: set true on every path where the director LLM was
+            //  BUG-1 fix: set true on every path where the director LLM was
             // actually asked (i.e. every path except mention-bypass and decay).
             // Only then does a `None` result mean "the LLM failed".
             let mut director_should_have_decided = false;
             let target_character: Option<CharacterId> = if characters.len() == 1 {
-                // ⭐ Single-char: auto-select the only character, no director needed.
+                //  Single-char: auto-select the only character, no director needed.
                 Some(characters[0].0.clone())
             } else if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay)
@@ -2510,7 +2510,7 @@ where
                 .as_ref()
                 .filter(|_| !director_degraded_this_turn)
             {
-                // ⭐ BUG-9: skip the LLM call while degraded THIS TURN — the
+                //  BUG-9: skip the LLM call while degraded THIS TURN — the
                 // Box stays in its Option, the flag clears on next user turn.
                 director_should_have_decided = true;
                 // Decay allows another response → ask the director LLM
@@ -2523,7 +2523,7 @@ where
                     })
                     .map(|(id, card, _, _)| {
                         let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
-                        // ⭐ debt-2 phase 5: the director gets the raw reply
+                        //  debt-2 phase 5: the director gets the raw reply
                         // tally, not `relation_depth`. The depth is a
                         // compatibility counter kept for old sessions; feeding
                         // it to the director is how "ten replies make a
@@ -2541,7 +2541,7 @@ where
                     .map(|t| format!("{}: {}", t.speaker, t.body))
                     .collect();
 
-                // ⭐ Retry with exponential backoff. If all attempts fail,
+                //  Retry with exponential backoff. If all attempts fail,
                 // silently fall back to round-robin for the remainder of this turn.
                 let max_retries = settings.director_max_retries;
                 let base_delay = settings.director_retry_base_delay;
@@ -2597,7 +2597,7 @@ where
                 director.decide_responder(&[], &known, &mut rng)
             };
 
-            // ⭐ BUG-1 fix: distinguish "decay stopped the loop" (a normal,
+            //  BUG-1 fix: distinguish "decay stopped the loop" (a normal,
             // expected end — the director LLM stays armed for the next user
             // turn) from "the director LLM failed all retries" (degrade to
             // round-robin for the REST OF THIS user turn only).
@@ -2612,7 +2612,7 @@ where
                 && current_mentions.is_empty()
                 && director_should_have_decided;
             if director_llm_failed {
-                // ⭐ BUG-9: set the flag, DON'T drop the Box. The LLM instance
+                //  BUG-9: set the flag, DON'T drop the Box. The LLM instance
                 // survives; the next user turn clears the flag and retries.
                 director_degraded_this_turn = true;
             }
@@ -2639,7 +2639,7 @@ where
             let history = windowed_history(&repo, &resolved.session, window)
                 .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
 
-            // ⭐ 视角过滤：每个角色只能看到同场其他角色的对话
+            // Perspective filtering: each character can only see dialogue from other characters in the same scene
             let history = WindowedHistory {
                 turns: history
                     .turns
@@ -2682,10 +2682,10 @@ where
                 history
             };
 
-            // ⭐ The window the model is shown must not contain the line this
+            //  The window the model is shown must not contain the line this
             // turn is answering.
             //
-            // ⭐ The user's words are written before the model is called, so a
+            //  The user's words are written before the model is called, so a
             // turn that never completes still leaves a record — and the window
             // read from the store therefore includes them. Without removing
             // that line here it reaches the prompt twice: once as
@@ -2693,13 +2693,13 @@ where
             // `user.current_user_input`, and the second copy is the one the
             // module contract says "is not marked as the thing being answered".
             //
-            // ⭐ Built after the summary merge so it carries it. A summary of
+            //  Built after the summary merge so it carries it. A summary of
             // what came before the window is part of what the model is told,
             // and dropping it here would have quietly capped the window at
             // `max_turns` turns of the most recent conversation while the
             // compressed remainder went unread.
             //
-            // ⭐ By position, not by text: the window is read newest-last, a
+            //  By position, not by text: the window is read newest-last, a
             // user line is written newest, and the perspective filter above
             // passes user turns through untouched — so the last turn is the one
             // just persisted. Matching on the body instead would drop an
@@ -2710,16 +2710,16 @@ where
             };
 
             let mut inputs = turn_inputs(&card, said, &past)?;
-            // ⭐ The world's rules, on the first turn of the session and never
+            //  The world's rules, on the first turn of the session and never
             // again. After this the sliding window carries them out on its own,
             // so nothing here — or anywhere else — has to keep them pinned.
             //
-            // ⭐ Read *before* the injection, and every turn. The flag is
+            //  Read *before* the injection, and every turn. The flag is
             // consumed on read, so a turn that returns early below still spends
             // it rather than leaving it armed for a turn that already said its
             // line.
             //
-            // ⭐ Keyed by the character about to answer, so `/lore <id>` puts
+            //  Keyed by the character about to answer, so `/lore <id>` puts
             // one character back on the world instead of making the whole cast
             // re-read it. Falls back to the session-wide row inside the store,
             // which is what the world page's button arms.
@@ -2732,10 +2732,10 @@ where
                     eprintln!("⚠ 读取设定重播标记失败：{e}");
                     None
                 });
-            // ⭐ The world is told to the model once, on the opening turn, and
+            //  The world is told to the model once, on the opening turn, and
             // after that it is left to the sliding window.
             //
-            // ⭐ The window read above is the store, and the store now holds the
+            //  The window read above is the store, and the store now holds the
             // line this turn is about to answer: the user's words are written
             // before the model is called, so that a turn the model never
             // completes still leaves a record. That makes a one-turn conversation
@@ -2743,7 +2743,7 @@ where
             // window empty" here would answer "no" on the opening turn and stop
             // the world being sent at all.
             //
-            // ⭐ So the line in flight is removed before the question is asked.
+            //  So the line in flight is removed before the question is asked.
             // By position, not by text: the window is read newest-last, a user
             // line is written newest, and the perspective filter above passes
             // user turns through untouched — so the last turn is the one just
@@ -2753,14 +2753,14 @@ where
                 &mut inputs,
                 &past,
                 &path,
-                // ⭐ Passed through whole. `map(...unwrap_or_default())` would
+                //  Passed through whole. `map(...unwrap_or_default())` would
                 // turn `Some(None)` and `Some(Some(""))` into the same value,
                 // which is the collapse the store's return type exists to
                 // prevent — replay the world and inject nothing are not the
                 // same prompt.
                 lore_replay.clone(),
             );
-            // ⭐ `is_some()` on a clone rather than the moved value: the flag
+            //  `is_some()` on a clone rather than the moved value: the flag
             // has to stay readable after being handed to the injector, because
             // "injected" and "the user was told" are the same fact and one of
             // them would otherwise be a second lookup that can disagree.
@@ -2792,7 +2792,7 @@ where
             let retrieval_query =
                 RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
 
-            // ⭐ feat/worldview slice 5: read the character's current reading once
+            //  feat/worldview slice 5: read the character's current reading once
             // per turn, before the render, and hand it to whichever branch runs.
             //
             // Read here rather than inside each branch because the three branches
@@ -2863,7 +2863,7 @@ where
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
-            // ⭐ **S2: the pre-speech self-check.**
+            //  **S2: the pre-speech self-check.**
             //
             // Appended to the base render, not to the per-iteration request,
             // so it survives every iteration of the tool loop rather than
@@ -2900,24 +2900,24 @@ where
 
             let request = ChatRequest::new(&render.rendered);
 
-            // ⭐ feat/llm-tools Phase 8 fix: the dump must capture what the
+            //  feat/llm-tools Phase 8 fix: the dump must capture what the
             // model is actually asked each tool-loop iteration — the base
             // prompt alone never shows the tools section or tool results, so
             // `--dump-chat` could not observe the tool pipeline at all. The
             // pre-loop write is gone; the loop below dumps every iteration.
             let dump_chat_path = args.dump_chat.clone();
 
-            // ⭐ feat/llm-tools Phase 4: the tool loop. The chat LLM may spend
+            //  feat/llm-tools Phase 4: the tool loop. The chat LLM may spend
             // up to MAX_TOOL_ITERATIONS rounds asking tools for facts before
-            // ⭐ 工具注入 — 始终启用（单角色也是多角色的特例）。
-            // 早期设计限制 characters.len() > 1 才注入工具，
-            // 现在单角色走 run_chat_multi_char(vec![one])，应统一行为。
-            // ⭐ How many user turns this session has already had. This is the
+            // Tool injection — always enabled (single-character is a special case of multi-character).
+            // Early design restricted tool injection to characters.len() > 1,
+            // now single-character goes through run_chat_multi_char(vec![one]), behavior should be unified.
+            //  How many user turns this session has already had. This is the
             // same unit the divergence counter and the self-write backstop both
             // use — one user turn, however many characters answered it — so the
             // role-anchor gate and those two agree on what "turn 50" is without
             // any of them being rescaled to character replies.
-            // ⭐ Counted from the transcript rather than kept in a counter of
+            //  Counted from the transcript rather than kept in a counter of
             // our own, so it survives a restart and cannot drift from the
             // record. `u32::MAX` as the limit rather than a real number: this
             // reads the whole session, and a session that overflowed a u32
@@ -2925,7 +2925,7 @@ where
             // ago. Only user turns count — a turn where three characters all
             // answered is still one turn, which is the same unit the divergence
             // counter and the self-write backstop use.
-            // ⭐ Read at most `unlock_at + 1` turns, not the whole session. The
+            //  Read at most `unlock_at + 1` turns, not the whole session. The
             // count only has to distinguish "before the gate" from "at or after
             // it", so anything past that is a number nobody looks at — and
             // reading a 700-turn transcript on every tool-loop iteration is a
@@ -2958,7 +2958,7 @@ where
 
             let tools_section = Some(crate::tool_call::render_tools_section(
                 &crate::chat_tools::chat_tool_specs(
-                    // ⭐ The turn this reply belongs to. `user_turns_so_far`
+                    //  The turn this reply belongs to. `user_turns_so_far`
                     // counts what is already on disk, and this reply's user turn
                     // is persisted before the model is called, so it is already
                     // included — adding one would skip the tool's first turn.
@@ -2967,7 +2967,7 @@ where
                 ),
             ));
 
-            // ⭐ Self-owned state actions. The chat LLM may change its own
+            //  Self-owned state actions. The chat LLM may change its own
             // health; `set_own_state` returns a validated internal marker
             // rather than touching the kernel, so `ChatToolContext` stays
             // immutable. `now` cancels the rest of the reply (a character
@@ -2976,7 +2976,7 @@ where
             let mut now_self_state: Option<crate::chat_tools::SelfStateAction> = None;
             let mut deferred_self_state: Option<crate::chat_tools::SelfStateAction> = None;
 
-            // ⭐ debt-2 phase 5: the owning character's own relationship update.
+            //  debt-2 phase 5: the owning character's own relationship update.
             // It has no `now` timing — a feeling is not a physical event, so
             // there is nothing to interrupt — and it always lands after the
             // reply is on disk, so a discarded reply never leaves a feeling
@@ -2985,17 +2985,17 @@ where
             let mut deferred_self_emotional: Option<crate::chat_tools::SelfEmotionalAction> = None;
             let mut deferred_self_relationship: Option<crate::chat_tools::SelfRelationshipAction> =
                 None;
-            // ⭐ The three evolvable interior writes. One slot per field rather
+            //  The three evolvable interior writes. One slot per field rather
             // than one in total: a character may legitimately say "I am more
             // talkative now" and "and I have changed what I want" in the same
             // reply, and a single slot would silently drop the second.
             let mut deferred_evolved: Vec<crate::chat_tools::EvolvedAction> = Vec::new();
-            // ⭐ Which fields this round's characters wrote themselves, recorded
+            //  Which fields this round's characters wrote themselves, recorded
             // as they are taken below and read by the divergence sweep further
             // down. A field somebody wrote has been attended to, so its
             // unattended-drift streak restarts from zero instead of counting the
             // write as one more round of drift.
-            // ⭐ M1: the character's own memory write. Deferred like the rest,
+            //  M1: the character's own memory write. Deferred like the rest,
             // and the reason is stronger than the rest: a memory outlives the
             // process, so one recorded against a reply that is thrown away is a
             // permanent fact about something the user never saw.
@@ -3006,7 +3006,7 @@ where
                 let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
                 let mut final_reply: Option<dio_llm::ChatReply> = None;
 
-                // ⭐ Two flags for one problem: a model that spends the whole
+                //  Two flags for one problem: a model that spends the whole
                 // tool budget without ever speaking.
                 //
                 // `forced_speech` is the second chance. `forced_silence` records
@@ -3014,7 +3014,7 @@ where
                 // which is what the writer needs in order to say so on screen.
                 let mut forced_speech = false;
                 let mut forced_silence = false;
-                // ⭐ The standard protocol's bookkeeping, carried across
+                //  The standard protocol's bookkeeping, carried across
                 // iterations of this one reply. A provider correlates a result
                 // with its call by `tool_call_id`, so the assistant turn that
                 // made the calls has to be replayed on the next request or the
@@ -3037,7 +3037,7 @@ where
                     } else {
                         render.rendered.clone()
                     };
-                    // ⭐ The second chance's instruction. Outside the tools
+                    //  The second chance's instruction. Outside the tools
                     // branch on purpose: a cast with no tools cannot spend a
                     // budget on them, so this only ever fires where tools exist,
                     // but putting it inside meant the shape of the fix depended
@@ -3053,13 +3053,13 @@ where
                     } else {
                         rendered
                     };
-                    // ⭐ The tools ride as data on every iteration. Whether the
+                    //  The tools ride as data on every iteration. Whether the
                     // provider can serve them is the backend's problem to
                     // discover and remember, not this loop's to guess; the text
                     // section above stays either way, so a provider that turns
                     // out not to support the field degrades to exactly the
                     // behaviour it has today instead of losing its tools.
-                    // ⭐ The second chance is offered with **no tools**. It asks
+                    //  The second chance is offered with **no tools**. It asks
                     // for a line, and handing over the tool list is how the
                     // model spends another three iterations without speaking —
                     // which is the exact thing being recovered from, and it makes
@@ -3074,7 +3074,7 @@ where
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     };
 
-                    // ⭐ Dump each iteration's actual prompt (base + tool
+                    //  Dump each iteration's actual prompt (base + tool
                     // results + tools section), so --dump-chat observes the
                     // tool pipeline end to end.
                     if let Some(dump_path) = &dump_chat_path {
@@ -3092,7 +3092,7 @@ where
                         }
                     };
 
-                    // ⭐ The structured path is tried first. When the model
+                    //  The structured path is tried first. When the model
                     // speaks the standard protocol there is no JSON to find in
                     // its prose, and parsing anyway would be reading a tool
                     // call out of dialogue that happens to look like one.
@@ -3111,7 +3111,7 @@ where
                         wire_calls.extend(reply.tool_calls.iter().cloned());
                     }
 
-                    // ⭐ M3: a self-write whose *container* is broken is salvaged
+                    //  M3: a self-write whose *container* is broken is salvaged
                     // here, because `parse_tool_calls` is strict by design and
                     // will not see a truncated object at all. The strictness is
                     // right for transcript hygiene and wrong for this tool: a
@@ -3125,7 +3125,7 @@ where
                     // never second-guessed, and prose that merely mentions the
                     // name is never touched.
                     //
-                    // ⚠ This is the **degraded** path. It runs only when the
+                    //  This is the **degraded** path. It runs only when the
                     // provider did not speak the standard protocol, which is the
                     // same condition under which the text tools section above is
                     // the only contract the model has.
@@ -3153,7 +3153,7 @@ where
                     }
                     if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
                         // No calls, or the budget is spent: this is the answer.
-                        // ⭐ The scrubber still runs on a structured turn, and
+                        //  The scrubber still runs on a structured turn, and
                         // not defensively: a model that narrates and calls in
                         // one breath under the standard protocol has no JSON in
                         // its prose to scrub, so the pass is a no-op — and if a
@@ -3163,7 +3163,7 @@ where
                         // assumption that leaked 240 turns once already.
                         let cleaned =
                             crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
-                        // ⭐ A turn that was only tool calls and ran out of
+                        //  A turn that was only tool calls and ran out of
                         // budget has produced **no answer**, not an empty one.
                         // Recording an empty body is refused downstream, and
                         // that refusal ends the conversation — so a model that
@@ -3172,7 +3172,7 @@ where
                         // model that fails to reply: this round has no reply in
                         // it, so the loop waits for the next thing to say.
                         if cleaned.trim().is_empty() {
-                            // ⭐ The budget ran out on tool calls and the model
+                            //  The budget ran out on tool calls and the model
                             // said nothing. Asking once more is not a retry of a
                             // failure — it is the request "this round's text is
                             // what you are for" being made enforceable, because
@@ -3186,13 +3186,13 @@ where
                             // silent cannot tell it from a crash.
                             if !forced_speech && iterations < crate::tool_call::MAX_TOOL_ITERATIONS
                             {
-                                // ⚠ Asked through the prompt, not as a tool
+                                //  Asked through the prompt, not as a tool
                                 // result: a tool result must carry the id of a
                                 // call the model made, and there is no call to
                                 // answer here. Inventing one would put a message
                                 // in the wire history about a tool nobody called.
                                 //
-                                // ⭐ The bound matters. Without it the second
+                                //  The bound matters. Without it the second
                                 // chance is a fourth iteration, and a model that
                                 // never stops calling tools costs a turn more
                                 // than the budget allows — the runaway this
@@ -3200,7 +3200,7 @@ where
                                 forced_speech = true;
                                 continue;
                             }
-                            // ⭐ Asked twice and still silent. The line is
+                            //  Asked twice and still silent. The line is
                             // written below rather than left off the screen, but
                             // this is a failure, not a turn — see
                             // `forced_silence` at the writer.
@@ -3224,13 +3224,13 @@ where
                         kernel: &kernel,
                         repo: &repo,
                         current_seq,
-                        // ⭐ The live queue, so a tool that *submits* work can.
+                        //  The live queue, so a tool that *submits* work can.
                         // `None` when no queue opened, and the submit tool then
                         // refuses in-character rather than reporting a success
                         // that queued nothing.
                         queue: bg_queue.as_mut(),
                     };
-                    // ⭐ One place that records "this call was answered with
+                    //  One place that records "this call was answered with
                     // this text", because there are six branches below that
                     // answer a call and a second bookkeeping path that has to
                     // agree with all six. Deriving the answer afterwards by
@@ -3250,7 +3250,7 @@ where
                     }
                     for call in &calls {
                         let (ok, result) = crate::chat_tools::execute_chat_tool(&mut ctx, call);
-                        // ⭐ A successful self-state action is an instruction to
+                        //  A successful self-state action is an instruction to
                         // the engine, not text for the transcript. Intercept it
                         // here, keep the acknowledgement the model sees short,
                         // and never let the raw marker reach the prompt.
@@ -3285,7 +3285,7 @@ where
                                 continue;
                             }
                         }
-                        // ⭐ debt-2 phase 2: an emotional-state update is the
+                        //  debt-2 phase 2: an emotional-state update is the
                         // same shape as a relationship update — an instruction
                         // to the engine, not transcript text — so it is
                         // intercepted here and applied below once the reply is
@@ -3310,14 +3310,14 @@ where
                                 continue;
                             }
                         }
-                        // ⭐ An interior update is the same shape as an
+                        //  An interior update is the same shape as an
                         // emotional one — an instruction to the engine, not
                         // transcript text — so it is intercepted here and
                         // applied below once the reply is persisted. Deferred,
                         // never `now`: becoming somebody else does not interrupt
                         // a sentence.
                         if ok {
-                            // ⭐ The roster, not a list typed out here: the
+                            //  The roster, not a list typed out here: the
                             // fourth field would otherwise be silently
                             // unwritable, which is the dead counter again —
                             // a field the model can be asked about and can
@@ -3359,7 +3359,7 @@ where
                                 continue;
                             }
                         }
-                        // ⭐ debt-2 phase 5: a relationship update is likewise
+                        //  debt-2 phase 5: a relationship update is likewise
                         // an instruction to the engine, not transcript text.
                         // It is deferred (never `now`) and applied below once
                         // the reply is persisted.
@@ -3382,7 +3382,7 @@ where
                                 continue;
                             }
                         }
-                        // ⭐ A self-written memory is the same shape as the
+                        //  A self-written memory is the same shape as the
                         // other self-owned writes — an instruction to the engine,
                         // not transcript text — and is deferred for the same
                         // reason plus one more: a memory is permanent, so it must
@@ -3392,7 +3392,7 @@ where
                                 &result,
                                 &target_character,
                             ) {
-                                // ⭐ M3: when the container was repaired rather
+                                //  M3: when the container was repaired rather
                                 // than parsed, the model is told so *and* shown
                                 // that the write landed anyway. A model that
                                 // truncates its object every time and is met
@@ -3424,7 +3424,7 @@ where
                         answer!(ok, crate::tool_call::render_tool_result(call, ok, &result));
                     }
 
-                    // ⭐ Answer every call on the wire, in the order the provider
+                    //  Answer every call on the wire, in the order the provider
                     // asked. A provider that gets a result for one call and none
                     // for the next in the same turn either errors out or waits
                     // for a call it will never see; leaving one unanswered is the
@@ -3454,7 +3454,7 @@ where
                     }
 
                     if now_self_state.is_some() {
-                        // ⭐ timing=now: the character is no longer standing.
+                        //  timing=now: the character is no longer standing.
                         // Drop the remaining model output and produce no reply.
                         final_reply = None;
                         break;
@@ -3462,7 +3462,7 @@ where
                 }
 
                 if let Some(action) = now_self_state.take() {
-                    // ⭐ timing=now: the body changed mid-reply. Apply it to
+                    //  timing=now: the body changed mid-reply. Apply it to
                     // kernel + store + history, say so, and end the round
                     // without recording a reply that the character no longer
                     // gets to finish.
@@ -3499,7 +3499,7 @@ where
                                 director.remove_character(&action.character);
                             }
                         }
-                        // ⭐ No write here. The user's line is written once,
+                        //  No write here. The user's line is written once,
                         // before the model is called; this branch used to be
                         // where that happened, and leaving it would write it
                         // twice for a round where `timing=now` fired.
@@ -3514,7 +3514,7 @@ where
                 match final_reply {
                     Some(r) => r,
                     None if forced_silence => {
-                        // ⭐ Asked twice, still nothing. The user pressed enter and
+                        //  Asked twice, still nothing. The user pressed enter and
                         // is watching a conversation go quiet — a silent turn is
                         // indistinguishable from a crash, so it says something.
                         //
@@ -3524,7 +3524,7 @@ where
                         // the transcript either, for the same reason — otherwise
                         // the next reading would find the character quoting her
                         // own silence.
-                        // ⭐ No `record_interaction_for` here. The silence line
+                        //  No `record_interaction_for` here. The silence line
                         // is the system reporting that the model produced no
                         // text; the character did not speak, so nothing happened
                         // to them and the counter must not move. A character
@@ -3532,7 +3532,7 @@ where
                         // form a conclusion out of the machinery failing.
 
                         writeln!(out, "{}", forced_silence_line(&card.core)).map_err(io_failed)?;
-                        // ⭐ `break`, not `continue`. This is the end of the user's
+                        //  `break`, not `continue`. This is the end of the user's
                         // turn: asking again would read the next line as if the
                         // user had meant to add to a sentence the character never
                         // spoke. The model had its second chance already; going
@@ -3541,7 +3541,7 @@ where
                         break;
                     }
                     None => {
-                        // ⭐ Single-char mode: don't retry, get new user input
+                        //  Single-char mode: don't retry, get new user input
                         if characters.len() == 1 {
                             break;
                         }
@@ -3570,7 +3570,7 @@ where
             .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
             repo.append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
-            // ⭐ The reply is on disk — the character has actually spoken.
+            //  The reply is on disk — the character has actually spoken.
             // This is the same criterion as `user_turn_count`: the two counters
             // no longer diverge on failure paths. Placed outside the
             // `round_counted` lock so multiple characters in one user turn
@@ -3579,7 +3579,7 @@ where
             kernel
                 .record_turn_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance session clock: {e}")))?;
-            // ⭐ BUG-2 fix: relation depth deepens by pure counting — every
+            //  BUG-2 fix: relation depth deepens by pure counting — every
             // 10th reply by this character moves them one step closer
             // (Stranger → Acquaintance → Close), so the chat LLM gradually
             // gets to see personality and principles.
@@ -3587,14 +3587,14 @@ where
                 .record_interaction_for(&target_character)
                 .map_err(|e| AppError::Turn(format!("cannot advance relation depth: {e}")))?;
             recorded += 1;
-            // ⭐ The line has been answered, so it is no longer the line a
+            //  The line has been answered, so it is no longer the line a
             // /retry or /edit would touch. Clearing here rather than only in the
             // commands is what stops the marker naming a turn the conversation
             // has already moved past.
             crate::unanswered::clear(&mut repo, &resolved.session)
                 .map_err(|e| AppError::Memory(format!("cannot clear the retry marker: {e}")))?;
 
-            // ⭐ timing=after_reply: the reply is accepted and on disk, so the
+            //  timing=after_reply: the reply is accepted and on disk, so the
             // self-owned state change lands now. Applying it here (not before
             // the append) means a character that dies at the end of its line
             // still gets to finish the line.
@@ -3619,7 +3619,7 @@ where
                 }
             }
 
-            // ⭐ debt-2 phase 5: apply the owner's own relationship update.
+            //  debt-2 phase 5: apply the owner's own relationship update.
             // The kernel is the live source and the `character_relationships`
             // row is the durable one; both are written here, after the reply
             // is on disk. Direction is fixed by the marker's owner (the
@@ -3646,19 +3646,19 @@ where
                 }
             }
 
-            // ⭐ debt-2 phase 2: apply the owner's own emotional-state update.
+            //  debt-2 phase 2: apply the owner's own emotional-state update.
             // The kernel is the live source and the `character_states` row is
             // the durable one, written here after the reply is on disk. The owner
             // is fixed by the marker's owner — nothing here can be aimed at
             // another character's interior, and the State LLM has no arm that
             // reaches this column.
-            // ⭐ Apply the owner's own interior writes. The kernel is the live
+            //  Apply the owner's own interior writes. The kernel is the live
             // source and the `character_states` row is the durable one, written
             // here after the reply is on disk — the same order, and for the same
             // reason, as the emotional state above. The owner is fixed by the
             // marker; nothing here can be aimed at another character's interior.
             //
-            // ⭐ The durable write names the field the tool wrote, not the whole
+            //  The durable write names the field the tool wrote, not the whole
             // interior. `set_evolved` changed one column, and persisting all
             // three would make this sentence the author of two fields it never
             // mentioned — with their `updated_at` bumped, so an audit reader
@@ -3691,7 +3691,7 @@ where
                 }
             }
 
-            // ⭐ M1/M2/M6: commit the character's own memory, then zero its
+            //  M1/M2/M6: commit the character's own memory, then zero its
             // silence counter, then say one line in the fiction.
             //
             // The order is the design. The write lands first because the counter
@@ -3710,11 +3710,11 @@ where
                     recorded as u64,
                 ) {
                     Ok(_) => {
-                        // ⭐ M2: the character wrote, so it has not gone silent.
+                        //  M2: the character wrote, so it has not gone silent.
                         // Reset to zero rather than to just-under-the-threshold —
                         // see `SelfWriteCounter::record_write`.
                         self_write_counter.record_write(&action.owner);
-                        // ⭐ M6: the user sees a line in the character's own
+                        //  M6: the user sees a line in the character's own
                         // temperament and nothing else — no tool name, no
                         // arguments, and no id, because this text is routed
                         // through the one display entry point.
@@ -3752,15 +3752,15 @@ where
                 }
             }
 
-            // ⭐ Phase 2: Track participation for the write backstop.
+            //  Phase 2: Track participation for the write backstop.
             participating.insert(target_character.clone());
-            // ⭐ debt-2 phase 1: who spoke in *this* round, for the cold-start
+            //  debt-2 phase 1: who spoke in *this* round, for the cold-start
             // lifecycle write at the end of it. A separate set from
             // `participating`, which the dual-trigger block clears once it
             // submits — reusing it would mean a character whose write trigger
             // fired mid-round silently stops counting rounds.
             round_speakers.insert(target_character.clone());
-            // ⭐ The role-world counter advances on the same condition, into
+            //  The role-world counter advances on the same condition, into
             // its own set: `round_speakers` is drained by the cold-start block
             // below, so reading it from the role-world block would find it
             // empty.
@@ -3768,11 +3768,11 @@ where
                 role_world_speakers.push(target_character.clone());
             }
 
-            // ⭐ 首个角色完整回复后，轮次 +1 并锁死
+            // After the first character's complete reply, round +1 and locked
             if !round_counted {
                 user_turn_count += 1;
                 round_counted = true;
-                // ⭐ M2: one user round is one exchange of the story, so every
+                //  M2: one user round is one exchange of the story, so every
                 // character who lived through it owes the round — and only
                 // those. Advanced here rather than at the dual-trigger, which
                 // fires on its own schedule and would make the silence count
@@ -3780,7 +3780,7 @@ where
                 self_write_counter.observe_round(round_speakers.iter().cloned());
             }
 
-            // ⭐ M2: the write LLM is now a **backstop**, and the backstop is
+            //  M2: the write LLM is now a **backstop**, and the backstop is
             // scheduled per character by how long that character has gone
             // without writing anything down. The old global rule — every five
             // user rounds, for everybody who spoke — is what this replaces, and
@@ -3799,7 +3799,7 @@ where
                 // Trigger write for all participating characters
                 if let Some(writer) = writer.as_ref() {
                     for character in participating.iter() {
-                        // ⭐ Only the characters the counter named. Iterating
+                        //  Only the characters the counter named. Iterating
                         // `participating` and letting the queue's watermark
                         // absorb the rest would be the old behaviour with a new
                         // justification attached, and the watermark is not a
@@ -3809,7 +3809,7 @@ where
                             continue;
                         }
                         if let Some(ref mut queue) = bg_queue {
-                            // ⭐ Submit to background queue instead of spawning thread
+                            //  Submit to background queue instead of spawning thread
                             let payload = serde_json::json!({
                                 "session_id": resolved.session.as_str(),
                                 "character_id": character.as_str(),
@@ -3817,21 +3817,21 @@ where
                                 "card": card.clone(),
                                 "dump_path": args.dump.clone(),
                             });
-                            // ⭐ 不丢弃返回值：提交失败必须让上层知道，
-                            // 否则计数器清零会在「根本没入队」的情况下发生
-                            // （后面的清零依赖这个 Ok 信号）。
+                            // Don't discard the return value: submission failure must be known to the caller,
+                            // otherwise the counter reset would happen when nothing was queued
+                            // (the reset below depends on this Ok signal).
                             match queue.submit(dio_bg_queue::JobKind::WriteLlm, payload, None) {
                                 Ok(_) => {
-                                    // ⭐ 只有真正入队才清零。
+                                    // Only reset when actually queued.
                                     //
-                                    // 旧代码把这个清零放在 `if let Some(writer)`
-                                    // 块之外无条件执行，于是「没配 write model」
-                                    // 「没有队列」「submit 失败」三条路径都会清掉
-                                    // 一整个 SELF_WRITE_ROUNDS 周期（默认 50 用户轮）
-                                    // ——角色以为回顾过了，实际什么都没发生。
+                                    // The old code placed this reset outside the `if let Some(writer)`
+                                    // block unconditionally, so "no write model configured",
+                                    // "no queue", and "submit failed" would all clear
+                                    // an entire SELF_WRITE_ROUNDS period (default 50 user rounds)
+                                    // — the character thought it had recalled, but nothing actually happened.
                                     //
-                                    // 同文件 role_world 在 submit 失败时明确不清
-                                    // 计数（"立场被抹掉且无法恢复更糟"），这里同规则。
+                                    // The same file's role_world explicitly does not clear
+                                    // the count on submit failure ("a position erased and unrecoverable is worse"), same rule here.
                                     self_write_counter.record_write(character);
                                     writeln!(out, "…回想中").map_err(io_failed)?;
                                 }
@@ -3840,7 +3840,7 @@ where
                                         .map_err(io_failed)?;
                                 }
                             }
-                            // ⭐ Single-char mode: drain the queue synchronously so the result
+                            //  Single-char mode: drain the queue synchronously so the result
                             // appears before the next user input (matches old behavior).
                             if characters.len() == 1 {
                                 if let Some(runner) = bg_runner.as_ref() {
@@ -3896,7 +3896,7 @@ where
                             }
                         } else {
                             // Fallback: spawn thread if queue unavailable.
-                            // ⭐ feat/llm-tools Phase 1: positions snapshot for
+                            //  feat/llm-tools Phase 1: positions snapshot for
                             // perspective filtering, built from the kernel.
                             let positions: std::collections::HashMap<_, _> = kernel
                                 .character_positions()
@@ -3945,21 +3945,21 @@ where
                 // Reset the trigger's own bookkeeping.
                 participating.clear();
                 write_triggered_this_turn = true;
-                // ⭐ 角色级清零已移入上面的 submit 成功分支。
+                // Character-level reset has been moved into the submit success branch above.
                 //
-                // 旧代码在这里无条件遍历 due() 清零，位置在 `if let Some(writer)`
-                // 之外——于是没配 writer / 没有队列 / submit 失败三条路径都会白清
-                // 一整个 SELF_WRITE_ROUNDS 周期（默认 50 用户轮）：角色以为回顾过了，
-                // 实际什么都没发生。现在只有真正入队的角色才被记为「已回顾」。
+                // The old code unconditionally iterated due() to reset here, outside `if let Some(writer)`
+                // — so no writer / no queue / submit failure would all waste a full
+                // an entire SELF_WRITE_ROUNDS period (default 50 user rounds): the character thought it had recalled,
+                // but nothing actually happened. Now only characters actually queued are marked as "recalled".
                 //
-                // 同文件 role_world 在 submit 失败时明确不清计数（「立场被抹掉且无法恢复
-                // 更糟」），这里同规则。
+                // The same file's role_world explicitly does not clear the count ("a position erased and unrecoverable
+                // erased and unrecoverable is worse"), same rule here.
                 //
-                // ⚠ submit 分支里的 record_write 会改动计数器，但本块不再读它，
-                // 所以没有副作用。
+                // The record_write in the submit branch modifies the counter, but this block no longer reads it,
+                // so there is no side effect.
             }
 
-            // ⭐ BUG-5 fix, still holding: the old "per-character write" block
+            //  BUG-5 fix, still holding: the old "per-character write" block
             // that ran on EVERY reply stays removed. The backstop block above is
             // the single submission path, and it now submits only for the
             // characters the silence counter named — so a character that has
@@ -3999,7 +3999,7 @@ where
                 // identity and apply it before the next Director decision. Write
                 // outcomes may continue asynchronously and are intentionally
                 // not part of this wait.
-                // ⭐ Wait only if the lane can actually run this job. The
+                //  Wait only if the lane can actually run this job. The
                 // state lane is strict-order, so once an earlier settlement is
                 // inside its backoff, every later one is queued and unrunnable
                 // until that backoff expires. Blocking here for the full
@@ -4014,7 +4014,7 @@ where
                 let outcome: Option<Result<crate::bg_jobs::BgJobOutcome, _>> = if deferred {
                     None
                 } else {
-                    // ⭐ How long a round waits for its settlement inline.
+                    //  How long a round waits for its settlement inline.
                     //
                     // Five minutes is the right production number: the head of the
                     // state lane is ordered, and the next round's state depends
@@ -4055,7 +4055,7 @@ where
                                 .map_err(io_failed)?;
                         }
                     }
-                    // ⭐ A failed settlement is a delayed round, not a dead
+                    //  A failed settlement is a delayed round, not a dead
                     // story. `mark_failed` already kept the job with a backoff
                     // deadline, so the queue owns the retry and the round is not
                     // lost — killing the conversation here (7a21992) threw away
@@ -4097,7 +4097,7 @@ where
                     }
                 }
 
-                // ⭐ debt-2 phase 10: the divergence trigger's call site.
+                //  debt-2 phase 10: the divergence trigger's call site.
                 //
                 // Placed here, immediately after the settlement barrier and
                 // before the next user turn, for one reason: the counters
@@ -4107,7 +4107,7 @@ where
                 // half-finished round as a whole observation, and the streak
                 // would stop meaning "consecutive settled rounds".
                 //
-                // ⭐ **S1: one observation is one user turn.** This block sits
+                //  **S1: one observation is one user turn.** This block sits
                 // outside the inner director loop, so it runs once per turn
                 // however many characters replied inside it — which is the unit
                 // the threshold counts. It was already per-turn rather than
@@ -4126,7 +4126,7 @@ where
                 // aborting a conversation over one would be a worse failure
                 // than the one it prevents.
                 for (id, card, _, _) in &characters {
-                    // ⭐ debt-2 phase 2: the state compared here is the *current*
+                    //  debt-2 phase 2: the state compared here is the *current*
                     // card's projection, and the baseline is the current card.
                     //
                     // Both sides must come from the same version. Comparing a
@@ -4139,7 +4139,7 @@ where
                     // observation compares the new value against the new
                     // baseline and matches.
                     let current = dio_core::card_revision::current_card(&repo, id, card);
-                    // ⭐ The card-aware read fills in only the four fields
+                    //  The card-aware read fills in only the four fields
                     // nothing else can write. The three evolvable fields come
                     // from the state, which is what makes this comparison
                     // falsifiable: re-projecting them from the card here is
@@ -4177,14 +4177,14 @@ where
             }
         }
 
-        // ⭐ feat/worldview slice 4: the scheduled half of the role-world
+        //  feat/worldview slice 4: the scheduled half of the role-world
         // trigger. The character calling `reconsider_the_world` is the other
         // half; both land on the same queue.
         //
         // Placed beside the cold-start counter for the same structural reasons:
         // after the round is over, per speaker, once each.
         //
-        // ⭐ And the order matters — the counter is cleared **only** inside the
+        //  And the order matters — the counter is cleared **only** inside the
         // `Ok` arm below, i.e. only after the queue confirms the submit. A
         // failed submit leaves the count standing, so the next round tries
         // again. That is the opposite of what `observe_divergence` does a few
@@ -4193,7 +4193,7 @@ where
             for id in std::mem::take(&mut role_world_speakers) {
                 role_world_counter.observe(&id);
 
-                // ⭐ Persist the count **here**, every round, rather than when a
+                //  Persist the count **here**, every round, rather than when a
                 // reading is finally submitted.
                 //
                 // Writing it only at submit time made `FIRST_INTERVAL` unreachable
@@ -4258,7 +4258,7 @@ where
                     recorded as i64,
                 ) {
                     Ok(_) => {
-                        // ⭐ The only place the count is cleared, and the order
+                        //  The only place the count is cleared, and the order
                         // is load-bearing.
                         //
                         // Clear in memory, then persist **that**. Persisting the
@@ -4281,7 +4281,7 @@ where
                                 .map_err(io_failed)?;
                         }
                     }
-                    // ⚠ Deliberately *not* clearing, and deliberately not
+                    //  Deliberately *not* clearing, and deliberately not
                     // failing the round. The next round will try again, and
                     // until one lands the character keeps its current reading —
                     // which is stale, but the alternative is a position erased
@@ -4294,7 +4294,7 @@ where
             }
         }
 
-        // ⭐ debt-2 phase 1: the cold-start lifecycle, counted and written once
+        //  debt-2 phase 1: the cold-start lifecycle, counted and written once
         // per round.
         //
         // Placed after the settlement barrier and the divergence sampling for
@@ -4329,7 +4329,7 @@ where
             }
         }
 
-        // ⭐ 退出前 drain 后台任务（防止任务丢失）
+        // Drain background tasks before exit (prevent task loss)
         if let Some(runner) = bg_runner.as_ref() {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
@@ -4383,7 +4383,7 @@ where
                             writeln!(out, "…世界变化检测失败（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
-                        // ⭐ debt-2 phase 7: reported, never applied — same
+                        //  debt-2 phase 7: reported, never applied — same
                         // boundary as the per-turn drain. A long-term result
                         // arriving during the exit sweep is the last chance to
                         // say anything about it, so it is said here rather than
@@ -4413,7 +4413,7 @@ where
                             writeln!(out, "…长期评估失败（将重试）（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
-                        // ⭐ Same wording as the mid-conversation arm, with the
+                        //  Same wording as the mid-conversation arm, with the
                         // tail-scan marker the others carry. A role-world that
                         // landed while draining on exit is the *last* thing that
                         // changed about the character, so the user leaving the
@@ -4675,7 +4675,7 @@ mod tests {
 
     #[test]
     fn a_second_ctrl_c_leaves_without_asking_again() {
-        // ⭐ The arm that keeps the confirmation from being a trap. If the key
+        //  The arm that keeps the confirmation from being a trap. If the key
         // that raised the question cannot answer it, pressing it harder does
         // nothing, and the only way out of a dialog about leaving is to type a
         // word — which is the complaint filed against every tool that has
@@ -4703,7 +4703,7 @@ mod tests {
 
     #[test]
     fn piped_input_can_never_reach_the_confirmation() {
-        // ⭐ Why every scripted test and every pipe in the tree is unaffected by
+        //  Why every scripted test and every pipe in the tree is unaffected by
         // this change: there is no key to press, so the arm that calls
         // `confirm_leaving` is unreachable and the byte for byte behaviour of a
         // piped conversation is the same as before.
