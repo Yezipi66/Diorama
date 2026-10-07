@@ -39,7 +39,7 @@ fn a_failed_submission_leaves_the_character_still_due() {
 
     assert!(
         c.is_due(&a),
-        "⭐ 提交未发生时计数器必须保持 due，否则角色白等一整个阈值（默认 50 轮）"
+        "提交未发生时计数器必须保持 due，否则角色白等一整个阈值（默认 50 轮）"
     );
     assert_eq!(c.silent_rounds(&a), 2, "沉默轮数不该被失败路径改动");
 }
@@ -101,6 +101,6 @@ fn one_characters_failure_does_not_silence_another() {
     assert!(!c.is_due(&talker));
     assert!(
         c.is_due(&quiet),
-        "⭐ 另一个角色仍应 due：别人的记忆不是它的替代品"
+        "另一个角色仍应 due：别人的记忆不是它的替代品"
     );
 }

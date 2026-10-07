@@ -100,11 +100,11 @@ fn state_prompt_has_no_personality() {
     // Neither field name nor field content should appear — only checking the name would miss "content leaked via a different key".
     assert!(
         !prompt.contains("personality"),
-        "⭐ State LLM 的 prompt 不得含 personality 字段：\n{prompt}"
+        "State LLM 的 prompt 不得含 personality 字段：\n{prompt}"
     );
     assert!(
         !prompt.contains("妩媚") && !prompt.contains("狡黠"),
-        "⭐ core_personality 的内容不得泄漏进 State LLM prompt：\n{prompt}"
+        "core_personality 的内容不得泄漏进 State LLM prompt：\n{prompt}"
     );
 }
 
@@ -123,7 +123,7 @@ fn state_prompt_drops_every_self_only_interior() {
     ] {
         assert!(
             !prompt.contains(value),
-            "⭐ SelfOnly 字段 {field} 的值泄漏进 State LLM prompt：\n{prompt}"
+            "SelfOnly 字段 {field} 的值泄漏进 State LLM prompt：\n{prompt}"
         );
     }
 }

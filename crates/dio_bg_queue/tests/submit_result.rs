@@ -20,6 +20,6 @@ fn submit_hands_the_caller_a_job_id() {
     // whether to reset the counter, so the semantics "Ok means the job was actually enqueued" must hold.
     let id = queue
         .submit(JobKind::WriteLlm, payload, None)
-        .expect("⭐ 正常提交必须返回 Ok 和 job id");
+        .expect("正常提交必须返回 Ok 和 job id");
     assert!(!id.is_empty(), "job id 不能为空");
 }

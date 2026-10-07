@@ -234,7 +234,7 @@ fn the_armed_flag_reaches_the_next_prompt() {
     let replayed = run("第三句\n");
     assert!(
         world_in(&replayed[0]),
-        "⭐ the whole point: after /lore the world is back in the prompt"
+        "the whole point: after /lore the world is back in the prompt"
     );
 
     // And it is spent — one turn only, so the token cost is not permanent.

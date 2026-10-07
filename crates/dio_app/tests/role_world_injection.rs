@@ -291,7 +291,7 @@ fn a_character_with_no_reading_carries_none() {
             .segments
             .iter()
             .any(|s| s.text.contains("魏国危在旦夕")),
-        "⚠ The world is absent from turn 2 entirely, not merely relocated. If the \
+        "The world is absent from turn 2 entirely, not merely relocated. If the \
          window carried it, it would appear in a history segment. This assertion \
          documents observed behaviour, and the file's header explains why it is \
          the behaviour slice 5 has to work around."

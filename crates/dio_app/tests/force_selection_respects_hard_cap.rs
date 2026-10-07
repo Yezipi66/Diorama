@@ -28,7 +28,7 @@ fn within_hard_cap_false_at_ceiling() {
 
     assert!(
         !director.within_hard_cap(),
-        "⭐ After 8 speeches with hard_cap=8, within_hard_cap must be false"
+        "After 8 speeches with hard_cap=8, within_hard_cap must be false"
     );
 }
 
@@ -44,7 +44,7 @@ fn within_hard_cap_true_below_ceiling() {
 
     assert!(
         director.within_hard_cap(),
-        "⭐ After 7 speeches with hard_cap=8, within_hard_cap must be true"
+        "After 7 speeches with hard_cap=8, within_hard_cap must be true"
     );
 }
 
@@ -85,6 +85,6 @@ fn within_hard_cap_resets_on_user_input() {
     director.record_user_input();
     assert!(
         director.within_hard_cap(),
-        "⭐ After user input, consecutive_responses must reset and within_hard_cap must be true"
+        "After user input, consecutive_responses must reset and within_hard_cap must be true"
     );
 }

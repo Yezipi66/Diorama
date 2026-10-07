@@ -72,7 +72,7 @@ fn memory_only_clear_resurrects_the_old_streak() {
     assert_eq!(
         db.get(&(painter.clone(), "core_personality".to_string())),
         Some(&5),
-        "⭐ 这就是缺陷：内存清了，DB 行还在，restore 读回 5"
+        "这就是缺陷：内存清了，DB 行还在，restore 读回 5"
     );
 }
 
@@ -110,7 +110,7 @@ fn physical_delete_survives_restore() {
     assert_eq!(
         db.get(&(painter.clone(), "core_personality".to_string())),
         None,
-        "⭐ 物理删行后 restore 必须是 0"
+        "物理删行后 restore 必须是 0"
     );
 }
 
@@ -144,7 +144,7 @@ fn delete_then_reobserve_restarts_from_one() {
     assert_eq!(
         db.get(&(painter.clone(), "core_personality".to_string())),
         Some(&1),
-        "⭐ 从 1 重新开始，不是从 6"
+        "从 1 重新开始，不是从 6"
     );
 }
 

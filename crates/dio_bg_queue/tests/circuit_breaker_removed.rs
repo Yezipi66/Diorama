@@ -37,7 +37,7 @@ fn every_submission_reaches_the_queue_whatever_came_before() {
     for _ in 0..20 {
         let id = queue
             .submit(JobKind::WriteLlm, payload.clone(), None)
-            .expect("⭐ 队列必须接受每一次提交，不存在跳过分支");
+            .expect("队列必须接受每一次提交，不存在跳过分支");
         ids.push(id);
     }
 

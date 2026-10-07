@@ -100,11 +100,11 @@ fn imported_portrait_lands_in_the_cards_directory() {
     let avatar_path = target_cards.join("avatar.png");
     assert!(
         portrait_path.exists(),
-        "⭐ imported portrait must land in the cards directory"
+        "imported portrait must land in the cards directory"
     );
     assert!(
         avatar_path.exists(),
-        "⭐ imported avatar must land in the cards directory"
+        "imported avatar must land in the cards directory"
     );
     assert_eq!(
         std::fs::read(&portrait_path).unwrap(),
