@@ -190,7 +190,7 @@ fn insert_revision(
             revision.version, revision.character
         ))
     })?;
-    // ⭐ The diff is derived here, from the two cards, rather than taken from
+ // The diff is derived here, from the two cards, rather than taken from
     // the caller or blanked.
     //
     // It used to be `Vec::new()`, which made the persisted column a lie: every

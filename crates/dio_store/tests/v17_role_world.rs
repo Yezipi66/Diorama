@@ -81,7 +81,7 @@ fn two_characters_hold_different_understandings_of_the_same_rule() {
     let repo = open(&dir.path().join("store.db"));
     let s = SessionId::new("s1");
 
-    // ⭐ This is the reason role-world is not derived from the lorebook on
+ // This is the reason role-world is not derived from the lorebook on
     // read: two people in one room can read the same rule and conclude
     // different things. A design that made the lorebook the only input would
     // have them agree, which is the opposite of what a character is for.
@@ -122,7 +122,7 @@ fn the_same_character_in_two_stories_holds_two_understandings() {
     let repo = open(&dir.path().join("store.db"));
     let c = CharacterId::new("char_00000001");
 
-    // ⭐ The case the single-column key got wrong. A soldier who watched the
+ // The case the single-column key got wrong. A soldier who watched the
     // city fall and one who never left home are the same character in two
     // stories; keyed by character alone, the second would inherit the first's
     // conclusion, and no test of a single chain would notice.
@@ -192,7 +192,7 @@ fn a_character_who_has_formed_no_view_reads_as_absent() {
     let repo = open(&dir.path().join("store.db"));
     let (s, c) = scope("s1", "char_00000001");
 
-    // ⭐ Absent is not blank. "This character has not yet worked anything out"
+ // Absent is not blank. "This character has not yet worked anything out"
     // and "this character has worked out nothing" are different states, and
     // only the first is one a caller can act on — the second is a claim about
     // the world that nobody made.

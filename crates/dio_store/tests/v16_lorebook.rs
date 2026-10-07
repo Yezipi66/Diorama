@@ -70,7 +70,7 @@ fn a_lorebook_has_one_chain_not_one_per_character() {
         .unwrap();
     repo.write_lorebook(&lore("v1"), "蜀汉北伐", 2_000).unwrap();
 
-    // ⭐ The point of the assertion is its *absence* of a character argument:
+ // The point of the assertion is its *absence* of a character argument:
     // a shared world cannot have a version per character, so the read path
     // takes none. A chain keyed by character would let two people standing in
     // the same room read different laws, and every test above would still pass.

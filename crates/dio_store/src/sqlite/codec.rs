@@ -95,7 +95,7 @@ pub(super) fn categories_from_col(raw: &str) -> MemoryResult<Categories> {
 /// `revisions`/`proposals` row.
 ///
 /// Grouped into one struct so the read path, the write path, and the column
-/// lists cannot drift apart one field at a time. ⭐ That grouping is what made
+/// lists cannot drift apart one field at a time. That grouping is what made
 /// the v5 `source_turn` column a three-line change instead of a hunt through
 /// hand-written tuples — the same reason `promote_proposal`'s bespoke SELECT
 /// was folded into this decoder.

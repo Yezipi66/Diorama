@@ -21,7 +21,7 @@ use super::StoreError;
 /// `14` = additive owner emotional state on `character_states` (debt-2 phase 2),
 /// `15` = additive owner evolvable interior on `character_states`.
 ///
-/// ⭐ v15 is what makes the divergence counters for personality, principles and
+/// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
@@ -291,7 +291,7 @@ CREATE TABLE extraction_watermarks (
 
 /// v7: per-character state — health and position, persisted across restarts.
 ///
-/// ⭐ State persistence (Slice 2D). The kernel's in-memory state is the source
+/// State persistence (Slice 2D). The kernel's in-memory state is the source
 /// of truth during a session, but it is lost on restart. This table records the
 /// authoritative `health` and `position` per `(session, character)` so that
 /// `kernel_bound_to` can restore cold-start facts from the database.
@@ -300,7 +300,7 @@ CREATE TABLE extraction_watermarks (
 /// stored as TEXT so migrations can rename freely. `position` is the structured
 /// `realm:zone:scene:detail` string from `CharacterPosition::to_string`.
 ///
-/// ⚠ Detail may contain `:`; the column stores the structured string as-is.
+/// Detail may contain `:`; the column stores the structured string as-is.
 /// The primary key is `(session, character)` — there is one state per binding.
 const SCHEMA_V7: &str = "\
 CREATE TABLE character_states (
@@ -318,19 +318,19 @@ CREATE TABLE character_states (
 
 /// v8: Chat→Memory marks and the state-LLM audit trail (feat/llm-tools).
 ///
-/// ⭐ `marked_memories` is the Chat LLM's "this is worth remembering" channel:
+/// `marked_memories` is the Chat LLM's "this is worth remembering" channel:
 /// the chat LLM marks a span during play, the write LLM sees the marks in its
 /// next extraction pass and weighs them (final judgement stays with the write
 /// LLM — a mark is a hint, never an order). `consumed` flips when a pass has
 /// seen the mark, so marks are delivered exactly once.
 ///
-/// ⭐ `state_history` is the append-only log behind `character_states`: every
+/// `state_history` is the append-only log behind `character_states`: every
 /// applied state change (keyword trigger, chat proposal, manual `/set`) appends
 /// a row with its reason. The state LLM reads it back via `get_state_history`
 /// so "heal" decisions can see what the character has been through, and users
 /// can audit why a state moved.
 ///
-/// ⚠ Append-only on purpose — no UPDATE path. History that can be rewritten
+/// Append-only on purpose — no UPDATE path. History that can be rewritten
 /// is not history.
 const SCHEMA_V8: &str = "\
 CREATE TABLE marked_memories (
@@ -360,10 +360,10 @@ CREATE TABLE state_history (
 CREATE INDEX idx_state_history_scope ON state_history(session, character);
 ";
 
-/// v9 — 地图状态表（L1-L3）+ 待审批地图变更队列。
+/// v9 — map state tables (L1-L3) + pending map change queue.
 ///
-/// `map_states` 存地图的层级结构：realm(1) / zone(2) / scene(3)。
-/// `pending_map_changes` 存 State LLM 提出的 L1-L2 变更（需用户审批）。
+/// `map_states` stores the map hierarchy: realm(1) / zone(2) / scene(3).
+/// `pending_map_changes` stores L1-L2 changes proposed by the State LLM (require user approval).
 const SCHEMA_V9: &str = "\
 CREATE TABLE map_states (
     layer       INTEGER NOT NULL,
@@ -388,13 +388,13 @@ CREATE TABLE pending_map_changes (
 ) STRICT;
 ";
 
-/// v10 — 有方向的角色关系（debt-2 阶段五）。
+/// v10 — directed character relationships (debt-2 phase 5).
 ///
-/// 关系的归属方（owner）是主键的一部分，这不是巧合：A 对 B 的看法和 B 对 A
-/// 的看法是两个事实，把它们存成一行按 (owner, target) 索引的记录，是唯一能
-/// 让两个方向互不覆盖的形状。`character_states` 里的 health/position 是
-/// 客观世界事实，而这里的 `summary` 是角色自己用的话——它只由该角色自己的
-/// Chat LLM 写入，State LLM 和 Director 都没有写这张表的代码路径。
+/// The owner is part of the primary key, and that is no coincidence: A's view of B and B's view of A
+/// are two facts. Storing them as one row indexed by (owner, target) is the only shape that
+/// keeps the two directions from overwriting each other. `character_states` health/position are
+/// objective world facts, while `summary` here is the character's own words — written only by that
+/// character's own Chat LLM; neither the State LLM nor the Director has a code path that writes this table.
 const SCHEMA_V10: &str = "\
 CREATE TABLE character_relationships (
     session    TEXT NOT NULL,
@@ -408,19 +408,19 @@ CREATE TABLE character_relationships (
 CREATE INDEX idx_relationship_owner ON character_relationships(session, owner);
 ";
 
-/// v11 — 长期评估的偏离计数器（debt-2 阶段六）。
+/// v11 — long-term evaluation divergence counters (debt-2 phase 6).
 ///
-/// 一行是 (session, character, field) 的**当前连续次数**，不是历史总量：
-/// 角色回到基线时 `count` 归零，而不是减一，所以「连续了多久」这个问题才能
-/// 被这张表回答。`ON CONFLICT DO UPDATE` 而不是累加，是因为写入的是现值，
-/// 同一个 key 写两次必须还是一行一值。
+/// One row is the **current consecutive count** for (session, character, field), not a historical total:
+/// when a character returns to baseline, `count` resets to zero rather than decrementing, so the question
+/// "how long has this been going on" is what this table answers. `ON CONFLICT DO UPDATE` rather than
+/// increment, because the value written is the current one — writing the same key twice must leave one row
+/// with one value.
+/// This table only answers "when to take a look". It does not judge whether the character has truly changed,
+/// nor does it write the character card — that is the State LLM's long-term evaluation, later. Putting the
+/// judgment into the counter would make the mechanism both untestable and untrustworthy.
 ///
-/// 这张表只回答「什么时候该看一眼」。它不判断角色是不是真的变了，更不写角色卡
-/// ——那是之后 State LLM 长期评估的事。把判断塞进计数器，会让这个机制既不可
-/// 测试也不可信任。
-///
-/// ⚠ `count = 0` 的行会保留：从未被观察过和已观察但已归零是两件事，删掉行会
-/// 把它们混成一件。
+/// `count = 0` rows are kept: "never observed" and "observed but reset to zero" are two different things;
+/// deleting the row would collapse them into one.
 const SCHEMA_V11: &str = "\
 CREATE TABLE divergence_counters (
     session    TEXT    NOT NULL,
@@ -433,22 +433,22 @@ CREATE TABLE divergence_counters (
 CREATE INDEX idx_divergence_scope ON divergence_counters(session, character);
 ";
 
-/// v12 — 角色卡版本链（debt-2 阶段八）。
+/// v12 — character card revision chain (debt-2 phase 8).
 ///
-/// 一行是某个角色某一张卡的一个版本。`version` 从 0 开始，`parent` 指向它替换掉
-/// 的那个版本（0 号没有 parent）。**没有分支、没有合并**：一条链就是一条线，新的
-/// 版本的 parent 永远是当前 head，所以「现在哪个版本生效」是一个可以从数据本身
-/// 回答的问题（version 最大者），而不是旁边一个可能和内容矛盾的标记。
+/// One row is one version of one character's one card. `version` starts at 0, `parent` points to the
+/// version it replaced (version 0 has no parent). **No branches, no merges**: one chain is one line, and a
+/// new version's parent is always the current head, so "which version is current" is a question answerable
+/// from the data itself (the one with the highest version), not a flag beside it that could contradict the content.
 ///
-/// `card_json` 存整张卡而不只是 diff 字段：回退要恢复的是内容，而内容就是这张卡。
-/// 存 diff 的话，回退就得先把从 v0 到 v_target 的所有 diff 依次重放一遍——那既是
-/// 一次重写，也会在任何一个 diff 丢失时静默地产生一张拼不回来的卡。
+/// `card_json` stores the entire card, not just diff fields: a rollback must restore content, and content
+/// is the card. Storing diffs would mean a rollback must replay every diff from v0 to v_target in order —
+/// both a rewrite and a silent production of a card that cannot be reassembled if any diff is lost.
 ///
-/// `recorded_at` 是 epoch 毫秒，和 `state_history.changed_at`、`divergence_counters.
-/// updated_at` 同一套约定。
+/// `recorded_at` is epoch milliseconds, the same convention as `state_history.changed_at` and
+/// `divergence_counters.updated_at`.
 ///
-/// ⚠ `PRIMARY KEY (character, version)` 不是装饰：它让「两个版本抢同一个号」在存储
-/// 层就不可能，而不是靠每个调用方记得自己查一下 head。
+/// `PRIMARY KEY (character, version)` is not decoration: it makes "two versions claiming the same number"
+/// impossible at the storage layer, rather than relying on every caller to remember to check the head.
 const SCHEMA_V12: &str = "\
 CREATE TABLE card_revisions (
     character  TEXT NOT NULL,
@@ -465,53 +465,53 @@ CREATE TABLE card_revisions (
 CREATE INDEX idx_card_revisions_character ON card_revisions(character, version);
 ";
 
-/// v13 — 冷启动生命周期运行时（debt-2 阶段一）。
+/// v13 — cold-start lifecycle runtime (debt-2 phase 1).
 ///
-/// 生命周期状态此前只存在于 `SessionKernel` 的内存 binding 里，`character_states`
-/// 没有对应列，于是轮末无处可写、重启即丢：一个 `AfterTurns(3)` 已经走满三轮的
-/// 角色，重新启动后会变回零轮，冷启动正文又发一遍。
+/// Lifecycle state previously lived only in `SessionKernel`'s in-memory binding; `character_states` had no
+/// corresponding column, so there was nowhere to write it at round end and it was lost on restart: a character
+/// whose `AfterTurns(3)` had already completed three rounds would, after restart, go back to zero rounds and
+/// the cold-start text would fire again.
+/// Only the **state** is stored here, not the text. Cold-start text stays in `card.cold_start`, read on
+/// demand at render time; these two columns answer only two questions: is it still in force, and which round.
+/// Copying the text in would create a second source of truth that can disagree with the character card.
 ///
-/// 这里只存**状态**，不存正文。冷启动文本留在 `card.cold_start`，渲染时按需读取；
-/// 这两列只回答两个问题：还生不生效，走到第几轮。把正文复制进来会造出第二份可以
-/// 和角色卡不一致的真相。
-///
-/// ⚠ `DEFAULT 0` / `DEFAULT 1` 是诚实的默认值，不是占位：升级前写下的行确实
-/// 「没有记录过生命周期」，而「已记录为仍然生效」是唯一不凭空捏造退役的选择——
-/// 从 `turns` 表回填会是在猜某个角色到底说过几轮，按角色卡回填 `active` 则会让
-/// 这张表变成运行时的第二个来源。
+/// `DEFAULT 0` / `DEFAULT 1` are honest defaults, not placeholders: rows written before the upgrade truly
+/// "have no lifecycle recorded", and "recorded as still in force" is the only choice that does not invent a
+/// retirement — backfilling from the `turns` table would be guessing how many rounds a character spoke, and
+/// backfilling `active` from the card would make this table a second source of truth for the runtime.
 const SCHEMA_V13: &str = "\
 ALTER TABLE character_states ADD COLUMN cold_start_turns  INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE character_states ADD COLUMN cold_start_active INTEGER NOT NULL DEFAULT 1;
 ";
 
-/// v14 — 角色自己的情绪状态（debt-2 阶段二）。
+/// v14 — the character's own emotional state (debt-2 phase 2).
 ///
-/// `default_emotional_state` 早就写在角色卡的 `adaptive_interface` 里，但运行时
-/// 没有任何东西能记录「当前值」，于是偏离计数器只能永远把 emotional_state 判为
-/// Undefined。这一列是那个缺失的写入侧的落点：角色的 Chat LLM 通过
-/// `set_own_emotional_state` 写下自己的话，轮末落库，重启读回。
+/// `default_emotional_state` has long been written in the character card's `adaptive_interface`, but the
+/// runtime had nothing that could record the "current value", so the divergence counter could only ever judge
+/// emotional_state as Undefined. This column is the landing point for that missing write side: the character's
+/// Chat LLM writes its own words via `set_own_emotional_state`, persisted at round end, read back on restart.
 ///
-/// ⚠ 空串是「没有情绪」，不是「空白情绪」：写入前就 trim 掉空值，所以这一列
-/// 要么是角色真说过的原话，要么是 `''`。这和 `CharacterState::emotional_state`
-/// 用 `Option<String>` 是同一个理由——「还没说过」和「说了但说不出」是两件事。
+/// An empty string means "no emotion", not "blank emotion": empty values are trimmed before writing, so this
+/// column holds either the character's actual words or `''`. This is the same reason `CharacterState::emotional_state`
+/// uses `Option<String>` — "has not spoken yet" and "spoke but could not say" are two different things.
 const SCHEMA_V14: &str = "\
 ALTER TABLE character_states ADD COLUMN emotional_state TEXT NOT NULL DEFAULT '';
 ";
 
-/// v15 — 角色自己「现在的自己」（三个可演化字段）。
+/// v15 — the character's own "current self" (three evolvable fields).
 ///
-/// `core_personality` / `core_principles` / `long_term_goals` 一直有卡上的基线，
-/// 却没有任何非卡的写入者：每轮把卡的值抄进状态，再拿这个状态和卡比，偏离计数
-/// 在数学上不可能为假。这三列是那个缺失的写入侧的落点——角色自己的 Chat LLM 通过
-/// `set_own_personality` / `set_own_principles` / `set_own_long_term_goals` 写下
-/// 自己的话，轮末落库，重启读回；角色卡发生 revision 时由统一的写卡入口同步。
+/// `core_personality` / `core_principles` / `long_term_goals` have always had card baselines,
+/// but no non-card writer: each round copies the card's value into state, then compares state against card, so the
+/// divergence counter could never be false. These three columns are the landing point for that missing write
+/// side — the character's own Chat LLM writes its own words via `set_own_personality` / `set_own_principles` /
+/// `set_own_long_term_goals`, persisted at round end, read back on restart; synced by the unified card-writing
+/// entry point when the card is revised.
+/// The three columns are independent because they evolve independently: writing personality should not clear goals.
 ///
-/// 三列各自独立，因为它们各自独立演化：写性格不该顺手清掉目标。
-///
-/// ⚠ 空串是「没有值」，不是「空的值」：写入前就 trim 并丢掉空白元素，所以这一列
-/// 要么是角色真写过的元素，要么是 `''`。三列同时为 `''` 表示这个角色还没有被
-/// 绑定基线过——这和「基线是空的」是两件事，也是 `initialize_evolved` 只写一次
-/// 的理由。
+/// An empty string means "no value", not "empty value": blanks are trimmed and dropped before writing, so this
+/// column holds either elements the character actually wrote or `''`. All three being `''` means this character
+/// has not been baselined yet — which is different from "the baseline is empty", and is the reason
+/// `initialize_evolved` writes only once.
 const SCHEMA_V15: &str = "\
 ALTER TABLE character_states ADD COLUMN evolved_personality  TEXT NOT NULL DEFAULT '';
 ALTER TABLE character_states ADD COLUMN evolved_principles   TEXT NOT NULL DEFAULT '';
@@ -520,7 +520,7 @@ ALTER TABLE character_states ADD COLUMN evolved_long_term_goals TEXT NOT NULL DE
 
 /// v16: the lorebook — the world's own rules, and their version chain.
 ///
-/// ⭐ **No character column, and that is the whole point.** The lorebook is one
+/// **No character column, and that is the whole point.** The lorebook is one
 /// world's canon, shared: two people standing in the same room are reading the
 /// same laws. A per-character key here would be a design that a test written
 /// against one character could not catch, and the failure it invites is
@@ -533,19 +533,19 @@ ALTER TABLE character_states ADD COLUMN evolved_long_term_goals TEXT NOT NULL DE
 ///
 /// `recorded_at`/`reason` are kept rather than inferred, so an audit can say
 /// why a world's rules changed without a diff of the prose.
-/// v19 — 角色定位成为第四个可演化字段。
+/// v19 — role positioning becomes the fourth evolvable field.
 ///
-/// ⭐ 这一列修的是 Goose review 报出的第二个缺陷，而且**只修一半**。
-/// `role_anchors` 原来和 `core_identity` 一起每轮从卡重投影，于是
-/// 拿状态和卡比永远是同一个值，偏离计数器在数学上不可能触发。
+/// This column fixes the second defect reported by the Goose review, and **only half of it**.
+/// `role_anchors` used to be re-projected from the card every round alongside `core_identity`, so
+/// comparing state against card was always the same value, and the divergence counter could never trigger.
 ///
-/// 修复方式是**让角色定位有非卡的写入者**：第 1 轮由 `initialize_evolved`
-/// 从卡播种一次，之后由 State LLM 自己写，不再被卡覆盖。这样它才能真的
-/// 变化，变化也能被观察到。
+/// The fix is **to give role positioning a non-card writer**: round 1 seeds it from the card via
+/// `initialize_evolved`, after which the State LLM writes it and the card no longer overwrites it. This way it
+/// can actually change, and the change can be observed.
 ///
-/// ⚠ `core_identity` 故意不加列，也故意留在每轮重投影的名单里：那是作者写的
-/// 设定（职业、来历），故事不该改写它。它的偏离检查已改为 `Undefined`，
-/// 理由见 `divergence.rs` 的 `is_observed`。
+/// `core_identity` deliberately gets no column, and deliberately stays in the per-round re-projection list:
+/// that is the author's setting (profession, backstory), and the story should not rewrite it. Its divergence
+/// check has been changed to `Undefined`; see `divergence.rs` `is_observed` for the reasoning.
 const SCHEMA_V19: &str = "\
 ALTER TABLE character_states ADD COLUMN evolved_role_anchors TEXT NOT NULL DEFAULT '';
 ";
@@ -565,7 +565,7 @@ CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
 /// v18: the `/lore` replay flag — a one-shot request to put the world back into
 /// the next turn's context.
 ///
-/// ⭐ **Keyed by session, and consumed on read.** The lorebook itself is not
+/// **Keyed by session, and consumed on read.** The lorebook itself is not
 /// per-session — two people in one room read the same laws — but whether it
 /// needs replaying is a property of a conversation: the user typed `/lore`
 /// because *this* conversation drifted, and a flag that survived into the next
@@ -581,11 +581,11 @@ CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
 /// No `recorded_at`: a flag that is consumed within one turn has no history
 /// worth auditing, and a timestamp would imply one.
 ///
-/// ⭐ Keyed `(session, character)` so one character can be put back on the
+/// Keyed `(session, character)` so one character can be put back on the
 /// world without the whole cast re-reading it. `character` holds the reserved
 /// value `'*'` for the session-wide case the world page uses.
 ///
-/// ⭐ `payload` distinguishes the two kinds of replay, and they must not
+/// `payload` distinguishes the two kinds of replay, and they must not
 /// collapse: NULL means "inject the lorebook as it stands", while a value means
 /// "inject exactly this, for this turn only". A column that stored an empty
 /// string for the second case would make "no payload" and "an empty injection"
@@ -593,7 +593,7 @@ CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
 /// the first.
 /// v17: role-world — a character's own understanding of the world's rules.
 ///
-/// ⭐ Keyed `(session, character)`, the same key as `character_states`, and
+/// Keyed `(session, character)`, the same key as `character_states`, and
 /// deliberately **not** keyed by character alone. A character's reading of the
 /// world is a product of what happened to them: the soldier who watched the
 /// city fall and the one who never left home are the same character in two
@@ -625,18 +625,18 @@ CREATE TABLE role_worlds (
 /// version is unsupported (no downgrade/legacy support, D4).
 /// The v18 stage, applied idempotently.
 ///
-/// ⭐ Every object is guarded on its own. A guard on the stage as a whole would
+/// Every object is guarded on its own. A guard on the stage as a whole would
 /// be simpler and wrong: a database can be missing the column while already
 /// having the table, which is what a restored export plus a partial rollback
 /// looks like.
 ///
-/// ⭐ `pragma_table_info` rather than catching the error. A migration that
+/// `pragma_table_info` rather than catching the error. A migration that
 /// swallows `duplicate column name` also swallows a *different* `duplicate
 /// column name` — one that means the table is not the table this stage
 /// expects — and turns a loud failure into a schema that is quietly wrong.
 /// v19 — one more evolvable column, guarded the way v18 is.
 ///
-/// ⭐ Same reasoning as [`apply_v18`], and the reason it is a function rather
+/// Same reasoning as [`apply_v18`], and the reason it is a function rather
 /// than a version number: SQLite has no `ADD COLUMN IF NOT EXISTS`, so running
 /// this on a database that already has the column raises `duplicate column
 /// name`. That error is also what a genuinely wrong table raises, so it is
@@ -673,7 +673,7 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
 
-    // ⭐ A turn that was replaced, by /retry or /edit, points at its
+ // A turn that was replaced, by /retry or /edit, points at its
     // replacement. The old row stays: a transcript that can be rewritten is
     // not evidence, and a memory's source_excerpt quotes these bodies — so the
     // text the user first typed is still readable, it simply is not what the
@@ -681,7 +681,7 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     //
     // `NOT NULL DEFAULT ''` keeps the read side free of NULL checks, which is
     // why `NewTurn` has no such field: a turn nobody replaced is not a case.
-    // ⭐ Guarded on the table as well as the column: a v7 database has no
+ // Guarded on the table as well as the column: a v7 database has no
     // `turns` yet, and asking a table that does not exist what columns it has
     // is a query error, not an answer of "no such column".
     //
@@ -693,7 +693,7 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
 
-    // ⭐ The last user line that nobody answered.
+ // The last user line that nobody answered.
     //
     // `/retry` and `/edit` act on this and nothing else — they change what the
     // user said before the reply landed, not any sentence in the story. One row
@@ -712,21 +712,21 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// ⭐ Whether v18's objects are all present, read without taking a write lock.
+/// Whether v18's objects are all present, read without taking a write lock.
 ///
-/// ⭐ The connection, not a `Transaction`: this is the check that decides
+/// The connection, not a `Transaction`: this is the check that decides
 /// whether to *skip* the write transaction, so it must be answerable while
 /// another connection holds the write lock. Asking through a transaction would
 /// mean starting one, which is the thing being avoided.
 ///
-/// ⭐ `turns` is checked for the column rather than the table. A v7 database
+/// `turns` is checked for the column rather than the table. A v7 database
 /// has no `turns` at all and does not need the column, so its absence is not a
 /// missing object — and `pragma_table_info` on a table that does not exist
 /// returns no rows, which reads the same as "the column is missing". The two
 /// cases are told apart by whether the table is there at all.
 /// Whether the objects v19 promises are already in place.
 ///
-/// ⭐ The table is checked as well as the column, and for the reason v18's
+/// The table is checked as well as the column, and for the reason v18's
 /// check is: `pragma_table_info` on an absent table returns no rows, which is
 /// the same answer as "the column is missing" and would send the migration
 /// after a table that is not there.
@@ -753,7 +753,7 @@ fn v19_objects_present(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
-    // ⭐ v19's objects are checked here too, and the name is now a misnomer.
+ // v19's objects are checked here too, and the name is now a misnomer.
     // The fast path means "everything the current version promises is
     // already here"; a check that only knew about v18 would let a
     // database stamped 19 open without the column v19 added, and the
@@ -762,7 +762,7 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     if !v19_objects_present(conn)? {
         return Ok(false);
     }
-    // ⭐ v19's objects are checked here too, and the name is now a misnomer.
+ // v19's objects are checked here too, and the name is now a misnomer.
     // The fast path says "everything the current version promises is already
     // here"; a check that only knew about v18 would let a database stamped 19
     // open without the column v19 added, and the failure would surface as a
@@ -836,7 +836,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     // the upgrade path the day `SCHEMA_VERSION` becomes 7. The v5 -> v6 bump is
     // the third consecutive proof: the constant moved and four lines were
     // appended, and no arm here was touched.
-    // ⭐ There is no `v == SCHEMA_VERSION => Ok(())` short-circuit here, and
+ // There is no `v == SCHEMA_VERSION => Ok(())` short-circuit here, and
     // there was never supposed to be one.
     //
     // The version number says how far a migration ran. It does not say the
@@ -847,19 +847,19 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     // reports "already v18", gets skipped, and then fails at the first query
     // that touches what it never got.
     //
-    // ⭐ The stages are individually guarded and cumulative, so running them on
+ // The stages are individually guarded and cumulative, so running them on
     // an up-to-date database costs three `pragma` lookups and changes nothing.
     // That is the trade: an open that is marginally slower, or a file that does
     // not open at all.
     match current {
-        // ⭐ Read-only fast path, and it is a correctness requirement rather than
+ // Read-only fast path, and it is a correctness requirement rather than
         // a speed one.
         //
         // The version being current says nothing about the objects, so this arm
         // cannot simply be "already v18, done" — but it can check that v18's
         // objects are all present, which is a read that takes no write lock.
         //
-        // ⭐ Without it, every `open` on an up-to-date database begins a write
+ // Without it, every `open` on an up-to-date database begins a write
         // transaction. Writers contend on it, and a caller that already holds
         // the write lock — `BEGIN IMMEDIATE` from another connection, which is
         // exactly how the SQLite pool serializes writers — deadlocks against
@@ -948,14 +948,14 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                         tx.execute_batch(SCHEMA_V17)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
-                    // ⭐ Not `if inner < 18`. Every earlier stage is skipped when
+ // Not `if inner < 18`. Every earlier stage is skipped when
                     // the database is newer than they are, and that is correct —
                     // they would re-create what is already there. This one is
                     // different: it is guarded per object rather than per
                     // version, so running it on a current database is a handful
                     // of lookups that finds nothing to do.
                     //
-                    // ⭐ Skipping it at version 18 is what made the file not open.
+ // Skipping it at version 18 is what made the file not open.
                     apply_v18(&tx)?;
                     apply_v19(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

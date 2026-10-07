@@ -215,7 +215,7 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         reason: &str,
         recorded_at: i64,
     ) -> Result<LoreRevision, LoreError> {
-        // ⚠ The target is read *before* anything is written, and a missing one
+ // The target is read *before* anything is written, and a missing one
         // is refused rather than treated as empty. A rollback that invented a
         // version would answer "restore the world as authored" with a blank
         // world, and the author would have no way to tell that from having
@@ -253,7 +253,7 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         session: &SessionId,
         character: &str,
     ) -> Result<Option<Option<String>>, LoreError> {
-        // ⭐ Specific character first, session-wide second. Both in one
+ // Specific character first, session-wide second. Both in one
         // statement so a flag cannot be read by the first query and spent by
         // the second if another turn interleaves.
         //
@@ -261,7 +261,7 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         // means "inject the lorebook", a value means "inject this".
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         let take = |who: &str| -> Result<Option<Option<String>>, rusqlite::Error> {
-            // ⭐ Read the column as `Value`, not `Option<String>`. rusqlite
+ // Read the column as `Value`, not `Option<String>`. rusqlite
             // cannot infer a nullable column's type from a NULL and reports
             // "Invalid column type Null" — which surfaces as a store error at
             // the one moment the flag is being spent, i.e. the turn the user

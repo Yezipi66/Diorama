@@ -114,7 +114,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    // ⭐ The constant, not a version number typed out here: a literal next to
+ // The constant, not a version number typed out here: a literal next to
     // this one goes stale on the next migration and fails for the wrong reason.
     assert_eq!(version, SCHEMA_VERSION);
 
@@ -295,7 +295,7 @@ fn an_explicit_delete_removes_the_row() {
     );
 }
 
-/// ⭐ v18 has to survive a database that reports itself older than v18 while
+/// v18 has to survive a database that reports itself older than v18 while
 /// already carrying v18's objects.
 ///
 /// The failure this guards against is not hypothetical and not subtle: a
@@ -311,7 +311,7 @@ fn v18_objects_are_added_at_most_once_whatever_the_version_says() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("story.db");
         if version == 7 {
-            // ⭐ Hand-written, not "current schema minus some tables". A v7
+ // Hand-written, not "current schema minus some tables". A v7
             // database genuinely has no `turns` table, and that is the shape
             // that made an unguarded `ALTER TABLE turns` fail on a table that
             // does not exist yet.
@@ -371,9 +371,9 @@ fn v18_objects_are_added_at_most_once_whatever_the_version_says() {
     }
 }
 
-/// ⭐ The version number is not proof that the objects are there.
+/// The version number is not proof that the objects are there.
 ///
-/// ⭐ This is the defect that shipped into the test above it. That test
+/// This is the defect that shipped into the test above it. That test
 /// simulated old databases by rewinding `user_version` and dropping the v18
 /// tables — so it exercised `[7, 10, 17]` and called itself coverage while
 /// never touching the only version that was actually broken: a database that
@@ -428,7 +428,7 @@ fn a_database_claiming_the_current_version_still_gets_what_it_is_missing() {
     }
 }
 
-/// ⭐ A `turns` table without `superseded_by`, at the current version.
+/// A `turns` table without `superseded_by`, at the current version.
 ///
 /// The column case is separated from the table cases because the guard reads
 /// `pragma_table_info('turns')` — a table that exists with a different shape is
@@ -470,9 +470,9 @@ fn a_current_version_database_with_an_old_turns_table_gains_the_column() {
     assert_eq!(cols, 1, "the column was not added to an old turns table");
 }
 
-/// ⭐ A restored counter carries the configuration it was given.
+/// A restored counter carries the configuration it was given.
 ///
-/// ⭐ This is what the third parameter is for. `restore` used to hand back a
+/// This is what the third parameter is for. `restore` used to hand back a
 /// counter built from `DivergenceConfig::default()` and trust the caller to
 /// patch it on the next line — one step every caller has to remember, that no
 /// compiler mentions, and whose omission resets a configured threshold to 10
@@ -517,7 +517,7 @@ fn a_restored_counter_keeps_the_threshold_it_was_restored_with() {
     }
 }
 
-/// ⭐ v19 — the role-anchors column, added at most once, whatever the version.
+/// v19 — the role-anchors column, added at most once, whatever the version.
 ///
 /// The failure is v18's and just as total: a `duplicate column name` at open
 /// means the file cannot be read at all, so every story in it is unreachable.
@@ -530,7 +530,7 @@ fn a_restored_counter_keeps_the_threshold_it_was_restored_with() {
 /// the only thing that decides which path `ensure_schema` takes.
 #[test]
 fn the_role_anchors_column_is_added_at_most_once_whatever_the_version_says() {
-    // ⭐ 17 and up. Below 17 the earlier stages re-run, and several of those
+ // 17 and up. Below 17 the earlier stages re-run, and several of those
     // `CREATE TABLE` without a guard — a rewound database then fails on
     // `lore_revisions already exists`, which is a real fragility but a
     // pre-existing one, and fixing the v14-v17 migrations is not what this
@@ -543,7 +543,7 @@ fn the_role_anchors_column_is_added_at_most_once_whatever_the_version_says() {
         // A real database, then rewound to look older than it is.
         open(&path);
         let conn = raw_conn(&path);
-        // ⭐ Rewound by rebuilding the table rather than by dropping a column:
+ // Rewound by rebuilding the table rather than by dropping a column:
         // `DROP COLUMN` is not available on every SQLite this builds against,
         // and the v12 shape is what a genuinely older file has.
         rewind_character_states_to_pre_v13(&conn);

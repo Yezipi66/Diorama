@@ -278,7 +278,7 @@ impl SqliteCharacterMemoryRepository {
             ))
         })?;
 
-        // ⭐ v4 note: `subject_ref` is deliberately **not** selected or set here.
+ // v4 note: `subject_ref` is deliberately **not** selected or set here.
         // This content exists only to be fed to `embedding_text()`, and the
         // 20-question bench (2026-08-29, e5 + bge, both `NO_EFFECT`) settled that
         // the subject stays out of the embedded text. Leaving it `None` is what

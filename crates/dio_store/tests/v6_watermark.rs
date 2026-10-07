@@ -189,7 +189,7 @@ fn a_pass_the_watermark_has_already_passed_never_drags_it_backwards() {
 
 #[test]
 fn a_pass_that_fails_halfway_writes_nothing_at_all() {
-    // ⭐ The property the whole method exists for. The second proposal cites a
+ // The property the whole method exists for. The second proposal cites a
     // source the batch does not authorize, so it is rejected — and the first
     // proposal, the batch, and the watermark must all go with it.
     let dir = tempfile::tempdir().unwrap();
@@ -323,18 +323,18 @@ fn a_v5_database_gains_the_watermark_table_on_open() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         // Everything after v5 must go: a real v5 database has none of these.
-        // ⚠ `character_relationships` (v10, debt-2 phase 5) is in this list
+ // `character_relationships` (v10, debt-2 phase 5) is in this list
         // for the same reason: leaving a post-v5 table behind while stamping
         // user_version = 5 makes the cumulative migration try to CREATE it a
         // second time, and the whole upgrade aborts. Any future stage added to
         // this list must be dropped here too.
         //
-        // ⚠ `lore_revisions` (v16, feat/worldview slice 1) is in this list for
+ // `lore_revisions` (v16, feat/worldview slice 1) is in this list for
         // that same reason: it is the one table in this schema with no
         // character column, and leaving it behind while stamping
         // user_version = 5 makes the cumulative migration CREATE it twice.
         //
-        // ⚠ `divergence_counters` (v11, debt-2 phase 6) is in this list for
+ // `divergence_counters` (v11, debt-2 phase 6) is in this list for
         // that exact reason. This list is the price of a cumulative migration
         // with unguarded `CREATE TABLE`, and it grows by one per stage: a v5
         // database is reconstructed by subtraction, so a new stage's table must
