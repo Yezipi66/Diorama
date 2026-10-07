@@ -9,6 +9,7 @@ import {
   PortraitAsset,
   clearPortrait,
   loadPortrait,
+  loadPortraitFromCards,
   savePortrait,
 } from "./portrait";
 import { CardSkin, loadSkin, saveSkin, skinVars } from "./skin";
@@ -98,7 +99,6 @@ export function CharacterCardPage({
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
-    setPortrait(loadPortrait(characterId));
     setPortraitError(null);
     setWarnings([]);
     setLastVersion(null);
@@ -109,6 +109,16 @@ export function CharacterCardPage({
     // otherwise be on screen under a different name.
     setLoadedReading(null);
     setReadingFailed(false);
+
+    // Try cards directory first, then fallback to localStorage
+    void (async () => {
+      const fromCards = await loadPortraitFromCards(characterId, cardsDir);
+      if (fromCards) {
+        setPortrait(fromCards);
+        return;
+      }
+      setPortrait(loadPortrait(characterId));
+    })();
 
     void (async () => {
       try {

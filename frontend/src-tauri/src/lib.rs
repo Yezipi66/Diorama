@@ -469,6 +469,54 @@ fn parse_world_state(output: &str) -> Option<WorldState> {
 
 // --- Commands ---
 
+/// Encode bytes as base64, for returning image data to the frontend.
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        result.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        result.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            result.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(ALPHABET[(n & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+/// Whether an image path stays inside the cards directory.
+///
+/// ⭐ Mirrors `entry_is_safe` in `char_exchange.rs`: the same traversal
+/// protections apply to reading as to writing.
+fn is_safe_image_path(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') {
+        return false;
+    }
+    if name.contains('\\') {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    if name.starts_with('/') {
+        return false;
+    }
+    !name
+        .split('/')
+        .any(|segment| segment == ".." || segment == ".")
+}
+
 #[tauri::command]
 fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<String, String> {
     let mut process_guard = state.chat_process.lock().unwrap();
@@ -1532,6 +1580,31 @@ fn get_character_card(
     Ok(merge_visible_fields(authored, current))
 }
 
+/// ⭐ Read an image file from the cards directory, base64-encoded.
+///
+/// The frontend needs this to display portraits that were landed in the
+/// cards directory by `import_char`. The path is validated against
+/// traversal attacks before any file is read.
+#[tauri::command]
+fn read_card_image(cards_dir: String, image_path: String) -> Result<String, String> {
+    if !is_safe_image_path(&image_path) {
+        return Err(format!("Unsafe image path: {}", image_path));
+    }
+    let path = PathBuf::from(&cards_dir).join(&image_path);
+    // Verify the resolved path is still within cards_dir
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve path: {}", e))?;
+    let cards_canonical = PathBuf::from(&cards_dir)
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve cards dir: {}", e))?;
+    if !canonical.starts_with(&cards_canonical) {
+        return Err("Path escapes cards directory".to_string());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read image: {}", e))?;
+    Ok(base64_encode(&bytes))
+}
+
 /// Overlay the head's values onto the authored card's shape.
 ///
 /// The authored file is the skeleton — it carries the fields this view does not
@@ -1740,6 +1813,7 @@ pub fn run() {
             reject_map_change,
             summon_character,
             get_character_card,
+            read_card_image,
             add_character_to_session,
             get_divergence_counts,
             get_long_term_triggers,
