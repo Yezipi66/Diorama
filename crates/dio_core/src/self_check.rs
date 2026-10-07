@@ -145,7 +145,7 @@ mod tests {
 
     /// Alone on stage, there is nothing to be affected by, and the check would
     /// be a character talking to itself. The plan's acceptance criterion
-    /// "无人相关时 A 不产生多余动作" is this assertion.
+    /// "A produces no extra actions when no one is relevant" is this assertion.
     #[test]
     fn a_character_alone_is_not_asked_to_check_itself() {
         let a = CharacterId::new("char_00000101");
