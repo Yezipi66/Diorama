@@ -21,8 +21,8 @@
 //! - [`Lorebook::rules`] is optional detail that is true but not everyone has a
 //!   reason to hold it.
 //!
-//! ⚠ Canon **overrides** rather than supplements, and the distinction is not
-//! cosmetic. Given "魏国危在旦夕" the model already knows the Three Kingdoms
+//! Canon **overrides** rather than supplements, and the distinction is not
+//! cosmetic. Given "Wei is on the brink of destruction" the model already knows the Three Kingdoms
 //! ended differently; a lorebook that merely adds to its knowledge is a
 //! suggestion it will average with the wrong one. The caller renders canon as a
 //! replacement, not as an aside — see the callers in `dio_app::chat`.
@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 
 /// The world's rules as they stand at one version.
 ///
-/// ⭐ Bilingual-ready: `canon` and `rules` are rendered into the prompt under
+/// Bilingual-ready: `canon` and `rules` are rendered into the prompt under
 /// both-language headings by the caller, so the field names themselves are
 /// internal and carry no user-visible text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +64,7 @@ pub struct Lorebook {
 impl Lorebook {
     /// A lorebook with no detail beyond its canon.
     ///
-    /// ⭐ Bilingual-ready: the refusal string below is user-visible, so it is
+    /// Bilingual-ready: the refusal string below is user-visible, so it is
     /// written to be translatable and kept in one place.
     #[must_use]
     pub fn new(canon: impl Into<String>) -> Self {
@@ -122,7 +122,7 @@ impl LoreRevision {
 
 /// Why a lorebook operation could not be performed.
 ///
-/// ⭐ Bilingual-ready: `Display` output reaches a user, so each message names
+/// Bilingual-ready: `Display` output reaches a user, so each message names
 /// the situation rather than the mechanism.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoreError {
@@ -172,14 +172,14 @@ impl From<LoreError> for String {
 
 /// Persistence for the world's own version chain.
 ///
-/// ⚠ Every method is **global to the world**, and deliberately takes no
+/// Every method is **global to the world**, and deliberately takes no
 /// character. A signature that accepted a `CharacterId` would invite a store
 /// keyed by character, and the per-character chains it produced would all pass a
 /// test written against one of them while giving two people in one room
 /// different laws.
 use dio_core::session::SessionId;
 
-/// ⭐ The reserved character for a session-wide replay.
+/// The reserved character for a session-wide replay.
 ///
 /// Not a valid character id — ids are `char_NNNNNNNN` — so no real actor can
 /// collide with it, and a caller cannot accidentally target it by mistyping.
@@ -213,14 +213,14 @@ pub trait LorebookStore {
     /// Append a version restoring `target`, keeping the version it replaces.
     /// Arm a one-shot replay of the world into `session`'s next turn.
     ///
-    /// ⭐ The signature takes no owner. That is not an oversight to be fixed by
+    /// The signature takes no owner. That is not an oversight to be fixed by
     /// a later caller who happens to have one — it is the point: the plan puts
     /// the permission decision and the write in one step, and the existing
     /// marker mechanism in `chat_tools` already rebinds the authoriser from the
     /// caller's context rather than from anything the text carries. A lorebook
     /// author is the person holding the project, not a character in it, so this
     /// is a user command rather than a tool, and the user is the authority.
-    /// ⭐ `character` is required: there is no "everyone" shorthand here, and
+    /// `character` is required: there is no "everyone" shorthand here, and
     /// the reserved value `'*'` is what the session-wide caller passes. A
     /// default that guessed "all characters on stage" would have to keep being
     /// correct as a cast grows, and a guess that silently succeeds is worse
@@ -239,9 +239,9 @@ pub trait LorebookStore {
 
     /// Take the replay flag for `session`, removing it.
     ///
-    /// ⭐ Returns `true` when a flag was armed. The removal is part of the read
+    /// Returns `true` when a flag was armed. The removal is part of the read
     /// rather than a separate call so that "armed" and "already spent" cannot
-    /// ⭐ The return has three states, and they are not decoration:
+    /// The return has three states, and they are not decoration:
     /// `None` means nothing was armed, `Some(None)` means "inject the
     /// lorebook", `Some(Some(text))` means "inject exactly this". Collapsing
     /// the two `Some`s into one would make "replay the world" and "inject

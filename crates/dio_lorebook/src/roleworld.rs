@@ -98,7 +98,7 @@ impl RoleWorld {
 
 /// Why a role-world operation could not be performed.
 ///
-/// ⭐ Bilingual-ready: `Display` output reaches a user.
+/// Bilingual-ready: `Display` output reaches a user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleWorldError {
     /// A write with nothing in it.
@@ -126,7 +126,7 @@ impl From<RoleWorldError> for String {
 
 /// Persistence for per-character readings of the world.
 ///
-/// ⭐ Keyed by `(session, character)`, unlike [`crate::lorebook::LorebookStore`]
+/// Keyed by `(session, character)`, unlike [`crate::lorebook::LorebookStore`]
 /// which is keyed by nothing. Both choices are the same reasoning applied in
 /// opposite directions: the world's rules are shared, and a character's reading
 /// of them is not — it is a product of what happened to that character, in that
@@ -156,12 +156,12 @@ pub trait RoleWorldStore {
 
 /// Persistence for the round count toward a character's next reading.
 ///
-/// ⭐ Lives here rather than in the app crate for the only reason that matters:
+/// Lives here rather than in the app crate for the only reason that matters:
 /// the SQLite implementation is in `dio_store`, which cannot depend on
 /// `dio_app`. A trait the store cannot name is a trait the store cannot
 /// implement.
 ///
-/// ⭐ And it reuses the existing `divergence_counters` table — `(session,
+/// And it reuses the existing `divergence_counters` table — `(session,
 /// character, field)` with `field` pinned to [`COUNTER_FIELD`] — rather than
 /// adding a third table for a per-character integer. That table is already the
 /// home of exactly this shape of data, and a new table would be a second place
