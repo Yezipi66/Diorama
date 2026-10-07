@@ -673,7 +673,7 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
 
- // A turn that was replaced, by /retry or /edit, points at its
+    // A turn that was replaced, by /retry or /edit, points at its
     // replacement. The old row stays: a transcript that can be rewritten is
     // not evidence, and a memory's source_excerpt quotes these bodies — so the
     // text the user first typed is still readable, it simply is not what the
@@ -681,7 +681,7 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     //
     // `NOT NULL DEFAULT ''` keeps the read side free of NULL checks, which is
     // why `NewTurn` has no such field: a turn nobody replaced is not a case.
- // Guarded on the table as well as the column: a v7 database has no
+    // Guarded on the table as well as the column: a v7 database has no
     // `turns` yet, and asking a table that does not exist what columns it has
     // is a query error, not an answer of "no such column".
     //
@@ -693,7 +693,7 @@ fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
 
- // The last user line that nobody answered.
+    // The last user line that nobody answered.
     //
     // `/retry` and `/edit` act on this and nothing else — they change what the
     // user said before the reply landed, not any sentence in the story. One row
@@ -753,7 +753,7 @@ fn v19_objects_present(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
- // v19's objects are checked here too, and the name is now a misnomer.
+    // v19's objects are checked here too, and the name is now a misnomer.
     // The fast path means "everything the current version promises is
     // already here"; a check that only knew about v18 would let a
     // database stamped 19 open without the column v19 added, and the
@@ -762,7 +762,7 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     if !v19_objects_present(conn)? {
         return Ok(false);
     }
- // v19's objects are checked here too, and the name is now a misnomer.
+    // v19's objects are checked here too, and the name is now a misnomer.
     // The fast path says "everything the current version promises is already
     // here"; a check that only knew about v18 would let a database stamped 19
     // open without the column v19 added, and the failure would surface as a
@@ -836,7 +836,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     // the upgrade path the day `SCHEMA_VERSION` becomes 7. The v5 -> v6 bump is
     // the third consecutive proof: the constant moved and four lines were
     // appended, and no arm here was touched.
- // There is no `v == SCHEMA_VERSION => Ok(())` short-circuit here, and
+    // There is no `v == SCHEMA_VERSION => Ok(())` short-circuit here, and
     // there was never supposed to be one.
     //
     // The version number says how far a migration ran. It does not say the
@@ -847,19 +847,19 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     // reports "already v18", gets skipped, and then fails at the first query
     // that touches what it never got.
     //
- // The stages are individually guarded and cumulative, so running them on
+    // The stages are individually guarded and cumulative, so running them on
     // an up-to-date database costs three `pragma` lookups and changes nothing.
     // That is the trade: an open that is marginally slower, or a file that does
     // not open at all.
     match current {
- // Read-only fast path, and it is a correctness requirement rather than
+        // Read-only fast path, and it is a correctness requirement rather than
         // a speed one.
         //
         // The version being current says nothing about the objects, so this arm
         // cannot simply be "already v18, done" — but it can check that v18's
         // objects are all present, which is a read that takes no write lock.
         //
- // Without it, every `open` on an up-to-date database begins a write
+        // Without it, every `open` on an up-to-date database begins a write
         // transaction. Writers contend on it, and a caller that already holds
         // the write lock — `BEGIN IMMEDIATE` from another connection, which is
         // exactly how the SQLite pool serializes writers — deadlocks against
@@ -948,14 +948,14 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                         tx.execute_batch(SCHEMA_V17)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
- // Not `if inner < 18`. Every earlier stage is skipped when
+                    // Not `if inner < 18`. Every earlier stage is skipped when
                     // the database is newer than they are, and that is correct —
                     // they would re-create what is already there. This one is
                     // different: it is guarded per object rather than per
                     // version, so running it on a current database is a handful
                     // of lookups that finds nothing to do.
                     //
- // Skipping it at version 18 is what made the file not open.
+                    // Skipping it at version 18 is what made the file not open.
                     apply_v18(&tx)?;
                     apply_v19(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

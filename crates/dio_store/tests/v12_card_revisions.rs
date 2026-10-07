@@ -147,7 +147,7 @@ fn row_count(path: &std::path::Path, table: &str) -> i64 {
 
 #[test]
 fn the_schema_carries_a_card_version_table() {
- // A lower bound, not a version number. The literal that stood here was
+    // A lower bound, not a version number. The literal that stood here was
     // 18, and its intent was "v12 is no longer the head" - which is a claim
     // about ordering. Stating it as an equality means every later migration
     // turns this into a failing assertion that has to be deleted, and deleting

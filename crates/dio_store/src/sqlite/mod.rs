@@ -378,7 +378,7 @@ impl SqliteCharacterMemoryRepository {
     /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
     /// dead character. Two writers on one table each update what they own.
     ///
- /// The cold-start *text* is deliberately not here. It stays in
+    /// The cold-start *text* is deliberately not here. It stays in
     /// `card.cold_start` and is read on demand; copying it in would create a
     /// second copy that can disagree with the card it came from.
     pub fn save_cold_start_runtime(
@@ -568,7 +568,7 @@ impl SqliteCharacterMemoryRepository {
                 .map(str::to_string)
                 .collect()
         };
- // Four columns, one verdict: a character whose only written value is
+        // Four columns, one verdict: a character whose only written value is
         // its role has still been baselined, so the check counts all four.
         if personality.trim().is_empty()
             && principles.trim().is_empty()
@@ -588,7 +588,7 @@ impl SqliteCharacterMemoryRepository {
     /// Persist one character's own current value for **one** evolvable interior
     /// field.
     ///
- /// The narrow writer, and the one the chat loop uses. The three fields
+    /// The narrow writer, and the one the chat loop uses. The three fields
     /// have three separate tools and therefore three separate writers, and this
     /// is the statement that keeps that true on the durable side:
     /// `set_evolved` changes one field, so the statement's `DO UPDATE` names one
@@ -657,7 +657,7 @@ impl SqliteCharacterMemoryRepository {
     /// The three evolvable columns exactly as the row holds them, untrimmed and
     /// unparsed.
     ///
- /// An inspection surface, not a loader. [`Self::load_evolved_interior`]
+    /// An inspection surface, not a loader. [`Self::load_evolved_interior`]
     /// exists to answer "what does this character hold?", and it answers that
     /// well — but it cannot answer "was this column written by the write I just
     /// made, or did it happen to already hold this value?", because it returns
@@ -843,7 +843,7 @@ impl SqliteCharacterMemoryRepository {
     /// database has no representation of "the relationship between these two"
     /// to overwrite.
     ///
- /// The caller must be the owner. Nothing here checks *who* is writing —
+    /// The caller must be the owner. Nothing here checks *who* is writing —
     /// the direction lives in the argument, and the only production writer is
     /// the owning character's own Chat LLM via `set_own_relationship`.
     pub fn save_relationship(
@@ -1139,7 +1139,7 @@ impl dio_core::divergence::DivergenceStore for SqliteCharacterMemoryRepository {
             // somehow holds one is clamped rather than surfaced: a corrupt
             // counter must not become a negative "streak".
             //
- // `from_key` filters out rows nobody declared as a divergence
+            // `from_key` filters out rows nobody declared as a divergence
             // field. `divergence_counters` is a shared table: the role-world
             // round tally borrows it because both are a per-character,
             // per-session integer that must survive a restart, and it keys its
@@ -1181,7 +1181,7 @@ impl dio_core::divergence::DivergenceStore for SqliteCharacterMemoryRepository {
             .unwrap_or_default()
             .as_millis()
             .to_string();
- // SET, not increment. The caller passes the current streak, so
+        // SET, not increment. The caller passes the current streak, so
         // writing the same value twice must leave one row holding that value —
         // an accumulating UPDATE here would double a streak on every persist.
         conn.execute(

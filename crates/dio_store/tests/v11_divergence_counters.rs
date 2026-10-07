@@ -114,7 +114,7 @@ fn a_v10_database_migrates_forward_and_gains_an_empty_counter_table() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
- // The constant, not a version number typed out here: a literal next to
+    // The constant, not a version number typed out here: a literal next to
     // this one goes stale on the next migration and fails for the wrong reason.
     assert_eq!(version, SCHEMA_VERSION);
 
@@ -311,7 +311,7 @@ fn v18_objects_are_added_at_most_once_whatever_the_version_says() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("story.db");
         if version == 7 {
- // Hand-written, not "current schema minus some tables". A v7
+            // Hand-written, not "current schema minus some tables". A v7
             // database genuinely has no `turns` table, and that is the shape
             // that made an unguarded `ALTER TABLE turns` fail on a table that
             // does not exist yet.
@@ -530,7 +530,7 @@ fn a_restored_counter_keeps_the_threshold_it_was_restored_with() {
 /// the only thing that decides which path `ensure_schema` takes.
 #[test]
 fn the_role_anchors_column_is_added_at_most_once_whatever_the_version_says() {
- // 17 and up. Below 17 the earlier stages re-run, and several of those
+    // 17 and up. Below 17 the earlier stages re-run, and several of those
     // `CREATE TABLE` without a guard — a rewound database then fails on
     // `lore_revisions already exists`, which is a real fragility but a
     // pre-existing one, and fixing the v14-v17 migrations is not what this
@@ -543,7 +543,7 @@ fn the_role_anchors_column_is_added_at_most_once_whatever_the_version_says() {
         // A real database, then rewound to look older than it is.
         open(&path);
         let conn = raw_conn(&path);
- // Rewound by rebuilding the table rather than by dropping a column:
+        // Rewound by rebuilding the table rather than by dropping a column:
         // `DROP COLUMN` is not available on every SQLite this builds against,
         // and the v12 shape is what a genuinely older file has.
         rewind_character_states_to_pre_v13(&conn);

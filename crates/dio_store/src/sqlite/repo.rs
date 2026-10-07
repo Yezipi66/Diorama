@@ -324,7 +324,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             proposals: raws,
         } = pass;
         let mut conn = self.conn()?;
- // One `IMMEDIATE` transaction spans the batch row, every proposal
+        // One `IMMEDIATE` transaction spans the batch row, every proposal
         // row, and the watermark update. That is the whole point of this method
         // existing: split across calls, a crash between the proposals and the
         // watermark either files every memory twice on the next run or loses
@@ -940,7 +940,7 @@ impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
         // This is the **only** path by which categories reach retrieval: the
         // semantic branch reads `ActiveMemoryHead.content`, never a `Revision`.
         //
- // v4 field layering is enforced right here, by which columns this
+        // v4 field layering is enforced right here, by which columns this
         // query names. `subject_ref` is memory layer, so it is selected and
         // travels with retrieval. The seven audit columns are version layer and
         // are deliberately **absent** — retrieval never sees a `Revision`, so

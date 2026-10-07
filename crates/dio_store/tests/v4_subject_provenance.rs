@@ -108,7 +108,7 @@ fn absent_subject_and_provenance_round_trip_as_absent() {
 
     let repo = open(&path);
     let genesis = repo.revision_history(&mem_id).unwrap().remove(0);
- // Not "empty string", not a default timestamp: absent. Nothing may be
+    // Not "empty string", not a default timestamp: absent. Nothing may be
     // invented on a writer's behalf, least of all an in-world time.
     assert!(genesis.content.subject().is_none());
     assert!(genesis.provenance.is_unknown());
@@ -205,7 +205,7 @@ fn provenance_recorded_at_intake_survives_the_gate_hop() {
         repo.promote_proposal(&pid).unwrap().memory
     };
 
- // The whole reason `proposals` carries these columns: promotion must
+    // The whole reason `proposals` carries these columns: promotion must
     // *carry* the intake provenance, never reconstruct it after the fact.
     let repo = open(&path);
     let genesis = repo.revision_history(&mem_id).unwrap().remove(0);
@@ -246,7 +246,7 @@ fn retrieval_heads_carry_the_subject() {
         heads[0].content.subject().map(SubjectRef::as_str),
         Some("苏晚的母亲")
     );
- // And the layering pays off: an `ActiveMemoryHead` has no provenance to
+    // And the layering pays off: an `ActiveMemoryHead` has no provenance to
     // expose, because retrieval never loads a `Revision`. Audit data cannot leak
     // into recall by construction, not by discipline.
 }
@@ -255,7 +255,7 @@ fn retrieval_heads_carry_the_subject() {
 fn a_subject_does_not_change_the_embedded_text() {
     let plain = MemoryContent::new("怕水，从不靠近河边", 1);
     let with_subject = about("怕水，从不靠近河边", "苏晚的母亲");
- // The mechanical statement of "v4 invalidates no vector". If this ever
+    // The mechanical statement of "v4 invalidates no vector". If this ever
     // fails, `PREPROCESSING_SCHEMA_VERSION_V2` must move in the same commit.
     assert_eq!(plain.embedding_text(), with_subject.embedding_text());
 }
@@ -281,7 +281,7 @@ fn force_write_replay_with_different_provenance_is_a_conflict() {
     // Byte-identical replay is still a replay.
     assert!(repo.force_write(first, fw_key("k1")).is_ok());
 
- // Behavior change owned deliberately: provenance is part of structural
+    // Behavior change owned deliberately: provenance is part of structural
     // equality, so the same key with a different story about where the content
     // came from is a conflict, not a silent replay.
     let divergent = ForceWrite::with_provenance(

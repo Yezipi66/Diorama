@@ -100,7 +100,7 @@ fn rewind_character_states_to_pre_v12(conn: &rusqlite::Connection) {
 
 #[test]
 fn the_schema_carries_the_cold_start_columns() {
- // A lower bound rather than a version number, for the reason the v12
+    // A lower bound rather than a version number, for the reason the v12
     // guard was changed: an equality here is only ever satisfied by deleting
     // it when the schema moves on, and deleting it loses the ordering claim.
     assert!(
@@ -141,7 +141,7 @@ fn a_v12_database_migrates_forward_and_leaves_old_rows_at_the_declared_defaults(
         // SQLite cannot drop a column a later migration needs, so a v12 database
         // is simulated by rebuilding the table without the v13 columns.
         rewind_character_states_to_pre_v12(&raw(&db));
- // `lore_revisions` (v16) and `role_worlds` (v17) must go for the same
+        // `lore_revisions` (v16) and `role_worlds` (v17) must go for the same
         // reason as the
         // rewind above: a database stamped v12 is re-stamped by subtraction,
         // so leaving a post-v12 table behind makes the cumulative migration
@@ -209,7 +209,7 @@ fn a_migration_does_not_rewrite_the_card_files_it_reads() {
         repo.save_character_state(&s1(), &painter(), None, None)
             .ok();
         rewind_character_states_to_pre_v12(&raw(&db));
- // `lore_revisions` (v16) and `role_worlds` (v17) must go for the same
+        // `lore_revisions` (v16) and `role_worlds` (v17) must go for the same
         // reason as the
         // rewind above: a database stamped v12 is re-stamped by subtraction,
         // so leaving a post-v12 table behind makes the cumulative migration
