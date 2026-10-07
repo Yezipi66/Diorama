@@ -165,20 +165,11 @@ pub fn assemble_prompt(
     prompt.push_str("【你是谁】\n");
     match card {
         Some(card) => {
-            prompt.push_str(&format!("{}\n", card.core.name));
-            if !card.core.core_identity.trim().is_empty() {
-                prompt.push_str(&format!("{}\n", card.core.core_identity));
-            }
-            for line in card
-                .core
-                .core_personality
-                .iter()
-                .chain(card.core.core_principles.iter())
-            {
-                if !line.trim().is_empty() {
-                    prompt.push_str(&format!("- {line}\n"));
-                }
-            }
+            // ⭐ Use core_summary mapping instead of raw field access.
+            // Depth 1 = name/species/identity/personality (no principles/role_anchors).
+            // This reduces token consumption by only injecting necessary fields.
+            prompt.push_str(&dio_core::projection::core_summary(&card.core, 1));
+            prompt.push('\n');
         }
         // ⚠ Not fatal. The world is the subject of the reading; a card is
         // context. Refusing here would mean one character missing from the

@@ -194,7 +194,7 @@ impl LongTermContext {
         ));
         user.push_str(&format!(
             "\n## The card's current content\n{}\n",
-            render_card(&self.card)
+            dio_core::projection::core_summary(&self.card.core, 1)
         ));
         user.push_str(&format!(
             "\n## Current state\nhealth={}, position={}\n",
@@ -957,26 +957,6 @@ fn render_declared_fields(card: &CharacterCard) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn render_card(card: &CharacterCard) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("- name: {}\n", card.core.name));
-    out.push_str(&format!("- species: {}\n", card.core.species));
-    out.push_str(&format!("- core_identity: {}\n", card.core.core_identity));
-    out.push_str(&format!(
-        "- core_personality: {}\n",
-        card.core.core_personality.join("; ")
-    ));
-    out.push_str(&format!(
-        "- core_principles: {}\n",
-        card.core.core_principles.join("; ")
-    ));
-    out.push_str(&format!(
-        "- role_anchors: {}\n",
-        card.core.role_anchors.join("; ")
-    ));
-    out
 }
 
 fn render_relationships(relationships: &[DirectedRelationship]) -> String {
