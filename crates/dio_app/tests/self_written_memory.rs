@@ -12,7 +12,7 @@
 //! 2. **The user sees no trace of the mechanism.** Not the tool name, not the
 //!    arguments, and not a character id. A user watching a roleplay should not
 //!    be able to tell that a database write happened at all.
-//! 3. **The model still sees the id.** ⭐ This is the half that a global
+//! 3. **The model still sees the id.** This is the half that a global
 //!    id→name substitution would quietly break, and the reason the display
 //!    function has one set of callers rather than being applied on the way out
 //!    of `recall_memories`.
@@ -369,7 +369,7 @@ fn the_tool_name_is_scrubbed_from_the_characters_own_speech() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. ⭐ The two paths are different
+// 3. The two paths are different
 // ---------------------------------------------------------------------------
 
 /// The property the whole design turns on, asserted end to end through the
@@ -461,7 +461,7 @@ fn an_unresolvable_id_never_reaches_the_user_as_an_id() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. ⭐ M6 — the user sees no mechanism
+// 4. M6 — the user sees no mechanism
 // ---------------------------------------------------------------------------
 
 /// The line the user is shown in place of the tool call. The card is a hard
@@ -517,7 +517,7 @@ fn the_model_and_the_user_are_told_different_sentences() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. ⭐ M2 — a write zeroes that character's counter
+// 5. M2 — a write zeroes that character's counter
 // ---------------------------------------------------------------------------
 
 /// The counter is per character: a painter who writes does not reset the

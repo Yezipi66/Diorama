@@ -256,7 +256,7 @@ fn every_turn_carries_it_and_no_turn_carries_it_twice() {
 #[test]
 fn a_character_with_no_reading_carries_none() {
     let f = fixture();
-    // A world but no reading yet. ⚠ Absent is not blank: "has formed no view"
+    // A world but no reading yet. Absent is not blank: "has formed no view"
     // and "holds a view that says nothing" are different, and only the first is
     // one a caller can act on.
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
