@@ -3670,7 +3670,7 @@ where
             self_written_fields.extend(
                 deferred_evolved
                     .iter()
-                    .map(|a| DivergenceField::from_key(&a.field.as_key()).unwrap()),
+                    .map(|a| DivergenceField::from_key(a.field.as_key()).unwrap()),
             );
             for action in std::mem::take(&mut deferred_evolved) {
                 let values = action.values.clone();

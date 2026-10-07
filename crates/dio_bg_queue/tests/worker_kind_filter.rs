@@ -9,8 +9,8 @@
 //! kind 调用 `fetch_next_of`，未注册的 job 永远不会被取走。
 
 use dio_bg_queue::{JobKind, Queue, QueueConfig, Worker, WorkerConfig};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn fresh_worker() -> (Worker, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();

@@ -185,6 +185,7 @@ impl DivergenceWatcher {
 /// submit propagates rather than being swallowed: a silently dropped trigger
 /// would leave a character drifting with no record that anything was due, which
 /// is the one failure mode this mechanism cannot have.
+#[allow(clippy::too_many_arguments)]
 pub fn observe_divergence<S: DivergenceStore + ?Sized>(
     store: &S,
     queue: &mut Queue,

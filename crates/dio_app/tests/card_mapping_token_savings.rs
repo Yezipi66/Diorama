@@ -7,7 +7,7 @@ use dio_app::divergence::LongTermEvaluationRequest;
 use dio_app::long_term::LongTermContext;
 use dio_app::role_world_tool;
 use dio_core::character_card::{
-    AdaptiveInterface, CARD_SCHEMA_VERSION, CharacterCard, CharacterCore, Gender,
+    AdaptiveInterface, CharacterCard, CharacterCore, Gender, CARD_SCHEMA_VERSION,
 };
 use dio_core::scope::CharacterState;
 use dio_core::session::{CharacterId, SessionId};
