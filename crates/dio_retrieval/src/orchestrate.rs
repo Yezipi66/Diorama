@@ -80,7 +80,7 @@ fn build_attributions(
 /// `visible_text` replaced by its rendered form, so everything downstream --
 /// projection *and* attribution -- sees exactly the text the model will see.
 ///
-/// ⭐ The model view is `{{char_00000002:苏晚}}`, not a bare name. Retrieval,
+/// The model view is `{{char_00000002:Su Wan}}`, not a bare name. Retrieval,
 /// dedup and relationship updates all resolve by id, and this is the one place
 /// the ids reach the prompt: replacing them with names here would be invisible
 /// in the output and permanent in the behaviour. Embedding does not go through
@@ -89,7 +89,7 @@ fn build_attributions(
 ///
 /// The one place a memory body's references are rewritten for the model.
 ///
-/// ⭐ An optional backend may change *which* memories are found. It must never
+/// An optional backend may change *which* memories are found. It must never
 /// change what a found memory *says*. When the semantic path skipped this and
 /// handed the raw body on, installing an embedding model silently swapped the
 /// output of `recall` — legacy `{{char:ID}}` spellings reached the model
@@ -161,7 +161,7 @@ pub type RetrievalCandidatesOutcome = (
 /// [`RetrievalDiagnostic`]**; a non-degradable integrity failure aborts with
 /// [`B6cError::Retrieval`].
 ///
-/// ⚠ Matching still runs on the **stored** body, so a query naming a character
+/// Matching still runs on the **stored** body, so a query naming a character
 /// does not match a memory that stores that character as an id. That gap is
 /// older than this function and is not closed here.
 pub fn retrieve_candidates<S, N>(
@@ -207,10 +207,10 @@ where
 /// where cards live, or how many there are. Supplying [`dio_core::NoNames`]
 /// is legal and means every identity tombstones.
 ///
-/// ⚠ Matching still runs on the **stored** body, so a query naming a character
+/// Matching still runs on the **stored** body, so a query naming a character
 /// does not match a memory that stores that character as an id. That gap is
 /// older than this function and is not closed here.
-// ⚠ `role_world` is the eighth argument, and this is the one that pushed it
+// `role_world` is the eighth argument, and this is the one that pushed it
 // over. The sibling `retrieve_and_render_alpha` already carries the same allow
 // for the same shape — a retrieval call that has grown a parameter per concern
 // rather than a bag of options. A bag would hide which of these are load-bearing
@@ -236,7 +236,7 @@ where
 
     // Single authoritative B5b pipeline; a real render error is never masked.
     //
-    // ⭐ feat/worldview slice 5: `role_world` is threaded here rather than read
+    // feat/worldview slice 5: `role_world` is threaded here rather than read
     // inside. `dio_retrieval` cannot see the role-world store — the dependency
     // runs the other way — so the caller reads it and passes it down. That keeps
     // this function honest about what it depends on instead of reaching for a

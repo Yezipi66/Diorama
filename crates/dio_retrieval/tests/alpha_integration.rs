@@ -99,7 +99,7 @@ fn has_candidate_text(render: &TurnRender, needle: &str) -> bool {
     injected_texts(render).iter().any(|t| t.contains(needle))
 }
 
-/// ⭐ An optional backend may change *which* memories are found. It must never
+/// An optional backend may change *which* memories are found. It must never
 /// change what a found memory says.
 ///
 /// The semantic path used to inject the raw body, so installing an embedding
@@ -183,7 +183,7 @@ fn healthy_alpha_reports_three_views_and_injects_hybrid() {
     // Stub embeddings produce FNV-1a vectors — similarity distribution depends on
     // hash collisions. With threshold 0.75, some may pass, some may not.
     assert!(out.semantic_ranked_universe.len() <= 2);
-    // Lexical matched set = only the "喝茶" bigram match.
+    // Lexical matched set = only the "drink tea" bigram match.
     assert_eq!(out.lexical_matched_view.len(), 1);
     // Semantic branch healthy; no diagnostics.
     assert_eq!(out.semantic_branch, SemanticBranchStatus::Healthy);
@@ -253,7 +253,7 @@ fn authority_race_r1_is_never_injected() {
         content: MemoryContent::new(body, 1),
         seq: LogicalSeq(0),
     };
-    // Read #1: R1 body "喝茶旧版本"; Read #2 (authority gate): R2 body "喝茶新版本".
+    // Read #1: R1 body "drink tea old version"; Read #2 (authority gate): R2 body "drink tea new version".
     let src = QueueSource {
         responses: RefCell::new(VecDeque::from(vec![
             vec![mk("m-race#R1", "喝茶旧版本")],

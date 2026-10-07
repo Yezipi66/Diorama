@@ -131,7 +131,7 @@ fn matched_memory_is_projected_and_injected() {
     )
     .expect("render ok");
 
-    // "喝茶" bigram matches only the first memory.
+    // "drink tea" bigram matches only the first memory.
     assert!(has_candidate_text(&outcome.render, "他喜欢喝茶和看书"));
     assert!(!has_candidate_text(&outcome.render, "苹果是红色的水果"));
     assert_eq!(outcome.attributions.len(), 1);
@@ -205,7 +205,7 @@ fn complete_matched_set_injects_every_match_in_order() {
     let ch = CharacterId::new(CHAR);
     let mem_scope = scope("s", CHAR);
     let (_dir, mut repo) = open_store();
-    // Many matches of the bigram "喝茶" — all must be injected (no top-k).
+    // Many matches of the bigram "drink tea" — all must be injected (no top-k).
     for i in 0..40 {
         seed(
             &mut repo,
@@ -246,7 +246,7 @@ fn complete_matched_set_injects_every_match_in_order() {
 
 // --- Reading the identities a memory actually stores --------------------------
 
-/// ⭐ The model gets the id and the name it *currently* goes by, in that order.
+/// The model gets the id and the name it *currently* goes by, in that order.
 ///
 /// The old version of this test asserted the opposite — that a memory's identity
 /// is resolved down to a bare name before the model sees it. That assertion was
@@ -281,9 +281,9 @@ fn a_stored_identity_reaches_the_model_as_an_id_and_a_current_name() {
     assert!(outcome.retrieval_diagnostics.is_empty());
 }
 
-/// ⭐ A name stored beside the id beats a name that has since changed.
+/// A name stored beside the id beats a name that has since changed.
 ///
-/// The memory says 阿迟; the card says 陆迟; the card wins. A stale name in a
+/// The memory says A Chi; the card says Lu Chi; the card wins. A stale name in a
 /// prompt is a name the model speaks, so this is the case that decides whether
 /// renaming a character fixes their history or leaves it talking to the past.
 #[test]

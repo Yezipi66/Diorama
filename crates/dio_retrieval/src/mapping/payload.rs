@@ -382,7 +382,7 @@ mod tests {
     /// Golden bytes over a small fixed vector (no model needed): any layout or
     /// endianness drift changes this digest and fails CI.
     ///
-    /// ⭐ Re-pinned when `PAYLOAD_LAYOUT_VERSION` went 1 -> 2 (2026-08-26,
+    /// Re-pinned when `PAYLOAD_LAYOUT_VERSION` went 1 -> 2 (2026-08-26,
     /// category anchors). The encoded length is unchanged — the version is a
     /// fixed-width `u16`, so only its value differs, which is exactly what a
     /// deliberate version bump should look like. A digest that moves *without*
@@ -430,7 +430,7 @@ mod tests {
     /// Golden bytes at the frozen dimension 384, using the exact IEEE-754 f32 bit
     /// pattern of `1/sqrt(384)` so the pin is independent of `sqrt` rounding.
     ///
-    /// ⭐ Re-pinned alongside [`golden_payload_dim4`] for
+    /// Re-pinned alongside [`golden_payload_dim4`] for
     /// `PAYLOAD_LAYOUT_VERSION` 1 -> 2; see that test for the re-pinning rule.
     ///
     ///   old (layout v1): 4ff29edfb37ba51d8e99911ddba7a5438e2ca36828ad9bf1d0a02294b17c5526

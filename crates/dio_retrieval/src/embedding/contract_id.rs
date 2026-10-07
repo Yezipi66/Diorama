@@ -29,7 +29,7 @@ pub const PREPROCESSING_SCHEMA_VERSION_V2: u16 = 3;
 /// Version of the **document assembly template** — how a stored memory becomes
 /// the string handed to the embedder.
 ///
-/// `1` = `MemoryContent::embedding_text()`: `"[类目1 类目2] " + body`, with the
+/// `1` = `MemoryContent::embedding_text()`: `"[category1 category2] " + body`, with the
 /// prefix empty when there are no categories.
 ///
 /// # Why this is a constant and not a descriptor field
@@ -50,7 +50,7 @@ pub const PREPROCESSING_SCHEMA_VERSION_V2: u16 = 3;
 /// failure impossible: a template change that forgets this bump is caught by
 /// the frozen-identity tests instead of by wrong answers in production.
 ///
-/// ⚠ **Bump this whenever `embedding_text()` or `anchor_prefix()` changes** —
+/// **Bump this whenever `embedding_text()` or `anchor_prefix()` changes** —
 /// including changes to the brackets or the separator.
 pub const DOCUMENT_ASSEMBLY_VERSION: u16 = 1;
 
