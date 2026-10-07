@@ -22,7 +22,7 @@
 //!   reason to hold it.
 //!
 //! Canon **overrides** rather than supplements, and the distinction is not
-//! cosmetic. Given "Wei is on the brink of destruction" the model already knows the Three Kingdoms
+//! cosmetic. Given "魏国危在旦夕" the model already knows the Three Kingdoms
 //! ended differently; a lorebook that merely adds to its knowledge is a
 //! suggestion it will average with the wrong one. The caller renders canon as a
 //! replacement, not as an aside — see the callers in `dio_app::chat`.

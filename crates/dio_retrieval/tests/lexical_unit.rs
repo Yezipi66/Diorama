@@ -44,7 +44,7 @@ fn single_character_query_uses_unigram_fallback() {
 fn multi_character_query_uses_bigrams() {
     let q = prepare_query("喝茶").expect("prepare");
     assert_eq!(q.n, 2);
-    // Bigram "drink tea" appears in the document body.
+    // Bigram "喝茶" appears in the document body.
     let s = score_document(&q, "他喜欢喝茶")
         .expect("score")
         .expect("match");

@@ -23,7 +23,7 @@
 //! fixture's single scope, so one fixture is one scope by construction. This
 //! harness therefore places the decoy-character corpus in the **same** scope as
 //! the primary corpus, which makes the decoys *hard negatives for ranking*:
-//! "D01 user works part-time at a bookstore" against "M01 user works night shift at a 24-hour convenience store" is a
+//! "D01 用户在一家书店做兼职" against "M01 用户在一家 24 小时便利店上夜班" is a
 //! near-miss with contradictory content, which is exactly the pressure a
 //! retrieval model should fail on if it is weak.
 //!

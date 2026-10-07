@@ -80,7 +80,7 @@ fn build_attributions(
 /// `visible_text` replaced by its rendered form, so everything downstream --
 /// projection *and* attribution -- sees exactly the text the model will see.
 ///
-/// The model view is `{{char_00000002:Su Wan}}`, not a bare name. Retrieval,
+/// The model view is `{{char_00000002:苏晚}}`, not a bare name. Retrieval,
 /// dedup and relationship updates all resolve by id, and this is the one place
 /// the ids reach the prompt: replacing them with names here would be invisible
 /// in the output and permanent in the behaviour. Embedding does not go through
