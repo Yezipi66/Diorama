@@ -47,12 +47,12 @@ use std::path::Path;
 
 /// Whether this turn opens the session, and so whether the lorebook goes in.
 ///
-/// ⭐ The only argument is the window, deliberately. A character id would turn
+/// The only argument is the window, deliberately. A character id would turn
 /// this into a per-character rule, and the lorebook is not per character.
 #[must_use]
 /// Whether there is a past worth answering.
 ///
-/// ⭐ The caller is responsible for handing over a *past*. The window the chat
+/// The caller is responsible for handing over a *past*. The window the chat
 /// loop reads from the store includes the line it just persisted, so the loop
 /// strips that turn before asking — see `said_turn_id` in `chat.rs`. Deciding
 /// it here instead would have meant this function second-guessing a window it
@@ -99,7 +99,7 @@ pub fn current_world(db_path: &Path) -> Option<Lorebook> {
     match repo.read_lorebook() {
         Ok(lore) => Some(lore),
         Err(LoreError::NoLorebook) => None,
-        // ⚠ A real storage failure is *not* swallowed. Returning `None` here
+        // A real storage failure is *not* swallowed. Returning `None` here
         // would render a world as an unwritten one, and the model would then
         // answer from its own knowledge while the user believes their settings
         // were loaded. Loudly wrong beats quietly wrong.
@@ -123,7 +123,7 @@ pub fn inject_lorebook(
     inject_lorebook_for(inputs, history, db_path, None)
 }
 
-/// ⭐ feat/worldview: the same injection, with an explicit replay for one turn.
+/// feat/worldview: the same injection, with an explicit replay for one turn.
 ///
 /// `replay` is what `take_lore_replay` returned for this turn — that is, the user
 /// ran `/lore` and this is the turn that spends it. It exists because the gate
@@ -144,7 +144,7 @@ pub fn inject_lorebook_for(
     if !history_is_empty(history) && replay.is_none() {
         return false;
     }
-    // ⭐ Three states, kept apart. `None` is not armed. `Some(None)` means
+    // Three states, kept apart. `None` is not armed. `Some(None)` means
     // "inject the lorebook as it stands". `Some(Some(text))` means "inject
     // exactly this, for this turn only".
     //

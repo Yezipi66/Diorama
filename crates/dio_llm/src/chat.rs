@@ -214,7 +214,7 @@ pub struct ChatModelMetadata {
 
 /// One tool the model may call, in the provider-neutral shape.
 ///
-/// ⭐ Deliberately a **JSON-Schema** description rather than a bespoke
+/// Deliberately a **JSON-Schema** description rather than a bespoke
 /// parameter enum. The point of moving to the standard protocol is that the
 /// model is handed a schema it has already been trained on; a schema invented
 /// here is one more dialect to translate, which is the exact class of problem
@@ -330,7 +330,7 @@ impl ToolResultMessage {
 /// messages itself could quietly use a different mapping than the one the tests
 /// pin.
 ///
-/// ⭐ `tools`, `prior_tool_calls` and `tool_results` are the standard-protocol
+/// `tools`, `prior_tool_calls` and `tool_results` are the standard-protocol
 /// half, and they are **additive**: a request with none of them is byte-for-byte
 /// the request this type made before, which is what keeps every existing caller
 /// and every backend that does not speak the protocol working untouched.

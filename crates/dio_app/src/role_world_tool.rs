@@ -34,7 +34,7 @@ pub const TOOL_NAME: &str = "reconsider_the_world";
 
 /// Assemble the frozen prompt for `character` and queue a role-world pass.
 ///
-/// ⭐ The prompt is built **here, now**, and the job carries it. That is the
+/// The prompt is built **here, now**, and the job carries it. That is the
 /// decision `role_world_job` documents, and this is where it happens: a
 /// character calling this tool is answering "given what I have just seen, what
 /// do I make of how this world runs", and the handler running a minute later
@@ -73,7 +73,7 @@ pub fn submit_role_world(
 
 /// What the character is told after a successful submit.
 ///
-/// ⭐ Phrased as the character, not as a system message. It is stripped from
+/// Phrased as the character, not as a system message. It is stripped from
 /// the transcript, so it is read by the model and never by the user — and a
 /// model told "job 47 queued" learns nothing useful about the world.
 pub fn acknowledgement() -> String {
@@ -124,7 +124,7 @@ pub fn payload(
 
 /// How many recent memories a role-world prompt carries.
 ///
-/// ⭐ Bounded rather than "all of them" for the same reason the sliding window
+/// Bounded rather than "all of them" for the same reason the sliding window
 /// is: a prompt that grows with the session stops being a position and starts
 /// being a transcript, and the *reading* is what gets stored — not the evidence
 /// read to reach it.
@@ -132,7 +132,7 @@ pub const MEMORY_WINDOW: usize = 20;
 
 /// Assemble the frozen prompt from the store, for the scheduled trigger.
 ///
-/// ⭐ One assembler, shared with the tool path (`chat_tools::build_role_world_
+/// One assembler, shared with the tool path (`chat_tools::build_role_world_
 /// prompt` reads the same three sources). The two triggers must not assemble
 /// differently: a reading triggered by a schedule and one triggered by the
 /// character are stored in the same column, and a difference here would be a
@@ -149,7 +149,7 @@ pub fn assemble_prompt(
     card: Option<&dio_core::CharacterCard>,
 ) -> Option<String> {
     use dio_core::memory::CharacterMemoryScope;
-    // ⚠ A trait import, not a method. `active_memory_heads_for` belongs to a
+    // A trait import, not a method. `active_memory_heads_for` belongs to a
     // trait, so without this the same call reads as a missing method rather
     // than a missing scope — and it compiles everywhere else in this crate
     // only because those files happen to have the trait in view already.
@@ -165,13 +165,13 @@ pub fn assemble_prompt(
     prompt.push_str("【你是谁】\n");
     match card {
         Some(card) => {
-            // ⭐ Use core_summary mapping instead of raw field access.
+            // Use core_summary mapping instead of raw field access.
             // Depth 1 = name/species/identity/personality (no principles/role_anchors).
             // This reduces token consumption by only injecting necessary fields.
             prompt.push_str(&dio_core::projection::core_summary(&card.core, 1));
             prompt.push('\n');
         }
-        // ⚠ Not fatal. The world is the subject of the reading; a card is
+        // Not fatal. The world is the subject of the reading; a card is
         // context. Refusing here would mean one character missing from the
         // roster never forms a position at all.
         None => prompt.push_str("（你没有留下任何个人设定）\n"),
@@ -185,7 +185,7 @@ pub fn assemble_prompt(
         prompt.push('\n');
     }
 
-    // ⭐ Read through the same path `recall_memories` uses — active heads for
+    // Read through the same path `recall_memories` uses — active heads for
     // this character's scope — rather than a convenience query. The reading is
     // meant to be formed from what the character actually remembers, and a
     // second query returning a different set would make the two disagree about
@@ -200,7 +200,7 @@ pub fn assemble_prompt(
             }
         }
         Err(e) => {
-            // ⚠ Not fatal, and deliberately so: a character that cannot be
+            // Not fatal, and deliberately so: a character that cannot be
             // shown its own memories can still read the world's rules and form
             // a view of those. Refusing would let one unreadable scope stop a
             // character from ever holding a position.

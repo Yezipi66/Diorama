@@ -65,7 +65,7 @@ pub struct MemoryContent {
     /// `None` is normal, not missing: pre-v4 content and any writer that could
     /// not attribute the memory both land here truthfully.
     ///
-    /// ⛔ It is **not** part of [`MemoryContent::embedding_text`]. That is a
+    /// It is **not** part of [`MemoryContent::embedding_text`]. That is a
     /// measured decision, not an oversight — see [`super::subject`] for the
     /// bench readings. Keeping it out is what lets v4 ship without touching
     /// `PREPROCESSING_SCHEMA_VERSION_V2` or invalidating a single vector.
@@ -142,13 +142,13 @@ impl MemoryContent {
     /// memory embeds byte-identically to how it did before this feature existed.
     /// That property is what makes the rollout safe for existing rows.
     ///
-    /// ⚠ Changing this assembly changes every embedded document. It **must** be
+    /// Changing this assembly changes every embedded document. It **must** be
     /// accompanied by a `PREPROCESSING_SCHEMA_VERSION_V2` bump, otherwise
     /// `VectorKey` — whose identity is `(revision_id, contract_id)` — stays
     /// byte-identical while the embedded text changes, and stale vectors are
     /// silently reused.
     ///
-    /// ⛔ [`MemoryContent::subject_ref`] is **absent from this assembly on
+    /// [`MemoryContent::subject_ref`] is **absent from this assembly on
     /// purpose** (measured `NO_EFFECT` on both shipped models, and the raw-id
     /// form actively *lost* ground). Its absence is what keeps v4 free: the
     /// embedded text is byte-identical to v3 for every row, so no vector is
@@ -174,7 +174,7 @@ mod tests {
         Categories::new(["体质", "禁忌"]).expect("valid categories")
     }
 
-    /// ⭐ The mechanical guarantee that v4 invalidates no existing vector.
+    /// The mechanical guarantee that v4 invalidates no existing vector.
     ///
     /// If a future edit ever splices `subject_ref` into the embedded text, this
     /// test fails and says so *before* the change ships without the

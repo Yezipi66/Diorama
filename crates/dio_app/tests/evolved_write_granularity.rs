@@ -153,7 +153,7 @@ fn column_of(columns: &(String, String, String, String), field: EvolvedField) ->
     }
 }
 
-/// ⭐ The defect, stated as an assertion: one evolved tool writing its own field
+/// The defect, stated as an assertion: one evolved tool writing its own field
 /// persisted all three.
 ///
 /// The two untouched columns keep the card's values here, so a whole-interior
@@ -299,7 +299,7 @@ fn a_field_scoped_write_preserves_a_neighbour_that_is_empty() {
 // The trigger side
 // ---------------------------------------------------------------------------
 
-/// ⭐ A field that reaches its threshold submits a request about **that field**,
+/// A field that reaches its threshold submits a request about **that field**,
 /// and the other two fields' counters are not advanced by the round that
 /// crossed it.
 ///
@@ -378,7 +378,7 @@ fn a_neighbouring_fields_streak_is_not_advanced_by_another_fields_interval() {
     }
 }
 
-/// ⭐ Three fields move, three independent intervals, one job each.
+/// Three fields move, three independent intervals, one job each.
 ///
 /// The independence is the claim: if the save path or the trigger path were
 /// shared, the three would collapse into one interval and two of the three
@@ -404,7 +404,7 @@ fn the_three_fields_trigger_independently() {
     let mut expected: Vec<&str> = EvolvedField::ROSTER.iter().map(|f| f.as_key()).collect();
     expected.sort_unstable();
     assert_eq!(fields, expected, "each field owes its own evaluation");
-    // ⭐ The roster's own length, not a literal: a fourth field added to the
+    // The roster's own length, not a literal: a fourth field added to the
     // roster would otherwise be silently left out of the count, which is the
     // dead-counter shape again — a field the loop believes it covered.
     assert_eq!(

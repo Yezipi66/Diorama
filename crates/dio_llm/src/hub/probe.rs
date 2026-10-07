@@ -30,7 +30,7 @@
 //! vLLM includes `max_model_len`, and a few gateways include `context_length`.
 //! Those are read opportunistically, and their absence is normal, not a failure.
 //!
-//! ⚠ And a probed window can be wrong in the dangerous direction — see
+//! A probed window can also be wrong in the dangerous direction — see
 //! [`super::limits`] for why [`super::LimitSource::LearnedFromError`] outranks
 //! [`super::LimitSource::Probed`].
 //!
@@ -59,7 +59,8 @@ pub enum CredentialCheck {
     Accepted,
     /// The endpoint rejected the credential (401/403).
     ///
-    /// ⚠ Do not retry this — see [`super::retry_advice`].
+    /// Do not retry this — see [`super::retry_advice`].
+    ///
     Rejected,
 }
 
@@ -128,7 +129,7 @@ impl ProbeReport {
 
 /// A disposable on-disk cache of probe results, keyed by endpoint base URL.
 ///
-/// ⭐ Never contains a credential — only what an endpoint said about itself. The
+/// Never contains a credential — only what an endpoint said about itself. The
 /// file is written `0600` on Unix anyway, on the principle that a file the
 /// program creates should not be more permissive than the one it reads.
 #[derive(Debug, Clone, Default)]
@@ -340,7 +341,7 @@ pub fn parse_models_response(body: &str) -> ProbeRecord {
 
 /// Ask an endpoint to describe itself.
 ///
-/// ⚠ Performs network I/O. Call it when a human asked for it — a "test
+/// Performs network I/O. Call it only when a human asked for it — a "test
 /// connection" button, a setup wizard, a `diorama doctor` command — not on every
 /// launch.
 ///

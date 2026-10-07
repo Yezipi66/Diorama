@@ -59,7 +59,7 @@ impl Queue {
 
             CREATE INDEX IF NOT EXISTS bg_jobs_created
             ON background_jobs (created_at);
-            
+
             ALTER TABLE background_jobs ADD COLUMN last_error TEXT;
             ",
             )
@@ -78,7 +78,7 @@ impl Queue {
 
     /// Submit a new job to the queue.
     ///
-    /// ⭐ Dual-trigger retry (BUG-5 lane design): submitting a job also KICKS
+    /// Dual-trigger retry (BUG-5 lane design): submitting a job also KICKS
     /// the head of the same lane — if the oldest pending job of this kind is
     /// sitting in backoff, its deadline is pulled to "ready now". This makes
     /// retry latency adaptive to activity: an active session retries a stuck
@@ -110,7 +110,7 @@ impl Queue {
             ],
         )?;
 
-        // ⭐ Kick: pull the oldest in-backoff pending job of this kind to
+        // Kick: pull the oldest in-backoff pending job of this kind to
         // "ready now" (next_retry_at = NULL). Failed/parked jobs are NOT
         // kicked — they wait for the startup replay.
         self.conn.execute(
@@ -133,12 +133,12 @@ impl Queue {
         self.fetch_impl(None)
     }
 
-    /// ⭐ Lane-aware fetch (BUG-5): fetch the next ready job of ONE kind.
+    /// Lane-aware fetch (BUG-5): fetch the next ready job of ONE kind.
     ///
     /// Lanes let state jobs (soft-real-time) and write jobs (batch) run on
     /// independent consumer threads without one blocking the other.
     ///
-    /// ⭐ Head-of-line ordering (state lane): `strict_order = true` means the
+    /// Head-of-line ordering (state lane): `strict_order = true` means the
     /// OLDEST job of this kind must complete (or park) before any later one
     /// is fetched. State changes are set-semantics with temporal meaning —
     /// executing "heal" before an older "injure" would resurrect state.
@@ -227,7 +227,7 @@ impl Queue {
 
     /// Mark a job as failed, schedule retry with exponential backoff.
     ///
-    /// ⭐ Error classification (no-dead-letter contract):
+    /// Error classification (no-dead-letter contract):
     /// - **Transient** failures (transport, timeout, 5xx): retry forever with
     ///   exponential backoff capped at `max_backoff`. The cap IS the circuit
     ///   breaker — a dead endpoint gets hit at most once per cap interval.
@@ -249,7 +249,7 @@ impl Queue {
 
         let new_retry_count = retry_count + 1;
 
-        // ⭐ Permanent failure: only when the caller explicitly declared a
+        // Permanent failure: only when the caller explicitly declared a
         // retry budget AND exhausted it. Jobs submitted with `max_retries =
         // None` (the default for LLM work) retry forever.
         if let Some(max) = max_retries
@@ -261,7 +261,7 @@ impl Queue {
                  WHERE id = ?4",
                 params![new_retry_count, error, now, id],
             )?;
-            // ⭐ Bilingual-ready visibility: a parked job must be loud.
+            // Bilingual-ready visibility: a parked job must be loud.
             // Silent parking violates "no silent failures".
             eprintln!(
                 "⚠ 后台任务 {id} 重试 {new_retry_count} 次后搁置（{error}），\
@@ -272,7 +272,7 @@ impl Queue {
         }
 
         // Transient failure path: exponential backoff, retry forever.
-        // ⭐ BUG-4 fix (complete): the deadline must be computed from the
+        // BUG-4 fix (complete): the deadline must be computed from the
         // millisecond clock, NOT `seconds * 1000` — multiplying a second
         // timestamp by 1000 discards the sub-second part, so a 500ms backoff
         // could shrink to ~0ms depending on where inside the second the
@@ -280,7 +280,7 @@ impl Queue {
         let delay_ms = calculate_backoff(&self.config, new_retry_count);
         let next_retry_at_ms = Utc::now().timestamp_millis() + (delay_ms as i64);
 
-        // ⭐ Circuit-breaker visibility (replaces the old chat-loop breaker):
+        // Circuit-breaker visibility (replaces the old chat-loop breaker):
         // announce once at 5 retries, then every 10 after that.
         if new_retry_count == 5 || (new_retry_count > 5 && new_retry_count % 10 == 0) {
             eprintln!(
@@ -302,7 +302,7 @@ impl Queue {
 
     /// The most recently created jobs of one kind, newest first.
     ///
-    /// ⭐ Read-only, and deliberately not a general-purpose query: the audit
+    /// Read-only, and deliberately not a general-purpose query: the audit
     /// surface needs to answer "when did this character's long-term evaluation
     /// last fire, and did it land?", and the queue is the only durable record of
     /// that — the counter is cleared at trigger time, so a cleared counter and a
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn submit_kicks_backoff_head_of_same_lane() {
-        // ⭐ Dual-trigger: a new job in a lane pulls the lane's in-backoff
+        // Dual-trigger: a new job in a lane pulls the lane's in-backoff
         // head to "ready now" — active sessions retry stuck heads without
         // waiting out the timer.
         let (mut q, _dir) = test_queue();
@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn strict_order_blocks_state_lane_behind_backoff_head() {
-        // ⭐ Temporal ordering: when the oldest state job is in backoff, a
+        // Temporal ordering: when the oldest state job is in backoff, a
         // LATER ready state job must NOT be fetched (would apply "heal"
         // before an older "injure").
         let (mut q, _dir) = test_queue();
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn unlimited_retries_never_park() {
-        // ⭐ No-dead-letter contract: max_retries = None retries forever.
+        // No-dead-letter contract: max_retries = None retries forever.
         let (mut q, _dir) = test_queue();
         let id = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), None)
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn startup_replays_running_and_failed() {
-        // ⭐ BUG-6 + replay: a crash mid-flight (running) and a parked job
+        // BUG-6 + replay: a crash mid-flight (running) and a parked job
         // (failed) both come back as pending on the next open.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
@@ -628,14 +628,14 @@ mod tests {
         let will_retry = q.mark_failed(&id, "timeout").unwrap();
         assert!(will_retry);
 
-        // ⭐ BUG-4: the 500ms backoff must NOT have expired yet (sub-second
+        // BUG-4: the 500ms backoff must NOT have expired yet (sub-second
         // precision). Before the fix, `delay_ms / 1000` truncated to 0 and
         // the job was immediately fetchable again.
         let job = q.fetch_next().unwrap();
         assert!(job.is_none(), "first retry should still be in backoff");
 
         // ...and after the deadline has passed it becomes fetchable again.
-        // ⭐ Backoff after the FIRST failure is 500ms * 2^1 = 1000ms ±25%
+        // Backoff after the FIRST failure is 500ms * 2^1 = 1000ms ±25%
         // jitter (750–1250ms); 1400ms covers the worst case so this is not
         // timing-flaky.
         std::thread::sleep(std::time::Duration::from_millis(1400));

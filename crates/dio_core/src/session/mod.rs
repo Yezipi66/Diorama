@@ -244,7 +244,7 @@ impl SessionKernel {
     }
 
     /// Manually advance a character's completed-turn count by one.
-    /// ⭐ Used by the chat loop, which writes turns via `repo.append_turn`
+    /// Used by the chat loop, which writes turns via `repo.append_turn`
     /// (bypassing the kernel's attempt lifecycle) but still needs the kernel's
     /// cold-start evaluator to see an accurate turn count.
     pub fn record_turn_for(&mut self, character: &CharacterId) -> SessionResult<()> {
@@ -255,7 +255,7 @@ impl SessionKernel {
 
     /// Record one interaction (a character reply).
     ///
-    /// ⚠ debt-2 phase 5: this is a **reply tally and nothing more**. It used
+    /// debt-2 phase 5: this is a **reply tally and nothing more**. It used
     /// to also bump `relation_depth` every ten replies, and that depth was then
     /// mapped to card visibility — so ten replies unlocked a stranger's
     /// personality. Affection is now expressed, not counted: the owning
@@ -350,7 +350,7 @@ impl SessionKernel {
     }
 
     // -----------------------------------------------------------------------
-    // ⭐ debt-2 phase 1 — the cold-start lifecycle as a persisted fact.
+    // debt-2 phase 1 — the cold-start lifecycle as a persisted fact.
     //
     // Three operations, in the order a session actually needs them: read the
     // card (or the store) to decide whether a cold start is in force, count the
@@ -415,7 +415,7 @@ impl SessionKernel {
     /// the count and knows the mode, and the result is a stored value rather than
     /// a comparison a reader repeats.
     ///
-    /// ⚠ `Manual` is untouched: it has no threshold, and it ends only through
+    /// `Manual` is untouched: it has no threshold, and it ends only through
     /// [`SessionKernel::retire_manual`]. Counting a manual binding must never
     /// retire it.
     pub fn record_cold_start_round(&mut self, character: &CharacterId) -> SessionResult<()> {
@@ -449,7 +449,7 @@ impl SessionKernel {
         let binding = self.binding_mut(character)?;
         if binding.mode.is_on_first_relationship_memory() {
             binding.relationship_memory_formed = Some(true);
-            // ⭐ debt-2 phase 1: this is the same kind of event as reaching an
+            // debt-2 phase 1: this is the same kind of event as reaching an
             // `AfterTurns` threshold — the cold start stops being in force. It
             // has to reach the stored flag too, or a restart would find the flag
             // still active while the binding's own fact says it expired.
@@ -473,7 +473,7 @@ impl SessionKernel {
             }),
             Some(ManualRuntime::Active) => {
                 binding.manual = Some(ManualRuntime::Retired);
-                // ⭐ debt-2 phase 1: the manual state is the decision, and the
+                // debt-2 phase 1: the manual state is the decision, and the
                 // stored flag is what a restart reads. Retire both, so the next
                 // launch does not find an active cold start behind a retired
                 // manual state.
@@ -510,7 +510,7 @@ impl SessionKernel {
 
     /// This character's state with the four card-only identity fields filled in.
     ///
-    /// ⭐ Replaces the old `character_state_projected`, which re-projected all
+    /// Replaces the old `character_state_projected`, which re-projected all
     /// seven card fields on every call and therefore guaranteed that the
     /// divergence comparison was a copy against its own source. The three
     /// [`EvolvedField`]s are **not** touched: they are the state's own values,
@@ -527,7 +527,7 @@ impl SessionKernel {
     ) -> SessionResult<CharacterState> {
         let mut state = self.character_state(character)?;
         state.apply_card_identity(card);
-        // ⭐ A roster field added after this character was bound reads
+        // A roster field added after this character was bound reads
         // `Undefined` forever without a fill-in — see [`Self::backfill_evolved`],
         // which the bind path calls because this one only has `&self`.
         Ok(state)
@@ -558,7 +558,7 @@ impl SessionKernel {
         Ok(true)
     }
 
-    /// ⭐ Seed a field that a *later version* added to the roster, without
+    /// Seed a field that a *later version* added to the roster, without
     /// disturbing the fields that already have values.
     ///
     /// [`initialize_evolved`] writes once and refuses to write again, which is
@@ -746,7 +746,7 @@ impl SessionKernel {
             }),
             Some(ManualRuntime::Retired) => {
                 binding.manual = Some(ManualRuntime::Active);
-                // ⭐ debt-2 phase 1: reactivation is the one auditable way back,
+                // debt-2 phase 1: reactivation is the one auditable way back,
                 // and it has to reach the stored flag as well, or a restart would
                 // undo what the user just did.
                 binding.cold_start_active = true;

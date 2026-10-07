@@ -13,7 +13,7 @@
 //!   user turns that have no `OutputAttemptId` to point at.
 //! - [`TranscriptStore`] — append plus two reads, nothing more.
 //!
-//! ⛔ Out of scope on purpose: token budgets, window trimming, summarisation,
+//! Out of scope on purpose: token budgets, window trimming, summarisation,
 //! and multi-character broadcast ordering. Those are context-management
 //! decisions; putting them here would make every consumer inherit a policy it
 //! did not ask for.

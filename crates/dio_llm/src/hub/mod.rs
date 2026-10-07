@@ -138,7 +138,7 @@ pub const DEFAULT_CHAT_CONCURRENCY: usize = 4;
 
 /// Default concurrency threshold for the memory-write role.
 ///
-/// ⭐ Set to 2: one slot for the main thread's rolling summary, one for
+/// Set to 2: one slot for the main thread's rolling summary, one for
 /// background extraction. The `bg_extraction.is_none()` guard in chat.rs
 /// ensures at most one extraction is in flight, so 2 slots are enough.
 pub const DEFAULT_WRITE_CONCURRENCY: usize = 2;
@@ -227,7 +227,7 @@ pub enum FailurePolicy {
     /// Swallow it. The work was optional; losing it is recoverable because the
     /// same fact can be observed again on a later turn. Default for `write`.
     ///
-    /// ⚠ Chosen over a persisted retry queue deliberately: a durable queue needs
+    /// Chosen over a persisted retry queue deliberately: a durable queue needs
     /// its own storage, ordering, and replay-poisoning story. That is a bigger
     /// machine than the problem currently justifies. Revisit only with evidence
     /// that dropped writes actually cost something measurable.

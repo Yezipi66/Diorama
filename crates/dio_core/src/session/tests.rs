@@ -520,7 +520,7 @@ fn narrator_cannot_own_an_output_no_binding_exists() {
 /// session's stored value must round-trip and the Director schedules on the
 /// tally.
 ///
-/// ⚠ debt-2 phase 5: this is deliberately a test of *bookkeeping only*. It is
+/// debt-2 phase 5: this is deliberately a test of *bookkeeping only*. It is
 /// not a relationship and it decides nothing. The behaviour this test used to
 /// guard — "the 20th reply means full card visibility" — is gone, along with
 /// `relation_depth_to_visibility_depth`; what a character feels about whom now

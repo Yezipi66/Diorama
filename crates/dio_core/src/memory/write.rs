@@ -36,7 +36,7 @@ pub struct ForceWrite {
     pub sources: Vec<SourceRef>,
     /// The v4 audit fields to stamp on the genesis revision.
     ///
-    /// ⚠ This participates in structural equality, and structural equality is
+    /// This participates in structural equality, and structural equality is
     /// what drives force-write idempotency (M1). Replaying the same key with
     /// different provenance is therefore an `IdempotencyConflict`, not a silent
     /// replay — which is correct: two writes that disagree about where the

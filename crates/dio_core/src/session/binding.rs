@@ -26,7 +26,7 @@ pub enum ColdStartFacts {
     },
     OnLeaveInitialStateUnknown,
     CustomUnsupported,
-    /// ⭐ debt-2 phase 1: this binding's cold start is **not in force**, and the
+    /// debt-2 phase 1: this binding's cold start is **not in force**, and the
     /// persisted lifecycle is the fact — not a threshold a reader could
     /// recompute.
     ///
@@ -56,7 +56,7 @@ pub struct CharacterBinding {
     /// Compatibility counter only. It is a *reply tally*, kept because existing
     /// sessions record it; it is not a measure of affection.
     ///
-    /// ⭐ debt-2 phase 5 retired the last behaviour that read it as depth:
+    /// debt-2 phase 5 retired the last behaviour that read it as depth:
     /// `relation_depth_to_visibility_depth` used to turn "ten replies" into "you
     /// may see this character's personality", which made a count stand in for a
     /// relationship the character never expressed. That mapping is deleted. The
@@ -75,7 +75,7 @@ pub struct CharacterBinding {
     /// B → A are two rows in two bindings and can never be one value.
     #[serde(default)]
     pub relationships: Vec<DirectedRelationship>,
-    /// ⭐ debt-2 phase 1: how many rounds this character has been *counted* in —
+    /// debt-2 phase 1: how many rounds this character has been *counted* in —
     /// the lifecycle counter, persisted beside `cold_start_active`.
     ///
     /// Distinct from `completed_turns`, which is the session's own clock and is
@@ -85,7 +85,7 @@ pub struct CharacterBinding {
     /// store cannot rewrite the session clock, and vice versa.
     #[serde(default)]
     pub cold_start_turns: u32,
-    /// ⭐ debt-2 phase 1: whether this binding's cold start is still in force.
+    /// debt-2 phase 1: whether this binding's cold start is still in force.
     ///
     /// `false` for a card with no cold-start section and for a card whose
     /// `enabled` is false, from bind time — an activation is never inferred from
@@ -93,7 +93,7 @@ pub struct CharacterBinding {
     /// reached, and is otherwise only written by an explicit manual retire.
     #[serde(default = "cold_start_active_default")]
     pub cold_start_active: bool,
-    /// ⭐ debt-2 phase 2: the owner's own account of what it feels right now.
+    /// debt-2 phase 2: the owner's own account of what it feels right now.
     ///
     /// The third subjective field, alongside `relationships`. It exists because
     /// the card schema has always declared `default_emotional_state` and
@@ -108,7 +108,7 @@ pub struct CharacterBinding {
     /// whitespace-only row cannot masquerade as a recorded emotion.
     #[serde(default)]
     pub emotional_state: Option<String>,
-    /// ⭐ The owner's own current value for each evolvable interior field.
+    /// The owner's own current value for each evolvable interior field.
     ///
     /// `None` means "this character has no current value here", which is a
     /// different fact from "has an empty one" and is the state every binding is
@@ -138,7 +138,7 @@ pub struct EvolvedInterior {
     pub long_term_goals: Vec<String>,
     /// Current role in this story.
     ///
-    /// ⭐ Seeded once from the card and then written by the state model, unlike
+    /// Seeded once from the card and then written by the state model, unlike
     /// `core_identity` which the card owns outright. A story can move a
     /// character out of their opening part; it cannot change what the author
     /// wrote the character to be.
@@ -248,7 +248,7 @@ impl CharacterBinding {
             relation_depth: 0,
             interaction_count: 0,
             relationships: Vec::new(),
-            // ⭐ debt-2 phase 1: **active by default**. `bind_character` takes a
+            // debt-2 phase 1: **active by default**. `bind_character` takes a
             // mode, and choosing one is already a decision that this binding has
             // a cold-start lifecycle at all. The card-driven path narrows it —
             // a card with no cold-start section, or one whose `enabled` is
@@ -269,7 +269,7 @@ impl CharacterBinding {
     /// The lifecycle facts a reader gets, once the persisted `active` flag has
     /// had its say.
     ///
-    /// ⭐ debt-2 phase 1: a binding whose cold start is no longer in force
+    /// debt-2 phase 1: a binding whose cold start is no longer in force
     /// reports [`ColdStartFacts::Retired`] and carries **nothing else**. Handing
     /// over a `AfterTurns` count to a reader that would re-derive the decision is
     /// how a retired cold start comes back after a restart; the persisted flag is

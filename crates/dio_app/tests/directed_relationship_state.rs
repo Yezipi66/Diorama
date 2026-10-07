@@ -131,7 +131,7 @@ impl Fixture {
                 HealthStatus::Normal,
             ),
         ];
-        // ⭐ Baseline the evolvable interior, as `chat.rs` does at bind. A
+        // Baseline the evolvable interior, as `chat.rs` does at bind. A
         // character whose interior was never baselined holds no value for
         // personality, principles or goals, and `get_own_state` would then
         // report a personality with no content — which is the correct answer to
@@ -667,7 +667,7 @@ fn the_owner_reads_back_its_own_relationship() {
         text.contains("并肩同行") && text.contains(HEALER),
         "the owner sees its own row: {text}"
     );
-    // ⭐ debt-2 phase 2 changed what this read is for. It used to assert the
+    // debt-2 phase 2 changed what this read is for. It used to assert the
     // state was *not* the card (`!text.contains("SECRET_PRINCIPLE")`), back when
     // the interior was reachable only through `get_own_card`. The state now
     // carries the owner's own interior, so that direction is no longer a rule —

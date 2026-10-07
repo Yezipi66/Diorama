@@ -1,7 +1,7 @@
 //! Networked conversation model over an OpenAI-compatible chat-completions
 //! endpoint.
 //!
-//! ⚠ Compiled **only** under the `llm-http` feature, exactly like its write-side
+//! Compiled **only** under the `llm-http` feature, exactly like its write-side
 //! sibling [`super::http`]. The default build never sees this file.
 //!
 //! # What this is, and what it deliberately is not
@@ -47,14 +47,14 @@
 //! So [`ThinkingPolicy::Off`] sends `reasoning_effort: "none"`, which is the
 //! documented switch on the OpenAI-compatible path.
 //!
-//! ⭐ The important part is **which side** this happens on. [`crate::chat::ChatReply`]
+//! The important part is **which side** this happens on. [`crate::chat::ChatReply`]
 //! states that a reply is stored verbatim, because silently cleaning up model
 //! output makes the transcript disagree with what was generated. Asking a
 //! provider not to think is a *request parameter*; deleting `<think>` blocks out
 //! of a reply afterwards is *editing the transcript*. This backend does the
 //! first and never the second — not one byte of `content` is touched.
 //!
-//! ⚠ The switch is best-effort. Some Ollama versions ignore it for some models.
+//! The switch is best-effort. Some Ollama versions ignore it for some models.
 //! That is survivable rather than fatal: on the non-streaming path the reasoning
 //! trace goes into a separate `reasoning` field and `content` still holds the
 //! answer, so an ignored switch costs latency, not correctness. The one case
@@ -68,7 +68,7 @@
 //! that this backend blocks on internally, so `async` never reaches `dio_core`
 //! or the CLI.
 //!
-//! ⚠ Same consequence, too — [`ChatModel::reply`] must not be called from
+//! Same consequence, too — [`ChatModel::reply`] must not be called from
 //! inside another Tokio runtime's worker thread. The chat loop is a sync
 //! read-eval-print loop, so this holds.
 //!
@@ -140,7 +140,7 @@ pub struct HttpChatConfig {
     api_key: Option<SecretKey>,
     /// Per-request timeout.
     ///
-    /// ⚠ Meaningfully longer than the write side's 20s by default. A write
+    /// Meaningfully longer than the write side's 20s by default. A write
     /// judgment is a background side effect that may be abandoned; a reply is
     /// the thing a person is sitting there waiting for, and a local model on
     /// CPU can legitimately take a while to produce a first token.
@@ -216,7 +216,7 @@ pub struct HttpChatModel {
     metadata: ChatModelMetadata,
     pub(crate) client: reqwest::Client,
     pub(crate) runtime: tokio::runtime::Runtime,
-    /// ⭐ Latched once a provider has answered a tool-bearing request with a
+    /// Latched once a provider has answered a tool-bearing request with a
     /// client error. Interior mutability rather than `&mut self` because the
     /// port hands out `&self` to every caller, and re-probing on every turn
     /// would cost a guaranteed-wasted request per turn for the rest of the
@@ -287,7 +287,7 @@ impl HttpChatModel {
             // port's own header says streaming is a later additive method
             // rather than a second shape for this one to guess at.
             "stream": false,
-            // ⭐ Set a generous max_tokens so reasoning models that spend their
+            // Set a generous max_tokens so reasoning models that spend their
             // budget on a hidden trace still have tokens left for the reply.
             // Without this, a model like sensenova-6.8-flash-lite can consume
             // every token on reasoning and return null content.
@@ -304,7 +304,7 @@ impl HttpChatModel {
             }
         }
 
-        // ⭐ The whole point of the standard protocol: the tool definitions
+        // The whole point of the standard protocol: the tool definitions
         // travel as data, in the field every OpenAI-compatible provider already
         // knows, so the model is not being asked to imitate a format from a
         // prompt example. `tool_choice: "auto"` is explicit rather than omitted
@@ -320,7 +320,7 @@ impl HttpChatModel {
             }
         }
 
-        // ⭐ The exchange has to be **replayed**, not summarised. A provider
+        // The exchange has to be **replayed**, not summarised. A provider
         // matches a `tool` message to the assistant turn that asked for it by
         // `tool_call_id`; a result sent any other way is a message about a call
         // that never happened on the wire, and the model is right to ignore it.
@@ -331,7 +331,7 @@ impl HttpChatModel {
         body
     }
 
-    /// ⭐ `with_tools: false` is the degradation path. A provider that has never
+    /// `with_tools: false` is the degradation path. A provider that has never
     /// heard of the `tools` field rejects the whole request, and one unknown
     /// field must not make the backend unusable — so the caller re-sends the
     /// same turn without the field and gets today's behaviour, rather than an
@@ -472,7 +472,7 @@ fn append_tool_exchange(body: &mut Value, request: &ChatRequest<'_>) {
 
 /// Decode a reply that may carry tool calls.
 ///
-/// ⭐ A reply with tool calls is **not** an empty reply. `extract_reply`'s
+/// A reply with tool calls is **not** an empty reply. `extract_reply`'s
 /// emptiness branches are all about text, and a model that spent its whole turn
 /// asking for a tool has asked for something — reporting that as
 /// [`ChatModelError::EmptyReply`] would make the caller retry a call that
@@ -629,7 +629,7 @@ impl ChatModel for HttpChatModel {
     /// is its own `block_on`, so there is no future in flight while we wait, and
     /// `tokio` is built here without its `time` feature on purpose.
     ///
-    /// ⭐ The tool protocol is attempted, not assumed. A provider that has never
+    /// The tool protocol is attempted, not assumed. A provider that has never
     /// heard of `tools` answers with a 4xx rather than ignoring the field, and
     /// the first such rejection is **remembered** for the process: the turn is
     /// re-sent without the field and the text protocol plus the scrubbers take
@@ -646,7 +646,7 @@ impl ChatModel for HttpChatModel {
             match result {
                 Ok(reply) => return Ok(reply),
                 Err(fault) => {
-                    // ⭐ Only a client error on a tool-bearing request counts as
+                    // Only a client error on a tool-bearing request counts as
                     // "this provider has no tools". A 5xx is the provider
                     // failing, not refusing a field, and treating it as a
                     // capability answer would silently drop the protocol because
@@ -853,7 +853,7 @@ mod tests {
         }
     }
 
-    /// ⭐ The one property the whole move exists for: the definitions travel as
+    /// The one property the whole move exists for: the definitions travel as
     /// data, in the field the provider already knows, with a name and a
     /// parameters schema each. A model is no longer being asked to imitate a
     /// format from a prompt example.
@@ -892,7 +892,7 @@ mod tests {
         assert!(body.get("tool_choice").is_none(), "{body}");
     }
 
-    /// ⭐ The degradation path, pinned on the payload: the same request with
+    /// The degradation path, pinned on the payload: the same request with
     /// `with_tools: false` is byte-for-byte the request this backend made before
     /// the move, so a provider that refuses the field loses nothing.
     #[test]
@@ -989,7 +989,7 @@ mod tests {
         assert_eq!(asked, messages.len() - 2, "{messages:?}");
     }
 
-    /// ⭐ A turn that is only tool calls is not an empty turn. Reporting it as
+    /// A turn that is only tool calls is not an empty turn. Reporting it as
     /// one would make the caller retry a call that succeeded, and the retry is
     /// how a model ends up calling the same tool forever.
     #[test]
@@ -1082,7 +1082,7 @@ mod tests {
                 "HTTP {status} says nothing about fields"
             );
         }
-        // ⚠ 429 is a client status but says nothing about fields: it is a rate
+        // 429 is a client status but says nothing about fields: it is a rate
         // limit, and reading it as a capability answer would drop the protocol
         // during exactly the busiest minute.
         assert!(!is_field_rejection(&ChatModelError::Rejected {
@@ -1093,7 +1093,7 @@ mod tests {
         assert!(!is_field_rejection(&ChatModelError::EmptyReply));
     }
 
-    /// ⭐ Constructing a backend judges nothing: it opens no socket, so it cannot
+    /// Constructing a backend judges nothing: it opens no socket, so it cannot
     /// have asked the provider anything yet.
     #[test]
     fn a_fresh_backend_has_not_judged_its_provider() {

@@ -32,7 +32,7 @@ use std::path::Path;
 use dio_lorebook::lorebook::{LoreRevision, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
-// ⭐ Bilingual-ready: every string here is user-visible in the page, so the
+// Bilingual-ready: every string here is user-visible in the page, so the
 // wording lives in one place and is written to be translatable.
 
 /// One version in the world's history, shaped for a list row.
@@ -68,7 +68,7 @@ impl From<&LoreRevision> for WorldVersion {
 /// The world as a page needs it: what it says now, and how it got here.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorldView {
-    // ⭐ Reported separately from an empty canon because they are different
+    // Reported separately from an empty canon because they are different
     // states with different consequences: "the author has not started" is
     // something a page can offer to fix, while "the author wrote a blank
     // world" is a world. Collapsing them makes the first look like the second.
@@ -91,7 +91,7 @@ fn open(store_path: &Path) -> Result<SqliteCharacterMemoryRepository, String> {
 pub fn view_world(store_path: &Path) -> Result<WorldView, String> {
     let repo = open(store_path)?;
 
-    // ⚠ No lorebook is a state, not a failure. `LoreError::NoLorebook` is the
+    // No lorebook is a state, not a failure. `LoreError::NoLorebook` is the
     // store saying the project has no world yet, so it becomes `present: false`
     // rather than an error the page has to special-case. Anything else is a
     // real failure and stays one.
@@ -119,7 +119,7 @@ pub fn view_world(store_path: &Path) -> Result<WorldView, String> {
 
 /// Write a new version of the world, and return the version number written.
 ///
-/// ⭐ Refuses blank text, for the same reason the CLI does: an author who
+/// Refuses blank text, for the same reason the CLI does: an author who
 /// clears the box to "start over" would otherwise get a project that silently
 /// stops telling the model anything, and the resulting prompt is identical to
 /// one that never had rules. The author would have no way to tell that from
@@ -150,7 +150,7 @@ pub fn set_world(
 
 /// Restore an earlier version, by appending it as a new one.
 ///
-/// ⭐ Appends rather than rewinding: the version being replaced stays readable
+/// Appends rather than rewinding: the version being replaced stays readable
 /// and the revert is itself revertible. A revert that rewound would make the
 /// mistake that prompted it unrecoverable, which is the opposite of what a
 /// version chain is for.
@@ -177,7 +177,7 @@ pub fn revert_world(store_path: &Path, to: u64, reason: &str) -> Result<u64, Str
 
 /// Arm a one-shot replay of the world into `session`'s next turn.
 ///
-/// ⭐ A page has no business naming the session: the config already holds the
+/// A page has no business naming the session: the config already holds the
 /// conversation the user is looking at, and a session passed in from the
 /// frontend would let the page arm a replay for a conversation nobody is in.
 /// The session is read from the running config, the same rule `get_role_world`
@@ -189,7 +189,7 @@ pub fn revert_world(store_path: &Path, to: u64, reason: &str) -> Result<u64, Str
 /// page to show "already armed" as a state worth reporting.
 pub fn arm_replay(store_path: &Path, session: &str) -> Result<(), String> {
     let repo = open(store_path)?;
-    // ⭐ The session-wide row. The world page is "let this world be seen
+    // The session-wide row. The world page is "let this world be seen
     // again", not "let this character see it again" — there is no character on
     // the page to aim at. A per-character caller uses its id instead.
     repo.arm_lore_replay(

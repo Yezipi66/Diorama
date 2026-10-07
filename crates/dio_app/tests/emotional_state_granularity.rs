@@ -181,7 +181,7 @@ fn write_emotion(f: &Fixture, value: &str) -> (bool, String) {
     )
 }
 
-/// ⭐ The observed failure, refused.
+/// The observed failure, refused.
 ///
 /// This is a real `dump.log` value: the model handed the tool the whole paragraph
 /// it had just written as the character's line, and the tool took it. The field
@@ -230,7 +230,7 @@ fn an_emotion_longer_than_the_cap_is_refused() {
     assert!(!ok, "one character over the cap is not: {text}");
 }
 
-/// ⭐ The distinction the fix actually turns on: a mood is a phrase, a line of
+/// The distinction the fix actually turns on: a mood is a phrase, a line of
 /// dialogue is sentences.
 ///
 /// The length cap cannot make this distinction — the observed paragraph is 20
@@ -390,7 +390,7 @@ impl Story {
     }
 }
 
-/// ⭐ The backoff: a field that stays divergent across many intervals costs one
+/// The backoff: a field that stays divergent across many intervals costs one
 /// job, not one per threshold-crossing.
 ///
 /// Before this, a `threshold` of 3 over 120 rounds produced 40 jobs for the same

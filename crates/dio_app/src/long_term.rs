@@ -408,7 +408,7 @@ pub enum LockedField {
     /// The field is declared mutable, but it is not the field this evaluation
     /// was triggered for.
     ///
-    /// ⭐ Distinct from [`Self::NotDeclared`] on purpose. "The card does not
+    /// Distinct from [`Self::NotDeclared`] on purpose. "The card does not
     /// allow this field to change" and "this field is allowed to change, but not
     /// on *this* interval's evidence" are different facts, and the second one
     /// has an obvious remedy — wait for that field's own counter — while the
@@ -670,7 +670,7 @@ fn check(
             field: candidate.field.clone(),
         });
     }
-    // ⭐ Scope, after the declaration check so the more fundamental refusal
+    // Scope, after the declaration check so the more fundamental refusal
     // still wins. A trigger carries one field's interval; a candidate about any
     // other field is a conclusion drawn from evidence that never covered it, and
     // if that field's own counter has not moved, nothing else will ever bring
@@ -719,7 +719,7 @@ fn check(
     Ok(())
 }
 
-// ⭐ The field vocabulary is not defined here. Phase 8 introduced a version chain
+// The field vocabulary is not defined here. Phase 8 introduced a version chain
 // that has to *write* the same fields this module *reads* and validates, and two
 // definitions of "how is a field spelled" is two definitions that will drift. So
 // these are the core functions, re-exported under the names this module's callers
@@ -732,7 +732,7 @@ pub use dio_core::card_field::{
 /// The card field path a divergence storage key stands for, or `None` when the
 /// key names a field the card has no path for.
 ///
-/// ⭐ The bridge between the two vocabularies. A trigger speaks in storage keys
+/// The bridge between the two vocabularies. A trigger speaks in storage keys
 /// (`core_principles`, because that is what the counter persists), and a
 /// candidate speaks in card paths (`core.core_principles`, because that is what
 /// `dynamic_field_declarations` and `card_field_value` speak). The scope check
@@ -805,7 +805,7 @@ pub fn gather_context(
             )
         })?;
 
-    // ⭐ The baseline is the *head of the version chain* when there is one.
+    // The baseline is the *head of the version chain* when there is one.
     //
     // Phase 8 made a card evolve at runtime without touching the authoring
     // file, so an evaluation that read the file would compare against a version

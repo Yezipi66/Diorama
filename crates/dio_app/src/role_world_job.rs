@@ -2,7 +2,7 @@
 //!
 //! # Why the prompt is in here
 //!
-//! ⭐ The one decision worth arguing about in this file. Every other queued job
+//! The one decision worth arguing about in this file. Every other queued job
 //! in the system carries *pointers* — a character id, a session id — and lets
 //! the handler read what it needs when it runs. This one carries the assembled
 //! prompt instead, frozen at submit time. That is a deliberate departure, and it
@@ -41,7 +41,7 @@ pub struct RoleWorldJob {
     pub session_id: String,
     /// Whose reading this is.
     pub character_id: String,
-    /// ⭐ The fully assembled prompt, frozen at submit time. See the module
+    /// The fully assembled prompt, frozen at submit time. See the module
     /// docs for why this is a snapshot rather than a set of pointers.
     pub prompt: String,
     /// What caused the generation — a scheduled pass, or the character asking
@@ -56,7 +56,7 @@ pub struct RoleWorldJob {
 impl RoleWorldJob {
     /// Read a job out of a queue payload.
     ///
-    /// ⚠ Refuses rather than defaulting. The alternative — a missing `prompt`
+    /// Refuses rather than defaulting. The alternative — a missing `prompt`
     /// becoming an empty string — would let the handler generate a reading from
     /// nothing and *succeed*, writing a blank position into the store. A refusal
     /// here costs one retry; a silent blank costs the character's actual

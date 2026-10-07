@@ -103,7 +103,7 @@ fn a_limit_keeps_the_newest_turns_and_still_reads_oldest_first() {
     let turns = repo.recent_turns(&SessionId::new("s1"), 2).unwrap();
     assert_eq!(bodies(&turns), vec!["四", "五"]);
 
-    // ⛔ Zero means nothing, never everything — a caller asking for no context
+    // Zero means nothing, never everything — a caller asking for no context
     // must not be handed the whole conversation.
     assert!(repo
         .recent_turns(&SessionId::new("s1"), 0)
@@ -193,7 +193,7 @@ fn a_turn_resolves_back_to_what_was_said_and_a_missing_one_says_so() {
     let id = repo.append_turn(user_says("s1", "她怕水")).unwrap();
     assert_eq!(repo.turn(&id).unwrap().body, "她怕水");
 
-    // ⭐ A dangling pointer is a broken link, never a blank utterance.
+    // A dangling pointer is a broken link, never a blank utterance.
     assert_eq!(
         repo.turn(&TurnId::new("T-9999")),
         Err(TranscriptError::UnknownTurn {
@@ -275,7 +275,7 @@ fn a_memory_can_point_back_at_the_user_turn_that_produced_it() {
 
     let (turn_id, mem_id) = {
         let mut repo = open(&path);
-        // ⭐ The case an attempt id cannot express: a slash command is a *user*
+        // The case an attempt id cannot express: a slash command is a *user*
         // turn, so it has no generation to be identified by.
         let turn_id = repo
             .append_turn(
@@ -344,16 +344,16 @@ fn a_write_outside_a_conversation_records_no_turn_at_all() {
     );
 }
 
-/// ⭐ Truncation is reported at every offset, measured through the store.
+/// Truncation is reported at every offset, measured through the store.
 ///
-/// ⭐ Goose's review, and it is a defect I introduced rather than one that
+/// Goose's review, and it is a defect I introduced rather than one that
 /// survived: an override on `more_before` read `fetched.len() > fetch_limit()`,
 /// and `fetch_limit()` is *already* `max_turns + 1` — the probe row. The
 /// override therefore needed two spare rows before it agreed with `apply`, and
 /// inverted the answer for the ordinary case of a store holding exactly one
 /// turn more than the window.
 ///
-/// ⭐ The tests that cover truncation pass a slice straight to `apply`, so they
+/// The tests that cover truncation pass a slice straight to `apply`, so they
 /// cannot see it: the wrong line lives in the function that *reads* from the
 /// store. Every assertion here goes through `windowed_history`, because a test
 /// that skips the read cannot fail on a bug in the read.
@@ -398,7 +398,7 @@ fn a_store_one_turn_past_the_window_reports_that_it_dropped_one() {
     }
 }
 
-/// ⭐ A `/retry` near the tail must not cost the window a turn.
+/// A `/retry` near the tail must not cost the window a turn.
 ///
 /// The replaced row is fetched, filtered, and dropped. Without reading further
 /// back the window comes up short — and the shortfall looks exactly like a

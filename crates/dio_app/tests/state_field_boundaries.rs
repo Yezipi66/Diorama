@@ -136,7 +136,7 @@ impl Fixture {
             (painter.clone(), painter_card, hall, HealthStatus::Injured),
             (healer.clone(), healer_card, yard, HealthStatus::Normal),
         ];
-        // ⭐ Baseline the evolvable interior, as `chat.rs` does at bind. Without
+        // Baseline the evolvable interior, as `chat.rs` does at bind. Without
         // it a character holds no current value for personality, principles or
         // goals, and `get_own_state` correctly reports an interior with nothing
         // in it — which is the wrong answer for a bound character.
@@ -231,7 +231,7 @@ fn call(name: &str, args: serde_json::Value) -> ToolCall {
 // 1. observe_target: species yes, everything interior no
 // ---------------------------------------------------------------------------
 
-/// ⭐ The headline of phase 2: a character in the same scene can see what
+/// The headline of phase 2: a character in the same scene can see what
 /// species the person across from it is. That is a physical fact, and refusing
 /// to report it made `observe_target` useless for the one thing a room actually
 /// tells you.
@@ -306,7 +306,7 @@ fn observe_target_never_leaks_the_targets_subjective_state() {
     assert!(!text.contains("SECRET_OWN_RELATION"), "{text}");
 }
 
-/// ⭐ Degradation by distance, one step at a time. Each step must strictly
+/// Degradation by distance, one step at a time. Each step must strictly
 /// *lose* information relative to the one before it, and the last step must
 /// lose everything.
 #[test]
@@ -405,7 +405,7 @@ fn perceive_nearby_and_observe_target_agree() {
 // 2. get_own_state: the interior, never the cold start
 // ---------------------------------------------------------------------------
 
-/// ⭐ The owner reads its own interior through `get_own_state`. Before this
+/// The owner reads its own interior through `get_own_state`. Before this
 /// phase the only route to `core_identity` was `get_own_card`, so the state's
 /// interior fields could not be read at the moment they were true.
 #[test]
@@ -439,7 +439,7 @@ fn get_own_state_returns_the_interior_and_the_subjective() {
     assert!(text.contains("人类"), "the species is state: {text}");
 }
 
-/// ⭐ The cold start is not in `get_own_state`. It is initialization material
+/// The cold start is not in `get_own_state`. It is initialization material
 /// with its own lifecycle, and it reaches the character through
 /// `get_own_card` and the Composer's gated projection — not through the current
 /// state, which would hand it out forever.
@@ -490,7 +490,7 @@ fn the_owner_has_a_tool_to_record_its_own_emotional_state() {
     );
 }
 
-/// ⭐ It takes no owner argument, exactly like `set_own_relationship`. A model
+/// It takes no owner argument, exactly like `set_own_relationship`. A model
 /// physically cannot name whose emotion it is writing.
 #[test]
 fn the_emotional_writer_names_no_owner() {
@@ -534,7 +534,7 @@ fn the_emotional_writer_returns_a_marker_the_loop_can_parse() {
     );
 }
 
-/// ⭐ The marker cannot *express* another owner, which is stronger than
+/// The marker cannot *express* another owner, which is stronger than
 /// refusing to apply one.
 ///
 /// The body carries only the emotional state; there is no owner field, so there

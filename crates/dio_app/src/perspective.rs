@@ -1,6 +1,6 @@
 //! Who is looking, made explicit.
 //!
-//! # ⛔ NOT WIRED. This module is a draft, not a permission system.
+//! # NOT WIRED. This module is a draft, not a permission system.
 //!
 //! Read this before drawing any conclusion from the code or the tests below.
 //!
@@ -84,7 +84,7 @@
 //! land. An operator can read anything a character can and more, so
 //! parameterising the perspective changes no existing answer.
 //!
-//! ⚠️ Two claims in the paragraph above are not true of the current tree, and
+//! Two claims in the paragraph above are not true of the current tree, and
 //! are the reason this file is a draft: the chat loop and the Tauri commands
 //! do **not** construct an operator, because they never construct a
 //! `Perspective` at all. The property is available; nothing is relying on it
@@ -98,7 +98,7 @@ use dio_core::session::CharacterId;
 
 /// Who is asking, and therefore what they are entitled to see.
 ///
-/// ⭐ The two variants are not "admin" and "not admin". They are **the person
+/// The two variants are not "admin" and "not admin". They are **the person
 /// holding the backend** and **a character in the story**, and the difference
 /// between them is not a privilege level attached to an identity — it is which
 /// door they came in by. A local user downgraded to the character interface
@@ -170,7 +170,7 @@ impl Perspective {
 
     /// Whether this perspective may read one field of one character's state.
     ///
-    /// ⭐ The whole permission question, in one function, answered from the
+    /// The whole permission question, in one function, answered from the
     /// policy that already exists. The operator reads everything because the
     /// policy is about what a *character* may learn about another, and the
     /// operator is not a character — that is the same reason the local user can
@@ -222,7 +222,7 @@ impl Perspective {
     /// The card as this perspective would receive it, or `None` if it may not
     /// have one at all.
     ///
-    /// ⭐ Returned as an `Option` rather than a redacted card on purpose. A
+    /// Returned as an `Option` rather than a redacted card on purpose. A
     /// partially-redacted card is a card whose *shape* still leaks: the field
     /// set is the schema, so a reader can tell "this character has no goals" from
     /// "this reader may not see goals". Refusing the whole card is the only
@@ -246,7 +246,7 @@ impl Perspective {
     /// A one-line description of what this perspective can reach, for a refusal
     /// a model has to act on.
     ///
-    /// ⭐ Bilingual-ready: a model that is told why in one language and
+    /// Bilingual-ready: a model that is told why in one language and
     /// corrected in another is being asked to do two things, and the second one
     /// is guess.
     #[must_use]
@@ -267,7 +267,7 @@ mod tests {
     use super::*;
     use dio_core::scope::StateField;
 
-    // ⚠️ Every test in this module checks that this file agrees with
+    // Every test in this module checks that this file agrees with
     // `StateReadPolicy` — the schema's own declaration. That is a
     // self-consistency check, not a proof of anything being enforced: these
     // tests would still pass if the module were deleted and rewritten to any
@@ -283,7 +283,7 @@ mod tests {
         CharacterId::new("char_00000002")
     }
 
-    /// ⭐ The default is the operator, and an operator reads everything.
+    /// The default is the operator, and an operator reads everything.
     ///
     /// This is the load-bearing property of the whole change: parameterising the
     /// perspective must not change one existing answer, and this is the test
@@ -311,7 +311,7 @@ mod tests {
         }
     }
 
-    /// ⭐ A character reads *only* what the policy calls observable.
+    /// A character reads *only* what the policy calls observable.
     ///
     /// Asserted against the policy itself rather than against a hand-written
     /// list, so a field that changes category in `dio_core::scope` cannot leave
@@ -337,7 +337,7 @@ mod tests {
         assert!(!view.can_read(&other(), StateField::ColdStart));
     }
 
-    /// ⭐ Nobody else's card, ever, through a character's perspective.
+    /// Nobody else's card, ever, through a character's perspective.
     #[test]
     fn a_character_cannot_read_another_card() {
         let view = Perspective::character(someone());
@@ -345,7 +345,7 @@ mod tests {
         assert!(!view.can_read_card(&other()));
     }
 
-    /// ⭐ A refused card is refused whole, not handed over with holes in it.
+    /// A refused card is refused whole, not handed over with holes in it.
     ///
     /// The distinction is the reason this returns an `Option`: a card with
     /// `core_personality` stripped still has the field, so a reader can tell "no
@@ -373,7 +373,7 @@ mod tests {
         assert!(Perspective::operator().can_read_memory(&other()));
     }
 
-    /// ⭐ The downgrade is a substitution, not a code change.
+    /// The downgrade is a substitution, not a code change.
     ///
     /// The same person, through the character door, gets the character's view.
     /// This is the whole product claim in one test: privilege follows the

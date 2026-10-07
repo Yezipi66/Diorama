@@ -48,7 +48,7 @@ pub fn apply_role_world<S: RoleWorldStore + ?Sized>(
     job: &RoleWorldJob,
     answer: &str,
 ) -> Result<RoleWorldOutcome, String> {
-    // ⚠ Checked before anything is written. A blank reading is not a short
+    // Checked before anything is written. A blank reading is not a short
     // position, it is the absence of one, and it is rendered into every
     // subsequent prompt as though it were a conclusion.
     let content = answer.trim();

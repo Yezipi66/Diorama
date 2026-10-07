@@ -3,7 +3,7 @@
 //!
 //! # Why the prompt travels in the payload
 //!
-//! ⭐ This is the decision the whole slice turns on, and it is deliberate: the
+//! This is the decision the whole slice turns on, and it is deliberate: the
 //! assembled prompt is **frozen at submit time** rather than re-read by the
 //! handler.
 //!
@@ -52,14 +52,14 @@ fn a_role_world_job_survives_a_round_trip_through_the_queue() {
 fn a_foreign_payload_is_refused_rather_than_parsed_as_empty() {
     use dio_app::role_world_job::RoleWorldJob;
 
-    // ⭐ The failure this prevents: a payload missing `prompt` parsing into a
+    // The failure this prevents: a payload missing `prompt` parsing into a
     // job with an empty prompt, which would then generate a role-world from
     // nothing and *succeed* — writing a blank opinion into the store instead of
     // failing loudly. An error here costs a retry; a silent blank costs the
     // character's actual position.
     let err = RoleWorldJob::from_payload(&serde_json::json!({"nope": 1}))
         .expect_err("a payload without a prompt must not parse");
-    // ⚠ Named explicitly, because this assertion once passed for the wrong
+    // Named explicitly, because this assertion once passed for the wrong
     // reason: the JSON was missing *every* field, so serde refused it before
     // the prompt was ever examined, and the empty-prompt case below was riding
     // the same failure. Pinning the reason keeps a missing field from quietly
@@ -79,7 +79,7 @@ fn a_foreign_payload_is_refused_rather_than_parsed_as_empty() {
     .expect_err("an empty prompt must not parse");
     assert!(err.contains("role-world"), "got: {err}");
 
-    // ⭐ Whitespace-only, which is a well-formed value too. A model that fills
+    // Whitespace-only, which is a well-formed value too. A model that fills
     // a field with a newline is not a case to be lenient about here: the
     // failure it prevents is a *successful* write of a blank position.
     let err = RoleWorldJob::from_payload(&serde_json::json!({
@@ -91,7 +91,7 @@ fn a_foreign_payload_is_refused_rather_than_parsed_as_empty() {
 
 #[test]
 fn the_new_kind_is_readable_from_its_own_stored_spelling() {
-    // ⚠ `FromStr` exists precisely so a kind written to disk can be read back.
+    // `FromStr` exists precisely so a kind written to disk can be read back.
     // A new kind added to the enum but not here is a job that is on disk,
     // correct, and unfetchable — the queue would skip it forever without an
     // error anyone sees.
@@ -103,7 +103,7 @@ fn the_new_kind_is_readable_from_its_own_stored_spelling() {
 
 #[test]
 fn the_new_kind_is_distinct_from_every_other_kind() {
-    // ⭐ The reason `StateLongTerm` got its own kind, and the reason this one
+    // The reason `StateLongTerm` got its own kind, and the reason this one
     // does too. A role-world payload is shaped nothing like a long-term
     // evaluation's (`prompt` vs `observations`/`field`/`detail`), so the two
     // cannot share a lane: the reader for one would reject the other's jobs,

@@ -79,7 +79,7 @@ impl DirectorLlm for StubDirectorLlm {
 /// Build the director decision prompt.
 /// Build the director decision prompt as a (system, user) pair.
 ///
-/// ⭐ BUG-A fix (feat/llm-tools): providers on the OpenAI-compatible contract
+/// BUG-A fix (feat/llm-tools): providers on the OpenAI-compatible contract
 /// commonly reject a request whose messages are all `system` — sensenova
 /// answers it with HTTP 400 `inference request is invalid`. The whole prompt
 /// used to travel as one system message. It is now split the way the write
@@ -93,12 +93,12 @@ fn build_director_prompt(
 ) -> (String, String) {
     let mut system = String::new();
 
-    // ⭐ Role — 角色设定，明确任务边界
+    // Role — character setup, defines the task boundary
     system.push_str("你是一个桌面 RPG 导演。你的任务是决定下一个由谁发言。\n\n");
 
-    // ⭐ Character roster — 候选人信息，这是决策的唯一依据
+    // Character roster — candidate information, the sole basis for the decision
     //
-    // ⭐ debt-2 phase 5: the fourth field is the *reply tally* — how many
+    // debt-2 phase 5: the fourth field is the *reply tally* — how many
     // times this character has spoken in this session. It is deliberately
     // labelled `replies`, never `depth` or 关系深度: it counts talking, not
     // affection, and a director that reads it as intimacy will prefer whoever
@@ -107,7 +107,7 @@ fn build_director_prompt(
     // only truthful thing it can be told about them is nothing.
     system.push_str("## 场景中的角色\n");
     //
-    // ⭐ debt-2 phase 11: a name, a health, and a reply tally. That is the whole
+    // debt-2 phase 11: a name, a health, and a reply tally. That is the whole
     // roster.
     //
     // This used to print `core_personality` as well, and phase 11's boundary
@@ -133,10 +133,10 @@ fn build_director_prompt(
         ));
     }
 
-    // ⭐ Response Guidelines — 响应指南，这是最关键的约束
-    // 1. 最终输出必须是角色 ID，不是工具调用，不是 JSON，不是解释
-    // 2. 可以先用工具查信息，但查完必须输出 ID
-    // 3. 如果所有工具都查完了还不确定，就根据已有信息选一个
+    // Response Guidelines — the most critical constraint
+    // 1. The final output must be a character ID, not a tool call, not JSON, not an explanation
+    // 2. Tools may be used to query information first, but an ID must be output after
+    // 3. If still uncertain after all tools are exhausted, pick one based on available information
     system.push_str(
         "\n## Response Guidelines\n\
          - 优先直接输出角色 ID（如 char_00000001），不要调用工具。\n\
@@ -144,7 +144,7 @@ fn build_director_prompt(
          - 最终回答必须只是角色 ID，不要输出工具调用、JSON、解释或混合文本。\n\n",
     );
 
-    // ⭐ Tools — 工具说明，放在最后，明确是"可选辅助"
+    // Tools — tool descriptions, placed last, clearly marked as "optional aids"
     system.push_str(&format!(
         "## Available tools (optional, for reference only)\n\
          {}\n",
@@ -235,8 +235,8 @@ fn execute_director_tool(
             let lines: Vec<String> = candidates
                 .iter()
                 .map(|(id, card, _, replies)| {
-                    // ⚠ debt-2 phase 5: this is a *reply tally*. It is reported
-                    // as "已发言 N 次" and explicitly not as 关系深度 — the old
+ // debt-2 phase 5: this is a *reply tally*. It is reported
+                    // as "已发言 N 次" and explicitly not as relationship depth — the old
                     // wording told the director that ten replies made a
                     // stranger into an acquaintance, which is the reply-count-
                     // as-affection behaviour phase 5 removes. The ×10
@@ -282,14 +282,14 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
 
         let (base_system, base_user) = build_director_prompt(candidates, recent_turns, user_input);
 
-        // ⭐ feat/llm-tools Phase 5: the tool loop. The director may query
+        // feat/llm-tools Phase 5: the tool loop. The director may query
         // (participants / summary / stats) before deciding. `submit_interaction`
         // is the terminal action; a bare ID text also still works. If the
         // budget runs out with no decision, this is an InvalidResponse and the
         // caller's retry / round-robin fallback takes over — the same
         // degradation contract as before.
         let mut tool_results = String::new();
-        // ⭐ Director 专用：最多 1 轮工具调用（Chat LLM 是 3 轮）
+        // Director only: at most 1 round of tool calls (Chat LLM gets 3)
         for round in 0..1 {
             // BUG-A: always two messages — system (role+roster+tools) and
             // user (situation+question, plus any tool results so far). A
@@ -350,8 +350,8 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             }
 
             if round + 1 >= 1 {
-                // ⭐ BUG FIX: 预算耗尽时，再给模型一次机会——发提示让它输出决策
-                // 借鉴 Hermes Agent 的"budget exhausted — ask model to summarise"策略
+                // BUG FIX: when the budget is exhausted, give the model one more chance — send a prompt asking it to output a decision
+                // Borrowed from Hermes Agent's "budget exhausted — ask model to summarise" strategy
                 let final_user = format!(
                     "{base_user}\n\n{tool_results}\n\n工具已调用完。请根据以上信息，直接输出角色ID。不要调用工具。",
                 );
@@ -372,13 +372,13 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
                 let final_reply = self.model.reply(&ChatRequest::new(&final_rendered));
                 if let Ok(reply) = final_reply {
                     let text = reply.text.trim();
-                    // 尝试解析为 bare ID
+                    // Try parsing as a bare ID
                     if let Ok(id) = CharacterId::try_new(text) {
                         if candidates.iter().any(|(cid, _, _, _)| cid == &id) {
                             return Ok(id);
                         }
                     }
-                    // 尝试解析 submit_interaction
+                    // Try parsing submit_interaction
                     if let Some(call) = crate::tool_call::parse_tool_calls(text)
                         .into_iter()
                         .find(|c| c.name == "submit_interaction")
@@ -394,10 +394,10 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
                     }
                 }
 
-                // ⭐ Still no decision after the tool budget. Pick
+                // Still no decision after the tool budget. Pick
                 // deterministically — the *least*-spoken candidate.
                 //
-                // ⭐ debt-2 phase 5: the old fallback took `max_by_key(depth)`,
+                // debt-2 phase 5: the old fallback took `max_by_key(depth)`,
                 // i.e. whoever had the highest reply-count depth, which is
                 // exactly the reply-count-as-prominence behaviour this phase
                 // removes: the most-talked-to character would win every time

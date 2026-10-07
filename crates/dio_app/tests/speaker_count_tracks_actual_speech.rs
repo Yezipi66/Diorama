@@ -1,4 +1,4 @@
-//! ⭐ hard_cap must count actual speech, not attempts.
+//! hard_cap must count actual speech, not attempts.
 //!
 //! Before the fix, `record_speaker` ran right after selection (before the
 //! model was called), so transport failures, silence, and `timing=now` all
@@ -41,7 +41,7 @@ fn failed_attempt_does_not_consume_hard_cap() {
     let mut rng = StdRng::seed_from_u64(42);
     assert!(
         director.should_continue(&mut rng),
-        "⭐ consecutive_responses must be 0 after 8 failed attempts — hard_cap is not consumed"
+        "consecutive_responses must be 0 after 8 failed attempts — hard_cap is not consumed"
     );
 }
 
@@ -59,7 +59,7 @@ fn only_real_speech_consumes_hard_cap() {
     let mut rng = StdRng::seed_from_u64(42);
     assert!(
         !director.should_continue(&mut rng),
-        "⭐ After 8 real speeches with hard_cap=8, should_continue must return false"
+        "After 8 real speeches with hard_cap=8, should_continue must return false"
     );
 }
 
@@ -77,7 +77,7 @@ fn round_robin_advances_on_selection_not_on_speech() {
     let mut rng = StdRng::seed_from_u64(42);
     assert!(
         director.should_continue(&mut rng),
-        "⭐ advance_round_robin alone must not consume a hard_cap slot"
+        "advance_round_robin alone must not consume a hard_cap slot"
     );
 
     // Speech advances consecutive_responses but NOT round-robin
@@ -112,11 +112,11 @@ fn user_input_resets_consecutive_but_not_round_robin() {
     let mut rng = StdRng::seed_from_u64(42);
     assert!(
         director.should_continue(&mut rng),
-        "⭐ After user input, consecutive_responses must be 0 and should_continue must be true"
+        "After user input, consecutive_responses must be 0 and should_continue must be true"
     );
     assert_eq!(
         director.round_robin_index(),
         2,
-        "⭐ round_robin_index must survive record_user_input — rotation continues across turns"
+        "round_robin_index must survive record_user_input — rotation continues across turns"
     );
 }

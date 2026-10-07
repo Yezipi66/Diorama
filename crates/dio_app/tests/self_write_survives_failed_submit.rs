@@ -1,12 +1,12 @@
-//! ⭐ backstop 清零必须与成功提交绑定。
+//! backstop clearing must be bound to successful submission.
 //!
-//! 删除前，`chat.rs` 的 `record_write` 在 `if let Some(writer)` 块之外
-//! 无条件执行，所以「没配 write model」「没有队列」「submit 失败」三条路径
-//! 都会白清一整个 SELF_WRITE_ROUNDS 周期（默认 50 用户轮）——角色以为
-//! 自己已经回顾过了，实际什么都没发生。
+//! Before the fix, `record_write` in `chat.rs` was outside the `if let Some(writer)` block
+//! and executed unconditionally, so all three paths — "no write model configured", "no queue", "submit failed"
+//! would clear an entire SELF_WRITE_ROUNDS cycle (default 50 user rounds) for nothing — the character thinks
+//! it has already reviewed itself, but actually nothing happened.
 //!
-//! 这个文件测的是 `SelfWriteCounter` 的真实清零语义。调用位置的验证
-//! 在真实运行探针里。
+//! This file tests the real clearing semantics of `SelfWriteCounter`. Call site verification
+//! is in the real run probe.
 
 use dio_app::self_write_counter::SelfWriteCounter;
 use dio_core::session::CharacterId;
@@ -15,7 +15,7 @@ fn id(n: &str) -> CharacterId {
     CharacterId::new(n)
 }
 
-/// 把某个角色喂到刚好到期。
+/// Feed a character until it is just due.
 fn due_after(silence_rounds: usize) -> (SelfWriteCounter, CharacterId) {
     let mut c = SelfWriteCounter::with_threshold(silence_rounds);
     let a = id("char_00000113");
@@ -26,35 +26,35 @@ fn due_after(silence_rounds: usize) -> (SelfWriteCounter, CharacterId) {
     (c, a)
 }
 
-/// ⭐ 提交失败时调用方不调 record_write，角色必须保持 due。
+/// When submission fails, the caller does not call record_write, and the character must remain due.
 ///
-/// 修复后 `record_write` 只在 `queue.submit` 返回 `Ok` 的分支里被调用；
-/// Err 分支走到这里就停住了。这个测试模拟那一侧。
+/// After the fix, `record_write` is only called in the branch where `queue.submit` returns `Ok`;
+/// the Err branch stops here. This test simulates that side.
 #[test]
 fn a_failed_submission_leaves_the_character_still_due() {
     let (c, a) = due_after(2);
 
-    // 提交失败：调用方什么都不做（修复后 record_write 在 Ok 分支里）
+    // Submission failed: caller does nothing (after fix, record_write is in the Ok branch)
     // c.record_write(&a);
 
     assert!(
         c.is_due(&a),
-        "⭐ 提交未发生时计数器必须保持 due，否则角色白等一整个阈值（默认 50 轮）"
+        "提交未发生时计数器必须保持 due，否则角色白等一整个阈值（默认 50 轮）"
     );
     assert_eq!(c.silent_rounds(&a), 2, "沉默轮数不该被失败路径改动");
 }
 
-/// 成功提交后必须恰好清一次，且不再重复调度。
+/// After successful submission, must clear exactly once, and not reschedule again.
 #[test]
 fn a_successful_submission_silences_exactly_once() {
     let (mut c, a) = due_after(2);
 
-    c.record_write(&a); // queue.submit 返回 Ok
+    c.record_write(&a); // queue.submit returned Ok
 
     assert_eq!(c.silent_rounds(&a), 0);
     assert!(!c.is_due(&a), "成功提交后不该再到期");
 
-    // 再喂一轮：不该立刻又到期（清零而不是 threshold-1 的意义）
+    // Feed another round: should not immediately become due again (the meaning of clearing rather than threshold-1)
     c.observe_round([a.clone()]);
     assert!(
         !c.is_due(&a),
@@ -62,7 +62,7 @@ fn a_successful_submission_silences_exactly_once() {
     );
 }
 
-/// 失败若干轮后成功，应当收敛——失败期间不产生任何清零副作用。
+/// After failing several rounds then succeeding, should converge — no clearing side effects during failure.
 #[test]
 fn failures_then_success_converge() {
     let mut c = SelfWriteCounter::with_threshold(2);
@@ -73,17 +73,17 @@ fn failures_then_success_converge() {
     }
     assert!(c.is_due(&a));
 
-    // 连续三次"失败"：每次都不清零
+    // Three consecutive "failures": each time no clearing
     for _ in 0..3 {
         assert!(c.is_due(&a), "失败期间必须一直是 due");
     }
 
-    // 配置修好了 → 成功提交
+    // Config fixed → successful submission
     c.record_write(&a);
     assert!(!c.is_due(&a));
 }
 
-/// 失败不能波及其他角色——别人的记忆不是你的替代品。
+/// Failure must not affect other characters — someone else's memory is not your substitute.
 #[test]
 fn one_characters_failure_does_not_silence_another() {
     let mut c = SelfWriteCounter::with_threshold(2);
@@ -95,12 +95,12 @@ fn one_characters_failure_does_not_silence_another() {
     }
     assert!(c.is_due(&talker) && c.is_due(&quiet));
 
-    // talker 成功提交并清零
+    // talker successfully submits and clears
     c.record_write(&talker);
 
     assert!(!c.is_due(&talker));
     assert!(
         c.is_due(&quiet),
-        "⭐ 另一个角色仍应 due：别人的记忆不是它的替代品"
+        "另一个角色仍应 due：别人的记忆不是它的替代品"
     );
 }

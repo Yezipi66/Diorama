@@ -42,7 +42,7 @@ use crate::session::CharacterId;
 pub const CARD_FIELD_PATHS: &[&str] = &[
     "core.name",
     "core.species",
-    // ⭐ Editable because it is only read when the system has to write *about*
+    // Editable because it is only read when the system has to write *about*
     // the character — the silence line. Nothing in the fiction depends on it,
     // so a person setting it after the fact is not contradicting themselves.
     "core.gender",
@@ -90,9 +90,9 @@ pub enum FieldWriteError {
         /// The path that was named.
         field: String,
     },
-    /// ⭐ A field whose value has a vocabulary, written with something outside it.
+    /// A field whose value has a vocabulary, written with something outside it.
     ///
-    /// ⭐ Refused rather than defaulted. `core.gender` distinguishes "neutral"
+    /// Refused rather than defaulted. `core.gender` distinguishes "neutral"
     /// from "unspecified", so a typo that fell back would produce the one answer
     /// that reads as an absence — and the caller would see a save that reported
     /// success.
@@ -142,7 +142,7 @@ pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
     match field {
         "core.name" => Some(card.core.name.clone()),
         "core.species" => Some(card.core.species.clone()),
-        // ⭐ Serialised lowercase (`"female"`), matching `Gender`'s serde so the
+        // Serialised lowercase (`"female"`), matching `Gender`'s serde so the
         // GUI can send back exactly what `get_card` showed it.
         "core.gender" => Some(card.core.gender.as_str().to_owned()),
         "core.core_identity" => Some(card.core.core_identity.clone()),
@@ -202,7 +202,7 @@ pub fn set_card_field_value(
     match field {
         "core.name" => card.core.name = value.to_string(),
         "core.species" => card.core.species = value.to_string(),
-        // ⭐ An unparseable value is refused rather than silently becoming
+        // An unparseable value is refused rather than silently becoming
         // `Unspecified`. A typo in a GUI dropdown would otherwise look like a
         // save that worked and leave the card saying nothing about the one
         // field the user just chose.
@@ -418,7 +418,7 @@ pub enum ClaimSource {
 impl ClaimSource {
     /// The name this source is recorded and reported under.
     ///
-    /// ⭐ Bilingual-ready: a stable, lower-case, ASCII identifier. It crosses
+    /// Bilingual-ready: a stable, lower-case, ASCII identifier. It crosses
     /// into stored revisions and into logs, so it must not be translated; the
     /// user-visible prose that explains a consequence lives in the warning
     /// message, not here.
@@ -480,7 +480,7 @@ pub const MACHINE_MAX_VALUE_CHARS: usize = 512;
 /// point where a list stops being readable as a list.
 pub const MACHINE_MAX_LIST_ELEMENTS: usize = 16;
 
-/// ⭐ Bilingual-ready: user-visible prose, one constant per message so a future
+/// Bilingual-ready: user-visible prose, one constant per message so a future
 /// translation pass has a single place to work from.
 ///
 /// Kept next to the rule rather than in the UI because the rule is what knows
@@ -506,7 +506,7 @@ pub(crate) const WARN_IDENTITY_FIELD: &str =
 pub struct ValueRejected {
     /// The field the value was aimed at.
     pub field: String,
-    /// ⭐ Bilingual-ready: what is wrong with it, in prose a reader can act on.
+    /// Bilingual-ready: what is wrong with it, in prose a reader can act on.
     pub reason: String,
 }
 

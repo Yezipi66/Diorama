@@ -101,7 +101,7 @@ pub fn retrieve_and_render_alpha<S, A, N>(
     character: &CharacterId,
     card: &CharacterCard,
     inputs: TurnInputs,
-    // ⭐ feat/worldview slice 5, threaded for the same reason as the lexical
+    // feat/worldview slice 5, threaded for the same reason as the lexical
     // path: this crate cannot see the role-world store, so the caller reads and
     // passes. Both retrieval paths must carry it or the character's opinion
     // would depend on which one ran.
@@ -246,7 +246,7 @@ where
     }
 
     // Semantic ranked universe (authorized, semantic order).
-    // ⭐ Apply squared similarity + threshold + top-k to filter noise.
+    // Apply squared similarity + threshold + top-k to filter noise.
     // E5-small cosine scores are compressed in [0.80, 0.95] — squaring spreads
     // them to [0.64, 0.90], making thresholding meaningful. Top-k caps the
     // number of injected memories per turn.
@@ -262,7 +262,7 @@ where
         let raw_sim = h.similarity.value();
         let squared_sim = raw_sim * raw_sim;
 
-        // ⭐ Apply recency penalty based on cooldown windows.
+        // Apply recency penalty based on cooldown windows.
         // Cooldown window (1-5 turns): exclude entirely to force diversity.
         // Penalty window (6-20 turns): multiply by 0.9 → only very high scores survive.
         let final_sim = if query
@@ -316,7 +316,7 @@ where
     let candidates: Vec<Annotated<MemoryCandidate>> = provisional_hybrid_view
         .iter()
         .filter_map(|h| gate.authorized.get(&h.memory))
-        // ⭐ Rendered here, not after: the body the model reads must not depend
+        // Rendered here, not after: the body the model reads must not depend
         // on whether an embedding backend was available. See `render_identity`.
         .filter_map(|head| render_identity(&head.visible_text, names).ok())
         .map(|text| {

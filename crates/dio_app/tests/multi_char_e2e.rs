@@ -272,7 +272,7 @@ fn test_card() -> CharacterCard {
     }
 }
 
-/// ⭐ debt-2 phase 5 removed `relation_depth_to_visibility_depth`, and with it
+/// debt-2 phase 5 removed `relation_depth_to_visibility_depth`, and with it
 /// the rule it encoded: reply count 0 = stranger (name only), 1 = acquaintance
 /// (+ personality), 2+ = close (principles too). That mapping made a tally
 /// stand in for a relationship, so a character could unlock somebody's
@@ -367,7 +367,7 @@ fn health_never_appears_in_a_projected_core_summary() {
 
 #[test]
 fn projection_depth_is_a_projection_parameter_not_a_reply_count() {
-    // ⭐ debt-2 phase 5: `relation_depth_to_visibility_depth` is deleted. The
+    // debt-2 phase 5: `relation_depth_to_visibility_depth` is deleted. The
     // `visibility_depth` parameter of `project_character_with_depth` remains —
     // it is still a legitimate knob for whoever *does* hold the authority to
     // show a card (today: `get_own_card`, always at depth 2) — but nothing
@@ -938,7 +938,7 @@ fn session_kernel_character_positions_returns_all() {
 
 #[test]
 fn heal_director_sync_removes_non_communicative() {
-    // Bug 1 fix: /heal 死亡 → director 移出该角色
+    // Bug 1 fix: /heal death → director removes that character
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new("test", &mut ids);
     kernel.start().unwrap();
@@ -990,7 +990,7 @@ fn heal_director_sync_removes_non_communicative() {
 
 #[test]
 fn heal_director_sync_adds_back_communicative() {
-    // Bug 1 fix: /heal 正常 → director 加回该角色
+    // Bug 1 fix: /heal normal → director adds that character back
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new("test", &mut ids);
     kernel.start().unwrap();

@@ -1,13 +1,13 @@
-//! ⭐ 角色自己写的字段必须清自己的计数器。
+//! Fields the character writes itself must clear their own counters.
 //!
-//! 修复前 `self_written_fields` 的类型是 `Vec<EvolvedField>`，只能装 4 个
-//! evolved 字段。`set_own_emotional_state` 和 `set_own_relationship` 不在其中，
-//! 所以角色每轮自己写情绪/关系时计数器照旧 +1，攒出无新信息的长期评估。
+//! Before the fix, `self_written_fields` was of type `Vec<EvolvedField>`, which can only hold 4
+//! evolved fields. `set_own_emotional_state` and `set_own_relationship` are not in it,
+//! so every round the character writes emotional/relationship itself, the counter still +1, accumulating long-term evaluations with no new information.
 //!
-//! 这个文件验证：
-//! 1. `DivergenceField` 能表达角色可写的全部 6 个字段
-//! 2. `clear_field` 对 `EmotionalState` 和 `RelationshipState` 生效
-//! 3. 写入一个字段不影响其他字段的计数器
+//! This file verifies:
+//! 1. `DivergenceField` can express all 6 fields the character can write
+//! 2. `clear_field` works for `EmotionalState` and `RelationshipState`
+//! 3. Writing one field does not affect other fields' counters
 
 use dio_core::divergence::{
     DivergenceConfig, DivergenceCounter, DivergenceField, DIVERGENCE_FIELDS,
@@ -22,11 +22,11 @@ fn config(threshold: u32) -> DivergenceConfig {
     DivergenceConfig::new(threshold).expect("a positive threshold is required")
 }
 
-/// `DivergenceField` 必须能表达角色可写的全部 6 个字段。
-/// 修复前 `EvolvedField` 只有 4 项，无法表达 `emotional_state` 和 `relationship_state`。
+/// `DivergenceField` must be able to express all 6 fields the character can write.
+/// Before the fix, `EvolvedField` only had 4 variants, unable to express `emotional_state` and `relationship_state`.
 #[test]
 fn divergence_field_covers_all_character_writable_fields() {
-    // 角色能自己写的 6 个字段
+    // The 6 fields the character can write itself
     let character_writable = [
         DivergenceField::CorePersonality,
         DivergenceField::CorePrinciples,
@@ -44,8 +44,8 @@ fn divergence_field_covers_all_character_writable_fields() {
     }
 }
 
-/// `EmotionalState` 和 `RelationshipState` 必须在观测名册里。
-/// 如果不在，即使写入了也不会被清零。
+/// `EmotionalState` and `RelationshipState` must be in the observation registry.
+/// If not, even if written, they will not be cleared.
 #[test]
 fn emotional_and_relationship_state_are_observed() {
     assert!(
@@ -58,19 +58,19 @@ fn emotional_and_relationship_state_are_observed() {
     );
 }
 
-/// 角色写入 `EmotionalState` 后，`clear_field` 必须清零该字段的计数器。
+/// After the character writes `EmotionalState`, `clear_field` must clear that field's counter.
 #[test]
 fn writing_emotional_state_clears_its_counter() {
     let mut counter = DivergenceCounter::new(config(50));
     let painter = character("char_00000101");
 
-    // 模拟 10 轮偏离
+    // Simulate 10 rounds of divergence
     for _ in 0..10 {
         counter.observe(&painter, "emotional_state", true);
     }
     assert_eq!(counter.get(&painter, "emotional_state"), 10);
 
-    // 角色自己写了 emotional_state → 必须清零
+    // Character wrote emotional_state itself → must be cleared
     let written = [DivergenceField::EmotionalState];
     for field in &written {
         counter.clear_field(&painter, field.as_key());
@@ -82,19 +82,19 @@ fn writing_emotional_state_clears_its_counter() {
     );
 }
 
-/// 角色写入 `RelationshipState` 后，`clear_field` 必须清零该字段的计数器。
+/// After the character writes `RelationshipState`, `clear_field` must clear that field's counter.
 #[test]
 fn writing_relationship_state_clears_its_counter() {
     let mut counter = DivergenceCounter::new(config(50));
     let painter = character("char_00000101");
 
-    // 模拟 10 轮偏离
+    // Simulate 10 rounds of divergence
     for _ in 0..10 {
         counter.observe(&painter, "relationship_state", true);
     }
     assert_eq!(counter.get(&painter, "relationship_state"), 10);
 
-    // 角色自己写了 relationship_state → 必须清零
+    // Character wrote relationship_state itself → must be cleared
     let written = [DivergenceField::RelationshipState];
     for field in &written {
         counter.clear_field(&painter, field.as_key());
@@ -106,13 +106,13 @@ fn writing_relationship_state_clears_its_counter() {
     );
 }
 
-/// 角色写入一个字段不该影响其他字段的计数器。
+/// The character writing one field should not affect other fields' counters.
 #[test]
 fn writing_one_field_does_not_clear_others() {
     let mut counter = DivergenceCounter::new(config(50));
     let painter = character("char_00000101");
 
-    // 两个字段都积累了 10 轮偏离
+    // Both fields have accumulated 10 rounds of divergence
     for _ in 0..10 {
         counter.observe(&painter, "emotional_state", true);
         counter.observe(&painter, "relationship_state", true);
@@ -120,7 +120,7 @@ fn writing_one_field_does_not_clear_others() {
     assert_eq!(counter.get(&painter, "emotional_state"), 10);
     assert_eq!(counter.get(&painter, "relationship_state"), 10);
 
-    // 只写 emotional_state
+    // Only write emotional_state
     let written = [DivergenceField::EmotionalState];
     for field in &written {
         counter.clear_field(&painter, field.as_key());
@@ -134,11 +134,11 @@ fn writing_one_field_does_not_clear_others() {
     );
 }
 
-/// 修复前 `EvolvedField` 只有 4 项，无法表达 `emotional_state` 和 `relationship_state`。
-/// 这个测试锁定旧容器的结构性缺陷。
+/// Before the fix, `EvolvedField` only had 4 variants, unable to express `emotional_state` and `relationship_state`.
+/// This test locks the structural defect of the old container.
 #[test]
 fn evolved_field_cannot_express_emotional_or_relationship_state() {
-    // EvolvedField 的 4 个变体
+    // The 4 variants of EvolvedField
     let evolved_keys = [
         "core_personality",
         "core_principles",
@@ -146,7 +146,7 @@ fn evolved_field_cannot_express_emotional_or_relationship_state() {
         "role_anchors",
     ];
 
-    // 这两个字段不在 EvolvedField 里
+    // These two fields are not in EvolvedField
     assert!(
         !evolved_keys.contains(&"emotional_state"),
         "emotional_state 不在 EvolvedField 里"
@@ -156,7 +156,7 @@ fn evolved_field_cannot_express_emotional_or_relationship_state() {
         "relationship_state 不在 EvolvedField 里"
     );
 
-    // 但它们在 DivergenceField 里
+    // But they are in DivergenceField
     assert!(DivergenceField::from_key("emotional_state").is_some());
     assert!(DivergenceField::from_key("relationship_state").is_some());
 }

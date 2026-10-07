@@ -21,7 +21,7 @@
 //! categories** — 17 took one, 21 took two. [`MAX_CATEGORIES`] = 3 is therefore
 //! a generous ceiling, not a target.
 //!
-//! ⛔ Zero categories is a **valid, first-class answer**. Measured: mis-tagging
+//! Zero categories is a **valid, first-class answer**. Measured: mis-tagging
 //! scored hit@1 40.0% versus 43.3% for no tag at all (n=30, one item = 3.33
 //! points) — a wrong category is worse than no category, so an unsure model must
 //! be able to return none.
@@ -39,7 +39,7 @@ pub const MAX_CATEGORIES: usize = 3;
 /// [`crate::writer::WriteModelMetadata`] so a stored memory can be traced back
 /// to the table that produced its categories.
 ///
-/// ⛔ It is deliberately **not** part of the embedding preprocessing identity,
+/// It is deliberately **not** part of the embedding preprocessing identity,
 /// and adding it there would accomplish nothing. What gets embedded is the
 /// category *words*, and those live in the immutable `Revision` — so editing
 /// this table cannot alter an already-stored memory's embedded text, and there
@@ -47,7 +47,7 @@ pub const MAX_CATEGORIES: usize = 3;
 /// applied once at the write boundary by [`crate::category::validate`] and then
 /// stored, and `Categories::new` deliberately does not re-sort on read.
 ///
-/// ⭐ The thing that *does* live in the vector identity is the anchor assembly
+/// The thing that *does* live in the vector identity is the anchor assembly
 /// template, via `DOCUMENT_ASSEMBLY_VERSION` in `dio_retrieval`. Edit the
 /// brackets or the separator, and bump *that*.
 pub const VOCAB_VERSION: u32 = 1;
@@ -55,27 +55,27 @@ pub const VOCAB_VERSION: u32 = 1;
 /// `(word, gloss)` — the gloss is shown to the writing model, never stored and
 /// never embedded.
 pub const VOCAB: &[(&str, &str)] = &[
-    // — 人物 —
+    // — Characters —
     ("身份", "职业、头衔、所属势力、社会位置"),
     ("亲缘", "血亲与家族成员"),
     ("关系", "与他人的往来、羁绊、如何结识"),
     ("相处", "希望被如何对待：沟通方式、安慰方式、边界"),
-    // — 状态 —
+    // — States —
     ("体质", "健康、伤病、过敏体质、睡眠、感官"),
     ("情绪", "心境、情绪起伏、当下状态"),
     ("恐惧", "害怕的事物"),
-    // — 能力 —
+    // — Abilities —
     ("技艺", "会做什么：手艺、技能、专长"),
     ("学识", "学业、知识、研究、修习"),
-    // — 喜恶 —
+    // — Likes/Dislikes —
     ("喜好", "喜欢的事物：饮食、娱乐、音乐、气味"),
     ("禁忌", "绝对不能碰：忌口、过敏源、硬性回避"),
     ("雷区", "会触怒或引起强烈反感的言行"),
-    // — 物 —
+    // — Possessions —
     ("财物", "钱财、收入、装备、随身物品"),
     ("居所", "住处、据点、周边环境与路程"),
     ("眷属", "宠物、随从、坐骑、契约兽"),
-    // — 事 —
+    // — Events —
     ("经历", "过去发生过的事"),
     ("目标", "打算、计划、志向"),
     ("纪念", "生日、纪念日、重要日期"),

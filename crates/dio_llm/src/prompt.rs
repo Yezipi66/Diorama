@@ -1,6 +1,6 @@
 //! The prompts handed to the **writing** model.
 //!
-//! ⛔ Neither prompt ever reaches the roleplay model. The RP model reads
+//! Neither prompt ever reaches the roleplay model. The RP model reads
 //! `head.content.body` via the composer's visible path; categories and these
 //! instruction blocks travel a completely separate path and are invisible to
 //! it. That separation is structural, not a convention: the embedding path and
@@ -29,7 +29,7 @@ use crate::writer::MAX_PROPOSALS;
 
 /// Prompt template revision. Bump on **any** wording change.
 ///
-/// ⚠ Recorded in provenance through `WriteModelMetadata::prompt_version`, which
+/// Recorded in provenance through `WriteModelMetadata::prompt_version`, which
 /// is how "which prompt produced this memory" stays answerable. It is **not**
 /// part of embedding identity: what gets embedded is the category *words*, and
 /// those are stored immutably on the revision. That is the same argument
@@ -39,13 +39,13 @@ use crate::writer::MAX_PROPOSALS;
 /// `8` because: v2 added extraction template, v3 added quality constraints,
 /// v4 added Update action, v5 fixed format bug + added red lines,
 /// v6 strengthened merge + Update context (explicit known-memory comparison),
-/// v7 compressed prompt ~50%, removed Update action (小模型兼容性),
+/// v7 compressed prompt ~50%, removed Update action (small-model compatibility),
 /// v8 added chat-LLM marks section (feat/llm-tools Phase 7) and removed a
 /// duplicated instruction block the v7 compression left behind.
-/// v9 moved references from `{{char:ID}}` to `{{ID:名字}}`, id first.
+/// v9 moved references from `{{char:ID}}` to `{{ID:name}}`, id first.
 pub const PROMPT_VERSION: u32 = 10;
 
-/// The vocabulary block: one `词 —— 释义` line per entry.
+/// The vocabulary block: one `word —— gloss` line per entry.
 pub fn vocabulary_block() -> String {
     let mut out = String::new();
     for (w, gloss) in vocab::VOCAB {
@@ -56,7 +56,7 @@ pub fn vocabulary_block() -> String {
 
 /// Placeholder for one identity, as the cast list shows it.
 ///
-/// ⭐ No name beside the id, on purpose. This list exists to tell the model
+/// No name beside the id, on purpose. This list exists to tell the model
 /// *which identities it may name*; the name it should write is the one the
 /// conversation itself uses, and a name invented here would be a name the model
 /// has never been shown. The stored body is canonicalised against the cast
@@ -127,7 +127,7 @@ pub fn user_prompt(body: &str, known: &[&str]) -> String {
 /// them. The moment the model authors bodies, an unwritten convention is one
 /// nobody told the author about.
 ///
-/// ⚠ Only some of them can be machine-checked afterwards (see
+/// Only some of them can be machine-checked afterwards (see
 /// [`crate::extract`]). The rest live here and nowhere else, which is why this
 /// wording is load-bearing and why changing it bumps [`PROMPT_VERSION`].
 pub fn extraction_system_prompt() -> String {
@@ -167,7 +167,7 @@ Output ONE JSON object, no code block, no explanation:
 /// Generates a rolling summary of conversation turns that fall outside the
 /// sliding window. Written from the character's perspective so the roleplay
 /// model can see the shape of the conversation it is walking into.
-/// ⭐ v10: ask the writing model to sit as a character inside a world and say
+/// v10: ask the writing model to sit as a character inside a world and say
 /// what that character has worked out about how it runs.
 ///
 /// # Why this is a separate prompt rather than a variant of another
@@ -206,7 +206,7 @@ pub fn role_world_system_prompt() -> String {
 
 /// Compress turns that have fallen out of the sliding window.
 ///
-/// ⭐ A doc comment of its own, added with the v10 role-world prompt. This
+/// A doc comment of its own, added with the v10 role-world prompt. This
 /// function was previously the one directly after `role_world_system_prompt`
 /// and carried no doc comment, which is why `#![warn(missing_docs)]` did not
 /// fire: the lint checks the item, and an undocumented `pub fn` is a warning
@@ -233,7 +233,7 @@ pub fn summarize_system_prompt() -> String {
 
 /// The per-pass user message for the **extraction** call.
 ///
-/// ⭐ feat/llm-tools Phase 7: `marks` carries the chat LLM's "worth
+/// feat/llm-tools Phase 7: `marks` carries the chat LLM's "worth
 /// remembering" hints. They are presented as leads to weigh, never as facts
 /// to record — the write model still applies the same standard to them.
 pub fn extraction_user_prompt(
@@ -253,7 +253,7 @@ pub fn extraction_user_prompt(
         }
     }
 
-    // ⭐ feat/llm-tools Phase 7: the chat LLM's marks, as leads.
+    // feat/llm-tools Phase 7: the chat LLM's marks, as leads.
     if !marks.is_empty() {
         out.push_str("\n【角色扮演时标记的重点】（扮演模型认为值得记，仍由你按判断标准评估）\n");
         for m in marks {
@@ -377,7 +377,7 @@ mod tests {
         let p = extraction_system_prompt();
         assert!(p.contains("Placeholders"));
         assert!(p.contains("In-fiction time only"));
-        // ⭐ ID-first, so the assertion pins the format the prompt actually
+        // ID-first, so the assertion pins the format the prompt actually
         // teaches. The old `{{char:` form is still *read* for old memories, but
         // nothing writes it any more, and a prompt that only asserted its
         // presence would pass long after the convention had changed.
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn the_extraction_prompt_carries_the_same_closed_table() {
         let p = extraction_system_prompt();
-        // 词表通过 vocabulary_block() 注入，检查是否包含中文类目
+        // Vocabulary is injected via vocabulary_block(); check it contains Chinese categories
         assert!(p.contains("身份") || p.contains("目标") || p.contains("Categories"));
     }
 

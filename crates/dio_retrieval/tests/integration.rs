@@ -246,7 +246,7 @@ fn complete_matched_set_injects_every_match_in_order() {
 
 // --- Reading the identities a memory actually stores --------------------------
 
-/// ⭐ The model gets the id and the name it *currently* goes by, in that order.
+/// The model gets the id and the name it *currently* goes by, in that order.
 ///
 /// The old version of this test asserted the opposite — that a memory's identity
 /// is resolved down to a bare name before the model sees it. That assertion was
@@ -281,7 +281,7 @@ fn a_stored_identity_reaches_the_model_as_an_id_and_a_current_name() {
     assert!(outcome.retrieval_diagnostics.is_empty());
 }
 
-/// ⭐ A name stored beside the id beats a name that has since changed.
+/// A name stored beside the id beats a name that has since changed.
 ///
 /// The memory says 阿迟; the card says 陆迟; the card wins. A stale name in a
 /// prompt is a name the model speaks, so this is the case that decides whether

@@ -1,16 +1,16 @@
-//! ⭐ worker 只应消费它注册了 handler 的 kind。
+//! A worker must only consume kinds it has a handler registered for.
 //!
-//! 缺陷链：worker 用 lane-agnostic 的 `fetch_next()`（全局 FIFO），
-//! 会抓走未注册的 job → 落到 "No handler registered" 分支 →
-//! `mark_failed` → 因 `max_retries = None` 无限重试并占据队头 →
-//! 真正该跑的 job 被饿死。
+//! Defect chain: the worker used the lane-agnostic `fetch_next()` (global FIFO),
+//! which would grab unregistered jobs, fall into the "No handler registered" branch,
+//! call `mark_failed`, and because `max_retries = None` retry forever while occupying
+//! the queue head — starving the jobs that should actually run.
 //!
-//! 修复后：worker 持有已注册 kind 列表，`poll_once` 只对每种已注册
-//! kind 调用 `fetch_next_of`，未注册的 job 永远不会被取走。
+//! After the fix: the worker holds a list of registered kinds, and `poll_once` only
+//! calls `fetch_next_of` for each registered kind, so unregistered jobs are never fetched.
 
 use dio_bg_queue::{JobKind, Queue, QueueConfig, Worker, WorkerConfig};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn fresh_worker() -> (Worker, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -27,7 +27,7 @@ fn fresh_worker() -> (Worker, tempfile::TempDir) {
 fn unregistered_kind_is_not_fetched() {
     let (worker, _dir) = fresh_worker();
 
-    // 一个 worker 只注册了 WriteLlm
+    // A worker with only WriteLlm registered
     let mut worker = worker;
     let counter = Arc::new(AtomicUsize::new(0));
     let counter_clone = counter.clone();
@@ -39,18 +39,18 @@ fn unregistered_kind_is_not_fetched() {
         }),
     );
 
-    // 提交一个未注册的 RoleWorld job
+    // Submit an unregistered RoleWorld job
     worker
         .queue_mut()
         .submit(JobKind::RoleWorld, serde_json::json!({}), None)
         .unwrap();
 
-    // poll_once 不应该取到任何 job
+    // poll_once should not fetch any job
     let result = worker.poll_once().unwrap();
     assert_eq!(result, 0, "未注册的 kind 不该被取走");
     assert_eq!(counter.load(Ordering::SeqCst), 0, "handler 不应被调用");
 
-    // RoleWorld job 仍然是 pending
+    // RoleWorld job is still pending
     let stats = worker.queue().stats().unwrap();
     assert_eq!(stats.pending, 1, "未注册的 job 应保持 pending");
 }
@@ -70,18 +70,18 @@ fn registered_kind_is_fetched() {
         }),
     );
 
-    // 提交一个已注册的 WriteLlm job
+    // Submit a registered WriteLlm job
     worker
         .queue_mut()
         .submit(JobKind::WriteLlm, serde_json::json!({}), None)
         .unwrap();
 
-    // poll_once 应该取到并处理它
+    // poll_once should fetch and process it
     let result = worker.poll_once().unwrap();
     assert_eq!(result, 1, "已注册的 kind 应被取走");
     assert_eq!(counter.load(Ordering::SeqCst), 1, "handler 应被调用一次");
 
-    // Job 应该被标记为 done
+    // Job should be marked done
     let stats = worker.queue().stats().unwrap();
     assert_eq!(stats.done, 1, "job 应被标记为 done");
     assert_eq!(stats.pending, 0, "不应有 pending job");
@@ -102,24 +102,24 @@ fn worker_does_not_starve_registered_jobs() {
         }),
     );
 
-    // 先提交一个未注册的 RoleWorld job（模拟队头）
+    // First submit an unregistered RoleWorld job (simulating queue head)
     worker
         .queue_mut()
         .submit(JobKind::RoleWorld, serde_json::json!({}), None)
         .unwrap();
 
-    // 再提交一个已注册的 WriteLlm job
+    // Then submit a registered WriteLlm job
     worker
         .queue_mut()
         .submit(JobKind::WriteLlm, serde_json::json!({}), None)
         .unwrap();
 
-    // poll_once 应该跳过 RoleWorld，取到 WriteLlm
+    // poll_once should skip RoleWorld and fetch WriteLlm
     let result = worker.poll_once().unwrap();
     assert_eq!(result, 1, "应取到已注册的 WriteLlm job");
     assert_eq!(counter.load(Ordering::SeqCst), 1, "handler 应被调用一次");
 
-    // WriteLlm 被处理，RoleWorld 仍然 pending
+    // WriteLlm is processed, RoleWorld still pending
     let stats = worker.queue().stats().unwrap();
     assert_eq!(stats.done, 1, "WriteLlm 应被标记为 done");
     assert_eq!(stats.pending, 1, "RoleWorld 应保持 pending");

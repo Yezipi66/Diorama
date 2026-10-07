@@ -126,7 +126,7 @@ impl WriteModel for Probe<'_> {
         Ok("（占位总结）".to_owned())
     }
 
-    /// ⭐ Calls `observe` like every other method, which is the point of this
+    /// Calls `observe` like every other method, which is the point of this
     /// fixture: a method added to `WriteModel` that skipped the hub would show
     /// up here as an unmetered call.
     fn role_world(&self, _prompt: &str) -> Result<String, WriteModelError> {

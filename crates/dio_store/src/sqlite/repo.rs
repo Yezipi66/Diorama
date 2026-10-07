@@ -152,7 +152,7 @@ fn load_memory_core(
 /// The body of [`CharacterMemoryRepository::record_batch`] **without** the
 /// transaction, so a caller that already holds one can run it inside theirs.
 ///
-/// ⭐ Split out rather than copied. `record_extraction` needs this exact logic
+/// Split out rather than copied. `record_extraction` needs this exact logic
 /// under its own transaction, and a second copy of "is this key a replay or a
 /// conflict?" is the kind of duplicate that stays correct right up until one of
 /// the two is fixed.
@@ -193,7 +193,7 @@ fn record_batch_in(
 /// The body of [`CharacterMemoryRepository::insert_proposal`] **without** the
 /// transaction, including the full G2 validation.
 ///
-/// ⭐ Same reason as [`record_batch_in`]: `record_extraction` must apply G2 to
+/// Same reason as [`record_batch_in`]: `record_extraction` must apply G2 to
 /// every proposal it files, and G2 is the rule that decides whether a memory
 /// may enter a character's head at all. Two copies of it is two answers to that
 /// question.
@@ -324,7 +324,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             proposals: raws,
         } = pass;
         let mut conn = self.conn()?;
-        // ⭐ One `IMMEDIATE` transaction spans the batch row, every proposal
+        // One `IMMEDIATE` transaction spans the batch row, every proposal
         // row, and the watermark update. That is the whole point of this method
         // existing: split across calls, a crash between the proposals and the
         // watermark either files every memory twice on the next run or loses
@@ -940,7 +940,7 @@ impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
         // This is the **only** path by which categories reach retrieval: the
         // semantic branch reads `ActiveMemoryHead.content`, never a `Revision`.
         //
-        // ⭐ v4 field layering is enforced right here, by which columns this
+        // v4 field layering is enforced right here, by which columns this
         // query names. `subject_ref` is memory layer, so it is selected and
         // travels with retrieval. The seven audit columns are version layer and
         // are deliberately **absent** — retrieval never sees a `Revision`, so

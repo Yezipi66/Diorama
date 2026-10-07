@@ -122,7 +122,7 @@ impl ChatModel for SpeaksTheProtocol {
         let n = self.turns.get();
         self.turns.set(n + 1);
         if n == 0 {
-            // ⭐ A turn that is nothing but the call: no JSON in the prose for a
+            // A turn that is nothing but the call: no JSON in the prose for a
             // text-protocol parser to find even if one were still running.
             return Ok(ChatReply {
                 text: String::new(),
@@ -157,7 +157,7 @@ fn play<M: ChatModel>(f: &Fixture, script: &str, model: &M) -> (usize, String) {
     (recorded, String::from_utf8(out).expect("utf-8"))
 }
 
-/// ⭐ The definitions travel as data. A model asked to imitate a format from a
+/// The definitions travel as data. A model asked to imitate a format from a
 /// prompt example is the thing being replaced, so this asserts the request
 /// carried the tool surface and the model was handed something to call.
 #[test]
@@ -186,7 +186,7 @@ fn a_structured_tool_call_is_answered_with_the_model_s_own_words() {
     assert_eq!(model.turns.get(), 2, "{out}");
 }
 
-/// ⭐ A result has to name the call it answers. A provider that gets one is not
+/// A result has to name the call it answers. A provider that gets one is not
 /// enough: it matches on the id it issued, and a result with the wrong one is a
 /// message about something that never happened.
 #[test]
@@ -206,7 +206,7 @@ fn every_call_is_answered_with_the_id_the_provider_issued() {
     );
 }
 
-/// ⭐ The user-visible transcript carries no protocol at all. This is the claim
+/// The user-visible transcript carries no protocol at all. This is the claim
 /// the text protocol could not make: the tools were served by the field, so
 /// there is no format in the prose to strip, and this test is what would notice
 /// if the loop had quietly gone back to asking the model to type JSON.
@@ -244,7 +244,7 @@ fn an_unknown_tool_is_reported_rather_than_fatal() {
     );
 }
 
-/// ⭐ ⭐ The degradation path, end to end. This is a model that has never heard
+/// The degradation path, end to end. This is a model that has never heard
 /// of `tools` — it does the only thing it was ever able to do, which is type a
 /// call as text. The loop must still execute it and still answer.
 ///
@@ -294,7 +294,7 @@ fn a_model_that_only_speaks_the_text_protocol_still_gets_its_tools() {
         "the text-protocol call was not run: {out}"
     );
     assert_eq!(recorded, 2, "{out}");
-    // ⭐ And the answer the user reads is still protocol-free. This is the
+    // And the answer the user reads is still protocol-free. This is the
     // guarantee the text path could only keep by stripping after the fact, and
     // the structured path keeps for free.
     for marker in ["\"tool\":", "<tool_call", "function="] {
@@ -303,7 +303,7 @@ fn a_model_that_only_speaks_the_text_protocol_still_gets_its_tools() {
     assert!(out.contains("岸上有个人。"), "{out}");
 }
 
-/// ⭐ A model that keeps calling never reaches an answer. The budget caps it,
+/// A model that keeps calling never reaches an answer. The budget caps it,
 /// the session survives it, and the half-answer is not recorded as if it were
 /// one — an empty turn body is refused by the store, and that refusal used to
 /// end the conversation outright.
@@ -341,7 +341,7 @@ fn a_model_that_never_stops_calling_costs_the_turn_not_the_session() {
     // Two inputs: the first one the model never answers, the second proves the
     // loop was still reading afterwards.
     let (recorded, out) = play(&f, "hello?\nare you there?\n/quit\n", &model);
-    // ⭐ 8, not 6: the budget is 3 tool rounds, and a model that spends all of
+    // 8, not 6: the budget is 3 tool rounds, and a model that spends all of
     // them without speaking gets asked once more for a line. That second chance
     // is inside the budget, not on top of it — the bound above it is what stops
     // this becoming unbounded, and this number is what notices if it does.
@@ -352,7 +352,7 @@ fn a_model_that_never_stops_calling_costs_the_turn_not_the_session() {
     );
     // Nothing was recorded rather than something empty, and the run finished
     // normally instead of failing the conversation.
-    // ⭐ 2 rows, not 0: the two lines the user typed are on disk even though
+    // 2 rows, not 0: the two lines the user typed are on disk even though
     // nothing answered them. Losing them is the defect the Goose cross-process
     // run measured — the input reached the dump and never reached the store.
     assert_eq!(recorded, 2, "{out}");

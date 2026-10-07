@@ -3,7 +3,7 @@
 //!
 //! # Why a watermark and not a queue of owed work
 //!
-//! ⭐⭐⭐ The write-side model fails. When it does, the turns it was going to be
+//! The write-side model fails. When it does, the turns it was going to be
 //! shown are not lost — the transcript is on disk, and extraction is not
 //! real-time and never needed to be. The only thing lost is *the extraction*,
 //! and the only question afterwards is **which turns it never saw**.
@@ -26,7 +26,7 @@
 //! no record of owing to forget. Re-running is safe for the same reason:
 //! extraction always starts from the watermark.
 //!
-//! # ⚠ Why the watermark cannot be advanced by a second call
+//! # Why the watermark cannot be advanced by a second call
 //!
 //! The watermark is only true if it moves **with** the proposals it describes.
 //! Two calls — insert the proposals, then advance the watermark — has a window
@@ -38,7 +38,7 @@
 //! advance first, crash, and those turns are marked done with nothing to show
 //! for it — the memories are gone silently, which is worse.
 //!
-//! ⛔ Nor can the number be derived instead of stored (`max` over the batches
+//! Nor can the number be derived instead of stored (`max` over the batches
 //! recorded so far, say). A proposal must belong to a batch, so the batch row
 //! has to be written *first* — which puts the derived watermark ahead of the
 //! proposals, i.e. exactly the losing case above.
@@ -63,7 +63,7 @@
 //! them — the one case where being wrong is invisible, because nothing is
 //! missing that anyone can point at.
 //!
-//! # ⚠ What this module knowingly does not do
+//! # What this module knowingly does not do
 //!
 //! [`visible_turns`] returns **every** turn. That is not a claim that every
 //! character was present for every turn — it is a claim that nothing on disk
@@ -102,7 +102,7 @@ use crate::transcript::TurnRecord;
 /// being confused with a count. "Extracted through turn 12" and "extracted 12
 /// turns" are different facts and only one of them is stored.
 ///
-/// ⭐ `seq` is store-wide and unique (the schema says so in as many words), so
+/// `seq` is store-wide and unique (the schema says so in as many words), so
 /// a watermark taken from one session can be compared with a turn from another
 /// without either of them being ambiguous. That is what makes this safe to be
 /// a plain scalar.
@@ -149,7 +149,7 @@ pub struct ExtractionArrears {
 impl ExtractionArrears {
     /// Whether anything at all is unextracted.
     ///
-    /// ⭐ Distinct from [`Self::is_due`] on purpose, and the distinction is the
+    /// Distinct from [`Self::is_due`] on purpose, and the distinction is the
     /// whole of the "catch up on the way *in*" rule: the gate decides when
     /// extraction is worth interrupting a live conversation for, and this
     /// decides whether a session that is being **resumed** has a backlog. A
@@ -162,7 +162,7 @@ impl ExtractionArrears {
 
     /// Whether extraction should proceed.
     ///
-    /// ⭐ The old turn-count gate (`GATE_USER_TURNS`/`GATE_TOTAL_TURNS`) was
+    /// The old turn-count gate (`GATE_USER_TURNS`/`GATE_TOTAL_TURNS`) was
     /// removed: it was redundant with the upstream `SelfWriteCounter`, which
     /// already decides when a character owes an extraction pass. Every call
     /// site of `extract_if_due` is gated by `self_write_counter.is_due(c)`
@@ -214,7 +214,7 @@ pub fn arrears(turns: &[TurnRecord], watermark: Option<TurnSeq>) -> ExtractionAr
 
 /// Which of `turns` `character` is allowed to have extracted into their memory.
 ///
-/// ⭐ **Character-perspective filtering (feat/llm-tools Phase 1).** A memory is
+/// **Character-perspective filtering (feat/llm-tools Phase 1).** A memory is
 /// what the character experienced, not what happened: turns spoken in another
 /// scene are filtered out, user turns are always visible (the user is the
 /// narrator's voice every character can hear), and turns whose speaker has no
@@ -223,7 +223,7 @@ pub fn arrears(turns: &[TurnRecord], watermark: Option<TurnSeq>) -> ExtractionAr
 /// (which never write `character_states`) must keep their old behaviour of
 /// seeing everything.
 ///
-/// ⚠ **Known approximation**: `TurnRecord` carries no per-turn position
+/// **Known approximation**: `TurnRecord` carries no per-turn position
 /// snapshot, so the filter uses the *current* positions of the speakers. A
 /// character who moves and is then extracted will have older turns re-judged
 /// against the new position. The honest fix is a position column on the turn
@@ -256,7 +256,7 @@ pub fn visible_turns<'a>(
 
 /// One extraction pass, offered to the repository as a single unit.
 ///
-/// ⭐ The batch, the proposals it produced, and the watermark it advances are
+/// The batch, the proposals it produced, and the watermark it advances are
 /// one value because they must be one transaction; see the module header for
 /// why no ordering of separate calls works. A caller cannot hold this type and
 /// commit half of it.
@@ -296,7 +296,7 @@ impl ExtractionPass {
 
 /// Bind one extractor hint to the pass's scope, or refuse it.
 ///
-/// ⭐ Shared by every [`super::repository::CharacterMemoryRepository`]
+/// Shared by every [`super::repository::CharacterMemoryRepository`]
 /// implementation rather than written once per backend. The rule it enforces —
 /// *an extractor may propose content, never a recipient* — is the one place
 /// where two implementations drifting apart would not look like a bug: the
@@ -343,7 +343,7 @@ pub struct ExtractionReceipt {
     /// Whether the pass was declined because the watermark was already at or
     /// beyond `through`.
     ///
-    /// ⭐ Not an error. A pass arriving twice is the normal shape of recovery —
+    /// Not an error. A pass arriving twice is the normal shape of recovery —
     /// a process that crashed after committing and before reporting will offer
     /// the same pass again on the next run, and the correct response is to do
     /// nothing and say so.

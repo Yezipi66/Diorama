@@ -1,4 +1,4 @@
-//! ⭐ S2: the pre-speech self-check.
+//! S2: the pre-speech self-check.
 //!
 //! # The staleness this exists to remove
 //!
@@ -30,7 +30,7 @@
 //!
 //! # Why "someone else is on stage" is the trigger
 //!
-//! ⭐ The condition is deliberately coarse: **any other character sharing this
+//! The condition is deliberately coarse: **any other character sharing this
 //! character's scene**. The obvious finer rule — trigger only when the character
 //! was named, or addressed, or mentioned — was rejected because it is a
 //! string-matching rule over a transcript, and every way it can be wrong fails
@@ -68,7 +68,7 @@ use crate::session::position::CharacterPosition;
 
 /// The label this segment carries in a [`crate::render::RenderedInput`].
 ///
-/// ⭐ A label, not a handle the caller has to thread: the prompt is assembled in
+/// A label, not a handle the caller has to thread: the prompt is assembled in
 /// several places and the check is offered from one, so the segment identifies
 /// itself and a reader of a dumped prompt can see whether it was offered. The
 /// label is a Composer-side handle only — it does not reach the model, which
@@ -77,7 +77,7 @@ pub const PRE_SPEECH_SELF_CHECK_LABEL: &str = "character.pre_speech_self_check";
 
 /// The prompt line itself, or `None` when the check does not apply.
 ///
-/// ⭐ Bilingual-ready: this string goes into a model prompt, so it is written
+/// Bilingual-ready: this string goes into a model prompt, so it is written
 /// as instruction with no persona in it, and it names no tool — a line that
 /// read "check your state" would be an instruction to call `get_own_state`,
 /// which is the cost this whole design exists to avoid. Bilingual because the
@@ -145,7 +145,7 @@ mod tests {
 
     /// Alone on stage, there is nothing to be affected by, and the check would
     /// be a character talking to itself. The plan's acceptance criterion
-    /// "无人相关时 A 不产生多余动作" is this assertion.
+    /// "A produces no extra actions when no one is relevant" is this assertion.
     #[test]
     fn a_character_alone_is_not_asked_to_check_itself() {
         let a = CharacterId::new("char_00000101");
@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(pre_speech_self_check(&a, Some(&at("hall")), &r), None);
     }
 
-    /// ⭐ The check is a prompt line, and the line must not name a tool. This is
+    /// The check is a prompt line, and the line must not name a tool. This is
     /// the property that keeps S2 lightweight: a check that told the model to
     /// verify itself would cost a call and a parse on every reply, which is the
     /// cost S2 exists to avoid. Asserted over the advertised tool names so a
@@ -213,7 +213,7 @@ mod tests {
                  call it: {line}"
             );
         }
-        // ⭐ Both halves are asserted, not one: the English clause and the
+        // Both halves are asserted, not one: the English clause and the
         // Chinese one carry the same instruction, and a future edit that drops
         // one of them leaves a prompt that tells the model two different things
         // about whether it needs to look anything up.

@@ -15,7 +15,7 @@
 //! with no hashing and no map iteration. Identical input always yields identical
 //! output, independent of call order.
 //!
-//! ⚠ The keyword table is a crude substring matcher. It exists to make the
+//! The keyword table is a crude substring matcher. It exists to make the
 //! pipeline runnable and testable, **not** to approximate the real model's
 //! judgment.
 
@@ -178,7 +178,7 @@ impl WriteModel for StubWriteModel {
 
     /// Propose one memory per turn that the keyword table recognises.
     ///
-    /// ⚠ This is **not** authoring. It restates a turn behind its speaker's
+    /// This is **not** authoring. It restates a turn behind its speaker's
     /// placeholder so the rest of the pipeline — validation, binding, the
     /// watermark, storage — has something well-formed to carry. Judging what a
     /// sentence *means* is the one part of the write path a stub cannot fake,
@@ -240,7 +240,7 @@ impl WriteModel for StubWriteModel {
         Ok("（早期对话的占位总结 — stub 不生成真实摘要）".to_owned())
     }
 
-    /// ⭐ Empty, not a placeholder string.
+    /// Empty, not a placeholder string.
     ///
     /// A stub that returned a placeholder here would write a *position* that the
     /// character never held, and it would render into every later prompt. An

@@ -8,7 +8,7 @@
 //! because two implementations of "find the JSON in this reply"
 //! is one that gets fixed and one that keeps mis-slicing.
 //!
-//! # ⭐ Skip over refuse
+//! # Skip over refuse
 //!
 //! Individual malformed proposals are **skipped**, not refused. One "named
 //! nobody" entry no longer sinks the other four good ones in the same reply —
@@ -18,7 +18,7 @@
 //! The only case that still fails the whole reply is `MAX_PROPOSALS` being
 //! exceeded — that is a blast-radius concern, not a per-proposal validation.
 //!
-//! # ⚠ Which conventions are checked here, and which are not
+//! # Which conventions are checked here, and which are not
 //!
 //! Checked, because a wrong answer is unambiguous:
 //!
@@ -29,7 +29,7 @@
 //! - the citations exist and point at turns the model was shown;
 //! - the categories are in the closed vocabulary.
 //!
-//! ⛔ **Not** checked: "one sentence", "no bare pronouns", "in-fiction time".
+//! **Not** checked: "one sentence", "no bare pronouns", "in-fiction time".
 //! Those are in the prompt and only in the prompt. A substring rule for Chinese
 //! pronouns has no word boundary to hold on to — `他` is inside `他乡` — and
 //! because a rejection throws away the entire pass, a guard that fires on a
@@ -123,7 +123,7 @@ fn checked_cites(raw: &[usize], turn_count: usize) -> Result<Vec<usize>, WriteMo
 /// [`crate::writer::ExtractionRequest`] the reply is answering, so a reply can
 /// never be validated against a segment other than its own.
 ///
-/// ⭐ Individual malformed proposals are **skipped**, not refused. One "named
+/// Individual malformed proposals are **skipped**, not refused. One "named
 /// nobody" entry no longer sinks the other four good ones in the same reply —
 /// V2 testing showed this cost ~4 extraction passes across 775 turns. The
 /// watermark still advances for the kept proposals.
@@ -136,7 +136,7 @@ pub fn extraction(
     let reply: RawExtraction = match serde_json::from_str(json) {
         Ok(r) => r,
         Err(e) => {
-            // ⭐ JSON may be truncated by model token limits. Attempt repair
+            // JSON may be truncated by model token limits. Attempt repair
             // from the raw input (extract_json's rfind('}') can land inside a
             // string value, corrupting the repair).
             let Some(repaired) = crate::parse::repair_json_truncation(raw) else {
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn categories_are_validated_exactly_as_on_the_judging_path() {
-        // ⭐ Unknown category: the bad proposal is **skipped**, not the whole reply
+        // Unknown category: the bad proposal is **skipped**, not the whole reply
         // refused. This is the "skip over refuse" design — one bad entry no longer
         // sinks the other good ones.
         let raw = r#"{"memories":[{"body":"{{user:user_00000001}}养猫。",
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_body_naming_somebody_who_was_not_there_is_refused() {
-        // ⭐ At a write boundary the rule is skip, not refuse: the other good
+        // At a write boundary the rule is skip, not refuse: the other good
         // proposals in the same reply are still kept.
         let raw = r#"{"memories":[{"body":"{{char:char_00000009}}怕打雷。",
             "categories":[],"cites":[0]}]}"#;
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_malformed_proposal_does_not_sink_the_others() {
-        // ⭐ The core guarantee of the skip design: one bad proposal is dropped,
+        // The core guarantee of the skip design: one bad proposal is dropped,
         // the other good ones survive.
         let raw = r#"{"memories":[
             {"body":"{{user:user_00000001}}怕打雷。","categories":[],"cites":[0]},

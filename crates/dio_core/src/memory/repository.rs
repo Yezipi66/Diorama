@@ -58,7 +58,7 @@ pub trait CharacterMemoryRepository {
     /// Commit one extraction pass: its batch, its proposals, and the watermark
     /// they justify — **together or not at all**.
     ///
-    /// ⚠ This is one method rather than `record_batch` + `insert_proposal` +
+    /// This is one method rather than `record_batch` + `insert_proposal` +
     /// some `set_watermark` precisely because no ordering of those three is
     /// crash-safe: leave the watermark behind and the next run files every
     /// memory a second time; put it in front and the memories are lost with
@@ -312,7 +312,7 @@ impl CharacterMemoryRepository for InMemoryCharacterMemoryRepository {
                 stale: true,
             });
         }
-        // ⭐ All-or-nothing without a transaction log: stage the whole pass on
+        // All-or-nothing without a transaction log: stage the whole pass on
         // a copy and publish it only once every step has succeeded. The partial
         // state is not rolled back — it is never reachable, which is the same
         // guarantee `TransactionBehavior::Immediate` gives the persistent

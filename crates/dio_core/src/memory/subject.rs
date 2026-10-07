@@ -23,7 +23,7 @@
 //! It inherits the immutability of the enclosing `Revision`, exactly like
 //! categories: re-attributing a memory mints a new `RevisionId`.
 //!
-//! # ⛔ It deliberately does NOT enter `embedding_text()`
+//! # It deliberately does NOT enter `embedding_text()`
 //!
 //! Measured, not assumed. A 20-probe bench (`scripts/bench/subject-ref/`,
 //! 28 memories / 3 scopes / 9 subjects deliberately mixed inside single scopes)
@@ -50,13 +50,13 @@
 //! `PREPROCESSING_SCHEMA_VERSION_V2` does not move and **v4 invalidates no
 //! existing vector**.
 //!
-//! ⚠ Bench caveat, recorded so it is not mistaken for a stronger result than it
+//! Bench caveat, recorded so it is not mistaken for a stronger result than it
 //! is: probe wording never contained a subject display string (that would be
 //! literal-overlap cheating under `leakguard2`'s SELF criterion), so the
 //! "player names the subject out loud" phrasing is **untested**. The B-class
 //! baseline was also already at 100.0%, leaving that column no room to rise.
 //!
-//! # ⚠ Foreign key vs free text
+//! # Foreign key vs free text
 //!
 //! This type is **free text, not a foreign key**, and that is a decision with a
 //! live cost. Su Wan's mother, the traveler's uncle, the cat Momo, and Lu Chi's

@@ -16,8 +16,8 @@
 //! not even persist into the history. The plan assumed the world would ride the
 //! window out and still be there; it is gone, entirely, from turn 2.
 //!
-//! The plan named the consequence itself — "模型对世界规则的记忆依赖 RoleWorld
-//! 摘要" — and made `/lore` the fallback for exactly that. So this is not a new
+//! The plan named the consequence itself — "model's memory of world rules depends on RoleWorld
+//! summary" — and made `/lore` the fallback for exactly that. So this is not a new
 //! feature. It is the fallback the plan already committed to, and the deferral
 //! said to decide after measuring; the measurement is in
 //! `role_world_injection::what_does_the_reading_cost` (4.0% of a prompt, at
@@ -87,7 +87,7 @@ fn lore_refuses_when_the_project_has_no_world() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("bare.db");
     let f = Fixture { _dir: dir, db };
-    // ⚠ `Ok` or `Err`, both acceptable — what is being pinned is that neither one
+    // `Ok` or `Err`, both acceptable — what is being pinned is that neither one
     // claims a replay happened. A store with no lorebook at all is a legitimately
     // unanswerable project, and refusing loudly is as correct as explaining; what
     // would be wrong is reporting success. The first draft of this test demanded
@@ -114,7 +114,7 @@ fn the_help_lists_the_command() {
     assert!(help.contains("lore"), "help should list it:\n{help}");
 }
 
-/// ⭐ The one that matters: `/lore` has to change what the model is sent.
+/// The one that matters: `/lore` has to change what the model is sent.
 ///
 /// Everything above tests the command's own bookkeeping, which is the easy half.
 /// This asserts the end of the chain — arm, then a conversation turn, then the
@@ -234,7 +234,7 @@ fn the_armed_flag_reaches_the_next_prompt() {
     let replayed = run("第三句\n");
     assert!(
         world_in(&replayed[0]),
-        "⭐ the whole point: after /lore the world is back in the prompt"
+        "the whole point: after /lore the world is back in the prompt"
     );
 
     // And it is spent — one turn only, so the token cost is not permanent.
@@ -247,7 +247,7 @@ fn the_armed_flag_reaches_the_next_prompt() {
 
 #[test]
 fn a_detail_can_be_written_without_replacing_the_canon() {
-    // ⭐ `lore set --text` builds a `Lorebook::new`, which fills canon and leaves
+    // `lore set --text` builds a `Lorebook::new`, which fills canon and leaves
     // `rules` as None. So the detail field existed in the store, in the composer
     // and on the page — and there was no way to write it from the command line.
     // A test that only ever wrote canon could not see this: slot 55 simply never
@@ -285,7 +285,7 @@ fn a_detail_can_be_written_without_replacing_the_canon() {
 
 #[test]
 fn a_second_write_can_add_a_detail_to_an_existing_world() {
-    // ⭐ The case the first test does not cover: the author already has a canon
+    // The case the first test does not cover: the author already has a canon
     // and comes back to add one rule. `--text` alone would replace the canon,
     // which is what the flag says it does — so this test pins that adding a
     // detail without naming `--text` leaves the canon standing.
@@ -319,7 +319,7 @@ fn s(lines: &[&str]) -> Vec<String> {
 
 #[test]
 fn asking_the_lore_command_for_help_does_not_change_the_story() {
-    // ⭐ `--help` and `-h` used to land in the same match arm as a bare
+    // `--help` and `-h` used to land in the same match arm as a bare
     // `diorama lore`, which replays the world. Asking a command what it does
     // armed a flag — so anyone tabbing through a terminal walked into it.
     let args =
@@ -329,7 +329,7 @@ fn asking_the_lore_command_for_help_does_not_change_the_story() {
 
 #[test]
 fn a_bare_lore_command_is_still_a_replay() {
-    // ⭐ The opposite half, and the one that must not move: mid-conversation
+    // The opposite half, and the one that must not move: mid-conversation
     // this is what someone means, and the plan kept it.
     let args = dio_app::lore::LoreArgs::parse(&s(&["--store", "/tmp/x.db"])).expect("parse");
     assert_eq!(args.action, dio_app::lore::LoreAction::Replay);
@@ -353,7 +353,7 @@ fn a_replay_names_a_character_or_the_whole_session() {
 
 #[test]
 fn a_set_with_neither_field_refuses_instead_of_writing_an_empty_revision() {
-    // ⭐ Append-only, so nothing is lost — but the version number moves and
+    // Append-only, so nothing is lost — but the version number moves and
     // every `revert --to` after it is off by one from what the author counted.
     // A typo'd flag name then looks like it edited nothing, which is exactly
     // what it did.
@@ -368,7 +368,7 @@ fn a_set_with_neither_field_refuses_instead_of_writing_an_empty_revision() {
 
 #[test]
 fn a_set_with_one_field_is_still_allowed() {
-    // ⭐ A rules-only write is the ordinary case: an author adding one detail to
+    // A rules-only write is the ordinary case: an author adding one detail to
     // a finished world should not have to restate the canon and hope it matches.
     for flag in ["--text", "--rules"] {
         let args =
@@ -383,7 +383,7 @@ fn a_set_with_one_field_is_still_allowed() {
 
 #[test]
 fn a_character_flag_on_the_wrong_subcommand_is_refused() {
-    // ⭐ Found by the Goose run: `lore set --character ID --text X` was accepted,
+    // Found by the Goose run: `lore set --character ID --text X` was accepted,
     // the flag was dropped, and the *global* canon was rewritten anyway. It
     // reads as "that character's world was set", and nothing said otherwise.
     //
@@ -422,7 +422,7 @@ fn a_character_flag_on_the_wrong_subcommand_is_refused() {
 
 #[test]
 fn a_character_still_reaches_replay() {
-    // ⭐ The other half, and the one that must not move.
+    // The other half, and the one that must not move.
     let args = dio_app::lore::LoreArgs::parse(&s(&[
         "replay",
         "--character",

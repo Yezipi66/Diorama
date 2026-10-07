@@ -3,7 +3,7 @@
 //!
 //! # Two different sentences, for two different audiences
 //!
-//! ⭐ Writing a memory is an **action the character performs in the scene**, so
+//! Writing a memory is an **action the character performs in the scene**, so
 //! it needs a line in the fiction. Which line depends on who is speaking, and
 //! two audiences are waiting for different things:
 //!
@@ -17,7 +17,7 @@
 //!
 //! # The phrasing is bound to personality, never to state
 //!
-//! ⭐ Read from the character card's `core_personality`, and **not** from
+//! Read from the character card's `core_personality`, and **not** from
 //! current mood, health or relationships. This is a deliberate constraint the
 //! Owner set: a character's *manner* of noting something down is a habit, and a
 //! habit does not change because they are upset. Tying the line to state would
@@ -38,7 +38,7 @@ use dio_core::CharacterCard;
 
 /// How many phrasings each class offers.
 ///
-/// ⭐ More than one so a character does not say the same words every time it
+/// More than one so a character does not say the same words every time it
 /// remembers something. The set is deliberately small: a large one would start
 /// carrying meaning of its own, and a phrase a character uses for *every*
 /// memory becomes a tic rather than a voice.
@@ -46,7 +46,7 @@ const PHRASES: usize = 4;
 
 /// The temper a card's personality reads as.
 ///
-/// ⭐ Five classes, not a scale. A scale would have to interpolate between
+/// Five classes, not a scale. A scale would have to interpolate between
 /// 「冷硬」 and 「温柔」, and the interpolation is the bug: there is no line that
 /// is half a blunt soldier's and half a courtier's, so a midpoint would be
 /// invented text that fits nobody. Discrete classes mean every line handed to a
@@ -67,7 +67,7 @@ pub enum Temper {
 
 /// A keyword in a card's personality, and the class it votes for.
 ///
-/// ⭐ The keyword lists are read from the card rather than inferred, and each
+/// The keyword lists are read from the card rather than inferred, and each
 /// class lists **only** words that unambiguously carry it. That is what keeps a
 /// hard soldier out of the gentle bank: 冷硬, 刚烈, 寡言, 木讷 and 不苟言笑
 /// are all in the stoic list and none of them appear in the gentle one, so a
@@ -106,7 +106,7 @@ const TEMPER_KEYWORDS: &[(Temper, &[&str])] = &[
     ),
     (
         Temper::Wary,
-        // ⭐ No compound of an earlier class's keyword. `寡言多疑` is the
+        // No compound of an earlier class's keyword. `寡言多疑` is the
         // obvious one to want here, and it cannot be: 寡言 classifies to
         // [`Temper::Stoic`], which is consulted first, so listing the compound
         // would be a keyword that never fires. A card saying 寡言多疑 reads as
@@ -122,7 +122,7 @@ const TEMPER_KEYWORDS: &[(Temper, &[&str])] = &[
     ),
 ];
 
-/// ⭐ Bilingual-ready: the acknowledgement the **model** reads after its write
+/// Bilingual-ready: the acknowledgement the **model** reads after its write
 /// landed, one per temper.
 ///
 /// Kept separate from the user line on purpose. The model needs to be told the
@@ -177,7 +177,7 @@ static MODEL_LINES: [(Temper, [&str; PHRASES]); 5] = [
     ),
 ];
 
-/// ⭐ Bilingual-ready: the line the **user** sees in place of the tool call.
+/// Bilingual-ready: the line the **user** sees in place of the tool call.
 ///
 /// The tool name and the arguments appear nowhere here, and that is the whole
 /// point of M6: a user watching a roleplay should not be able to tell that a
@@ -235,7 +235,7 @@ static USER_LINES: [(Temper, [&str; PHRASES]); 5] = [
 
 /// Read a card's temper from its `core_personality`.
 ///
-/// ⭐ Card only. Takes no state, no mood and no relationship, for the reason the
+/// Card only. Takes no state, no mood and no relationship, for the reason the
 /// module header gives: phrasing is a habit, and a habit that changes with the
 /// weather is not a habit — and it is how a hard soldier ends up delivered a
 /// soft line.
@@ -266,7 +266,7 @@ pub fn classify_words(personality: &str) -> Temper {
 
 /// The line the model reads after a write landed, for a card's temper.
 ///
-/// ⭐ `salt` varies the choice so a character does not repeat itself. It is a
+/// `salt` varies the choice so a character does not repeat itself. It is a
 /// caller-supplied number rather than a clock or a random draw, so the same
 /// write produces the same line on a re-run — a test that asserts a line can
 /// assert *that* line, and a replay of a session does not change its own
@@ -277,7 +277,7 @@ pub fn for_model(card: &CharacterCard, salt: u64) -> &'static str {
 
 /// The line the user sees in place of the tool call, for a card's temper.
 ///
-/// ⭐ This is M6's payload: the tool name, the arguments and the stored body are
+/// This is M6's payload: the tool name, the arguments and the stored body are
 /// all absent, and what remains reads as the character acting. The line is
 /// chosen by temper, so a blunt character's acknowledgement is blunt.
 pub fn for_user(card: &CharacterCard, salt: u64) -> &'static str {
@@ -322,7 +322,7 @@ mod tests {
 
     // ---- the hard-soldier rule --------------------------------------------
 
-    /// ⭐ The rule the Owner set explicitly: a hard, blunt character must never
+    /// The rule the Owner set explicitly: a hard, blunt character must never
     /// be handed a soft line. Asserted on the words themselves, so a later edit
     /// that moves 冷硬 out of the stoic list fails here rather than in a play
     /// test months later.
@@ -346,7 +346,7 @@ mod tests {
         }
     }
 
-    /// ⭐ And the softer half of the same rule, stated as a property over the
+    /// And the softer half of the same rule, stated as a property over the
     /// line tables rather than over the classification: **no line in the gentle
     /// bank appears anywhere in another bank**. If the banks ever overlap, a
     /// misclassification becomes a tone error the user sees, so the tables are
@@ -369,7 +369,7 @@ mod tests {
         }
     }
 
-    /// ⭐ A blunt soldier's user line contains none of the tender markers the
+    /// A blunt soldier's user line contains none of the tender markers the
     /// gentle bank is built from. Belt-and-braces with the disjointness test
     /// above, and the one that would actually catch a line *authored* into the
     /// wrong bank.
@@ -471,7 +471,7 @@ mod tests {
         );
     }
 
-    /// ⭐ M6's actual requirement: a user watching the scene sees no trace of
+    /// M6's actual requirement: a user watching the scene sees no trace of
     /// the mechanism. The tool name, the argument names and the stored body all
     /// have to be absent from every line the user can be shown.
     #[test]

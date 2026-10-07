@@ -51,7 +51,7 @@ fn lin_yue_says(store: &mut InMemoryTranscript, body: &str) {
 
 /// Append one turn of `s1`, refusing to paper over a malformed one.
 ///
-/// ⚠ `NewTurn::new` is fallible, and the first cut of this file dropped the
+/// `NewTurn::new` is fallible, and the first cut of this file dropped the
 /// `Result` straight into `append_turn`. Nothing here may construct a turn and
 /// quietly carry on: a test fixture that swallows a rejected turn measures a
 /// transcript shorter than the one it thinks it built, and every arrears count
@@ -101,7 +101,7 @@ fn a_conversation_nobody_has_extracted_owes_all_of_it() {
 
 #[test]
 fn a_committed_pass_clears_the_backlog_and_the_boundary_turn_is_not_re_read() {
-    // ⭐ The off-by-one that matters: the turn *at* the watermark has been
+    // The off-by-one that matters: the turn *at* the watermark has been
     // extracted. If `<=` were `<`, that turn would be re-read on every pass
     // for the rest of the session and the same memory proposed again and again.
     let mut store = InMemoryTranscript::new();
@@ -200,7 +200,7 @@ fn a_character_who_joins_late_owes_the_conversation_that_happened_before_it() {
 
 #[test]
 fn visible_turns_filters_turns_from_another_scene() {
-    // ⭐ feat/llm-tools Phase 1: memory is what the character *experienced*.
+    // feat/llm-tools Phase 1: memory is what the character *experienced*.
     // Su Wan and Lin Yue are in different scenes; Lin Yue's turns must not
     // reach Su Wan's extraction, and vice versa.
     let mut store = InMemoryTranscript::new();

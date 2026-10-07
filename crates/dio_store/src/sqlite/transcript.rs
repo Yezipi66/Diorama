@@ -115,7 +115,7 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
 
     fn supersede_turn(&mut self, old: &TurnId, new: &TurnId) -> TranscriptResult<()> {
         let conn = self.conn().map_err(bk)?;
-        // ⭐ One statement: a turn marked as replaced while still being the
+        // One statement: a turn marked as replaced while still being the
         // unanswered one would leave `/edit` able to supersede it again, and the
         // window would then drop two lines for one edit.
         conn.execute(
@@ -157,7 +157,7 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
             .map_err(bk)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(bk)?;
-        // ⭐ Not put through a validating constructor, unlike
+        // Not put through a validating constructor, unlike
         // `turns.speaker`: a session id is a free-form name (`S-CLI` is
         // one), so there is no canonical form to check it against and
         // nothing here that could be reported as corrupt.

@@ -374,7 +374,7 @@ fn a_character_with_no_recorded_state_still_gathers() {
 /// A context whose card declares `declaration` mutable and whose trigger fired
 /// on that same field.
 ///
-/// ⭐ The two are tied together on purpose. A trigger names one field, and the
+/// The two are tied together on purpose. A trigger names one field, and the
 /// evaluation is scoped to it: an interval for `core_personality` is evidence
 /// about `core_personality`. A fixture that triggered on one field and proposed
 /// candidates about another was only ever coherent because nothing checked, and
@@ -580,7 +580,7 @@ fn a_candidate_aimed_at_another_character_is_rejected() {
     );
 }
 
-/// ⭐ The evaluation is scoped to the field whose counter reached its threshold.
+/// The evaluation is scoped to the field whose counter reached its threshold.
 ///
 /// A trigger names one field. The interval it carries is that field's evidence,
 /// so a candidate about a *different* field is a conclusion drawn from an
@@ -986,7 +986,7 @@ impl dio_llm::WriteModel for NoWriter {
         ))
     }
 
-    /// ⭐ Refused like the others: this fixture exists to prove the long-term
+    /// Refused like the others: this fixture exists to prove the long-term
     /// lane does not touch the write model, and a method that quietly returned
     /// a value would let it pass while the lane did the one thing it must not.
     fn role_world(&self, _prompt: &str) -> Result<String, dio_llm::WriteModelError> {
@@ -1023,7 +1023,7 @@ impl StateLlm for FailingStateLlm {
 
 /// The trigger most of this file's evaluations run under.
 ///
-/// ⭐ On `core_personality`, because that is the field the fixture's card
+/// On `core_personality`, because that is the field the fixture's card
 /// declares mutable and therefore the field its candidates are about. It used to
 /// trigger on `relationship_state` while proposing personality changes, which is
 /// a combination the scope check now (correctly) refuses — a fixture that only

@@ -147,7 +147,7 @@ fn row_count(path: &std::path::Path, table: &str) -> i64 {
 
 #[test]
 fn the_schema_carries_a_card_version_table() {
-    // ⭐ A lower bound, not a version number. The literal that stood here was
+    // A lower bound, not a version number. The literal that stood here was
     // 18, and its intent was "v12 is no longer the head" - which is a claim
     // about ordering. Stating it as an equality means every later migration
     // turns this into a failing assertion that has to be deleted, and deleting
@@ -301,7 +301,7 @@ fn a_stored_version_round_trips_its_diff_and_its_whole_card() {
 
 /// The `diff_json` column as it sits on disk, for one version.
 ///
-/// ⭐ Read with a raw connection on purpose. Everything else in this file goes
+/// Read with a raw connection on purpose. Everything else in this file goes
 /// through `load_card_revisions`, and that reader *recomputes* every diff from
 /// the cards — which is why the persisted column could sit empty for a whole
 /// test suite and every assertion here still passed. An audit tool, a history
@@ -319,7 +319,7 @@ fn stored_diff(path: &std::path::Path, version: u64) -> Vec<CardFieldDiff> {
     serde_json::from_str(&raw).expect("the column holds a diff")
 }
 
-/// ⭐ A recorded change is persisted **with** its diff, not with an empty one.
+/// A recorded change is persisted **with** its diff, not with an empty one.
 ///
 /// The claim is about one field, so the diff is about one field, and the
 /// `before`/`after` in the column are the ones the claim carried. If the column
@@ -373,7 +373,7 @@ fn a_baseline_version_persists_an_empty_diff() {
     );
 }
 
-/// ⭐ A rollback persists its diff too. It is the case that makes the column
+/// A rollback persists its diff too. It is the case that makes the column
 /// worth having: a rollback's whole purpose is to be auditable, and "the card
 /// went back to what it was" is a claim about two cards that only the diff says.
 #[test]

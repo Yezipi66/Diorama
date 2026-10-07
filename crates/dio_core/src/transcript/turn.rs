@@ -7,7 +7,7 @@
 //! Nothing here re-decides scheduling, outcomes, or turn counting; a turn is
 //! written down **after** the runtime has already decided what happened.
 //!
-//! # ⛔ What a turn is deliberately not
+//! # What a turn is deliberately not
 //!
 //! It is not a context window. This module has no token budget, no trimming, no
 //! summarisation, and no multi-character broadcast ordering — those are
@@ -29,7 +29,7 @@
 //!
 //! An [`OutputAttemptId`] identifies a *generation*. A user typing a line does
 //! not generate anything, so a user turn has no attempt and can never be given
-//! one. ⭐ This is the exact reason a memory cannot be sourced by attempt id
+//! one. This is the exact reason a memory cannot be sourced by attempt id
 //! alone: memories written by a slash command come from a **user** turn, which
 //! has no attempt. [`TurnId`] is the identity that covers both sides, which is
 //! why provenance points at a turn rather than at an attempt.
@@ -69,7 +69,7 @@ impl TurnId {
 pub enum TurnError {
     /// The body was empty or whitespace only.
     ///
-    /// ⛔ Not stored as an empty row: a turn that says nothing is not a turn,
+    /// Not stored as an empty row: a turn that says nothing is not a turn,
     /// and admitting it would put a blank line into every later replay.
     BlankBody,
     /// The turn kind was [`SourceType::Unspecified`].
@@ -132,7 +132,7 @@ pub struct NewTurn {
     pub attempt: Option<OutputAttemptId>,
     /// The in-world calendar instant, when the caller actually has one.
     ///
-    /// ⛔ Never filled in from the wall clock. Same rule as the v4
+    /// Never filled in from the wall clock. Same rule as the v4
     /// `RevisionProvenance` `created_at`: an invented in-world time is worse
     /// than a missing one, because time travel makes a wrong anchor drift
     /// silently.
@@ -207,12 +207,12 @@ pub struct TurnRecord {
     /// same stamp, and so ordering never depends on a timestamp that may be
     /// absent by design.
     pub seq: u64,
-    /// ⭐ The turn that replaced this one, if any.
+    /// The turn that replaced this one, if any.
     ///
     /// Empty for every current turn — which is all of them unless `/retry` or
     /// `/edit` acted on this one.
     ///
-    /// ⭐ The row is not modified when this is set. A transcript that can be
+    /// The row is not modified when this is set. A transcript that can be
     /// rewritten is not evidence, and a memory's `source_excerpt` quotes these
     /// bodies: the text first typed stays readable, it just stops being part of
     /// what the conversation *is*. The window skips it; nothing else does.
@@ -230,7 +230,7 @@ impl TurnRecord {
     /// Render this stored turn as the prompt-side shape
     /// [`crate::scope::ConversationScope`] already expects.
     ///
-    /// ⭐ This is the join that makes *"it remembers what I just said"* real:
+    /// This is the join that makes *"it remembers what I just said"* real:
     /// `recent_context` has been a `Vec<ConversationTurn>` since B1 with no
     /// producer behind it, and this is that producer. Note what is dropped —
     /// id, session, sequence, attempt, in-world time. `ConversationTurn`'s own
@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_body_is_kept_verbatim_including_its_inner_whitespace() {
-        // ⛔ Only the blank check trims; the stored body never is.
+        // Only the blank check trims; the stored body never is.
         let turn = NewTurn::new(session(), user(), SourceType::UserMessage, "  你好  ").unwrap();
         assert_eq!(turn.body, "  你好  ");
     }

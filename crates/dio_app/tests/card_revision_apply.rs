@@ -123,7 +123,7 @@ fn write_card(dir: &Path, card: &CharacterCard) {
     .expect("card written");
 }
 
-/// ⭐ The trigger names `core_personality`, because that is the field this
+/// The trigger names `core_personality`, because that is the field this
 /// file's card declares mutable and every candidate it applies is about.
 ///
 /// It used to say `relationship_state` while applying personality changes. The
@@ -308,7 +308,7 @@ impl dio_llm::WriteModel for NoWriter {
         ))
     }
 
-    /// ⭐ Refused like the others: this fixture proves the card-revision lane
+    /// Refused like the others: this fixture proves the card-revision lane
     /// does not reach the write model, and a method that returned a value would
     /// let that pass while the lane did the one thing it must not.
     fn role_world(&self, _prompt: &str) -> Result<String, dio_llm::WriteModelError> {

@@ -194,7 +194,7 @@ impl std::error::Error for KeyStoreError {}
 ///
 /// Object-safe so a [`super::HubBuilder`] can hold a boxed chain of stores.
 ///
-/// ⚠ Note the contrast with [`crate::writer::WriteModel`], which is documented as
+/// Note the contrast with [`crate::writer::WriteModel`], which is documented as
 /// never reading the environment. That rule is about *backends*, whose behaviour
 /// must be fully determined by injected configuration. Reading the environment is
 /// this trait's entire job; keeping it in a separate trait is what lets the
@@ -235,7 +235,7 @@ impl EnvKeyStore {
 
 impl KeyStore for EnvKeyStore {
     fn lookup(&self, role: &Role) -> Result<Option<SecretKey>, KeyStoreError> {
-        // ⭐ BUG-C fix (feat/llm-tools): also try `DIORAMA_<ROLE>_API_KEY` as
+        // BUG-C fix (feat/llm-tools): also try `DIORAMA_<ROLE>_API_KEY` as
         // a fallback, so a user who sets `DIORAMA_CHAT_API_KEY` /
         // `DIORAMA_STATE_API_KEY` (the naming DIORAMA_*_ENDPOINT/MODEL already
         // use) does not get a mysterious 401 because only the
@@ -282,7 +282,7 @@ impl KeyStore for EnvKeyStore {
 /// `$XDG_CONFIG_HOME/diorama/keys.toml`, falling back to
 /// `$HOME/.config/diorama/keys.toml`.
 ///
-/// ⭐ Deliberately outside the project directory. The most common way an API key
+/// Deliberately outside the project directory. The most common way an API key
 /// leaks is being committed, and a file that never lives under the working tree
 /// cannot be committed by a careless `git add -A`.
 ///

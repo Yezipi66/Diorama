@@ -58,7 +58,7 @@ fn a_submitted_job_is_fetchable_from_the_queue_by_its_own_kind() {
 
 #[test]
 fn the_frozen_prompt_carries_no_configuration() {
-    // ⭐ The claim the module docs make, checked rather than asserted in a
+    // The claim the module docs make, checked rather than asserted in a
     // comment. A payload sits in a file that gets backed up, copied and
     // inspected; a credential in here would be a credential in all of those.
     let payload = dio_app::role_world_tool::payload(
@@ -133,7 +133,7 @@ fn the_acknowledgement_is_a_character_line_and_carries_no_job_id() {
 
 #[test]
 fn the_counter_survives_a_failed_submit_and_clears_on_a_good_one() {
-    // ⭐ The rule, exercised through the real queue rather than a mock.
+    // The rule, exercised through the real queue rather than a mock.
     use dio_app::role_world_counter::{Interval, RoleWorldCounter};
 
     let dir = tempfile::tempdir().unwrap();

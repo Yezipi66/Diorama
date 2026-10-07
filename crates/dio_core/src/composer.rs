@@ -129,7 +129,7 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         60 => (Priority::HeadP2, Compressibility::Low),       // character.character_core
         65 => (Priority::HeadP2, Compressibility::Low),       // character.cold_start (DP3)
         70 => (Priority::HeadP2, Compressibility::Low),       // character.character_state
-        // ⭐ feat/worldview slice 5: the character's own reading of the world.
+        // feat/worldview slice 5: the character's own reading of the world.
         // Head P2 like the other character facts, and **after** character_state
         // (70) so the world is settled before the character's interpretation of
         // it. `Compressible`, not `Low`: this is the one character node that
@@ -248,7 +248,7 @@ fn lower_cold_start_text(materials: &[ColdStartMaterial]) -> String {
 ///   somebody else belongs in `observe_target`, which gates it on where the
 ///   observer is standing. This function has no such gate because it never has
 ///   such a fact to gate.
-/// * ⭐ The card-derived fields `CharacterState` now carries — `name`,
+/// * The card-derived fields `CharacterState` now carries — `name`,
 ///   `species`, `core_identity`, `personality`, `principles`, `role_anchors`,
 ///   `long_term_goals`. They are in the state so that a *divergence question*
 ///   has two sides, not so that the base prompt can carry the card. A card
@@ -385,7 +385,7 @@ pub fn flatten_with_positions(
         }
     }
 
-    // ⭐ The character's reading of the world (slice 5). Slot 75, pushed right
+    // The character's reading of the world (slice 5). Slot 75, pushed right
     // after `character_state` and before memory, so the ordering the plan asks
     // for falls out of the traversal: the world's rules (slot 50/55) are
     // pushed earlier still, and a reading is a character's interpretation of

@@ -69,7 +69,7 @@ pub struct ChatToolContext<'a> {
     pub current_seq: u64,
     /// The background queue, for tools that *submit* work rather than doing it.
     ///
-    /// ⭐ Present only for tools that hand a job to a background lane, and
+    /// Present only for tools that hand a job to a background lane, and
     /// added for `reconsider_the_world` rather than for the read-only tools
     /// above. It is an `Option` because a session can run with no queue at all —
     /// the same store path that fails to open leaves these tools unable to
@@ -127,7 +127,7 @@ pub struct SelfStateAction {
     pub reason: String,
 }
 
-/// ⭐ feat/worldview slice 4: the character asks for its own reading of the
+/// feat/worldview slice 4: the character asks for its own reading of the
 /// world to be refreshed.
 ///
 /// The **second** of the two triggers; the round counter in
@@ -165,7 +165,7 @@ fn reconsider_the_world(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool
         }
     }
 
-    // ⭐ Built **before** the queue is borrowed. The two borrows of `ctx` are
+    // Built **before** the queue is borrowed. The two borrows of `ctx` are
     // otherwise mutually exclusive — the queue is `&mut`, the prompt assembly
     // needs `&` — so the order here is load-bearing, not stylistic.
     let prompt = match build_role_world_prompt(ctx) {
@@ -179,7 +179,7 @@ fn reconsider_the_world(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool
     };
 
     let Some(queue) = ctx.queue.as_deref_mut() else {
-        // ⭐ A refusal, not a silent success. Telling the model it worked would
+        // A refusal, not a silent success. Telling the model it worked would
         // leave a character convinced it had reconsidered, with nothing
         // reconsidered and nothing queued to do it later.
         return (false, "这个世界理解暂时无法提交（后台队列不可用）".into());
@@ -190,7 +190,7 @@ fn reconsider_the_world(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool
         ctx.session.as_str(),
         ctx.self_id.as_str(),
         &prompt,
-        // ⭐ `Initial`, not `Periodic`: the character asked, rather than a
+        // `Initial`, not `Periodic`: the character asked, rather than a
         // schedule firing. The distinction is recorded on the stored reading so
         // an operator can tell a position the character arrived at on its own
         // from one it was asked for.
@@ -198,7 +198,7 @@ fn reconsider_the_world(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool
         ctx.current_seq as i64,
     ) {
         Ok(_) => (true, crate::role_world_tool::acknowledgement_result()),
-        // ⭐ Reported as a failure so the model can retry, and so the round
+        // Reported as a failure so the model can retry, and so the round
         // counter — cleared only on a confirmed submit — stays armed. A
         // character that believes it succeeded when nothing was queued would
         // stop asking, and the reading would silently never happen.
@@ -208,7 +208,7 @@ fn reconsider_the_world(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool
 
 /// Assemble what this character has to base a reading on.
 ///
-/// ⭐ A delegation, not a second implementation. The scheduled trigger in
+/// A delegation, not a second implementation. The scheduled trigger in
 /// `chat.rs` assembles its prompt through `role_world_tool::assemble_prompt`,
 /// and the two must produce the same text: both readings land in the same
 /// column, and a difference between them would be invisible in the data and
@@ -281,13 +281,13 @@ pub const SELF_EVOLVED_MARKER_OPEN: &str = "[[DIO_SELF_EVOLVED:";
 /// Closing delimiter of the internal evolved-interior marker.
 pub const SELF_EVOLVED_MARKER_CLOSE: &str = "]]";
 
-/// ⭐ Bilingual-ready: why a value was refused, one constant per message.
+/// Bilingual-ready: why a value was refused, one constant per message.
 const REFUSE_BLANK: &str = "value 不能为空：写下你此刻的样子（例如：健谈 / 先问再说 / 离开长安）\
      (value must not be empty: write down what you have become, in your own words)";
-/// ⭐ Bilingual-ready: why another character was refused.
+/// Bilingual-ready: why another character was refused.
 const REFUSE_FOREIGN: &str = "你只能写自己（你是 {self_id}）；别人的内心不是你能书写的 \
      (you can only write your own; another character's interior is not yours to record)";
-/// ⭐ Bilingual-ready: why a value was too long or had too many elements.
+/// Bilingual-ready: why a value was too long or had too many elements.
 const REFUSE_TOO_LARGE: &str =
     "value 太长了：这一栏最多 {chars} 字、{elements} 项，因为每轮都会被读一遍 \
      (value is too large: at most {chars} characters and {elements} elements, \
@@ -498,7 +498,7 @@ pub fn parse_self_relationship_marker(
 /// The wire spelling of a health status, or `None` for a variant this build
 /// does not know.
 ///
-/// ⭐ `HealthStatus` is `#[non_exhaustive]`: a future core variant must be
+/// `HealthStatus` is `#[non_exhaustive]`: a future core variant must be
 /// *refused* here, never silently mapped onto a legal value. Returning `None`
 /// turns "we don't have a name for that" into a rejection at the gate.
 pub fn format_health_status(health: HealthStatus) -> Option<&'static str> {
@@ -542,7 +542,7 @@ pub fn self_state_marker(action: &SelfStateAction) -> Option<String> {
 /// valid status/timing — an unparseable marker is never applied.
 pub fn parse_self_state_marker(text: &str, self_id: &CharacterId) -> Option<SelfStateAction> {
     let start = text.find(SELF_STATE_MARKER_OPEN)? + SELF_STATE_MARKER_OPEN.len();
-    // ⭐ rfind, not find: a model's free-text `reason` may itself contain
+    // rfind, not find: a model's free-text `reason` may itself contain
     // "]]" (a code fence closing, a bracketed aside), and the first one is
     // not the end of the marker. The delimiter is the *last* one, and the
     // JSON body between them is validated anyway.
@@ -573,14 +573,14 @@ pub fn parse_self_state_marker(text: &str, self_id: &CharacterId) -> Option<Self
 
 /// The eight tools, as the prompt renders them.
 ///
-/// ⭐ feat/llm-tools Phase 9: `listen_to` — cross-scene perception attempt.
+/// feat/llm-tools Phase 9: `listen_to` — cross-scene perception attempt.
 /// The CoC-style listen check: same zone, different scene → roll for clarity.
 /// Success = you hear the conversation; failure = muffled fragments (randomly
 /// redacted); critical failure = nothing at all.
-/// ⭐ `current_user_turn` is how many user turns this session has had, and
+/// `current_user_turn` is how many user turns this session has had, and
 /// `unlock_at` is the threshold — zero for either disables the gate.
 ///
-/// ⭐ Both are parameters rather than read here from settings and the
+/// Both are parameters rather than read here from settings and the
 /// environment. An earlier version read the threshold from inside this
 /// function, and the tests that pinned the gate therefore had to set a process
 /// environment variable to say anything at all — which does not work under
@@ -709,7 +709,7 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
             vec![
                 ParamSpec {
                     name: "emotional_state",
-                    // ⭐ The cap is enforced, so the description has to say the
+                    // The cap is enforced, so the description has to say the
                     // same thing the cap enforces. A tool that says "write how
                     // you feel" and then refuses a paragraph teaches the model
                     // that the tool is unreliable, and it will try again the
@@ -851,7 +851,7 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
         ),
     ]
     .into_iter()
-    // ⭐ The gate. Below the unlock turn the tool is not in the list at all,
+    // The gate. Below the unlock turn the tool is not in the list at all,
     // which is the whole point: an offered tool is an invitation, and this one
     // is withheld until the story has run long enough for a role to have
     // changed into. `role_anchor_unlock_turn == 0` disables the gate, which is
@@ -865,7 +865,7 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
 
 /// The tool surface as the standard protocol spells it.
 ///
-/// ⭐ One conversion, from the same [`ToolSpec`] list the prompt renderer reads,
+/// One conversion, from the same [`ToolSpec`] list the prompt renderer reads,
 /// so the `tools` field and the text fallback can never describe different
 /// tools. Argument names, required-ness and defaults come straight across: a
 /// schema that disagreed with the prompt example would reintroduce exactly the
@@ -969,7 +969,7 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             call.arg_str("value"),
             call.arg_str("target_id"),
         ),
-        // ⭐ The same writer as the two fields beside it. The gate is on the
+        // The same writer as the two fields beside it. The gate is on the
         // *tool being offered*, not on the write being rejected: a model that
         // cannot see the tool never asks, so there is nothing to refuse and no
         // refusal text that could leak the existence of a field it was not
@@ -997,7 +997,7 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             _ => (false, "缺少 target_id 或 summary 参数".into()),
         },
         crate::self_write::WRITE_OWN_MEMORY => write_own_memory(ctx, call),
-        // ⭐ feat/worldview slice 4: the second of the two role-world triggers.
+        // feat/worldview slice 4: the second of the two role-world triggers.
         // Synchronous by design — it only *submits*, so it costs a queue write
         // and not a model round trip, and the character's own reply is not held
         // up by the generation it schedules.
@@ -1054,7 +1054,7 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
 /// that. The species survives every distance at which the character is
 /// perceived at all, because it does not get less visible with range.
 ///
-/// ⭐ One scene away, the observer learns the **zone** and nothing finer. The
+/// One scene away, the observer learns the **zone** and nothing finer. The
 /// pre-phase-2 line ended with "一个身影（在{scene}，看不清）" — which named the
 /// scene it had just said was not legible, so a character could walk to the
 /// exact room it had never entered. A degradation step that still prints the
@@ -1106,7 +1106,7 @@ fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
     let Some(self_pos) = ctx.kernel.position(ctx.self_id).ok() else {
         return (false, "你没有确定的位置，无法观察".into());
     };
-    // ⭐ Only the species is read out of the target's card, and only because it
+    // Only the species is read out of the target's card, and only because it
     // is observable. Nothing else on that card is reachable from here, which is
     // the structural half of the rule the prose above states.
     match observe(&self_pos, pos, *health, Some(card.core.species.as_str())) {
@@ -1156,7 +1156,7 @@ fn get_own_card(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, St
 /// Read the observer's own current state: identity, interior, body, and its own
 /// feelings.
 ///
-/// ⭐ Debt-2 phase 2 is what makes this the route to the interior. The state
+/// Debt-2 phase 2 is what makes this the route to the interior. The state
 /// carries the seven card fields, and before this the only way a character could
 /// read `core_identity` was `get_own_card` — which returns the card, and the card
 /// is the long-term model. The state is what the character *is right now*, and a
@@ -1185,7 +1185,7 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
         Ok(s) => s,
         Err(_) => return (false, "找不到你自己的状态".into()),
     };
-    // ⭐ The interior is the character's **own** current value, not the card's:
+    // The interior is the character's **own** current value, not the card's:
     // it has evolved since the bind-time baseline, and reading the card here
     // would tell a character it had just become something it had not become.
     // Only the four fields nothing else can write are filled in from the card.
@@ -1388,7 +1388,7 @@ fn set_own_state(
 
 /// How long an emotional state may be, in `char`s.
 ///
-/// ⭐ The field is a *state*, and a state is short. The observed failure was a
+/// The field is a *state*, and a state is short. The observed failure was a
 /// model handing this tool the whole paragraph it had just written as the
 /// character's line:
 ///
@@ -1416,7 +1416,7 @@ pub const EMOTIONAL_STATE_MAX_CHARS: usize = 32;
 
 /// Whether this value reads as sentences rather than as a phrase.
 ///
-/// ⭐ The check that actually refuses the observed failure, and the reason it is
+/// The check that actually refuses the observed failure, and the reason it is
 /// a check on punctuation rather than on length: the paragraph the model handed
 /// this tool was 20 characters long. A cap could not tell it from a mood. What it
 /// *does* have is four sentence terminators in it, and no mood does — a mood is
@@ -1503,7 +1503,7 @@ fn set_own_emotional_state(
 /// Record the observer's own current value for one evolvable interior field,
 /// as an internal action marker.
 ///
-/// ⭐ This is the writer that makes the divergence counter for these three
+/// This is the writer that makes the divergence counter for these three
 /// fields mean anything. Until it existed the state's only value for them was a
 /// per-round copy of the card, so comparing it against the card was an identity
 /// rather than an observation — the counters read zero for a reason that had
@@ -1619,7 +1619,7 @@ fn set_own_relationship(
     }
 }
 
-/// ⭐ Opening delimiter of the self-written-memory marker.
+/// Opening delimiter of the self-written-memory marker.
 ///
 /// The same shape as the other self-owned markers, for the same reason: the
 /// write is an instruction to the engine and never transcript text. It is
@@ -1679,7 +1679,7 @@ pub fn parse_self_memory_marker(text: &str, self_id: &CharacterId) -> Option<Sel
 
 /// Record one of the observer's own memories, as an internal action marker.
 ///
-/// ⭐ The seventh self-owned tool and the first one that **writes a long-term
+/// The seventh self-owned tool and the first one that **writes a long-term
 /// memory**. Every other write tool records a fact about the character's
 /// present — health, mood, a feeling, a value — and all of them go through a
 /// marker `chat.rs` applies after the reply is on disk. This one is the same
@@ -1723,7 +1723,7 @@ fn write_own_memory(ctx: &ChatToolContext<'_>, call: &ToolCall) -> (bool, String
             }),
         ),
         crate::self_write::AuditOutcome::Repaired { write, note } => {
-            // ⭐ The repair is reported to the *model* alongside the success, so
+            // The repair is reported to the *model* alongside the success, so
             // a model that keeps truncating its object can see that the write
             // landed anyway and has no reason to think the tool is broken.
             let ack = self_memory_marker(&SelfMemoryWrite {
@@ -1736,7 +1736,7 @@ fn write_own_memory(ctx: &ChatToolContext<'_>, call: &ToolCall) -> (bool, String
     }
 }
 
-/// ⭐ Phase 9: cross-scene perception attempt (CoC-style listen check).
+/// Phase 9: cross-scene perception attempt (CoC-style listen check).
 ///
 /// Preconditions:
 /// - Observer must have a known position.
@@ -1780,7 +1780,7 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         .collect();
 
     if target_others.is_empty() {
-        // 区分"同 zone 没人"和"不同 zone"：看目标 scene 是否存在于其他 zone
+        // Distinguish "same zone, nobody there" from "different zone": check whether the target scene exists in another zone
         let scene_in_other_zone = ctx.roster.iter().any(|(_, _, pos, _)| {
             pos.scene.as_str() == target_scene
                 && (pos.realm != self_pos.realm || pos.zone != self_pos.zone)
@@ -1811,8 +1811,8 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         )
     } else if roll <= DIFFICULTY {
         // Fragment: muffled, random redaction.
-        // 被马赛克的字的概率 = (DIFFICULTY - roll) / DIFFICULTY
-        // roll=36 → ~49% 马赛克, roll=70 → 0% 马赛克（接近成功）
+        // Probability of a character being redacted = (DIFFICULTY - roll) / DIFFICULTY
+        // roll=36 → ~49% redacted, roll=70 → 0% redacted (close to success)
         let redaction_prob = (DIFFICULTY - roll) as f64 / DIFFICULTY as f64;
         let atmosphere = if target_others.iter().any(|(_, _, h)| {
             matches!(
@@ -2181,7 +2181,7 @@ mod tests {
     #[test]
     fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
         let specs = chat_tool_specs(0, 0);
-        // ⭐ The surface went 9 → 10 with `set_own_emotional_state`, then
+        // The surface went 9 → 10 with `set_own_emotional_state`, then
         // 10 → 13 with the three evolvable-interior writers. The rule this test
         // guards is unchanged and is the reason the count moved rather than a
         // rewrite: every advertised tool is either perception (externally
@@ -2193,7 +2193,7 @@ mod tests {
         // counters for personality, principles and long-term goals able to read
         // anything at all: without a writer outside the card, the state's value
         // for those fields was a copy of the baseline it was compared against.
-        // ⭐ 14 → 15 with the role-anchor writer. Literal on purpose: see
+        // 14 → 15 with the role-anchor writer. Literal on purpose: see
         // `pre_speech_self_check.rs` for why a count derived from a production
         // constant could not catch the commit that added this tool.
         assert_eq!(specs.len(), 15);

@@ -1,4 +1,4 @@
-//! ⭐ S2: the pre-speech self-check, end to end through the real chat loop.
+//! S2: the pre-speech self-check, end to end through the real chat loop.
 //!
 //! # What this file is here to catch
 //!
@@ -48,7 +48,7 @@ struct RecordingChat {
 impl RecordingChat {
     /// A distinctive fragment of the self-check line, as the *model* sees it.
     ///
-    /// ⭐ Matched on prose, never on the segment label. A rendered segment
+    /// Matched on prose, never on the segment label. A rendered segment
     /// reaches the backend as message *content*; its label is a Composer-side
     /// handle that does not cross that boundary. Asserting on the label tests a
     /// string the model cannot see — and it does so in the worst direction: it
@@ -144,7 +144,7 @@ fn fixture() -> Fixture {
 
 /// The roster `run_chat_multi_char` binds.
 ///
-/// ⭐ Passed explicitly rather than left empty. The multi-char loop takes the
+/// Passed explicitly rather than left empty. The multi-char loop takes the
 /// live roster as an argument — `--characters` only decides whether the
 /// single-char or the multi-char entry point is used — so a test that omits it
 /// runs a session with nobody in it, which is not the scene under test. An
@@ -225,7 +225,7 @@ fn a_character_in_a_shared_scene_is_asked_to_check_itself_before_answering() {
 }
 
 /// Alone on stage, the check is a character talking to itself. The plan's
-/// acceptance criterion "无人相关时 A 不产生多余动作", stated as a prompt
+/// acceptance criterion "when no one is relevant, A does not produce extra actions", stated as a prompt
 /// assertion: the line must be *absent*, not merely unused.
 #[test]
 fn a_character_alone_is_not_asked_to_check_itself() {
@@ -244,7 +244,7 @@ fn a_character_alone_is_not_asked_to_check_itself() {
     );
 }
 
-/// ⭐ S2 is lightweight by construction, and this is the test that holds it: the
+/// S2 is lightweight by construction, and this is the test that holds it: the
 /// self-check is a prompt line, never a callable.
 ///
 /// A check that needed a tool would be a second write path on every reply where

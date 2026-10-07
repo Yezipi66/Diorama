@@ -37,7 +37,7 @@ fn store_err(message: impl std::fmt::Display) -> RoleWorldError {
     RoleWorldError::Store(message.to_string())
 }
 
-// ⭐ **Writes** go through the existing divergence-count methods rather than
+// **Writes** go through the existing divergence-count methods rather than
 // repeating their SQL: the table, the SET-not-increment discipline and the
 // `updated_at` stamp are already correct there, and a second copy of the
 // statement would be free to drift from the first.
@@ -60,7 +60,7 @@ impl RoleWorldCounterStore for SqliteCharacterMemoryRepository {
         session: &SessionId,
         character: &CharacterId,
     ) -> Result<Option<u32>, String> {
-        // ⚠ A direct read, deliberately NOT `load_divergence_counts`.
+        // A direct read, deliberately NOT `load_divergence_counts`.
         //
         // That loader filters to fields `DivergenceField::from_key` recognises,
         // which is what keeps a borrowed counter out of the divergence panel —
@@ -112,7 +112,7 @@ impl RoleWorldStore for SqliteCharacterMemoryRepository {
                     session: session.clone(),
                     content: row.get("content")?,
                     version: u64::try_from(row.get::<_, i64>("version")?).unwrap_or_default(),
-                    // ⭐ An unrecognised `source` reads as `Initial` rather
+                    // An unrecognised `source` reads as `Initial` rather
                     // than failing. A row written by a build that knew a source
                     // this one does not is still a character's reading; losing
                     // it because of a label would turn a newer build into a
@@ -138,7 +138,7 @@ impl RoleWorldStore for SqliteCharacterMemoryRepository {
         source: RoleWorldSource,
         generated_at: i64,
     ) -> Result<RoleWorld, RoleWorldError> {
-        // ⚠ Checked here rather than only in the caller because the store is
+        // Checked here rather than only in the caller because the store is
         // the last place a blank reading can be refused. Writing one would
         // assert that a character holds a view about nothing, and every later
         // reader would render it as a view.
@@ -149,7 +149,7 @@ impl RoleWorldStore for SqliteCharacterMemoryRepository {
         let mut conn = self.conn().map_err(store_err)?;
         let tx = conn.transaction().map_err(store_err)?;
 
-        // ⭐ The version is the previous one plus one, computed inside the write
+        // The version is the previous one plus one, computed inside the write
         // transaction. Reading it outside would let two overlapping
         // regenerations both write version N and one of them silently vanish —
         // not a lost job, but a lost reading, which is harder to notice and

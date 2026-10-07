@@ -86,13 +86,13 @@ fn v8_to_v9_upgrade_path_preserves_data() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    // ⭐ debt-2 phase 5 → v10, phase 6 → v11, phase 8 → v12, phase 1 → v13,
+    // debt-2 phase 5 → v10, phase 6 → v11, phase 8 → v12, phase 1 → v13,
     // phase 2 → v14: the migration is cumulative, so a v8 database now lands on
     // 14 (v9 through v14 all applied), not 9. Asserting the exact current
     // version rather than `>= 9` keeps this test honest about the whole chain
     // running — and means the next stage author cannot skip this file.
     assert_eq!(version, dio_store::sqlite::SCHEMA_VERSION);
-    // ⭐ The comment above explains the intent - "the next stage author cannot
+    // The comment above explains the intent - "the next stage author cannot
     // skip this file" - and the literal next to it defeated it: every later
     // migration turns this red, and the only edit a bump invites is deletion,
     // which removes exactly the check the comment promises. A version that fell

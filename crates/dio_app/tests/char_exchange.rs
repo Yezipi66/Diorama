@@ -148,7 +148,7 @@ fn an_unknown_baseline_is_refused() {
 // Path traversal
 // ---------------------------------------------------------------------------
 
-/// ⭐ Every shape of "this entry name does not stay inside the package".
+/// Every shape of "this entry name does not stay inside the package".
 ///
 /// A `\` is here because a name that is inert on Unix is a traversal on Windows,
 /// and a format that travels between machines cannot have a rule that only holds
@@ -208,7 +208,7 @@ fn a_name_that_merely_mentions_dots_is_accepted() {
 // The id does not travel
 // ---------------------------------------------------------------------------
 
-/// ⭐ The exported package contains no id anywhere.
+/// The exported package contains no id anywhere.
 ///
 /// Not "the import ignores it" — the file genuinely does not carry one, so
 /// there is nothing to ignore and nothing to leak. Checked over the raw bytes of
@@ -250,7 +250,7 @@ fn an_exported_package_carries_no_character_id() {
     );
 }
 
-/// ⭐ Two packages built in two different projects, imported into one cast.
+/// Two packages built in two different projects, imported into one cast.
 ///
 /// This is the reason the id does not travel, and it is the one claim a
 /// single-cast test cannot make. Two *independent* casts are built, so both mint
@@ -380,7 +380,7 @@ fn a_card_with_no_history_travels_as_one_version() {
     assert_eq!(package.character.core.name, "初版");
 }
 
-/// ⭐ The whole chain travels, and the imported character is in it.
+/// The whole chain travels, and the imported character is in it.
 #[test]
 fn a_chain_survives_the_round_trip() {
     let dir = tempfile::tempdir().unwrap();
@@ -440,7 +440,7 @@ fn a_chain_survives_the_round_trip() {
     );
 }
 
-/// ⭐ The imported card is the one on disk and loads through the normal path.
+/// The imported card is the one on disk and loads through the normal path.
 #[test]
 fn an_imported_character_joins_the_cast_normally() {
     let dir = tempfile::tempdir().unwrap();
@@ -505,7 +505,7 @@ fn a_refused_import_burns_no_id() {
     );
 }
 
-/// ⭐ Nothing about a story travels. Only the card does.
+/// Nothing about a story travels. Only the card does.
 #[test]
 fn no_state_travels_in_a_package() {
     let dir = tempfile::tempdir().unwrap();
@@ -534,7 +534,7 @@ fn no_state_travels_in_a_package() {
         let mut entry = archive.by_index(i).unwrap();
         let mut text = String::new();
         entry.read_to_string(&mut text).unwrap();
-        // ⭐ Checked for **values**, not for field names. A card does carry
+        // Checked for **values**, not for field names. A card does carry
         // `adaptive.default_relationship_state` — that is an authoring-time
         // *declaration* of what the relationship starts as, and it is part of
         // who somebody is. What must not travel is the state the story actually
@@ -549,7 +549,7 @@ fn no_state_travels_in_a_package() {
         }
     }
 
-    // ⭐ The positive control. Without it the assertions above would pass for
+    // The positive control. Without it the assertions above would pass for
     // the wrong reason: a probe that never wrote anything proves nothing about
     // what the exporter carries. This is what caught the first version of this
     // test, which checked for a *marked* memory and found none — a mark is
@@ -706,7 +706,7 @@ fn a_referenced_portrait_travels_and_a_dangling_ref_does_not_fail() {
     );
 }
 
-/// ⭐ How big a package actually gets.
+/// How big a package actually gets.
 ///
 /// The plan's estimate was "a few KB for a few dozen versions". Measured rather
 /// than asserted, because the number is a product decision — it is what decides

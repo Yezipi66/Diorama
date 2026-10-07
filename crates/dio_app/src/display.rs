@@ -2,7 +2,7 @@
 //!
 //! # Two paths, on purpose
 //!
-//! ⭐ A self-written memory names its actors by id, because that is the only
+//! A self-written memory names its actors by id, because that is the only
 //! form that survives a duplicate name and a rename — see
 //! [`crate::self_write`]. An extracted memory writes `{{char_00000102:药师}}`,
 //! which carries the id too. That leaves one problem: the user should not be
@@ -29,7 +29,7 @@
 //!
 //! # Unresolvable ids
 //!
-//! ⚠ **A decision the Owner should confirm.** An id in a body may name a
+//! **A decision the Owner should confirm.** An id in a body may name a
 //! character that is no longer in the cast — removed from the session, or a
 //! body written by a build whose roster has since changed. There is no name to
 //! print, and the three honest options are all bad in a different way:
@@ -63,7 +63,7 @@ pub type BoxedResolver<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
 
 /// Resolves a character id to the name to show a user.
 ///
-/// ⭐ A function rather than a table so the caller decides *where* names come
+/// A function rather than a table so the caller decides *where* names come
 /// from. The chat loop has the live roster in hand; a CLI command has a card
 /// directory; a background job has neither and would be wrong to guess. A
 /// resolver that returned `Option` is what makes "I have no name for this"
@@ -79,7 +79,7 @@ const ID_PREFIX: &str = "char_";
 
 /// The most body symbols a character id can carry, after the prefix.
 ///
-/// ⭐ Measured from a real id rather than hardcoded, because the shape is
+/// Measured from a real id rather than hardcoded, because the shape is
 /// **not** "nine digits": a body is a fixed-length string over
 /// [`CHARACTER_ID_ALPHABET`](dio_core::session::ids::CHARACTER_ID_ALPHABET), a
 /// Crockford-style base32 — digits are a subset of it, and ids minted past the
@@ -106,7 +106,7 @@ const ID_BODY_MAX: usize = "char_00000101".len() - "char_".len();
 ///
 /// # The placeholder for an id with no name
 ///
-/// See the module header: `某人` / "someone", ⭐ bilingual-ready. Chosen over
+/// See the module header: `某人` / "someone", bilingual-ready. Chosen over
 /// printing the raw id so the user-visible path contains no `char_` at all,
 /// which is the property the tests assert and the reason this function exists.
 pub const UNRESOLVED: &str = "某人 / someone";
@@ -118,7 +118,7 @@ pub const UNRESOLVED: &str = "某人 / someone";
 /// function over its input so it can be tested without a store, a session or
 /// a terminal, and so a caller cannot forget *which* names it was given.
 ///
-/// ⭐ Two shapes are handled, in this order. A braced reference
+/// Two shapes are handled, in this order. A braced reference
 /// (`{{char_00000102:苏晚}}`, what the model is shown) collapses to the bare
 /// name and takes its braces and its id with it; a bare id in prose
 /// (`char_00000102 替我挡了一箭`, what a self-written memory looks like)
@@ -146,7 +146,7 @@ fn strip_braced_references(text: &str, resolve: NameResolver<'_>) -> String {
         // ours to interpret.
         if let Some((id, written)) = body.split_once(':') {
             if CharacterId::try_new(id).is_ok() {
-                // ⭐ The name written in the body is used when the cast cannot
+                // The name written in the body is used when the cast cannot
                 // answer, and not merely as a last resort before
                 // [`UNRESOLVED`]: a character who has left the session is still
                 // the person the memory is about, and a memory that says
@@ -221,7 +221,7 @@ fn longest_id_at(text: &str, start: usize) -> Option<(&str, usize)> {
         let end = body_start + len;
         let candidate = text.get(start..end)?;
         CharacterId::try_new(candidate).ok()?;
-        // ⭐ The next character must not extend the run. A digit or an alphabet
+        // The next character must not extend the run. A digit or an alphabet
         // symbol means this is a longer, malformed id rather than this one
         // followed by ordinary text.
         let continues = text[end..].chars().next().is_some_and(is_id_body_symbol);
@@ -242,7 +242,7 @@ fn is_id_body_symbol(c: char) -> bool {
 /// person should be, which is worse than a placeholder because it looks
 /// deliberate.
 ///
-/// ⭐ Takes the map by value and borrows nothing, so the result is `'static` and
+/// Takes the map by value and borrows nothing, so the result is `'static` and
 /// outlives whatever the map was built from. A borrowing version compiles at
 /// the call site that already holds a map and fails at the one that builds a
 /// map on the spot — which is the CLI, whose caller has a card directory rather
@@ -272,7 +272,7 @@ mod tests {
 
     // ---- the two paths are different --------------------------------------
 
-    /// ⭐ The property the whole module exists for: the same stored body, read
+    /// The property the whole module exists for: the same stored body, read
     /// two ways, comes out two ways. The model side is *not* this function —
     /// it is the stored string — and this test pins both halves at once so a
     /// later refactor cannot quietly route the model side through here.
@@ -306,7 +306,7 @@ mod tests {
 
     // ---- the braced reference the model is shown ---------------------------
 
-    /// ⭐ The model reads `{{char_00000102:药师}}`; the user reads `药师`. The
+    /// The model reads `{{char_00000102:药师}}`; the user reads `药师`. The
     /// braces and the id go, the name stays, and the id is what decided the
     /// name — so a rename and a duplicate name both still work.
     #[test]
@@ -384,7 +384,7 @@ mod tests {
 
     // ---- renames ----------------------------------------------------------
 
-    /// ⚠ A rename changes the name, not the id, so a body written before it
+    /// A rename changes the name, not the id, so a body written before it
     /// resolves to the **new** name — which is the correct answer, because the
     /// id is what the body recorded and the id did not change. The memory does
     /// not go stale, and no migration is needed.

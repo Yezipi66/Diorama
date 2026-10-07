@@ -91,7 +91,7 @@ pub enum ColdStartRuntime {
     /// `Custom` mode — unsupported in B4 (no evaluator). Always resolves to
     /// `Unresolved(UnsupportedPolicy)`; never faked into Include/Omit.
     Custom,
-    /// ⭐ debt-2 phase 1: the persisted lifecycle says this binding's cold start
+    /// debt-2 phase 1: the persisted lifecycle says this binding's cold start
     /// is **not in force**. It carries no mode's facts at all.
     ///
     /// A retired cold start is a stored decision, not a comparison to be redone:
@@ -317,7 +317,7 @@ pub fn evaluate_cold_start(cold: &ColdStart, runtime: &ColdStartRuntime) -> Cold
         return ColdStartDecision::Omit(OmitReason::Disabled);
     }
 
-    // ⭐ debt-2 phase 1: a persisted retirement, honoured before the mode is even
+    // debt-2 phase 1: a persisted retirement, honoured before the mode is even
     // looked at. It is a gate rather than a mode because the decision is already
     // made and stored: dispatching by policy here would recompute it from a turn
     // count the reader does not own, which is how a cold start that expired
@@ -468,7 +468,7 @@ fn project_character_full(
         perception: None,
         character_memory_candidates: Vec::new(),
         cold_start_projection,
-        // ⭐ `None`, and deliberately: this projects a **card**, and a card
+        // `None`, and deliberately: this projects a **card**, and a card
         // carries no reading of the world. The reading is a runtime fact stored
         // per (session, character) and set by whoever assembles the prompt — see
         // `role_world_inject`. Defaulting it to something derived from the card

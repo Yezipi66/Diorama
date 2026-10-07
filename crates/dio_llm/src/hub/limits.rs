@@ -8,7 +8,7 @@
 //! provider, the honest answer is [`ContextLimit::Unknown`], and the system has
 //! to keep working anyway.
 //!
-//! ⭐ The design consequence is the important part: **do not build the context
+//! The design consequence is the important part: **do not build the context
 //! budget on top of this number.** Decide what to send by something we control —
 //! "the last N turns", "top-k retrieved memories" — and treat the limit purely as
 //! a backstop. A budget that tries to *fill* the window breaks the moment a model

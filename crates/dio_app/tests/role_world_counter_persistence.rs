@@ -32,7 +32,7 @@ use dio_lorebook::roleworld::RoleWorldCounterStore as _;
 use dio_store::SqliteCharacterMemoryRepository;
 use std::path::PathBuf;
 
-/// ⭐ A fresh store per test, keyed by thread so tests running in parallel do
+/// A fresh store per test, keyed by thread so tests running in parallel do
 /// not share one. A shared store would make the accumulation test above fail for
 /// a reason that has nothing to do with persistence.
 fn store_path() -> PathBuf {
@@ -79,7 +79,7 @@ fn an_observed_round_is_durable_before_anything_is_submitted() {
 
 #[test]
 fn a_count_that_was_never_advanced_has_no_row() {
-    // ⚠ The counterpart to the test above. `entries()` filters to `count > 0`,
+    // The counterpart to the test above. `entries()` filters to `count > 0`,
     // so persisting every round must not conjure a row for a character who has
     // not spoken — that would be a per-character zero in the same table as the
     // divergence counters, indistinguishable from a real zero.
@@ -96,7 +96,7 @@ fn a_count_that_was_never_advanced_has_no_row() {
 
 #[test]
 fn nineteen_rounds_of_persistence_accumulate_across_reopens() {
-    // ⭐ The shape of the actual bug, in miniature. Nineteen is one short of
+    // The shape of the actual bug, in miniature. Nineteen is one short of
     // `FIRST_INTERVAL`, which is precisely the state that was being thrown
     // away: the run reached the threshold only if the previous session's counts
     // had survived, and they had not.
@@ -125,7 +125,7 @@ fn nineteen_rounds_of_persistence_accumulate_across_reopens() {
 
 #[test]
 fn the_world_and_its_counter_do_not_collide() {
-    // ⭐ `role_world` lives in `divergence_counters` as a field name rather than
+    // `role_world` lives in `divergence_counters` as a field name rather than
     // in a table of its own. This is the check that the sharing is honest: a
     // reading written by the write lane and a round count written by the chat
     // loop are two different rows, and neither reads as the other.
@@ -143,7 +143,7 @@ fn the_world_and_its_counter_do_not_collide() {
 
 #[test]
 fn a_role_world_count_never_reads_as_a_character_divergence() {
-    // ⭐ Two unrelated counters share `divergence_counters`, distinguished only
+    // Two unrelated counters share `divergence_counters`, distinguished only
     // by the `field` column. The role-world count is a round tally toward a
     // reading; a divergence count is consecutive rounds a character drifted from
     // their card. They are read by different code for different decisions.

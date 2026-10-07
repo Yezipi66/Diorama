@@ -71,7 +71,7 @@ use crate::session::ids::{CharacterId, SessionId};
 ///
 /// # Why ten, and what one observation is
 ///
-/// ⭐ **S1.** The unit is one **user turn** — one line the user typed, for which
+/// **S1.** The unit is one **user turn** — one line the user typed, for which
 /// the round produced output — not one character reply. A four-character scene
 /// answers a single turn with four replies, so a per-reply counter reaches any
 /// threshold a quarter as fast and answers a different question: not "how long
@@ -98,7 +98,7 @@ pub const DEFAULT_DIVERGENCE_THRESHOLD: u32 = 10;
 /// somebody can reintroduce by adding a roster entry. They are not in
 /// [`DIVERGENCE_FIELDS`], and `divergence_of` answers `Undefined` for all three.
 ///
-/// ⭐ Declaration order is the roster order: the observed variants come
+/// Declaration order is the roster order: the observed variants come
 /// first, in the order [`DIVERGENCE_FIELDS`] spells them, and the
 /// unobserved ones after. `ROSTER` is derived from that ordering and the
 /// property is asserted, because a roster that merely happened to be sorted
@@ -138,7 +138,7 @@ impl DivergenceField {
     /// sequence of counter keys. The property is asserted rather than trusted:
     /// a roster that is not sorted is still deterministic, so nothing would fail
     /// loudly if someone appended an out-of-order field.
-    // ⭐ This is the observed roster, and `ROSTER.len()` is the count of
+    // This is the observed roster, and `ROSTER.len()` is the count of
     // fields a counter actually tracks. `CoreIdentity` used to sit here with
     // `is_observed` excluding it — which left it in every loop that iterates
     // the roster, so each round still allocated its key and `persist` still
@@ -207,7 +207,7 @@ impl DivergenceField {
     pub const fn is_observed(self) -> bool {
         matches!(
             self,
-            // ⭐ `CoreIdentity` used to be here and was a counter that could
+            // `CoreIdentity` used to be here and was a counter that could
             // not fire: the state value was re-projected from the card on every
             // round, so the two sides were the same value by construction.
             //
@@ -615,7 +615,7 @@ pub struct DivergenceCounter {
     /// The `(character, field)` whose last interval ended without the field
     /// ever returning to its baseline.
     ///
-    /// ⭐ What stops one unresolved disagreement from costing one long-term
+    /// What stops one unresolved disagreement from costing one long-term
     /// evaluation per interval. Clearing the streak at the threshold answers
     /// "how long has this been true?" honestly — but a field that is *still*
     /// true immediately starts a new interval, so the same question is asked
@@ -655,7 +655,7 @@ impl DivergenceCounter {
     /// dropped rather than carried: a count for a field nothing compares can
     /// never change, and keeping it would let a stale number be read as a live
     /// one after a downgrade.
-    /// ⭐ `config` is a parameter, not something the caller remembers.
+    /// `config` is a parameter, not something the caller remembers.
     ///
     /// It used to default to [`DivergenceConfig::default`] and the only
     /// production caller had to write `set_config` on the next line. That works
@@ -784,7 +784,7 @@ impl DivergenceCounter {
     /// for — keeping it would mean a card edit could not re-arm the very counter
     /// whose rebase it caused.
     ///
-    /// ⭐ Returns the `(character, field)` key that was cleared, so the caller
+    /// Returns the `(character, field)` key that was cleared, so the caller
     /// can physically delete the DB row. Without this, `persist` only writes
     /// live entries and the old row stays in `divergence_counters`, so `restore`
     /// reads the old streak back — "clearing" is only in memory.
@@ -839,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    /// ⭐ The roster and `is_observed` must be the same list.
+    /// The roster and `is_observed` must be the same list.
     ///
     /// Keeping them apart is how `CoreIdentity` ended up writing a `count=0`
     /// row every round: it was excluded from observation but still present in

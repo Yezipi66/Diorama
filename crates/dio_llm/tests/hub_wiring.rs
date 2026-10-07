@@ -19,7 +19,7 @@
 //! 5. branch on the failure policy for that role,
 //! 6. feed what the failure taught us back in.
 //!
-//! ⭐ If a future refactor makes the hub awkward to use, this file gets awkward
+//! If a future refactor makes the hub awkward to use, this file gets awkward
 //! to write, and that is the point. It is the seam's first real customer.
 
 use std::collections::BTreeMap;

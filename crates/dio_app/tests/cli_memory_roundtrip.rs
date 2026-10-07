@@ -17,7 +17,7 @@ use dio_app::{cards, dispatch, AppError};
 
 const SESSION: &str = "S-ROUNDTRIP";
 
-/// ⭐ The two headings `recall` prints. A test that splits on a literal that
+/// The two headings `recall` prints. A test that splits on a literal that
 /// also lives in production code would be asserting the copy, not the
 /// behaviour; these are the substrings the split keys on, kept here so a change
 /// to either heading breaks the tests that depend on the split rather than
@@ -148,7 +148,7 @@ fn a_memory_outlives_the_command_that_wrote_it() {
     assert!(has_reference || has_name, "memory body missing: {recalled}");
 }
 
-/// ⭐ One memory, two readers, one retrieval. The model's half carries the
+/// One memory, two readers, one retrieval. The model's half carries the
 /// braced reference — `{{char_00000002:陆迟}}` — because retrieval, dedup and
 /// relationship updates resolve by id and this is the only place ids reach the
 /// prompt. The user's half carries the bare name and not one byte of `char_`.
@@ -229,7 +229,7 @@ fn a_stored_legacy_placeholder_still_resolves_for_both_readers() {
     );
 }
 
-/// ⭐ The property that makes the name worth storing: it is a snapshot, and the
+/// The property that makes the name worth storing: it is a snapshot, and the
 /// card overwrites it. A body written while the character was called 陆迟 reads
 /// with the current name after a rename, with no migration and no rewrite.
 #[test]
@@ -273,7 +273,7 @@ fn two_characters_who_share_a_name_stay_two_memories() {
     );
 }
 
-/// ⭐ The two halves of one recall, on a body that names its actor by id — the
+/// The two halves of one recall, on a body that names its actor by id — the
 /// form a self-written memory actually has.
 ///
 /// This is the case the split exists for. A `{{char:id}}` placeholder is

@@ -188,7 +188,7 @@ fn a_resumed_session_does_not_receive_a_second_injection() {
     let f = fixture();
     write_world(&f, "钟楼敲十三下表示宵禁。");
 
-    // ⭐ The failure this pins down: a turn counter that lives in the process
+    // The failure this pins down: a turn counter that lives in the process
     // reads zero on a fresh run, so a resumed session looks like a first turn
     // and the world's rules arrive twice. Deciding on the window — read from
     // the store every turn — cannot forget that turn one happened.

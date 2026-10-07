@@ -99,7 +99,7 @@ fn has_candidate_text(render: &TurnRender, needle: &str) -> bool {
     injected_texts(render).iter().any(|t| t.contains(needle))
 }
 
-/// ⭐ An optional backend may change *which* memories are found. It must never
+/// An optional backend may change *which* memories are found. It must never
 /// change what a found memory says.
 ///
 /// The semantic path used to inject the raw body, so installing an embedding

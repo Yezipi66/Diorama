@@ -61,7 +61,7 @@ pub struct LoreArgs {
     pub text: Option<String>,
     /// Optional detail that is true but not universally held, for `Set`.
     ///
-    /// ⭐ Separate from `text` because they answer different questions, and a
+    /// Separate from `text` because they answer different questions, and a
     /// writer with only `--text` had no way to say the second thing at all. The
     /// field existed in the store, in the composer and on the page.
     pub rules: Option<String>,
@@ -72,7 +72,7 @@ pub struct LoreArgs {
     pub to: Option<u64>,
     /// The story to arm, for `Replay`.
     pub session: String,
-    /// ⭐ Who to put back on the world, for `Replay`. Absent means the whole
+    /// Who to put back on the world, for `Replay`. Absent means the whole
     /// session, which is the `'*'` row — the CLI predates per-character replays
     /// and a script arming "the next turn" has no character to name.
     pub character: Option<String>,
@@ -92,27 +92,27 @@ diorama lore revert --to N   把第 N 版重新追加为最新版
 impl LoreArgs {
     /// Parse `lore`'s arguments (everything after the subcommand).
     ///
-    /// ⭐ Only two flags, both with defaults, and no required ones. The command
+    /// Only two flags, both with defaults, and no required ones. The command
     /// takes no content: it replays what the author already wrote, so there is
     /// nothing to pass. A `--text` here would let a conversation edit the world
     /// by accident, and the plan rules that out — the first lorebook is read-only
     /// and the user edits it by hand.
     pub fn parse(args: &[String]) -> Result<Self, AppError> {
-        // ⭐ The subcommand is read first, and anything unrecognised is *not* a
+        // The subcommand is read first, and anything unrecognised is *not* a
         // subcommand — it falls through to the flag loop and is refused there as
         // an unknown option. That keeps `lore --typo` reporting the typo rather
         // than silently replaying the world, which is the failure a default
         // action makes easy otherwise.
         let (action, rest) = match args.first().map(String::as_str) {
-            // ⭐ `--help` used to land here and *replay the world* — asking a
+            // `--help` used to land here and *replay the world* — asking a
             // command what it does used to change the story. Anyone tabbing
             // through a terminal walked into it.
-            // ⭐ Bare `diorama lore` stays a replay: mid-conversation that is
+            // Bare `diorama lore` stays a replay: mid-conversation that is
             // what someone means. Only the explicit help flags print help —
             // those used to fall into the same arm, so asking the command what
             // it does used to change the story.
             None => (LoreAction::Replay, &args[0..]),
-            // ⭐ `rest` is empty, not `&args[0..]`. The flag loop would otherwise
+            // `rest` is empty, not `&args[0..]`. The flag loop would otherwise
             // see `--help` again on its way through and refuse it as an unknown
             // option, so the help flag would report that help does not exist.
             Some("-h") | Some("--help") => (LoreAction::Help, &args[0..0]),
@@ -143,14 +143,14 @@ impl LoreArgs {
                 "--session" => {
                     session = crate::value_after(rest, i, "--session")?;
                 }
-                // ⭐ Only `replay` has a character. `lore set --character ID`
+                // Only `replay` has a character. `lore set --character ID`
                 // used to be accepted and silently ignored while still
                 // rewriting the *global* canon — which reads as "that
                 // character's world was set" and is not. Flags that do not
                 // apply to the chosen subcommand are refused rather than
                 // dropped, because a silently ignored flag is worse than a
                 // loud one: it leaves the user believing something happened.
-                // ⭐ Only `replay` has a character. `lore set --character ID`
+                // Only `replay` has a character. `lore set --character ID`
                 // used to be accepted and silently ignored while still
                 // rewriting the *global* canon — which reads as "that
                 // character's world was set" and is not. A flag that does not
@@ -174,7 +174,7 @@ impl LoreArgs {
                 "--reason" => reason = Some(crate::value_after(rest, i, "--reason")?),
                 "--to" => {
                     let raw = crate::value_after(rest, i, "--to")?;
-                    // ⚠ Parsed strictly. `--to 0` and `--to 1.5` reaching the store
+                    // Parsed strictly. `--to 0` and `--to 1.5` reaching the store
                     // as a truncated integer would restore a version nobody named,
                     // and a rollback is not a thing to guess at.
                     to = Some(raw.parse::<u64>().map_err(|_| {
@@ -225,7 +225,7 @@ pub fn run_lore(args: &LoreArgs) -> Result<String, AppError> {
 
 /// Write a new version of the world.
 fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
-    // ⭐ Neither field given is a no-op that still costs a revision. The write
+    // Neither field given is a no-op that still costs a revision. The write
     // is append-only, so nothing is lost — but the version number moves and
     // every `revert --to` after it is off by one from what the author counted.
     // A typo'd flag name then looks like it edited nothing, which is exactly
@@ -235,7 +235,7 @@ fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<St
             "lore set 需要 --text 或 --rules 之一（都不给就什么都不写）".to_owned(),
         ));
     }
-    // ⚠ `--text` alone is no longer the whole write. It used to be required,
+    // `--text` alone is no longer the whole write. It used to be required,
     // because there was nothing else to give it. Now that `--rules` exists, a
     // missing `--text` means "leave the canon as it is" — which is what an
     // author adding one detail to a finished world actually wants, and refusing
@@ -325,7 +325,7 @@ fn run_revert(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
         .map(|r| format!("回退到版本 {target}：{r}"))
         .unwrap_or_else(|| format!("回退到版本 {target}"));
 
-    // ⭐ Appends. The version that was current becomes history, so the mistake
+    // Appends. The version that was current becomes history, so the mistake
     // that prompted the revert is still readable and the revert is itself
     // undoable. A revert that deleted would be one `lore revert` away from
     // unrecoverable.
@@ -345,7 +345,7 @@ fn run_revert(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
 fn run_replay(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
     let session = SessionId::new(&args.session);
 
-    // ⭐ Checked before arming. Arming a replay for a world that does not exist
+    // Checked before arming. Arming a replay for a world that does not exist
     // would spend the next turn's injection on nothing and report success — the
     // user would see a confirmation and no change in the character.
     let world: Lorebook = repo
@@ -358,7 +358,7 @@ fn run_replay(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
         );
     }
 
-    // ⭐ `--character` names who to put back on the world; without it the whole
+    // `--character` names who to put back on the world; without it the whole
     // session is armed, which is what this command did before per-character
     // replays existed and what a script with no character in hand wants.
     let target = args
