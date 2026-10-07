@@ -2,7 +2,7 @@
 //!
 //! # The rule this exists to enforce
 //!
-//! ⭐ **The counter is cleared only after the queue has confirmed the submit.**
+//! **The counter is cleared only after the queue has confirmed the submit.**
 //! A failed submit leaves it armed, and the next turn tries again.
 //!
 //! This is deliberately the opposite of what `divergence.rs` does one file over,
@@ -38,7 +38,7 @@ use dio_core::session::CharacterId;
 
 /// Rounds before the first reading, and between later ones.
 ///
-/// ⭐ The first is shorter because a character with no position at all is
+/// The first is shorter because a character with no position at all is
 /// visibly wrong — it is rendered as nothing on every turn until the first
 /// generation lands, and that absence is a hole in the character rather than a
 /// gap. Later intervals are longer because a position changes slowly, and
@@ -77,7 +77,7 @@ pub struct RoleWorldCounter {
 impl RoleWorldCounter {
     /// Count one completed turn for `character`.
     ///
-    /// ⚠ Called once per turn **per speaking character**, not once per
+    /// Called once per turn **per speaking character**, not once per
     /// conversation. A character who has not been in the room has not lived
     /// through a round, and counting turns they were absent from would make
     /// their position churn on a story they were not in.
@@ -99,7 +99,7 @@ impl RoleWorldCounter {
         self.count(character) >= interval.rounds()
     }
 
-    /// ⭐ Clear `character`'s count.
+    /// Clear `character`'s count.
     ///
     /// Named for what has to have happened first, because the call site is the
     /// only place that can know: **the queue confirmed the submit.** Calling
@@ -125,7 +125,7 @@ impl RoleWorldCounter {
 
 /// Re-exported rather than declared here.
 ///
-/// ⭐ The trait lives in `dio_lorebook` because its SQLite implementation lives
+/// The trait lives in `dio_lorebook` because its SQLite implementation lives
 /// in `dio_store`, which cannot depend on this crate. Declaring it here would
 /// have produced a trait the store is unable to name, and therefore unable to
 /// implement — a design that compiles until something tries to use it.
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn a_failed_submit_leaves_the_counter_armed() {
-        // ⭐ The rule this file exists for. Simulated as the caller sees it: the
+        // The rule this file exists for. Simulated as the caller sees it: the
         // submit is attempted, fails, and `clear_after_submit` is *not* reached.
         // The next turn must therefore still be due.
         let mut c = RoleWorldCounter::default();
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn one_character_being_due_does_not_arm_another() {
-        // ⚠ The failure this prevents: a shared count across the cast, so one
+        // The failure this prevents: a shared count across the cast, so one
         // chatty character pushes a silent one over the threshold. Each
         // character is living a different amount of this story.
         let mut c = RoleWorldCounter::default();

@@ -10,7 +10,7 @@
 //! transcript to find out what happened is a worse version of a thing the
 //! character already did better.
 //!
-//! ⭐ So the counter moved from "how often do we re-read" to "how long may this
+//! So the counter moved from "how often do we re-read" to "how long may this
 //! character go silent", and the trigger moved with it: the backstop fires at
 //! [`SELF_WRITE_ROUNDS`] **user rounds** for one character, not on a global
 //! five-round cadence. The unit matters as much as the number — a global
@@ -20,7 +20,7 @@
 //!
 //! # Why a write zeroes the count
 //!
-//! The Owner was explicit: 「每次角色写后，Write_llm 的计数器直接清零即可」.
+//! The Owner was explicit: "after each character write, just clear the Write_llm counter to zero".
 //! And it is right on the merits as well. The count answers "how long has this
 //! character gone without recording anything?" — a question about *silence*,
 //! not about elapsed time. A character that wrote three times in the last ten
@@ -36,7 +36,7 @@ use dio_core::session::CharacterId;
 /// How many user rounds a character may go without writing anything down
 /// before the backstop extraction is scheduled for it.
 ///
-/// ⭐ Fifty, chosen for the same reason the divergence threshold moved from
+/// Fifty, chosen for the same reason the divergence threshold moved from
 /// fifty to ten: most sessions are shorter than fifty user rounds, so a
 /// backstop that can only fire past the end of a session is not a backstop, it
 /// is a branch that never runs. Fifty rounds is reachable in a long session
@@ -74,7 +74,7 @@ impl SelfWriteCounter {
 
     /// A counter with a caller-chosen threshold.
     ///
-    /// ⭐ Zero is rejected rather than clamped: a zero threshold is not a
+    /// Zero is rejected rather than clamped: a zero threshold is not a
     /// threshold, it is a backstop on every single round, and silently
     /// substituting a default for a number the caller chose is how a knob
     /// becomes decorative. The message says what the problem is.
@@ -98,7 +98,7 @@ impl SelfWriteCounter {
 
     /// Count one user round for every character who took part in it.
     ///
-    /// ⭐ Takes the *set* rather than one character because a round is the unit
+    /// Takes the *set* rather than one character because a round is the unit
     /// and every participant owes the same round. A character who did not speak
     /// is not advanced: a silent character has not gone silent, they have not
     /// been there.
@@ -130,7 +130,7 @@ impl SelfWriteCounter {
     /// Record that `character` wrote a memory, which answers the question this
     /// counter asks.
     ///
-    /// ⭐ Resets to zero rather than subtracting the threshold. The threshold
+    /// Resets to zero rather than subtracting the threshold. The threshold
     /// crossing schedules a backstop pass, and that pass advances a *different*
     /// watermark; the silence the counter measures has genuinely ended, so
     /// leaving the count at `threshold - 1` would fire again one round later on
@@ -175,7 +175,7 @@ mod tests {
 
     // ---- M2: a write zeroes the count ------------------------------------
 
-    /// ⭐ The rule the Owner stated: every write clears the count.
+    /// The rule the Owner stated: every write clears the count.
     #[test]
     fn a_write_resets_the_count_to_zero_not_to_just_under_the_threshold() {
         let mut c = SelfWriteCounter::new();
@@ -195,7 +195,7 @@ mod tests {
         assert!(!c.is_due(&painter));
     }
 
-    /// ⭐ And the consequence that makes "zero" the right answer rather than
+    /// And the consequence that makes "zero" the right answer rather than
     /// "threshold minus one": a character that writes and then says nothing for
     /// another full fifty rounds is due again. Stopping at `threshold - 1`
     /// would fire the very next round, which is the same backstop twice.
@@ -217,7 +217,7 @@ mod tests {
 
     // ---- per character ---------------------------------------------------
 
-    /// ⭐ Why the counter is per character rather than global. In a four-
+    /// Why the counter is per character rather than global. In a four-
     /// character scene a global count is reset by *anybody* writing, so a
     /// character who has gone quiet is rescued by a neighbour's memory — and
     /// the one who needed the backstop is the one nobody checks.
@@ -280,7 +280,7 @@ mod tests {
         assert!(c.is_due(&painter));
     }
 
-    /// ⛔ A zero threshold is the main path this backstop was moved out of the
+    /// A zero threshold is the main path this backstop was moved out of the
     /// way for, so it is refused rather than quietly replaced with a default.
     #[test]
     #[should_panic(expected = "must be positive")]

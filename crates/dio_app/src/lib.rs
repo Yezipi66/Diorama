@@ -447,7 +447,7 @@ pub fn dispatch(args: &[String]) -> Result<String, AppError> {
         Some("judge") => run_judge(&JudgeArgs::parse(&args[1..])?),
         Some("remember") => memory::run_remember(&RememberArgs::parse(&args[1..])?),
         Some("recall") => memory::run_recall(&RecallArgs::parse(&args[1..])?),
-        // ⭐ feat/worldview: the plan's fallback for a conversation that stopped
+        // feat/worldview: the plan's fallback for a conversation that stopped
         // behaving as if this world exists. Not a viewer — the world is a
         // document the author wrote and has in the file they typed it into.
         Some("lore") => lore::run_lore(&lore::LoreArgs::parse(&args[1..])?),

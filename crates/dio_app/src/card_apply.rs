@@ -685,7 +685,7 @@ fn rebase_after_revision<S: CardChangeStore + ?Sized>(
         // Every changed field, whether or not it has a state copy. See
         // `commit_card_change`'s note on `core.core_identity`.
         //
-        // ⭐ The row is **deleted**, not written as zero. `DivergenceCounter`
+        // The row is **deleted**, not written as zero. `DivergenceCounter`
         // drops a cleared field from its entries and `persist` only writes live
         // entries, so re-persisting a cleared counter would leave the old number
         // on disk untouched and the streak would resume at its old value on the
@@ -761,7 +761,7 @@ pub struct ManualEdit {
 
 /// The reason a manual edit records on the revision.
 ///
-/// ⭐ Bilingual-ready. Fixed rather than supplied by the caller because there is
+/// Bilingual-ready. Fixed rather than supplied by the caller because there is
 /// exactly one thing a hand edit is: a hand edit. A caller-supplied reason
 /// would let an "operator action" masquerade as something the runtime decided,
 /// which is the one distinction the audit surface exists to preserve.
@@ -769,7 +769,7 @@ const MANUAL_EDIT_REASON: &str = "用户在前端手动编辑。 (edited by hand
 
 /// A turn id marking a hand edit as coming from a person.
 ///
-/// ⭐ Bilingual-ready. Deliberately *not* a turn id: a person typing into a form
+/// Bilingual-ready. Deliberately *not* a turn id: a person typing into a form
 /// rests on no dialogue, and inventing a plausible turn would put a fabricated
 /// citation into the evidence column of an audit trail. A namespaced marker
 /// says "this came from a human" and is obviously not something the chat loop

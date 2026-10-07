@@ -270,7 +270,7 @@ impl MultiCharDirector {
         known: &[(CharacterId, String)],
         rng: &mut impl rand::Rng,
     ) -> Option<CharacterId> {
-        // ⭐ @mention always takes precedence, but only when it names someone we
+        // @mention always takes precedence, but only when it names someone we
         // can identify. An unresolvable name is not a character, so the round
         // below handles the turn exactly as it would without the @.
         if let Some(id) = mentions
@@ -375,7 +375,7 @@ impl Clone for MultiCharDirector {
 
 #[cfg(test)]
 mod tests {
-    /// ⭐ These four tests set and remove the same two process-global variables.
+    /// These four tests set and remove the same two process-global variables.
     ///
     /// The test harness runs them on separate threads, and the environment is
     /// shared by the whole process, so `decay_factor_from_env_var` could read a

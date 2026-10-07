@@ -299,7 +299,7 @@ impl CardLibrary {
 
     /// Every `(id, card)` in the library, ordered by id.
     ///
-    /// ⭐ `iter` hands back cards without their ids, which is fine when the
+    /// `iter` hands back cards without their ids, which is fine when the
     /// caller already knows who it asked for and wrong when the caller is
     /// building a lookup from the whole cast. The id is the key, not a detail
     /// of the card, so a sweep needs it and `iter` cannot supply it.
@@ -594,7 +594,7 @@ impl IdNamespace {
 
 /// Issue the next id for `dir`, spelled in `namespace`.
 ///
-/// ⭐ Everything the doc above says about crashes and about counters that have
+/// Everything the doc above says about crashes and about counters that have
 /// fallen behind applies here unchanged, because there is only the one counter.
 /// The watermark check below is correct for a persona card without being aware
 /// that personas exist: it compares sequence numbers, which is the thing both
@@ -684,7 +684,7 @@ pub fn create_card_in(
             core_principles: Vec::new(),
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
-            // ⭐ Not guessed. A generated card that inferred this from the name
+            // Not guessed. A generated card that inferred this from the name
             // would then have the system address its own invention with a
             // pronoun nobody chose, and `create_card` has no way to ask.
             gender: dio_core::character_card::Gender::Unspecified,

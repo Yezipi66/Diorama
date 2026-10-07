@@ -15,7 +15,7 @@
 //! So one marker serves all three, and the two commands differ only in what
 //! they put in front of it.
 //!
-//! ⛔ Not `retry the last turn`, and not `edit turn N`. Both would reach back
+//! Not `retry the last turn`, and not `edit turn N`. Both would reach back
 //! past a reply that already landed, and the sentence a user wants to change is
 //! rarely the one they typed most recently — it is the one nothing answered.
 
@@ -24,7 +24,7 @@ use dio_core::transcript::{TranscriptResult, TranscriptStore, TurnId};
 
 /// Record `turn_id` as the line nothing has answered yet.
 ///
-/// ⭐ Replacing whatever was there before is deliberate. A user who typed a
+/// Replacing whatever was there before is deliberate. A user who typed a
 /// second line after a failure is now looking at the second one; if they then
 /// want to edit, they mean that one, not the one before it.
 pub fn mark(
@@ -37,7 +37,7 @@ pub fn mark(
 
 /// The line nothing answered, if there is one.
 ///
-/// ⭐ `None` rather than an error when there is nothing to act on: a user who
+/// `None` rather than an error when there is nothing to act on: a user who
 /// types `/edit` when nothing failed is not hitting a fault, they are using the
 /// command early.
 pub fn current(repo: &impl TranscriptStore, session: &SessionId) -> Option<TurnId> {
@@ -46,7 +46,7 @@ pub fn current(repo: &impl TranscriptStore, session: &SessionId) -> Option<TurnI
 
 /// Forget the marker.
 ///
-/// ⭐ Called on the answer path, not only on a command. A marker that outlived
+/// Called on the answer path, not only on a command. A marker that outlived
 /// the reply it was waiting for would let `/edit` supersede a line the
 /// conversation had already answered, and the window would then drop a line
 /// somebody did answer.

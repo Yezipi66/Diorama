@@ -245,7 +245,7 @@ impl From<cards::CardLoadError> for CharError {
 
 /// A card as it travels: the schema, minus the id.
 ///
-/// ⭐ `character_id` is absent by construction rather than nulled out. A
+/// `character_id` is absent by construction rather than nulled out. A
 /// `#[serde(skip_serializing)]` field would still have to be *filled in* on the
 /// way back, and a field that can be present-but-ignored is a field somebody
 /// will eventually read. Making the type unable to hold one means the import
@@ -264,7 +264,7 @@ pub struct PortableCard {
     pub schema_version: String,
     /// Who they are.
     ///
-    /// ⭐ Defaults rather than being required, so that a package with no `core`
+    /// Defaults rather than being required, so that a package with no `core`
     /// at all arrives at the *name* check and is refused as a nameless
     /// character. Without this, serde would fail first with "missing field
     /// `core`", and the one rule that matters — a card must have a name — would
@@ -307,7 +307,7 @@ pub struct PortableCore {
     /// Long-term goal tendencies.
     #[serde(default)]
     pub long_term_goals: Vec<String>,
-    /// ⭐ Carried, not dropped.
+    /// Carried, not dropped.
     ///
     /// This struct is a reduced copy of [`CharacterCore`] for callers that
     /// should not hold a whole card. Gender is small and the system writes one
@@ -367,7 +367,7 @@ impl PortableCard {
                 core_principles: self.core.core_principles,
                 role_anchors: self.core.role_anchors,
                 long_term_goals: self.core.long_term_goals,
-                // ⭐ Moved, not defaulted: this is the same character on the
+                // Moved, not defaulted: this is the same character on the
                 // other side of an exchange, and dropping the field here would
                 // silently reset them to neutral.
                 gender: self.core.gender,
@@ -386,7 +386,7 @@ impl PortableCard {
 
 /// One revision as it travels.
 ///
-/// ⭐ `diff` and `content_hash` are absent and neither is missed. Both are
+/// `diff` and `content_hash` are absent and neither is missed. Both are
 /// statements *about* a pair of cards, and the store derives them on the way in
 /// from the two cards it actually holds — the same reasoning
 /// `crates/dio_store/src/sqlite/card_revisions.rs` gives for recomputing rather
@@ -453,7 +453,7 @@ struct HistoryDocument {
 
 /// Whether an entry name stays inside the package.
 ///
-/// ⭐ Checked on **every** entry, not on the ones we expect. The check exists
+/// Checked on **every** entry, not on the ones we expect. The check exists
 /// because the reader is a reader of a foreign file, and a zip reader resolves
 /// `by_name` against a table, not against a directory — so a traversal name is
 /// only dangerous at the moment somebody starts honouring it. Refusing the whole
@@ -525,7 +525,7 @@ pub fn export_char(
     // `load_card_revisions` returned it in is the one guaranteed to be that line.
     let baseline = revisions.last().map_or(0, |r| r.version);
 
-    // ⭐ `card.json` carries the card **as of the baseline**, which is the head —
+    // `card.json` carries the card **as of the baseline**, which is the head —
     // and the head is not the authored file once anybody has edited the card.
     // Reading the file here would ship a package whose headline card is a
     // version the recipient cannot see anywhere in the chain, and a reader that
@@ -562,7 +562,7 @@ pub fn export_char(
     if let Some(reference) = card.extensions.profile_image_ref.as_deref() {
         assets += copy_asset(&mut zip, PORTRAIT_ENTRY, cards_dir, reference, options)?;
     }
-    // ⭐ Read independently of the portrait. An avatar is something the author
+    // Read independently of the portrait. An avatar is something the author
     // framed out of a picture, not something derivable from one: writing the
     // portrait's bytes under both names would ship a full-body image wearing an
     // avatar's label, and a round trip would lose the crop for good.
@@ -876,7 +876,7 @@ pub fn import_char(
         cause: e.to_string(),
     })?;
 
-    // ⭐ Land the package's images in the cards directory. The exporter wrote
+    // Land the package's images in the cards directory. The exporter wrote
     // them because the card's profile_image_ref / avatar_ref pointed at them;
     // the importer must put them back, or the pictures arrive and are lost.
     // Each name is checked with entry_is_safe before a byte is written — the

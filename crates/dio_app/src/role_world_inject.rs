@@ -31,7 +31,7 @@ use dio_lorebook::roleworld::{RoleWorldError, RoleWorldStore};
 
 /// The text of a character's current reading, or `None` when they have none.
 ///
-/// ⭐ Blank is reported as `None`, and a read failure as `None` too — but they
+/// Blank is reported as `None`, and a read failure as `None` too — but they
 /// are not the same and only the second is worth a line on the terminal. A blank
 /// cannot be written through the store (see `role_worlds`), so reaching one here
 /// means a row predates that rule or arrived by a path the writer did not see;
@@ -54,7 +54,7 @@ pub fn current_reading(
             let text = reading.content;
             (!text.trim().is_empty()).then_some(text)
         }
-        // ⚠ No reading is the ordinary case and says nothing. A failure says the
+        // No reading is the ordinary case and says nothing. A failure says the
         // store is broken, which is worth one line — printed here rather than
         // returned so a caller cannot silently drop it, and matching how
         // `chat.rs` already reports a degraded retrieval backend.
@@ -68,7 +68,7 @@ pub fn current_reading(
 
 /// A store failure rendered for a user-facing line.
 ///
-/// ⭐ Bilingual-ready. Without this, a character quietly stops holding an
+/// Bilingual-ready. Without this, a character quietly stops holding an
 /// opinion and nothing says why.
 #[must_use]
 pub fn explain(err: &RoleWorldError) -> String {

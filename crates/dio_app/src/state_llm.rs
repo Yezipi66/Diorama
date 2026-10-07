@@ -119,7 +119,7 @@ pub enum StateTrigger {
     },
 }
 
-/// Signal from MCP/harness 在场感知 system.
+/// Signal from MCP/harness presence-awareness system.
 #[derive(Debug, Clone)]
 pub enum HarnessSignal {
     /// One character physically acted on another.
@@ -191,7 +191,7 @@ pub trait StateLlm: Send + Sync {
         self.evaluate_state(observer, characters, visible_turns)
     }
 
-    /// ⭐ feat/llm-tools Phase 6: evaluate with a chat-LLM proposal attached.
+    /// feat/llm-tools Phase 6: evaluate with a chat-LLM proposal attached.
     ///
     /// The chat LLM may propose a state change through its tool; the state LLM
     /// — the god's-eye judge — scans the transcript for evidence and only
@@ -229,7 +229,7 @@ pub trait StateLlm: Send + Sync {
     /// Confirm or reject a proposed state change (two-phase commit).
     fn confirm_state_change(&self, change: &StateChange) -> Result<bool, StateError>;
 
-    /// ⭐ debt-2 phase 7: evaluate one divergence interval's effect on a
+    /// debt-2 phase 7: evaluate one divergence interval's effect on a
     /// character's own long-term model.
     ///
     /// Reached only from a persisted `JobKind::StateLongTerm` job, which only
@@ -307,7 +307,7 @@ pub fn apply_own_health_change(
     health: HealthStatus,
     reason: &str,
 ) -> Result<bool, String> {
-    // ⚠ Compare against the *stored* spelling, not `Display`: the row holds
+    // Compare against the *stored* spelling, not `Display`: the row holds
     // "Injured", Display gives "受伤". The old Display comparison never
     // matched, so this dedup silently appended a duplicate history line on
     // every pass — the exact thing it was written to prevent.
@@ -374,7 +374,7 @@ pub fn apply_state_changes(
         };
 
         if !should_apply {
-            // ⭐ Duplicate → ignore
+            // Duplicate → ignore
             continue;
         }
         let _ = desc;
@@ -450,7 +450,7 @@ pub fn apply_state_changes(
                 eprintln!("card mutation deferred: not yet implemented");
             }
             StateChange::SceneEvent { .. } => {
-                // ⭐ SceneEvent 不写入 DB，也不计入 applied
+                // SceneEvent is not written to the DB, nor counted as applied
             }
         }
     }
@@ -531,7 +531,7 @@ impl StateEvalWorker {
 
 impl Drop for StateEvalWorker {
     fn drop(&mut self) {
-        // ⭐ Dropping the sender closes the channel: the worker's `recv()`
+        // Dropping the sender closes the channel: the worker's `recv()`
         // returns Err and the thread exits on its own. Joining WITHOUT this
         // deadlocks forever — `recv()` blocks with no sender left alive
         // (this is what hung the lib test suite).
@@ -551,7 +551,7 @@ pub fn extract_state_triggers(text: &str) -> Vec<StateTrigger> {
     let lower = text.to_lowercase();
 
     // Health-related keywords
-    // ⭐ 轻量触发器：只回答"有没有发生状态变更"，具体伤多重由 State LLM 判断
+    // Lightweight trigger: only answers "did a state change occur"; the State LLM judges severity
     let health_keywords = ["受伤", "死亡", "昏迷", "睡眠", "治愈", "中毒"];
 
     for kw in &health_keywords {

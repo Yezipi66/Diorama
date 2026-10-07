@@ -15,7 +15,7 @@
 //! {"tool": "recall_memories", "args": {"query": "那把刀"}}
 //! ```
 //!
-//! ⭐ Deliberately **not** the OpenAI `tool_calls` API. Our backends are
+//! Deliberately **not** the OpenAI `tool_calls` API. Our backends are
 //! provider-neutral on purpose ([`dio_llm::ChatRole`] carries only the three
 //! roles every provider agrees on), and a provider-native tool API would put
 //! the protocol inside the transport where a stub or a mock server cannot
@@ -536,7 +536,7 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
             // or a tool we do not have. Keep it verbatim.
             out.extend(lines[start..end].iter().map(|l| (*l).to_string()));
         } else if start + 1 == end {
-            // ⭐ The whole block sat on one line, so the line is not the block.
+            // The whole block sat on one line, so the line is not the block.
             //
             // Models do not reserve a line for the call any more than they
             // reserve one for the JSON — a model that narrates and calls in one
@@ -631,7 +631,7 @@ fn is_protocol_close(line: &str) -> bool {
 
 /// Render the tools section that gets appended to a prompt.
 ///
-/// ⭐ Bilingual-ready: the section is Chinese today; the wording is kept in
+/// Bilingual-ready: the section is Chinese today; the wording is kept in
 /// one function so a future i18n layer has a single place to swap.
 pub fn render_tools_section(specs: &[ToolSpec]) -> String {
     let mut out = String::from(

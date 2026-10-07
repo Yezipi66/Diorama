@@ -2,7 +2,7 @@
 //!
 //! The gate in `dio_llm::extract` can prove a proposed memory is *storable* —
 //! that it parses, names somebody who was present, and cites turns that exist.
-//! ⚠ It cannot prove the memory is *true*, or that it was worth writing down. A
+//! It cannot prove the memory is *true*, or that it was worth writing down. A
 //! body describing a conversation that never happened passes every check in the
 //! file, because every check is about the shape of the body and none of them is
 //! about the world.
@@ -14,7 +14,7 @@
 //! exists to make the losing visible: it writes down exactly what the model was
 //! shown and exactly what it sent back, in a form a person can read.
 //!
-//! ⭐ It is an **instrument, not a log**. A log is for a program that has to keep
+//! It is an **instrument, not a log**. A log is for a program that has to keep
 //! running; this is for a human comparing five failure modes against a real
 //! transcript — a memory that should have been written and was not, a memory of
 //! nothing, the same memory written twice, one fact split into fragments, and a
@@ -23,7 +23,7 @@
 //!
 //! # What it never writes
 //!
-//! ⛔ Prompt body and reply only. **No request headers, no endpoint URL, no API
+//! Prompt body and reply only. **No request headers, no endpoint URL, no API
 //! key, no configuration.** A dump is a file a person is expected to read,
 //! attach to a message, and paste into a report; the moment it can carry a
 //! credential it becomes a file that leaks one. The type below is given no way
@@ -38,7 +38,7 @@
 //! return type for the benefit of a debugging aid — every implementation of a
 //! trait paying, permanently, for one caller's instrument.
 //!
-//! ⚠ The cost of rebuilding is that this is the prompt the request *would*
+//! The cost of rebuilding is that this is the prompt the request *would*
 //! produce, not a transcript of bytes observed on a socket. They are the same
 //! text because they come from the same function; if that ever stops being true
 //! this file will be quietly wrong, which is why the rebuild happens through the
@@ -78,7 +78,7 @@ impl Dump {
     /// Append one pass.
     ///
     /// `outcome` is the reply, or the failure message when the model declined.
-    /// ⭐ A failure is written too, and with the prompt attached: "what did we
+    /// A failure is written too, and with the prompt attached: "what did we
     /// send that it refused" is the first question anybody asks, and a dump that
     /// only records successes cannot answer it.
     pub fn write(
@@ -163,7 +163,7 @@ impl Dump {
 /// Wraps a [`Dump`] as an [`Observer`] so background extraction can record
 /// what it asked and what it got back.
 ///
-/// ⭐ `Dump` is `Clone` — moved into the background thread, no references.
+/// `Dump` is `Clone` — moved into the background thread, no references.
 #[derive(Debug)]
 pub struct DumpObserver {
     dump: Option<Dump>,
