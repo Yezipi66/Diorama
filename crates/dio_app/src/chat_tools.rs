@@ -615,11 +615,11 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
         ),
         ToolSpec::no_params(
             "get_own_card",
-            "读取你自己的角色卡（长期核心、性格、原则、关系基线；只有你自己能读）",
+            "读取你自己的角色卡（长期核心、性格、原则、关系基线；只有你自己能读。优先用 get_own_state 读当前状态，只在需要确认长期设定时才用此工具）",
         ),
         ToolSpec::with_params(
             "get_own_state",
-            "读取你自己的当前状态（健康、位置、你的内在定位、你自己的关系与情绪）",
+            "读取你自己的当前状态（健康、位置、你的内在定位、你自己的关系与情绪）。这是你了解自己的首选方式",
             vec![ParamSpec {
                 name: "target_id",
                 description: "可选；若填写必须是你自己的角色 ID".into(),

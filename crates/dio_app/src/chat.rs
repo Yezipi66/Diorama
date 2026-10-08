@@ -2967,6 +2967,14 @@ where
                 ),
             ));
 
+            //  Guide the character to prefer get_own_state over get_own_card.
+            let state_guidance = if user_turns_so_far > 5 {
+                "\n\n注意：你的角色卡不会自动出现在提示里。用 get_own_state 读当前状态，用 get_own_card 读长期设定。\n"
+            } else {
+                "\n\n注意：你的角色卡已注入提示，不需要调用 get_own_card。用 get_own_state 读当前状态。\n"
+            };
+            let tools_section = tools_section.map(|s| format!("{}{}", s, state_guidance));
+
             //  Self-owned state actions. The chat LLM may change its own
             // health; `set_own_state` returns a validated internal marker
             // rather than touching the kernel, so `ChatToolContext` stays
