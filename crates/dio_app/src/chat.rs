@@ -2645,7 +2645,7 @@ where
                     .turns
                     .iter()
                     .map(|turn| match &turn.speaker {
-                        TurnSpeaker::User => turn.clone(),
+                        TurnSpeaker::User { .. } => turn.clone(),
                         TurnSpeaker::Character { id } => {
                             let sp = kernel.character_positions().get(id).cloned();
                             let op = kernel.position(&target_character).ok();

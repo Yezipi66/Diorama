@@ -113,14 +113,23 @@ pub struct ChatMessage {
     pub role: ChatRole,
     /// The text, verbatim from the rendered segments it came from.
     pub content: String,
+    /// Who actually spoke this message, when the render carried that fact.
+    ///
+    /// `None` means the segment had no speaker — framing, world canon, or a
+    /// user input the Composer did not attribute. The role is still correct
+    /// (derived from the label), but the *speaker* is unknown, and a backend
+    /// that wants to distinguish "the human" from "a character" needs to know
+    /// the difference.
+    pub speaker: Option<TurnSpeaker>,
 }
 
 impl ChatMessage {
-    /// A message with the given role and content.
-    pub fn new(role: ChatRole, content: impl Into<String>) -> Self {
+    /// A message with the given role, content, and speaker.
+    pub fn new(role: ChatRole, content: impl Into<String>, speaker: Option<TurnSpeaker>) -> Self {
         Self {
             role,
             content: content.into(),
+            speaker,
         }
     }
 }
@@ -135,7 +144,7 @@ pub fn role_for(segment: &RenderedSegment) -> ChatRole {
     match &segment.speaker {
         // Attribution carried beside the text wins over anything the label says:
         // it is the only field that records who actually spoke.
-        Some(TurnSpeaker::User) => ChatRole::User,
+        Some(TurnSpeaker::User { .. }) => ChatRole::User,
         Some(TurnSpeaker::Character { .. }) => ChatRole::Assistant,
         None if segment.label == CURRENT_USER_INPUT_LABEL => ChatRole::User,
         None => ChatRole::System,
@@ -166,7 +175,11 @@ pub fn to_messages(input: &RenderedInput) -> Vec<ChatMessage> {
             && matches!(out.last(), Some(last) if last.role == ChatRole::System);
 
         if !extends_previous {
-            out.push(ChatMessage::new(role, segment.text.clone()));
+            out.push(ChatMessage::new(
+                role,
+                segment.text.clone(),
+                segment.speaker.clone(),
+            ));
             continue;
         }
         if let Some(last) = out.last_mut() {
@@ -583,6 +596,10 @@ mod tests {
         CharacterId::new("char_00000001")
     }
 
+    fn a_user() -> CharacterId {
+        CharacterId::new("user_00000001")
+    }
+
     #[test]
     fn framing_segments_merge_into_one_system_message() {
         let input = RenderedInput {
@@ -605,7 +622,7 @@ mod tests {
                 spoken(
                     "conversation.recent_context[0]",
                     "it rained",
-                    TurnSpeaker::User,
+                    TurnSpeaker::User { id: a_user() },
                 ),
                 spoken(
                     "conversation.recent_context[1]",
@@ -626,7 +643,10 @@ mod tests {
             segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
         };
         let messages = to_messages(&input);
-        assert_eq!(messages, vec![ChatMessage::new(ChatRole::User, "hello")]);
+        assert_eq!(
+            messages,
+            vec![ChatMessage::new(ChatRole::User, "hello", None)]
+        );
     }
 
     #[test]
@@ -660,7 +680,11 @@ mod tests {
         let input = RenderedInput {
             segments: vec![
                 seg("system.handshake_protocol", "a"),
-                spoken("conversation.recent_context[0]", "b", TurnSpeaker::User),
+                spoken(
+                    "conversation.recent_context[0]",
+                    "b",
+                    TurnSpeaker::User { id: a_user() },
+                ),
                 seg("generation_policy", "c"),
             ],
         };

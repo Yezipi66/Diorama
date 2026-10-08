@@ -85,10 +85,11 @@ use serde_json::{json, Value};
 
 use super::http::{jitter, parse_retry_after, sanitize};
 use crate::chat::{
-    ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest, ToolCallRequest,
-    ToolDefinition, CURRENT_USER_INPUT_LABEL,
+    ChatMessage, ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest, ChatRole,
+    ToolCallRequest, ToolDefinition, CURRENT_USER_INPUT_LABEL,
 };
 use crate::hub::{backoff_delay, chat_retry_advice, Retry, SecretKey, MAX_ATTEMPTS};
+use dio_core::scope::TurnSpeaker;
 
 /// Whether this backend asks the provider to skip its reasoning trace.
 ///
@@ -277,7 +278,11 @@ impl HttpChatModel {
         let messages: Vec<Value> = request
             .messages()
             .into_iter()
-            .map(|m| json!({ "role": m.role.as_str(), "content": m.content }))
+            .map(|m| {
+                let content =
+                    speaker_prefix(&m).map_or(m.content.clone(), |p| format!("{p}{}", m.content));
+                json!({ "role": m.role.as_str(), "content": content })
+            })
             .collect();
 
         let mut body = json!({
@@ -410,6 +415,22 @@ impl HttpChatModel {
         };
         let request = crate::chat::ChatRequest::new(&rendered);
         Ok(self.call(&request, false).await?.text)
+    }
+}
+
+/// The speaker prefix for a message, if one applies.
+///
+/// Only `User` and `Assistant` messages get a prefix — `System` and `Tool`
+/// messages are never attributed to a speaker. The prefix form is
+/// `{{user:user_00000001}}：` or `{{char:char_00000002}}：`, using the
+/// Chinese colon `：` as separator.
+fn speaker_prefix(m: &ChatMessage) -> Option<String> {
+    match (&m.role, &m.speaker) {
+        (ChatRole::User, Some(TurnSpeaker::User { id })) => Some(format!("{{{{user:{id}}}}}：")),
+        (ChatRole::Assistant, Some(TurnSpeaker::Character { id })) => {
+            Some(format!("{{{{char:{id}}}}}："))
+        }
+        _ => None,
     }
 }
 
@@ -835,6 +856,118 @@ mod tests {
             assert_eq!(got["content"], json!(want.content));
         }
         assert_eq!(sent[1]["role"], json!(ChatRole::User.as_str()));
+    }
+
+    // -----------------------------------------------------------------
+    // Speaker prefixes
+    // -----------------------------------------------------------------
+
+    fn seg_with_speaker(label: &str, text: &str, speaker: Option<TurnSpeaker>) -> RenderedSegment {
+        RenderedSegment {
+            label: label.to_owned(),
+            text: text.to_owned(),
+            speaker,
+        }
+    }
+
+    fn user_id(id: &str) -> TurnSpeaker {
+        TurnSpeaker::User {
+            id: dio_core::session::ids::CharacterId::try_new(id).expect("valid id"),
+        }
+    }
+
+    fn char_id(id: &str) -> TurnSpeaker {
+        TurnSpeaker::Character {
+            id: dio_core::session::ids::CharacterId::try_new(id).expect("valid id"),
+        }
+    }
+
+    #[test]
+    fn a_user_message_with_a_speaker_gets_a_user_prefix() {
+        let input = RenderedInput {
+            segments: vec![seg_with_speaker(
+                CURRENT_USER_INPUT_LABEL,
+                "你好",
+                Some(user_id("user_00000001")),
+            )],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let messages = body["messages"].as_array().expect("array");
+        assert_eq!(
+            messages[0]["content"],
+            json!("{{user:user_00000001}}：你好")
+        );
+    }
+
+    #[test]
+    fn an_assistant_message_with_a_speaker_gets_a_char_prefix() {
+        let input = RenderedInput {
+            segments: vec![seg_with_speaker(
+                "conversation.recent_context",
+                "你好，我是角色。",
+                Some(char_id("char_00000002")),
+            )],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let messages = body["messages"].as_array().expect("array");
+        assert_eq!(
+            messages[0]["content"],
+            json!("{{char:char_00000002}}：你好，我是角色。")
+        );
+    }
+
+    #[test]
+    fn a_system_message_never_gets_a_prefix() {
+        let input = RenderedInput {
+            segments: vec![seg_with_speaker(
+                "system.handshake_protocol",
+                "framing",
+                Some(char_id("char_00000002")),
+            )],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let messages = body["messages"].as_array().expect("array");
+        assert_eq!(messages[0]["content"], json!("framing"));
+    }
+
+    #[test]
+    fn a_message_without_a_speaker_gets_no_prefix() {
+        let input = RenderedInput {
+            segments: vec![seg_with_speaker(CURRENT_USER_INPUT_LABEL, "你好", None)],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let messages = body["messages"].as_array().expect("array");
+        assert_eq!(messages[0]["content"], json!("你好"));
+    }
+
+    #[test]
+    fn a_user_message_with_a_character_speaker_gets_no_prefix() {
+        // A User role with a Character speaker is a mismatch — no prefix.
+        let input = RenderedInput {
+            segments: vec![seg_with_speaker(
+                CURRENT_USER_INPUT_LABEL,
+                "你好",
+                Some(char_id("char_00000002")),
+            )],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let messages = body["messages"].as_array().expect("array");
+        assert_eq!(messages[0]["content"], json!("你好"));
+    }
+
+    #[test]
+    fn an_assistant_message_with_a_user_speaker_gets_no_prefix() {
+        // An Assistant role with a User speaker is a mismatch — no prefix.
+        let input = RenderedInput {
+            segments: vec![seg_with_speaker(
+                "conversation.recent_context",
+                "你好",
+                Some(user_id("user_00000001")),
+            )],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let messages = body["messages"].as_array().expect("array");
+        assert_eq!(messages[0]["content"], json!("你好"));
     }
 
     // -----------------------------------------------------------------

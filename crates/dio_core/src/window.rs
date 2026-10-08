@@ -394,7 +394,12 @@ mod tests {
     fn kept_turns_are_verbatim_and_keep_their_attribution() {
         let kept = ConversationWindow::new(2).apply(&history(2));
 
-        assert_eq!(kept.turns[0].speaker, TurnSpeaker::User);
+        assert_eq!(
+            kept.turns[0].speaker,
+            TurnSpeaker::User {
+                id: CharacterId::new("user_00000001"),
+            }
+        );
         assert_eq!(
             kept.turns[1].speaker,
             TurnSpeaker::Character {
