@@ -577,4 +577,67 @@ mod tests {
             "Should allow character response after user input"
         );
     }
+
+    #[test]
+    fn mention_bypasses_health_filter() {
+        // A character NOT in the rotation (e.g., dead/unconscious) can still
+        // be @-mentioned. The mention path uses `known` (all characters) not
+        // the filtered `characters` Vec, so health never blocks the response.
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        let known = vec![
+            (cid("char_00000001"), "药师".to_string()),
+            (cid("char_00000002"), "渔翁".to_string()),
+        ];
+        // 渔翁 is NOT in the rotation (simulating dead/absent), but known
+        // contains them, so @mention can still resolve.
+        let mentions = crate::director::parse_mentions("@渔翁 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000002");
+    }
+
+    #[test]
+    fn mention_bypasses_scene_filter() {
+        // A character in a different scene can still be @-mentioned. The
+        // mention resolution is purely by name/id, not by location.
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        d.set_position(
+            cid("char_00000001"),
+            CharacterPosition::new("realm", "zone", "scene_a"),
+        );
+        let known = vec![
+            (cid("char_00000001"), "药师".to_string()),
+            (cid("char_00000002"), "渔翁".to_string()),
+        ];
+        // 渔翁 is in scene_b (different scene), but @mention still resolves.
+        let mentions = crate::director::parse_mentions("@渔翁 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000002");
+    }
+
+    #[test]
+    fn mention_resolves_case_insensitive() {
+        // resolve_mention uses eq_ignore_ascii_case for name matching.
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        let known = vec![
+            (cid("char_00000001"), "Pharmacist".to_string()),
+            (cid("char_00000002"), "Fisher".to_string()),
+        ];
+        let mentions = crate::director::parse_mentions("@fisher 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000002");
+    }
+
+    #[test]
+    fn mention_by_char_id_always_resolves() {
+        // @char_XXXX always resolves to that id, regardless of health or scene.
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        let known = vec![(cid("char_00000001"), "药师".to_string())];
+        let mentions = crate::director::parse_mentions("@char_00000001 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000001");
+    }
 }
