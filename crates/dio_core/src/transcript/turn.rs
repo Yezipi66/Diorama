@@ -245,7 +245,9 @@ impl TurnRecord {
     pub fn to_conversation_turn(&self) -> ConversationTurn {
         ConversationTurn {
             speaker: if self.speaker.is_user() {
-                TurnSpeaker::User
+                TurnSpeaker::User {
+                    id: self.speaker.clone(),
+                }
             } else {
                 TurnSpeaker::Character {
                     id: self.speaker.clone(),
@@ -368,7 +370,7 @@ mod tests {
         assert_eq!(
             record(user(), "你好").to_conversation_turn(),
             ConversationTurn {
-                speaker: TurnSpeaker::User,
+                speaker: TurnSpeaker::User { id: user() },
                 text: "你好".into(),
             }
         );

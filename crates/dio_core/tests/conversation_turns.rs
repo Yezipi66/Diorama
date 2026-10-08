@@ -106,7 +106,12 @@ fn speakers_survive_into_rendered_segments() {
 
     assert_eq!(
         speakers,
-        vec![Some(TurnSpeaker::User), Some(character("char_00000001"))],
+        vec![
+            Some(TurnSpeaker::User {
+                id: CharacterId::new("user_00000001"),
+            }),
+            Some(character("char_00000001")),
+        ],
         "a multi-character scene must stay attributable end to end"
     );
 }
@@ -163,7 +168,14 @@ fn a_long_history_never_collides_with_the_next_slot() {
     with_turns(
         &mut ri,
         (0..64)
-            .map(|i| turn(TurnSpeaker::User, &format!("turn {i}")))
+            .map(|i| {
+                turn(
+                    TurnSpeaker::User {
+                        id: CharacterId::new("user_00000001"),
+                    },
+                    &format!("turn {i}"),
+                )
+            })
             .collect(),
     );
     let nodes = ordered(&ri).expect("no conflict");
@@ -189,7 +201,12 @@ fn a_conflicting_annotation_is_reported_against_the_offending_turn() {
     {
         let conv = ri.conversation.as_mut().expect("conversation scope");
         conv.recent_context = Some(Annotated::new(
-            vec![turn(TurnSpeaker::User, "hi")],
+            vec![turn(
+                TurnSpeaker::User {
+                    id: CharacterId::new("user_00000001"),
+                },
+                "hi",
+            )],
             Priority::HeadP0,
             Compressibility::Forbidden,
         ));
@@ -212,7 +229,12 @@ fn history_survives_a_json_round_trip() {
     with_turns(
         &mut ri,
         vec![
-            turn(TurnSpeaker::User, "it rained"),
+            turn(
+                TurnSpeaker::User {
+                    id: CharacterId::new("user_00000001"),
+                },
+                "it rained",
+            ),
             turn(character("char_00000001"), "tch."),
         ],
     );
@@ -222,6 +244,6 @@ fn history_survives_a_json_round_trip() {
     assert_eq!(ri, back);
 
     // The tagged form is what a stored transcript will look like on disk.
-    assert!(json.contains(r#""kind":"user""#));
+    assert!(json.contains(r#""kind":"user","id":"user_00000001""#));
     assert!(json.contains(r#""kind":"character","id":"char_00000001""#));
 }

@@ -816,8 +816,12 @@ pub struct CharacterScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TurnSpeaker {
-    /// The human.
-    User,
+    /// The human, identified so the user's own id survives the trip into
+    /// `ConversationTurn` and can be matched back to a session participant.
+    User {
+        /// The user's id.
+        id: CharacterId,
+    },
     /// A character, identified so multi-character history stays attributable.
     Character {
         /// The speaking character's id.

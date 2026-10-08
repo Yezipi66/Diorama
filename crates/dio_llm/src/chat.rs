@@ -135,7 +135,7 @@ pub fn role_for(segment: &RenderedSegment) -> ChatRole {
     match &segment.speaker {
         // Attribution carried beside the text wins over anything the label says:
         // it is the only field that records who actually spoke.
-        Some(TurnSpeaker::User) => ChatRole::User,
+        Some(TurnSpeaker::User { .. }) => ChatRole::User,
         Some(TurnSpeaker::Character { .. }) => ChatRole::Assistant,
         None if segment.label == CURRENT_USER_INPUT_LABEL => ChatRole::User,
         None => ChatRole::System,
@@ -583,6 +583,10 @@ mod tests {
         CharacterId::new("char_00000001")
     }
 
+    fn a_user() -> CharacterId {
+        CharacterId::new("user_00000001")
+    }
+
     #[test]
     fn framing_segments_merge_into_one_system_message() {
         let input = RenderedInput {
@@ -605,7 +609,7 @@ mod tests {
                 spoken(
                     "conversation.recent_context[0]",
                     "it rained",
-                    TurnSpeaker::User,
+                    TurnSpeaker::User { id: a_user() },
                 ),
                 spoken(
                     "conversation.recent_context[1]",
@@ -660,7 +664,11 @@ mod tests {
         let input = RenderedInput {
             segments: vec![
                 seg("system.handshake_protocol", "a"),
-                spoken("conversation.recent_context[0]", "b", TurnSpeaker::User),
+                spoken(
+                    "conversation.recent_context[0]",
+                    "b",
+                    TurnSpeaker::User { id: a_user() },
+                ),
                 seg("generation_policy", "c"),
             ],
         };

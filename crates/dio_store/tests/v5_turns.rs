@@ -256,7 +256,9 @@ fn a_stored_turn_renders_into_the_prompt_shape_that_had_no_producer() {
         rendered,
         vec![
             ConversationTurn {
-                speaker: TurnSpeaker::User,
+                speaker: TurnSpeaker::User {
+                    id: CharacterId::new("user_00000001"),
+                },
                 text: "你还好吗".to_string(),
             },
             ConversationTurn {

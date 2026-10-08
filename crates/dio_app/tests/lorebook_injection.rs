@@ -22,7 +22,9 @@ use dio_store::SqliteCharacterMemoryRepository;
 fn window_with(n: usize) -> dio_core::window::WindowedHistory {
     let turns = (0..n)
         .map(|i| dio_core::scope::ConversationTurn {
-            speaker: dio_core::scope::TurnSpeaker::User,
+            speaker: dio_core::scope::TurnSpeaker::User {
+                id: dio_core::session::ids::CharacterId::new("user_00000001"),
+            },
             text: format!("第 {} 句", i + 1),
         })
         .collect();
