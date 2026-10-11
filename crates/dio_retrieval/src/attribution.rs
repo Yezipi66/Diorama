@@ -98,3 +98,163 @@ impl From<RetrievalAttribution> for RetrievalAttributionDto {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dio_core::session::{CharacterId, SessionId};
+
+    fn test_scope() -> CharacterMemoryScope {
+        CharacterMemoryScope::new(
+            SessionId::new("test_session"),
+            CharacterId::new("char_00000001"),
+        )
+    }
+
+    fn test_attribution() -> RetrievalAttribution {
+        RetrievalAttribution {
+            memory: MemoryId::new("mem_00000001"),
+            revision: RevisionId::new("rev_00000001"),
+            scope: test_scope(),
+            position: 0,
+            score: LexicalScoreEvidence {
+                inter: 5,
+                q_total: 10,
+            },
+            content_preview: "Test memory content preview".to_string(),
+            source: "lexical".to_string(),
+            was_filtered: false,
+            filter_reason: None,
+        }
+    }
+
+    #[test]
+    fn dto_converts_from_attribution() {
+        let attr = test_attribution();
+        let dto = RetrievalAttributionDto::from(attr);
+
+        assert_eq!(dto.content_preview, "Test memory content preview");
+        assert_eq!(dto.position, 0);
+        assert_eq!(dto.inter, 5);
+        assert_eq!(dto.q_total, 10);
+        assert_eq!(dto.source, "lexical");
+        assert!(!dto.was_filtered);
+        assert!(dto.filter_reason.is_none());
+    }
+
+    #[test]
+    fn dto_similarity_is_none_for_lexical() {
+        let attr = test_attribution();
+        let dto = RetrievalAttributionDto::from(attr);
+
+        assert!(
+            dto.similarity.is_none(),
+            "similarity must be None for lexical retrieval"
+        );
+    }
+
+    #[test]
+    fn dto_serializes_to_json() {
+        let attr = test_attribution();
+        let dto = RetrievalAttributionDto::from(attr);
+
+        let json = serde_json::to_string(&dto).expect("serializes");
+
+        // Verify expected fields are present
+        assert!(json.contains("\"content_preview\":\"Test memory content preview\""));
+        assert!(json.contains("\"position\":0"));
+        assert!(json.contains("\"inter\":5"));
+        assert!(json.contains("\"q_total\":10"));
+        assert!(json.contains("\"source\":\"lexical\""));
+        assert!(json.contains("\"was_filtered\":false"));
+        assert!(json.contains("\"similarity\":null"));
+    }
+
+    #[test]
+    fn dto_does_not_contain_memory_id() {
+        let attr = test_attribution();
+        let dto = RetrievalAttributionDto::from(attr);
+
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(
+            !json.contains("mem_00000001"),
+            "DTO must not leak MemoryId: {json}"
+        );
+    }
+
+    #[test]
+    fn dto_does_not_contain_revision_id() {
+        let attr = test_attribution();
+        let dto = RetrievalAttributionDto::from(attr);
+
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(
+            !json.contains("rev_00000001"),
+            "DTO must not leak RevisionId: {json}"
+        );
+    }
+
+    #[test]
+    fn dto_does_not_contain_source_ref() {
+        let attr = test_attribution();
+        let dto = RetrievalAttributionDto::from(attr);
+
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(
+            !json.contains("SourceRef"),
+            "DTO must not leak SourceRef: {json}"
+        );
+        assert!(
+            !json.contains("source_ref"),
+            "DTO must not leak source_ref: {json}"
+        );
+    }
+
+    #[test]
+    fn dto_with_filter_reason() {
+        let mut attr = test_attribution();
+        attr.was_filtered = true;
+        attr.filter_reason = Some("HeadChanged".to_string());
+
+        let dto = RetrievalAttributionDto::from(attr);
+
+        assert!(dto.was_filtered);
+        assert_eq!(dto.filter_reason.as_deref(), Some("HeadChanged"));
+    }
+
+    #[test]
+    fn dto_with_semantic_source() {
+        let mut attr = test_attribution();
+        attr.source = "semantic".to_string();
+
+        let dto = RetrievalAttributionDto::from(attr);
+
+        assert_eq!(dto.source, "semantic");
+        // Similarity still None for semantic source in basic From impl
+        // (semantic similarity is set by semantic orchestration layer)
+        assert!(dto.similarity.is_none());
+    }
+
+    #[test]
+    fn dto_preserves_content_preview() {
+        let mut attr = test_attribution();
+        attr.content_preview = "A very long content preview that should be preserved as-is in the DTO without any truncation at this layer".to_string();
+
+        let dto = RetrievalAttributionDto::from(attr);
+
+        assert_eq!(
+            dto.content_preview,
+            "A very long content preview that should be preserved as-is in the DTO without any truncation at this layer"
+        );
+    }
+
+    #[test]
+    fn dto_position_converts_u64_to_usize() {
+        let mut attr = test_attribution();
+        attr.position = 42;
+
+        let dto = RetrievalAttributionDto::from(attr);
+
+        assert_eq!(dto.position, 42);
+    }
+}
