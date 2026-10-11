@@ -1275,6 +1275,10 @@ export default function App() {
             onClose={() => {
               window.location.hash = "";
             }}
+            onImportSuccess={() => {
+              // The 1s world-state poll will pick up the new character;
+              // this callback exists so the page can react immediately if needed.
+            }}
           />
         </div>
       )}
