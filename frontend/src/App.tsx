@@ -1033,6 +1033,33 @@ export default function App() {
   const [worldLocation, setWorldLocation] = useState<WorldLocation | null>(null);
   const consumedCount = useRef(0);
 
+  const fetchCharacters = useCallback(async () => {
+    try {
+      const world = await invoke<WorldState>("get_world_state");
+      if (world && world.characters.length > 0) {
+        setCharacters(world.characters.map((c, i) => ({
+          id: rosterId(c.name, i),
+          name: rosterName(c.name),
+          active: true,
+          health: c.health,
+          location: c.location,
+        })));
+        const firstChar = world.characters[0];
+        if (firstChar.location && firstChar.location.includes(":")) {
+          const parts = firstChar.location.split(":");
+          if (parts.length >= 4) {
+            setWorldLocation({
+              realm: parts[0],
+              zone: parts[1],
+              scene: parts[2],
+              detail: parts[3],
+            });
+          }
+        }
+      }
+    } catch {}
+  }, []);
+
   // Load settings on mount
   useEffect(() => {
     invoke<AppSettings>("get_settings").then((s) => {
@@ -1048,34 +1075,10 @@ export default function App() {
         const statuses = await invoke<LLMStatus[]>("get_llm_status");
         if (statuses) setLlms(statuses);
       } catch {}
-      try {
-        const world = await invoke<WorldState>("get_world_state");
-        if (world && world.characters.length > 0) {
-          setCharacters(world.characters.map((c, i) => ({
-            id: rosterId(c.name, i),
-            name: rosterName(c.name),
-            active: true,
-            health: c.health,
-            location: c.location,
-          })));
-          // Derive world location from first character
-          const firstChar = world.characters[0];
-          if (firstChar.location && firstChar.location.includes(":")) {
-            const parts = firstChar.location.split(":");
-            if (parts.length >= 4) {
-              setWorldLocation({
-                realm: parts[0],
-                zone: parts[1],
-                scene: parts[2],
-                detail: parts[3],
-              });
-            }
-          }
-        }
-      } catch {}
+      fetchCharacters();
     }, 1000);
     return () => clearInterval(interval);
-  }, [chatStarted]);
+  }, [chatStarted, fetchCharacters]);
 
   // Poll CLI output and append new messages
   useEffect(() => {
@@ -1276,8 +1279,7 @@ export default function App() {
               window.location.hash = "";
             }}
             onImportSuccess={() => {
-              // The 1s world-state poll will pick up the new character;
-              // this callback exists so the page can react immediately if needed.
+              fetchCharacters();
             }}
           />
         </div>
