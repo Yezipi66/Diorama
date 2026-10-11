@@ -248,6 +248,7 @@ impl TranscriptStore for InMemoryTranscript {
             // this, and they do it by pointing at the *replacement's* id on the
             // old row.
             superseded_by: String::new(),
+            tool_calls: turn.tool_calls,
         };
         self.by_id.insert(id.clone(), self.turns.len());
         self.turns.push(record);
