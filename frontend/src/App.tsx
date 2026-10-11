@@ -7,6 +7,7 @@ import { useRetrievalAttribution } from "./hooks/useRetrievalAttribution";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import type { ToolCallEvent } from "./types/TauriEvents";
 import { ToolCallPanel } from "./components/ToolCallPanel";
+import { SessionSwitcher } from "./components/SessionSwitcher";
 import { RightSidebar } from "./components/RightSidebar";
 
 // --- Types ---
@@ -180,13 +181,14 @@ function CollapsibleSection({ title, children, defaultOpen = true, className = "
 
 // --- Components ---
 
-function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, chatStarted }: {
+function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, chatStarted, onSwitchSession }: {
   sessionName?: string;
   onNewStory: () => void;
   onOpenSettings: () => void;
   onOpenWorld: () => void;
   onStop: () => void;
   chatStarted: boolean;
+  onSwitchSession: (sessionId: string) => void;
 }) {
   return (
     <header className="flex items-center justify-between px-4 py-2 border-b border-[var(--border)] bg-[var(--bg-card)]">
@@ -199,7 +201,8 @@ function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, 
           </>
         )}
       </div>
-      <div className="flex gap-2">
+      <div className="flex gap-2 items-center">
+        <SessionSwitcher currentSessionId={sessionName} onSwitchSession={onSwitchSession} />
         {chatStarted && (
           <button
             onClick={onStop}
@@ -1188,6 +1191,12 @@ export default function App() {
     }
   };
 
+  const handleSwitchSession = (sessionId: string) => {
+    setSessionName(sessionId);
+    setMessages([]);
+    consumedCount.current = 0;
+  };
+
   return (
     <div className="h-full flex flex-col">
       <TopBar
@@ -1197,6 +1206,7 @@ export default function App() {
         onOpenWorld={() => setShowWorld(true)}
         onStop={handleStopChat}
         chatStarted={chatStarted}
+        onSwitchSession={handleSwitchSession}
       />
       <div className="flex-1 flex overflow-hidden">
         <CharacterList
