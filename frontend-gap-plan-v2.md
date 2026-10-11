@@ -461,30 +461,17 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 - 修复：重复调用 list_sessions → 通过 props 传递 sessions 数据
 - 已知限制：handleSwitchSession 不加载目标会话历史消息（需要后端 switch_session command，后续处理）
 
-#### 任务 4.3：记忆浏览/编辑 UI（2 天）
+#### 任务 4.3：记忆浏览/编辑 UI（2 天）✅
 
-**步骤：**
+**状态：** ✅ 已完成（2026-10-12）
+- 5 个原子化提交：`6344f3e` → `8ded16c` → `a62f21e` → `8319644` → `44051c4`
+- 测试：61 passed（vitest）
+- TypeScript 编译：pass
+- 核实：pass（无问题）
 
-1. **创建 `components/MemoryBrowser.tsx`**：
-   - 记忆列表（虚拟滚动）
-   - 按角色/会话过滤
-   - 记忆详情查看
-
-2. **记忆编辑走 revision 流程**（不直接 UPDATE）：
-   - 编辑 → 创建新 revision
-   - 历史版本可回滚
-   - 与 `VersionChain.tsx` 集成
-
-3. **新增 Tauri command**：
-   ```rust
-   #[tauri::command]
-   async fn get_memories(character_id: String, session_id: Option<String>) -> Result<Vec<MemoryDto>, String>
-   
-   #[tauri::command]
-   async fn update_memory(memory_id: String, content: String, reason: String) -> Result<(), String>
-   ```
-
-**验收：** 用户能浏览/编辑记忆，走 revision 流程。
+**已知限制：**
+- update_memory 的 _reason 参数目前被后端忽略（下划线前缀），前端传 'manual edit' 作为未来扩展占位
+- created_at 字段后端返回 format!('rev{}', revision) 而非真实时间戳
 
 #### 任务 4.4：角色状态修改 UI（1 天）
 
