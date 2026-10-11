@@ -1023,6 +1023,59 @@ fn get_queue_stats(state: tauri::State<'_, AppState>) -> Result<dio_app::bg_jobs
         .map_err(|e| format!("Failed to read queue stats: {e}"))
 }
 
+/// ⭐ Recent background job outcomes, newest first.
+///
+/// Reads the job queue database and returns the most recent jobs across all
+/// kinds, converted to frontend-safe DTOs. An empty list is returned when no
+/// queue file exists yet (no jobs have ever been submitted).
+#[tauri::command]
+fn get_recent_outcomes(
+    state: tauri::State<'_, AppState>,
+    limit: usize,
+) -> Result<Vec<dio_app::bg_jobs::BgJobOutcomeDto>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        return Ok(Vec::new());
+    }
+
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {}", e))?;
+
+    let mut all_jobs = Vec::new();
+    for kind in [
+        dio_bg_queue::JobKind::WriteLlm,
+        dio_bg_queue::JobKind::StateLlm,
+        dio_bg_queue::JobKind::StateLongTerm,
+        dio_bg_queue::JobKind::RoleWorld,
+    ] {
+        let jobs = queue
+            .recent_of(kind, limit)
+            .map_err(|e| format!("Failed to read jobs: {}", e))?;
+        all_jobs.extend(jobs);
+    }
+
+    all_jobs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    all_jobs.truncate(limit);
+
+    Ok(all_jobs.into_iter().map(dio_app::bg_jobs::BgJobOutcomeDto::from).collect())
+}
+
 #[tauri::command]
 fn get_long_term_triggers(
     state: tauri::State<'_, AppState>,
@@ -1884,6 +1937,7 @@ pub fn run() {
             edit_card_field,
             export_character_char,
             import_character_char,
+            get_recent_outcomes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
