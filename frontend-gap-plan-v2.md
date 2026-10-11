@@ -444,34 +444,13 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 **目标：** 让用户能够干预系统行为，补齐核心链路。
 
-#### 任务 4.1：.char 导出导入 UI（2 天，最高优先级）
+#### 任务 4.1：.char 导出导入 UI（2 天，最高优先级）✅
 
-**步骤：**
-
-1. **在 `CharacterCardPage` 添加导出按钮**：
-   ```tsx
-   <Button onClick={() => invoke('export_character_char', { characterId, outPath })}>
-       导出 .char
-   </Button>
-   ```
-
-2. **添加导入按钮**：
-   ```tsx
-   <Button onClick={() => invoke('import_character_char', { path })}>
-       导入 .char
-   </Button>
-   ```
-
-3. **文件对话框**（如无则新增 Tauri command）：
-   ```rust
-   #[tauri::command]
-   async fn save_file_dialog() -> Option<String>
-   
-   #[tauri::command]
-   async fn open_file_dialog() -> Option<String>
-   ```
-
-**验收：** 用户能导出/导入 .char 文件。
+**状态：** ✅ 已完成（2026-10-12）
+- 6 个原子化提交（含 1 个修复）
+- 测试：37 passed（vitest）
+- TypeScript 编译：pass
+- 修复：onImportSuccess 空回调 → 立即刷新角色列表
 
 #### 任务 4.2：会话切换器（2 天）
 
