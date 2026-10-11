@@ -144,6 +144,19 @@ pub struct NewTurn {
     pub tool_calls: Vec<ToolCallMeta>,
 }
 
+/// Event emitted when tool calls are recorded for a turn.
+///
+/// The front-end listens for this to show which tools were called during
+/// each character reply. Carries the turn id so the listener can correlate
+/// the event with the reply it belongs to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallEvent {
+    /// The turn these tool calls belong to.
+    pub turn_id: String,
+    /// The tool calls made during this turn, in order.
+    pub calls: Vec<ToolCallMeta>,
+}
+
 /// Metadata for one tool call made by a model during a turn.
 ///
 /// Captured *before* `strip_tool_lines` removes protocol text from the

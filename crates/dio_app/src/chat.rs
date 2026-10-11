@@ -3597,7 +3597,7 @@ where
                 reply.text.as_str(),
             )
             .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?
-            .with_tool_calls(tool_calls_meta.clone());
+            .with_tool_calls(tool_calls_meta);
             repo.append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
             //  The reply is on disk — the character has actually spoken.
