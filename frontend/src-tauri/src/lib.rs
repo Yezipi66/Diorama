@@ -1953,6 +1953,107 @@ fn list_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<dio_app::sessi
         .map_err(|e| format!("Failed to list sessions: {}", e))
 }
 
+/// ⭐ One Character Memory as the frontend renders it.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemoryDto {
+    pub id: String,
+    pub content: String,
+    pub category: String,
+    pub created_at: String,
+    pub revision: u32,
+}
+
+/// ⭐ Read all memories owned by one character in one session scope.
+///
+/// The store is the running session's store; the session_id parameter
+/// overrides the running session's id when provided. This is the same
+/// scope-isolation rule the runtime enforces: the same character in a
+/// different Session never shares Memory.
+#[tauri::command]
+async fn get_memories(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    session_id: Option<String>,
+) -> Result<Vec<MemoryDto>, String> {
+    use dio_core::memory::repository::CharacterMemoryRepository;
+    use dio_core::memory::scope::CharacterMemoryScope;
+    use dio_core::session::CharacterId;
+    use dio_core::session::SessionId;
+
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+
+    let session = session_id.unwrap_or_else(|| config.session.clone());
+    let scope = CharacterMemoryScope::new(SessionId::new(session), CharacterId::new(character_id));
+
+    let records = repo
+        .memories_for(&scope)
+        .map_err(|e| format!("Failed to read memories: {}", e))?;
+
+    let mut result = Vec::new();
+    for record in records {
+        let revisions = repo
+            .effective_revisions(&record.id)
+            .map_err(|e| format!("Failed to read revisions: {}", e))?;
+        let head = revisions
+            .last()
+            .ok_or_else(|| format!("Memory {} has no head revision", record.id.as_str()))?;
+
+        let category = head
+            .content
+            .categories
+            .as_slice()
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        let revision = head.effective_label.map(|l| l.value()).unwrap_or(1);
+
+        result.push(MemoryDto {
+            id: record.id.as_str().to_string(),
+            content: head.content.body.clone(),
+            category,
+            created_at: format!("rev{}", revision),
+            revision,
+        });
+    }
+
+    Ok(result)
+}
+
+/// ⭐ Append a new revision to a Memory, leaving the old one in place.
+///
+/// An edit is never a direct UPDATE: it creates a new revision through the
+/// same `add_revision` path the runtime uses, so the version chain stays
+/// auditable and the old content remains recoverable.
+#[tauri::command]
+async fn update_memory(
+    state: tauri::State<'_, AppState>,
+    memory_id: String,
+    content: String,
+    _reason: String,
+) -> Result<(), String> {
+    use dio_core::memory::authority::WriteAuthority;
+    use dio_core::memory::content::MemoryContent;
+    use dio_core::memory::ids::MemoryId;
+    use dio_core::memory::repository::CharacterMemoryRepository;
+    use dio_core::memory::revision::NewRevision;
+
+    let mut repo = store_for(&state)?;
+    let id = MemoryId::new(memory_id);
+
+    let new_revision = NewRevision::new(
+        MemoryContent::new(content, 1),
+        WriteAuthority::SlashCommand,
+    );
+
+    repo.add_revision(&id, new_revision)
+        .map_err(|e| format!("Failed to update memory: {}", e))?;
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
@@ -2028,6 +2129,8 @@ pub fn run() {
             get_recent_outcomes,
             get_retrieval_attribution,
             list_sessions,
+            get_memories,
+            update_memory,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
