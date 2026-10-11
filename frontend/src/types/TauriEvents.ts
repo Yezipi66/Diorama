@@ -1,7 +1,7 @@
 import type { ToolCallMeta } from './ToolCallMeta';
 import type { BgJobOutcomeDto } from './BgJobOutcomeDto';
 
-export type { BgJobOutcomeDto };
+export type { BgJobOutcomeDto, ToolCallMeta };
 
 export interface ToolCallEvent {
     turn_id: string;
