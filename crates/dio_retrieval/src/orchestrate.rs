@@ -50,6 +50,11 @@ pub struct B6cTurnOutcome {
     pub retrieval_diagnostics: Vec<RetrievalDiagnostic>,
 }
 
+/// Truncate a string to at most `max_chars` characters (Unicode-safe).
+fn preview(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
 /// Build attribution for the complete, already-sorted matched set.
 ///
 /// `position` is zero-based and derived **only** from the final `Vec` order via
@@ -68,6 +73,10 @@ fn build_attributions(
             scope: m.scope.clone(),
             position,
             score: m.score,
+            content_preview: preview(&m.visible_text, 200),
+            source: "lexical".to_string(),
+            was_filtered: false,
+            filter_reason: None,
         });
     }
     Ok(out)

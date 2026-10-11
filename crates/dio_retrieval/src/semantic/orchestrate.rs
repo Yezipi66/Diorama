@@ -238,6 +238,10 @@ where
             scope: head.scope.clone(),
             position: i as u64,
             score: m.evidence,
+            content_preview: head.visible_text.chars().take(200).collect(),
+            source: "lexical".to_string(),
+            was_filtered: false,
+            filter_reason: None,
         });
         lexical_entries.push(LexicalEntry {
             memory: m.memory.clone(),

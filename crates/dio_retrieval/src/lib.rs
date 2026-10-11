@@ -56,7 +56,7 @@ pub mod eval;
 pub mod mapping;
 pub mod semantic;
 
-pub use attribution::{LexicalScoreEvidence, RetrievalAttribution};
+pub use attribution::{LexicalScoreEvidence, RetrievalAttribution, RetrievalAttributionDto};
 pub use diagnostic::RetrievalDiagnostic;
 pub use error::{B6cError, RetrievalError};
 pub use orchestrate::{

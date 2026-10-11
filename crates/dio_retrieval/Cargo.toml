@@ -32,6 +32,7 @@ unicode-normalization = { workspace = true }
 unicode-general-category = { workspace = true }
 # Stable content/config fingerprinting for the embedding contract (C-2/O-3).
 sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
 
 # --- Runtime-spike dependencies (authorization C-1) ---
 # Optional: compiled ONLY when `semantic-onnx` is enabled, so the default

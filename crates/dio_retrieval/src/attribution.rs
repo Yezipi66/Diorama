@@ -1,5 +1,7 @@
 //! Non-model-visible retrieval attribution and lexical score evidence (§8/§11).
 
+use serde::Serialize;
+
 use dio_core::memory::{CharacterMemoryScope, MemoryId, RevisionId};
 
 /// The minimal evidence behind one lexical containment score (U-1).
@@ -47,4 +49,52 @@ pub struct RetrievalAttribution {
     pub position: u64,
     /// The lexical containment evidence (coverage only).
     pub score: LexicalScoreEvidence,
+    /// Preview of the memory content (first 200 chars of visible_text).
+    pub content_preview: String,
+    /// Which retrieval path surfaced this Memory: "lexical" / "semantic" / "hybrid".
+    pub source: String,
+    /// Whether this candidate was filtered by the authority gate.
+    pub was_filtered: bool,
+    /// Reason for filtering, if `was_filtered` is true.
+    pub filter_reason: Option<String>,
+}
+
+/// Redacted, frontend-safe representation of a [`RetrievalAttribution`].
+///
+/// The DTO strips every field the UI has no business seeing: MemoryId,
+/// RevisionId, and SourceRef. `content_preview` is truncated to 200 chars.
+/// `similarity` is `None` for lexical retrieval (no semantic score exists).
+#[derive(Debug, Clone, Serialize)]
+pub struct RetrievalAttributionDto {
+    /// Memory content preview (first 200 chars).
+    pub content_preview: String,
+    /// Zero-based position in the deterministic result.
+    pub position: usize,
+    /// Semantic similarity score (None for lexical).
+    pub similarity: Option<f32>,
+    /// Lexical match count (inter).
+    pub inter: usize,
+    /// Query total gram count (q_total).
+    pub q_total: usize,
+    /// Retrieval source: "lexical" / "semantic" / "hybrid".
+    pub source: String,
+    /// Whether filtered by authority gate.
+    pub was_filtered: bool,
+    /// Filter reason, if filtered.
+    pub filter_reason: Option<String>,
+}
+
+impl From<RetrievalAttribution> for RetrievalAttributionDto {
+    fn from(attr: RetrievalAttribution) -> Self {
+        Self {
+            content_preview: attr.content_preview,
+            position: attr.position as usize,
+            similarity: None,
+            inter: attr.score.inter as usize,
+            q_total: attr.score.q_total as usize,
+            source: attr.source,
+            was_filtered: attr.was_filtered,
+            filter_reason: attr.filter_reason,
+        }
+    }
 }
