@@ -394,27 +394,13 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 **目标：** 工具调用 + 后台队列统一走 Tauri `listen`，不轮询。
 
-#### 任务 3.1：Tauri event 基础设施（1 天）
+#### 任务 3.1：Tauri event 基础设施（1 天）✅
 
-**步骤：**
-
-1. **创建 `frontend/src/hooks/useTauriEvent.ts`**：
-   ```ts
-   export function useTauriEvent<T>(event: string, handler: (payload: T) => void) {
-       useEffect(() => {
-           const unlisten = listen<T>(event, (e) => handler(e.payload));
-           return () => { unlisten.then(f => f()); };
-       }, [event, handler]);
-   }
-   ```
-
-2. **定义事件类型**：
-   ```ts
-   interface ToolCallEvent { turn_id: string; calls: ToolCallMeta[]; }
-   interface BgJobOutcomeEvent { job_id: string; kind: string; status: string; }
-   ```
-
-**验收：** 前端能监听 Tauri event。
+**状态：** ✅ 已完成（2026-10-12）
+- 4 个原子化提交：`04cb289` → `8910355` → `1aa5231` → `2c87e16`（修复）
+- 测试：6 passed（vitest）
+- TypeScript 编译：pass
+- 修复：race condition（mountedRef）、错误处理（console.error）、Strict Mode 安全（useEffect 赋值）
 
 #### 任务 3.2：工具调用面板（1.5 天）
 
