@@ -137,6 +137,28 @@ pub struct NewTurn {
     /// than a missing one, because time travel makes a wrong anchor drift
     /// silently.
     pub created_at: Option<GameTime>,
+    /// Tool calls made by the model during this turn.
+    ///
+    /// Captured before `strip_tool_lines` removes protocol text from the
+    /// character's speech. Empty for user turns and turns with no tool use.
+    pub tool_calls: Vec<ToolCallMeta>,
+}
+
+/// Metadata for one tool call made by a model during a turn.
+///
+/// Captured *before* `strip_tool_lines` removes protocol text from the
+/// character's speech, so the front-end can show what tools were called
+/// with what arguments and what result came back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallMeta {
+    /// Which tool was called.
+    pub name: String,
+    /// The arguments the model supplied.
+    pub arguments: serde_json::Value,
+    /// The result text returned to the model.
+    pub result: String,
+    /// Whether the tool reported success.
+    pub success: bool,
 }
 
 impl NewTurn {
@@ -161,6 +183,7 @@ impl NewTurn {
             body,
             attempt: None,
             created_at: None,
+            tool_calls: vec![],
         })
     }
 
@@ -219,6 +242,11 @@ pub struct TurnRecord {
     pub superseded_by: String,
     /// The in-world instant, if one was supplied.
     pub created_at: Option<GameTime>,
+    /// Tool calls made by the model during this turn.
+    ///
+    /// Empty for user turns and turns with no tool use. Serialized as JSON
+    /// in the SQLite store.
+    pub tool_calls: Vec<ToolCallMeta>,
 }
 
 impl TurnRecord {
@@ -347,6 +375,7 @@ mod tests {
             seq: 1,
             created_at: None,
             superseded_by: String::new(),
+            tool_calls: vec![],
         };
         assert!(rec.is_from_user());
     }
@@ -362,6 +391,7 @@ mod tests {
             seq: 1,
             created_at: None,
             superseded_by: String::new(),
+            tool_calls: vec![],
         }
     }
 
