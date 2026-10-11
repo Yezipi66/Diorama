@@ -55,6 +55,7 @@ pub struct WorldCharacter {
 pub struct ChatOutput {
     pub text: String,
     pub character_name: Option<String>,
+    pub turn_id: Option<String>,
 }
 
 // ⭐ debt-2 phase 10: the audit surface's shapes.
@@ -595,6 +596,7 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
                             output_buffer.lock().unwrap().push(ChatOutput {
                                 text,
                                 character_name: Some(name),
+                                turn_id: None,
                             });
                         }
                     }
@@ -1854,6 +1856,7 @@ fn add_character_to_session(
                                     output_buffer.lock().unwrap().push(ChatOutput {
                                         text,
                                         character_name: Some(name),
+                                        turn_id: None,
                                     });
                                 }
                             }

@@ -19,6 +19,7 @@ interface Message {
 interface ChatOutput {
   text: string;
   character_name: string | null;
+  turn_id?: string | null;
 }
 
 interface Character {
@@ -1603,6 +1604,7 @@ export default function App() {
             ...prev,
             ...newItems.map((item, i) => ({
               id: `out_${Date.now()}_${i}`,
+              turn_id: item.turn_id ?? undefined,
               role: (item.character_name ? "character" : "system") as "character" | "system",
               text: item.text,
               characterName: item.character_name ?? undefined,
