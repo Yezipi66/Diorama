@@ -5,6 +5,7 @@ import { CardFieldRow } from "./CardFieldRow";
 import { VersionChain } from "./VersionChain";
 import { SkinPanel } from "./SkinPanel";
 import { MemoryBrowser } from "../components/MemoryBrowser";
+import { CharacterStatusEditor } from "../components/CharacterStatusEditor";
 import { CARD_FIELDS, CardEditResult, CharacterCardData } from "./types";
 import {
   PortraitAsset,
@@ -43,6 +44,7 @@ export function CharacterCardPage({
   runtime,
   onClose,
   onImportSuccess,
+  onRuntimeUpdated,
 }: {
   characterId: string;
   cardsDir: string;
@@ -50,6 +52,8 @@ export function CharacterCardPage({
   onClose: () => void;
   /** Called after a successful import so the parent can refresh the character list. */
   onImportSuccess?: (name: string) => void;
+  /** Called after a successful status update so the parent can refresh runtime state. */
+  onRuntimeUpdated?: () => void;
 }) {
   const [card, setCard] = useState<CharacterCardData | null>(null);
   // ⭐ Read once per character, and not re-read on a timer. A role-world changes
@@ -82,7 +86,7 @@ export function CharacterCardPage({
   // state, not a tab component: the page already has one primary tab (the
   // card), and a second panel for memories is enough of a reason to split —
   // a full tab chrome would be overkill for two panels.
-  const [activeTab, setActiveTab] = useState<"card" | "memory">("card");
+  const [activeTab, setActiveTab] = useState<"card" | "memory" | "status">("card");
 
   // ⭐ Export/import state: a single in-flight flag and a result line. The
   // result is shown inline rather than as a toast because a user who has just
@@ -351,6 +355,12 @@ export function CharacterCardPage({
                     >
                       记忆
                     </TabButton>
+                    <TabButton
+                      active={activeTab === "status"}
+                      onClick={() => setActiveTab("status")}
+                    >
+                      状态
+                    </TabButton>
                   </div>
 
                   {activeTab === "card" && (
@@ -375,6 +385,24 @@ export function CharacterCardPage({
                     <div className="cc-section">
                       <SectionTitle>记忆</SectionTitle>
                       <MemoryBrowser characterId={characterId} />
+                    </div>
+                  )}
+
+                  {activeTab === "status" && (
+                    <div className="cc-section">
+                      <SectionTitle>状态修改</SectionTitle>
+                      <p className="text-xs text-[var(--fg-muted)] mb-2">
+                        手动修改角色位置和健康状态。如果有 StateLlm 后台任务正在运行，修改会被拒绝。
+                      </p>
+                      <CharacterStatusEditor
+                        characterId={characterId}
+                        initialHealth={runtime?.health}
+                        initialLocation={runtime?.location}
+                        onUpdated={() => {
+                          load();
+                          onRuntimeUpdated?.();
+                        }}
+                      />
                     </div>
                   )}
                 </>
