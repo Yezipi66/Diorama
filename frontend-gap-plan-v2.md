@@ -322,9 +322,14 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 ---
 
-### Phase 2 — 检索归因垂直切片（3 天）
+### Phase 2 — 检索归因垂直切片（3 天）✅ 已完成
 
 **目标：** 点击某条角色回复，展开显示本次召回的记忆及归因。
+
+**状态：** ✅ 已完成（2026-10-12）
+- 5 个原子化提交：`2cf720c` → `1f1304b` → `e367a99` → `2168d30` → `8ef48a4`
+- TypeScript 编译通过
+- 已知限制：get_retrieval_attribution 是 stub（返回空 vec![]），后端 ChatOutput.turn_id 始终为 None——预期行为，等待后续 phase 接入真实数据
 
 #### 任务 2.1：Message 加 turn_id（0.5 天）
 
