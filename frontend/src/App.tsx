@@ -181,7 +181,7 @@ function CollapsibleSection({ title, children, defaultOpen = true, className = "
 
 // --- Components ---
 
-function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, chatStarted, onSwitchSession }: {
+function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, chatStarted, onSwitchSession, sessions, sessionsLoading }: {
   sessionName?: string;
   onNewStory: () => void;
   onOpenSettings: () => void;
@@ -189,6 +189,8 @@ function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, 
   onStop: () => void;
   chatStarted: boolean;
   onSwitchSession: (sessionId: string) => void;
+  sessions: SessionSummary[];
+  sessionsLoading: boolean;
 }) {
   return (
     <header className="flex items-center justify-between px-4 py-2 border-b border-[var(--border)] bg-[var(--bg-card)]">
@@ -202,7 +204,7 @@ function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, 
         )}
       </div>
       <div className="flex gap-2 items-center">
-        <SessionSwitcher currentSessionId={sessionName} onSwitchSession={onSwitchSession} />
+        <SessionSwitcher currentSessionId={sessionName} onSwitchSession={onSwitchSession} sessions={sessions} loading={sessionsLoading} />
         {chatStarted && (
           <button
             onClick={onStop}
@@ -1041,14 +1043,18 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [worldLocation, setWorldLocation] = useState<WorldLocation | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
   const [emptySessionNotice, setEmptySessionNotice] = useState<string | null>(null);
   const consumedCount = useRef(0);
 
   // Load session list on mount
   useEffect(() => {
     invoke<SessionSummary[]>("list_sessions")
-      .then((result) => setSessions(result))
-      .catch(() => {});
+      .then((result) => {
+        setSessions(result);
+        setSessionsLoading(false);
+      })
+      .catch(() => setSessionsLoading(false));
   }, []);
 
   const fetchCharacters = useCallback(async () => {
@@ -1228,6 +1234,8 @@ export default function App() {
         onStop={handleStopChat}
         chatStarted={chatStarted}
         onSwitchSession={handleSwitchSession}
+        sessions={sessions}
+        sessionsLoading={sessionsLoading}
       />
       <div className="flex-1 flex overflow-hidden">
         <CharacterList

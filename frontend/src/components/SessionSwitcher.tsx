@@ -1,5 +1,4 @@
-import { useState, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
 
 export interface SessionSummary {
   session_id: string;
@@ -10,33 +9,12 @@ export interface SessionSummary {
 interface SessionSwitcherProps {
   currentSessionId?: string;
   onSwitchSession?: (sessionId: string) => void;
+  sessions: SessionSummary[];
+  loading: boolean;
 }
 
-export function SessionSwitcher({ currentSessionId, onSwitchSession }: SessionSwitcherProps) {
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export function SessionSwitcher({ currentSessionId, onSwitchSession, sessions, loading }: SessionSwitcherProps) {
   const [showDropdown, setShowDropdown] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    invoke<SessionSummary[]>("list_sessions")
-      .then((result) => {
-        if (!cancelled) {
-          setSessions(result);
-          setLoading(false);
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) {
-          setError(e?.toString() ?? "加载会话失败");
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const handleSelect = (sessionId: string) => {
     setShowDropdown(false);
@@ -48,14 +26,6 @@ export function SessionSwitcher({ currentSessionId, onSwitchSession }: SessionSw
   if (loading) {
     return (
       <span className="text-xs text-[var(--fg-muted)]">加载会话...</span>
-    );
-  }
-
-  if (error) {
-    return (
-      <span className="text-xs text-[var(--error)]" title={error}>
-        会话加载失败
-      </span>
     );
   }
 
