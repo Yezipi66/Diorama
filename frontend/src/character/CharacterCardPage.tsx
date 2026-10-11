@@ -41,11 +41,14 @@ export function CharacterCardPage({
   cardsDir,
   runtime,
   onClose,
+  onImportSuccess,
 }: {
   characterId: string;
   cardsDir: string;
   runtime: CharacterRuntime | null;
   onClose: () => void;
+  /** Called after a successful import so the parent can refresh the character list. */
+  onImportSuccess?: (name: string) => void;
 }) {
   const [card, setCard] = useState<CharacterCardData | null>(null);
   // ⭐ Read once per character, and not re-read on a timer. A role-world changes
@@ -81,6 +84,8 @@ export function CharacterCardPage({
   // disappears after three seconds is not an answer to that.
   const [exporting, setExporting] = useState(false);
   const [exportResult, setExportResult] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<string | null>(null);
 
   const applySkin = (next: CardSkin) => {
     setSkin(next);
@@ -109,6 +114,32 @@ export function CharacterCardPage({
       setExportResult(e?.toString() || "导出失败");
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleImport = async () => {
+    setImporting(true);
+    setImportResult(null);
+    try {
+      const path = await invoke<string | null>("open_file_dialog");
+      if (!path) {
+        setImporting(false);
+        return;
+      }
+      const result = await invoke<{
+        character_id: string;
+        message: string;
+        path: string;
+        versions: number;
+        baseline_version: number;
+        name: string;
+      }>("import_character_char", { path });
+      setImportResult(result.message);
+      onImportSuccess?.(result.name);
+    } catch (e: any) {
+      setImportResult(e?.toString() || "导入失败");
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -216,6 +247,14 @@ export function CharacterCardPage({
                 {exporting ? "导出中…" : "导出 .char"}
               </button>
               <button
+                onClick={handleImport}
+                disabled={importing}
+                className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
+                title="从 .char 文件导入"
+              >
+                {importing ? "导入中…" : "导入 .char"}
+              </button>
+              <button
                 onClick={onClose}
                 className="text-[var(--fg-muted)] hover:text-[var(--fg)] text-lg transition-colors"
                 title="关闭"
@@ -241,6 +280,11 @@ export function CharacterCardPage({
           {exportResult && (
             <div className="mb-3 p-2 border border-[var(--cc-border, var(--border))] rounded text-xs text-[var(--fg-muted)] break-words">
               {exportResult}
+            </div>
+          )}
+          {importResult && (
+            <div className="mb-3 p-2 border border-[var(--cc-border, var(--border))] rounded text-xs text-[var(--fg-muted)] break-words">
+              {importResult}
             </div>
           )}
 
