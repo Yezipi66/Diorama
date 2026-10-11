@@ -226,6 +226,11 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 **验收：** 前端能列出所有会话。
 
+**状态：** ✅ 已完成（2026-10-11）
+- 3 个原子化提交：`faa1755` → `77e0524` → `49b662f`
+- 测试：dio_app --lib session 7 passed, 0 failed
+- `list_sessions` command 已注册，返回 `Vec<SessionSummary>`
+
 ---
 
 ### Phase 1 — 拆巨石（2 天）
