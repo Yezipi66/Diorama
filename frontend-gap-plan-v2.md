@@ -86,7 +86,13 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 6. **更新 SQLite `TranscriptStore`**，序列化/反序列化 `tool_calls`（JSON 列）
 
-7. **更新 schema**，添加 `tool_calls` 列，提供迁移
+6. **更新 SQLite schema**：
+   ```sql
+   -- user_version 17 → 18
+   ALTER TABLE turns ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]';
+   PRAGMA user_version = 18;
+   ```
+   老库启动时自动迁移，不崩。`InMemoryTranscript` 和 `SqliteTranscript` 都要改，710 个测试里的 parity 测试会卡这个。
 
 8. **修改 `chat.rs`**，在 `strip_tool_lines` 前捕获工具调用到 `ToolCallMeta`
 
@@ -133,13 +139,18 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
    }
    ```
 
-4. **新增 Tauri command**：
+4. **新增 2 个 Tauri command**（队列态 + 历史）：
    ```rust
    #[tauri::command]
-   async fn get_recent_jobs(limit: usize) -> Result<Vec<BgJobOutcomeDto>, String>
+   async fn get_queue_stats() -> Result<QueueStats, String>
+   // QueueStats { pending: usize, running: usize, failed: usize, done: usize }
+   
+   #[tauri::command]
+   async fn get_recent_outcomes(limit: usize) -> Result<Vec<BgJobOutcomeDto>, String>
    ```
+   第一个返回当前队列快照（pending/running/failed/done），第二个返回最近的已完成 outcome。错误详情只返枚举标签（`Timeout / BackendUnavailable`），不返 endpoint 或原始错误文本。
 
-**验收：** 前端收到脱敏后的 BgJobOutcome，无敏感信息泄漏。
+**验收：** 前端能同时看到当前队列状态和最近完成的 outcome，无敏感信息泄漏。
 
 #### 任务 0.3：RetrievalAttribution 脱敏暴露（1 天）
 
@@ -149,13 +160,13 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
    ```rust
    #[derive(Serialize)]
    pub struct RetrievalAttributionDto {
-       pub content_preview: String,  // memory 内容前 200 字符
+       pub content_preview: String,    // memory 内容前 200 字符
        pub position: usize,
-       pub similarity: f32,          // 语义相似度
-       pub inter: usize,             // 词法匹配数
-       pub q_total: usize,           // 查询总词数
-       pub source: String,          // "lexical" / "semantic" / "hybrid"
-       pub was_filtered: bool,       // 是否被权威门过滤
+       pub similarity: Option<f32>,   // 语义相似度（lexical 时为 None）
+       pub inter: usize,              // 词法匹配数
+       pub q_total: usize,            // 查询总词数
+       pub source: String,            // "lexical" / "semantic" / "hybrid"
+       pub was_filtered: bool,        // 是否被权威门过滤
        pub filter_reason: Option<String>, // 过滤原因
    }
    ```
@@ -185,18 +196,17 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
    async fn list_sessions() -> Result<Vec<SessionSummary>, String>
    ```
 
-2. **定义 `SessionSummary`**：
+2. **定义 `SessionSummary`**（Phase 0 不建 session_meta 表，display_name 后续再加）：
    ```rust
    #[derive(Serialize)]
    pub struct SessionSummary {
        pub session_id: String,
-       pub display_name: String,
        pub turn_count: usize,
-       pub last_active: Option<String>,
+       pub last_active: Option<String>,  // 最后一条 turn 的 created_at
    }
    ```
 
-3. **实现 `list_sessions`**，从 `TranscriptStore::sessions()` 读取
+3. **实现 `list_sessions`**，从 `TranscriptStore::sessions()` 读取，每个 session 查 turn_count 和最后活跃时间
 
 **验收：** 前端能列出所有会话。
 
@@ -535,11 +545,12 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 2. **前端手动测试**：核心流程可用
 3. **无新依赖**（Phase 1）或最小新依赖（Phase 3+）
 4. **文档更新**：`frontend-gap-plan.md` 同步更新
+5. **DTO 脱敏检查**：所有新 command 返回的 DTO 不含 `MemoryId / RevisionId / endpoint / prompt 原文`，用 `cargo test -- --nocapture` 跑一遍 parity 就能卡住泄漏
 
 ## 风险与依赖
 
 1. **后端 API 可能缺失**：部分功能需先在 Rust 补 command
-2. **实时性**：工具调用、记忆提取是流式事件，需要 WebSocket 或 SSE
+2. **Tauri event 线程约束**：`app_handle.emit` 必须在主线程调用，queue 线程不能直接调。需要 channel 把 outcome 发到主线程再 emit
 3. **性能**：记忆列表可能上万条，需要虚拟滚动
 4. **安全**：LLM 对话历史包含 prompt 记忆原文，不能直接展示
 5. **离线**：诊断面板不能泄漏 endpoint
