@@ -1513,6 +1513,40 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------------------------------
+    // QueueStats tests
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn queue_stats_serializes_to_json() {
+        let stats = QueueStats {
+            pending: 3,
+            running: 1,
+            failed: 2,
+            done: 10,
+        };
+        let json = serde_json::to_string(&stats).expect("serializes");
+        assert!(json.contains("\"pending\":3"));
+        assert!(json.contains("\"running\":1"));
+        assert!(json.contains("\"failed\":2"));
+        assert!(json.contains("\"done\":10"));
+    }
+
+    #[test]
+    fn queue_stats_zero_values_serializes() {
+        let stats = QueueStats {
+            pending: 0,
+            running: 0,
+            failed: 0,
+            done: 0,
+        };
+        let json = serde_json::to_string(&stats).expect("serializes");
+        assert!(json.contains("\"pending\":0"));
+        assert!(json.contains("\"running\":0"));
+        assert!(json.contains("\"failed\":0"));
+        assert!(json.contains("\"done\":0"));
+    }
+
     #[test]
     fn dto_does_not_contain_raw_error_strings() {
         let outcomes = vec![
