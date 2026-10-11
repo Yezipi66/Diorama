@@ -2054,6 +2054,165 @@ async fn update_memory(
     Ok(())
 }
 
+/// Check if any StateLlm or StateLongTerm jobs are pending or running.
+///
+/// Returns true if there are active state-related background jobs that could
+/// conflict with a manual state change.
+fn has_active_state_jobs(state: &AppState) -> Result<bool, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        return Ok(false);
+    }
+
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))?;
+
+    // Check for pending or running StateLlm jobs
+    let state_jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLlm, 50)
+        .map_err(|e| format!("Failed to read state jobs: {e}"))?;
+    let has_active_state = state_jobs.iter().any(|j| {
+        j.status == dio_bg_queue::JobStatus::Pending || j.status == dio_bg_queue::JobStatus::Running
+    });
+    if has_active_state {
+        return Ok(true);
+    }
+
+    // Check for pending or running StateLongTerm jobs
+    let lt_jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLongTerm, 50)
+        .map_err(|e| format!("Failed to read long-term jobs: {e}"))?;
+    let has_active_lt = lt_jobs.iter().any(|j| {
+        j.status == dio_bg_queue::JobStatus::Pending || j.status == dio_bg_queue::JobStatus::Running
+    });
+    if has_active_lt {
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+/// Update a character's position (realm/zone/scene).
+///
+/// Checks for active StateLlm background tasks before applying the change.
+/// Returns an error if state jobs are running to prevent race conditions.
+#[tauri::command]
+async fn update_character_position(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    realm: String,
+    zone: String,
+    scene: String,
+) -> Result<(), String> {
+    // Check for active state jobs
+    if has_active_state_jobs(&state)? {
+        return Err(
+            "有 StateLlm 后台任务正在运行，请等待完成后再修改位置".to_string()
+        );
+    }
+
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let position = dio_core::session::CharacterPosition::new(
+        realm.clone(),
+        zone.clone(),
+        scene.clone(),
+    );
+
+    // Save to store
+    repo.save_character_state(
+        &dio_core::session::SessionId::new(session_for(&state)?),
+        &character,
+        Some(&position),
+        None,
+    )
+    .map_err(|e| format!("Failed to update position: {}", e))?;
+
+    // Append state history
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    if let Ok(Some((health, _))) = repo.load_character_state(&session_id, &character) {
+        let _ = repo.append_state_history(
+            &session_id,
+            &character,
+            health,
+            &position,
+            "手动修改位置",
+        );
+    }
+
+    Ok(())
+}
+
+/// Update a character's health status.
+///
+/// Checks for active StateLlm background tasks before applying the change.
+/// Returns an error if state jobs are running to prevent race conditions.
+#[tauri::command]
+async fn update_character_health(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    health: String,
+) -> Result<(), String> {
+    // Check for active state jobs
+    if has_active_state_jobs(&state)? {
+        return Err(
+            "有 StateLlm 后台任务正在运行，请等待完成后再修改健康状态".to_string()
+        );
+    }
+
+    let health_status = match health.to_lowercase().as_str() {
+        "正常" | "normal" => dio_core::session::position::HealthStatus::Normal,
+        "受伤" | "injured" => dio_core::session::position::HealthStatus::Injured,
+        "昏迷" | "unconscious" => dio_core::session::position::HealthStatus::Unconscious,
+        "死亡" | "dead" => dio_core::session::position::HealthStatus::Dead,
+        "沉睡" | "睡眠" | "sleeping" => dio_core::session::position::HealthStatus::Sleeping,
+        "缺席" | "absent" => dio_core::session::position::HealthStatus::Absent,
+        _ => return Err(format!("无效的健康状态: {}。有效值: 正常/受伤/昏迷/死亡/沉睡/缺席", health)),
+    };
+
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+
+    // Save to store
+    repo.save_character_state(
+        &session_id,
+        &character,
+        None,
+        Some(health_status),
+    )
+    .map_err(|e| format!("Failed to update health: {}", e))?;
+
+    // Append state history
+    if let Ok(Some((_, pos))) = repo.load_character_state(&session_id, &character) {
+        let _ = repo.append_state_history(
+            &session_id,
+            &character,
+            health_status,
+            &pos,
+            "手动修改健康状态",
+        );
+    }
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
@@ -2131,6 +2290,8 @@ pub fn run() {
             list_sessions,
             get_memories,
             update_memory,
+            update_character_position,
+            update_character_health,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
