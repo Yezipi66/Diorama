@@ -4,6 +4,7 @@ import { PortraitPanel } from "./PortraitPanel";
 import { CardFieldRow } from "./CardFieldRow";
 import { VersionChain } from "./VersionChain";
 import { SkinPanel } from "./SkinPanel";
+import { MemoryBrowser } from "../components/MemoryBrowser";
 import { CARD_FIELDS, CardEditResult, CharacterCardData } from "./types";
 import {
   PortraitAsset,
@@ -77,6 +78,11 @@ export function CharacterCardPage({
   // ⭐ Live, not fetched once: a counter that only refreshes on a page reload
   // is a counter nobody watches.
   const divergence = useDivergenceCounts(characterId);
+  // ⭐ Tab switch between the card fields and the memory browser. A simple
+  // state, not a tab component: the page already has one primary tab (the
+  // card), and a second panel for memories is enough of a reason to split —
+  // a full tab chrome would be overkill for two panels.
+  const [activeTab, setActiveTab] = useState<"card" | "memory">("card");
 
   // ⭐ Export/import state: a single in-flight flag and a result line. The
   // result is shown inline rather than as a toast because a user who has just
@@ -325,21 +331,52 @@ export function CharacterCardPage({
                     </div>
                   </div>
 
-                  <div className="cc-section">
-                    <SectionTitle>角色卡</SectionTitle>
-                    <div className="space-y-4">
-                      {CARD_FIELDS.map((f) => (
-                        <CardFieldRow
-                          key={f.path}
-                          field={f}
-                          card={card}
-                          divergence={divergence}
-                          onSaved={onSaved}
-                          disabled={loading}
-                        />
-                      ))}
-                    </div>
+                  {/*
+                    Tab bar: card fields vs. memories. The card is who somebody
+                    *is* and travels when shared; the memory is what they have
+                    *become* in this story and never leaves this machine. The
+                    tabs keep both reachable without making the page a pile of
+                    sections nobody can scan.
+                  */}
+                  <div className="flex gap-1 border-b border-[var(--cc-border, var(--border))] pb-0">
+                    <TabButton
+                      active={activeTab === "card"}
+                      onClick={() => setActiveTab("card")}
+                    >
+                      角色卡
+                    </TabButton>
+                    <TabButton
+                      active={activeTab === "memory"}
+                      onClick={() => setActiveTab("memory")}
+                    >
+                      记忆
+                    </TabButton>
                   </div>
+
+                  {activeTab === "card" && (
+                    <div className="cc-section">
+                      <SectionTitle>角色卡</SectionTitle>
+                      <div className="space-y-4">
+                        {CARD_FIELDS.map((f) => (
+                          <CardFieldRow
+                            key={f.path}
+                            field={f}
+                            card={card}
+                            divergence={divergence}
+                            onSaved={onSaved}
+                            disabled={loading}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {activeTab === "memory" && (
+                    <div className="cc-section">
+                      <SectionTitle>记忆</SectionTitle>
+                      <MemoryBrowser characterId={characterId} />
+                    </div>
+                  )}
                 </>
               )}
 
@@ -406,6 +443,29 @@ export function CharacterCardPage({
         </div>
       </div>
     </div>
+  );
+}
+
+function TabButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`px-3 py-1 text-xs font-semibold rounded-t transition-colors ${
+        active
+          ? "bg-[var(--cc-bg, var(--bg-card))] border border-b-0 border-[var(--cc-border, var(--border))] text-[var(--fg)] -mb-px"
+          : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+      }`}
+    >
+      {children}
+    </button>
   );
 }
 
