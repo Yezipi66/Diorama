@@ -1882,6 +1882,18 @@ async fn get_retrieval_attribution(
     Ok(vec![])
 }
 
+/// ⭐ List every session that has at least one turn, most recently spoken
+/// first. The frontend calls this to populate the session picker.
+#[tauri::command]
+fn list_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<dio_app::session::SessionSummary>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+    dio_app::session::summarize_sessions(&repo)
+        .map_err(|e| format!("Failed to list sessions: {}", e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
@@ -1953,6 +1965,7 @@ pub fn run() {
             import_character_char,
             get_recent_outcomes,
             get_retrieval_attribution,
+            list_sessions,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
