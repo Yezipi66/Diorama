@@ -25,7 +25,7 @@ use super::StoreError;
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -550,6 +550,19 @@ const SCHEMA_V19: &str = "\
 ALTER TABLE character_states ADD COLUMN evolved_role_anchors TEXT NOT NULL DEFAULT '';
 ";
 
+/// v20: tool call metadata on the `turns` table.
+///
+/// Stores a JSON-serialized `Vec<ToolCallMeta>` recording which tools the
+/// model called during each turn, with what arguments and what result.
+///
+/// `DEFAULT '[]'` means every pre-existing row reads back as an empty vector —
+/// the truth about turns written before tool calls were persisted.
+///
+/// `STRICT` tables accept only `TEXT/INTEGER/REAL/BLOB/ANY`, hence `TEXT`.
+const SCHEMA_V20: &str = "\
+ALTER TABLE turns ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]';
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -659,6 +672,31 @@ fn apply_v19(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v20 — tool call metadata on `turns`, guarded the way v18/v19 are.
+///
+/// Same reasoning as [`apply_v19`]: SQLite has no `ADD COLUMN IF NOT EXISTS`,
+/// so running this on a database that already has the column raises
+/// `duplicate column name`. That error is also what a genuinely wrong table
+/// raises, so it is checked against `pragma_table_info` instead of being
+/// swallowed.
+fn apply_v20(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    let has: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = ?1",
+            ["tool_calls"],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has == 0 {
+        tx.execute_batch(SCHEMA_V20)
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if !table_exists(tx, "lore_replay_flags")? {
         tx.execute_batch(
@@ -752,21 +790,46 @@ fn v19_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     Ok(has_column > 0)
 }
 
+/// Whether the objects v20 promises are already in place.
+///
+/// The table is checked as well as the column, and for the reason v19's
+/// check is: `pragma_table_info` on an absent table returns no rows, which is
+/// the same answer as "the column is missing" and would send the migration
+/// after a table that is not there.
+fn v20_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_table == 0 {
+        return Ok(true);
+    }
+    let has_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'tool_calls'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_column > 0)
+}
+
 fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
-    // v19's objects are checked here too, and the name is now a misnomer.
-    // The fast path means "everything the current version promises is
-    // already here"; a check that only knew about v18 would let a
-    // database stamped 19 open without the column v19 added, and the
-    // failure would surface as a query against a missing column much
+    // v19's and v20's objects are checked here too, and the name is now a
+    // misnomer. The fast path means "everything the current version promises
+    // is already here"; a check that only knew about v18 would let a
+    // database stamped 19 or 20 open without the columns they added, and
+    // the failure would surface as a query against a missing column much
     // later rather than here.
     if !v19_objects_present(conn)? {
         return Ok(false);
     }
-    // v19's objects are checked here too, and the name is now a misnomer.
-    // The fast path says "everything the current version promises is already
-    // here"; a check that only knew about v18 would let a database stamped 19
-    // open without the column v19 added, and the failure would surface as a
-    // query against a missing column much later rather than here.
+    if !v20_objects_present(conn)? {
+        return Ok(false);
+    }
 
     let n: i64 = conn
         .query_row(
@@ -958,6 +1021,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     // Skipping it at version 18 is what made the file not open.
                     apply_v18(&tx)?;
                     apply_v19(&tx)?;
+                    apply_v20(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
