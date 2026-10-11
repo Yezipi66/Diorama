@@ -54,7 +54,8 @@
       "node": [
         {
           "speaker": {
-            "kind": "user"
+            "kind": "user",
+            "id": "user_00000001"
           },
           "text": "It rained the whole afternoon."
         },

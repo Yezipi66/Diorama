@@ -55,7 +55,79 @@ body {
   background: var(--bg-hover);
 }
 
-/* Message styling */
+/* ⭐ The character card's skin layer.
+ *
+ * Every value here is a variable the page sets inline (see character/skin.ts),
+ * so this block is the *only* thing a new skin has to touch. Nothing in it
+ * assumes a particular colour, a particular picture, or a particular ratio.
+ *
+ * The backdrop is its own element rather than a background on the container,
+ * for one reason: the text sits on top of it, and `filter: blur()` on an
+ * ancestor blurs descendants too. Separating the layers is what lets the
+ * backdrop be defocused while the card stays sharp. */
+.cc-root {
+  --cc-backdrop-blur: 14px;
+  --cc-backdrop-dim: 0.55;
+  --cc-backdrop-sat: 0.6;
+  --cc-backdrop-opacity: 0.5;
+  --cc-frame-bg: var(--bg-card);
+  --cc-frame-border: var(--border);
+  --cc-frame-width: 1px;
+  --cc-frame-radius: 8px;
+  --cc-frame-texture: none;
+  --cc-portrait-bg: var(--bg-card);
+  --cc-border: var(--border);
+  --cc-accent: var(--accent);
+  --cc-backdrop: none;
+
+  position: relative;
+  background: var(--bg);
+}
+
+.cc-backdrop {
+  position: absolute;
+  inset: 0;
+  background-image: var(--cc-backdrop);
+  background-size: cover;
+  background-position: center;
+  filter: blur(var(--cc-backdrop-blur))
+          brightness(calc(1 - var(--cc-backdrop-dim)))
+          saturate(var(--cc-backdrop-sat));
+  opacity: var(--cc-backdrop-opacity);
+  pointer-events: none;
+}
+
+/* The scrolling element, so the backdrop behind it does not scroll with the
+   content: a backdrop that slides up with the text reads as a printing
+   error rather than as a picture behind glass. */
+.cc-scroll {
+  position: relative;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.cc-frame {
+  position: relative;
+  margin: 12px;
+  padding: 20px;
+  min-height: calc(100% - 24px);
+  background-color: var(--cc-frame-bg);
+  /* The texture sits *over* the fill and *under* the content, at whatever
+     opacity the skin's hatch already carries. */
+  background-image: var(--cc-frame-texture);
+  border: var(--cc-frame-width) solid var(--cc-frame-border);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* A section inside the card. Its rule is fainter than the outer frame on
+   purpose: the frame is the edge of the thing, the rules are the folds of
+   the paper inside it, and two equally loud edges make a page with no
+   structure left. */
+.cc-section {
+  border-top: 1px solid var(--cc-border);
+  padding-top: 10px;
+}
+
 .message-role {
   font-weight: 600;
   font-size: 12px;

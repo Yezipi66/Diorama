@@ -1,10 +1,11 @@
 //! Recovery and exponential backoff logic.
 
 use crate::types::{QueueConfig, QueueError};
+use chrono::Utc;
 use rand::Rng;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
-/// ⭐ Crash recovery + parked-job replay (BUG-6 + failed contract).
+/// Crash recovery + parked-job replay (BUG-6 + failed contract).
 ///
 /// On every open:
 /// - `running` → `pending`: a job caught mid-flight by a crash/kill is
@@ -28,6 +29,54 @@ pub fn recover_on_open(conn: &Connection, now: i64) -> Result<usize, QueueError>
         );
     }
     Ok(recovered)
+}
+
+/// Is the oldest *pending* job of `kind` still inside its backoff window?
+///
+/// The strict lane's head-of-line rule means that while the answer is true, no
+/// later job of that kind will be fetched — the lane is parked on the oldest
+/// job, not idle. A caller that wants to *wait* for its own job has to know
+/// this first, otherwise it waits out a backoff it could have reported.
+///
+/// Shared by [`crate::Queue::lane_head_in_backoff`] (the worker side) and
+/// [`probe_lane_head_in_backoff`] (the read-only observer side) so the two can
+/// never answer the question differently.
+pub fn head_in_backoff(conn: &Connection, kind: crate::JobKind) -> Result<bool, QueueError> {
+    let now_ms = Utc::now().timestamp_millis();
+    let blocked: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM background_jobs
+             WHERE status = 'pending' AND kind = ?1
+               AND next_retry_at IS NOT NULL AND next_retry_at > ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM background_jobs older
+                   WHERE older.status = 'pending' AND older.kind = ?1
+                     AND older.created_at < background_jobs.created_at
+               )
+             LIMIT 1",
+            rusqlite::params![kind.to_string(), now_ms],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(blocked.is_some())
+}
+
+/// The same question as [`head_in_backoff`], asked without taking ownership of
+/// the queue.
+///
+/// A separate connection, opened read-only and closed immediately: opening a
+/// [`crate::Queue`] would run the crash-recovery replay (running → pending), and
+/// a question must not have that side effect. Whoever asks is a bystander
+/// watching the lane, not a participant resetting it.
+pub fn probe_lane_head_in_backoff(
+    db_path: &std::path::Path,
+    kind: crate::JobKind,
+) -> Result<bool, QueueError> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    head_in_backoff(&conn, kind)
 }
 
 /// Calculate backoff delay in milliseconds for the given retry count.

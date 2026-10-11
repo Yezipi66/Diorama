@@ -58,7 +58,7 @@ impl Backend {
 
     /// Which backend a model served a request through, read from its metadata.
     ///
-    /// ⭐ This is the provenance path used on a [`Judged`]: the backend that
+    /// This is the provenance path used on a [`Judged`]: the backend that
     /// **answered**, not the one that was compiled in. The stub reports
     /// `provider = "stub"` regardless of feature, and the HTTP backend reports
     /// `"openai-compatible"` — so a `llm-http` build that judges through a stub
@@ -119,7 +119,7 @@ pub fn run(hub: &Hub, role: &Role, request: &WriteRequest<'_>) -> Result<Judged,
 
 /// Judge a candidate body against a model the caller supplies.
 ///
-/// ⭐ Split out of [`run`] for the same reason [`dio_app::chat::run_chat_with`]
+/// Split out of [`run`] for the same reason [`dio_app::chat::run_chat_with`]
 /// was split out of `run_chat`: [`run`] builds its own model from the hub, and
 /// the model the offline build gets is a healthy stub — so the transport path
 /// (a dead provider, a malformed reply) had no way to be exercised through the

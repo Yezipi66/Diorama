@@ -1,0 +1,14 @@
+[package]
+name = "dio_lorebook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Diorama worldbuilding: the lorebook (the world's own rules) and role-world (a character's understanding of them)"
+
+[dependencies]
+# Only the identifier type. A lorebook has no character — that is the invariant
+# this crate exists to hold — and it needs nothing else from the core: the
+# world is not a card, not a state, and not a memory.
+dio_core = { workspace = true }
+serde = { workspace = true }

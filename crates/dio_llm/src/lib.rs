@@ -35,7 +35,7 @@
 //!   and what is stored belong to `dio_core::memory::extraction` and the
 //!   repository, where the watermark makes them a single transaction.
 //!
-//! ⚠ **Changed in prompt version 2.** Body authoring used to be listed here as
+//! **Changed in prompt version 2.** Body authoring used to be listed here as
 //! out of scope, and for [`WriteModel::judge`] it still is — that call never
 //! touches the text it is given. But an extractor that reads a conversation has
 //! nothing to judge *until* something is written, so the writing conventions
@@ -78,7 +78,7 @@ pub use backend::stub_chat::{StubChatMode, StubChatModel};
 pub use category::{validate, Categories};
 pub use chat::{
     ChatMessage, ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest, ChatRole,
-    CURRENT_USER_INPUT_LABEL,
+    ToolCallRequest, ToolDefinition, ToolResultMessage, CURRENT_USER_INPUT_LABEL,
 };
 pub use hub::{Endpoint, FailurePolicy, Hub, HubBuilder, HubError, Metered, Role};
 pub use writer::{

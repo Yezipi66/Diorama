@@ -124,8 +124,66 @@ fn on_disk_schema_version_is_current() {
     assert_eq!(version, SCHEMA_VERSION);
     // The literal is deliberate: bumping SCHEMA_VERSION without a migration
     // stage would pass the line above vacuously. This line forces the author
-    // of v9 to touch this file and re-read the migration contract.
-    assert_eq!(SCHEMA_VERSION, 9);
+    // of v11 to touch this file and re-read the migration contract.
+    //
+    // debt-2 phase 5 → v10: additive `character_relationships`.
+    // debt-2 phase 6 → v11: additive `divergence_counters`, keyed
+    // (session, character, field) and holding a *current consecutive* count —
+    // not an ever-incrementing total. Applied cumulatively after v10; no prior
+    // stage was edited or removed.
+    // debt-2 phase 8 → v12: additive `card_revisions`, one row per version of
+    // one character's card, keyed (character, version) with a `parent` naming
+    // the version it replaced. Applied cumulatively after v11; again no prior
+    // stage was edited or removed.
+    // debt-2 phase 1 → v13: two additive columns on `character_states`,
+    // carrying the cold-start lifecycle runtime. Also applied cumulatively; no
+    // prior stage was touched. Two columns and no new table, because the
+    // lifecycle is per-(session, character) state, not a row of its own.
+    // debt-2 phase 2 → v14: the owner's own emotional state, persisted
+    // beside the other per-(session, character) state it belongs to. Also
+    // additive and cumulative; no prior stage was touched.
+    // v15: the three evolvable interior columns, so a character's own
+    // account of its personality, principles and goals survives a restart
+    // instead of being recomputed from the card. Additive and cumulative, like
+    // every stage before it — a v14 database opens and gains three columns.
+    // feat/worldview slice 1 → v16: additive `lore_revisions`, one row per
+    // version of the world's own rules. The one table in this schema with **no
+    // character column**, because the lorebook is shared: two people in one
+    // room are reading the same laws. Applied cumulatively after v15; a v15
+    // database opens and gains an *empty* lorebook — migration must not invent
+    // a world nobody wrote.
+    // feat/worldview slice 3 → v17: additive `role_worlds`, one row per
+    // (session, character), holding what that character has worked out about
+    // the world's rules. Keyed like `character_states` and deliberately not a
+    // column on it: everything in that table is a fact an observer could check,
+    // and a reading is not. Applied cumulatively after v16; a v16 database
+    // opens and gains an *empty* role-world — a migration must not invent an
+    // opinion the character never held.
+    // Not a version number. The literal used to be 18, and its job was to
+    // catch a bump that came without a migration — a guard that now reads
+    // "is this still 18", so the migration that added the fourth evolvable
+    // column could only be made by deleting the check.
+    //
+    // What it has to assert is the thing itself: a version number rises, the
+    // objects it promises have to exist.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    SqliteCharacterMemoryRepository::open(&path).expect("a fresh store opens");
+    let conn = rusqlite::Connection::open(&path).expect("read back");
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') \
+             WHERE name = 'evolved_role_anchors'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cols, 1,
+        "SCHEMA_VERSION is {SCHEMA_VERSION} and that version promises the fourth \
+         evolvable column, and the column is not there: a version number rose \
+         without the migration that justifies it"
+    );
 }
 
 #[test]
@@ -388,11 +446,40 @@ CREATE TABLE semantic_mappings (
         let path = dir.path().join("store.db");
         let conn = open_current(&path);
 
-        assert_eq!(SCHEMA_VERSION, 9);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(
             object_type(&conn, "semantic_mappings").as_deref(),
             Some("table")
+        );
+        assert_eq!(
+            object_type(&conn, "character_relationships").as_deref(),
+            Some("table"),
+            "v10 adds the directed relationship table"
+        );
+        assert_eq!(
+            object_type(&conn, "divergence_counters").as_deref(),
+            Some("table"),
+            "v11 adds the per-character-per-field divergence counter table"
+        );
+        assert_eq!(
+            object_type(&conn, "card_revisions").as_deref(),
+            Some("table"),
+            "v12 adds the character-card revision chain: one line of versions per \
+             character, with no branches and no merge table"
+        );
+        assert!(
+            has_column(&conn, "character_states", "cold_start_turns"),
+            "v13 adds the cold-start round counter beside the state it belongs to"
+        );
+        assert!(
+            has_column(&conn, "character_states", "cold_start_active"),
+            "v13 adds the cold-start in-force flag: the lifecycle is a fact to be \
+             read, not a threshold for a reader to recompute"
+        );
+        assert!(
+            has_column(&conn, "character_states", "emotional_state"),
+            "v14 adds the owner's own emotional state, so `get_own_state` returns \
+             a fact that survives a restart instead of a runtime-only value"
         );
         assert!(
             has_column(&conn, "revisions", "content_categories"),
@@ -681,7 +768,7 @@ ALTER TABLE revisions ADD COLUMN content_categories TEXT NOT NULL DEFAULT '';
             }
         }
 
-        // ⭐ The migration is free: the pre-v4 row is still there, its body
+        // The migration is free: the pre-v4 row is still there, its body
         // untouched, and every new column reads back as the "not recorded"
         // sentinel rather than as something invented on its behalf.
         let (body, subject, source_type, created_at, vocab): (String, String, String, String, i64) =
@@ -703,7 +790,7 @@ ALTER TABLE revisions ADD COLUMN content_categories TEXT NOT NULL DEFAULT '';
         assert_eq!(body, "body");
         assert_eq!(subject, "");
         assert_eq!(source_type, "");
-        // ⛔ `created_at` must stay empty. A migration that guessed a timestamp
+        // `created_at` must stay empty. A migration that guessed a timestamp
         // here would be exactly the fabricated in-world time v4 forbids.
         assert_eq!(created_at, "");
         assert_eq!(vocab, 0);
@@ -834,7 +921,7 @@ CREATE INDEX idx_revisions_subject ON revisions(subject_ref);
         assert_eq!(user_version(&conn), SCHEMA_VERSION);
         assert_eq!(object_type(&conn, "turns").as_deref(), Some("table"));
 
-        // ⭐ Free migration: the pre-v5 row survives untouched and its new link
+        // Free migration: the pre-v5 row survives untouched and its new link
         // column reads back as the "not recorded" sentinel — the truth about a
         // row written before there were turns to point at.
         let (body, source_turn): (String, String) = conn

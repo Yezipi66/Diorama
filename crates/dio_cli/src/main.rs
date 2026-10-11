@@ -53,7 +53,7 @@ fn chat(args: &[String]) -> ExitCode {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
 
-    // ⭐ Two questions, asked in this order, and both have to be yes.
+    // Two questions, asked in this order, and both have to be yes.
     //
     // 1. Was this built with `rich-input`? If not there is no terminal library
     //    linked and nothing to choose between.

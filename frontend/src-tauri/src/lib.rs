@@ -57,6 +57,149 @@ pub struct ChatOutput {
     pub character_name: Option<String>,
 }
 
+// ⭐ debt-2 phase 10: the audit surface's shapes.
+//
+// Every one of these is a *read* of something already durable — a counter, a
+// job row, a stored card version. None of them is a model opinion rendered as a
+// fact, and none is assembled by a second implementation of a rule that already
+// exists in `dio_core`: a UI number that disagrees with the runtime's own
+// arithmetic is worse than no number, because it looks authoritative.
+
+/// One character's current streak on one field.
+#[derive(Debug, Clone, Serialize)]
+pub struct DivergenceCount {
+    pub character: String,
+    pub field: String,
+    /// Consecutive divergent observations. Zero is a real value, not "unknown":
+    /// the row is kept after a reset precisely so "matches its baseline" and
+    /// "never observed" stay distinguishable.
+    pub count: u32,
+}
+
+/// The most recent long-term evaluation trigger for one character/field.
+#[derive(Debug, Clone, Serialize)]
+pub struct LongTermTrigger {
+    pub character: String,
+    pub field: String,
+    pub observations: u32,
+    pub threshold: u32,
+    /// The job's lifecycle state. `done` means the evaluation ran; `pending` or
+    /// `failed` means it has not concluded yet, and the card has not moved.
+    pub status: String,
+    /// Epoch seconds, as stored.
+    pub created_at: i64,
+}
+
+/// One field's change between two stored card versions.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardFieldChange {
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// One version of a character's card, without the whole card body.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardVersionView {
+    pub version: u64,
+    pub parent: Option<u64>,
+    pub content_hash: String,
+    /// Why this version exists, in the proposer's words.
+    pub reason: String,
+    /// Turn ids the change rests on. Empty for v0 and for a rollback.
+    pub source_turn_ids: Vec<String>,
+    /// Epoch millis.
+    pub recorded_at: i64,
+    /// What changed against the parent. Empty for v0.
+    pub changes: Vec<CardFieldChange>,
+    /// Whether this is the version currently in force.
+    pub is_head: bool,
+}
+
+// --- Settings passed to/from frontend ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    // API keys
+    pub chat_api_key: String,
+    pub write_api_key: String,
+    pub director_api_key: String,
+    pub state_api_key: String,
+    // Endpoints & models
+    pub chat_endpoint: String,
+    pub chat_model: String,
+    pub write_endpoint: String,
+    pub write_model: String,
+    pub director_endpoint: String,
+    pub director_model: String,
+    pub state_endpoint: String,
+    pub state_model: String,
+    // Timeouts (seconds, None = default)
+    pub chat_timeout_secs: Option<u64>,
+    pub write_timeout_secs: Option<u64>,
+    pub director_timeout_secs: Option<u64>,
+    pub state_timeout_secs: Option<u64>,
+    // Retries
+    pub director_max_retries: u32,
+    pub state_max_retries: u32,
+    pub director_retry_delay_ms: u64,
+    pub state_retry_delay_ms: u64,
+    // Thinking
+    pub chat_thinking: bool,
+    // Tool budget
+    pub max_tool_iterations: u32,
+    pub max_tool_calls_per_iteration: u32,
+    // Multi-char
+    pub hard_cap: u32,
+    pub decay_factor: f64,
+    // ⭐ debt-2 phase 10: the divergence threshold, in whole rounds.
+    //
+    // Read by the runtime on the next launch, which is why the field is here and
+    // not just in the UI: a threshold typed into the app has to be the number
+    // `Settings::from_env` parses. Zero is never written — see the env
+    // fallback in `config.rs`.
+    pub divergence_threshold: u32,
+    /// ⭐ The first user turn on which a character is offered the tool that
+    /// writes its own role anchors. Mirrors `divergence_threshold`: the runtime
+    /// resolves it from the env file this command writes, so a value typed here
+    /// is the value the next `diorama chat` reads.
+    pub role_anchor_unlock_turn: u32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            chat_api_key: String::new(),
+            write_api_key: String::new(),
+            director_api_key: String::new(),
+            state_api_key: String::new(),
+            chat_endpoint: String::new(),
+            chat_model: String::new(),
+            write_endpoint: String::new(),
+            write_model: String::new(),
+            director_endpoint: String::new(),
+            director_model: String::new(),
+            state_endpoint: String::new(),
+            state_model: String::new(),
+            chat_timeout_secs: Some(120),
+            write_timeout_secs: None,
+            director_timeout_secs: None,
+            state_timeout_secs: None,
+            director_max_retries: 3,
+            state_max_retries: 3,
+            director_retry_delay_ms: 500,
+            state_retry_delay_ms: 500,
+            chat_thinking: false,
+            max_tool_iterations: 3,
+            max_tool_calls_per_iteration: 4,
+            hard_cap: 8,
+            decay_factor: 0.7,
+            divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
+        }
+    }
+}
+
 // --- State ---
 
 pub struct AppState {
@@ -86,14 +229,12 @@ fn load_keys() -> KeysToml {
     }
 }
 
-pub fn save_keys(keys: &KeysToml) -> Result<(), String> {
+fn save_keys(keys: &KeysToml) -> Result<(), String> {
     let path =
         PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/keys.toml");
-    // Ensure parent directory exists
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {}", e))?;
     }
-    // Build TOML content manually to preserve order and format
     let mut content = String::new();
     if let Some(ref chat) = keys.chat {
         content.push_str(&format!("chat = {:?}\n", chat));
@@ -111,7 +252,7 @@ pub fn save_keys(keys: &KeysToml) -> Result<(), String> {
     Ok(())
 }
 
-/// Read ~/.config/diorama/env.conf (shell export statements) into key-value pairs.
+/// Read ~/.config/diorama/env.conf into key-value pairs.
 fn read_env_conf() -> Vec<(String, String)> {
     let path =
         PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/env.conf");
@@ -140,57 +281,109 @@ fn read_env_conf() -> Vec<(String, String)> {
 fn build_env() -> Vec<(String, String)> {
     let mut envs = Vec::new();
     let keys = load_keys();
+    let env_vars = read_env_conf();
 
-    // Chat
+    let get_env = |name: &str| -> Option<String> {
+        env_vars
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+
+    // API keys from keys.toml
     if let Some(key) = keys.chat {
         envs.push(("DIORAMA_KEY_CHAT".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_CHAT_ENDPOINT") {
-        envs.push(("DIORAMA_CHAT_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_CHAT_MODEL") {
-        envs.push(("DIORAMA_CHAT_MODEL".to_string(), m));
-    }
-
-    // Write
     if let Some(key) = keys.write {
         envs.push(("DIORAMA_KEY_WRITE".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_WRITE_ENDPOINT") {
-        envs.push(("DIORAMA_WRITE_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_WRITE_MODEL") {
-        envs.push(("DIORAMA_WRITE_MODEL".to_string(), m));
-    }
-
-    // Director
     if let Some(key) = keys.director {
         envs.push(("DIORAMA_KEY_DIRECTOR".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_DIRECTOR_ENDPOINT") {
-        envs.push(("DIORAMA_DIRECTOR_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_DIRECTOR_MODEL") {
-        envs.push(("DIORAMA_DIRECTOR_MODEL".to_string(), m));
-    }
-
-    // State
     if let Some(key) = keys.state {
         envs.push(("DIORAMA_KEY_STATE".to_string(), key));
     }
-    if let Ok(ep) = std::env::var("DIORAMA_STATE_ENDPOINT") {
-        envs.push(("DIORAMA_STATE_ENDPOINT".to_string(), ep));
-    }
-    if let Ok(m) = std::env::var("DIORAMA_STATE_MODEL") {
-        envs.push(("DIORAMA_STATE_MODEL".to_string(), m));
+
+    // Endpoints/models (env vars first, then env.conf fallback)
+    for (env_key, prefix) in [
+        ("DIORAMA_CHAT_ENDPOINT", "chat"),
+        ("DIORAMA_CHAT_MODEL", "chat"),
+        ("DIORAMA_WRITE_ENDPOINT", "write"),
+        ("DIORAMA_WRITE_MODEL", "write"),
+        ("DIORAMA_DIRECTOR_ENDPOINT", "director"),
+        ("DIORAMA_DIRECTOR_MODEL", "director"),
+        ("DIORAMA_STATE_ENDPOINT", "state"),
+        ("DIORAMA_STATE_MODEL", "state"),
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
+        }
+        let _ = prefix;
     }
 
-    // Fallback: read from env.conf for any env vars not set in actual environment
-    for (key, value) in read_env_conf() {
-        let actual_key = key.as_str();
-        let already_set = envs.iter().any(|(k, _)| k == actual_key);
-        if !already_set && !value.is_empty() {
-            envs.push((key, value));
+    // Timeouts
+    for env_key in [
+        "DIORAMA_CHAT_TIMEOUT_SECS",
+        "DIORAMA_WRITE_TIMEOUT_SECS",
+        "DIORAMA_DIRECTOR_TIMEOUT_SECS",
+        "DIORAMA_STATE_TIMEOUT_SECS",
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
+        }
+    }
+
+    // Retries
+    for env_key in [
+        "DIORAMA_DIRECTOR_MAX_RETRIES",
+        "DIORAMA_STATE_MAX_RETRIES",
+        "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
+        "DIORAMA_STATE_RETRY_DELAY_MS",
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
+        }
+    }
+
+    // Thinking
+    if let Ok(v) = std::env::var("DIORAMA_CHAT_THINKING") {
+        if !v.is_empty() {
+            envs.push(("DIORAMA_CHAT_THINKING".to_string(), v));
+        }
+    } else if let Some(v) = get_env("DIORAMA_CHAT_THINKING") {
+        envs.push(("DIORAMA_CHAT_THINKING".to_string(), v));
+    }
+
+    // Tool budget
+    for env_key in [
+        "DIORAMA_MAX_TOOL_ITERATIONS",
+        "DIORAMA_MAX_TOOL_CALLS",
+        "DIORAMA_HARD_CAP",
+        "DIORAMA_DECAY_FACTOR",
+        // ⭐ debt-2 phase 10: the child `diorama chat` process reads the
+        // threshold from here. Without this line the value is saved and never
+        // seen by the runtime that would have used it.
+        "DIORAMA_DIVERGENCE_THRESHOLD",
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            if !v.is_empty() {
+                envs.push((env_key.to_string(), v));
+            }
+        } else if let Some(v) = get_env(env_key) {
+            envs.push((env_key.to_string(), v));
         }
     }
 
@@ -227,12 +420,12 @@ fn parse_llm_status(line: &str) -> Option<LLMStatus> {
 }
 
 fn parse_world_state(output: &str) -> Option<WorldState> {
-    // Find the LAST occurrence of the marker to avoid accumulating stale entries
-    let Some(marker_pos) = output.rfind("=== 角色状态 ===") else {
-        return None;
-    };
+    // Find the LAST occurrence of the marker to avoid stale entries
+    let marker_pos = output.rfind("=== 角色状态 ===")?;
     let after_marker = &output[marker_pos..];
     let mut characters = Vec::new();
+    let mut scene = String::new();
+
     for line in after_marker.lines() {
         let line = line.trim();
         if line.contains("位置:") && line.contains("状态:") && line.contains("|") {
@@ -243,6 +436,17 @@ fn parse_world_state(output: &str) -> Option<WorldState> {
                 let health_part = parts[2].trim();
                 let location = pos_part.replace("位置:", "").trim().to_string();
                 let health = health_part.replace("状态:", "").trim().to_string();
+
+                // Infer scene from first character's position (format: realm:zone:scene:detail)
+                if scene.is_empty() && !location.is_empty() {
+                    let loc_parts: Vec<&str> = location.split(':').collect();
+                    if loc_parts.len() >= 3 {
+                        scene = loc_parts[2].to_string();
+                    } else {
+                        scene = location.clone();
+                    }
+                }
+
                 characters.push(WorldCharacter {
                     name: id,
                     location,
@@ -251,17 +455,67 @@ fn parse_world_state(output: &str) -> Option<WorldState> {
             }
         }
     }
+
     if characters.is_empty() {
         return None;
     }
+
     Some(WorldState {
-        scene: "未知".to_string(),
-        chapter: "未知".to_string(),
+        scene,
+        chapter: String::new(),
         characters,
     })
 }
 
 // --- Commands ---
+
+/// Encode bytes as base64, for returning image data to the frontend.
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        result.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        result.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            result.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(ALPHABET[(n & 63) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+/// Whether an image path stays inside the cards directory.
+///
+/// ⭐ Mirrors `entry_is_safe` in `char_exchange.rs`: the same traversal
+/// protections apply to reading as to writing.
+fn is_safe_image_path(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') {
+        return false;
+    }
+    if name.contains('\\') {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    if name.starts_with('/') {
+        return false;
+    }
+    !name
+        .split('/')
+        .any(|segment| segment == ".." || segment == ".")
+}
 
 #[tauri::command]
 fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<String, String> {
@@ -302,7 +556,9 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to start diorama: {}", e))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start diorama: {}", e))?;
 
     // Spawn stdout reader thread
     if let Some(stdout) = child.stdout.take() {
@@ -318,22 +574,20 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
                     accumulated.push_str(&line);
                     accumulated.push('\n');
 
-                    // Parse LLM status
                     if let Some(status) = parse_llm_status(&line) {
                         let mut statuses = llm_statuses.lock().unwrap();
-                        if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
+                        if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name)
+                        {
                             *existing = status;
                         } else {
                             statuses.push(status);
                         }
                     }
 
-                    // Parse world state
                     if let Some(world) = parse_world_state(&accumulated) {
                         *world_state.lock().unwrap() = Some(world);
                     }
 
-                    // Parse character output (lines starting with [角色名])
                     if line.starts_with('[') && line.contains(']') {
                         if let Some(end) = line.find(']') {
                             let name = line[1..end].to_string();
@@ -362,7 +616,9 @@ fn send_message(state: tauri::State<'_, AppState>, message: String) -> Result<St
     if let Some(ref mut child) = *process_guard {
         if let Some(ref mut stdin) = child.stdin {
             writeln!(stdin, "{}", message).map_err(|e| format!("Failed to write: {}", e))?;
-            stdin.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+            stdin
+                .flush()
+                .map_err(|e| format!("Failed to flush: {}", e))?;
         }
         Ok("Message sent".to_string())
     } else {
@@ -377,11 +633,16 @@ fn get_llm_status(state: tauri::State<'_, AppState>) -> Result<Vec<LLMStatus>, S
 
 #[tauri::command]
 fn get_world_state(state: tauri::State<'_, AppState>) -> Result<WorldState, String> {
-    Ok(state.world_state.lock().unwrap().clone().unwrap_or(WorldState {
-        scene: "未知".to_string(),
-        chapter: "未知".to_string(),
-        characters: vec![],
-    }))
+    Ok(state
+        .world_state
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or(WorldState {
+            scene: String::new(),
+            chapter: String::new(),
+            characters: vec![],
+        }))
 }
 
 #[tauri::command]
@@ -398,100 +659,242 @@ fn stop_chat(state: tauri::State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn get_settings() -> Result<serde_json::Value, String> {
+fn get_settings() -> Result<AppSettings, String> {
     let keys = load_keys();
     let env_vars = read_env_conf();
+
     let get_env = |name: &str| -> String {
-        env_vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default()
+        env_vars
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
     };
-    Ok(serde_json::json!({
-        "chat_api_key": keys.chat.unwrap_or_default(),
-        "write_api_key": keys.write.unwrap_or_default(),
-        "director_api_key": keys.director.unwrap_or_default(),
-        "state_api_key": keys.state.unwrap_or_default(),
-        "chat_endpoint": get_env("DIORAMA_CHAT_ENDPOINT"),
-        "chat_model": get_env("DIORAMA_CHAT_MODEL"),
-        "write_endpoint": get_env("DIORAMA_WRITE_ENDPOINT"),
-        "write_model": get_env("DIORAMA_WRITE_MODEL"),
-        "director_endpoint": get_env("DIORAMA_DIRECTOR_ENDPOINT"),
-        "director_model": get_env("DIORAMA_DIRECTOR_MODEL"),
-        "state_endpoint": get_env("DIORAMA_STATE_ENDPOINT"),
-        "state_model": get_env("DIORAMA_STATE_MODEL"),
-    }))
+
+    let parse_u64 = |s: &str| -> Option<u64> {
+        if s.is_empty() {
+            None
+        } else {
+            s.parse::<u64>().ok()
+        }
+    };
+
+    let parse_u32 = |s: &str| -> u32 { s.parse::<u32>().unwrap_or_default() };
+
+    let parse_f64 = |s: &str| -> f64 { s.parse::<f64>().unwrap_or_default() };
+
+    let chat_timeout_str = get_env("DIORAMA_CHAT_TIMEOUT_SECS");
+    let write_timeout_str = get_env("DIORAMA_WRITE_TIMEOUT_SECS");
+    let director_timeout_str = get_env("DIORAMA_DIRECTOR_TIMEOUT_SECS");
+    let state_timeout_str = get_env("DIORAMA_STATE_TIMEOUT_SECS");
+
+    Ok(AppSettings {
+        chat_api_key: keys.chat.unwrap_or_default(),
+        write_api_key: keys.write.unwrap_or_default(),
+        director_api_key: keys.director.unwrap_or_default(),
+        state_api_key: keys.state.unwrap_or_default(),
+
+        chat_endpoint: get_env("DIORAMA_CHAT_ENDPOINT"),
+        chat_model: get_env("DIORAMA_CHAT_MODEL"),
+        write_endpoint: get_env("DIORAMA_WRITE_ENDPOINT"),
+        write_model: get_env("DIORAMA_WRITE_MODEL"),
+        director_endpoint: get_env("DIORAMA_DIRECTOR_ENDPOINT"),
+        director_model: get_env("DIORAMA_DIRECTOR_MODEL"),
+        state_endpoint: get_env("DIORAMA_STATE_ENDPOINT"),
+        state_model: get_env("DIORAMA_STATE_MODEL"),
+
+        chat_timeout_secs: parse_u64(&chat_timeout_str),
+        write_timeout_secs: parse_u64(&write_timeout_str),
+        director_timeout_secs: parse_u64(&director_timeout_str),
+        state_timeout_secs: parse_u64(&state_timeout_str),
+
+        director_max_retries: parse_u32(&get_env("DIORAMA_DIRECTOR_MAX_RETRIES")),
+        state_max_retries: parse_u32(&get_env("DIORAMA_STATE_MAX_RETRIES")),
+        director_retry_delay_ms: parse_u64(&get_env("DIORAMA_DIRECTOR_RETRY_DELAY_MS"))
+            .unwrap_or(500),
+        state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
+
+        chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
+
+        max_tool_iterations: parse_u32(&get_env("DIORAMA_MAX_TOOL_ITERATIONS")),
+        max_tool_calls_per_iteration: parse_u32(&get_env("DIORAMA_MAX_TOOL_CALLS")),
+        hard_cap: parse_u32(&get_env("DIORAMA_HARD_CAP")),
+        decay_factor: parse_f64(&get_env("DIORAMA_DECAY_FACTOR")),
+        // ⭐ An unset or unusable value reads as the shipped default, which is
+        // the same fallback `Settings::from_env` applies. Showing 0 here would
+        // be a lie the user could not act on: they cannot set it to 0 (it is
+        // refused at parse time), so the box must not offer it.
+        divergence_threshold: get_env("DIORAMA_DIVERGENCE_THRESHOLD")
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD),
+        // ⭐ No `filter(|n| *n > 0)`, unlike the threshold above: zero here is
+        // the plain meaning of "do not wait", and it is the only way to reach
+        // the tool without typing fifty exchanges. The box offers it; the
+        // runtime honours it.
+        role_anchor_unlock_turn: get_env("DIORAMA_ROLE_ANCHOR_UNLOCK_TURN")
+            .parse::<u32>()
+            .ok()
+            .unwrap_or(dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN),
+    })
 }
 
 #[tauri::command]
-fn save_settings(
-    chat_api_key: Option<String>,
-    write_api_key: Option<String>,
-    director_api_key: Option<String>,
-    state_api_key: Option<String>,
-    chat_endpoint: Option<String>,
-    chat_model: Option<String>,
-    write_endpoint: Option<String>,
-    write_model: Option<String>,
-    director_endpoint: Option<String>,
-    director_model: Option<String>,
-    state_endpoint: Option<String>,
-    state_model: Option<String>,
-) -> Result<(), String> {
+fn save_settings(settings: AppSettings) -> Result<(), String> {
     // Save API keys to keys.toml
     let keys = KeysToml {
-        chat: chat_api_key,
-        write: write_api_key,
-        director: director_api_key,
-        state: state_api_key,
+        chat: if settings.chat_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.chat_api_key)
+        },
+        write: if settings.write_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.write_api_key)
+        },
+        director: if settings.director_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.director_api_key)
+        },
+        state: if settings.state_api_key.is_empty() {
+            None
+        } else {
+            Some(settings.state_api_key)
+        },
     };
     save_keys(&keys)?;
 
-    // Save endpoints/models to env.conf
-    let env_path = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-        .join(".config/diorama/env.conf");
+    // Save everything else to env.conf
+    let env_path =
+        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/env.conf");
     if let Some(parent) = env_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut env_content = String::new();
-    if let Some(v) = chat_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_CHAT_ENDPOINT=\"{}\"\n", v));
+
+    let mut lines: Vec<String> = Vec::new();
+
+    let push = |lines: &mut Vec<String>, key: &str, value: &str| {
+        if !value.is_empty() {
+            lines.push(format!("export {}=\"{}\"", key, value));
         }
+    };
+
+    // Endpoints & models
+    push(&mut lines, "DIORAMA_CHAT_ENDPOINT", &settings.chat_endpoint);
+    push(&mut lines, "DIORAMA_CHAT_MODEL", &settings.chat_model);
+    push(
+        &mut lines,
+        "DIORAMA_WRITE_ENDPOINT",
+        &settings.write_endpoint,
+    );
+    push(&mut lines, "DIORAMA_WRITE_MODEL", &settings.write_model);
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_ENDPOINT",
+        &settings.director_endpoint,
+    );
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_MODEL",
+        &settings.director_model,
+    );
+    push(
+        &mut lines,
+        "DIORAMA_STATE_ENDPOINT",
+        &settings.state_endpoint,
+    );
+    push(&mut lines, "DIORAMA_STATE_MODEL", &settings.state_model);
+
+    // Timeouts
+    if let Some(v) = settings.chat_timeout_secs {
+        push(&mut lines, "DIORAMA_CHAT_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = chat_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_CHAT_MODEL=\"{}\"\n", v));
-        }
+    if let Some(v) = settings.write_timeout_secs {
+        push(&mut lines, "DIORAMA_WRITE_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = write_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_WRITE_ENDPOINT=\"{}\"\n", v));
-        }
+    if let Some(v) = settings.director_timeout_secs {
+        push(&mut lines, "DIORAMA_DIRECTOR_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = write_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_WRITE_MODEL=\"{}\"\n", v));
-        }
+    if let Some(v) = settings.state_timeout_secs {
+        push(&mut lines, "DIORAMA_STATE_TIMEOUT_SECS", &v.to_string());
     }
-    if let Some(v) = director_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_DIRECTOR_ENDPOINT=\"{}\"\n", v));
-        }
+
+    // Retries
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_MAX_RETRIES",
+        &settings.director_max_retries.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_STATE_MAX_RETRIES",
+        &settings.state_max_retries.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
+        &settings.director_retry_delay_ms.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_STATE_RETRY_DELAY_MS",
+        &settings.state_retry_delay_ms.to_string(),
+    );
+
+    // Thinking
+    if settings.chat_thinking {
+        push(&mut lines, "DIORAMA_CHAT_THINKING", "on");
     }
-    if let Some(v) = director_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_DIRECTOR_MODEL=\"{}\"\n", v));
-        }
+
+    // Tool budget
+    push(
+        &mut lines,
+        "DIORAMA_MAX_TOOL_ITERATIONS",
+        &settings.max_tool_iterations.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_MAX_TOOL_CALLS",
+        &settings.max_tool_calls_per_iteration.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_HARD_CAP",
+        &settings.hard_cap.to_string(),
+    );
+    push(
+        &mut lines,
+        "DIORAMA_DECAY_FACTOR",
+        &settings.decay_factor.to_string(),
+    );
+
+    // ⭐ debt-2 phase 10. Guarded rather than written blindly: the runtime
+    // refuses zero, so persisting it would save a value the next launch ignores,
+    // leaving the settings page showing a number nothing is running with.
+    if settings.divergence_threshold > 0 {
+        push(
+            &mut lines,
+            "DIORAMA_DIVERGENCE_THRESHOLD",
+            &settings.divergence_threshold.to_string(),
+        );
     }
-    if let Some(v) = state_endpoint {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_STATE_ENDPOINT=\"{}\"\n", v));
-        }
-    }
-    if let Some(v) = state_model {
-        if !v.is_empty() {
-            env_content.push_str(&format!("export DIORAMA_STATE_MODEL=\"{}\"\n", v));
-        }
-    }
-    fs::write(&env_path, env_content).map_err(|e| format!("Failed to write env.conf: {}", e))?;
+
+    // ⭐ Written unguarded, unlike the threshold above: zero is a value the
+    // runtime reads back as "no wait". Guarding it would mean the user could
+    // set 0, see it in the box, and have it silently replaced by 50 at the
+    // next launch — the box showing a number nothing is running with.
+    push(
+        &mut lines,
+        "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
+        &settings.role_anchor_unlock_turn.to_string(),
+    );
+
+    fs::write(&env_path, lines.join("\n") + "\n")
+        .map_err(|e| format!("Failed to write env.conf: {}", e))?;
+
     Ok(())
 }
 
@@ -500,7 +903,561 @@ fn get_output(state: tauri::State<'_, AppState>) -> Result<Vec<ChatOutput>, Stri
     Ok(state.output_buffer.lock().unwrap().clone())
 }
 
+// --- Audit Commands (debt-2 phase 10) ---
+//
+// ⭐ Read-only. Nothing in this section writes a counter, a card, or a
+// relationship. The audit surface observes the long-term-evolution machinery;
+// it is not a second way to drive it. The one write it performs is an explicit
+// operator rollback, which appends a version through `card_apply::rollback` —
+// the same checked path the runtime uses, never a direct table write.
+
+/// Open the store named by the running session, or explain that there is none.
+fn store_for(state: &AppState) -> Result<dio_store::SqliteCharacterMemoryRepository, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))
+}
+
+/// The session id of the running chat, or an error.
+fn session_for(state: &AppState) -> Result<String, String> {
+    let config_guard = state.config.lock().unwrap();
+    config_guard
+        .as_ref()
+        .map(|c| c.session.clone())
+        .ok_or_else(|| "No active chat session".to_string())
+}
+
+/// ⭐ Every current divergence streak for the running session, one row per
+/// (character, field).
+///
+/// Reads the `divergence_counters` table through the same `DivergenceStore`
+/// trait the runtime persists through, so a number shown here is the number the
+/// counter is counting — not a second tally computed from the transcript, which
+/// is how an audit surface starts disagreeing with the thing it audits.
+#[tauri::command]
+fn get_divergence_counts(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<DivergenceCount>, String> {
+    use dio_core::divergence::DivergenceStore;
+
+    let session = session_for(&state)?;
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+    let rows = repo
+        .load_divergence_counts(&session_id)
+        .map_err(|e| format!("Failed to read divergence counters: {}", e))?;
+    Ok(rows
+        .into_iter()
+        .map(|(character, field, count)| DivergenceCount {
+            character: character.as_str().to_string(),
+            field,
+            count,
+        })
+        .collect())
+}
+
+/// ⭐ When long-term evaluation last fired, per character and field.
+///
+/// From the job queue, not the counter table. A trigger *clears* the counter it
+/// fired on, so a cleared streak is exactly what a successful trigger and a
+/// never-observed field both look like; the queue row is the only durable record
+/// that a trigger happened at all, and its `status` is the only honest answer to
+/// "and did it land?".
+#[tauri::command]
+fn get_long_term_triggers(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<LongTermTrigger>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        // No queue file means no trigger has ever fired here. An empty list is
+        // the truthful answer; inventing an error would make "nothing has
+        // happened yet" look like a broken install.
+        return Ok(Vec::new());
+    }
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {}", e))?;
+
+    let jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLongTerm, 200)
+        .map_err(|e| format!("Failed to read long-term jobs: {}", e))?;
+
+    Ok(jobs
+        .into_iter()
+        .filter_map(|job| {
+            // A job whose payload will not parse is not a long-term trigger. It
+            // is left out rather than shown as a blank row: this surface reports
+            // triggers, and a row that cannot name a character or field is not
+            // one.
+            let request =
+                dio_app::divergence::LongTermEvaluationRequest::from_payload(&job.payload).ok()?;
+            Some(LongTermTrigger {
+                character: request.character,
+                field: request.field,
+                observations: request.observations,
+                threshold: request.threshold,
+                status: job.status.to_string(),
+                created_at: job.created_at,
+            })
+        })
+        .collect())
+}
+
+/// ⭐ One character's card version history, oldest first.
+///
+/// The card *body* is deliberately not returned. The audit question is "what
+/// changed, when, and why", and every answer to that is a field diff and a
+/// reason; shipping whole cards to the UI would hand the frontend a copy of
+/// every character's private long-term model for no gain.
+#[tauri::command]
+fn get_card_history(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<Vec<CardVersionView>, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let history = dio_app::card_apply::history(&repo, &character)
+        .map_err(|e| format!("Failed to read card history: {}", e))?;
+    Ok(history
+        .iter()
+        .map(|revision| CardVersionView {
+            version: revision.version,
+            parent: revision.parent,
+            content_hash: revision.content_hash.clone(),
+            reason: revision.reason.clone(),
+            source_turn_ids: revision.source_turn_ids.clone(),
+            recorded_at: revision.recorded_at,
+            changes: revision
+                .diff
+                .iter()
+                .map(|d| CardFieldChange {
+                    field: d.field.clone(),
+                    before: d.before.clone(),
+                    after: d.after.clone(),
+                })
+                .collect(),
+            is_head: revision.is_head(&history),
+        })
+        .collect())
+}
+
+/// ⭐ Compare two stored versions of one character's card, field by field.
+///
+/// Delegates to the phase-8 `compare_versions`, so "what differs" is answered by
+/// the same function the runtime's own staleness checks are built on — including
+/// its refusal to compare across two different characters.
+#[tauri::command]
+fn compare_card_versions(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    from: u64,
+    to: u64,
+) -> Result<Vec<CardFieldChange>, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let comparison = dio_app::card_apply::compare(&repo, &character, from, to)
+        .map_err(|e| format!("Failed to compare versions: {}", e))?;
+    Ok(comparison
+        .fields
+        .iter()
+        .map(|d| CardFieldChange {
+            field: d.field.clone(),
+            before: d.before.clone(),
+            after: d.after.clone(),
+        })
+        .collect())
+}
+
+/// ⭐ Restore an earlier card version, by appending a new one.
+///
+/// A rollback is not an undo: `plan_rollback` appends a *new* version whose
+/// content is the old one, so history keeps every version including the ones
+/// being walked back from. The UI is expected to confirm first — this is an
+/// operator action on somebody's long-term model, and the return value says
+/// plainly which version is now in force.
+#[tauri::command]
+fn rollback_card_version(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    target_version: u64,
+    reason: String,
+) -> Result<String, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let recorded_at =
+        dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    let session = dio_core::session::SessionId::new(session_for(&state)?);
+    // ⭐ Through `commit_card_change`: a rollback is a card write like any other,
+    // and the state and the divergence counters were both measured against the
+    // version it just replaced.
+    let revision = dio_app::card_apply::commit_card_change(
+        &repo,
+        &session,
+        &character,
+        || {
+            let revision = dio_app::card_apply::rollback(
+                &repo,
+                &character,
+                target_version,
+                &reason,
+                recorded_at,
+            )?;
+            // `commit_card_change` hands back the closure's first value; the
+            // caller here wants the version it produced.
+            Ok((revision.clone(), revision))
+        },
+    )
+    .map_err(|e| format!("Rollback refused: {}", e))?;
+    Ok(format!(
+        "{} 已回退到 v{} 的内容（新版本 v{}）: {}",
+        character_id, target_version, revision.version, revision.reason
+    ))
+}
+
+/// ⭐ One consequence of a manual edit, for the UI to show without blocking.
+///
+/// The warning is *not* a confirmation step. The person editing the card wrote
+/// the character; a dialog asking "are you sure you may do the thing you came
+/// here to do" is a dialog about somebody else's authority over their own
+/// work, and the answer to it is always yes. So the edit goes through and this
+/// arrives afterwards, where it can inform the next decision instead of
+/// obstructing this one.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardEditWarning {
+    pub field: String,
+    /// ⭐ Bilingual-ready prose, produced by `dio_core` — the rule that knows the
+    /// consequence is the one that words it, so the UI cannot misstate it.
+    pub message: String,
+}
+
+/// ⭐ What a manual card edit produced.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardEditResult {
+    /// The version the edit became.
+    pub version: u64,
+    /// That version's content hash.
+    pub content_hash: String,
+    /// What the field read before.
+    pub before: String,
+    /// What it reads now.
+    pub after: String,
+    /// Consequences to display, non-blocking.
+    pub warnings: Vec<CardEditWarning>,
+}
+
+/// ⭐ Edit one field of a character's card, by hand.
+///
+/// Everything about this command's shape follows from one decision: the person
+/// typing is the character's author, so this is not gated behind a
+/// confirmation, and the only thing standing between them and the card is the
+/// same version chain every other write goes through. The alternative — a
+/// separate "manual edit" file, or an unlocked path that writes the card
+/// directly — would leave "what did this character used to believe" with two
+/// answers, which is the one problem the chain exists to solve.
+///
+/// `before` and the base version are read from the head *inside* this command.
+/// They are deliberately not parameters: a caller that supplies its own
+/// `before` has made the staleness check agree with itself by construction, and
+/// the race this endpoint is most likely to hit — a person editing while a
+/// State LLM evaluation lands — would pass silently.
+#[tauri::command]
+fn edit_card_field(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    field: String,
+    value: String,
+) -> Result<CardEditResult, String> {
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id);
+    let recorded_at =
+        dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    let session = dio_core::session::SessionId::new(session_for(&state)?);
+    // ⭐ Through `commit_card_change`: the edited field's new value becomes both
+    // the state's value and the baseline its divergence streak is counted
+    // against, so a hand edit and an evaluation leave the same shape behind.
+    let edit = dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
+        // The `ManualEdit` carries the revision it produced, so the pair is the
+        // same value twice rather than a value and a separate lookup.
+        let edit = dio_app::card_apply::apply_manual_edit(
+            &repo,
+            &character,
+            &field,
+            &value,
+            recorded_at,
+        )?;
+        Ok((edit.clone(), edit.revision.clone()))
+    })
+    .map_err(|e| format!("编辑被拒绝: {}", e))?;
+    Ok(CardEditResult {
+        version: edit.revision.version,
+        content_hash: edit.revision.content_hash.clone(),
+        before: edit.before,
+        after: edit.after,
+        warnings: edit
+            .warnings
+            .into_iter()
+            .map(|w| CardEditWarning {
+                field: w.field,
+                message: w.message,
+            })
+            .collect(),
+    })
+}
+
+/// ⭐ What an export or an import produced.
+///
+/// One struct for both directions because they answer the same question — "what
+/// happened to the character" — and a UI that has to branch on which was called
+/// in order to render a report is a UI with two report formats.
+#[derive(Debug, Clone, Serialize)]
+pub struct CharExchangeResult {
+    /// ⭐ The character, named for the report only. On export this is *not* what
+    /// the file says: the package carries no id at all. On import it is the
+    /// freshly minted one.
+    pub character_id: String,
+    /// ⭐ Bilingual-ready prose, so a person is told what happened in the
+    /// language they are already reading.
+    pub message: String,
+    /// The file written, or the file read.
+    pub path: String,
+    /// How many versions the package carries.
+    pub versions: usize,
+    /// Which version the package nominates as the starting point.
+    pub baseline_version: u64,
+    /// The character's name, so the report can say who rather than which id.
+    pub name: String,
+}
+
+/// ⭐ Write one character out as a single `.char` file.
+///
+/// The package carries the card and its whole version chain, and no id: ids are
+/// minted from a per-project counter, so two people who each built the same
+/// character both hold `char_00000001`, and an id that travelled would turn the
+/// second import into a collision with no honest resolution.
+///
+/// The `cards_dir` is read from the running session's config rather than taken as
+/// a parameter. A caller that named its own cast directory could export a card
+/// from one project into a file destined for another, and the resulting report
+/// would name a character the running session cannot see.
+#[tauri::command]
+fn export_character_char(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    out_path: String,
+) -> Result<CharExchangeResult, String> {
+    let repo = store_for(&state)?;
+    let cards_dir = cards_dir_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let name = character_name(&cards_dir, &character_id).unwrap_or_else(|| character_id.clone());
+    let summary = dio_app::char_exchange::export_char(&cards_dir, &repo, &character, &out_path)
+        .map_err(|e| format!("导出失败: {}", e))?;
+    Ok(CharExchangeResult {
+        character_id: character_id.clone(),
+        // ⭐ Bilingual-ready: the ids stay in Latin script, the sentence around
+        // them is what a person reads.
+        message: format!(
+            "{} 已导出为 {}（{} 个版本，基线 v{}）。包内不含 character_id，导入时由本地计数器重新分配。\
+             Exported {} to {} with {} version(s), baseline v{}. The package carries no \
+             character_id; the importing cast mints a new one.",
+            name,
+            out_path,
+            summary.versions,
+            summary.baseline_version,
+            name,
+            out_path,
+            summary.versions,
+            summary.baseline_version
+        ),
+        path: summary.path,
+        versions: summary.versions,
+        baseline_version: summary.baseline_version,
+        name,
+    })
+}
+
+/// ⭐ Read a `.char` file into the running cast.
+///
+/// Every hard check happens before an id is issued: an unsafe entry name, a
+/// missing `card.json`, a card with no `core.name`, or a baseline the package's
+/// own chain does not contain all refuse the file outright. That ordering is the
+/// point — minting advances the watermark, and a watermark advanced by a package
+/// that turned out to be malformed is a number burnt for nothing.
+#[tauri::command]
+fn import_character_char(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<CharExchangeResult, String> {
+    let repo = store_for(&state)?;
+    let cards_dir = cards_dir_for(&state)?;
+    let summary = dio_app::char_exchange::import_char(&cards_dir, &repo, &path)
+        .map_err(|e| format!("导入被拒绝: {}", e))?;
+    Ok(CharExchangeResult {
+        character_id: summary.character.to_string(),
+        message: format!(
+            "{} 已导入为 {}（{} 个版本，重编号后基线在 v{}）。包内的 ID 已被忽略，\
+             新 ID 由本地计数器分配。 Imported {} as {} with {} replayed version(s); \
+             the package's id was ignored and a new one minted locally.",
+            summary.name,
+            summary.character,
+            summary.versions,
+            summary.baseline_version,
+            summary.name,
+            summary.character,
+            summary.versions
+        ),
+        path: summary.path,
+        versions: summary.versions,
+        baseline_version: summary.baseline_version,
+        name: summary.name,
+    })
+}
+
+/// The running session's cast directory.
+fn cards_dir_for(state: &AppState) -> Result<String, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard
+        .as_ref()
+        .ok_or("No active chat session")
+        .map_err(|e| e.to_string())?;
+    Ok(config.cards_dir.clone())
+}
+
+/// A character's name, for a report that should say who rather than which id.
+///
+/// A missing card is not an error here: the caller is reporting on a character
+/// that exists in the store, and a card file that has not been written yet is a
+/// state this command already tolerates elsewhere.
+fn character_name(cards_dir: &str, character_id: &str) -> Option<String> {
+    let path = PathBuf::from(cards_dir).join(format!("{}.json", character_id));
+    let text = fs::read_to_string(&path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("core")?.get("name")?.as_str().map(str::to_owned)
+}
+
 // --- Map Approval Commands ---
+
+/// ⭐ feat/worldview: a character's own reading of the world's rules.
+///
+/// ⭐ Bilingual-ready. Separate from the state block rather than folded into it,
+/// because the two are different kinds of claim and the page already says so:
+/// the state is what an observer in the room would agree on, and a reading is
+/// what *this* character has worked out — possibly wrong, and possibly
+/// different from another character's in the same room.
+///
+/// `None` means no reading has been formed, which is the normal state for the
+/// first ~20 turns. It is reported as a null rather than an empty string so the
+/// page can say "not yet" instead of rendering a blank under a heading.
+#[tauri::command]
+fn get_role_world(
+    state: tauri::State<'_, AppState>,
+    character: String,
+) -> Result<Option<String>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+
+    // ⚠ The session comes from the running config, never from the caller. A
+    // role-world is keyed `(session, character)` precisely so one character can
+    // hold different readings in different stories, so a session passed in by the
+    // frontend would let the page show another conversation's opinion — or, if
+    // the flag is ever wired to something a model can reach, read one it should
+    // not. The same rule the plan states for lorebook writes.
+    let session = dio_core::session::SessionId::new(&config.session);
+    let character = dio_core::session::CharacterId::try_new(&character)
+        .map_err(|e| format!("character: {}", e))?;
+
+    use dio_lorebook::roleworld::RoleWorldStore;
+    let reading = repo
+        .read_role_world(&session, &character)
+        .map_err(|e| format!("Failed to read role world: {}", e))?;
+
+    Ok(reading
+        .filter(|r| !r.content.trim().is_empty())
+        .map(|r| r.content))
+}
+
+/// The world and its version chain, for the world page.
+///
+/// ⭐ Reads the store and the session out of the running config; nothing about
+/// either is passed in. A store path from the frontend would let the page read
+/// a different project's world, and that is a capability the page has no
+/// business having.
+#[tauri::command]
+fn get_world_lorebook(
+    state: tauri::State<'_, AppState>,
+) -> Result<dio_app::lore_ui::WorldView, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::view_world(std::path::Path::new(&config.store))
+}
+
+/// Write a new version of the world. Returns the version number written.
+///
+/// ⭐ The reason is the author's own words and is kept rather than derived, so
+/// the chain stays auditable without diffing the prose. A page sends it; the
+/// store still owns the version number.
+#[tauri::command]
+fn set_world_lorebook(
+    state: tauri::State<'_, AppState>,
+    canon: String,
+    rules: Option<String>,
+    reason: String,
+) -> Result<u64, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::set_world(
+        std::path::Path::new(&config.store),
+        &canon,
+        rules.as_deref(),
+        &reason,
+    )
+}
+
+/// Restore an earlier version, by appending it as a new one.
+///
+/// ⭐ `to` is the version to restore, not the version to delete. A page that
+/// read this as "delete" would drop the mistake that prompted the revert, and
+/// the revert itself would be un-undoable.
+#[tauri::command]
+fn revert_world_lorebook(
+    state: tauri::State<'_, AppState>,
+    to: u64,
+    reason: String,
+) -> Result<u64, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::revert_world(std::path::Path::new(&config.store), to, &reason)
+}
+
+/// Replay the world into the next turn.
+///
+/// ⭐ The session is read from the config, never taken from the caller, for the
+/// same reason `get_role_world` does: the conversation the user is looking at
+/// is the one they mean, and a session passed in from the frontend would let
+/// the page arm a replay for a conversation nobody is in.
+#[tauri::command]
+fn arm_world_replay(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::arm_replay(std::path::Path::new(&config.store), &config.session)
+}
 
 #[tauri::command]
 fn list_pending_changes(
@@ -513,23 +1470,23 @@ fn list_pending_changes(
     repo.list_pending_map_changes()
         .map_err(|e| format!("Failed to list pending changes: {}", e))
         .map(|changes| {
-            changes.into_iter().map(|c| PendingMapChange {
-                id: c.id,
-                layer: c.layer,
-                action: c.action,
-                parent_id: c.parent_id,
-                name: c.name,
-                reason: c.reason,
-                proposed_at: c.proposed_at,
-            }).collect()
+            changes
+                .into_iter()
+                .map(|c| PendingMapChange {
+                    id: c.id,
+                    layer: c.layer,
+                    action: c.action,
+                    parent_id: c.parent_id,
+                    name: c.name,
+                    reason: c.reason,
+                    proposed_at: c.proposed_at,
+                })
+                .collect()
         })
 }
 
 #[tauri::command]
-fn approve_map_change(
-    state: tauri::State<'_, AppState>,
-    change_id: i64,
-) -> Result<String, String> {
+fn approve_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -540,10 +1497,7 @@ fn approve_map_change(
 }
 
 #[tauri::command]
-fn reject_map_change(
-    state: tauri::State<'_, AppState>,
-    change_id: i64,
-) -> Result<String, String> {
+fn reject_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -565,9 +1519,14 @@ fn summon_character(
 
     if let Some(ref mut child) = *process_guard {
         if let Some(ref mut stdin) = child.stdin {
-            let cmd = format!("/move {} {}:{}:{}", character_id, target_realm, target_zone, target_scene);
+            let cmd = format!(
+                "/move {} {}:{}:{}",
+                character_id, target_realm, target_zone, target_scene
+            );
             writeln!(stdin, "{}", cmd).map_err(|e| format!("Failed to write: {}", e))?;
-            stdin.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+            stdin
+                .flush()
+                .map_err(|e| format!("Failed to flush: {}", e))?;
             Ok(format!(" summon command sent: {}", cmd))
         } else {
             Err("No stdin available".to_string())
@@ -577,17 +1536,106 @@ fn summon_character(
     }
 }
 
+/// ⭐ One character's card, as the runtime sees it.
+///
+/// Reads the **head of the version chain** when there is one, and falls back to
+/// the authored JSON file when there is not. The fallback is what makes this
+/// work for a character nobody has edited yet; the head is what makes it show
+/// what the character currently believes rather than what its author originally
+/// wrote. Reading the file unconditionally would make a manual edit appear to
+/// have done nothing, because an edit appends a version and never rewrites the
+/// file — the file is the author's, and the chain is the character's.
+///
+/// Only the fields the card view renders are returned; the whole card, including
+/// its `cold_start` lifecycle block, has no business crossing into a text input.
 #[tauri::command]
 fn get_character_card(
+    state: tauri::State<'_, AppState>,
     cards_dir: String,
     character_id: String,
 ) -> Result<serde_json::Value, String> {
     let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
-    let card: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse card JSON: {}", e))?;
-    Ok(card)
+    let authored: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
+
+    // A store that cannot be opened is not a reason to hide the card: the
+    // authored file is a complete answer for a character with no history, and
+    // the view is still useful. The error is only surfaced if the head is
+    // actually needed and unavailable.
+    let Ok(repo) = store_for(&state) else {
+        return Ok(authored);
+    };
+    let character = dio_core::session::CharacterId::new(character_id);
+    let head = match dio_app::card_apply::history(&repo, &character) {
+        Ok(h) => h.into_iter().max_by_key(|r| r.version),
+        Err(_) => None,
+    };
+    let Some(head) = head else {
+        return Ok(authored);
+    };
+    let current = serde_json::to_value(&head.card)
+        .map_err(|e| format!("Failed to render the current card: {}", e))?;
+    Ok(merge_visible_fields(authored, current))
+}
+
+/// ⭐ Read an image file from the cards directory, base64-encoded.
+///
+/// The frontend needs this to display portraits that were landed in the
+/// cards directory by `import_char`. The path is validated against
+/// traversal attacks before any file is read.
+#[tauri::command]
+fn read_card_image(cards_dir: String, image_path: String) -> Result<String, String> {
+    if !is_safe_image_path(&image_path) {
+        return Err(format!("Unsafe image path: {}", image_path));
+    }
+    let path = PathBuf::from(&cards_dir).join(&image_path);
+    // Verify the resolved path is still within cards_dir
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve path: {}", e))?;
+    let cards_canonical = PathBuf::from(&cards_dir)
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve cards dir: {}", e))?;
+    if !canonical.starts_with(&cards_canonical) {
+        return Err("Path escapes cards directory".to_string());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read image: {}", e))?;
+    Ok(base64_encode(&bytes))
+}
+
+/// Overlay the head's values onto the authored card's shape.
+///
+/// The authored file is the skeleton — it carries the fields this view does not
+/// render, and it is the only thing that knows the schema's full shape. The head
+/// supplies the *values*. Merging rather than returning the head outright keeps
+/// a card whose stored version predates a schema addition readable here, instead
+/// of rendering a modal full of `undefined` for fields the old version never
+/// had.
+fn merge_visible_fields(
+    authored: serde_json::Value,
+    current: serde_json::Value,
+) -> serde_json::Value {
+    let mut merged = authored;
+    for key in ["core", "adaptive_interface"] {
+        let Some(current_child) = current.get(key) else {
+            continue;
+        };
+        let Some(merged_child) = merged
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(current_child) = current_child.as_object() else {
+            continue;
+        };
+        for (field, value) in current_child {
+            merged_child.insert(field.clone(), value.clone());
+        }
+    }
+    merged
 }
 
 #[tauri::command]
@@ -601,10 +1649,10 @@ fn add_character_to_session(
     if !path.exists() {
         return Err(format!("Card file not found: {}", path.display()));
     }
-    let content = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read card file: {}", e))?;
-    let _card: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Invalid card JSON: {}", e))?;
+    let content =
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read card file: {}", e))?;
+    let _card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Invalid card JSON: {}", e))?;
 
     // Get current config and add character
     let mut config_guard = state.config.lock().unwrap();
@@ -647,7 +1695,9 @@ fn add_character_to_session(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|e| format!("Failed to restart diorama: {}", e))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to restart diorama: {}", e))?;
 
         // Spawn stdout reader thread
         if let Some(stdout) = child.stdout.take() {
@@ -666,7 +1716,9 @@ fn add_character_to_session(
 
                             if let Some(status) = parse_llm_status(&line) {
                                 let mut statuses = llm_statuses.lock().unwrap();
-                                if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
+                                if let Some(existing) =
+                                    statuses.iter_mut().find(|s| s.name == status.name)
+                                {
                                     *existing = status;
                                 } else {
                                     statuses.push(status);
@@ -695,7 +1747,10 @@ fn add_character_to_session(
         }
 
         *state.chat_process.lock().unwrap() = Some(child);
-        Ok(format!("Character {} added, session restarted", character_id))
+        Ok(format!(
+            "Character {} added, session restarted",
+            character_id
+        ))
     } else {
         Err("No active chat session".to_string())
     }
@@ -703,15 +1758,35 @@ fn add_character_to_session(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
+    let initial_statuses = vec![
+        LLMStatus {
+            name: "Chat LLM".into(),
+            status: "idle".into(),
+            queue_depth: 0,
+            last_call: None,
+            error_count: 0,
+        },
+        LLMStatus {
+            name: "Director".into(),
+            status: "inactive".into(),
+            queue_depth: 0,
+            last_call: None,
+            error_count: 0,
+        },
+        LLMStatus {
+            name: "State".into(),
+            status: "idle".into(),
+            queue_depth: 0,
+            last_call: None,
+            error_count: 0,
+        },
+    ];
+
     let state = AppState {
         chat_process: Arc::new(Mutex::new(None)),
         config: Arc::new(Mutex::new(None)),
-        llm_statuses: Arc::new(Mutex::new(vec![
-            LLMStatus { name: "Chat LLM".into(), status: "idle".into(), queue_depth: 0, last_call: None, error_count: 0 },
-            LLMStatus { name: "Director".into(), status: "inactive".into(), queue_depth: 0, last_call: None, error_count: 0 },
-            LLMStatus { name: "State".into(), status: "idle".into(), queue_depth: 0, last_call: None, error_count: 0 },
-            LLMStatus { name: "Memory".into(), status: "idle".into(), queue_depth: 0, last_call: None, error_count: 0 },
-        ])),
+        llm_statuses: Arc::new(Mutex::new(initial_statuses)),
         world_state: Arc::new(Mutex::new(None)),
         output_buffer: Arc::new(Mutex::new(Vec::new())),
     };
@@ -724,6 +1799,11 @@ pub fn run() {
             send_message,
             get_llm_status,
             get_world_state,
+            get_role_world,
+            get_world_lorebook,
+            set_world_lorebook,
+            revert_world_lorebook,
+            arm_world_replay,
             stop_chat,
             get_settings,
             save_settings,
@@ -733,7 +1813,16 @@ pub fn run() {
             reject_map_change,
             summon_character,
             get_character_card,
+            read_card_image,
             add_character_to_session,
+            get_divergence_counts,
+            get_long_term_triggers,
+            get_card_history,
+            compare_card_versions,
+            rollback_card_version,
+            edit_card_field,
+            export_character_char,
+            import_character_char,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

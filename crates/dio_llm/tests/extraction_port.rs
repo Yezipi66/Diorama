@@ -5,7 +5,7 @@
 //! the next step (binding proposals to a batch and moving the watermark) will
 //! be built on, and a promise that only holds inside the crate is not a promise.
 //!
-//! Everything here runs offline against [`StubWriteModel`]. ⚠ Nothing here is a
+//! Everything here runs offline against [`StubWriteModel`]. Nothing here is a
 //! quality claim about extraction; the stub restates turns rather than
 //! understanding them. What is being proved is *shape*: that whatever comes back
 //! is well-formed, in-range, and attributable.
@@ -44,6 +44,7 @@ fn turn(seq: u64, speaker: &str, body: &str) -> TurnRecord {
         body: body.to_owned(),
         attempt: None,
         seq,
+        superseded_by: String::new(),
         created_at: None,
     }
 }
@@ -167,7 +168,7 @@ fn the_cast_of_a_segment_with_no_turns_is_still_the_character_alone() {
 
 #[test]
 fn an_empty_extraction_is_a_finding_not_a_failure() {
-    // ⭐ Load-bearing for the watermark: if "nothing here" were an error, the
+    // Load-bearing for the watermark: if "nothing here" were an error, the
     // watermark could never advance past small talk and the same turns would be
     // re-read for ever.
     let a = turn(1, USER, "嗯。");

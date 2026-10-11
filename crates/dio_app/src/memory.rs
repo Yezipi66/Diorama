@@ -400,7 +400,7 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
     let query = RetrievalQuery::new(scope, args.query.as_str(), vec![], vec![]);
     let inputs = scaffold_inputs(&card, &args.query, false)?;
 
-    // ⭐ Semantic retrieval: use OnnxE5SmallBackend for real semantic matching.
+    // Semantic retrieval: use OnnxE5SmallBackend for real semantic matching.
     // Falls back to lexical-only if ONNX/model is not configured.
     let e5_backend = OnnxE5SmallBackend::shared_from_env();
     let (text, lexical_count, semantic_count) = match e5_backend {
@@ -408,11 +408,18 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
             let outcome = retrieve_and_render_alpha(
                 &repo,
                 e5,
+                &library,
                 &query,
                 &kernel,
                 &args.character,
                 &card,
                 inputs,
+                // No reading: this is the `recall` dump, not a speaking turn.
+                // Its job is to show what retrieval found, and putting a
+                // character's standing opinion into that output would make the
+                // dump a worse diagnostic — a reader could not tell a recalled
+                // memory from a standing claim.
+                None,
             )
             .map_err(|e| AppError::Turn(e.to_string()))?;
             let text = candidate_text(&outcome.render);
@@ -424,7 +431,7 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
         }
         Err(e) => {
             // Fallback to lexical-only if ONNX/model is not configured.
-            // ⭐ Bilingual-ready: print a one-line notice so the operator knows
+            // Bilingual-ready: print a one-line notice so the operator knows
             // semantic retrieval is unavailable and recall is lexical-only.
             eprintln!("⚠ 语义召回不可用（{e}），降级为词法召回");
             let outcome = retrieve_and_render(
@@ -435,6 +442,8 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
                 &args.character,
                 &card,
                 inputs,
+                // As above: a recall dump, not a speaking turn.
+                None,
             )
             .map_err(|e| AppError::Turn(e.to_string()))?;
             let text = candidate_text(&outcome.render);
@@ -446,7 +455,11 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
         "store:      {}\n         session:    {}\n         character:  {}\n         query:      {}\n         lexical:    {} candidate{}\n         semantic:   {} candidate{}\n",
         path.display(),
         args.session,
-        args.character,
+ // The name, not the id the caller happened to type. The header is
+        // chrome addressed to a person, and every other line of chrome in this
+        // program says who somebody is. The argument is an input, not a
+        // rendering of the cast.
+        card.core.name,
         args.query,
         lexical_count,
         if lexical_count == 1 { "" } else { "s" },
@@ -459,14 +472,47 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
              not a failure)\n",
         );
     } else {
-        out.push_str("\nas the model would see it:\n");
+        // Both views, one after the other, from one retrieval.
+        //
+        // `recall` is a debugging command, and the thing worth debugging is
+        // exactly this divergence — so printing only the model's view would
+        // hide the question the command exists to answer, and printing only the
+        // user's would make it impossible to check the retrieval itself.
+        //
+        // The two are built by different functions on purpose. Nothing here
+        // rewrites the model's text on the way out: a global substitution would
+        // also strip the ids out of everything downstream of here, which is the
+        // half of the system that resolves people. `display::for_user` is
+        // called at this boundary and nowhere else.
+        let cast = resolver_for(&library);
+        out.push_str("\nas the model would see it (ids are what it resolves against):\n");
         for line in text.lines() {
             out.push_str("  ");
             out.push_str(line);
             out.push('\n');
         }
+        out.push_str("\nas the user would see it (names):\n");
+        for line in text.lines() {
+            out.push_str("  ");
+            out.push_str(&crate::display::for_user(line, &cast));
+            out.push('\n');
+        }
     }
     Ok(out)
+}
+
+/// The id → name map for a loaded cast, for the display layer.
+///
+/// Built from the library rather than re-read per line so that every id in
+/// one command's output resolves against one snapshot of the cast. Resolving
+/// per line would mean a rename landing mid-render could show two spellings
+/// of the same person in a single block of output.
+fn resolver_for(library: &cards::CardLibrary) -> crate::display::BoxedResolver<'_> {
+    let names: std::collections::BTreeMap<CharacterId, String> = library
+        .entries()
+        .map(|(id, card)| (id.clone(), card.core.name.clone()))
+        .collect();
+    crate::display::resolver_from(names)
 }
 
 /// A session kernel bound to the one character being recalled.
@@ -491,7 +537,7 @@ pub(crate) fn kernel_bound_to(
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new(session, &mut ids);
 
-    // ⭐ Restore state from DB if it exists (persistence across restarts)
+    // Restore state from DB if it exists (persistence across restarts)
     let saved_state = repo
         .load_character_state(&SessionId::new(session), character)
         .map_err(|e| AppError::Turn(format!("cannot load state for {character}: {e}")))?;
@@ -545,7 +591,13 @@ pub(crate) fn scaffold_inputs(
     })?;
     ri.character.character_id = card.character_id.clone();
     ri.character.name = card.core.name.clone();
-    ri.character.character_core.node.summary = card.core.core_identity.clone();
+    // No card content here. The scaffold used to write `core_identity` into
+    // `character_core`, which put the character's long-term model in every base
+    // prompt whether or not it was asked for — and made `get_own_card` a tool
+    // the model never needed. The character slot is re-filled from the kernel
+    // by B5b projection anyway; what belongs in a dialogue prompt is the
+    // current state, not the card.
+    ri.character.character_core = None;
     ri.user.current_user_input.text = query.to_owned();
     Ok(TurnInputs::from_runtime_input(ri))
 }

@@ -47,6 +47,14 @@
 //! Provider / Runtime / Memory engine, does NO real compression, and does NOT
 //! present diagnostics.
 //!
+//! Debt-2 phase 4 splits the two halves of what used to be one string. A
+//! [`projection::project_character_state_only`] call — the one a dialogue
+//! prompt uses — leaves `character_core` empty (the card is the character's own
+//! long-term model, read through `get_own_card`, not injected every turn) and
+//! fills `character_state` from the [`session::SessionKernel`] instead. The card
+//! and the state are separate slots at every layer, and neither is derived from
+//! the other.
+//!
 //! B5a adds the **session / per-character turn runtime kernel** (see [`session`]):
 //! the authoritative in-memory state B4 assumed but nothing produced. A
 //! [`session::SessionKernel`] owns a stable internal [`session::SessionId`] and
@@ -109,22 +117,47 @@
 //! choose the target Session.
 
 pub mod axes;
+pub mod card_field;
+pub mod card_revision;
+pub mod card_schema;
 pub mod character_card;
 pub mod composer;
+pub mod divergence;
 pub mod memory;
 pub mod placeholder;
 pub mod projection;
 pub mod render;
 pub mod runtime_input;
 pub mod scope;
+pub mod self_check;
 pub mod session;
 pub mod transcript;
 pub mod turn_render;
 pub mod window;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
+pub use card_field::{
+    card_content_hash, card_field_value, declares_mutable, diff_cards, is_identity_field,
+    is_lifecycle_field, is_relationship_field, is_user_editable_identity_field,
+    set_card_field_value, validate_machine_value, CardFieldDiff, ClaimSource, FieldChangeClaim,
+    FieldWriteError, ValueRejected, CARD_FIELD_PATHS, LIST_FIELD_PATHS, LLM_WRITABLE_FIELDS,
+    MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS,
+};
+pub use card_revision::{
+    apply_claim, compare_versions, current_card, ensure_baseline, head_of, history_of,
+    plan_rollback, warnings_for, AppliedClaim, ApplyRefusal, ApplyWarning, CardComparison,
+    CardRevision, CardRevisionStore, HistoryError,
+};
+pub use card_schema::{
+    migrate_card, migrate_card_json, migrate_history, CardMigration, CardMigrationStep,
+    CardSchemaError, CURRENT_SCHEMA_NUMBER, OLDEST_SUPPORTED_SCHEMA_NUMBER,
+};
 pub use character_card::CharacterCard;
 pub use composer::{ComposeError, RenderNode};
+pub use divergence::{
+    divergence_of, DivergenceConfig, DivergenceCounter, DivergenceField, DivergenceStore,
+    DivergenceTrigger, FieldDivergence, DEFAULT_DIVERGENCE_THRESHOLD, DIVERGENCE_FIELDS,
+};
 pub use memory::{
     validate_authority_combo, BatchIdempotencyKey, ChangeCursor, CharacterMemoryRepository,
     CharacterMemoryScope, CompletedTurnTrigger, ForceWrite, ForceWriteIdempotencyKey,
@@ -137,19 +170,22 @@ pub use memory::{
 };
 pub use placeholder::{NameSource, NoNames, Placeholder, PlaceholderError, DEFAULT_TOMBSTONE_NAME};
 pub use projection::{
-    project_character, ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState,
-    OmitReason, ProjectionDiagnostic, ProjectionOutput, UnresolvedReason,
+    core_summary, project_character, project_character_state_only, project_character_with_depth,
+    ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState, OmitReason,
+    ProjectionDiagnostic, ProjectionOutput, UnresolvedReason,
 };
 pub use render::{RenderedInput, RenderedSegment};
 pub use runtime_input::RuntimeInput;
 pub use scope::{
-    ColdStartMaterial, ColdStartProjection, ColdStartSource, ConversationTurn, CurrentUserInput,
-    TurnSpeaker,
+    CharacterState, ColdStartMaterial, ColdStartProjection, ColdStartSource, ConversationTurn,
+    CurrentUserInput, DirectedRelationship, EvolvedField, StateField, StateFieldKind,
+    StateReadPolicy, TurnSpeaker, DIRECTED_BY_OWNER,
 };
+pub use self_check::{pre_speech_self_check, PRE_SPEECH_SELF_CHECK_LABEL};
 pub use session::{
     AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId,
-    CharacterIdError, ColdStartFacts, ContinuousRecordingState, FailureReason, IdSource,
-    InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime, OutputAttemptId,
+    CharacterIdError, ColdStartFacts, ContinuousRecordingState, EvolvedInterior, FailureReason,
+    IdSource, InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime, OutputAttemptId,
     OutputOutcome, OutputState, SequentialIds, SessionError, SessionId, SessionKernel,
     SessionPhase, SessionResult, SessionSnapshot,
 };

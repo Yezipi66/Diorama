@@ -160,7 +160,7 @@ impl Categories {
     /// byte-identically to how it did before this feature existed — that is what
     /// makes the rollout safe.
     ///
-    /// ⚠ This template is part of the embedding preprocessing identity. Editing
+    /// This template is part of the embedding preprocessing identity. Editing
     /// the brackets or the separator **must** come with a
     /// `PREPROCESSING_SCHEMA_VERSION_V2` bump, or `VectorKey` stays
     /// byte-identical while the embedded text changes, and stale vectors are

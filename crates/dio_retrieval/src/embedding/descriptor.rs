@@ -337,7 +337,7 @@ mod freeze_tests {
         .expect("frozen production contract must build")
     }
 
-    // ⭐ Re-pinned when category anchors landed (2026-08-26).
+    // Re-pinned when category anchors landed (2026-08-26).
     //
     // `PREPROCESSING_SCHEMA_VERSION_V2` went 2 -> 3 and `DOCUMENT_ASSEMBLY_VERSION`
     // was added to `canonical_bytes()`, so both digests below MUST move. That is
@@ -346,7 +346,7 @@ mod freeze_tests {
     // vectors built under the old template to be treated as a different contract
     // instead of being silently reused.
     //
-    // ⚠ A moved digest here is only ever acceptable alongside a deliberate
+    // A moved digest here is only ever acceptable alongside a deliberate
     // version bump. If one of these fails on a change that did NOT bump a
     // version, the encoding drifted by accident — re-pinning would destroy the
     // very guarantee this test exists to provide. Note that the byte-length pin

@@ -32,7 +32,8 @@
       "label": "conversation.recent_context[0]",
       "text": "It rained the whole afternoon.",
       "speaker": {
-        "kind": "user"
+        "kind": "user",
+        "id": "user_00000001"
       }
     },
     {

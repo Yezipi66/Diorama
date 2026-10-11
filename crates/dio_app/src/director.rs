@@ -30,8 +30,8 @@ pub fn parse_mentions(input: &str) -> Vec<Mention> {
             let mut name = String::new();
             while i < chars.len() {
                 let c = chars[i];
-                // ⭐ 只接受：ASCII 字母数字、下划线、CJK 统一汉字区
-                // 排除中文标点（如全角逗号 U+FF0C）和其他非字符
+                // Accepts only: ASCII alphanumeric, underscore, CJK Unified Ideographs
+                // Excludes Chinese punctuation (e.g., fullwidth comma U+FF0C) and other non-characters
                 if c.is_ascii_alphanumeric() || c == '_' || ('\u{4e00}'..='\u{9fff}').contains(&c) {
                     name.push(c);
                     i += 1;
@@ -55,6 +55,41 @@ pub fn parse_mentions(input: &str) -> Vec<Mention> {
         }
     }
     mentions
+}
+
+/// Resolve `@mentions` from user input, discarding the ones that name nobody.
+pub fn resolvable_mentions(input: &str, known: &[(CharacterId, String)]) -> Vec<Mention> {
+    let mut mentions = parse_mentions(input);
+    // A mention that names nobody is not a mention. Dropping it here means the
+    // rest of the selection pipeline (director LLM included) sees the turn as
+    // having no @ at all, instead of a bypass that leads nowhere.
+    mentions.retain(|m| resolve_mention(m, known).is_some());
+    mentions
+}
+
+/// Resolve one `@mention` to the character it names.
+///
+/// Returns `None` when the mention does not name anyone we can identify —
+/// a name that is not on stage, or an id-shaped string that is not a valid
+/// `CharacterId`. The caller then falls through to its normal scheduling
+/// (decay, director LLM, round-robin) instead of inventing a target.
+///
+/// The reason this returns `None` instead of a best-effort id: an unresolvable
+/// mention is ordinary user text (`@所有人` is a group call, not a person), and
+/// manufacturing `char_所有人` to keep the `Option` filled used to reach
+/// `CharacterId::new`, which panics on anything it would not have constructed.
+/// One such mention killed the whole turn.
+pub fn resolve_mention(mention: &Mention, known: &[(CharacterId, String)]) -> Option<CharacterId> {
+    // An explicit id is taken as the identity, but only if it is one the type
+    // would have accepted; `try_new` is the only constructor legal here
+    // because the value came from outside the process.
+    if mention.name.starts_with("char_") || mention.name.starts_with("user_") {
+        return CharacterId::try_new(&mention.name).ok();
+    }
+    known
+        .iter()
+        .find(|(_, n)| n.eq_ignore_ascii_case(&mention.name))
+        .map(|(id, _)| id.clone())
 }
 
 /// Director decision for who responds next.
@@ -112,17 +147,13 @@ impl DirectorState {
         mentions: &[Mention],
         known_characters: &[(CharacterId, String)],
     ) -> DirectorDecision {
-        if let Some(mention) = mentions.first() {
-            let character =
-                if mention.name.starts_with("char_") || mention.name.starts_with("user_") {
-                    CharacterId::new(&mention.name)
-                } else {
-                    known_characters
-                        .iter()
-                        .find(|(_, n)| n.eq_ignore_ascii_case(&mention.name))
-                        .map(|(id, _)| id.clone())
-                        .unwrap_or_else(|| CharacterId::new(format!("char_{}", mention.name)))
-                };
+        // An unidentifiable @mention is treated as if it were not there: the
+        // decision falls through to the limiter and the rotation below, so the
+        // conversation continues instead of aborting on a bad name.
+        if let Some(character) = mentions
+            .first()
+            .and_then(|m| resolve_mention(m, known_characters))
+        {
             return DirectorDecision::CharacterResponse { character };
         }
 
@@ -170,6 +201,8 @@ impl DirectorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::multi_char::MultiCharDirector;
+    use rand::SeedableRng;
 
     fn cid(s: &str) -> CharacterId {
         CharacterId::new(s)
@@ -258,6 +291,92 @@ mod tests {
         assert!(
             matches!(d.decide(&mentions, &known), DirectorDecision::CharacterResponse { character } if character.as_str() == "char_00000002")
         );
+    }
+
+    #[test]
+    fn unresolvable_mentions_fall_through_to_default_scheduling() {
+        let chars = vec![cid("char_00000001"), cid("char_00000002")];
+        let known = vec![
+            (cid("char_00000001"), "药师".into()),
+            (cid("char_00000002"), "渔翁".into()),
+        ];
+
+        for text in ["@所有人 你好", "@不存在的人 你好", "@char_abc 你好"] {
+            let mentions = parse_mentions(text);
+            assert!(!mentions.is_empty(), "{text} should still parse as an @");
+            assert_eq!(
+                resolve_mention(&mentions[0], &known),
+                None,
+                "{text} names nobody and must not resolve"
+            );
+            // Director: round-robin, not a panic and not a fabricated id.
+            let d = DirectorState::new(chars.clone());
+            assert!(
+                matches!(
+                    d.decide(&mentions, &known),
+                    DirectorDecision::CharacterResponse { character }
+                        if character.as_str() == "char_00000001"
+                ),
+                "{text} should fall through to the rotation"
+            );
+            // Multi-char: same answer, and no panic from the shared path.
+            let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+            let m = MultiCharDirector::new(chars.clone());
+            assert_eq!(
+                m.decide_responder(&mentions, &known, &mut rng),
+                Some(cid("char_00000001")),
+                "{text} should fall through to the rotation"
+            );
+            // And the caller sees no mention at all.
+            assert!(resolvable_mentions(text, &known).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn resolvable_mentions_survive() {
+        let known = vec![
+            (cid("char_00000001"), "药师".into()),
+            (cid("char_00000002"), "渔翁".into()),
+        ];
+        for text in ["@渔翁 你好", "@char_00000002 你好", "@user_00000003 你好"] {
+            assert_eq!(
+                resolvable_mentions(text, &known).len(),
+                1,
+                "{text} should resolve"
+            );
+        }
+    }
+
+    /// The two schedulers keep separate copies of nothing: they both go
+    /// through [`resolve_mention`], and this asserts that they agree for the
+    /// same inputs. If either one ever grows its own matching rule, this fails.
+    #[test]
+    fn both_schedulers_agree_on_every_mention() {
+        let chars = vec![cid("char_00000001"), cid("char_00000002")];
+        let known = vec![
+            (cid("char_00000001"), "药师".into()),
+            (cid("char_00000002"), "渔翁".into()),
+        ];
+        for text in [
+            "@药师",
+            "@渔翁",
+            "@char_00000001",
+            "@char_00000002",
+            "@user_00000003",
+            "@所有人",
+            "@不存在的人",
+            "@char_abc",
+        ] {
+            let mentions = parse_mentions(text);
+            let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+            let multi =
+                MultiCharDirector::new(chars.clone()).decide_responder(&mentions, &known, &mut rng);
+            let single = match DirectorState::new(chars.clone()).decide(&mentions, &known) {
+                DirectorDecision::CharacterResponse { character } => Some(character),
+                DirectorDecision::RequireUserInput { .. } => None,
+            };
+            assert_eq!(multi, single, "schedulers disagree on {text}");
+        }
     }
 
     #[test]

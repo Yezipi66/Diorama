@@ -26,6 +26,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 dio_store = { path = "../../crates/dio_store" }
+# ⭐ debt-2 phase 10: the audit commands read the *same* store, card-revision
+# and queue types the runtime uses, rather than re-deriving them. `dio_app` is a
+# dependency here for `card_apply` and `divergence` only — no orchestration.
+dio_app = { path = "../../crates/dio_app" }
+dio_core = { path = "../../crates/dio_core" }
+# ⭐ feat/worldview: the role-world store trait. `dio_store` implements it, but
+# reading through the store type alone would need the trait in scope, and the
+# alternative — a wrapper command in dio_app — would put a Tauri-shaped API in a
+# library that has no business knowing about Tauri.
+dio_lorebook = { path = "../../crates/dio_lorebook" }
+dio_bg_queue = { path = "../../crates/dio_bg_queue" }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

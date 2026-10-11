@@ -4,9 +4,9 @@
 //!
 //! Unit tests pin each tool's behaviour in isolation. What they cannot see is
 //! the **wiring**: that a chat model which emits a tool call mid-reply gets its
-//! answer from the real kernel/repo/queue, that the mark it files survives to
-//! the write LLM's next pass, and that a proposal routed through the state
-//! lane ends up applied and audited. These tests drive the same
+//! answer from the real kernel/repo, that the mark it files survives to
+//! the write LLM's next pass, and that self-state actions are applied and
+//! audited. These tests drive the same
 //! [`run_chat_extracting`] seam the conversation tests use, with a scripted
 //! chat model instead of a stub, so the whole loop body runs.
 //!
@@ -19,7 +19,8 @@
 //!   (`characters.len() > 1`); single-character mode is unchanged.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use dio_app::chat::{run_chat_multi_char, ChatArgs, PipedLines};
 use dio_core::session::CharacterId;
@@ -32,7 +33,7 @@ use dio_core::transcript::TranscriptStore;
 /// The loop calls the model once per tool iteration; a script of
 /// `[tool_call, final_answer]` exercises the full loop.
 struct ScriptedChat {
-    script: Mutex<Vec<String>>,
+    script: Mutex<std::collections::VecDeque<String>>,
     /// Every prompt the model saw, for asserting what the loop injected.
     seen: Mutex<Vec<String>>,
 }
@@ -64,7 +65,10 @@ impl dio_llm::ChatModel for ScriptedChat {
                 .collect(),
         );
         let mut script = self.script.lock().unwrap();
-        let text = script.remove(0);
+        let text = script
+            .pop_front()
+            .unwrap_or_else(|| "（保持沉默）".to_owned())
+            .replace("{KEEP_ALIVE}", "（保持沉默）");
         Ok(dio_llm::ChatReply::new(text))
     }
 
@@ -154,6 +158,36 @@ fn say<S: AsRef<[u8]>>(
     script: S,
     model: &ScriptedChat,
 ) -> (usize, String) {
+    say_with_director(f, extra, script, model, None)
+}
+
+fn say_with_director<S: AsRef<[u8]>>(
+    f: &Fixture,
+    extra: &[&str],
+    script: S,
+    model: &ScriptedChat,
+    director: Option<Box<dyn dio_app::director_llm::DirectorLlm>>,
+) -> (usize, String) {
+    say_with_models(
+        f,
+        extra,
+        script,
+        model,
+        director,
+        None,
+        Some(dio_llm::StubWriteModel::new()),
+    )
+}
+
+fn say_with_models<S: AsRef<[u8]>>(
+    f: &Fixture,
+    extra: &[&str],
+    script: S,
+    model: &ScriptedChat,
+    director: Option<Box<dyn dio_app::director_llm::DirectorLlm>>,
+    state_llm: Option<Box<dyn dio_app::state_llm::StateLlm>>,
+    writer: Option<dio_llm::StubWriteModel>,
+) -> (usize, String) {
     let mut out: Vec<u8> = Vec::new();
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
     let characters = [(&f.a, "长安:酒馆:大厅"), (&f.b, "长安:酒馆:后院")]
@@ -178,7 +212,18 @@ fn say<S: AsRef<[u8]>>(
             )
         })
         .collect::<Vec<_>>();
-    let settings = dio_app::Settings::default();
+    // A backoff of milliseconds. The queue's real default doubles from 500 ms
+    // to five minutes, and a test that waits out the ceiling takes ten minutes
+    // and then fails on a loaded machine — which is the failure this whole change
+    // exists to remove. What is under test is the scheduling: the calculation,
+    // the deadline, and the kick when a new job arrives. Only the wall clock
+    // changes.
+    let settings = dio_app::Settings {
+        state_settle_wait: std::time::Duration::from_millis(200),
+        queue_retry_base_delay: Some(std::time::Duration::from_millis(10)),
+        queue_retry_max_backoff: Some(std::time::Duration::from_millis(60)),
+        ..dio_app::Settings::default()
+    };
     let recorded = run_chat_multi_char(
         &args(f, extra),
         &settings,
@@ -186,9 +231,9 @@ fn say<S: AsRef<[u8]>>(
         &mut out,
         model,
         "stub://offline",
-        Some(dio_llm::StubWriteModel::new()),
-        None, // director LLM: round-robin fallback
-        None, // state LLM: proposals stay queued, not applied
+        writer,
+        director,
+        state_llm,
         characters,
     )
     .expect("the conversation runs");
@@ -197,6 +242,473 @@ fn say<S: AsRef<[u8]>>(
 
 fn reopen(f: &Fixture) -> dio_store::SqliteCharacterMemoryRepository {
     dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("the store reopens")
+}
+
+/// The same conversation as [`say_with_models`], but the result is handed back
+/// instead of unwrapped.
+///
+/// A state settlement that fails is not a reason for the story to stop: the
+/// job stays on the queue and the conversation carries on. That claim can only
+/// be tested if the test can *see* an `Err` rather than panic on it — which is
+/// exactly what `say_with_models`'s `.expect` would hide.
+#[allow(clippy::too_many_arguments)]
+fn try_say_with_models<S: AsRef<[u8]>>(
+    f: &Fixture,
+    extra: &[&str],
+    script: S,
+    model: &ScriptedChat,
+    director: Option<Box<dyn dio_app::director_llm::DirectorLlm>>,
+    state_llm: Option<Box<dyn dio_app::state_llm::StateLlm>>,
+    writer: Option<dio_llm::StubWriteModel>,
+) -> Result<(usize, String), dio_app::AppError> {
+    let mut out: Vec<u8> = Vec::new();
+    let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
+    let characters = [(&f.a, "长安:酒馆:大厅"), (&f.b, "长安:酒馆:后院")]
+        .iter()
+        .map(|(id, pos)| {
+            let card = library
+                .get(&CharacterId::try_new(id).unwrap())
+                .expect("card")
+                .card
+                .clone();
+            let mut parts = pos.splitn(3, ':');
+            let position = dio_core::session::position::CharacterPosition::new(
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+            );
+            (
+                CharacterId::try_new(id).unwrap(),
+                card,
+                position,
+                dio_core::session::position::HealthStatus::Normal,
+            )
+        })
+        .collect::<Vec<_>>();
+    // A backoff of milliseconds — see the note on `try_say_with_models`.
+    let settings = dio_app::Settings {
+        state_settle_wait: std::time::Duration::from_millis(200),
+        queue_retry_base_delay: Some(std::time::Duration::from_millis(10)),
+        queue_retry_max_backoff: Some(std::time::Duration::from_millis(60)),
+        ..dio_app::Settings::default()
+    };
+    let recorded = run_chat_multi_char(
+        &args(f, extra),
+        &settings,
+        &mut PipedLines::new(script.as_ref()),
+        &mut out,
+        model,
+        "stub://offline",
+        writer,
+        director,
+        state_llm,
+        characters,
+    )?;
+    Ok((recorded, String::from_utf8(out).expect("output is utf-8")))
+}
+
+/// A State LLM that fails the way a rate-limited provider does.
+///
+/// This is a *transport* failure, not a malformed answer: the model was never
+/// reached. The distinction is the whole point — the queue retries a job it
+/// never managed to run, and the story continues on the state it already has.
+struct UnreachableStateLlm {
+    attempts: Arc<Mutex<usize>>,
+}
+
+impl dio_app::state_llm::StateLlm for UnreachableStateLlm {
+    fn evaluate_state(
+        &self,
+        _observer: &CharacterId,
+        _characters: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            String,
+        )],
+        _visible_turns: &[String],
+    ) -> Result<Vec<dio_app::state_llm::StateChange>, dio_app::state_llm::StateError> {
+        *self.attempts.lock().unwrap() += 1;
+        Err(dio_app::state_llm::StateError::LlmFailed(
+            "429 Too Many Requests".to_string(),
+        ))
+    }
+
+    fn confirm_state_change(
+        &self,
+        _change: &dio_app::state_llm::StateChange,
+    ) -> Result<bool, dio_app::state_llm::StateError> {
+        Ok(true)
+    }
+}
+
+type CandidateSnapshot = (String, dio_core::session::position::HealthStatus, u32);
+
+#[derive(Default)]
+struct CapturingDirector {
+    candidates: std::sync::Arc<std::sync::Mutex<Vec<Vec<CandidateSnapshot>>>>,
+}
+
+impl dio_app::director_llm::DirectorLlm for CapturingDirector {
+    fn decide(
+        &self,
+        candidates: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            u32,
+        )],
+        _recent_turns: &[String],
+        _user_input: &str,
+    ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
+        self.candidates.lock().unwrap().push(
+            candidates
+                .iter()
+                .map(|(id, _, health, depth)| (id.to_string(), *health, *depth))
+                .collect(),
+        );
+        candidates
+            .first()
+            .map(|(id, _, _, _)| id.clone())
+            .ok_or(dio_app::director_llm::DirectorError::NoCandidates)
+    }
+}
+
+// ─── state timing regressions ───────────────────────────────────────────────
+
+#[test]
+fn director_candidates_refresh_health_but_keep_the_reply_tally() {
+    // debt-2 phase 5: the fourth candidate field is the reply tally
+    // (`interaction_count`), not `relation_depth`. It is still kernel-derived
+    // and still per-decision, so the staleness guarantee this test exists for
+    // is unchanged — only the meaning of the number is.
+    let f = fixture();
+    let model = ScriptedChat::new(&[
+        "{\"tool\": \"set_own_state\", \"args\": {\"status\": \"injured\", \"reason\": \"被刀划伤\"}}",
+        "（捂住伤口）我没事。",
+        "（点头）先包扎。",
+        "（安静）。",
+        "（点头）。",
+        "（倾听）。",
+        "（思考）。",
+        "（颔首）。",
+        "（等待）。",
+        "（继续）。",
+        "（点头）。",
+        "（倾听）。",
+    ]);
+    let director = CapturingDirector::default();
+    let snapshots = director.candidates.clone();
+    say_with_director(
+        &f,
+        &["--session", "e2e_current_health"],
+        "继续\n再看\n/quit\n",
+        &model,
+        Some(Box::new(director)),
+    );
+
+    let snapshots = snapshots.lock().unwrap();
+    assert!(
+        snapshots.len() >= 2,
+        "director was called again: {snapshots:?}"
+    );
+    assert!(snapshots[0]
+        .iter()
+        .any(|(_, health, _)| *health == dio_core::session::position::HealthStatus::Normal));
+    let (_, health, replies) = &snapshots[1][0];
+    assert_eq!(
+        *health,
+        dio_core::session::position::HealthStatus::Injured,
+        "second decision must use kernel health, not the stale roster tuple: {snapshots:?}"
+    );
+    // The tally is re-read from the kernel on every decision, so it can only
+    // have gone up. It is a count of replies, not a cached depth bucket: it
+    // increments on each reply rather than every tenth, which is why this is
+    // monotonic rather than equal to the previous snapshot.
+    assert!(
+        *replies >= snapshots[0][0].2,
+        "the reply tally remains kernel-derived, never a stale roster value: {snapshots:?}"
+    );
+}
+
+#[test]
+fn timing_now_without_reply_still_persists_user_input() {
+    let f = fixture();
+    let model = ScriptedChat::new(&[
+        "{\"tool\": \"set_own_state\", \"args\": {\"status\": \"dead\", \"reason\": \"伤势过重\", \"timing\": \"now\"}}",
+    ]);
+    let (recorded, out) = say(
+        &f,
+        &["--session", "e2e_now_no_reply"],
+        "你怎么了？\n/quit\n",
+        &model,
+    );
+
+    let repo = reopen(&f);
+    let turns = repo
+        .recent_turns(&dio_core::session::SessionId::new("e2e_now_no_reply"), 10)
+        .expect("transcript");
+    assert!(
+        recorded >= 1,
+        "the user turn must be committed even when a character cancels: {out}"
+    );
+    assert_eq!(
+        turns[0].speaker,
+        CharacterId::try_new(&f.me).unwrap(),
+        "speaker must be user: {turns:?}"
+    );
+    assert_eq!(turns[0].body, "你怎么了？", "user input must be verbatim");
+    assert!(turns[0].body.contains("你怎么了"), "input remains readable");
+}
+
+struct DelayedStateLlm {
+    delay: Duration,
+    finished: Arc<Mutex<Vec<Instant>>>,
+    decisions: Arc<Mutex<Vec<Instant>>>,
+    decisions_at_finish: Arc<Mutex<Vec<usize>>>,
+    change: Option<dio_app::state_llm::StateChange>,
+}
+
+impl dio_app::state_llm::StateLlm for DelayedStateLlm {
+    fn evaluate_state(
+        &self,
+        _observer: &CharacterId,
+        _characters: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            String,
+        )],
+        _visible_turns: &[String],
+    ) -> Result<Vec<dio_app::state_llm::StateChange>, dio_app::state_llm::StateError> {
+        std::thread::sleep(self.delay);
+        let decision_count = self.decisions.lock().unwrap().len();
+        self.finished.lock().unwrap().push(Instant::now());
+        self.decisions_at_finish
+            .lock()
+            .unwrap()
+            .push(decision_count);
+        Ok(self.change.clone().into_iter().collect())
+    }
+
+    fn confirm_state_change(
+        &self,
+        _change: &dio_app::state_llm::StateChange,
+    ) -> Result<bool, dio_app::state_llm::StateError> {
+        Ok(true)
+    }
+}
+
+struct TimedDirector {
+    decisions: Arc<Mutex<Vec<Instant>>>,
+}
+
+impl dio_app::director_llm::DirectorLlm for TimedDirector {
+    fn decide(
+        &self,
+        candidates: &[(
+            CharacterId,
+            dio_core::CharacterCard,
+            dio_core::session::position::HealthStatus,
+            u32,
+        )],
+        _recent_turns: &[String],
+        _user_input: &str,
+    ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
+        self.decisions.lock().unwrap().push(Instant::now());
+        candidates
+            .first()
+            .map(|(id, _, _, _)| id.clone())
+            .ok_or(dio_app::director_llm::DirectorError::NoCandidates)
+    }
+}
+
+#[test]
+fn timing_now_cancels_only_the_dead_character_and_allows_another_reply() {
+    let f = fixture();
+    let model = ScriptedChat::new(&[
+        "{\"tool\": \"set_own_state\", \"args\": {\"status\": \"dead\", \"reason\": \"伤势过重\", \"timing\": \"now\"}}",
+        "（按住伤口）我还能撑住。",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+    ]);
+    let director = TimedDirector {
+        decisions: Arc::new(Mutex::new(Vec::new())),
+    };
+    let (recorded, out) = say_with_director(
+        &f,
+        &["--session", "e2e_now_one_character"],
+        "你怎么了？\n/quit\n",
+        &model,
+        Some(Box::new(director)),
+    );
+
+    assert!(recorded >= 2, "user + surviving character reply: {out}");
+    assert!(
+        out.contains("我还能撑住"),
+        "another live character replied: {out}"
+    );
+    assert!(
+        out.contains("无法继续说话"),
+        "the dead action was announced: {out}"
+    );
+}
+
+#[test]
+fn next_director_decision_waits_for_exact_state_settlement_but_not_write_jobs() {
+    let f = fixture();
+    let model = ScriptedChat::new(&["（点头）", "（倾听）", "（等待）", "（安静）"]);
+    let finished = Arc::new(Mutex::new(Vec::new()));
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let change = dio_app::state_llm::StateChange::SetHealth {
+        character: CharacterId::try_new(&f.a).unwrap(),
+        health: dio_core::session::position::HealthStatus::Injured,
+    };
+    let decisions_at_finish = Arc::new(Mutex::new(Vec::new()));
+    let state = DelayedStateLlm {
+        delay: Duration::from_millis(150),
+        finished: finished.clone(),
+        decisions: decisions.clone(),
+        decisions_at_finish: decisions_at_finish.clone(),
+        change: Some(change),
+    };
+    let director = TimedDirector {
+        decisions: decisions.clone(),
+    };
+
+    let started = Instant::now();
+    say_with_models(
+        &f,
+        &["--session", "e2e_state_barrier"],
+        "第一轮\n继续\n/quit\n",
+        &model,
+        Some(Box::new(director)),
+        Some(Box::new(state)),
+        None,
+    );
+    let elapsed = started.elapsed();
+
+    let decisions = decisions.lock().unwrap().clone();
+    let finished = finished.lock().unwrap().clone();
+    let decisions_at_finish = decisions_at_finish.lock().unwrap().clone();
+    assert!(!decisions.is_empty());
+    assert!(!finished.is_empty());
+    assert!(
+        finished[0] <= decisions[decisions_at_finish[0]],
+        "the next Director decision happened before state settlement: state={finished:?}, director={decisions:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(140),
+        "barrier did not wait: {elapsed:?}"
+    );
+}
+
+/// A state settlement the provider refused must not end the story.
+///
+/// Regression guard for a defect introduced in 7a21992, which turned a
+/// settlement failure into `return Err` and made one 429 kill a whole session.
+/// The queue's own contract is the opposite: the job is kept, backed off, and
+/// replayed. Ending the process throws away the dialogue that the settlement
+/// was supposed to describe, so a rate limit destroys the story instead of
+/// delaying it by one round.
+///
+/// Both halves matter. The conversation must survive, and the job must still be
+/// on the queue when it does — a loop that swallowed the error by marking the
+/// job done would pass the first half and lose the round.
+#[test]
+fn a_rate_limited_state_settlement_does_not_end_the_conversation() {
+    let f = fixture();
+    let model = ScriptedChat::new(&["（点头）", "（倾听）"]);
+    let attempts = Arc::new(Mutex::new(0usize));
+    let state = UnreachableStateLlm {
+        attempts: attempts.clone(),
+    };
+
+    let result = try_say_with_models(
+        &f,
+        &["--session", "e2e_state_trouble"],
+        "第一轮\n继续\n/quit\n",
+        &model,
+        None,
+        Some(Box::new(state)),
+        None,
+    );
+
+    let (recorded, out) =
+        result.unwrap_or_else(|e| panic!("a rate limit ended the conversation: {e}"));
+    assert!(
+        recorded > 0,
+        "the turns already on disk are part of the story and must survive"
+    );
+    assert!(
+        *attempts.lock().unwrap() > 0,
+        "the settlement was never attempted, so this test proved nothing"
+    );
+    assert!(
+        out.contains("将重试") || out.contains("失败"),
+        "the user was not told the settlement failed: {out}"
+    );
+}
+
+/// The failed job is still owed to the conversation.
+///
+/// The settlement did not happen, so the round it covers is unevaluated. If the
+/// job is marked done instead of kept, that round's state change is gone for
+/// good — the state lane stops a round short of the story and nothing says so.
+#[test]
+fn a_failed_settlement_stays_on_the_queue_for_replay() {
+    let f = fixture();
+    let model = ScriptedChat::new(&["（点头）", "（倾听）"]);
+    let attempts = Arc::new(Mutex::new(0usize));
+    let state = UnreachableStateLlm {
+        attempts: attempts.clone(),
+    };
+
+    try_say_with_models(
+        &f,
+        &["--session", "e2e_state_trouble_kept"],
+        "第一轮\n/quit\n",
+        &model,
+        None,
+        Some(Box::new(state)),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("a rate limit ended the conversation: {e}"));
+
+    // The jobs database sits beside the memory store, named after it.
+    let jobs = f.db.with_extension("jobs.db");
+    assert!(
+        jobs.exists(),
+        "no jobs database at {} — the settlement was never queued",
+        jobs.display()
+    );
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs,
+        ..Default::default()
+    })
+    .expect("the queue opens");
+    let stats = queue.stats().expect("stats");
+    assert!(
+        stats.pending > 0 || stats.failed > 0,
+        "the settlement job vanished instead of waiting for its retry: {stats:?}"
+    );
 }
 
 // ─── test 1: the tool loop runs end to end ─────────────────────────────────
@@ -355,4 +867,99 @@ fn off_scene_turns_are_not_extracted_into_the_observers_memory() {
             );
         }
     }
+}
+
+// ─── directed relationship (debt-2 phase 5) ────────────────────────────────
+
+/// The whole wiring, end to end: a chat model that calls
+/// `set_own_relationship` mid-reply, the real tool dispatch, the real kernel,
+/// and the real store. Unit tests cannot see whether the write actually landed
+/// after the reply was persisted — this can.
+#[test]
+fn the_owning_chat_llm_records_and_persists_its_own_relationship() {
+    let f = fixture();
+    let call = format!(
+        "{{\"tool\": \"set_own_relationship\", \"args\": {{\"target_id\": \"{}\", \"summary\": \"并肩同行\"}}}}",
+        f.b
+    );
+    let model = ScriptedChat::new(&[
+        &call,
+        "（收起画笔）他救过我一次。",
+        "{KEEP_ALIVE}",
+        "{KEEP_ALIVE}",
+    ]);
+    let (_, out) = say(
+        &f,
+        &["--session", "e2e_relationship"],
+        "你们认识吗\n/quit\n",
+        &model,
+    );
+    assert!(
+        !out.contains("DIO_SELF_RELATIONSHIP"),
+        "the internal marker must never reach the transcript or the user: {out}"
+    );
+
+    // The row is on disk, owned by the character that spoke.
+    let repo = reopen(&f);
+    let session = dio_core::session::SessionId::new("e2e_relationship");
+    let owner = CharacterId::try_new(&f.a).unwrap();
+    let rows = repo
+        .load_relationships(&session, &owner)
+        .expect("relationships load");
+    assert_eq!(rows.len(), 1, "exactly one row was written: {out}");
+    assert_eq!(rows[0].owner_id, owner);
+    assert_eq!(rows[0].target_id, CharacterId::try_new(&f.b).unwrap());
+    assert_eq!(rows[0].summary, "并肩同行");
+
+    // The other character has no row: the tool wrote only the caller's own.
+    let other = repo
+        .load_relationships(&session, &CharacterId::try_new(&f.b).unwrap())
+        .expect("relationships load");
+    assert!(
+        other.is_empty(),
+        "writing A -> B must not create B -> A: {other:?}"
+    );
+}
+
+/// A second run over the same store must start with the relationship already
+/// in the character's state — the row is restored into the kernel before the
+/// first prompt, so the character speaks as somebody who already has this
+/// history rather than meeting again from zero.
+#[test]
+fn a_restored_relationship_is_in_the_prompt_from_the_first_turn() {
+    let f = fixture();
+    let session = dio_core::session::SessionId::new("e2e_relationship_restart");
+    {
+        let repo = reopen(&f);
+        repo.save_relationship(
+            &session,
+            &CharacterId::try_new(&f.a).unwrap(),
+            &CharacterId::try_new(&f.b).unwrap(),
+            "并肩同行",
+        )
+        .expect("seed the row");
+    }
+
+    let model = ScriptedChat::new(&["（点头）", "{KEEP_ALIVE}", "{KEEP_ALIVE}"]);
+    say(
+        &f,
+        &["--session", "e2e_relationship_restart"],
+        "还记得我吗\n/quit\n",
+        &model,
+    );
+    let prompts = model.prompts();
+    let first = &prompts[0];
+    assert!(
+        first.contains("并肩同行"),
+        "the restored relationship must be in the very first prompt: {first}"
+    );
+    // ...and it is the owner's own row only.
+    let b_id = CharacterId::try_new(&f.b).unwrap();
+    let repo = reopen(&f);
+    assert!(
+        repo.load_relationships(&session, &b_id)
+            .expect("load")
+            .is_empty(),
+        "restoring A's row must not create one for B"
+    );
 }

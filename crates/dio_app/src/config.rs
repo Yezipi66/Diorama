@@ -22,6 +22,7 @@
 
 use std::time::Duration;
 
+use dio_core::divergence::DivergenceConfig;
 use dio_llm::hub::ChainKeyStore;
 use dio_llm::{Endpoint, Hub, HubError, Role};
 
@@ -87,6 +88,37 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
 
+/// Environment variable overriding [`Settings::divergence_threshold`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the value a user
+/// types in the app is the same value the next `diorama chat` process reads.
+pub const ENV_DIVERGENCE_THRESHOLD: &str = "DIORAMA_DIVERGENCE_THRESHOLD";
+
+/// Environment variable overriding [`Settings::self_write_rounds`].
+///
+/// Present for the same reason [`ENV_DIVERGENCE_THRESHOLD`] is: the
+/// backstop's threshold is a tuning knob, and a knob that can only be changed
+/// by editing source is not a knob. A user who wants the old every-five-rounds
+/// cadence back — or a test that needs to reach the threshold without typing
+/// fifty exchanges — can set it.
+pub const ENV_SELF_WRITE_ROUNDS: &str = "DIORAMA_SELF_WRITE_ROUNDS";
+
+/// Environment variable overriding [`Settings::role_anchor_unlock_turn`].
+///
+/// The first user turn on which a character is offered the tool that writes
+/// its own role anchors. Same reason as the other two knobs: it is a tuning
+/// value, and a tuning value that can only be changed by editing source is not
+/// one. Zero means "offer it from the first turn", which is what a test that
+/// wants the tool without typing fifty exchanges sets.
+pub const ENV_ROLE_ANCHOR_UNLOCK_TURN: &str = "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN";
+
+/// The shipped default for [`Settings::role_anchor_unlock_turn`].
+///
+/// Fifty user turns. Below that, a role has not had time to become anything
+/// the author did not write on the card, and a value the model supplies that
+/// early is one it then defends for the rest of the session.
+pub const DEFAULT_ROLE_ANCHOR_UNLOCK_TURN: u32 = 50;
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -115,11 +147,45 @@ pub struct Settings {
     /// [`DEFAULT_CHAT_TIMEOUT`] for why the generic endpoint default is the
     /// wrong length for a reply somebody is waiting on.
     pub chat_timeout: Option<Duration>,
+    /// How long a failed background job waits before the next attempt, and
+    /// the ceiling that doubling stops at.
+    ///
+    /// `None` means the queue's own default — 500 ms doubling to five minutes.
+    /// Those are the right numbers for a real session: a provider that is rate
+    /// limiting wants to be left alone, and hammering it is how a temporary
+    /// limit becomes a ban.
+    ///
+    /// It is here because a test cannot wait out five minutes, not because
+    /// production has any business changing it. A test that needs the retry path
+    /// sets this to milliseconds and still exercises the same scheduling code —
+    /// the backoff calculation, the deadline, the kick on a new submit — so what
+    /// is shortened is the wall clock and not the behaviour under test.
+    ///
+    /// Nothing in the CLI sets it. If a value were ever read from the
+    /// environment, a user could set a zero backoff and turn the anti-hammer
+    /// protection off, which is exactly the failure the default exists to
+    /// prevent.
+    /// How long one round waits for its state settlement before deferring.
+    ///
+    /// Five minutes in production: state changes are applied in narrative order,
+    /// so a round that returns before its settlement lets a later one overtake
+    /// it. Shortening this does not skip that state — the job stays ordered
+    /// behind the head and lands on a later round. It only moves the wait, which
+    /// is what makes it safe for a test to shorten: a provider that is failing
+    /// means every round otherwise waits out the full budget, and a test driving
+    /// two of them would spend ten minutes proving a fact that takes a
+    /// millisecond to check.
+    pub state_settle_wait: Duration,
+    /// The first retry delay for a failed background job; `None` keeps the
+    /// queue's own 500 ms.
+    pub queue_retry_base_delay: Option<Duration>,
+    /// The ceiling the doubling above stops at; `None` keeps five minutes.
+    pub queue_retry_max_backoff: Option<Duration>,
     /// Whether the conversation model is allowed to produce a reasoning trace.
     ///
     /// `false` by default, which asks the provider to skip it.
     ///
-    /// ⭐ This is a *request* setting and never a post-processing one. A reply is
+    /// This is a *request* setting and never a post-processing one. A reply is
     /// stored exactly as it was generated -- `ChatReply` is explicit that
     /// quietly cleaning up model output makes the transcript disagree with what
     /// the model actually said -- so the only honest moment to decline paying
@@ -136,7 +202,7 @@ pub struct Settings {
     /// Maximum retry attempts for the director LLM before falling back to
     /// rule-based round-robin.
     ///
-    /// ⭐ Exponential backoff with jitter is applied between attempts, capped at
+    /// Exponential backoff with jitter is applied between attempts, capped at
     /// 8 seconds. The schedule matches `dio_llm::hub::backoff_delay`.
     pub director_max_retries: u32,
     /// Base delay for the first retry. Each subsequent retry doubles this value
@@ -156,6 +222,45 @@ pub struct Settings {
     /// Base delay for the first retry. Each subsequent retry doubles this value
     /// (capped at 8s, with ±25% jitter).
     pub state_retry_base_delay: Duration,
+    /// debt-2 phase 10: how many consecutive divergent observations a
+    /// character's field must accumulate before a long-term evaluation is due.
+    ///
+    /// A `Settings` field rather than a constant read at the call site, because
+    /// the phase-6 contract says the threshold is a parameter and the phase-10
+    /// acceptance criterion is that *changing it in the app changes what the
+    /// runtime does* — which is only true if the value travels from the settings
+    /// file into the watcher. Zero is rejected at parse time rather than clamped
+    /// here: a zero threshold is not a threshold, it is a busy loop.
+    ///
+    /// Defaults to [`dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD`].
+    pub divergence_threshold: u32,
+    /// M2: how many user rounds a character may go without writing any of
+    /// its own memories before the write-LLM backstop is scheduled for it.
+    ///
+    /// A `Settings` field for the reason the divergence threshold is one: the
+    /// backstop is a fallback, and how long a fallback waits is a judgement the
+    /// person running the story should make. Zero is rejected in
+    /// [`SelfWriteCounter::with_threshold`](crate::self_write_counter::SelfWriteCounter::with_threshold)
+    /// rather than clamped — a zero threshold is not a backstop, it is the main
+    /// path this was moved out of the way for.
+    ///
+    /// Defaults to [`crate::self_write_counter::SELF_WRITE_ROUNDS`].
+    pub self_write_rounds: u32,
+    /// The first user turn on which a character is offered
+    /// `set_own_role_anchors`.
+    ///
+    /// The role a character has moved into is the slowest thing about it to
+    /// become, so it is the one field the model is not asked to supply early.
+    /// Before this turn the tool is absent from the tool list entirely rather
+    /// than rejecting a call: a model that cannot see a tool does not ask for
+    /// it, and nothing has to explain a field it was not yet meant to hold.
+    ///
+    /// Zero means "offer it from the first turn" and is *not* rejected: unlike a
+    /// threshold, zero here is a coherent reading (no wait at all), and a test
+    /// that wants the tool without typing fifty exchanges needs it.
+    ///
+    /// Defaults to [`DEFAULT_ROLE_ANCHOR_UNLOCK_TURN`].
+    pub role_anchor_unlock_turn: u32,
 }
 
 impl Default for Settings {
@@ -167,6 +272,9 @@ impl Default for Settings {
             chat_endpoint: DEFAULT_CHAT_ENDPOINT.to_owned(),
             chat_model: DEFAULT_CHAT_MODEL.to_owned(),
             chat_timeout: Some(DEFAULT_CHAT_TIMEOUT),
+            state_settle_wait: Duration::from_secs(300),
+            queue_retry_base_delay: None,
+            queue_retry_max_backoff: None,
             chat_thinking: false,
             director_endpoint: None,
             director_model: None,
@@ -178,6 +286,9 @@ impl Default for Settings {
             state_timeout: None,
             state_max_retries: 3,
             state_retry_base_delay: Duration::from_millis(500),
+            divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
+            self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
         }
     }
 }
@@ -204,7 +315,7 @@ impl Settings {
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs)
-                // ⚠ Not present on the write arm above, and not symmetry that
+                // Not present on the write arm above, and not symmetry that
                 // was missed. There, a rejected override falls through to
                 // `None`, which *is* the default. Here the default is
                 // `Some(DEFAULT_CHAT_TIMEOUT)`, so without this a typo in the
@@ -212,6 +323,20 @@ impl Settings {
                 // the 20s endpoint default -- the exact value this crate went
                 // out of its way not to use.
                 .or(d.chat_timeout),
+            // The queue backoff is `..d.queue_retry_*` and nothing else.
+            // Every other field here is settable from the environment; this one
+            // is not, and that is the point rather than an omission — a user who
+            // could set a zero backoff would turn off the anti-hammer protection
+            // that keeps a rate-limited provider from being hammered into a ban.
+            // The cost of a real five-minute backoff is paid by tests, which set
+            // the field directly.
+            // Not overridable from the environment either, and for the same
+            // reason as the queue backoff below: a shorter wait is a test
+            // affordance, and a user who set it would be weakening the ordering
+            // guarantee above rather than tuning anything.
+            state_settle_wait: d.state_settle_wait,
+            queue_retry_base_delay: d.queue_retry_base_delay,
+            queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: non_empty_var(ENV_CHAT_THINKING)
                 .is_some_and(|v| v.eq_ignore_ascii_case("on")),
             director_endpoint: non_empty_var("DIORAMA_DIRECTOR_ENDPOINT"),
@@ -240,7 +365,55 @@ impl Settings {
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(Duration::from_millis)
                 .unwrap_or(d.state_retry_base_delay),
+            // Zero is ignored rather than clamped to 1. Clamping would make
+            // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
+            // every single round, which looks like a working feature and costs a
+            // State LLM call per field per turn. Falling back to the default
+            // makes the typo invisible instead — the honest failure for an
+            // optional tuning knob, and the same policy as every timeout above.
+            divergence_threshold: non_empty_var(ENV_DIVERGENCE_THRESHOLD)
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(d.divergence_threshold),
+            // Zero ignored rather than clamped, for the reason the divergence
+            // threshold above gives: clamping would make a typo schedule an
+            // extraction on every round, which is the cadence this setting
+            // exists to move away from.
+            self_write_rounds: non_empty_var(ENV_SELF_WRITE_ROUNDS)
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(d.self_write_rounds),
+            // No `filter(|n| *n > 0)` here, unlike the two thresholds above.
+            // For those, zero is a busy loop. For this one, zero is the plain
+            // meaning of "do not wait" — and it is the only way a test gets the
+            // tool without typing fifty exchanges. Filtering it would make the
+            // knob un-turnable-down, which is the opposite of what a knob is for.
+            role_anchor_unlock_turn: non_empty_var(ENV_ROLE_ANCHOR_UNLOCK_TURN)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(d.role_anchor_unlock_turn),
         }
+    }
+
+    /// The divergence configuration this app runs with.
+    ///
+    /// The one place [`Settings::divergence_threshold`] becomes a
+    /// [`DivergenceConfig`]. Returning the config rather than the number is what
+    /// keeps the phase-6 rule intact at the boundary: the watcher takes a
+    /// validated config, so a threshold that `Settings` somehow held as zero
+    /// cannot become a counter that fires every round — the call fails loudly
+    /// instead.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice. `from_env` and `Default` both refuse zero, and
+    /// `DivergenceConfig::new` rejects only zero; a hand-built `Settings` with
+    /// `divergence_threshold: 0` is the sole way in, and the message says so
+    /// rather than silently substituting a threshold the caller did not choose.
+    #[must_use]
+    pub fn divergence_config(&self) -> DivergenceConfig {
+        DivergenceConfig::new(self.divergence_threshold).unwrap_or_else(|e| {
+            panic!("Settings::divergence_threshold is unusable ({e}); it must be a positive number")
+        })
     }
 
     /// Build a hub with the `write` and `chat` roles registered.
@@ -251,7 +424,7 @@ impl Settings {
     /// degrades, `chat` surfaces. A chat failure that degraded would put
     /// invented text in a character's mouth.
     ///
-    /// ⭐ `chat` is registered **unconditionally**, including in a build that
+    /// `chat` is registered **unconditionally**, including in a build that
     /// has no networked chat backend at all. `Hub::acquire` refuses a role it
     /// has never been told about, so an unregistered `chat` would make even the
     /// offline stub unreachable — metering is not optional, and a role that
@@ -316,6 +489,71 @@ fn non_empty_var(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// debt-2 phase 10: the number the settings page writes must be the
+    /// number the watcher runs with. A setting that is displayed but not read is
+    /// the exact failure this test exists to prevent — the user changes 50 to 5
+    /// and nothing happens, with no error anywhere.
+    #[test]
+    fn the_configured_divergence_threshold_reaches_the_watcher_config() {
+        let s = Settings {
+            divergence_threshold: 5,
+            ..Default::default()
+        };
+        assert_eq!(s.divergence_config().threshold(), 5);
+    }
+
+    /// The shipped default is the named constant, not a literal restated here.
+    #[test]
+    fn the_default_divergence_threshold_is_the_documented_one() {
+        let s = Settings::default();
+        assert_eq!(
+            s.divergence_threshold,
+            dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD
+        );
+        assert_eq!(s.divergence_config().threshold(), s.divergence_threshold);
+    }
+
+    /// M2: the shipped default is the named constant, for the same reason
+    /// the divergence default above is — a literal restated in two places is a
+    /// number that changes in one of them.
+    #[test]
+    fn the_default_self_write_rounds_is_the_documented_one() {
+        assert_eq!(
+            Settings::default().self_write_rounds as usize,
+            crate::self_write_counter::SELF_WRITE_ROUNDS
+        );
+    }
+
+    /// A configured threshold reaches the counter the chat loop builds. A
+    /// setting that is displayed but not read is a setting that changes nothing
+    /// with no error anywhere, which is the exact failure this guards — and it
+    /// is the failure that would otherwise be invisible here, because the
+    /// `extraction_wire` suite is the only thing that reads this value and it
+    /// sets it rather than inheriting it.
+    #[test]
+    fn a_configured_self_write_rounds_reaches_the_counter() {
+        let s = Settings {
+            self_write_rounds: 5,
+            ..Default::default()
+        };
+        let counter = crate::self_write_counter::SelfWriteCounter::with_threshold(
+            s.self_write_rounds as usize,
+        );
+        assert_eq!(counter.threshold(), 5);
+    }
+
+    /// Zero is ignored rather than clamped, for the same reason the
+    /// divergence threshold above is: `SelfWriteCounter::with_threshold` panics
+    /// on zero, and a panic on a mistyped env var would take down a chat session
+    /// that a clamped value would have run.
+    #[test]
+    fn a_zero_self_write_rounds_falls_back_to_the_default() {
+        std::env::set_var(ENV_SELF_WRITE_ROUNDS, "0");
+        let s = Settings::from_env();
+        std::env::remove_var(ENV_SELF_WRITE_ROUNDS);
+        assert_eq!(s.self_write_rounds, Settings::default().self_write_rounds);
+    }
 
     #[test]
     fn defaults_point_at_a_local_endpoint() {
@@ -383,7 +621,7 @@ mod tests {
         // must still hand the decision back to the endpoint, or the escape
         // hatch quietly stops existing.
         //
-        // ⚠ Named for what it actually asserts. The neighbouring behaviour --
+        // Named for what it actually asserts. The neighbouring behaviour --
         // `from_env` treating an unparseable DIORAMA_CHAT_TIMEOUT_SECS as
         // absent and landing on 120s rather than 20s -- is NOT covered here,
         // because exercising it means mutating process-global environment
@@ -437,4 +675,18 @@ mod tests {
         assert_eq!(ep.model(), "tiny");
         assert_eq!(ep.timeout(), Duration::from_secs(7));
     }
+}
+
+/// The first user turn on which a character is offered
+/// `set_own_role_anchors`, read the same way [`Settings`] resolves every other
+/// knob: the settings file first, then the environment, then the shipped
+/// default.
+///
+/// Lives here rather than being passed into the tool list so that the gate has
+/// exactly one definition. Two callers each resolving it would be two places
+/// to forget, and the failure would be a gate that opens or stays shut
+/// depending on who asked.
+#[must_use]
+pub fn role_anchor_unlock_turn() -> u32 {
+    Settings::from_env().role_anchor_unlock_turn
 }

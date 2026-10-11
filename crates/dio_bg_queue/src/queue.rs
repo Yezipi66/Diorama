@@ -59,7 +59,7 @@ impl Queue {
 
             CREATE INDEX IF NOT EXISTS bg_jobs_created
             ON background_jobs (created_at);
-            
+
             ALTER TABLE background_jobs ADD COLUMN last_error TEXT;
             ",
             )
@@ -78,7 +78,7 @@ impl Queue {
 
     /// Submit a new job to the queue.
     ///
-    /// ⭐ Dual-trigger retry (BUG-5 lane design): submitting a job also KICKS
+    /// Dual-trigger retry (BUG-5 lane design): submitting a job also KICKS
     /// the head of the same lane — if the oldest pending job of this kind is
     /// sitting in backoff, its deadline is pulled to "ready now". This makes
     /// retry latency adaptive to activity: an active session retries a stuck
@@ -110,7 +110,7 @@ impl Queue {
             ],
         )?;
 
-        // ⭐ Kick: pull the oldest in-backoff pending job of this kind to
+        // Kick: pull the oldest in-backoff pending job of this kind to
         // "ready now" (next_retry_at = NULL). Failed/parked jobs are NOT
         // kicked — they wait for the startup replay.
         self.conn.execute(
@@ -133,12 +133,12 @@ impl Queue {
         self.fetch_impl(None)
     }
 
-    /// ⭐ Lane-aware fetch (BUG-5): fetch the next ready job of ONE kind.
+    /// Lane-aware fetch (BUG-5): fetch the next ready job of ONE kind.
     ///
     /// Lanes let state jobs (soft-real-time) and write jobs (batch) run on
     /// independent consumer threads without one blocking the other.
     ///
-    /// ⭐ Head-of-line ordering (state lane): `strict_order = true` means the
+    /// Head-of-line ordering (state lane): `strict_order = true` means the
     /// OLDEST job of this kind must complete (or park) before any later one
     /// is fetched. State changes are set-semantics with temporal meaning —
     /// executing "heal" before an older "injure" would resurrect state.
@@ -156,31 +156,32 @@ impl Queue {
         self.fetch_impl(Some((kind, strict_order)))
     }
 
+    /// Is this lane's oldest job stuck in backoff, so nothing behind it runs?
+    ///
+    /// The head-of-line guard in [`Self::fetch_next_of`] is what *enforces*
+    /// order: while the oldest job of a strict lane is waiting out its backoff,
+    /// no later job of that lane may start. That is correct for correctness and
+    /// hostile to liveness — during a provider outage every round piles up
+    /// behind a five-minute backoff, and a caller that waits for its own job
+    /// waits for the outage to end, not for its round to be handled.
+    ///
+    /// So the caller gets to ask *before* it waits. The chat loop uses this to
+    /// tell the user the round is deferred instead of sitting silent, and to
+    /// keep the story moving: the job is already durable, and the strict lane
+    /// will still apply it in order once the head clears.
+    pub fn lane_head_in_backoff(&self, kind: JobKind) -> Result<bool, QueueError> {
+        crate::recovery::head_in_backoff(&self.conn, kind)
+    }
+
     fn fetch_impl(&mut self, lane: Option<(JobKind, bool)>) -> Result<Option<Job>, QueueError> {
         let now_ms = Utc::now().timestamp_millis();
 
         // Head-of-line guard: if the oldest job of this lane is pending but
         // NOT ready (in backoff), the lane waits for it — return None.
-        if let Some((kind, true)) = lane.as_ref().filter(|(_, strict)| *strict) {
-            let head_blocked: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT 1 FROM background_jobs
-                     WHERE status = 'pending' AND kind = ?1
-                       AND next_retry_at IS NOT NULL AND next_retry_at > ?2
-                       AND NOT EXISTS (
-                           SELECT 1 FROM background_jobs older
-                           WHERE older.status = 'pending' AND older.kind = ?1
-                             AND older.created_at < background_jobs.created_at
-                       )
-                     LIMIT 1",
-                    params![kind.to_string(), now_ms],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if head_blocked.is_some() {
-                return Ok(None); // lane head is in backoff — wait for it
-            }
+        if let Some((kind, true)) = lane.as_ref().filter(|(_, strict)| *strict)
+            && self.lane_head_in_backoff(kind.clone())?
+        {
+            return Ok(None); // lane head is in backoff — wait for it
         }
 
         let kind_filter = lane.map(|(kind, _strict)| kind.to_string());
@@ -200,35 +201,7 @@ impl Queue {
 
         let job: Option<Job> = self
             .conn
-            .query_row(sql.as_str(), [now_ms], |row| {
-                let kind_str: String = row.get(1)?;
-                let kind = match kind_str.as_str() {
-                    "write_llm" => JobKind::WriteLlm,
-                    "state_llm" => JobKind::StateLlm,
-                    _ => {
-                        return Err(rusqlite::Error::FromSqlConversionFailure(
-                            1,
-                            rusqlite::types::Type::Text,
-                            Box::new(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                format!("unknown job kind: {kind_str}"),
-                            )),
-                        ));
-                    }
-                };
-                Ok(Job {
-                    id: row.get(0)?,
-                    kind,
-                    payload: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
-                    status: serde_json::from_str(&row.get::<_, String>(3)?)
-                        .unwrap_or(JobStatus::Pending),
-                    retry_count: row.get(4)?,
-                    max_retries: row.get(5)?,
-                    next_retry_at: row.get(6)?,
-                    created_at: row.get(7)?,
-                    updated_at: row.get(8)?,
-                })
-            })
+            .query_row(sql.as_str(), [now_ms], row_to_job)
             .optional()?;
 
         if let Some(ref j) = job {
@@ -254,7 +227,7 @@ impl Queue {
 
     /// Mark a job as failed, schedule retry with exponential backoff.
     ///
-    /// ⭐ Error classification (no-dead-letter contract):
+    /// Error classification (no-dead-letter contract):
     /// - **Transient** failures (transport, timeout, 5xx): retry forever with
     ///   exponential backoff capped at `max_backoff`. The cap IS the circuit
     ///   breaker — a dead endpoint gets hit at most once per cap interval.
@@ -276,7 +249,7 @@ impl Queue {
 
         let new_retry_count = retry_count + 1;
 
-        // ⭐ Permanent failure: only when the caller explicitly declared a
+        // Permanent failure: only when the caller explicitly declared a
         // retry budget AND exhausted it. Jobs submitted with `max_retries =
         // None` (the default for LLM work) retry forever.
         if let Some(max) = max_retries
@@ -288,7 +261,7 @@ impl Queue {
                  WHERE id = ?4",
                 params![new_retry_count, error, now, id],
             )?;
-            // ⭐ Bilingual-ready visibility: a parked job must be loud.
+            // Bilingual-ready visibility: a parked job must be loud.
             // Silent parking violates "no silent failures".
             eprintln!(
                 "⚠ 后台任务 {id} 重试 {new_retry_count} 次后搁置（{error}），\
@@ -299,7 +272,7 @@ impl Queue {
         }
 
         // Transient failure path: exponential backoff, retry forever.
-        // ⭐ BUG-4 fix (complete): the deadline must be computed from the
+        // BUG-4 fix (complete): the deadline must be computed from the
         // millisecond clock, NOT `seconds * 1000` — multiplying a second
         // timestamp by 1000 discards the sub-second part, so a 500ms backoff
         // could shrink to ~0ms depending on where inside the second the
@@ -307,7 +280,7 @@ impl Queue {
         let delay_ms = calculate_backoff(&self.config, new_retry_count);
         let next_retry_at_ms = Utc::now().timestamp_millis() + (delay_ms as i64);
 
-        // ⭐ Circuit-breaker visibility (replaces the old chat-loop breaker):
+        // Circuit-breaker visibility (replaces the old chat-loop breaker):
         // announce once at 5 retries, then every 10 after that.
         if new_retry_count == 5 || (new_retry_count > 5 && new_retry_count % 10 == 0) {
             eprintln!(
@@ -325,6 +298,32 @@ impl Queue {
         )?;
 
         Ok(true)
+    }
+
+    /// The most recently created jobs of one kind, newest first.
+    ///
+    /// Read-only, and deliberately not a general-purpose query: the audit
+    /// surface needs to answer "when did this character's long-term evaluation
+    /// last fire, and did it land?", and the queue is the only durable record of
+    /// that — the counter is cleared at trigger time, so a cleared counter and a
+    /// trigger that never ran look identical from the counter's side alone.
+    ///
+    /// A job row is evidence that work was *scheduled*, never evidence of a
+    /// conclusion: `status` and `last_error` are carried through so a reader can
+    /// see the difference between "evaluated" and "still retrying".
+    pub fn recent_of(&self, kind: JobKind, limit: usize) -> Result<Vec<Job>, QueueError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, payload, status, retry_count, max_retries, next_retry_at, \
+             created_at, updated_at \
+             FROM background_jobs WHERE kind = ?1 \
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![kind.as_str(), limit as i64], row_to_job)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Get queue statistics.
@@ -369,6 +368,36 @@ impl Queue {
     }
 }
 
+/// Decode one `background_jobs` row, in the column order every reader uses.
+///
+/// Extracted so the fetch path and the audit read path cannot drift: a column
+/// added to the table once has to be read in one place, because a second
+/// hand-written decoder is how "it is on disk and nobody can read it" happens.
+fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    let kind_str: String = row.get(1)?;
+    // Parsed, not pattern-matched here: `JobKind::from_str` is the single place
+    // a kind is named, so a kind can never be written to disk and then be
+    // unreadable.
+    let kind: JobKind = kind_str.parse().map_err(|e: String| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        )
+    })?;
+    Ok(Job {
+        id: row.get(0)?,
+        kind,
+        payload: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
+        status: serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or(JobStatus::Pending),
+        retry_count: row.get(4)?,
+        max_retries: row.get(5)?,
+        next_retry_at: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +409,49 @@ mod tests {
             ..Default::default()
         };
         (Queue::open(config).unwrap(), dir)
+    }
+
+    /// `created_at` is whole seconds, so three triggers inside one second tie.
+    /// The tiebreak is `rowid` (insertion order), never the id: ids are UUIDs,
+    /// and ordering by them would make "newest first" a coin flip that happens
+    /// to pass whenever a test's jobs straddle a second boundary.
+    #[test]
+    fn recent_of_lists_one_kind_newest_first_without_mutating_it() {
+        let (mut q, _dir) = test_queue();
+        let long_term = q
+            .submit(
+                JobKind::StateLongTerm,
+                serde_json::json!({"field": "relationship_state"}),
+                None,
+            )
+            .unwrap();
+        q.submit(JobKind::WriteLlm, serde_json::json!({}), None)
+            .unwrap();
+        let second = q
+            .submit(
+                JobKind::StateLongTerm,
+                serde_json::json!({"field": "emotional_state"}),
+                None,
+            )
+            .unwrap();
+
+        let listed = q.recent_of(JobKind::StateLongTerm, 10).unwrap();
+        assert_eq!(listed.len(), 2, "the write job is a different kind");
+        assert_eq!(listed[0].id, second, "newest first");
+        assert_eq!(listed[1].id, long_term);
+        assert_eq!(listed[0].payload["field"], "emotional_state");
+        // Reading is not fetching: status is untouched.
+        assert_eq!(listed[0].status, JobStatus::Pending);
+
+        assert_eq!(q.recent_of(JobKind::StateLongTerm, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn recent_of_is_empty_for_a_kind_nothing_was_submitted_to() {
+        let (mut q, _dir) = test_queue();
+        q.submit(JobKind::StateLlm, serde_json::json!({}), None)
+            .unwrap();
+        assert!(q.recent_of(JobKind::StateLongTerm, 10).unwrap().is_empty());
     }
 
     #[test]
@@ -396,7 +468,7 @@ mod tests {
 
     #[test]
     fn submit_kicks_backoff_head_of_same_lane() {
-        // ⭐ Dual-trigger: a new job in a lane pulls the lane's in-backoff
+        // Dual-trigger: a new job in a lane pulls the lane's in-backoff
         // head to "ready now" — active sessions retry stuck heads without
         // waiting out the timer.
         let (mut q, _dir) = test_queue();
@@ -437,7 +509,7 @@ mod tests {
 
     #[test]
     fn strict_order_blocks_state_lane_behind_backoff_head() {
-        // ⭐ Temporal ordering: when the oldest state job is in backoff, a
+        // Temporal ordering: when the oldest state job is in backoff, a
         // LATER ready state job must NOT be fetched (would apply "heal"
         // before an older "injure").
         let (mut q, _dir) = test_queue();
@@ -461,7 +533,7 @@ mod tests {
 
     #[test]
     fn unlimited_retries_never_park() {
-        // ⭐ No-dead-letter contract: max_retries = None retries forever.
+        // No-dead-letter contract: max_retries = None retries forever.
         let (mut q, _dir) = test_queue();
         let id = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), None)
@@ -477,7 +549,7 @@ mod tests {
 
     #[test]
     fn startup_replays_running_and_failed() {
-        // ⭐ BUG-6 + replay: a crash mid-flight (running) and a parked job
+        // BUG-6 + replay: a crash mid-flight (running) and a parked job
         // (failed) both come back as pending on the next open.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
@@ -556,14 +628,14 @@ mod tests {
         let will_retry = q.mark_failed(&id, "timeout").unwrap();
         assert!(will_retry);
 
-        // ⭐ BUG-4: the 500ms backoff must NOT have expired yet (sub-second
+        // BUG-4: the 500ms backoff must NOT have expired yet (sub-second
         // precision). Before the fix, `delay_ms / 1000` truncated to 0 and
         // the job was immediately fetchable again.
         let job = q.fetch_next().unwrap();
         assert!(job.is_none(), "first retry should still be in backoff");
 
         // ...and after the deadline has passed it becomes fetchable again.
-        // ⭐ Backoff after the FIRST failure is 500ms * 2^1 = 1000ms ±25%
+        // Backoff after the FIRST failure is 500ms * 2^1 = 1000ms ±25%
         // jitter (750–1250ms); 1400ms covers the worst case so this is not
         // timing-flaky.
         std::thread::sleep(std::time::Duration::from_millis(1400));
@@ -594,20 +666,37 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_old_done_jobs() {
+    fn cleanup_deletes_only_done_jobs_older_than_threshold() {
         let (mut q, _dir) = test_queue();
-        let id = q
+        let id1 = q
+            .submit(JobKind::WriteLlm, serde_json::json!({}), Some(3))
+            .unwrap();
+        let id2 = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), Some(3))
             .unwrap();
 
         q.fetch_next().unwrap();
-        q.mark_done(&id).unwrap();
+        q.mark_done(&id1).unwrap();
+        q.fetch_next().unwrap();
+        q.mark_done(&id2).unwrap();
 
-        // Cleanup jobs older than 0 seconds (immediate — but job was just updated, so won't be cleaned)
-        let cleaned = q.cleanup(Duration::from_secs(0)).unwrap();
-        assert_eq!(cleaned, 0); // Job was just updated, not older than 0 seconds
+        // Backdate job2 by 2 hours so it is unambiguously older than the 1-hour
+        // threshold. The previous version called Utc::now() in both mark_done and
+        // cleanup and failed whenever the two reads straddled a second boundary
+        // (~5% of runs); backdating keeps the comparison off the wall clock.
+        // The 1-hour threshold sits between the 2-hour-old job and the this-second
+        // job, leaving an hour of slack on each side.
+        q.conn
+            .execute(
+                "UPDATE background_jobs SET updated_at = updated_at - 7200 WHERE id = ?1",
+                rusqlite::params![id2],
+            )
+            .unwrap();
+
+        let cleaned = q.cleanup(Duration::from_secs(3600)).unwrap();
+        assert_eq!(cleaned, 1); // Only the backdated job is old enough
 
         let stats = q.stats().unwrap();
-        assert_eq!(stats.done, 1); // Still there
+        assert_eq!(stats.done, 1); // The recent job survives
     }
 }

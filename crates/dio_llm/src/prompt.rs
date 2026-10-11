@@ -1,6 +1,6 @@
 //! The prompts handed to the **writing** model.
 //!
-//! ⛔ Neither prompt ever reaches the roleplay model. The RP model reads
+//! Neither prompt ever reaches the roleplay model. The RP model reads
 //! `head.content.body` via the composer's visible path; categories and these
 //! instruction blocks travel a completely separate path and are invisible to
 //! it. That separation is structural, not a convention: the embedding path and
@@ -29,7 +29,7 @@ use crate::writer::MAX_PROPOSALS;
 
 /// Prompt template revision. Bump on **any** wording change.
 ///
-/// ⚠ Recorded in provenance through `WriteModelMetadata::prompt_version`, which
+/// Recorded in provenance through `WriteModelMetadata::prompt_version`, which
 /// is how "which prompt produced this memory" stays answerable. It is **not**
 /// part of embedding identity: what gets embedded is the category *words*, and
 /// those are stored immutably on the revision. That is the same argument
@@ -39,12 +39,13 @@ use crate::writer::MAX_PROPOSALS;
 /// `8` because: v2 added extraction template, v3 added quality constraints,
 /// v4 added Update action, v5 fixed format bug + added red lines,
 /// v6 strengthened merge + Update context (explicit known-memory comparison),
-/// v7 compressed prompt ~50%, removed Update action (小模型兼容性),
+/// v7 compressed prompt ~50%, removed Update action (small-model compatibility),
 /// v8 added chat-LLM marks section (feat/llm-tools Phase 7) and removed a
 /// duplicated instruction block the v7 compression left behind.
-pub const PROMPT_VERSION: u32 = 8;
+/// v9 moved references from `{{char:ID}}` to `{{ID:name}}`, id first.
+pub const PROMPT_VERSION: u32 = 10;
 
-/// The vocabulary block: one `词 —— 释义` line per entry.
+/// The vocabulary block: one `word —— gloss` line per entry.
 pub fn vocabulary_block() -> String {
     let mut out = String::new();
     for (w, gloss) in vocab::VOCAB {
@@ -53,7 +54,14 @@ pub fn vocabulary_block() -> String {
     out
 }
 
-/// Placeholder for one identity.
+/// Placeholder for one identity, as the cast list shows it.
+///
+/// No name beside the id, on purpose. This list exists to tell the model
+/// *which identities it may name*; the name it should write is the one the
+/// conversation itself uses, and a name invented here would be a name the model
+/// has never been shown. The stored body is canonicalised against the cast
+/// before it is committed, so what ends up on disk carries the real name
+/// whatever the model wrote.
 pub fn placeholder(id: &CharacterId) -> String {
     if id.is_user() {
         format!("{{{{user:{}}}}}", id.as_str())
@@ -119,7 +127,7 @@ pub fn user_prompt(body: &str, known: &[&str]) -> String {
 /// them. The moment the model authors bodies, an unwritten convention is one
 /// nobody told the author about.
 ///
-/// ⚠ Only some of them can be machine-checked afterwards (see
+/// Only some of them can be machine-checked afterwards (see
 /// [`crate::extract`]). The rest live here and nowhere else, which is why this
 /// wording is load-bearing and why changing it bumps [`PROMPT_VERSION`].
 pub fn extraction_system_prompt() -> String {
@@ -134,7 +142,8 @@ pub fn extraction_system_prompt() -> String {
 ## Response Guidelines
 1. **Worth remembering?** Is it a durable fact the character **experienced**? If it's just a card setting or pure action → skip.
 2. **Objective statement.** One sentence per memory. No third-person narration. Emotion only when clearly present.
-3. **Placeholders.** Use {{{{char:ID}}}} or {{{{user:ID}}}}. Each memory MUST include {{{{char:当前角色ID}}}}.
+3. **Placeholders.** Use {{{{char_00000002:名字}}}} / {{{{user_00000001:名字}}}} — 角色 ID 在前，名字在后。\
+   名字照抄对话里用的写法。每个 memory MUST include {{{{char_当前角色ID:当前角色名}}}}。
 4. **Causal + time.** Explicit causality. In-fiction time only (no real dates).
 5. **Dedup.** Merge same-topic items. Cap {cap} per turn. None worth remembering → {{{{}}}}.
 
@@ -158,6 +167,51 @@ Output ONE JSON object, no code block, no explanation:
 /// Generates a rolling summary of conversation turns that fall outside the
 /// sliding window. Written from the character's perspective so the roleplay
 /// model can see the shape of the conversation it is walking into.
+/// v10: ask the writing model to sit as a character inside a world and say
+/// what that character has worked out about how it runs.
+///
+/// # Why this is a separate prompt rather than a variant of another
+///
+/// The other two ask *about* text: judge a sentence, read a conversation, or
+/// compress turns that left the window. This one asks a model to **hold a
+/// position** and speak it. Those are different acts, and a template that tried
+/// to be both would compromise the closed vocabulary the other two depend on
+/// (see the module docs) and produce a reading phrased as a memory.
+///
+/// # Why the character speaks rather than the narrator
+///
+/// The output is rendered into the roleplay model's prompt as the character's
+/// own account, and read back to the user in-character. A third-person summary
+/// written here would be attributed to a character who would never phrase it
+/// that way, and the point of a role-world is that it is *theirs*.
+///
+/// # What it must not do
+///
+/// Restate the world's rules. They are already in the prompt, verbatim, from
+/// the lorebook. This output is the character's *reading* of them — which may
+/// be wrong, may be partial, and may disagree with another character's.
+pub fn role_world_system_prompt() -> String {
+    "你是故事中的一个角色。你会读到你的角色卡、你所处的世界规则，以及你最近亲历的事。\n\
+     \n\
+     请你代入这个角色，说出【你自己】对这个世界运转方式的理解：你认为什么是可信的、\
+     什么是不可能的、什么事会这样发展、什么事绝不会发生。\n\
+     \n\
+     【要求】\n\
+     - 用第一人称「我」，因为这是这个角色本人的想法\n\
+     - 直接说结论，不要复述世界规则原文\n\
+     - 200-400字\n\
+     - 如果你确实想不出任何看法，就回复空内容，不要编造"
+        .to_owned()
+}
+
+/// Compress turns that have fallen out of the sliding window.
+///
+/// A doc comment of its own, added with the v10 role-world prompt. This
+/// function was previously the one directly after `role_world_system_prompt`
+/// and carried no doc comment, which is why `#![warn(missing_docs)]` did not
+/// fire: the lint checks the item, and an undocumented `pub fn` is a warning
+/// regardless of position — the new function simply made the existing gap
+/// visible by shifting what the lint reported first.
 pub fn summarize_system_prompt() -> String {
     "你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
      请用一段话（100-200字）总结这段对话的核心内容。
@@ -179,7 +233,7 @@ pub fn summarize_system_prompt() -> String {
 
 /// The per-pass user message for the **extraction** call.
 ///
-/// ⭐ feat/llm-tools Phase 7: `marks` carries the chat LLM's "worth
+/// feat/llm-tools Phase 7: `marks` carries the chat LLM's "worth
 /// remembering" hints. They are presented as leads to weigh, never as facts
 /// to record — the write model still applies the same standard to them.
 pub fn extraction_user_prompt(
@@ -199,7 +253,7 @@ pub fn extraction_user_prompt(
         }
     }
 
-    // ⭐ feat/llm-tools Phase 7: the chat LLM's marks, as leads.
+    // feat/llm-tools Phase 7: the chat LLM's marks, as leads.
     if !marks.is_empty() {
         out.push_str("\n【角色扮演时标记的重点】（扮演模型认为值得记，仍由你按判断标准评估）\n");
         for m in marks {
@@ -256,6 +310,7 @@ mod tests {
             body: body.to_owned(),
             attempt: None,
             seq,
+            superseded_by: String::new(),
             created_at: None,
         }
     }
@@ -322,13 +377,22 @@ mod tests {
         let p = extraction_system_prompt();
         assert!(p.contains("Placeholders"));
         assert!(p.contains("In-fiction time only"));
-        assert!(p.contains("{{char:"));
+        // ID-first, so the assertion pins the format the prompt actually
+        // teaches. The old `{{char:` form is still *read* for old memories, but
+        // nothing writes it any more, and a prompt that only asserted its
+        // presence would pass long after the convention had changed.
+        assert!(p.contains("{{char_00000002:名字}}"), "{p}");
+        assert!(p.contains("{{user_00000001:名字}}"), "{p}");
+        assert!(
+            !p.contains("{{char:"),
+            "the old form must not be taught: {p}"
+        );
     }
 
     #[test]
     fn the_extraction_prompt_carries_the_same_closed_table() {
         let p = extraction_system_prompt();
-        // 词表通过 vocabulary_block() 注入，检查是否包含中文类目
+        // Vocabulary is injected via vocabulary_block(); check it contains Chinese categories
         assert!(p.contains("身份") || p.contains("目标") || p.contains("Categories"));
     }
 

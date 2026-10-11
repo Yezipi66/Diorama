@@ -9,6 +9,27 @@ use dio_core::session::CharacterId;
 /// before the director *must* hand the conversation back to the user.
 const DEFAULT_HARD_CAP: u32 = 8;
 
+/// Default decay factor for Geometric decay.
+const DEFAULT_DECAY_FACTOR: f64 = 0.7;
+
+/// Get the hard cap from `DIORAMA_HARD_CAP` env var,
+/// falling back to [`DEFAULT_HARD_CAP`] if absent or unparseable.
+pub fn hard_cap() -> u32 {
+    std::env::var("DIORAMA_HARD_CAP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_HARD_CAP)
+}
+
+/// Get the decay factor from `DIORAMA_DECAY_FACTOR` env var,
+/// falling back to [`DEFAULT_DECAY_FACTOR`] if absent or unparseable.
+pub fn decay_factor() -> f64 {
+    std::env::var("DIORAMA_DECAY_FACTOR")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_DECAY_FACTOR)
+}
+
 /// Decay function presets for the interaction limiter.
 ///
 /// Each function maps `n` (consecutive character responses since the last user
@@ -72,9 +93,11 @@ pub enum DecayFunction {
 impl DecayFunction {
     /// Evaluate the decay function at `n` (consecutive character responses
     /// since last user turn). Returns probability in [0, 1].
-    pub fn evaluate(&self, n: u32) -> f64 {
+    ///
+    /// For `Geometric`, uses `factor` (the configured `DIORAMA_DECAY_FACTOR`).
+    pub fn evaluate(&self, n: u32, factor: f64) -> f64 {
         match self {
-            Self::Geometric => 0.7f64.powi(n as i32),
+            Self::Geometric => factor.powi(n as i32),
             Self::PowerLawGentle => 1.0 / ((n + 1) as f64).sqrt(),
             Self::PowerLawSteep => 1.0 / (n + 1) as f64,
             Self::Sigmoid => 1.0 / (1.0 + ((n as f64 - 3.0).exp())),
@@ -83,8 +106,14 @@ impl DecayFunction {
         }
     }
 
+    /// Evaluate with a default factor of 0.7 (for backward compatibility in tests).
+    #[cfg(test)]
+    pub fn evaluate_default(&self, n: u32) -> f64 {
+        self.evaluate(n, 0.7)
+    }
+
     /// For Step function: evaluate with explicit threshold.
-    pub fn evaluate_with_threshold(&self, n: u32, threshold: u32) -> f64 {
+    pub fn evaluate_with_threshold(&self, n: u32, threshold: u32, factor: f64) -> f64 {
         match self {
             Self::Step => {
                 if n < threshold {
@@ -93,7 +122,7 @@ impl DecayFunction {
                     0.0
                 }
             }
-            _ => self.evaluate(n),
+            _ => self.evaluate(n, factor),
         }
     }
 }
@@ -112,6 +141,8 @@ pub struct MultiCharDirector {
     hard_cap: u32,
     /// For Step function: the threshold.
     step_threshold: u32,
+    /// Decay factor for Geometric decay (overrides 0.7 default).
+    decay_factor: f64,
 }
 
 impl MultiCharDirector {
@@ -123,8 +154,9 @@ impl MultiCharDirector {
             consecutive_responses: 0,
             round_robin_index: 0,
             decay: DecayFunction::Geometric,
-            hard_cap: DEFAULT_HARD_CAP,
+            hard_cap: hard_cap(),
             step_threshold: 4,
+            decay_factor: decay_factor(),
         }
     }
 
@@ -151,6 +183,13 @@ impl MultiCharDirector {
     #[must_use]
     pub fn with_hard_cap(mut self, cap: u32) -> Self {
         self.hard_cap = cap;
+        self
+    }
+
+    /// Set the decay factor (only used with DecayFunction::Geometric).
+    #[must_use]
+    pub fn with_decay_factor(mut self, factor: f64) -> Self {
+        self.decay_factor = factor;
         self
     }
 
@@ -192,10 +231,21 @@ impl MultiCharDirector {
             return true;
         }
         // Decay-based probability for subsequent responses
-        let probability = self
-            .decay
-            .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
+        let probability = self.decay.evaluate_with_threshold(
+            self.consecutive_responses,
+            self.step_threshold,
+            self.decay_factor,
+        );
         rng.gen::<f64>() <= probability
+    }
+
+    /// Check whether the hard ceiling has been reached, ignoring decay.
+    ///
+    /// `force_next_selection` needs this: it wants to give the next character
+    /// one more chance, not to ignore the ceiling. The old code reused
+    /// `should_continue`, which skipped the hard-cap check entirely.
+    pub fn within_hard_cap(&self) -> bool {
+        self.consecutive_responses < self.hard_cap
     }
 
     /// Peek at the current round-robin index (for fallback pickers).
@@ -220,17 +270,13 @@ impl MultiCharDirector {
         known: &[(CharacterId, String)],
         rng: &mut impl rand::Rng,
     ) -> Option<CharacterId> {
-        // ⭐ @mention always takes precedence
-        if let Some(mention) = mentions.first() {
-            let id = if mention.name.starts_with("char_") || mention.name.starts_with("user_") {
-                CharacterId::new(&mention.name)
-            } else {
-                known
-                    .iter()
-                    .find(|(_, n)| n.eq_ignore_ascii_case(&mention.name))
-                    .map(|(id, _)| id.clone())
-                    .unwrap_or_else(|| CharacterId::new(format!("char_{}", mention.name)))
-            };
+        // @mention always takes precedence, but only when it names someone we
+        // can identify. An unresolvable name is not a character, so the round
+        // below handles the turn exactly as it would without the @.
+        if let Some(id) = mentions
+            .first()
+            .and_then(|m| crate::director::resolve_mention(m, known))
+        {
             return Some(id);
         }
 
@@ -242,9 +288,11 @@ impl MultiCharDirector {
         // Decay-based probability: each additional character response makes the
         // next one less likely according to the selected decay function.
         if self.consecutive_responses > 0 {
-            let probability = self
-                .decay
-                .evaluate_with_threshold(self.consecutive_responses, self.step_threshold);
+            let probability = self.decay.evaluate_with_threshold(
+                self.consecutive_responses,
+                self.step_threshold,
+                self.decay_factor,
+            );
             if rng.gen::<f64>() > probability {
                 return None;
             }
@@ -255,10 +303,39 @@ impl MultiCharDirector {
         self.characters.get(idx).cloned()
     }
 
-    /// Record that a character spoke (increments consecutive counter + round_robin_index).
-    pub fn record_speaker(&mut self, _character: &CharacterId) {
-        self.consecutive_responses += 1;
+    /// Advance the round-robin index (call when a character is selected).
+    ///
+    /// This is the rotation pointer — it must move at selection time so the
+    /// next `decide_responder` picks the following character in rotation,
+    /// regardless of whether the selected character's reply succeeds.
+    pub fn advance_round_robin(&mut self) {
         self.round_robin_index += 1;
+    }
+
+    /// Record that a character actually spoke (call after reply is persisted).
+    ///
+    /// This is the decay counter — it must only move when a reply truly
+    /// lands, so that transport failures, silence, and `timing=now` do not
+    /// consume a `hard_cap` slot. Without this, `hard_cap` counts attempts
+    /// rather than actual speech, and the two counters diverge permanently
+    /// on failure paths.
+    pub fn record_speech(&mut self, _character: &CharacterId) {
+        self.consecutive_responses += 1;
+    }
+
+    /// Record that a character spoke (increments consecutive counter + round_robin_index).
+    ///
+    /// **Deprecated:** use [`advance_round_robin`](Self::advance_round_robin) at
+    /// selection time and [`record_speech`](Self::record_speech) after the reply
+    /// is persisted. This wrapper is kept for backward compatibility with
+    /// existing tests.
+    #[deprecated(
+        since = "0.1.0",
+        note = "use advance_round_robin at selection time and record_speech after reply persists"
+    )]
+    pub fn record_speaker(&mut self, character: &CharacterId) {
+        self.advance_round_robin();
+        self.record_speech(character);
     }
 
     /// Record that the user spoke (resets consecutive counter + decay,
@@ -291,12 +368,33 @@ impl Clone for MultiCharDirector {
             decay: self.decay,
             hard_cap: self.hard_cap,
             step_threshold: self.step_threshold,
+            decay_factor: self.decay_factor,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// These four tests set and remove the same two process-global variables.
+    ///
+    /// The test harness runs them on separate threads, and the environment is
+    /// shared by the whole process, so `decay_factor_from_env_var` could read a
+    /// value another test had just removed and fall back to the default — the
+    /// assertion then fails, or passes, depending on the interleaving. It was
+    /// a coin flip rather than a bug in either test.
+    ///
+    /// `std::env::set_var` is process-wide, so there is no way to scope this
+    /// per-test. Holding one mutex across each set/assert/remove is the fix:
+    /// it cannot make the tests wrong, only unable to overlap.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Take the environment lock, run `f`, and release it — including when `f`
+    /// panics, so a failing assertion does not leave every later test blocked.
+    fn with_env_lock(f: impl FnOnce()) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        f();
+    }
+
     use super::*;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -363,7 +461,13 @@ mod tests {
 
     #[test]
     fn hard_cap_forces_user_input() {
-        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        // Pin the cap explicitly rather than relying on the env-derived default:
+        // `DIORAMA_HARD_CAP` is process-global, and another test in this module
+        // sets and removes it. This test asserts the cap's *behaviour*, not its
+        // default value (that is `hard_cap_invalid_env_var_uses_default`'s job),
+        // so pinning makes the outcome independent of test interleaving.
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")])
+            .with_hard_cap(8);
         for _ in 0..10 {
             d.record_speaker(&cid("char_00000001"));
         }
@@ -383,21 +487,67 @@ mod tests {
     fn decay_function_geometric() {
         use super::DecayFunction;
         let f = DecayFunction::Geometric;
-        assert!((f.evaluate(0) - 1.0).abs() < 0.01);
-        assert!((f.evaluate(1) - 0.7).abs() < 0.01);
-        assert!((f.evaluate(2) - 0.49).abs() < 0.01);
-        assert!((f.evaluate(3) - 0.34).abs() < 0.01);
-        assert!(f.evaluate(10) < 0.05);
+        assert!((f.evaluate_default(0) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_default(1) - 0.7).abs() < 0.01);
+        assert!((f.evaluate_default(2) - 0.49).abs() < 0.01);
+        assert!((f.evaluate_default(3) - 0.34).abs() < 0.01);
+        assert!(f.evaluate_default(10) < 0.05);
+    }
+
+    #[test]
+    fn decay_function_geometric_custom_factor() {
+        use super::DecayFunction;
+        let f = DecayFunction::Geometric;
+        assert!((f.evaluate(0, 0.5) - 1.0).abs() < 0.01);
+        assert!((f.evaluate(1, 0.5) - 0.5).abs() < 0.01);
+        assert!((f.evaluate(2, 0.5) - 0.25).abs() < 0.01);
+        assert!((f.evaluate(3, 0.5) - 0.125).abs() < 0.01);
     }
 
     #[test]
     fn decay_function_step() {
         use super::DecayFunction;
         let f = DecayFunction::Step;
-        assert!((f.evaluate_with_threshold(0, 3) - 1.0).abs() < 0.01);
-        assert!((f.evaluate_with_threshold(2, 3) - 1.0).abs() < 0.01);
-        assert!((f.evaluate_with_threshold(3, 3) - 0.0).abs() < 0.01);
-        assert!((f.evaluate_with_threshold(10, 3) - 0.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(0, 3, 0.7) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(2, 3, 0.7) - 1.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(3, 3, 0.7) - 0.0).abs() < 0.01);
+        assert!((f.evaluate_with_threshold(10, 3, 0.7) - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn hard_cap_from_env_var() {
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_HARD_CAP", "12");
+            assert_eq!(super::hard_cap(), 12);
+            std::env::remove_var("DIORAMA_HARD_CAP");
+        });
+    }
+
+    #[test]
+    fn hard_cap_invalid_env_var_uses_default() {
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
+            assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
+            std::env::remove_var("DIORAMA_HARD_CAP");
+        });
+    }
+
+    #[test]
+    fn decay_factor_from_env_var() {
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
+            assert!((super::decay_factor() - 0.5).abs() < 0.001);
+            std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        });
+    }
+
+    #[test]
+    fn decay_factor_invalid_env_var_uses_default() {
+        with_env_lock(|| {
+            std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
+            assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
+            std::env::remove_var("DIORAMA_DECAY_FACTOR");
+        });
     }
 
     #[test]
@@ -426,5 +576,68 @@ mod tests {
             responder.is_some(),
             "Should allow character response after user input"
         );
+    }
+
+    #[test]
+    fn mention_bypasses_health_filter() {
+        // A character NOT in the rotation (e.g., dead/unconscious) can still
+        // be @-mentioned. The mention path uses `known` (all characters) not
+        // the filtered `characters` Vec, so health never blocks the response.
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        let known = vec![
+            (cid("char_00000001"), "药师".to_string()),
+            (cid("char_00000002"), "渔翁".to_string()),
+        ];
+        // 渔翁 is NOT in the rotation (simulating dead/absent), but known
+        // contains them, so @mention can still resolve.
+        let mentions = crate::director::parse_mentions("@渔翁 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000002");
+    }
+
+    #[test]
+    fn mention_bypasses_scene_filter() {
+        // A character in a different scene can still be @-mentioned. The
+        // mention resolution is purely by name/id, not by location.
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        d.set_position(
+            cid("char_00000001"),
+            CharacterPosition::new("realm", "zone", "scene_a"),
+        );
+        let known = vec![
+            (cid("char_00000001"), "药师".to_string()),
+            (cid("char_00000002"), "渔翁".to_string()),
+        ];
+        // 渔翁 is in scene_b (different scene), but @mention still resolves.
+        let mentions = crate::director::parse_mentions("@渔翁 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000002");
+    }
+
+    #[test]
+    fn mention_resolves_case_insensitive() {
+        // resolve_mention uses eq_ignore_ascii_case for name matching.
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        let known = vec![
+            (cid("char_00000001"), "Pharmacist".to_string()),
+            (cid("char_00000002"), "Fisher".to_string()),
+        ];
+        let mentions = crate::director::parse_mentions("@fisher 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000002");
+    }
+
+    #[test]
+    fn mention_by_char_id_always_resolves() {
+        // @char_XXXX always resolves to that id, regardless of health or scene.
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        let known = vec![(cid("char_00000001"), "药师".to_string())];
+        let mentions = crate::director::parse_mentions("@char_00000001 你好");
+        let mut rng = StdRng::seed_from_u64(42);
+        let responder = d.decide_responder(&mentions, &known, &mut rng);
+        assert_eq!(responder.unwrap().as_str(), "char_00000001");
     }
 }

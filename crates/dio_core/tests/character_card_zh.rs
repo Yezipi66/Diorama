@@ -195,7 +195,7 @@ fn english_card_summarises_through_the_identical_code_path() {
 
 #[test]
 fn the_summary_labels_are_english_on_every_card() {
-    // ⚠ Recorded as an observation, not an endorsement: the field labels are
+    // Recorded as an observation, not an endorsement: the field labels are
     // English even when every value is Chinese, so a zh deployment ships a
     // mixed-language block to the model. Changing the labels would move the
     // rendered prompt for every existing card, so it is a product decision.

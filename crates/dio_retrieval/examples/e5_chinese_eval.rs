@@ -40,6 +40,7 @@ use dio_core::memory::{
 };
 use dio_core::session::{CharacterId, SessionId};
 use dio_core::turn_render::TurnInputs;
+use dio_core::NoNames;
 use dio_core::{LifecycleMode, RuntimeInput, SequentialIds, SessionKernel, TurnRender};
 
 use dio_retrieval::embedding::real::onnx::{
@@ -182,8 +183,18 @@ where
 
     let ch = CharacterId::new(CHAR);
     let query = RetrievalQuery::new(query_scope.clone(), query_text, vec![], vec![]);
-    let out = retrieve_and_render_alpha(source, adapter, &query, kernel, &ch, card, inputs())
-        .map_err(|e| format!("[{label}] pipeline failed: {e:?}"))?;
+    let out = retrieve_and_render_alpha(
+        source,
+        adapter,
+        &NoNames,
+        &query,
+        kernel,
+        &ch,
+        card,
+        inputs(),
+        None,
+    )
+    .map_err(|e| format!("[{label}] pipeline failed: {e:?}"))?;
 
     // View 1: semantic ranked universe (authority-revalidated, no threshold).
     println!("\n-- semantic ranked universe (post-gate, no threshold) --");
@@ -286,8 +297,18 @@ where
     }
 
     // Concern 11: repeat determinism (run the exact same turn again).
-    let again = retrieve_and_render_alpha(source, adapter, &query, kernel, &ch, card, inputs())
-        .map_err(|e| format!("[{label}] repeat pipeline failed: {e:?}"))?;
+    let again = retrieve_and_render_alpha(
+        source,
+        adapter,
+        &NoNames,
+        &query,
+        kernel,
+        &ch,
+        card,
+        inputs(),
+        None,
+    )
+    .map_err(|e| format!("[{label}] repeat pipeline failed: {e:?}"))?;
     let same_order = order_key(&out) == order_key(&again);
     let same_inject = injected_texts(&out.render) == injected_texts(&again.render);
     println!(

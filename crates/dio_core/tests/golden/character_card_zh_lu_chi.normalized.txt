@@ -6,6 +6,7 @@ core.core_identity: 白天在琴行修乐器的调音师,晚上写自己的曲�
 core.core_personality: 3
 core.core_principles: 1
 core.role_anchors: 2
+core.long_term_goals: 0
 cold_start.present: true
 cold_start.enabled: false
 cold_start.expiry_policy: Manual
@@ -15,5 +16,6 @@ adaptive.default_emotional_state: present
 adaptive.state_ownership: ExternalRuntimeState
 extensions.rule_hooks: 0
 extensions.profile_image_ref: absent
+extensions.avatar_ref: absent
 extensions.tts_profile_ref: absent
 extensions.custom_modules: 0

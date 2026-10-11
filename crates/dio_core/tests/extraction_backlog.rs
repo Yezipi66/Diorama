@@ -11,9 +11,7 @@
 //! It also carries the honest name for something that is **not** right yet: see
 //! `visible_turns_today_hands_back_every_turn_including_ones_the_character_was_absent_for`.
 
-use dio_core::memory::extraction::{
-    arrears, visible_turns, ExtractionPass, TurnSeq, GATE_TOTAL_TURNS, GATE_USER_TURNS,
-};
+use dio_core::memory::extraction::{arrears, visible_turns, ExtractionPass, TurnSeq};
 use dio_core::memory::{
     BatchIdempotencyKey, CharacterMemoryRepository, CharacterMemoryScope,
     InMemoryCharacterMemoryRepository, MemoryContent, RawProposal, RecorderBatchInput, SourceRef,
@@ -53,7 +51,7 @@ fn lin_yue_says(store: &mut InMemoryTranscript, body: &str) {
 
 /// Append one turn of `s1`, refusing to paper over a malformed one.
 ///
-/// ⚠ `NewTurn::new` is fallible, and the first cut of this file dropped the
+/// `NewTurn::new` is fallible, and the first cut of this file dropped the
 /// `Result` straight into `append_turn`. Nothing here may construct a turn and
 /// quietly carry on: a test fixture that swallows a rejected turn measures a
 /// transcript shorter than the one it thinks it built, and every arrears count
@@ -98,43 +96,12 @@ fn a_conversation_nobody_has_extracted_owes_all_of_it() {
     assert_eq!(owed.user_turns, 1);
     assert_eq!(owed.through, Some(TurnSeq::new(2)));
     assert!(owed.is_owed());
-    assert!(!owed.is_due(), "two turns is not yet worth a model call");
-}
-
-#[test]
-fn the_gate_trips_on_the_fifth_user_turn_and_not_the_fourth() {
-    let mut store = InMemoryTranscript::new();
-    for i in 0..GATE_USER_TURNS - 1 {
-        user_says(&mut store, &format!("第 {i} 句"));
-        su_wan_says(&mut store, "嗯。");
-    }
-    assert!(
-        !arrears(&all_turns(&store), None).is_due(),
-        "four user turns must not trip a gate documented as five"
-    );
-
-    user_says(&mut store, "第五句");
-    assert!(arrears(&all_turns(&store), None).is_due());
-}
-
-#[test]
-fn a_one_sided_scene_is_carried_by_the_total_turn_gate() {
-    // The user listens; the character talks. The user-turn half would never
-    // fire, and everything said would go unremembered.
-    let mut store = InMemoryTranscript::new();
-    user_says(&mut store, "说下去。");
-    for i in 0..GATE_TOTAL_TURNS - 1 {
-        su_wan_says(&mut store, &format!("……{i}"));
-    }
-    let owed = arrears(&all_turns(&store), None);
-    assert_eq!(owed.user_turns, 1, "far below the user-turn gate");
-    assert_eq!(owed.total_turns, GATE_TOTAL_TURNS);
-    assert!(owed.is_due(), "the second half of the gate must carry this");
+    assert!(owed.is_due(), "gate removed: is_due always returns true");
 }
 
 #[test]
 fn a_committed_pass_clears_the_backlog_and_the_boundary_turn_is_not_re_read() {
-    // ⭐ The off-by-one that matters: the turn *at* the watermark has been
+    // The off-by-one that matters: the turn *at* the watermark has been
     // extracted. If `<=` were `<`, that turn would be re-read on every pass
     // for the rest of the session and the same memory proposed again and again.
     let mut store = InMemoryTranscript::new();
@@ -233,7 +200,7 @@ fn a_character_who_joins_late_owes_the_conversation_that_happened_before_it() {
 
 #[test]
 fn visible_turns_filters_turns_from_another_scene() {
-    // ⭐ feat/llm-tools Phase 1: memory is what the character *experienced*.
+    // feat/llm-tools Phase 1: memory is what the character *experienced*.
     // Su Wan and Lin Yue are in different scenes; Lin Yue's turns must not
     // reach Su Wan's extraction, and vice versa.
     let mut store = InMemoryTranscript::new();

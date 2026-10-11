@@ -31,8 +31,8 @@ use std::fmt;
 
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::runtime_input::RuntimeInput;
-use crate::scope::{ColdStartMaterial, ConversationTurn, TurnSpeaker};
-use crate::session::position::{filter_witness_view, CharacterPosition};
+use crate::scope::{CharacterState, ColdStartMaterial, ConversationTurn, TurnSpeaker};
+use crate::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
 
 /// Stable, collision-free ordering key mapped from the A2 §7 U-shape table.
 ///
@@ -116,9 +116,8 @@ impl std::error::Error for ComposeError {}
 /// The static default three-axis table (A2 §7). This is the single source of
 /// truth for effective Priority / Compressibility, keyed by the node's `slot`.
 ///
-/// Only MVP-implemented rows are present; reserved rows (character_state,
-/// perception, scene, runtime, director) are skipped at traversal time and never
-/// looked up here.
+/// Only implemented rows are present; reserved rows (perception, scene, runtime,
+/// director) are skipped at traversal time and never looked up here.
 fn static_annotation(slot: u16) -> (Priority, Compressibility) {
     match slot {
         10 => (Priority::HeadP0, Compressibility::Forbidden), // system.handshake_protocol
@@ -129,11 +128,21 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         55 => (Priority::HeadP1, Compressibility::Compressible), // world.world_rules
         60 => (Priority::HeadP2, Compressibility::Low),       // character.character_core
         65 => (Priority::HeadP2, Compressibility::Low),       // character.cold_start (DP3)
+        70 => (Priority::HeadP2, Compressibility::Low),       // character.character_state
+        // feat/worldview slice 5: the character's own reading of the world.
+        // Head P2 like the other character facts, and **after** character_state
+        // (70) so the world is settled before the character's interpretation of
+        // it. `Compressible`, not `Low`: this is the one character node that
+        // grows with the story, and it is the right thing to summarise first
+        // when a prompt is tight — a position in one line beats a whole room
+        // description. Slot 75 is between state and memory on purpose: it is a
+        // standing fact, not a remembered one.
+        75 => (Priority::HeadP2, Compressibility::Compressible), // character.role_world
         80 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
-        110 => (Priority::Low, Compressibility::Compressible), // conversation.recent_context
+        110 => (Priority::Low, Compressibility::Compressible),   // conversation.recent_context
         120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
-        150 => (Priority::Tail, Compressibility::Forbidden),  // user.current_user_input
-        170 => (Priority::Tail, Compressibility::Low),        // generation_policy
+        150 => (Priority::Tail, Compressibility::Forbidden),     // user.current_user_input
+        170 => (Priority::Tail, Compressibility::Low),           // generation_policy
         other => unreachable!("no static annotation for slot {other}"),
     }
 }
@@ -222,6 +231,66 @@ fn lower_cold_start_text(materials: &[ColdStartMaterial]) -> String {
     parts.join("\n")
 }
 
+/// Lower a [`CharacterState`] into the single rendered text body for the state
+/// region.
+///
+/// # Only the owner's own rows
+///
+/// The relationship lines come from `state.relationships`, and every row in
+/// there is owned by the character this scope belongs to — the kernel enforces
+/// that on write, and there is no code path that puts somebody else's row in
+/// here. So this renderer cannot leak another character's opinion of the reader:
+/// it can only restate what the reader already thinks of them.
+///
+/// Deliberately absent, twice over:
+///
+/// * Any other character's health, position, card, or state. A fact about
+///   somebody else belongs in `observe_target`, which gates it on where the
+///   observer is standing. This function has no such gate because it never has
+///   such a fact to gate.
+/// * The card-derived fields `CharacterState` now carries — `name`,
+///   `species`, `core_identity`, `personality`, `principles`, `role_anchors`,
+///   `long_term_goals`. They are in the state so that a *divergence question*
+///   has two sides, not so that the base prompt can carry the card. A card
+///   sitting in the prompt is a card handed to the model every turn whether or
+///   not the character asked, which is what makes `get_own_card` meaningless;
+///   debt-2 phase 4 removed that and this renderer does not put it back. The
+///   character reads its own interior through `get_own_state`.
+///
+/// Returns an empty string for an all-default state (nothing observed yet), so
+/// the Composer skips the region rather than rendering an empty heading.
+fn render_character_state(state: &CharacterState) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("Health: {}", state.health));
+    if let Some(pos) = &state.position {
+        lines.push(format!("Position: {pos}"));
+    }
+    if let Some(species) = state.species.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("Species: {species}"));
+    }
+    if let Some(emotion) = state
+        .emotional_state
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        lines.push(format!("Your emotional state: {emotion}"));
+    }
+    for rel in &state.relationships {
+        lines.push(format!(
+            "Your relationship with {}: {}",
+            rel.target_id, rel.summary
+        ));
+    }
+    if state.position.is_none()
+        && state.relationships.is_empty()
+        && state.emotional_state.is_none()
+        && state.health == HealthStatus::Normal
+    {
+        return String::new();
+    }
+    lines.join("\n")
+}
+
 /// Convenience for single-valued `Annotated<String>` nodes (system / world /
 /// `conversation_cue`).
 fn push_string(
@@ -286,18 +355,57 @@ pub fn flatten_with_positions(
         }
     }
 
-    // Character core (required).
-    let core = &input.character.character_core;
-    push_annotated(
-        &mut nodes,
-        60,
-        0,
-        "character.character_core",
-        core.node.summary.clone(),
-        core,
-    )?;
+    // Character core (the long-term model). Present only when the caller chose
+    // to project the card into this input; a `None` — or a `Some` with an empty
+    // summary — contributes no node, so "the card is not in this prompt" is a
+    // value the pipeline can actually express rather than an empty string the
+    // model would read as "this character has no identity".
+    if let Some(core) = &input.character.character_core {
+        if !core.node.summary.is_empty() {
+            push_annotated(
+                &mut nodes,
+                60,
+                0,
+                "character.character_core",
+                core.node.summary.clone(),
+                core,
+            )?;
+        }
+    }
 
-    // character_state: reserved present-but-empty placeholder → skip (JI-8).
+    // Character state (the current projection). Slot 70: head arm, after the
+    // long-term model and the cold-start material, before memory — a body fact
+    // the character is supposed to act on outranks a remembered one. An
+    // all-default state lowers to nothing and is skipped, so a state region
+    // never appears empty.
+    if let Some(state) = &input.character.character_state {
+        let text = render_character_state(&state.node);
+        if !text.is_empty() {
+            push_annotated(&mut nodes, 70, 0, "character.character_state", text, state)?;
+        }
+    }
+
+    // The character's reading of the world (slice 5). Slot 75, pushed right
+    // after `character_state` and before memory, so the ordering the plan asks
+    // for falls out of the traversal: the world's rules (slot 50/55) are
+    // pushed earlier still, and a reading is a character's interpretation of
+    // them rather than a setting in its own right.
+    //
+    // Rendered in the character's own voice because that is what the stored
+    // text is — a first-person account, not a summary the system wrote about
+    // them. Wrapping it in a label would misattribute it.
+    if let Some(reading) = &input.character.role_world {
+        if !reading.node.trim().is_empty() {
+            push_annotated(
+                &mut nodes,
+                75,
+                0,
+                "character.role_world",
+                reading.node.clone(),
+                reading,
+            )?;
+        }
+    }
 
     // Cold-start projection (optional). Slot 65 (DP3): head arm, immediately after
     // character_core (60) and before memory (80). Empty materials → skip (JI-8 /

@@ -2,32 +2,43 @@
 //!
 //! The chat LLM plays one character. Until now it could only answer from what
 //! the composer put in its prompt; if it needed a fact the prompt did not
-//! carry — who else is in the room, what someone's card says, what it
-//! remembers — it guessed. These six tools are the "raise a hand" channel:
-//! read tools answer questions about the world *as this character can perceive
-//! it*, write tools express intent that other LLMs (state, memory) arbitrate.
+//! carry — who else is in the room, what someone remembers, what its own body
+//! is doing — it guessed. These tools are the "raise a hand" channel: read
+//! tools answer questions about the world *as this character can perceive it*,
+//! write tools express intent that other LLMs (state, memory) arbitrate.
 //!
 //! # Perspective is enforced here, not promised to the model
 //!
-//! `perceive_nearby` only lists characters the observer could see (same scene
-//! → full public card; same zone → name only; farther → nothing).
-//! `get_character_public` renders through `core_summary_with_health`, the same
-//! visibility-depth projection the composer uses. `recall_memories` only ever
-//! searches the *observer's own* scope. A model cannot ask its way out of its
-//! character's skin.
+//! The chat LLM plays one character, and the split is the whole design:
 //!
-//! # Writes are proposals, never direct writes
+//! * `get_own_card` / `get_own_state` / `recall_memories` read **the
+//!   character's own** long-term model, current state, and memory. The card is
+//!   its own; reading it is not a privilege, it is identity.
+//! * `observe_target` and `perceive_nearby` **observe other characters**. They
+//!   return bodies, positions, and what a character could see or hear — never a
+//!   card, never an identity, never an interior. The retirements of
+//!   `get_character_public` and `get_character_state` are what make that
+//!   structural: those two handed out the target's card summary at a "visibility
+//!   depth" that was raised by *counting replies*, so ten replies unlocked a
+//!   stranger's personality and twenty unlocked their principles. Reply count is
+//!   not affection, and it is no longer a key to anybody's head.
+//!
+//! A model cannot ask its way out of its character's skin, and it cannot ask its
+//! way into anybody else's card.
+//!
+//! # State writes are self-owned
 //!
 //! `mark_for_memory` drops a hint the write LLM weighs on its next pass; it
-//! cannot insert a memory. `propose_state_change` enqueues a state-LLM job
-//! with the proposal attached; the state LLM scans the transcript for evidence
-//! before anything moves. The chat LLM is a witness proposing, not a judge
-//! applying — the same two-layer filter that keeps a hallucination out of the
-//! permanent store.
+//! cannot insert a memory. `set_own_state` validates and returns an action for
+//! the chat loop to apply to the current character's health immediately. The
+//! legacy `propose_state_change` call is not advertised and is rejected if an
+//! older model still emits it. State LLM remains end-of-round settlement; a
+//! character action never creates a per-character State LLM proposal job.
 
+use dio_core::card_field::{MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS};
 use dio_core::memory::ActiveMemoryHeadSource;
-use dio_core::projection::core_summary_with_health;
-use dio_core::session::binding::relation_depth_to_visibility_depth;
+use dio_core::projection::{core_summary, render_cold_start_text};
+use dio_core::scope::EvolvedField;
 use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId, SessionKernel};
 use dio_core::CharacterCard;
@@ -54,29 +65,547 @@ pub struct ChatToolContext<'a> {
     pub kernel: &'a SessionKernel,
     /// The store memories are read from / marks are filed into.
     pub repo: &'a SqliteCharacterMemoryRepository,
-    /// The background queue; `None` means no state lane is running (the
-    /// single-character path), and `propose_state_change` must say so rather
-    /// than pretend the proposal was filed.
-    pub queue: Option<&'a mut dio_bg_queue::Queue>,
     /// The seq of the user turn this reply answers — marks anchor to it.
     pub current_seq: u64,
+    /// The background queue, for tools that *submit* work rather than doing it.
+    ///
+    /// Present only for tools that hand a job to a background lane, and
+    /// added for `reconsider_the_world` rather than for the read-only tools
+    /// above. It is an `Option` because a session can run with no queue at all —
+    /// the same store path that fails to open leaves these tools unable to
+    /// submit, and they must say so rather than pretend to have acted.
+    pub queue: Option<&'a mut dio_bg_queue::Queue>,
 }
 
-/// The seven tools, as the prompt renders them.
+/// The legal `status` strings, in the order the model is told about them.
+const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping/absent";
+
+/// Strict status parser: no silent mapping, no fuzzy matching.
 ///
-/// ⭐ feat/llm-tools Phase 9: `listen_to` — cross-scene perception attempt.
+/// An unknown status is rejected with the legal values spelled out, never guessed.
+fn parse_health_status(raw: &str) -> Option<HealthStatus> {
+    match raw.trim().to_lowercase().as_str() {
+        "normal" => Some(HealthStatus::Normal),
+        "injured" => Some(HealthStatus::Injured),
+        "unconscious" => Some(HealthStatus::Unconscious),
+        "dead" => Some(HealthStatus::Dead),
+        "sleeping" => Some(HealthStatus::Sleeping),
+        "absent" => Some(HealthStatus::Absent),
+        _ => None,
+    }
+}
+
+/// When a self-state action takes effect relative to the reply it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfStateTiming {
+    /// Apply while the reply is still being produced; the remaining model
+    /// output is discarded (a character that just died does not finish the
+    /// sentence).
+    Now,
+    /// Apply only after the final reply is accepted and the character turn is
+    /// persisted.
+    AfterReply,
+}
+
+/// A validated self-state request the chat LLM raised about *itself*.
+///
+/// This is deliberately not a `StateChange` and not a queue job: the chat LLM
+/// is a witness, and a witness may not move anyone — least of all itself. The
+/// only self-owned state a model may change is its own body, and only through
+/// this narrow, validated channel. The tool returns the action as a delimited
+/// marker (see [`SELF_STATE_MARKER_OPEN`]) rather than touching the kernel,
+/// so `ChatToolContext` stays immutable and no second LLM is involved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfStateAction {
+    /// Always the observer — the tool refuses any other target.
+    pub character: CharacterId,
+    /// The new health status, already validated.
+    pub health: HealthStatus,
+    /// When to apply it.
+    pub timing: SelfStateTiming,
+    /// The model's own account of why.
+    pub reason: String,
+}
+
+/// feat/worldview slice 4: the character asks for its own reading of the
+/// world to be refreshed.
+///
+/// The **second** of the two triggers; the round counter in
+/// `role_world_counter` is the first. They converge on the same queue, so a
+/// reading arrives on whichever fires first and the other is a no-op until the
+/// next interval.
+///
+/// # What this does and does not do
+///
+/// It submits. The generation happens on the write lane, and the character
+/// keeps speaking in this turn — deliberately, because a synchronous generation
+/// would put a model round trip inside a turn the user is waiting on, and would
+/// buy no consistency: asking the same model the same question twice gives two
+/// answers, not one.
+///
+/// # The prompt is frozen here
+///
+/// Assembled now, from the character's card, the world's rules and the recent
+/// window, and carried in the payload. A character asking "given what I have
+/// just seen" is answering about *this* moment; a handler reading the store a
+/// minute later would be answering about another. See `role_world_job`.
+///
+/// # Who may call it
+///
+/// Only the observer, and only for itself — the same rule the self-write tools
+/// use. A model that filled in a `target_id` is accepted only when it names the
+/// observer, so it is told plainly that it cannot aim this at someone else.
+fn reconsider_the_world(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
+    if let Some(target) = call.arg_str("target_id") {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                REFUSE_FOREIGN.replace("{self_id}", ctx.self_id.as_str()),
+            );
+        }
+    }
+
+    // Built **before** the queue is borrowed. The two borrows of `ctx` are
+    // otherwise mutually exclusive — the queue is `&mut`, the prompt assembly
+    // needs `&` — so the order here is load-bearing, not stylistic.
+    let prompt = match build_role_world_prompt(ctx) {
+        Some(p) => p,
+        None => {
+            return (
+                false,
+                "你还看不清这个世界的规则，暂时想不出自己的理解".into(),
+            )
+        }
+    };
+
+    let Some(queue) = ctx.queue.as_deref_mut() else {
+        // A refusal, not a silent success. Telling the model it worked would
+        // leave a character convinced it had reconsidered, with nothing
+        // reconsidered and nothing queued to do it later.
+        return (false, "这个世界理解暂时无法提交（后台队列不可用）".into());
+    };
+
+    match crate::role_world_tool::submit_role_world(
+        queue,
+        ctx.session.as_str(),
+        ctx.self_id.as_str(),
+        &prompt,
+        // `Initial`, not `Periodic`: the character asked, rather than a
+        // schedule firing. The distinction is recorded on the stored reading so
+        // an operator can tell a position the character arrived at on its own
+        // from one it was asked for.
+        dio_lorebook::roleworld::RoleWorldSource::Initial,
+        ctx.current_seq as i64,
+    ) {
+        Ok(_) => (true, crate::role_world_tool::acknowledgement_result()),
+        // Reported as a failure so the model can retry, and so the round
+        // counter — cleared only on a confirmed submit — stays armed. A
+        // character that believes it succeeded when nothing was queued would
+        // stop asking, and the reading would silently never happen.
+        Err(why) => (false, format!("这个世界理解没能提交：{why}")),
+    }
+}
+
+/// Assemble what this character has to base a reading on.
+///
+/// A delegation, not a second implementation. The scheduled trigger in
+/// `chat.rs` assembles its prompt through `role_world_tool::assemble_prompt`,
+/// and the two must produce the same text: both readings land in the same
+/// column, and a difference between them would be invisible in the data and
+/// impossible to reason about later.
+fn build_role_world_prompt(ctx: &ChatToolContext<'_>) -> Option<String> {
+    use dio_core::session::SessionId;
+    use dio_core::CharacterId;
+
+    let session = SessionId::new(ctx.session.as_str());
+    let character = CharacterId::new(ctx.self_id.as_str());
+    let card = ctx
+        .roster
+        .iter()
+        .find(|(id, ..)| id == ctx.self_id)
+        .map(|(_, card, ..)| card);
+    crate::role_world_tool::assemble_prompt(ctx.repo, &session, &character, card)
+}
+
+/// Opening delimiter of the internal action marker.
+pub const SELF_STATE_MARKER_OPEN: &str = "[[DIO_SELF_STATE:";
+/// Closing delimiter of the internal action marker.
+pub const SELF_STATE_MARKER_CLOSE: &str = "]]";
+
+/// A validated self-owned relationship update the chat LLM raised about
+/// *itself*.
+///
+/// This is the relationship counterpart of [`SelfStateAction`], and it obeys the
+/// same ownership rule: the owner is the caller, taken from the tool context
+/// and never from a parameter, so there is no argument a model can pass to
+/// write somebody else's feeling. `target_id` is the *subject* of the
+/// feeling — writing "I distrust the healer" necessarily names the healer — and
+/// it must be a different, bound character.
+///
+/// The tool returns the action as a delimited marker (see
+/// [`SELF_RELATIONSHIP_MARKER_OPEN`]) rather than touching the kernel, so
+/// `ChatToolContext` stays immutable and the write lands through the one
+/// reviewed boundary in `chat.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfRelationshipAction {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// Who the owner's feeling is about. Never the owner.
+    pub target: CharacterId,
+    /// The owner's own words for what it now feels.
+    pub summary: String,
+}
+
+/// Opening delimiter of the internal relationship marker.
+pub const SELF_RELATIONSHIP_MARKER_OPEN: &str = "[[DIO_SELF_RELATIONSHIP:";
+/// Closing delimiter of the internal relationship marker.
+pub const SELF_RELATIONSHIP_MARKER_CLOSE: &str = "]]";
+
+/// A validated self-owned update to one evolvable interior field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvolvedAction {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// Which interior field this write is for.
+    ///
+    /// Carried rather than implied by the tool name, because one marker serves
+    /// all three tools and a reader of the transcript has to be able to tell
+    /// which field a character just claimed to have changed.
+    pub field: EvolvedField,
+    /// The owner's own words for what it has become.
+    pub values: Vec<String>,
+}
+
+/// Opening delimiter of the internal evolved-interior marker.
+pub const SELF_EVOLVED_MARKER_OPEN: &str = "[[DIO_SELF_EVOLVED:";
+/// Closing delimiter of the internal evolved-interior marker.
+pub const SELF_EVOLVED_MARKER_CLOSE: &str = "]]";
+
+/// Bilingual-ready: why a value was refused, one constant per message.
+const REFUSE_BLANK: &str = "value 不能为空：写下你此刻的样子（例如：健谈 / 先问再说 / 离开长安）\
+     (value must not be empty: write down what you have become, in your own words)";
+/// Bilingual-ready: why another character was refused.
+const REFUSE_FOREIGN: &str = "你只能写自己（你是 {self_id}）；别人的内心不是你能书写的 \
+     (you can only write your own; another character's interior is not yours to record)";
+/// Bilingual-ready: why a value was too long or had too many elements.
+const REFUSE_TOO_LARGE: &str =
+    "value 太长了：这一栏最多 {chars} 字、{elements} 项，因为每轮都会被读一遍 \
+     (value is too large: at most {chars} characters and {elements} elements, \
+     because it is read on every turn from here on)";
+
+/// Render a self-evolved action as the marker `chat.rs` intercepts.
+///
+/// The owner is *not* serialized, exactly as in
+/// [`self_emotional_marker`]: the marker is only ever parsed back against the
+/// character that produced it, so an owner field would be a payload nothing
+/// reads — and a field a future refactor might start trusting.
+pub fn self_evolved_marker(action: &EvolvedAction) -> Option<String> {
+    Some(format!(
+        "{SELF_EVOLVED_MARKER_OPEN}{}{SELF_EVOLVED_MARKER_CLOSE}",
+        serde_json::json!({
+            "field": action.field.card_path(),
+            "value": action.values.join(EVOLVED_VALUE_SEPARATOR),
+        })
+    ))
+}
+
+/// The separator a model-supplied value is split on.
+///
+/// `"; "` because that is what the character card renders a list with, so a
+/// model shown a card can copy the shape it has already seen.
+const EVOLVED_VALUE_SEPARATOR: &str = "; ";
+
+/// Split a model-supplied interior value into its elements.
+///
+/// A blank element is dropped, and so is one that is *only* separators:
+/// splitting `"; ;"` on `"; "` leaves a lone `;` behind, and a personality
+/// consisting of a semicolon is a separator the model mistyped for a value — not
+/// something anybody wrote. The same rule runs on the way in and on the way out
+/// of the marker, because a round trip that changed the value would make a
+/// character disagree with itself for no reason.
+fn split_evolved_value(raw: &str) -> Vec<String> {
+    raw.split(EVOLVED_VALUE_SEPARATOR)
+        .map(str::trim)
+        .filter(|element| !is_blank_element(element))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether an element carries no content at all — blank, or nothing but the
+/// separators themselves.
+fn is_blank_element(element: &str) -> bool {
+    element.is_empty() || element.chars().all(|c| c == ';' || c.is_whitespace())
+}
+
+/// Parse an internal evolved-interior marker back into an action, binding it to
+/// `self_id`.
+///
+/// `expected` is the field the tool that produced the marker writes. It is
+/// checked rather than trusted: the marker body names a field path, and a body
+/// naming a *different* evolvable field is either a bug in this module or a
+/// model that emitted a marker it was never offered. Refusing is cheaper than
+/// letting a mismatched payload land on the wrong field.
+///
+/// `self_id` is the authority on who the owner is, and the body has no owner
+/// field at all, so a marker cannot express another character's action.
+///
+/// Returns `None` when the text is not a marker, the body is not the expected
+/// shape, or the field is not the one expected: an unparseable marker is never
+/// applied.
+pub fn parse_self_evolved_marker(
+    text: &str,
+    self_id: &CharacterId,
+    expected: EvolvedField,
+) -> Option<EvolvedAction> {
+    let start = text.find(SELF_EVOLVED_MARKER_OPEN)? + SELF_EVOLVED_MARKER_OPEN.len();
+    // rfind, for the same reason as the other markers: the value is free text
+    // and may itself contain "]]".
+    let end = start + text[start..].rfind(SELF_EVOLVED_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let field = EvolvedField::from_card_path(body.get("field")?.as_str()?)?;
+    if field != expected {
+        return None;
+    }
+    let values = split_evolved_value(body.get("value")?.as_str()?);
+    if values.is_empty() {
+        return None;
+    }
+    Some(EvolvedAction {
+        owner: self_id.clone(),
+        field,
+        values,
+    })
+}
+
+/// A validated self-owned emotional-state update the chat LLM raised about
+/// *itself*.
+///
+/// The third owner-only write, and it obeys the same rule as
+/// [`SelfStateAction`] and [`SelfRelationshipAction`]: the owner is the caller,
+/// taken from the tool context and never from a parameter, so there is no
+/// argument a model can pass to write somebody else's feeling. The owner
+/// parameter is not even present.
+///
+/// It exists because `AdaptiveInterface::default_emotional_state` had a
+/// baseline and nothing could ever record a current value against it, so the
+/// divergence counter had to declare `emotional_state` undefined forever. The
+/// value is free text in the owner's own words, for the same reason
+/// [`DirectedRelationship::summary`] is: an enum here would smuggle in a fixed
+/// emotional vocabulary that no card schema declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfEmotionalAction {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// The owner's own words for what it now feels.
+    pub emotional_state: String,
+}
+
+/// Opening delimiter of the internal emotional-state marker.
+pub const SELF_EMOTIONAL_MARKER_OPEN: &str = "[[DIO_SELF_EMOTIONAL:";
+/// Closing delimiter of the internal emotional-state marker.
+pub const SELF_EMOTIONAL_MARKER_CLOSE: &str = "]]";
+
+/// Render a self-emotional action as the marker `chat.rs` intercepts.
+///
+/// The owner is *not* serialized, exactly as in
+/// [`self_relationship_marker`]: the marker is only ever parsed back against
+/// the character that produced it, so an owner field would be a payload nothing
+/// reads — and a field a future refactor might start trusting.
+pub fn self_emotional_marker(action: &SelfEmotionalAction) -> Option<String> {
+    Some(format!(
+        "{SELF_EMOTIONAL_MARKER_OPEN}{}{SELF_EMOTIONAL_MARKER_CLOSE}",
+        serde_json::json!({ "emotional_state": action.emotional_state })
+    ))
+}
+
+/// Parse an internal emotional-state marker back into an action, binding it to
+/// `self_id`.
+///
+/// `self_id` is the authority on who the owner is, and a marker whose body named
+/// a different owner cannot be expressed — the body has no owner field. A marker
+/// parsed against another character is refused outright, so an emotional state
+/// can never be applied on somebody else's behalf.
+///
+/// Returns `None` when the text is not a marker or the body is not the expected
+/// shape: an unparseable marker is never applied.
+pub fn parse_self_emotional_marker(
+    text: &str,
+    self_id: &CharacterId,
+) -> Option<SelfEmotionalAction> {
+    let start = text.find(SELF_EMOTIONAL_MARKER_OPEN)? + SELF_EMOTIONAL_MARKER_OPEN.len();
+    // rfind, for the same reason as the other two markers: the value is
+    // free text and may itself contain "]]".
+    let end = start + text[start..].rfind(SELF_EMOTIONAL_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let emotional_state = body.get("emotional_state")?.as_str()?.trim().to_string();
+    if emotional_state.is_empty() {
+        return None;
+    }
+    Some(SelfEmotionalAction {
+        owner: self_id.clone(),
+        emotional_state,
+    })
+}
+
+/// Render a self-relationship action as the marker `chat.rs` intercepts.
+///
+/// The owner is *not* serialized. The marker is only ever parsed back against
+/// the character that produced it (see [`parse_self_relationship_marker`]), so
+/// putting the owner in the payload would be a field nothing reads — and a
+/// field a future refactor might start trusting.
+pub fn self_relationship_marker(action: &SelfRelationshipAction) -> Option<String> {
+    Some(format!(
+        "{SELF_RELATIONSHIP_MARKER_OPEN}{}{SELF_RELATIONSHIP_MARKER_CLOSE}",
+        serde_json::json!({
+            "target_id": action.target.as_str(),
+            "summary": action.summary,
+        })
+    ))
+}
+
+/// Parse an internal relationship marker back into an action, binding it to
+/// `self_id`.
+///
+/// `self_id` is the authority on who the owner is. A marker whose body names a
+/// different owner cannot be expressed — the body has no owner field — and a
+/// marker parsed against a character other than the one that produced it is
+/// refused outright, so a relationship can never be applied on another
+/// character's behalf.
+///
+/// Returns `None` when the text is not a marker, or the body is not the
+/// expected shape: an unparseable marker is never applied.
+pub fn parse_self_relationship_marker(
+    text: &str,
+    self_id: &CharacterId,
+) -> Option<SelfRelationshipAction> {
+    let start = text.find(SELF_RELATIONSHIP_MARKER_OPEN)? + SELF_RELATIONSHIP_MARKER_OPEN.len();
+    // rfind, for the same reason as the self-state marker: a summary may
+    // itself contain "]]", and the delimiter is the last one.
+    let end = start + text[start..].rfind(SELF_RELATIONSHIP_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let target = CharacterId::new(body.get("target_id")?.as_str()?);
+    let summary = body.get("summary")?.as_str()?.trim().to_string();
+    if summary.is_empty() || target == *self_id {
+        return None;
+    }
+    Some(SelfRelationshipAction {
+        owner: self_id.clone(),
+        target,
+        summary,
+    })
+}
+
+/// The wire spelling of a health status, or `None` for a variant this build
+/// does not know.
+///
+/// `HealthStatus` is `#[non_exhaustive]`: a future core variant must be
+/// *refused* here, never silently mapped onto a legal value. Returning `None`
+/// turns "we don't have a name for that" into a rejection at the gate.
+pub fn format_health_status(health: HealthStatus) -> Option<&'static str> {
+    Some(match health {
+        HealthStatus::Normal => "normal",
+        HealthStatus::Injured => "injured",
+        HealthStatus::Unconscious => "unconscious",
+        HealthStatus::Dead => "dead",
+        HealthStatus::Sleeping => "sleeping",
+        HealthStatus::Absent => "absent",
+        _ => return None,
+    })
+}
+
+/// Render a self-state action as the internal marker the chat loop parses.
+///
+/// The marker is not a promise to the model: `chat.rs` intercepts it before
+/// the text reaches the transcript, replacing it with a short acknowledgement.
+///
+/// `None` when the health variant has no wire spelling — the caller rejects
+/// rather than emitting a marker it could not itself parse back.
+pub fn self_state_marker(action: &SelfStateAction) -> Option<String> {
+    let timing = match action.timing {
+        SelfStateTiming::Now => "now",
+        SelfStateTiming::AfterReply => "after_reply",
+    };
+    let status = format_health_status(action.health)?;
+    Some(format!(
+        "{SELF_STATE_MARKER_OPEN}{}{SELF_STATE_MARKER_CLOSE}",
+        serde_json::json!({
+            "status": status,
+            "timing": timing,
+            "reason": action.reason,
+        })
+    ))
+}
+
+/// Parse an internal self-state marker back into an action.
+///
+/// Returns `None` when the text is not a marker or does not carry a strictly
+/// valid status/timing — an unparseable marker is never applied.
+pub fn parse_self_state_marker(text: &str, self_id: &CharacterId) -> Option<SelfStateAction> {
+    let start = text.find(SELF_STATE_MARKER_OPEN)? + SELF_STATE_MARKER_OPEN.len();
+    // rfind, not find: a model's free-text `reason` may itself contain
+    // "]]" (a code fence closing, a bracketed aside), and the first one is
+    // not the end of the marker. The delimiter is the *last* one, and the
+    // JSON body between them is validated anyway.
+    let end = start + text[start..].rfind(SELF_STATE_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let health = parse_health_status(body.get("status")?.as_str()?)?;
+    let timing = match body
+        .get("timing")
+        .and_then(|v| v.as_str())
+        .unwrap_or("after_reply")
+    {
+        "now" => SelfStateTiming::Now,
+        "after_reply" => SelfStateTiming::AfterReply,
+        _ => return None,
+    };
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some(SelfStateAction {
+        character: self_id.clone(),
+        health,
+        timing,
+        reason,
+    })
+}
+
+/// The eight tools, as the prompt renders them.
+///
+/// feat/llm-tools Phase 9: `listen_to` — cross-scene perception attempt.
 /// The CoC-style listen check: same zone, different scene → roll for clarity.
 /// Success = you hear the conversation; failure = muffled fragments (randomly
 /// redacted); critical failure = nothing at all.
-pub fn chat_tool_specs() -> Vec<ToolSpec> {
+/// `current_user_turn` is how many user turns this session has had, and
+/// `unlock_at` is the threshold — zero for either disables the gate.
+///
+/// Both are parameters rather than read here from settings and the
+/// environment. An earlier version read the threshold from inside this
+/// function, and the tests that pinned the gate therefore had to set a process
+/// environment variable to say anything at all — which does not work under
+/// `cargo test`'s default threading, where one test's `set_var` and another
+/// test's `remove_var` interleave and the gate opens or shuts at random. The
+/// symptom was a test that passed alone and failed in the suite.
+///
+/// The caller resolves configuration exactly once and passes the number down,
+/// which is also the only way two callers can be sure they are looking at the
+/// same threshold. The first user turn on which the
+/// `set_own_role_anchors` tool appears. Before it, the model has no way to
+/// write the role it has moved into, which is the intent: a story does not
+/// tell a character who it is in the first few lines, and a value the model
+/// invents early is one it then has to defend for the rest of the session.
+/// Every other field is available from turn one — this is the only gated one,
+/// and it is gated by configuration rather than by a constant.
+pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> {
     vec![
         ToolSpec::no_params(
             "perceive_nearby",
-            "观察周围：列出你能感知到的其他角色（同场景可见身份，同区域仅见身影）",
+            "观察周围：列出你能感知到的其他角色（同场景可见，同区域仅见身影，更远则感知不到）",
         ),
         ToolSpec::with_params(
-            "get_character_public",
-            "查看某个角色的公开信息（姓名、种族、身份；熟悉后可见更多）",
+            "observe_target",
+            "观察某个角色：只返回你能看见或听见的（种族、伤势、位置、外在表现），不会返回对方的名字、角色卡或内心",
             vec![ParamSpec {
                 name: "target_id",
                 description: "角色 ID（如 char_00000101）".into(),
@@ -84,13 +613,17 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
                 kind: ParamKind::String,
             }],
         ),
+        ToolSpec::no_params(
+            "get_own_card",
+            "读取你自己的角色卡（长期核心、性格、原则、关系基线；只有你自己能读。优先用 get_own_state 读当前状态，只在需要确认长期设定时才用此工具）",
+        ),
         ToolSpec::with_params(
-            "get_character_state",
-            "查看某个角色的当前状态（健康状态任何人可见；位置只有同场景才具体）",
+            "get_own_state",
+            "读取你自己的当前状态（健康、位置、你的内在定位、你自己的关系与情绪）。这是你了解自己的首选方式",
             vec![ParamSpec {
                 name: "target_id",
-                description: "角色 ID".into(),
-                required: true,
+                description: "可选；若填写必须是你自己的角色 ID".into(),
+                required: false,
                 kind: ParamKind::String,
             }],
         ),
@@ -131,31 +664,6 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         ToolSpec::with_params(
-            "propose_state_change",
-            "提议修改某角色的健康状态（由世界系统核实对话证据后决定是否生效）",
-            vec![
-                ParamSpec {
-                    name: "target_id",
-                    description: "角色 ID".into(),
-                    required: true,
-                    kind: ParamKind::String,
-                },
-                ParamSpec {
-                    name: "proposed_status",
-                    description: "提议的状态：normal/injured/unconscious/dead/sleeping/absent"
-                        .into(),
-                    required: true,
-                    kind: ParamKind::String,
-                },
-                ParamSpec {
-                    name: "reason",
-                    description: "提议依据（对话中发生了什么）".into(),
-                    required: true,
-                    kind: ParamKind::String,
-                },
-            ],
-        ),
-        ToolSpec::with_params(
             "listen_to",
             "试图听清另一个场景的对话（必须同区域不同场景；成功=听清，失败=片段，大失败=无声）",
             vec![ParamSpec {
@@ -165,7 +673,253 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
                 kind: ParamKind::String,
             }],
         ),
+        ToolSpec::with_params(
+            "set_own_state",
+            "改变你自己的健康状态（只能是你自己；现在=立刻生效并中断本句，之后=说完再结算）",
+            vec![
+                ParamSpec {
+                    name: "status",
+                    description: "目标状态：normal/injured/unconscious/dead/sleeping/absent".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "reason",
+                    description: "你身上发生了什么".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "timing",
+                    description: "now 或 after_reply（默认 after_reply）".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_emotional_state",
+            "记录你自己此刻的情绪（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "emotional_state",
+                    // The cap is enforced, so the description has to say the
+                    // same thing the cap enforces. A tool that says "write how
+                    // you feel" and then refuses a paragraph teaches the model
+                    // that the tool is unreliable, and it will try again the
+                    // same way.
+                    description: "你此刻的心情，几个词或一句话，用你自己的话（例如：隐忍 / 悲恸 / 如释重负）； \
+                                  不要把你说过的台词写进来 / your present mood in a few words — \
+                                  not the line you just said"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_personality",
+            "记录你自己现在的性格（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在的性格，多项用「; 」分开（例如：健谈; 护短）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_role_anchors",
+            "记录你在这个故事里现在扮演的角色（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在扮演的角色，多项用「; 」分开（例如：妖修; 寻人者; 债主）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_principles",
+            "记录你自己现在遵循的原则（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在坚持的原则，多项用「; 」分开（例如：先问再说; 不欠人情）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_long_term_goals",
+            "记录你自己现在的长期目标（只能写你自己的；用你自己的话写，它不告诉任何人）",
+            vec![
+                ParamSpec {
+                    name: "value",
+                    description: "你现在的长期目标，多项用「; 」分开（例如：离开长安; 把画完成）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "target_id",
+                    description: "可选；若填写必须是你自己的角色 ID".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "write_own_memory",
+            "记下你自己刚经历的一件事（只有你能写，事后不可改；用角色 ID 指人，不要用名字）",
+            vec![
+                ParamSpec {
+                    name: "actor_id",
+                    description: "这件事里另一个角色的 ID（如 char_00000102）：用 ID 不用名字，\
+                                  因为名字会重复也会改，只有 ID 认得出是哪一个人"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "action",
+                    description: "他做了什么（有动作，不是性格、不是评价、不是心情）：\
+                                  例如「替我挡下了一箭」"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "outcome",
+                    description: "能看见或听见的结果（例如「箭擦着肩膀钉进木柱」），不要只写情绪"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_relationship",
+            "记录你自己对某个角色的关系（只能写你自己的感觉；用你自己的话写，对方怎么想与你无关）",
+            vec![
+                ParamSpec {
+                    name: "target_id",
+                    description: "你所指的另一个角色 ID（不能是你自己）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "summary",
+                    description: "你此刻对这个角色的感觉，用你自己的话（例如：并肩同行 / 尚有戒心）"
+                        .into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
     ]
+    .into_iter()
+    // The gate. Below the unlock turn the tool is not in the list at all,
+    // which is the whole point: an offered tool is an invitation, and this one
+    // is withheld until the story has run long enough for a role to have
+    // changed into. `role_anchor_unlock_turn == 0` disables the gate, which is
+    // what a caller that has no turn count (tests, one-shot tool inspection)
+    // wants.
+    .filter(|spec| {
+        spec.name != "set_own_role_anchors" || current_user_turn == 0 || current_user_turn >= unlock_at
+    })
+    .collect()
+}
+
+/// The tool surface as the standard protocol spells it.
+///
+/// One conversion, from the same [`ToolSpec`] list the prompt renderer reads,
+/// so the `tools` field and the text fallback can never describe different
+/// tools. Argument names, required-ness and defaults come straight across: a
+/// schema that disagreed with the prompt example would reintroduce exactly the
+/// mismatch this move exists to remove.
+pub fn chat_tool_definitions() -> Vec<dio_llm::ToolDefinition> {
+    chat_tool_specs(0, 0)
+        .iter()
+        .map(|spec| dio_llm::ToolDefinition {
+            name: spec.name.to_owned(),
+            description: spec.description.clone(),
+            parameters: parameters_schema(&spec.params),
+        })
+        .collect()
+}
+
+/// JSON Schema for one tool's arguments.
+///
+/// `required` lists only the mandatory parameters, because a provider reads
+/// that list as "these must be present" — putting optional ones there is how a
+/// tool that works from a prompt starts failing on a real schema.
+fn parameters_schema(params: &[ParamSpec]) -> serde_json::Value {
+    let mut properties = serde_json::Map::new();
+    for p in params {
+        properties.insert(
+            p.name.to_owned(),
+            serde_json::json!({
+                "type": match p.kind {
+                    ParamKind::Number => "number",
+                    ParamKind::Bool => "boolean",
+                    // A list of strings is a string array on the wire; a model
+                    // handed `"string"` for one asked to send three has to be
+                    // persuaded into a comma-joined string by the prompt, which
+                    // is the negotiation this protocol removes.
+                    ParamKind::StringArray => "array",
+                    ParamKind::String => "string",
+                },
+                "description": p.description,
+                "items": if p.kind == ParamKind::StringArray {
+                    Some(serde_json::json!({"type": "string"}))
+                } else {
+                    None
+                },
+            }),
+        );
+    }
+    serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "required": params
+            .iter()
+            .filter(|p| p.required)
+            .map(|p| p.name)
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// Dispatch one tool call. Returns `(ok, result_text)`; errors are messages
@@ -173,14 +927,15 @@ pub fn chat_tool_specs() -> Vec<ToolSpec> {
 pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
     match call.name.as_str() {
         "perceive_nearby" => perceive_nearby(ctx),
-        "get_character_public" => match call.arg_str("target_id") {
-            Some(id) => get_character_public(ctx, id),
+        "observe_target" => match call.arg_str("target_id") {
+            Some(id) => observe_target(ctx, id),
             None => (false, "缺少 target_id 参数".into()),
         },
-        "get_character_state" => match call.arg_str("target_id") {
-            Some(id) => get_character_state(ctx, id),
-            None => (false, "缺少 target_id 参数".into()),
-        },
+        "get_own_card" => get_own_card(ctx, call.arg_str("target_id")),
+        "get_own_state" => get_own_state(ctx, call.arg_str("target_id")),
+        "get_character_public" | "get_character_state" => {
+            reject_retired_character_query(&call.name)
+        }
         "recall_memories" => match call.arg_str("query") {
             Some(q) => recall_memories(ctx, q, call.arg_usize("limit")),
             None => (false, "缺少 query 参数".into()),
@@ -189,26 +944,74 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             (Some(text), Some(reason)) => mark_for_memory(ctx, text, reason),
             _ => (false, "缺少 text 或 reason 参数".into()),
         },
-        "propose_state_change" => match (
-            call.arg_str("target_id"),
-            call.arg_str("proposed_status"),
-            call.arg_str("reason"),
-        ) {
-            (Some(t), Some(s), Some(r)) => propose_state_change(ctx, t, s, r),
-            _ => (
-                false,
-                "缺少 target_id / proposed_status / reason 参数".into(),
-            ),
-        },
+        "propose_state_change" => reject_legacy_state_proposal(),
         "listen_to" => match call.arg_str("target_scene") {
             Some(scene) => listen_to(ctx, scene),
             None => (false, "缺少 target_scene 参数".into()),
         },
+        "set_own_state" => match (call.arg_str("status"), call.arg_str("reason")) {
+            (Some(status), Some(reason)) => set_own_state(
+                ctx,
+                status,
+                call.arg_str("target_id"),
+                call.arg_str("timing"),
+                reason,
+            ),
+            _ => (false, "缺少 status 或 reason 参数".into()),
+        },
+        "set_own_emotional_state" => match call.arg_str("emotional_state") {
+            Some(state) => set_own_emotional_state(ctx, state, call.arg_str("target_id")),
+            None => (false, "缺少 emotional_state 参数".into()),
+        },
+        "set_own_personality" => set_own_evolved(
+            ctx,
+            EvolvedField::Personality,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
+        // The same writer as the two fields beside it. The gate is on the
+        // *tool being offered*, not on the write being rejected: a model that
+        // cannot see the tool never asks, so there is nothing to refuse and no
+        // refusal text that could leak the existence of a field it was not
+        // meant to know about yet.
+        "set_own_role_anchors" => set_own_evolved(
+            ctx,
+            EvolvedField::RoleAnchors,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
+        "set_own_principles" => set_own_evolved(
+            ctx,
+            EvolvedField::Principles,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
+        "set_own_long_term_goals" => set_own_evolved(
+            ctx,
+            EvolvedField::LongTermGoals,
+            call.arg_str("value"),
+            call.arg_str("target_id"),
+        ),
+        "set_own_relationship" => match (call.arg_str("target_id"), call.arg_str("summary")) {
+            (Some(target), Some(summary)) => set_own_relationship(ctx, target, summary),
+            _ => (false, "缺少 target_id 或 summary 参数".into()),
+        },
+        crate::self_write::WRITE_OWN_MEMORY => write_own_memory(ctx, call),
+        // feat/worldview slice 4: the second of the two role-world triggers.
+        // Synchronous by design — it only *submits*, so it costs a queue write
+        // and not a model round trip, and the character's own reply is not held
+        // up by the generation it schedules.
+        crate::role_world_tool::TOOL_NAME => reconsider_the_world(ctx, call),
         other => (false, format!("未知工具：{other}")),
     }
 }
 
 /// Who is in the observer's scene / zone, as the observer could tell.
+///
+/// Shares [`observe`] with `observe_target`, so the same character seen through
+/// the room scan and through a direct question is described the same way. That
+/// matters more than it looks: two tools that disagreed on what a stranger looks
+/// like would be a way to smuggle a second, looser visibility rule back in.
 fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
     let self_pos = ctx.kernel.position(ctx.self_id).ok();
     let mut lines = Vec::new();
@@ -216,20 +1019,10 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
         if id == ctx.self_id {
             continue;
         }
-        let Some(sp) = self_pos.as_ref() else {
-            break; // no observer position → nobody is perceived
-        };
-        if sp.shares_scene(pos) {
-            // Same scene: the public card at depth 0 + health (D0) + position.
-            lines.push(format!(
-                "{}: {} | 位置 {}",
-                id,
-                core_summary_with_health(&card.core, 0, Some(health)),
-                pos
-            ));
-        } else if sp.shares_zone(pos) {
-            // Same zone, different scene: a figure, not an identity.
-            lines.push(format!("{id}: 一个身影（在{}，看不清）", pos.scene));
+        // No observer position → nobody is perceived, not everybody.
+        let Some(sp) = self_pos.as_ref() else { break };
+        if let Some(line) = observe(sp, pos, *health, Some(card.core.species.as_str())) {
+            lines.push(line);
         }
         // Different zone or unknown position: not perceived at all.
     }
@@ -240,44 +1033,234 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
     }
 }
 
-/// One character's public card, through the observer's relation depth.
-fn get_character_public(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
-    let Some((id, card, _, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target)
+/// One character's externally observable state, as the observer sees it, or
+/// `None` when the observer cannot perceive them at all.
+///
+/// This is the *only* way one character learns anything about another, and it
+/// reads exactly the three fields whose
+/// [`StateReadPolicy`](dio_core::scope::StateReadPolicy) is `Observable`:
+/// `species`, `health` and `position`. It has no path to the target's `name`,
+/// `core_identity`, personality, principles, goals, relationships, emotional
+/// state, or cold start — a name is not a physical fact, and the rest is the
+/// target's own business.
+///
+/// Species is the one field phase 2 added here, and it is D0 in the same sense
+/// health is: you can see what someone is. A tool that reports an injury across
+/// a wall but refuses to say the person is a smith is not being careful, it is
+/// being useless.
+///
+/// Health is always reported, including across scenes. Position degrades with
+/// distance: exact in the same scene, the zone one scene away, unknown beyond
+/// that. The species survives every distance at which the character is
+/// perceived at all, because it does not get less visible with range.
+///
+/// One scene away, the observer learns the **zone** and nothing finer. The
+/// pre-phase-2 line ended with "一个身影（在{scene}，看不清）" — which named the
+/// scene it had just said was not legible, so a character could walk to the
+/// exact room it had never entered. A degradation step that still prints the
+/// detail it is degrading is not a degradation step.
+fn observe(
+    observer: &CharacterPosition,
+    target: &CharacterPosition,
+    health: HealthStatus,
+    species: Option<&str>,
+) -> Option<String> {
+    // An empty species is "not known", not "no species": rendering `种族：` with
+    // nothing after it would be a blank fact.
+    let species = species.map(str::trim).filter(|s| !s.is_empty());
+    let line = if observer.shares_scene(target) {
+        let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
+        format!("{species}状态：{health} | 位置：{target} | 就在你面前，看得清",)
+    } else if observer.shares_zone(target) {
+        let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
+        format!(
+            "{species}状态：{health} | 位置：{}（同区域，不同场景，具体位置看不清） | 一个身影",
+            target.zone
+        )
+    } else {
+        return None;
+    };
+    Some(line)
+}
+
+/// Observe one other character, by id.
+///
+/// Refuses the observer's own id: it does not observe itself. Self-knowledge goes
+/// through `get_own_card` (the long-term model) and `get_own_state` (the current
+/// moment), and routing both through the observation path would lose exactly the
+/// distinction those two tools exist to keep.
+fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
+    if target.trim() == ctx.self_id.as_str() {
+        return (
+            false,
+            format!(
+                "你不观察自己（你是 {}）：你自己的角色卡用 get_own_state 读当前状态，用 get_own_card 读长期设定",
+                ctx.self_id
+            ),
+        );
+    }
+    let Some((_, card, pos, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target)
     else {
         return (false, format!("没有这个角色：{target}"));
     };
-    // The observer's relation depth decides visibility — the same projection
-    // the composer applies, so a tool cannot leak what the prompt withholds.
-    let depth = ctx
-        .kernel
-        .binding(ctx.self_id)
-        .map(|b| relation_depth_to_visibility_depth(b.relation_depth))
-        .unwrap_or(0);
-    (
-        true,
-        format!(
-            "{}（状态：{health}）",
-            core_summary_with_health(&card.core, depth, None)
-        ),
-    )
-        .pipe(|r| {
-            let _ = id;
-            r
-        })
+    let Some(self_pos) = ctx.kernel.position(ctx.self_id).ok() else {
+        return (false, "你没有确定的位置，无法观察".into());
+    };
+    // Only the species is read out of the target's card, and only because it
+    // is observable. Nothing else on that card is reachable from here, which is
+    // the structural half of the rule the prose above states.
+    match observe(&self_pos, pos, *health, Some(card.core.species.as_str())) {
+        Some(line) => (true, line),
+        None => (false, format!("{target} 不在你的感知范围内")),
+    }
 }
 
-/// One character's health (D0, always visible) and position (same scene only).
-fn get_character_state(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
-    let Some((_, _, pos, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target) else {
-        return (false, format!("没有这个角色：{target}"));
+/// Read the observer's own character card.
+///
+/// This is the character's own long-term model: core identity, personality,
+/// principles, role anchors, and its cold-start material. It is *its* to read —
+/// which is why the tool takes no target at all. The optional `target_id` exists
+/// only so a model that fills in every field it sees is told plainly that it
+/// cannot name somebody else here, rather than getting a confusing
+/// unknown-parameter error.
+///
+/// The card is not injected into the dialogue automatically; it arrives here, or
+/// not at all.
+fn get_own_card(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, String) {
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                format!(
+                    "角色卡只有你自己能读（你是 {}）；想观察别人请用 observe_target，它不会返回对方的角色卡",
+                    ctx.self_id
+                ),
+            );
+        }
+    }
+    let Some((_, card, _, _)) = ctx.roster.iter().find(|(id, ..)| id == ctx.self_id) else {
+        return (false, "找不到你自己的角色卡".into());
     };
-    let self_pos = ctx.kernel.position(ctx.self_id).ok();
-    let position_line = match self_pos {
-        Some(sp) if sp.shares_scene(pos) => format!("位置：{pos}"),
-        Some(sp) if sp.shares_zone(pos) => format!("位置：{}（同区域，不同场景）", pos.zone),
-        _ => "位置：未知（不在你的感知范围内）".to_string(),
+    // Depth 2 without exception: this is the character's own interior, and it is
+    // the one caller entitled to the whole of it.
+    let mut sections = vec![core_summary(&card.core, 2)];
+    if let Some(cold) = &card.cold_start {
+        let text = render_cold_start_text(cold);
+        if !text.is_empty() {
+            sections.push(text);
+        }
+    }
+    (true, sections.join("\n"))
+}
+
+/// Read the observer's own current state: identity, interior, body, and its own
+/// feelings.
+///
+/// Debt-2 phase 2 is what makes this the route to the interior. The state
+/// carries the seven card fields, and before this the only way a character could
+/// read `core_identity` was `get_own_card` — which returns the card, and the card
+/// is the long-term model. The state is what the character *is right now*, and a
+/// character that cannot ask "what am I, at this moment?" is guessing.
+///
+/// The cold start is deliberately absent. It is initialization material with its
+/// own lifecycle: it reaches the character through `get_own_card` and through the
+/// Composer's gated projection, and putting it in the current state would hand
+/// it out forever, long after the opening it was written for.
+///
+/// The optional `target_id` may only name the observer, for the same reason
+/// `get_own_card` tolerates it.
+fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, String) {
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                format!(
+                    "你只能读取自己的状态（你是 {}）；别人的状态只能观察，请用 observe_target",
+                    ctx.self_id
+                ),
+            );
+        }
+    }
+    let state = match ctx.kernel.character_state(ctx.self_id) {
+        Ok(s) => s,
+        Err(_) => return (false, "找不到你自己的状态".into()),
     };
-    (true, format!("状态：{health}\n{position_line}"))
+    // The interior is the character's **own** current value, not the card's:
+    // it has evolved since the bind-time baseline, and reading the card here
+    // would tell a character it had just become something it had not become.
+    // Only the four fields nothing else can write are filled in from the card.
+    let card = ctx
+        .roster
+        .iter()
+        .find(|(id, ..)| id == ctx.self_id)
+        .map(|(_, card, ..)| card);
+    let state = match card {
+        Some(card) => {
+            let current = dio_core::card_revision::current_card(ctx.repo, ctx.self_id, card);
+            let mut with_identity = state;
+            with_identity.apply_card_identity(&current);
+            with_identity
+        }
+        None => state,
+    };
+
+    let mut lines = vec![format!("状态：{}", state.health)];
+    if let Some(pos) = &state.position {
+        lines.push(format!("位置：{pos}"));
+    }
+    if let Some(name) = state.name.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("你是 {name}"));
+    }
+    if let Some(species) = state.species.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("种族：{species}"));
+    }
+    if let Some(identity) = state
+        .core_identity
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        lines.push(format!("自我定位：{identity}"));
+    }
+    for (label, values) in [
+        ("性格", &state.personality),
+        ("原则", &state.principles),
+        ("角色锚点", &state.role_anchors),
+        ("长期目标", &state.long_term_goals),
+    ] {
+        let rendered: Vec<&str> = values
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if !rendered.is_empty() {
+            lines.push(format!("{label}：{}", rendered.join("；")));
+        }
+    }
+    if let Some(emotion) = state
+        .emotional_state
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        lines.push(format!("你此刻的情绪：{emotion}"));
+    }
+    for rel in &state.relationships {
+        lines.push(format!("你对 {}：{}", rel.target_id, rel.summary));
+    }
+    (true, lines.join("\n"))
+}
+
+/// Refuse a retired character-query tool, naming its replacement.
+///
+/// A model trained on the old tool list will keep emitting these names for a
+/// while. "未知工具" would be a dead end; the useful answer says what to call
+/// instead and, just as importantly, that the card is no longer on the table.
+fn reject_retired_character_query(name: &str) -> (bool, String) {
+    (
+        false,
+        format!(
+            "{name} 已停用：角色的角色卡不再对其他角色开放。请用 observe_target 观察对方的外在表现；读自己的角色卡用 get_own_card，读自己的状态用 get_own_state"
+        ),
+    )
 }
 
 /// Lexical search over the observer's own memories.
@@ -329,71 +1312,431 @@ fn mark_for_memory(ctx: &ChatToolContext<'_>, text: &str, reason: &str) -> (bool
     }
 }
 
-/// Enqueue a state-LLM job carrying the proposal. The state LLM, not the
-/// chat LLM, decides whether the evidence supports the change.
-fn propose_state_change(
-    ctx: &mut ChatToolContext<'_>,
-    target: &str,
+/// Reject the retired other-character proposal path without creating a job.
+///
+/// Keeping this explicit rejection makes stale model output harmless while
+/// removing it from the advertised tool surface. Durable State LLM jobs from
+/// older versions remain readable and executable in the queue; only this new
+/// Chat-side creation path is closed.
+fn reject_legacy_state_proposal() -> (bool, String) {
+    (
+        false,
+        "propose_state_change 已停用：角色不能修改其他角色；改变自己的健康状态请用 set_own_state"
+            .into(),
+    )
+}
+
+/// Change the observer's own health, as an internal action marker.
+///
+/// Three gates, all before anything is returned:
+/// 1. `status` must be one of the six legal values — strict, no mapping.
+/// 2. `target_id`, if given, must equal the observer's own ID. Another
+///    character is always rejected; the retired proposal tool is not a fallback.
+/// 3. `timing`, if given, must be `now` or `after_reply`.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it. The
+/// model is told only that its own body changed — never a queue ticket, never
+/// another character's state.
+fn set_own_state(
+    ctx: &ChatToolContext<'_>,
     status: &str,
+    target_id: Option<&str>,
+    timing: Option<&str>,
     reason: &str,
 ) -> (bool, String) {
-    // ⭐ BUG-12 lesson: strict enum, no silent mapping. An invalid status is
-    // rejected with the legal values spelled out so the model can fix itself.
-    let status = match status.trim().to_lowercase().as_str() {
-        "normal" => "Normal",
-        "injured" => "Injured",
-        "unconscious" => "Unconscious",
-        "dead" => "Dead",
-        "sleeping" => "Sleeping",
-        "absent" => "Absent",
-        other => {
+    let Some(health) = parse_health_status(status) else {
+        return (
+            false,
+            format!("无效状态 '{status}'，合法值：{LEGAL_STATUSES}"),
+        );
+    };
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
             return (
                 false,
                 format!(
-                    "无效状态 '{other}'，合法值：normal/injured/unconscious/dead/sleeping/absent"
+                    "你只能改变自己的状态（你是 {}）；不能通过旧提议工具修改其他角色",
+                    ctx.self_id
                 ),
+            );
+        }
+    }
+    let timing = match timing.map(str::trim).filter(|t| !t.is_empty()) {
+        None | Some("after_reply") => SelfStateTiming::AfterReply,
+        Some("now") => SelfStateTiming::Now,
+        Some(other) => {
+            return (
+                false,
+                format!("无效 timing '{other}'，合法值：now/after_reply"),
             )
         }
     };
-    if !ctx.roster.iter().any(|(id, ..)| id.as_str() == target) {
-        return (false, format!("没有这个角色：{target}"));
-    }
-    let Some(queue) = ctx.queue.as_mut() else {
-        return (false, "当前没有世界系统在运行，无法提交提议".into());
+    let action = SelfStateAction {
+        character: ctx.self_id.clone(),
+        health,
+        timing,
+        reason: reason.to_string(),
     };
-    let state_characters: Vec<_> = ctx
-        .roster
-        .iter()
-        .map(|(id, card, pos, health)| {
-            let pos_str = format!("{}:{}:{}", pos.realm, pos.zone, pos.scene);
-            (id.clone(), card.clone(), *health, pos_str)
-        })
-        .collect();
-    let payload = serde_json::json!({
-        "session_id": ctx.session.as_str(),
-        "characters": state_characters,
-        "proposal": {
-            "target": target,
-            "status": status,
-            "reason": reason,
-        },
-    });
-    // max_retries = None: no dead letter — same rule as the keyword path.
-    match queue.submit(dio_bg_queue::JobKind::StateLlm, payload, None) {
-        Ok(_) => (true, "提议已提交，世界系统正在核实".into()),
-        Err(e) => (false, format!("提交失败：{e}")),
+    match self_state_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (
+            false,
+            format!("当前构建无法表示状态 '{status}'，合法值：{LEGAL_STATUSES}"),
+        ),
     }
 }
 
-/// Small internal helper so the `get_character_public` body can stay linear.
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
+/// How long an emotional state may be, in `char`s.
+///
+/// The field is a *state*, and a state is short. The observed failure was a
+/// model handing this tool the whole paragraph it had just written as the
+/// character's line:
+///
+/// ```text
+/// card baseline: 防备 | current: 她来管闲事。我靠在檐下。箭还在坛里。空坛压了三年。
+/// ```
+///
+/// Nothing downstream could recover from that. A paragraph is never going to
+/// equal a two-character baseline, so `emotional_state` was divergent by
+/// construction, the counter fired on schedule, the streak cleared, and the next
+/// interval did it again — 40 evaluations of one character in one session, each
+/// asking the same unanswered question.
+///
+/// 32 characters. A mood is a phrase — 隐忍, 悲恸, 如释重负, 如鲠在喉，说不出话, a
+/// quiet settled certainty — and 32 leaves room for an English one-liner without
+/// leaving room for a run of them.
+///
+/// Length alone is *not* what separates the two kinds of value, and a first
+/// attempt at this fix that used only a length cap proved it: the observed
+/// paragraph is 20 characters, so a 64-character cap accepted every one of the
+/// forty bad writes this exists to stop. See
+/// [`looks_like_a_sentence`] for the check that actually does the work; this cap
+/// is the backstop for a single run-on clause with no punctuation in it.
+pub const EMOTIONAL_STATE_MAX_CHARS: usize = 32;
+
+/// Whether this value reads as sentences rather than as a phrase.
+///
+/// The check that actually refuses the observed failure, and the reason it is
+/// a check on punctuation rather than on length: the paragraph the model handed
+/// this tool was 20 characters long. A cap could not tell it from a mood. What it
+/// *does* have is four sentence terminators in it, and no mood does — a mood is
+/// a noun phrase or a short clause, and this is the character's line, which is
+/// exactly what the field's own description tells the model not to write here.
+///
+/// Deliberately narrow: only the terminators that end a sentence, in both
+/// scripts, plus the ASCII set an English reply would use. A comma or a dash
+/// does not count, because 如鲠在喉，说不出话 is a mood and refusing it would be
+/// the cap-too-tight failure this is written to avoid.
+fn looks_like_a_sentence(value: &str) -> bool {
+    value.contains(['。', '！', '？', '!', '?', '.'])
+}
+
+/// Record the observer's own emotional state, as an internal action marker.
+///
+/// Three gates, all before anything is returned:
+/// 1. `emotional_state` must be non-empty after trimming. A blank emotion is not
+///    a feeling — it would render in the owner's own state as a mood with no
+///    content, and it would compare against a card baseline as a match against
+///    nothing.
+/// 2. It must fit in [`EMOTIONAL_STATE_MAX_CHARS`]. See that constant for the
+///    observed failure this refuses. The refusal is bilingual-ready because the
+///    model reads it and has to be able to act on it.
+/// 3. `target_id`, if given, must equal the observer's own ID. There is
+///    deliberately no owner parameter, so a model cannot name whose emotion it is
+///    writing; the optional self-check exists only so a model that fills in
+///    every field it sees is told plainly that it cannot aim here.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it and
+/// applies it to the kernel once the reply is on disk.
+fn set_own_emotional_state(
+    ctx: &ChatToolContext<'_>,
+    emotional_state: &str,
+    target_id: Option<&str>,
+) -> (bool, String) {
+    let emotional_state = emotional_state.trim();
+    if emotional_state.is_empty() {
+        return (
+            false,
+            "emotional_state 不能为空：用你自己的话写下你此刻的心情".into(),
+        );
+    }
+    if looks_like_a_sentence(emotional_state) {
+        return (
+            false,
+            "emotional_state 写的是一整段话，不是一个心情：这里只记你此刻的感觉（几个词），\
+             不要把你说过的台词写进来。 That is a line of dialogue, not a mood — \
+             write the feeling in a few words."
+                .into(),
+        );
+    }
+    if emotional_state.chars().count() > EMOTIONAL_STATE_MAX_CHARS {
+        return (
+            false,
+            format!(
+                "emotional_state 太长了（上限 {EMOTIONAL_STATE_MAX_CHARS} 字）：这里只写你此刻的心情，\
+                 几个词或一句话，不是你说过的那些话。 This field is your present mood in a few words \
+                 (up to {EMOTIONAL_STATE_MAX_CHARS} characters), not the line you just said."
+            ),
+        );
+    }
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                format!(
+                    "你只能写自己的情绪（你是 {}）；别人的内心不是你能记录的",
+                    ctx.self_id
+                ),
+            );
+        }
+    }
+    let action = SelfEmotionalAction {
+        owner: ctx.self_id.clone(),
+        emotional_state: emotional_state.to_string(),
+    };
+    match self_emotional_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (false, "当前构建无法表示这个情绪".into()),
     }
 }
-impl<T> Pipe for T {}
 
-/// ⭐ Phase 9: cross-scene perception attempt (CoC-style listen check).
+/// Record the observer's own current value for one evolvable interior field,
+/// as an internal action marker.
+///
+/// This is the writer that makes the divergence counter for these three
+/// fields mean anything. Until it existed the state's only value for them was a
+/// per-round copy of the card, so comparing it against the card was an identity
+/// rather than an observation — the counters read zero for a reason that had
+/// nothing to do with the character.
+///
+/// Three gates, all before anything is returned:
+/// 1. `value` must yield at least one non-empty element. An empty interior is a
+///    value nobody wrote, and it would render in the owner's own state as a
+///    personality with no content.
+/// 2. `target_id`, if given, must equal the observer's own id. There is
+///    deliberately no owner parameter, so a model cannot name whose interior it
+///    is writing; the optional self-check exists only so a model that fills in
+///    every field it sees is told plainly that it cannot aim here.
+/// 3. The value must fit the same caps the card's own machine-write rule
+///    applies, because it is rendered into the prompt on every turn from here on
+///    — an unbounded personality is paid for by every future turn of the story.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it and
+/// applies it to the kernel and the store once the reply is on disk.
+fn set_own_evolved(
+    ctx: &ChatToolContext<'_>,
+    field: EvolvedField,
+    value: Option<&str>,
+    target_id: Option<&str>,
+) -> (bool, String) {
+    let Some(value) = value else {
+        return (false, "缺少 value 参数".into());
+    };
+    let values = split_evolved_value(value);
+    if values.is_empty() {
+        return (false, REFUSE_BLANK.to_string());
+    }
+    if let Some(target) = target_id {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                REFUSE_FOREIGN.replace("{self_id}", ctx.self_id.as_str()),
+            );
+        }
+    }
+    if values.len() > MACHINE_MAX_LIST_ELEMENTS
+        || values.iter().map(|v| v.chars().count()).sum::<usize>() > MACHINE_MAX_VALUE_CHARS
+    {
+        return (
+            false,
+            REFUSE_TOO_LARGE
+                .replace("{chars}", &MACHINE_MAX_VALUE_CHARS.to_string())
+                .replace("{elements}", &MACHINE_MAX_LIST_ELEMENTS.to_string()),
+        );
+    }
+    let action = EvolvedAction {
+        owner: ctx.self_id.clone(),
+        field,
+        values,
+    };
+    match self_evolved_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (false, "当前构建无法表示这个值".into()),
+    }
+}
+
+/// Record the observer's own relationship toward another character, as an
+/// internal action marker.
+///
+/// Two gates, both before anything is returned:
+/// 1. `target_id` must name a *different* character that is actually in this
+///    session. Self has no referent; an unbound id has none either, and storing
+///    it would defer the error to whoever reads it next.
+/// 2. `summary` must be non-empty. A blank row is not a relationship — it would
+///    render in the owner's own state as a feeling with no content.
+///
+/// There is deliberately no owner parameter. The owner is `ctx.self_id`, so a
+/// model cannot name whose feeling it is writing; the tool's whole authority is
+/// "you may write about yourself". Nothing here is a proposal about *another*
+/// character: what the target feels is not the observer's to record, and
+/// `observe_target` is how the observer learns about the target at all.
+///
+/// On success the result text *is* the marker; `chat.rs` intercepts it and
+/// applies it to the kernel and the store once the reply is on disk.
+fn set_own_relationship(
+    ctx: &ChatToolContext<'_>,
+    target_id: &str,
+    summary: &str,
+) -> (bool, String) {
+    let target = target_id.trim();
+    if target.is_empty() {
+        return (false, "target_id 不能为空".into());
+    }
+    if target == ctx.self_id.as_str() {
+        return (
+            false,
+            format!("你不能对自己建立关系（你是 {}）", ctx.self_id),
+        );
+    }
+    if !ctx.roster.iter().any(|(id, ..)| id.as_str() == target) {
+        return (false, format!("这个角色不在当前场景：{target}"));
+    }
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return (
+            false,
+            "summary 不能为空：用你自己的话写下你此刻的感受".into(),
+        );
+    }
+    let action = SelfRelationshipAction {
+        owner: ctx.self_id.clone(),
+        target: CharacterId::new(target),
+        summary: summary.to_string(),
+    };
+    match self_relationship_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (false, "当前构建无法表示这条关系".into()),
+    }
+}
+
+/// Opening delimiter of the self-written-memory marker.
+///
+/// The same shape as the other self-owned markers, for the same reason: the
+/// write is an instruction to the engine and never transcript text. It is
+/// **not** written at dispatch time — the marker is what `chat.rs` intercepts,
+/// and the store write happens there, after the reply is on disk. A memory
+/// recorded for a reply that is then discarded would be a memory of something
+/// the user never saw.
+pub const SELF_MEMORY_MARKER_OPEN: &str = "[[DIO_SELF_MEMORY:";
+/// Closing delimiter of the self-written-memory marker.
+pub const SELF_MEMORY_MARKER_CLOSE: &str = "]]";
+
+/// A validated self-written memory the chat LLM raised about itself.
+///
+/// Carries the storage body rather than the fields it came from: the gate
+/// (`crate::self_write::audit`) has already decided the three parts are a real
+/// event, and re-deriving the sentence from them at the far end would give two
+/// places to disagree about what a body looks like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfMemoryWrite {
+    /// Always the observer — the tool refuses any other owner.
+    pub owner: CharacterId,
+    /// The storage body, ids included.
+    pub body: String,
+}
+
+/// Render a self-written memory as the marker `chat.rs` intercepts.
+pub fn self_memory_marker(write: &SelfMemoryWrite) -> String {
+    format!(
+        "{SELF_MEMORY_MARKER_OPEN}{}{SELF_MEMORY_MARKER_CLOSE}",
+        serde_json::json!({ "body": write.body })
+    )
+}
+
+/// Parse an internal self-memory marker back into a write, bound to `self_id`.
+///
+/// `self_id` is the authority on who the owner is and the body has no owner
+/// field, so a marker cannot express another character's memory — the same rule
+/// the other four markers obey.
+///
+/// Returns `None` when the text is not a marker or the body is blank: an
+/// unparseable marker is never stored, because a memory is permanent and a
+/// half-read one is worse than none.
+pub fn parse_self_memory_marker(text: &str, self_id: &CharacterId) -> Option<SelfMemoryWrite> {
+    let start = text.find(SELF_MEMORY_MARKER_OPEN)? + SELF_MEMORY_MARKER_OPEN.len();
+    // rfind, as in every other marker: a body may itself contain "]]".
+    let end = start + text[start..].rfind(SELF_MEMORY_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let body = body.get("body")?.as_str()?.trim().to_owned();
+    if body.is_empty() {
+        return None;
+    }
+    Some(SelfMemoryWrite {
+        owner: self_id.clone(),
+        body,
+    })
+}
+
+/// Record one of the observer's own memories, as an internal action marker.
+///
+/// The seventh self-owned tool and the first one that **writes a long-term
+/// memory**. Every other write tool records a fact about the character's
+/// present — health, mood, a feeling, a value — and all of them go through a
+/// marker `chat.rs` applies after the reply is on disk. This one is the same
+/// shape for a different reason: a memory is permanent, so it must not be
+/// written for a reply that gets thrown away.
+///
+/// Three gates, in the order they can be decided:
+///
+/// 1. **Mechanical repair first.** A truncated object, a stray comma, a
+///    single-quoted string is a container fault, and it is fixed here rather
+///    than refused — see [`crate::self_write::salvage_call`] for why refusing
+///    teaches the model the tool is unreliable.
+/// 2. **Then content.** [`crate::self_write::audit`] decides whether the three
+///    fields describe something that happened. A refusal here carries the
+///    reason, so the model knows which part to fix rather than being told
+///    "不合格" and repeating itself.
+/// 3. **Then ownership.** The owner is `ctx.self_id` and never a parameter, so
+///    a model cannot write into somebody else's memory.
+fn write_own_memory(ctx: &ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
+    let raw = crate::self_write::RawSelfWrite::from_args(&call.args);
+    // A model that fills in every field it sees may also hand a `target_id`; it
+    // is accepted only when it names the observer, exactly as the other self
+    // writers accept it, so a model is told plainly that it cannot aim here.
+    if let Some(target) = call.arg_str("target_id") {
+        if target.trim() != ctx.self_id.as_str() {
+            return (
+                false,
+                REFUSE_FOREIGN.replace("{self_id}", ctx.self_id.as_str()),
+            );
+        }
+    }
+    let known = |id: &str| {
+        ctx.roster.iter().any(|(id_, ..)| id_.as_str() == id) || id.trim() == ctx.self_id.as_str()
+    };
+    match crate::self_write::audit(&raw, ctx.self_id, &known) {
+        crate::self_write::AuditOutcome::Accepted(write) => (
+            true,
+            self_memory_marker(&SelfMemoryWrite {
+                owner: write.owner,
+                body: write.body,
+            }),
+        ),
+        crate::self_write::AuditOutcome::Repaired { write, note } => {
+            // The repair is reported to the *model* alongside the success, so
+            // a model that keeps truncating its object can see that the write
+            // landed anyway and has no reason to think the tool is broken.
+            let ack = self_memory_marker(&SelfMemoryWrite {
+                owner: write.owner,
+                body: write.body,
+            });
+            (true, format!("{ack} {}", note.note()))
+        }
+        crate::self_write::AuditOutcome::Refused { message, .. } => (false, message),
+    }
+}
+
+/// Phase 9: cross-scene perception attempt (CoC-style listen check).
 ///
 /// Preconditions:
 /// - Observer must have a known position.
@@ -437,7 +1780,7 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         .collect();
 
     if target_others.is_empty() {
-        // 区分"同 zone 没人"和"不同 zone"：看目标 scene 是否存在于其他 zone
+        // Distinguish "same zone, nobody there" from "different zone": check whether the target scene exists in another zone
         let scene_in_other_zone = ctx.roster.iter().any(|(_, _, pos, _)| {
             pos.scene.as_str() == target_scene
                 && (pos.realm != self_pos.realm || pos.zone != self_pos.zone)
@@ -468,8 +1811,8 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
         )
     } else if roll <= DIFFICULTY {
         // Fragment: muffled, random redaction.
-        // 被马赛克的字的概率 = (DIFFICULTY - roll) / DIFFICULTY
-        // roll=36 → ~49% 马赛克, roll=70 → 0% 马赛克（接近成功）
+        // Probability of a character being redacted = (DIFFICULTY - roll) / DIFFICULTY
+        // roll=36 → ~49% redacted, roll=70 → 0% redacted (close to success)
         let redaction_prob = (DIFFICULTY - roll) as f64 / DIFFICULTY as f64;
         let atmosphere = if target_others.iter().any(|(_, _, h)| {
             matches!(
@@ -597,8 +1940,11 @@ mod tests {
             roster,
             kernel,
             repo,
-            queue: None,
             current_seq: 7,
+            // A test fixture has no background queue, so a tool that submits
+            // work refuses in-character rather than reporting a success that
+            // queued nothing.
+            queue: None,
         }
     }
 
@@ -625,9 +1971,8 @@ mod tests {
         );
         assert!(!text.contains("药师"), "no identity across scenes: {text}");
     }
-
     #[test]
-    fn get_character_public_rejects_unknown_id() {
+    fn observe_target_rejects_unknown_id() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -635,14 +1980,17 @@ mod tests {
 
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call("get_character_public", json!({"target_id": "char_999"})),
+            &call("observe_target", json!({"target_id": "char_999"})),
         );
         assert!(!ok);
         assert!(text.contains("没有这个角色"));
     }
 
+    /// The other character's card is not reachable through the observation path,
+    /// at any depth. Depth used to come from the reply counter; there is no
+    /// depth here to raise.
     #[test]
-    fn get_character_public_shows_depth_zero_for_strangers() {
+    fn observe_target_never_shows_the_targets_card() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -650,23 +1998,18 @@ mod tests {
 
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call(
-                "get_character_public",
-                json!({"target_id": "char_00000102"}),
-            ),
+            &call("observe_target", json!({"target_id": "char_00000102"})),
         );
-        assert!(ok);
-        assert!(text.contains("药师"));
-        assert!(text.contains("Name"));
-        // A stranger sees no personality/principles (depth 0).
-        assert!(
-            !text.contains("Personality"),
-            "depth 0 hides personality: {text}"
-        );
+        assert!(ok, "{text}");
+        assert!(!text.contains("Name:"), "no card summary: {text}");
+        assert!(!text.contains("Personality"), "no interior: {text}");
+        assert!(!text.contains("药师"), "no name across scenes: {text}");
     }
 
+    /// Health stays D0 even one scene away, and the position degrades to the
+    /// zone: a body fact is audible through a wall, an address is not.
     #[test]
-    fn get_character_state_health_always_visible() {
+    fn observe_target_health_always_visible() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -675,14 +2018,97 @@ mod tests {
         // Different scene, but health is D0 — always visible.
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call("get_character_state", json!({"target_id": "char_00000102"})),
+            &call("observe_target", json!({"target_id": "char_00000102"})),
         );
-        assert!(ok);
+        assert!(ok, "{text}");
         assert!(text.contains("受伤"), "health is D0: {text}");
         assert!(
             text.contains("同区域"),
             "position is coarse, across scenes: {text}"
         );
+    }
+
+    #[test]
+    fn observe_target_refuses_the_observers_own_id() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("observe_target", json!({"target_id": "char_00000101"})),
+        );
+        assert!(!ok, "a character does not observe itself: {text}");
+        assert!(text.contains("get_own_state"), "{text}");
+    }
+
+    #[test]
+    fn the_retired_query_tools_are_refused_with_the_replacement_named() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        for legacy in ["get_character_public", "get_character_state"] {
+            let (ok, text) =
+                execute_chat_tool(&mut c, &call(legacy, json!({"target_id": "char_00000102"})));
+            assert!(!ok, "{legacy} must be refused: {text}");
+            assert!(text.contains("observe_target"), "{legacy}: {text}");
+            assert!(
+                !text.contains("药师") && !text.contains("Personality"),
+                "a retired query leaks nothing: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_own_card_returns_the_full_card_and_nobody_elses() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(&mut c, &call("get_own_card", json!({})));
+        assert!(ok, "{text}");
+        assert!(text.contains("Name: 画师"), "{text}");
+        assert!(text.contains("Personality"), "own interior: {text}");
+        assert!(text.contains("Principles"), "own principles: {text}");
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("get_own_card", json!({"target_id": "char_00000102"})),
+        );
+        assert!(!ok, "another character's card: {text}");
+        assert!(!text.contains("药师"), "{text}");
+    }
+
+    #[test]
+    fn get_own_state_reports_body_place_and_own_relationships() {
+        let (repo, mut kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let healer = CharacterId::new("char_00000102");
+        kernel
+            .set_relationship(&painter, &healer, "欠他一条命")
+            .unwrap();
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(&mut c, &call("get_own_state", json!({})));
+        assert!(ok, "{text}");
+        assert!(text.contains("状态：正常"), "{text}");
+        assert!(text.contains("位置："), "{text}");
+        assert!(
+            text.contains("欠他一条命"),
+            "the character's own relationship state is readable: {text}"
+        );
+
+        // …and the other direction is not, because it is not its state.
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("get_own_state", json!({"target_id": "char_00000102"})),
+        );
+        assert!(!ok, "{text}");
     }
 
     #[test]
@@ -720,28 +2146,7 @@ mod tests {
     }
 
     #[test]
-    fn propose_state_change_rejects_bad_status_strictly() {
-        let (repo, kernel, roster) = setup();
-        let session = SessionId::new("s1");
-        let painter = CharacterId::new("char_00000101");
-        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
-
-        let (ok, text) = execute_chat_tool(
-            &mut c,
-            &call(
-                "propose_state_change",
-                json!({"target_id": "char_00000102", "proposed_status": "Healed", "reason": "x"}),
-            ),
-        );
-        assert!(
-            !ok,
-            "BUG-12 rule: unknown status must be rejected, got {text}"
-        );
-        assert!(text.contains("合法值"));
-    }
-
-    #[test]
-    fn propose_state_change_says_so_without_a_queue() {
+    fn legacy_propose_state_change_is_rejected_without_enqueueing() {
         let (repo, kernel, roster) = setup();
         let session = SessionId::new("s1");
         let painter = CharacterId::new("char_00000101");
@@ -754,8 +2159,11 @@ mod tests {
                 json!({"target_id": "char_00000102", "proposed_status": "injured", "reason": "被刺"}),
             ),
         );
-        assert!(!ok);
-        assert!(text.contains("没有世界系统"), "{text}");
+        assert!(
+            !ok,
+            "legacy other-character state writes must be rejected: {text}"
+        );
+        assert!(text.contains("set_own_state"), "{text}");
     }
 
     #[test]
@@ -771,20 +2179,229 @@ mod tests {
     }
 
     #[test]
-    fn specs_render_all_seven_tools() {
-        let specs = chat_tool_specs();
-        assert_eq!(specs.len(), 7);
+    fn specs_expose_self_state_but_not_legacy_other_character_proposals() {
+        let specs = chat_tool_specs(0, 0);
+        // The surface went 9 → 10 with `set_own_emotional_state`, then
+        // 10 → 13 with the three evolvable-interior writers. The rule this test
+        // guards is unchanged and is the reason the count moved rather than a
+        // rewrite: every advertised tool is either perception (externally
+        // observable only) or self-owned. A tool that let a model name another
+        // character's interior does not belong in this list, which is why the
+        // retired names below stay out.
+        //
+        // The three interior writers are the tools that make the divergence
+        // counters for personality, principles and long-term goals able to read
+        // anything at all: without a writer outside the card, the state's value
+        // for those fields was a copy of the baseline it was compared against.
+        // 14 → 15 with the role-anchor writer. Literal on purpose: see
+        // `pre_speech_self_check.rs` for why a count derived from a production
+        // constant could not catch the commit that added this tool.
+        assert_eq!(specs.len(), 15);
         for name in [
             "perceive_nearby",
-            "get_character_public",
-            "get_character_state",
+            "observe_target",
+            "get_own_card",
+            "get_own_state",
             "recall_memories",
             "mark_for_memory",
-            "propose_state_change",
             "listen_to",
+            "set_own_state",
+            "set_own_relationship",
+            "set_own_emotional_state",
+            "write_own_memory",
+            "set_own_personality",
+            "set_own_principles",
+            "set_own_long_term_goals",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }
+        for retired in [
+            "propose_state_change",
+            "get_character_public",
+            "get_character_state",
+        ] {
+            assert!(
+                !specs.iter().any(|s| s.name == retired),
+                "{retired} must not be advertised"
+            );
+        }
+    }
+
+    #[test]
+    fn set_own_state_returns_a_marker_the_loop_can_parse() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "injured", "reason": "被刀划伤", "timing": "now"}),
+            ),
+        );
+        assert!(ok, "{text}");
+        assert!(text.starts_with(SELF_STATE_MARKER_OPEN), "{text}");
+
+        let action = parse_self_state_marker(&text, &painter).expect("marker must round-trip");
+        assert_eq!(action.character, painter);
+        assert_eq!(action.health, HealthStatus::Injured);
+        assert_eq!(action.timing, SelfStateTiming::Now);
+        assert_eq!(action.reason, "被刀划伤");
+    }
+
+    #[test]
+    fn set_own_state_defaults_to_after_reply() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "sleeping", "reason": "撑不住了"}),
+            ),
+        );
+        assert!(ok, "{text}");
+        let action = parse_self_state_marker(&text, &painter).unwrap();
+        assert_eq!(
+            action.timing,
+            SelfStateTiming::AfterReply,
+            "no timing means after_reply: the character finishes its line"
+        );
+    }
+
+    #[test]
+    fn set_own_state_rejects_another_character() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        // The healer exists in the roster, so this is not an unknown-id error:
+        // it is the "you may only change yourself" gate.
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "dead", "target_id": "char_00000102", "reason": "想害他"}),
+            ),
+        );
+        assert!(!ok, "another character must be refused: {text}");
+        assert!(text.contains("只能改变自己"), "{text}");
+        assert!(
+            !text.contains(SELF_STATE_MARKER_OPEN),
+            "no marker on rejection: {text}"
+        );
+    }
+
+    #[test]
+    fn set_own_state_accepts_own_target_id() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "unconscious", "target_id": "char_00000101", "reason": "晕了"}),
+            ),
+        );
+        assert!(ok, "{text}");
+        assert_eq!(
+            parse_self_state_marker(&text, &painter).unwrap().health,
+            HealthStatus::Unconscious
+        );
+    }
+
+    #[test]
+    fn set_own_state_rejects_bad_status_strictly() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        for bad in ["Healed", "昏倒", "very_hurt", ""] {
+            let (ok, text) = execute_chat_tool(
+                &mut c,
+                &call("set_own_state", json!({"status": bad, "reason": "x"})),
+            );
+            assert!(!ok, "status '{bad}' must be rejected, got {text}");
+            assert!(text.contains("合法值"), "{text}");
+        }
+    }
+
+    #[test]
+    fn set_own_state_rejects_unknown_timing() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "set_own_state",
+                json!({"status": "dead", "reason": "x", "timing": "later"}),
+            ),
+        );
+        assert!(!ok, "{text}");
+        assert!(text.contains("无效 timing"), "{text}");
+    }
+
+    #[test]
+    fn set_own_state_needs_status_and_reason() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) =
+            execute_chat_tool(&mut c, &call("set_own_state", json!({"status": "dead"})));
+        assert!(!ok);
+        assert!(text.contains("缺少"), "{text}");
+    }
+
+    #[test]
+    fn a_marker_with_an_illegal_body_is_not_parsed() {
+        let painter = CharacterId::new("char_00000101");
+        // Hand-forged markers: the parser is the last gate before the kernel.
+        assert!(
+            parse_self_state_marker("[[DIO_SELF_STATE:{\"status\":\"healed\"}]]", &painter)
+                .is_none()
+        );
+        assert!(parse_self_state_marker(
+            "[[DIO_SELF_STATE:{\"status\":\"dead\",\"timing\":\"eventually\"}]]",
+            &painter
+        )
+        .is_none());
+        assert!(parse_self_state_marker("普通回复，没有 marker", &painter).is_none());
+        // Another character's id inside the body is ignored: the target is
+        // always the observer the caller passed in.
+        let forged = parse_self_state_marker(
+            "[[DIO_SELF_STATE:{\"status\":\"dead\",\"target\":\"char_00000102\"}]]",
+            &painter,
+        )
+        .unwrap();
+        assert_eq!(forged.character, painter);
+    }
+
+    #[test]
+    fn marker_round_trip_survives_awkward_reason_text() {
+        let painter = CharacterId::new("char_00000101");
+        let action = SelfStateAction {
+            character: painter.clone(),
+            health: HealthStatus::Dead,
+            timing: SelfStateTiming::AfterReply,
+            reason: "刀上有毒 \"quoted\" ]] not a marker".into(),
+        };
+        let text = self_state_marker(&action).expect("known status renders a marker");
+        assert_eq!(parse_self_state_marker(&text, &painter).unwrap(), action);
     }
 
     #[test]

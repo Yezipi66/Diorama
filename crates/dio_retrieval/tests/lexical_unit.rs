@@ -32,7 +32,7 @@ fn single_character_query_uses_unigram_fallback() {
     let q = prepare_query("茶").expect("prepare");
     assert_eq!(q.n, 1);
     assert!(q.is_matchable());
-    // Unigram "茶" is contained in the document.
+    // Unigram "tea" is contained in the document.
     let s = score_document(&q, "他每天都喝茶")
         .expect("score")
         .expect("match");
@@ -60,7 +60,7 @@ fn no_shared_bigram_is_no_match() {
 
 #[test]
 fn grams_never_cross_a_separator() {
-    // "喝,茶" fragments into two length-1 segments -> no bigrams -> no match,
+    // "drink,tea" fragments into two length-1 segments -> no bigrams -> no match,
     // even though both characters appear. Documented baseline limitation.
     let q = prepare_query("喝，茶").expect("prepare");
     assert!(!q.is_matchable());

@@ -3,7 +3,7 @@
 //!
 //! # Why a watermark and not a queue of owed work
 //!
-//! ⭐⭐⭐ The write-side model fails. When it does, the turns it was going to be
+//! The write-side model fails. When it does, the turns it was going to be
 //! shown are not lost — the transcript is on disk, and extraction is not
 //! real-time and never needed to be. The only thing lost is *the extraction*,
 //! and the only question afterwards is **which turns it never saw**.
@@ -26,7 +26,7 @@
 //! no record of owing to forget. Re-running is safe for the same reason:
 //! extraction always starts from the watermark.
 //!
-//! # ⚠ Why the watermark cannot be advanced by a second call
+//! # Why the watermark cannot be advanced by a second call
 //!
 //! The watermark is only true if it moves **with** the proposals it describes.
 //! Two calls — insert the proposals, then advance the watermark — has a window
@@ -38,7 +38,7 @@
 //! advance first, crash, and those turns are marked done with nothing to show
 //! for it — the memories are gone silently, which is worse.
 //!
-//! ⛔ Nor can the number be derived instead of stored (`max` over the batches
+//! Nor can the number be derived instead of stored (`max` over the batches
 //! recorded so far, say). A proposal must belong to a batch, so the batch row
 //! has to be written *first* — which puts the derived watermark ahead of the
 //! proposals, i.e. exactly the losing case above.
@@ -63,7 +63,7 @@
 //! them — the one case where being wrong is invisible, because nothing is
 //! missing that anyone can point at.
 //!
-//! # ⚠ What this module knowingly does not do
+//! # What this module knowingly does not do
 //!
 //! [`visible_turns`] returns **every** turn. That is not a claim that every
 //! character was present for every turn — it is a claim that nothing on disk
@@ -95,25 +95,6 @@ use crate::session::position::CharacterPosition;
 use crate::session::CharacterId;
 use crate::transcript::TurnRecord;
 
-/// How many **user** turns may go unextracted before extraction is due.
-///
-/// ⭐ Not only a cost knob. A batch is the unit the write model reads *at
-/// once*, so this number is the **granularity of memory**: six turns seen
-/// together and six turns seen one at a time do not yield the same memories,
-/// because a change of attitude spread over an exchange is only visible when
-/// the exchange is read whole. Five is about one complete exchange.
-pub const GATE_USER_TURNS: usize = 5;
-
-/// How many turns of **any** kind may go unextracted before extraction is due.
-///
-/// The second half of the gate exists because the first half can be starved:
-/// a scene that is mostly the character speaking accumulates very few user
-/// turns while accumulating plenty of story. Fifteen is three times
-/// [`GATE_USER_TURNS`], i.e. it fires when an exchange has been unusually
-/// one-sided rather than in ordinary back-and-forth, where the user half
-/// always trips first.
-pub const GATE_TOTAL_TURNS: usize = 15;
-
 /// A position in the store-wide transcript order.
 ///
 /// A newtype over the `seq` stamp [`TurnRecord`] already carries, rather than a
@@ -121,7 +102,7 @@ pub const GATE_TOTAL_TURNS: usize = 15;
 /// being confused with a count. "Extracted through turn 12" and "extracted 12
 /// turns" are different facts and only one of them is stored.
 ///
-/// ⭐ `seq` is store-wide and unique (the schema says so in as many words), so
+/// `seq` is store-wide and unique (the schema says so in as many words), so
 /// a watermark taken from one session can be compared with a turn from another
 /// without either of them being ambiguous. That is what makes this safe to be
 /// a plain scalar.
@@ -168,7 +149,7 @@ pub struct ExtractionArrears {
 impl ExtractionArrears {
     /// Whether anything at all is unextracted.
     ///
-    /// ⭐ Distinct from [`Self::is_due`] on purpose, and the distinction is the
+    /// Distinct from [`Self::is_due`] on purpose, and the distinction is the
     /// whole of the "catch up on the way *in*" rule: the gate decides when
     /// extraction is worth interrupting a live conversation for, and this
     /// decides whether a session that is being **resumed** has a backlog. A
@@ -179,12 +160,18 @@ impl ExtractionArrears {
         self.total_turns > 0
     }
 
-    /// Whether the gate has tripped.
+    /// Whether extraction should proceed.
     ///
-    /// Either half suffices; see [`GATE_USER_TURNS`] and [`GATE_TOTAL_TURNS`]
-    /// for why there are two.
+    /// The old turn-count gate (`GATE_USER_TURNS`/`GATE_TOTAL_TURNS`) was
+    /// removed: it was redundant with the upstream `SelfWriteCounter`, which
+    /// already decides when a character owes an extraction pass. Every call
+    /// site of `extract_if_due` is gated by `self_write_counter.is_due(c)`
+    /// before it is reached, so this function no longer needs to re-check a
+    /// turn threshold. It always returns `true` — the caller is responsible
+    /// for deciding *when* to call.
     pub fn is_due(&self) -> bool {
-        self.user_turns >= GATE_USER_TURNS || self.total_turns >= GATE_TOTAL_TURNS
+        let _ = self;
+        true
     }
 }
 
@@ -227,7 +214,7 @@ pub fn arrears(turns: &[TurnRecord], watermark: Option<TurnSeq>) -> ExtractionAr
 
 /// Which of `turns` `character` is allowed to have extracted into their memory.
 ///
-/// ⭐ **Character-perspective filtering (feat/llm-tools Phase 1).** A memory is
+/// **Character-perspective filtering (feat/llm-tools Phase 1).** A memory is
 /// what the character experienced, not what happened: turns spoken in another
 /// scene are filtered out, user turns are always visible (the user is the
 /// narrator's voice every character can hear), and turns whose speaker has no
@@ -236,7 +223,7 @@ pub fn arrears(turns: &[TurnRecord], watermark: Option<TurnSeq>) -> ExtractionAr
 /// (which never write `character_states`) must keep their old behaviour of
 /// seeing everything.
 ///
-/// ⚠ **Known approximation**: `TurnRecord` carries no per-turn position
+/// **Known approximation**: `TurnRecord` carries no per-turn position
 /// snapshot, so the filter uses the *current* positions of the speakers. A
 /// character who moves and is then extracted will have older turns re-judged
 /// against the new position. The honest fix is a position column on the turn
@@ -269,7 +256,7 @@ pub fn visible_turns<'a>(
 
 /// One extraction pass, offered to the repository as a single unit.
 ///
-/// ⭐ The batch, the proposals it produced, and the watermark it advances are
+/// The batch, the proposals it produced, and the watermark it advances are
 /// one value because they must be one transaction; see the module header for
 /// why no ordering of separate calls works. A caller cannot hold this type and
 /// commit half of it.
@@ -309,7 +296,7 @@ impl ExtractionPass {
 
 /// Bind one extractor hint to the pass's scope, or refuse it.
 ///
-/// ⭐ Shared by every [`super::repository::CharacterMemoryRepository`]
+/// Shared by every [`super::repository::CharacterMemoryRepository`]
 /// implementation rather than written once per backend. The rule it enforces —
 /// *an extractor may propose content, never a recipient* — is the one place
 /// where two implementations drifting apart would not look like a bug: the
@@ -356,7 +343,7 @@ pub struct ExtractionReceipt {
     /// Whether the pass was declined because the watermark was already at or
     /// beyond `through`.
     ///
-    /// ⭐ Not an error. A pass arriving twice is the normal shape of recovery —
+    /// Not an error. A pass arriving twice is the normal shape of recovery —
     /// a process that crashed after committing and before reporting will offer
     /// the same pass again on the next run, and the correct response is to do
     /// nothing and say so.
@@ -384,6 +371,7 @@ mod tests {
             attempt: None,
             seq,
             created_at: None,
+            superseded_by: String::new(),
         }
     }
 
@@ -401,7 +389,7 @@ mod tests {
     fn an_empty_transcript_owes_nothing() {
         let a = arrears(&[], None);
         assert!(!a.is_owed());
-        assert!(!a.is_due());
+        assert!(a.is_due(), "gate removed: is_due always returns true");
         assert_eq!(a.through, None);
     }
 
@@ -430,10 +418,11 @@ mod tests {
     }
 
     #[test]
-    fn five_user_turns_trip_the_gate_and_four_do_not() {
+    fn is_due_always_returns_true_regardless_of_turn_count() {
+        // The old turn-count gate was removed; is_due() now always returns true.
         let four = arrears(&exchange(1, 4), None);
         assert_eq!(four.user_turns, 4);
-        assert!(!four.is_due(), "four user turns must not be due");
+        assert!(four.is_due(), "gate removed: is_due always returns true");
         assert!(four.is_owed(), "but they are still owed");
 
         let five = arrears(&exchange(1, 5), None);
@@ -442,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn a_one_sided_scene_trips_the_total_half_instead() {
+    fn a_one_sided_scene_is_still_owed() {
         // One user turn and fourteen character turns: the user half is nowhere
         // near five, and without the second half of the gate this scene would
         // accumulate for ever.
@@ -453,7 +442,7 @@ mod tests {
         let a = arrears(&turns, None);
         assert_eq!(a.user_turns, 1);
         assert_eq!(a.total_turns, 14);
-        assert!(!a.is_due(), "fourteen is below the total gate");
+        assert!(a.is_due(), "gate removed: is_due always returns true");
 
         turns.push(turn(15, "char_00000002"));
         let a = arrears(&turns, None);
@@ -467,7 +456,7 @@ mod tests {
         // ended one exchange short of the gate.
         let a = arrears(&exchange(1, 2), None);
         assert!(a.is_owed(), "four turns are unextracted");
-        assert!(!a.is_due(), "but not enough to interrupt a conversation");
+        assert!(a.is_due(), "gate removed: is_due always returns true");
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub const PREPROCESSING_SCHEMA_VERSION_V2: u16 = 3;
 /// failure impossible: a template change that forgets this bump is caught by
 /// the frozen-identity tests instead of by wrong answers in production.
 ///
-/// ⚠ **Bump this whenever `embedding_text()` or `anchor_prefix()` changes** —
+/// **Bump this whenever `embedding_text()` or `anchor_prefix()` changes** —
 /// including changes to the brackets or the separator.
 pub const DOCUMENT_ASSEMBLY_VERSION: u16 = 1;
 

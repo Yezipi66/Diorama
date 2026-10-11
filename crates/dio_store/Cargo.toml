@@ -12,6 +12,11 @@ dio_core = { workspace = true }
 # and `content_sha256` contracts live in `dio_retrieval`; this crate
 # implements them on SQLite. Default features only -- no `semantic-onnx`.
 dio_retrieval = { workspace = true }
+# The `LorebookStore` trait and the world's version types live in
+# `dio_lorebook`; this crate implements them on SQLite. Same shape as
+# `dio_retrieval` above: the contract is declared where the domain is,
+# and the storage of it is an implementation detail of this crate.
+dio_lorebook = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }

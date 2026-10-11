@@ -54,6 +54,32 @@ fn kernel_bound_to(character: &CharacterId) -> SessionKernel {
     kernel
 }
 
+/// A memory body in the current reference spelling, ID first.
+///
+/// Built here rather than written out inline so a test that is about the *name*
+/// does not also hard-code the punctuation, and so a change to the spelling is
+/// one edit rather than nine.
+fn braced(id: &str, name: &str) -> String {
+    format!("{{{{{id}:{name}}}}}")
+}
+
+/// Rename a character on disk, the way an edit to the card file does.
+///
+/// Written out rather than reached for through a helper because the point of
+/// the test using it is that the rename happened **outside** the memory system:
+/// nothing told the store, and the store has to cope.
+fn rename(cards: &std::path::Path, id: &CharacterId, to: &str) {
+    let path = cards.join(format!("{id}.json"));
+    let raw = std::fs::read_to_string(&path).expect("card is readable");
+    let mut v: serde_json::Value = serde_json::from_str(&raw).expect("card is json");
+    v["name"] = serde_json::Value::String(to.to_owned());
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&v).expect("card serialises"),
+    )
+    .expect("card is writable");
+}
+
 fn remember(
     repo: &mut SqliteCharacterMemoryRepository,
     scope: CharacterMemoryScope,
@@ -128,7 +154,7 @@ fn a_cast_on_disk_turns_a_stored_id_into_a_name() {
         &mut st.repo,
         scope.clone(),
         "k1",
-        &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi),
+        &format!("{}借走了她的伞", braced(st.lu_chi.as_str(), "陆迟")),
     );
 
     let library = CardLibrary::load_dir(&st.cards_dir).expect("load cast");
@@ -148,23 +174,88 @@ fn a_cast_on_disk_turns_a_stored_id_into_a_name() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 
     assert_eq!(outcome.attributions.len(), 1);
-    assert_eq!(candidate_text(&outcome.render), "陆迟借走了她的伞");
+    assert_eq!(
+        candidate_text(&outcome.render),
+        format!("{}借走了她的伞", braced(&st.lu_chi.to_string(), "陆迟")),
+        "the model gets the id and the name it currently goes by"
+    );
     assert!(outcome.retrieval_diagnostics.is_empty());
 }
 
+/// The model is given the id on purpose — that is the change. What it must
+/// never be given is a **stale** name, because a name in the prompt is a name
+/// the model will speak, and a renamed character whose old name is still in the
+/// memory is a character the model keeps calling by the wrong one.
+///
+/// The test writes a memory whose display snapshot says one thing and points at
+/// a card that says another, then checks the card won. The old contract was the
+/// opposite assertion — that no id ever reaches the model — and it was the wrong
+/// one: it is why two same-named characters were indistinguishable.
 #[test]
-fn the_model_never_sees_the_stored_form_of_an_identity() {
+fn the_name_the_model_sees_is_the_current_one_not_the_stored_one() {
     let mut st = stage();
     let scope = CharacterMemoryScope::new(SessionId::new(SESSION), st.su_wan.clone());
     remember(
         &mut st.repo,
         scope.clone(),
         "k1",
-        &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi),
+        &format!("{}借走了她的伞", braced(st.lu_chi.as_str(), "阿迟")),
+    );
+    // The card on file has since been renamed.
+    rename(&st.cards_dir, &st.lu_chi, "陆迟");
+
+    let library = CardLibrary::load_dir(&st.cards_dir).expect("load cast");
+    let card = library
+        .get(&st.su_wan)
+        .expect("su wan is on file")
+        .card
+        .clone();
+    let kernel = kernel_bound_to(&st.su_wan);
+    let query = RetrievalQuery::new(scope, "伞", vec![], vec![]);
+
+    let outcome = retrieve_and_render(
+        &st.repo,
+        &library,
+        &query,
+        &kernel,
+        &st.su_wan,
+        &card,
+        inputs("伞"),
+        None,
+    )
+    .expect("turn renders");
+
+    let text = candidate_text(&outcome.render);
+    assert!(text.contains("陆迟"), "the current name is missing: {text}");
+    assert!(
+        !text.contains("阿迟"),
+        "the stored snapshot reached the model and will be spoken: {text}"
+    );
+    // A name alone, with no id to go with it, is what made two characters who
+    // share one name indistinguishable. The id has to survive into the prompt.
+    assert!(
+        text.contains(&st.lu_chi.to_string()),
+        "the id must reach the model: {text}"
+    );
+}
+
+/// The identity machinery is not a name, so a `{{` from any other source is
+/// still a leak. Kept as its own test because it is a different claim: this one
+/// is about the *format* being absent, not about the id being absent.
+#[test]
+fn no_segment_carries_placeholder_machinery() {
+    let mut st = stage();
+    let scope = CharacterMemoryScope::new(SessionId::new(SESSION), st.su_wan.clone());
+    remember(
+        &mut st.repo,
+        scope.clone(),
+        "k1",
+        &format!("{}借走了她的伞", braced(st.lu_chi.as_str(), "陆迟")),
     );
 
     let library = CardLibrary::load_dir(&st.cards_dir).expect("load cast");
@@ -184,20 +275,20 @@ fn the_model_never_sees_the_stored_form_of_an_identity() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 
-    // Neither the machinery nor the id leaks: not `{{`, not `char_`, nowhere in
-    // the whole prompt -- not just in the candidate segments.
     for segment in &outcome.render.rendered.segments {
+        // The one `{{` that is a reference is the braced form itself, which is
+        // what the model is meant to read. A *legacy* form is not.
         assert!(
-            !segment.text.contains("{{"),
-            "segment {} still carries placeholder machinery: {}",
+            !segment.text.contains("{{char:") && !segment.text.contains("{{user:"),
+            "segment {} still carries legacy placeholder machinery: {}",
             segment.label,
             segment.text
         );
     }
-    assert!(!candidate_text(&outcome.render).contains(&st.lu_chi.to_string()));
 }
 
 #[test]
@@ -208,7 +299,7 @@ fn a_card_torn_out_of_the_directory_leaves_a_tombstone_and_the_memory() {
         &mut st.repo,
         scope.clone(),
         "k1",
-        &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi),
+        &format!("{}借走了她的伞", braced(st.lu_chi.as_str(), "陆迟")),
     );
 
     // The card leaves the cast. The memory is not touched -- that is the whole
@@ -233,10 +324,21 @@ fn a_card_torn_out_of_the_directory_leaves_a_tombstone_and_the_memory() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 
-    assert_eq!(candidate_text(&outcome.render), "一位佚名者借走了她的伞");
+    // The memory keeps the name it was written with. The card is gone, so
+    // there is nothing left to correct it — and "陆迟" is still a truer thing to
+    // read than "一位佚名者", which says the memory lost its author. The id
+    // stays too, so if she comes back the memory reattaches to her.
+    //
+    // The tombstone is what a memory written *without* a name beside the id
+    // falls back to, which is every memory stored before the spelling changed.
+    assert_eq!(
+        candidate_text(&outcome.render),
+        format!("{}借走了她的伞", braced(&st.lu_chi.to_string(), "陆迟"))
+    );
     assert!(outcome.retrieval_diagnostics.is_empty());
 }
 
@@ -262,6 +364,7 @@ fn an_empty_store_is_a_turn_with_nothing_recalled_not_a_failure() {
         &st.su_wan,
         &card,
         inputs("伞"),
+        None,
     )
     .expect("turn renders");
 

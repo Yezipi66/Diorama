@@ -28,16 +28,16 @@
 //!
 //! ## Degradation
 //!
-//! Cold-start `Unresolved` is a **soft, local** outcome inherited from B4:
-//! `project_character` omits cold start, keeps `character_core` + surrounding
-//! scopes, and emits a diagnostic. B5b always proceeds to assemble + render and
+//! Cold-start `Unresolved` is a **soft, local** outcome inherited from B4: the
+//! projection omits cold start, keeps the rest of the scope (here: the current
+//! state), and emits a diagnostic. B5b always proceeds to assemble + render and
 //! returns the diagnostics alongside a successful `RenderedInput`. Only a
 //! precondition failure (unbound / non-`Active` / card-identity mismatch) or a
 //! hard [`ComposeError`] short-circuits with a typed [`B5bError`].
 
 use std::fmt;
 
-use crate::axes::Annotated;
+use crate::axes::{Annotated, Compressibility, Priority};
 use crate::character_card::CharacterCard;
 use crate::composer::ComposeError;
 use crate::projection::{ColdStartRuntime, ManualState, ProjectionDiagnostic, ProjectionOutput};
@@ -71,6 +71,11 @@ pub fn cold_start_runtime(facts: ColdStartFacts) -> ColdStartRuntime {
         }
         ColdStartFacts::OnLeaveInitialStateUnknown => ColdStartRuntime::OnLeaveInitialState(None),
         ColdStartFacts::CustomUnsupported => ColdStartRuntime::Custom,
+        // debt-2 phase 1: a retired binding is reported as retired, and the
+        // projection reads that rather than re-deriving the threshold. There is
+        // no count to pass through and no mode to pair it with — the decision
+        // was made when the round was counted, and it was stored.
+        ColdStartFacts::Retired => ColdStartRuntime::Retired,
     }
 }
 
@@ -239,7 +244,7 @@ pub fn render_binding(
     card: &CharacterCard,
     inputs: TurnInputs,
 ) -> Result<TurnRender, B5bError> {
-    render_binding_impl(kernel, character, card, inputs, Vec::new())
+    render_binding_impl(kernel, character, card, inputs, Vec::new(), None)
 }
 
 /// Prepare a [`RenderedInput`] for one binding **with** already-selected
@@ -264,7 +269,34 @@ pub fn render_binding_with_memory_candidates(
     inputs: TurnInputs,
     candidates: Vec<Annotated<MemoryCandidate>>,
 ) -> Result<TurnRender, B5bError> {
-    render_binding_impl(kernel, character, card, inputs, candidates)
+    render_binding_impl(kernel, character, card, inputs, candidates, None)
+}
+
+/// feat/worldview slice 5: as
+/// [`render_binding_with_memory_candidates`], plus the character's current
+/// reading of the world.
+///
+/// A parameter rather than a field on [`TurnInputs`] because the character scope
+/// is built here, from the kernel, and `TurnInputs` deliberately has no
+/// character slot — one is constructed per turn from the card and the live
+/// state. Carrying a reading in `TurnInputs` would mean a second place that
+/// looks like it holds a character, and the compiler would not stop the two from
+/// disagreeing.
+///
+/// `None` means the caller has no reading to offer, and the scope field stays
+/// `None` — the same absence a character with no reading produces, so the
+/// composer cannot tell the two apart. They are not different facts: either way
+/// the model is not told what this character believes, and inventing a
+/// difference here would only let a caller claim a reading it did not supply.
+pub fn render_binding_with_memory_and_role_world(
+    kernel: &SessionKernel,
+    character: &CharacterId,
+    card: &CharacterCard,
+    inputs: TurnInputs,
+    candidates: Vec<Annotated<MemoryCandidate>>,
+    role_world: Option<String>,
+) -> Result<TurnRender, B5bError> {
+    render_binding_impl(kernel, character, card, inputs, candidates, role_world)
 }
 
 /// The single authoritative B5b pipeline shared by [`render_binding`] and
@@ -281,6 +313,7 @@ fn render_binding_impl(
     card: &CharacterCard,
     inputs: TurnInputs,
     candidates: Vec<Annotated<MemoryCandidate>>,
+    role_world: Option<String>,
 ) -> Result<TurnRender, B5bError> {
     if !kernel.is_bound(character) {
         return Err(B5bError::CharacterNotBound {
@@ -309,19 +342,26 @@ fn render_binding_impl(
         .cold_start_facts(character)
         .expect("character is bound: checked above");
     let runtime = cold_start_runtime(facts);
-    let binding = kernel.binding(character).expect("character is bound");
-    let visibility_depth =
-        crate::session::binding::relation_depth_to_visibility_depth(binding.relation_depth);
+    // The current state comes from the kernel — the one live source. It is read
+    // here (not carried in) so the prompt can never show a state the session
+    // does not currently hold.
+    let state = kernel
+        .character_state(character)
+        .expect("character is bound: checked above");
     let ProjectionOutput {
         mut scope,
         diagnostics,
-    } = crate::projection::project_character_with_depth_and_health(
-        card,
-        &runtime,
-        visibility_depth,
-        Some(&binding.health),
-    );
+    } = crate::projection::project_character_state_only(card, &runtime, Some(&state));
     scope.character_memory_candidates = candidates;
+    // Assigned, never appended to, so a second render with a reading cannot
+    // leave two behind — and a re-render within one turn (the tool loop does
+    // this) carries one or none, decided entirely by what the caller read this
+    // time. A blank is dropped rather than rendered: the store already refuses to
+    // write one, and a region that is present but empty reads to a model as a
+    // claim that something is being withheld.
+    scope.role_world = role_world
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| Annotated::new(r, Priority::HeadP2, Compressibility::Compressible));
 
     let runtime_input = inputs.into_runtime_input(scope);
     let rendered = rendered(&runtime_input)?;
@@ -391,5 +431,20 @@ mod tests {
     fn custom_maps_to_custom_never_faked() {
         let got = cold_start_runtime(ColdStartFacts::CustomUnsupported);
         assert_eq!(got, ColdStartRuntime::Custom);
+    }
+
+    /// debt-2 phase 1. The mapping is what stops a retired cold start from
+    /// being rebuilt at read time, so it is pinned at the seam: a `Retired` fact
+    /// carries no mode and no count, because there is nothing left for an
+    /// evaluator to derive the decision from.
+    #[test]
+    fn retired_maps_to_retired_and_carries_nothing_to_re_derive() {
+        let got = cold_start_runtime(ColdStartFacts::Retired);
+        assert_eq!(got, ColdStartRuntime::Retired);
+        // Total, not a fallback: no other variant could be produced from a
+        // retired binding, and none of them would omit it.
+        assert_ne!(got, ColdStartRuntime::AfterTurns(0));
+        assert_ne!(got, ColdStartRuntime::Manual(ManualState::Active));
+        assert_ne!(got, ColdStartRuntime::Custom);
     }
 }

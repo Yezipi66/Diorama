@@ -17,7 +17,7 @@
 //! backfills nothing: pre-v4 revisions become "provenance unknown", which is the
 //! truth about them.
 //!
-//! # ⛔ `created_at` is in-world time, and it is never guessed
+//! # `created_at` is in-world time, and it is never guessed
 //!
 //! [`GameTime`] is the **in-fiction calendar instant** the remembered event
 //! happened — not the wall clock, not ingestion time. There is deliberately no
@@ -131,7 +131,7 @@ impl GameTime {
     /// Build an in-world timestamp, rejecting blank, relative, and numeral-free
     /// values.
     ///
-    /// ⛔ There is intentionally no clock-reading constructor.
+    /// There is intentionally no clock-reading constructor.
     pub fn new(value: impl Into<String>) -> Result<Self, GameTimeError> {
         let raw: String = value.into();
         let trimmed = raw.trim();
@@ -329,14 +329,14 @@ pub struct RevisionProvenance {
     /// The recorded turn this memory was extracted from, when the transcript
     /// had already stored one.
     ///
-    /// ⚠ This does **not** demote [`Self::source_excerpt`]. The excerpt stays
+    /// This does **not** demote [`Self::source_excerpt`]. The excerpt stays
     /// authoritative for exactly the reason its own documentation gives — a
     /// reference can rot, captured bytes cannot — and the two are kept side by
     /// side rather than one replacing the other: the excerpt answers *what was
     /// said*, this answers *where in the conversation it sat*, and only the
     /// second can be followed to the turns around it.
     ///
-    /// ⭐ It points at a [`TurnId`] rather than at an `OutputAttemptId`
+    /// It points at a [`TurnId`] rather than at an `OutputAttemptId`
     /// because an attempt is a **generation**, and a `/remember` command is a
     /// user turn, which generates nothing and therefore has no attempt at all.
     /// Sourcing by attempt would have left precisely the deliberate writes —

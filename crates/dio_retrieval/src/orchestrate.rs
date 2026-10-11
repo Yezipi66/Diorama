@@ -25,9 +25,9 @@
 //! [`ActiveMemoryHeadSource`] implementation.
 
 use dio_core::memory::ActiveMemoryHeadSource;
-use dio_core::placeholder::expand;
+use dio_core::placeholder::{expand_for_model, PlaceholderError};
 use dio_core::scope::MemoryCandidate;
-use dio_core::turn_render::{render_binding_with_memory_candidates, TurnInputs, TurnRender};
+use dio_core::turn_render::{render_binding_with_memory_and_role_world, TurnInputs, TurnRender};
 use dio_core::{axes::Annotated, CharacterCard, CharacterId, NameSource, SessionKernel};
 
 use crate::attribution::RetrievalAttribution;
@@ -73,17 +73,41 @@ fn build_attributions(
     Ok(out)
 }
 
-/// Render every matched body into names, dropping the ones that refuse.
+/// Render every matched body into the form the model reads, dropping the ones
+/// that refuse.
 ///
 /// Takes the matched set by value and returns the kept subset with each
 /// `visible_text` replaced by its rendered form, so everything downstream --
 /// projection *and* attribution -- sees exactly the text the model will see.
 ///
+/// The model view is `{{char_00000002:苏晚}}`, not a bare name. Retrieval,
+/// dedup and relationship updates all resolve by id, and this is the one place
+/// the ids reach the prompt: replacing them with names here would be invisible
+/// in the output and permanent in the behaviour. Embedding does not go through
+/// this function — the semantic index embeds stored bodies, not model-visible
+/// text — so nothing that searches by name is affected by the braces.
+///
+/// The one place a memory body's references are rewritten for the model.
+///
+/// An optional backend may change *which* memories are found. It must never
+/// change what a found memory *says*. When the semantic path skipped this and
+/// handed the raw body on, installing an embedding model silently swapped the
+/// output of `recall` — legacy `{{char:ID}}` spellings reached the model
+/// unrewritten, and a renamed character's old name survived in every memory
+/// written before the rename. Both paths now go through here, so a user's
+/// retrieval quality is a performance decision and not a correctness one.
+pub fn render_identity<N>(text: &str, names: &N) -> Result<String, PlaceholderError>
+where
+    N: NameSource + ?Sized,
+{
+    expand_for_model(text, names)
+}
+
 /// A body that cannot be rendered is omitted rather than repaired or passed
-/// through raw: injecting `{{char:...}}` would hand the model machinery it
+/// through raw: injecting `{{...}}` would hand the model machinery it
 /// cannot read, and guessing at a repair would put words in a character's
 /// mouth. The omission is reported, never silent.
-fn render_identities<N>(
+pub fn render_identities<N>(
     matches: Vec<RetrievedMemory>,
     names: &N,
     diagnostics: &mut Vec<RetrievalDiagnostic>,
@@ -93,7 +117,7 @@ where
 {
     let mut kept = Vec::with_capacity(matches.len());
     for mut m in matches {
-        match expand(&m.visible_text, names) {
+        match render_identity(&m.visible_text, names) {
             Ok(text) => {
                 m.visible_text = text;
                 kept.push(m);
@@ -137,7 +161,7 @@ pub type RetrievalCandidatesOutcome = (
 /// [`RetrievalDiagnostic`]**; a non-degradable integrity failure aborts with
 /// [`B6cError::Retrieval`].
 ///
-/// ⚠ Matching still runs on the **stored** body, so a query naming a character
+/// Matching still runs on the **stored** body, so a query naming a character
 /// does not match a memory that stores that character as an id. That gap is
 /// older than this function and is not closed here.
 pub fn retrieve_candidates<S, N>(
@@ -183,9 +207,16 @@ where
 /// where cards live, or how many there are. Supplying [`dio_core::NoNames`]
 /// is legal and means every identity tombstones.
 ///
-/// ⚠ Matching still runs on the **stored** body, so a query naming a character
+/// Matching still runs on the **stored** body, so a query naming a character
 /// does not match a memory that stores that character as an id. That gap is
 /// older than this function and is not closed here.
+// `role_world` is the eighth argument, and this is the one that pushed it
+// over. The sibling `retrieve_and_render_alpha` already carries the same allow
+// for the same shape — a retrieval call that has grown a parameter per concern
+// rather than a bag of options. A bag would hide which of these are load-bearing
+// for a reader of a call site, and the call sites are where the role-world has
+// to be visibly threaded, not hidden inside a struct a caller forgets to fill.
+#[allow(clippy::too_many_arguments)]
 pub fn retrieve_and_render<S, N>(
     source: &S,
     names: &N,
@@ -194,6 +225,7 @@ pub fn retrieve_and_render<S, N>(
     character: &CharacterId,
     card: &CharacterCard,
     inputs: TurnInputs,
+    role_world: Option<String>,
 ) -> Result<B6cTurnOutcome, B6cError>
 where
     S: ActiveMemoryHeadSource + ?Sized,
@@ -203,8 +235,15 @@ where
         retrieve_candidates(source, names, query)?;
 
     // Single authoritative B5b pipeline; a real render error is never masked.
-    let render =
-        render_binding_with_memory_candidates(kernel, character, card, inputs, candidates)?;
+    //
+    // feat/worldview slice 5: `role_world` is threaded here rather than read
+    // inside. `dio_retrieval` cannot see the role-world store — the dependency
+    // runs the other way — so the caller reads it and passes it down. That keeps
+    // this function honest about what it depends on instead of reaching for a
+    // store it does not have.
+    let render = render_binding_with_memory_and_role_world(
+        kernel, character, card, inputs, candidates, role_world,
+    )?;
 
     Ok(B6cTurnOutcome {
         render,

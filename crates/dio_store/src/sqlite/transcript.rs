@@ -15,11 +15,12 @@ use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
 use dio_core::transcript::{
     NewTurn, TranscriptError, TranscriptResult, TranscriptStore, TurnId, TurnRecord,
 };
+use rusqlite::OptionalExtension;
 use rusqlite::{params, Row, TransactionBehavior};
 
 use super::{ids, SqliteCharacterMemoryRepository};
 
-const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at";
+const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by";
 
 fn bk<E: std::fmt::Display>(e: E) -> TranscriptError {
     TranscriptError::Backend(e.to_string())
@@ -37,6 +38,7 @@ struct TurnRaw {
     attempt: String,
     seq: i64,
     created_at: String,
+    superseded_by: String,
 }
 
 fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
@@ -49,6 +51,7 @@ fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
         attempt: row.get("attempt")?,
         seq: row.get("seq")?,
         created_at: row.get("created_at")?,
+        superseded_by: row.get("superseded_by")?,
     })
 }
 
@@ -77,10 +80,67 @@ fn build_turn(raw: TurnRaw) -> TranscriptResult<TurnRecord> {
         },
         seq: raw.seq as u64,
         created_at,
+        superseded_by: raw.superseded_by,
     })
 }
 
 impl TranscriptStore for SqliteCharacterMemoryRepository {
+    fn unanswered_user_turn(&self, session: &SessionId) -> TranscriptResult<Option<TurnId>> {
+        let conn = self.conn().map_err(bk)?;
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT turn_id FROM unanswered_user_turns WHERE session = ?1",
+                params![session.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(bk)?;
+        Ok(id.map(TurnId::new))
+    }
+
+    fn remember_unanswered_user_turn(
+        &mut self,
+        session: &SessionId,
+        turn_id: &TurnId,
+    ) -> TranscriptResult<()> {
+        let conn = self.conn().map_err(bk)?;
+        conn.execute(
+            "INSERT INTO unanswered_user_turns (session, turn_id) VALUES (?1, ?2)
+             ON CONFLICT(session) DO UPDATE SET turn_id = excluded.turn_id",
+            params![session.as_str(), turn_id.as_str()],
+        )
+        .map_err(bk)?;
+        Ok(())
+    }
+
+    fn supersede_turn(&mut self, old: &TurnId, new: &TurnId) -> TranscriptResult<()> {
+        let conn = self.conn().map_err(bk)?;
+        // One statement: a turn marked as replaced while still being the
+        // unanswered one would leave `/edit` able to supersede it again, and the
+        // window would then drop two lines for one edit.
+        conn.execute(
+            "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
+            params![old.as_str(), new.as_str()],
+        )
+        .map_err(bk)?;
+        conn.execute(
+            "DELETE FROM unanswered_user_turns WHERE turn_id = ?1",
+            params![old.as_str()],
+        )
+        .map_err(bk)?;
+        Ok(())
+    }
+
+    fn clear_unanswered_user_turn(&mut self, session: &SessionId) -> TranscriptResult<()> {
+        let conn = self.conn().map_err(bk)?;
+        conn.execute(
+            "DELETE FROM unanswered_user_turns WHERE session = ?1",
+            params![session.as_str()],
+        )
+        .map_err(bk)?;
+        Ok(())
+    }
+
     fn sessions(&self) -> TranscriptResult<Vec<SessionId>> {
         let conn = self.conn().map_err(bk)?;
         // Grouped rather than `SELECT DISTINCT`, because the order is the
@@ -97,7 +157,7 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
             .map_err(bk)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(bk)?;
-        // ⭐ Not put through a validating constructor, unlike
+        // Not put through a validating constructor, unlike
         // `turns.speaker`: a session id is a free-form name (`S-CLI` is
         // one), so there is no canonical form to check it against and
         // nothing here that could be reported as corrupt.

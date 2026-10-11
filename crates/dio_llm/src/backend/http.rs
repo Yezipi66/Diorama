@@ -1,6 +1,6 @@
 //! Networked write model over an OpenAI-compatible chat-completions endpoint.
 //!
-//! ⚠ Compiled **only** under the `llm-http` feature. The default build never
+//! Compiled **only** under the `llm-http` feature. The default build never
 //! sees this file, never links a TLS stack, and never starts a runtime — that is
 //! what keeps the offline default build (D5) intact.
 //!
@@ -12,7 +12,7 @@
 //! **private** multi-thread runtime and blocks on it internally. Async stops
 //! here.
 //!
-//! ⚠ Consequence: neither `judge` nor `extract` may be called from inside
+//! Consequence: neither `judge` nor `extract` may be called from inside
 //! another Tokio runtime's worker thread — `block_on` panics there. Both are
 //! sync, post-turn side effects, so this holds today; if the caller ever becomes
 //! async, it must call them through `spawn_blocking`.
@@ -60,7 +60,7 @@ pub struct HttpWriteConfig {
 impl HttpWriteConfig {
     /// Config with a 60s timeout.
     ///
-    /// ⭐ 60s is chosen for AI-RP workloads: at ~50 tok/s, a 300-token reply
+    /// 60s is chosen for AI-RP workloads: at ~50 tok/s, a 300-token reply
     /// takes ~6s to generate. The extra headroom covers prompt processing and
     /// network latency without masking genuine failures.
     pub fn new(endpoint: impl Into<String>, model: impl Into<String>) -> Self {
@@ -99,13 +99,13 @@ impl fmt::Debug for HttpWriteConfig {
 
 /// An OpenAI-compatible [`WriteModel`] that delegates to a chat model.
 ///
-/// ⭐ Write and chat share the same endpoint, model, and HTTP client. The
+/// Write and chat share the same endpoint, model, and HTTP client. The
 /// write path constructs a 2-message chat (system + user) and delegates to
 /// the inner [`HttpChatModel`]. This ensures extraction and roleplay use the
 /// same model configuration, connection pool, retry logic, and — critically —
 /// the same perspective.
 ///
-/// ⭐ Stores only the configuration, not the runtime. Each call creates a
+/// Stores only the configuration, not the runtime. Each call creates a
 /// new `HttpChatModel` (with its own tokio runtime), so this type is `Clone`
 /// + `Send` + `Sync` and can be used from background threads.
 #[derive(Debug, Clone)]
@@ -174,7 +174,7 @@ impl WriteModel for HttpWriteModel {
 
     /// Send the extraction prompt, retrying transient failures.
     ///
-    /// ⚠ The cast is computed **here, from the request** and handed to both the
+    /// The cast is computed **here, from the request** and handed to both the
     /// prompt and the validator, so the set of identities the model was shown
     /// and the set it is checked against are the same value and cannot drift
     /// apart into a gate that passes everything.
@@ -208,6 +208,15 @@ impl WriteModel for HttpWriteModel {
             .collect::<Vec<_>>()
             .join("\n");
         let raw = self.send(prompt::summarize_system_prompt(), turns_text)?;
+        Ok(raw.trim().to_owned())
+    }
+
+    fn role_world(&self, prompt: &str) -> Result<String, WriteModelError> {
+        // The caller's prompt is already the whole instruction, so it goes in
+        // the user slot with the system prompt asking the model to occupy the
+        // role — the same shape as `summarize`, whose turns also arrive
+        // pre-assembled.
+        let raw = self.send(prompt::role_world_system_prompt(), prompt.to_owned())?;
         Ok(raw.trim().to_owned())
     }
 }

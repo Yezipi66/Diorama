@@ -26,20 +26,20 @@
 //!
 //! # What it deliberately does not do
 //!
-//! ⚠ **Ctrl-C during a reply does not arrive here, and does not make the wait
+//! **Ctrl-C during a reply does not arrive here, and does not make the wait
 //! shorter.** This module only sees the key while `readline` is holding the
 //! terminal. For the whole of the wait, control is inside
 //! [`ChatModel::reply`](dio_llm::chat::ChatModel::reply) — a blocking call —
 //! and the key goes to [`crate::interrupt`] instead, which sets a flag. The
 //! request still runs to completion and is still paid for; what changes is that
 //! the answer is discarded and the prompt comes back, rather than the process
-//! having died. ⛔ Saying "Ctrl-C cancels the reply" would be a lie the user
+//! having died. Saying "Ctrl-C cancels the reply" would be a lie the user
 //! discovers at the worst moment: it cancels the *outcome*, not the call.
 //! Cancelling the call means an interruptible request — a change to the model
 //! port that has to abort the retry loop and not merely the attempt inside it —
 //! and that is a separate piece of work.
 //!
-//! ⚠ **History lives for one conversation.** Persisting it means choosing a
+//! **History lives for one conversation.** Persisting it means choosing a
 //! file, an owner, and a redaction policy for text the user may not expect to
 //! survive the session. None of those are decided, so none of them are
 //! guessed.
@@ -88,7 +88,7 @@ impl LineSource for RichLines {
             // Ctrl-C. Not an error, and not an exit *decided here* — the caller
             // is the one that knows whether a session is worth asking about.
             //
-            // ⚠ rustyline reports the keystroke and not the buffer, so there is
+            // rustyline reports the keystroke and not the buffer, so there is
             // no telling from here whether the user was clearing half a sentence
             // or sitting at an empty prompt. Anything that wants to treat those
             // differently needs `bind_sequence` and a conditional handler, which

@@ -1,7 +1,7 @@
 //! The append-and-read contract over recorded turns, plus a pure in-memory
 //! implementation that the persistent store is held to by parity tests.
 //!
-//! # ⛔ Why this is not `MemoryError`
+//! # Why this is not `MemoryError`
 //!
 //! [`crate::memory::MemoryError`] enumerates memory-domain verdicts —
 //! `UnknownProposal`, `InvalidRollbackTarget`, `NonForceWriteAuthority`. A
@@ -18,13 +18,13 @@
 //! are there"* -- the question anything that resumes a conversation has to ask
 //! before it can ask either of the others.
 //!
-//! ⭐ `sessions` belongs here rather than in a layer above, because the
+//! `sessions` belongs here rather than in a layer above, because the
 //! `turns` table is the **only** record that a session was ever spoken in.
 //! There is nowhere else the question could be answered from without inventing
 //! a second source of truth about which stories exist -- and a second source of
 //! truth about that is a pointer file that can disagree with the log.
 //!
-//! ⛔ Still no search, no windowing by token count, no summarisation: those
+//! Still no search, no windowing by token count, no summarisation: those
 //! belong to a context manager, which is explicitly out of scope. The line was
 //! never the number of methods -- it is that every read here is answerable from
 //! the append-only log by identity or by recency, and that none of them looks
@@ -42,7 +42,7 @@ pub enum TranscriptError {
     Rejected(TurnError),
     /// A read referenced a turn id that does not exist.
     ///
-    /// ⭐ Distinct from "a turn with an empty body": a dangling provenance
+    /// Distinct from "a turn with an empty body": a dangling provenance
     /// pointer is a broken link and must not read back as a blank utterance.
     UnknownTurn {
         /// The id that resolved to nothing.
@@ -82,6 +82,41 @@ pub trait TranscriptStore {
     /// Append one utterance and return the identity it was given.
     fn append_turn(&mut self, turn: NewTurn) -> TranscriptResult<TurnId>;
 
+    /// The last user line nobody answered, if it is still the current one.
+    ///
+    /// `/retry` and `/edit` act on this and nothing else. One per session, and
+    /// cleared the moment a character answers — so a command cannot reach back
+    /// past a reply that already landed.
+    fn unanswered_user_turn(&self, session: &SessionId) -> TranscriptResult<Option<TurnId>>;
+
+    /// Record `turn_id` as the line nothing has answered yet.
+    ///
+    /// One per session. A second mark replaces the first, because a user who
+    /// typed again after a failure is now looking at the new line.
+    fn remember_unanswered_user_turn(
+        &mut self,
+        session: &SessionId,
+        turn_id: &TurnId,
+    ) -> TranscriptResult<()>;
+
+    /// Point a turn at its replacement.
+    ///
+    /// The row is not rewritten: a transcript that can be edited is not
+    /// evidence, and a memory's `source_excerpt` quotes the original. What
+    /// changes is that the window stops showing it.
+    ///
+    /// Also clears the unanswered marker, since a superseded line is no longer
+    /// the one the user is looking at.
+    fn supersede_turn(&mut self, old: &TurnId, new: &TurnId) -> TranscriptResult<()>;
+
+    /// Stop naming an unanswered line.
+    ///
+    /// Called when a character answers, and when the user says something else
+    /// without editing anything: the marker names the line `/retry` and `/edit`
+    /// would act on, and after a new utterance that is no longer what the user
+    /// is thinking about.
+    fn clear_unanswered_user_turn(&mut self, session: &SessionId) -> TranscriptResult<()>;
+
     /// Read one turn by id.
     ///
     /// This is how a stored provenance pointer is resolved back to what was
@@ -118,7 +153,7 @@ pub trait TranscriptStore {
     /// `created_at` -- and that is exactly what makes "which of these was
     /// spoken in last" answerable at all.
     ///
-    /// ⚠ A session with no turns in it is **not** here, because nothing
+    /// A session with no turns in it is **not** here, because nothing
     /// on disk records that it exists. A caller that needs an empty session
     /// to be real needs a session table, not a different answer from this
     /// method.
@@ -177,6 +212,26 @@ impl TranscriptStore for InMemoryTranscript {
         Ok(newest.into_iter().map(|(session, _)| session).collect())
     }
 
+    fn unanswered_user_turn(&self, _session: &SessionId) -> TranscriptResult<Option<TurnId>> {
+        Ok(None)
+    }
+
+    fn remember_unanswered_user_turn(
+        &mut self,
+        _session: &SessionId,
+        _turn_id: &TurnId,
+    ) -> TranscriptResult<()> {
+        Ok(())
+    }
+
+    fn supersede_turn(&mut self, _old: &TurnId, _new: &TurnId) -> TranscriptResult<()> {
+        Ok(())
+    }
+
+    fn clear_unanswered_user_turn(&mut self, _session: &SessionId) -> TranscriptResult<()> {
+        Ok(())
+    }
+
     fn append_turn(&mut self, turn: NewTurn) -> TranscriptResult<TurnId> {
         self.next += 1;
         let id = TurnId::new(format!("{}T-{}", self.prefix, self.next));
@@ -189,6 +244,10 @@ impl TranscriptStore for InMemoryTranscript {
             attempt: turn.attempt,
             seq: self.next,
             created_at: turn.created_at,
+            // Every appended turn is current. Only `/retry` and `/edit` set
+            // this, and they do it by pointing at the *replacement's* id on the
+            // old row.
+            superseded_by: String::new(),
         };
         self.by_id.insert(id.clone(), self.turns.len());
         self.turns.push(record);
@@ -321,7 +380,7 @@ mod tests {
             .recent_turns(&SessionId::new("s2"), 10)
             .unwrap()
             .is_empty());
-        // ⭐ And the store-wide sequence still separates them when they interleave.
+        // And the store-wide sequence still separates them when they interleave.
         say(&mut store, "s2", "只属于 s2");
         let s1 = store.recent_turns(&SessionId::new("s1"), 10).unwrap();
         assert_eq!(s1.len(), 1);

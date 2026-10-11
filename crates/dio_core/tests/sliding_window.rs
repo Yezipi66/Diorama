@@ -155,7 +155,12 @@ fn speaker_attribution_survives_the_window() {
     let kept = window_of(50, 10);
 
     // t40 is even → user; t41 odd → character.
-    assert_eq!(kept.turns[0].speaker, TurnSpeaker::User);
+    assert_eq!(
+        kept.turns[0].speaker,
+        TurnSpeaker::User {
+            id: CharacterId::new("user_00000001"),
+        }
+    );
     assert_eq!(
         kept.turns[1].speaker,
         TurnSpeaker::Character {
@@ -172,7 +177,9 @@ fn speaker_attribution_survives_the_window() {
         .collect();
     assert_eq!(
         speakers[0],
-        Some(TurnSpeaker::User),
+        Some(TurnSpeaker::User {
+            id: CharacterId::new("user_00000001"),
+        }),
         "an adapter still knows which side spoke"
     );
 }

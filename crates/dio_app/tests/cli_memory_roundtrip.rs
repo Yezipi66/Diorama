@@ -17,6 +17,14 @@ use dio_app::{cards, dispatch, AppError};
 
 const SESSION: &str = "S-ROUNDTRIP";
 
+/// The two headings `recall` prints. A test that splits on a literal that
+/// also lives in production code would be asserting the copy, not the
+/// behaviour; these are the substrings the split keys on, kept here so a change
+/// to either heading breaks the tests that depend on the split rather than
+/// silently matching the wrong half.
+const MODEL_VIEW: &str = "as the model would see it";
+const USER_VIEW: &str = "as the user would see it";
+
 fn argv(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -91,10 +99,29 @@ fn recall(st: &Stage, query: &str) -> Result<String, AppError> {
     ]))
 }
 
+/// Rewrite a card's `name` on disk, the way a rename would.
+///
+/// Done by hand rather than through a command because there is no rename
+/// command: the point of the test is what a *changed card* does to a body
+/// stored before it, and the mechanism that changed the card is not the
+/// subject.
+fn rename(st: &Stage, id: &str, name: &str) -> Result<(), String> {
+    let path = std::path::Path::new(&st.cards_dir).join(format!("{id}.json"));
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("read card: {e}"))?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse card: {e}"))?;
+    value["core"]["name"] = serde_json::Value::String(name.to_owned());
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&value).expect("card json"),
+    )
+    .map_err(|e| format!("write card: {e}"))
+}
+
 #[test]
 fn a_memory_outlives_the_command_that_wrote_it() {
     let st = stage();
-    let body = format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi);
+    let body = format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi);
 
     let written = remember(&st, &body).expect("remember succeeds");
     assert!(written.contains("outcome:    stored"), "{written}");
@@ -114,31 +141,181 @@ fn a_memory_outlives_the_command_that_wrote_it() {
         has_semantic || has_degraded,
         "semantic count missing: {recalled}"
     );
-    // When ONNX is configured, recall shows placeholder IDs; when degraded to
-    // lexical-only, it renders names through the CardLibrary. Accept both.
-    let has_placeholder = recalled.contains("char_00000002}}借走了她的伞");
+    // The model's half carries the reference, the user's half the name; either
+    // one proves the body survived to disk.
+    let has_reference = recalled.contains(":陆迟}}借走了她的伞");
     let has_name = recalled.contains("陆迟借走了她的伞");
+    assert!(has_reference || has_name, "memory body missing: {recalled}");
+}
+
+/// One memory, two readers, one retrieval. The model's half carries the
+/// braced reference — `{{char_00000002:陆迟}}` — because retrieval, dedup and
+/// relationship updates resolve by id and this is the only place ids reach the
+/// prompt. The user's half carries the bare name and not one byte of `char_`.
+///
+/// The id comes **first** in the reference rather than the name for a reason
+/// that is worth stating: a Markdown link (`[陆迟](char_00000002)`) puts the
+/// snapshot where a model reads first and the identity in a destination
+/// attribute, so a renamed character goes on being called by the old name. With
+/// the id first, the name beside it is a display layer the cast overwrites.
+#[test]
+fn one_recall_gives_the_model_the_id_and_the_user_only_the_name() {
+    let st = stage();
+    remember(&st, &format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi)).expect("remember");
+
+    let recalled = recall(&st, "伞").expect("recall");
+    let model_view = recalled
+        .split(MODEL_VIEW)
+        .nth(1)
+        .and_then(|rest| rest.split(USER_VIEW).next())
+        .expect("a rendered section for the model");
     assert!(
-        has_placeholder || has_name,
-        "memory body missing: {recalled}"
+        model_view.contains(&st.lu_chi),
+        "the model lost the id it resolves against: {model_view}"
+    );
+    assert!(
+        model_view.contains("陆迟"),
+        "the model's own view should still read as a person: {model_view}"
+    );
+
+    let user_view = recalled
+        .split(USER_VIEW)
+        .nth(1)
+        .expect("a rendered section for the user");
+    assert!(
+        user_view.contains("陆迟借走了她的伞"),
+        "the user should read a name: {user_view}"
+    );
+    assert!(
+        !user_view.contains("char_"),
+        "an id reached the user's half of the output: {user_view}"
+    );
+    assert!(
+        !user_view.contains('{'),
+        "braces reached the user's half of the output: {user_view}"
     );
 }
 
+/// A body stored before the syntax change is still readable, and comes out in
+/// the new spelling. Stores on disk are full of `{{char:ID}}`; refusing them
+/// would make a whole conversation's memory unreadable over a spelling.
 #[test]
-fn the_recalled_text_never_carries_the_stored_form_of_an_identity() {
+fn a_stored_legacy_placeholder_still_resolves_for_both_readers() {
     let st = stage();
     remember(&st, &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi)).expect("remember");
 
     let recalled = recall(&st, "伞").expect("recall");
-    let shown = recalled
-        .split("as the model would see it:")
+    let model_view = recalled
+        .split(MODEL_VIEW)
         .nth(1)
-        .expect("a rendered section");
-    // The stored form uses placeholder IDs, but recall renders them through the
-    // cast (CardLibrary) to names. So the rendered output shows names, not IDs.
+        .and_then(|rest| rest.split(USER_VIEW).next())
+        .expect("a rendered section for the model");
     assert!(
-        !shown.contains(&st.lu_chi),
-        "the stored id leaked into what the model would read: {shown}"
+        model_view.contains(&st.lu_chi),
+        "a legacy body must still reach the model with its id: {model_view}"
+    );
+    assert!(
+        !model_view.contains("{{char:"),
+        "the legacy spelling should not survive into the model's view: {model_view}"
+    );
+
+    let user_view = recalled
+        .split(USER_VIEW)
+        .nth(1)
+        .expect("a rendered section for the user");
+    assert!(
+        !user_view.contains("char_"),
+        "an id reached the user's half of the output: {user_view}"
+    );
+}
+
+/// The property that makes the name worth storing: it is a snapshot, and the
+/// card overwrites it. A body written while the character was called 陆迟 reads
+/// with the current name after a rename, with no migration and no rewrite.
+#[test]
+fn a_rename_reaches_a_memory_written_under_the_old_name() {
+    let st = stage();
+    remember(&st, &format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi)).expect("remember");
+
+    rename(&st, &st.lu_chi, "迟暮").expect("rename");
+
+    let recalled = recall(&st, "伞").expect("recall");
+    let model_view = recalled
+        .split(MODEL_VIEW)
+        .nth(1)
+        .and_then(|rest| rest.split(USER_VIEW).next())
+        .expect("a rendered section for the model");
+    assert!(
+        model_view.contains("{{char_") && model_view.contains(":迟暮}"),
+        "the stale name is still being shown: {model_view}"
+    );
+}
+
+/// Two characters, one name. The name is the display layer, so it cannot be what
+/// a reference resolves on — the ids stay apart in both readers' halves.
+#[test]
+fn two_characters_who_share_a_name_stay_two_memories() {
+    let st = stage();
+    let twin = cards::create_card(&st.cards_dir, "陆迟", "人类", "同名的人")
+        .expect("a third card")
+        .card
+        .character_id
+        .to_string();
+    assert_ne!(twin, st.lu_chi, "the fixture needs two distinct ids");
+
+    remember(&st, &format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi)).expect("first");
+    remember(&st, &format!("{{{{{}:陆迟}}}}把另一把伞留在了门口", twin)).expect("second");
+
+    let recalled = recall(&st, "伞").expect("recall");
+    assert!(
+        recalled.contains(&st.lu_chi) && recalled.contains(&twin),
+        "both ids must survive into the model's view: {recalled}"
+    );
+}
+
+/// The two halves of one recall, on a body that names its actor by id — the
+/// form a self-written memory actually has.
+///
+/// This is the case the split exists for. A `{{char:id}}` placeholder is
+/// resolved by the renderer for everybody, so it cannot distinguish the two
+/// readers. A bare id inside a sentence is the model's half of the contract:
+/// it must survive into the retrieval text, because that is what the model
+/// resolves relationships and dedup against, and the same sentence rendered
+/// for a person must read as a name.
+///
+/// Both halves come out of one retrieval in one command, so a change that
+/// quietly starts resolving ids for the model — the tempting shortcut, since it
+/// would make the output look uniformly friendly — fails here.
+#[test]
+fn a_self_written_id_reaches_the_model_and_never_reaches_the_user() {
+    let st = stage();
+    // The self-write body form: the actor named by id, in prose.
+    let body = format!("{}替我挡下了一箭", st.lu_chi);
+    remember(&st, &body).expect("remember the self-write form");
+
+    let recalled = recall(&st, "箭").expect("recall");
+
+    let model_view = recalled
+        .split(MODEL_VIEW)
+        .nth(1)
+        .and_then(|rest| rest.split(USER_VIEW).next())
+        .expect("a rendered section for the model");
+    assert!(
+        model_view.contains(&st.lu_chi),
+        "the model lost the id it is supposed to resolve against: {model_view}"
+    );
+
+    let user_view = recalled
+        .split(USER_VIEW)
+        .nth(1)
+        .expect("a rendered section for the user");
+    assert!(
+        user_view.contains("陆迟替我挡下了一箭"),
+        "the user should read a name: {user_view}"
+    );
+    assert!(
+        !user_view.contains("char_"),
+        "an id reached the user's half of the output: {user_view}"
     );
 }
 

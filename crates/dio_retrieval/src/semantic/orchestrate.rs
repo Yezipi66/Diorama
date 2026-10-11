@@ -21,8 +21,10 @@
 use std::collections::BTreeSet;
 
 use dio_core::memory::{ActiveMemoryHead, ActiveMemoryHeadSource};
-use dio_core::turn_render::{render_binding_with_memory_candidates, TurnInputs, TurnRender};
-use dio_core::{CharacterCard, CharacterId, SessionKernel};
+use dio_core::turn_render::{render_binding_with_memory_and_role_world, TurnInputs, TurnRender};
+use dio_core::{CharacterCard, CharacterId, NameSource, SessionKernel};
+
+use crate::orchestrate::render_identity;
 
 use crate::attribution::{LexicalScoreEvidence, RetrievalAttribution};
 use crate::embedding::EmbeddingAdapter;
@@ -87,18 +89,28 @@ struct LexMatch {
 ///
 /// `query.current_user_input` is read-only (JI-2). The semantic branch degrades
 /// independently; only a genuine B5b render error aborts the turn.
-pub fn retrieve_and_render_alpha<S, A>(
+/// `names` is not a retrieval input: it decides only how a *found* body reads,
+/// never which bodies are found. See [`crate::orchestrate::render_identity`].
+#[allow(clippy::too_many_arguments)]
+pub fn retrieve_and_render_alpha<S, A, N>(
     source: &S,
     adapter: &A,
+    names: &N,
     query: &RetrievalQuery,
     kernel: &SessionKernel,
     character: &CharacterId,
     card: &CharacterCard,
     inputs: TurnInputs,
+    // feat/worldview slice 5, threaded for the same reason as the lexical
+    // path: this crate cannot see the role-world store, so the caller reads and
+    // passes. Both retrieval paths must carry it or the character's opinion
+    // would depend on which one ran.
+    role_world: Option<String>,
 ) -> Result<B6c2AlphaOutcome, B6cError>
 where
     S: ActiveMemoryHeadSource + ?Sized,
     A: EmbeddingAdapter + ?Sized,
+    N: NameSource + ?Sized,
 {
     let mut diagnostics: Vec<SemanticDiagnostic> = Vec::new();
 
@@ -108,8 +120,14 @@ where
         // A Read #1 backend failure degrades everything to empty + continue.
         Err(_) => {
             diagnostics.push(SemanticDiagnostic::BackendUnavailable);
-            let render =
-                render_binding_with_memory_candidates(kernel, character, card, inputs, Vec::new())?;
+            let render = render_binding_with_memory_and_role_world(
+                kernel,
+                character,
+                card,
+                inputs,
+                Vec::new(),
+                role_world.clone(),
+            )?;
             return Ok(B6c2AlphaOutcome {
                 render,
                 lexical_matched_view: Vec::new(),
@@ -180,8 +198,14 @@ where
         Err(GateError::ReadFailed(_)) | Err(GateError::ScopeMismatch) => {
             // Read #2 failed / integrity violation: inject nothing, keep rendering.
             diagnostics.push(SemanticDiagnostic::BackendUnavailable);
-            let render =
-                render_binding_with_memory_candidates(kernel, character, card, inputs, Vec::new())?;
+            let render = render_binding_with_memory_and_role_world(
+                kernel,
+                character,
+                card,
+                inputs,
+                Vec::new(),
+                role_world.clone(),
+            )?;
             return Ok(B6c2AlphaOutcome {
                 render,
                 lexical_matched_view: Vec::new(),
@@ -222,7 +246,7 @@ where
     }
 
     // Semantic ranked universe (authorized, semantic order).
-    // ⭐ Apply squared similarity + threshold + top-k to filter noise.
+    // Apply squared similarity + threshold + top-k to filter noise.
     // E5-small cosine scores are compressed in [0.80, 0.95] — squaring spreads
     // them to [0.64, 0.90], making thresholding meaningful. Top-k caps the
     // number of injected memories per turn.
@@ -238,7 +262,7 @@ where
         let raw_sim = h.similarity.value();
         let squared_sim = raw_sim * raw_sim;
 
-        // ⭐ Apply recency penalty based on cooldown windows.
+        // Apply recency penalty based on cooldown windows.
         // Cooldown window (1-5 turns): exclude entirely to force diversity.
         // Penalty window (6-20 turns): multiply by 0.9 → only very high scores survive.
         let final_sim = if query
@@ -292,19 +316,26 @@ where
     let candidates: Vec<Annotated<MemoryCandidate>> = provisional_hybrid_view
         .iter()
         .filter_map(|h| gate.authorized.get(&h.memory))
-        .map(|head| {
+        // Rendered here, not after: the body the model reads must not depend
+        // on whether an embedding backend was available. See `render_identity`.
+        .filter_map(|head| render_identity(&head.visible_text, names).ok())
+        .map(|text| {
             Annotated::new(
-                MemoryCandidate {
-                    text: head.visible_text.clone(),
-                },
+                MemoryCandidate { text },
                 Priority::Middle,
                 Compressibility::Summarizable,
             )
         })
         .collect();
 
-    let render =
-        render_binding_with_memory_candidates(kernel, character, card, inputs, candidates)?;
+    let render = render_binding_with_memory_and_role_world(
+        kernel,
+        character,
+        card,
+        inputs,
+        candidates,
+        role_world.clone(),
+    )?;
 
     Ok(B6c2AlphaOutcome {
         render,

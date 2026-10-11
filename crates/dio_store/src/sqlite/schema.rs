@@ -11,8 +11,21 @@ use super::StoreError;
 /// provenance, `5` = additive verbatim turn transcript plus the memory-to-turn
 /// provenance link, `6` = additive per-scope extraction watermark,
 /// `7` = additive character states (health, position),
-/// `8` = additive marked memories plus state history.
-pub const SCHEMA_VERSION: i64 = 9;
+/// `8` = additive marked memories plus state history,
+/// `9` = additive map states plus pending map changes,
+/// `10` = additive directed character relationships (debt-2 phase 5),
+/// `11` = additive per-character-per-field divergence counters (debt-2 phase 6),
+/// `12` = additive character-card revision chain (debt-2 phase 8),
+/// `13` = additive cold-start lifecycle runtime on `character_states`
+/// (debt-2 phase 1),
+/// `14` = additive owner emotional state on `character_states` (debt-2 phase 2),
+/// `15` = additive owner evolvable interior on `character_states`.
+///
+/// v15 is what makes the divergence counters for personality, principles and
+/// long-term goals capable of reading anything. Until these three columns
+/// existed, the only value the state ever held for those fields was a per-round
+/// copy of the card, so every comparison was a copy against its own source.
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -278,7 +291,7 @@ CREATE TABLE extraction_watermarks (
 
 /// v7: per-character state — health and position, persisted across restarts.
 ///
-/// ⭐ State persistence (Slice 2D). The kernel's in-memory state is the source
+/// State persistence (Slice 2D). The kernel's in-memory state is the source
 /// of truth during a session, but it is lost on restart. This table records the
 /// authoritative `health` and `position` per `(session, character)` so that
 /// `kernel_bound_to` can restore cold-start facts from the database.
@@ -287,7 +300,7 @@ CREATE TABLE extraction_watermarks (
 /// stored as TEXT so migrations can rename freely. `position` is the structured
 /// `realm:zone:scene:detail` string from `CharacterPosition::to_string`.
 ///
-/// ⚠ Detail may contain `:`; the column stores the structured string as-is.
+/// Detail may contain `:`; the column stores the structured string as-is.
 /// The primary key is `(session, character)` — there is one state per binding.
 const SCHEMA_V7: &str = "\
 CREATE TABLE character_states (
@@ -305,19 +318,19 @@ CREATE TABLE character_states (
 
 /// v8: Chat→Memory marks and the state-LLM audit trail (feat/llm-tools).
 ///
-/// ⭐ `marked_memories` is the Chat LLM's "this is worth remembering" channel:
+/// `marked_memories` is the Chat LLM's "this is worth remembering" channel:
 /// the chat LLM marks a span during play, the write LLM sees the marks in its
 /// next extraction pass and weighs them (final judgement stays with the write
 /// LLM — a mark is a hint, never an order). `consumed` flips when a pass has
 /// seen the mark, so marks are delivered exactly once.
 ///
-/// ⭐ `state_history` is the append-only log behind `character_states`: every
+/// `state_history` is the append-only log behind `character_states`: every
 /// applied state change (keyword trigger, chat proposal, manual `/set`) appends
 /// a row with its reason. The state LLM reads it back via `get_state_history`
 /// so "heal" decisions can see what the character has been through, and users
 /// can audit why a state moved.
 ///
-/// ⚠ Append-only on purpose — no UPDATE path. History that can be rewritten
+/// Append-only on purpose — no UPDATE path. History that can be rewritten
 /// is not history.
 const SCHEMA_V8: &str = "\
 CREATE TABLE marked_memories (
@@ -347,10 +360,10 @@ CREATE TABLE state_history (
 CREATE INDEX idx_state_history_scope ON state_history(session, character);
 ";
 
-/// v9 — 地图状态表（L1-L3）+ 待审批地图变更队列。
+/// v9 — map state tables (L1-L3) + pending map change queue.
 ///
-/// `map_states` 存地图的层级结构：realm(1) / zone(2) / scene(3)。
-/// `pending_map_changes` 存 State LLM 提出的 L1-L2 变更（需用户审批）。
+/// `map_states` stores the map hierarchy: realm(1) / zone(2) / scene(3).
+/// `pending_map_changes` stores L1-L2 changes proposed by the State LLM (require user approval).
 const SCHEMA_V9: &str = "\
 CREATE TABLE map_states (
     layer       INTEGER NOT NULL,
@@ -374,12 +387,444 @@ CREATE TABLE pending_map_changes (
     proposed_at TEXT NOT NULL DEFAULT (datetime('now'))
 ) STRICT;
 ";
+
+/// v10 — directed character relationships (debt-2 phase 5).
+///
+/// The owner is part of the primary key, and that is no coincidence: A's view of B and B's view of A
+/// are two facts. Storing them as one row indexed by (owner, target) is the only shape that
+/// keeps the two directions from overwriting each other. `character_states` health/position are
+/// objective world facts, while `summary` here is the character's own words — written only by that
+/// character's own Chat LLM; neither the State LLM nor the Director has a code path that writes this table.
+const SCHEMA_V10: &str = "\
+CREATE TABLE character_relationships (
+    session    TEXT NOT NULL,
+    owner      TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    summary    TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (session, owner, target),
+    CHECK (owner <> target)
+) STRICT;
+CREATE INDEX idx_relationship_owner ON character_relationships(session, owner);
+";
+
+/// v11 — long-term evaluation divergence counters (debt-2 phase 6).
+///
+/// One row is the **current consecutive count** for (session, character, field), not a historical total:
+/// when a character returns to baseline, `count` resets to zero rather than decrementing, so the question
+/// "how long has this been going on" is what this table answers. `ON CONFLICT DO UPDATE` rather than
+/// increment, because the value written is the current one — writing the same key twice must leave one row
+/// with one value.
+/// This table only answers "when to take a look". It does not judge whether the character has truly changed,
+/// nor does it write the character card — that is the State LLM's long-term evaluation, later. Putting the
+/// judgment into the counter would make the mechanism both untestable and untrustworthy.
+///
+/// `count = 0` rows are kept: "never observed" and "observed but reset to zero" are two different things;
+/// deleting the row would collapse them into one.
+const SCHEMA_V11: &str = "\
+CREATE TABLE divergence_counters (
+    session    TEXT    NOT NULL,
+    character  TEXT    NOT NULL,
+    field      TEXT    NOT NULL,
+    count      INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (session, character, field)
+) STRICT;
+CREATE INDEX idx_divergence_scope ON divergence_counters(session, character);
+";
+
+/// v12 — character card revision chain (debt-2 phase 8).
+///
+/// One row is one version of one character's one card. `version` starts at 0, `parent` points to the
+/// version it replaced (version 0 has no parent). **No branches, no merges**: one chain is one line, and a
+/// new version's parent is always the current head, so "which version is current" is a question answerable
+/// from the data itself (the one with the highest version), not a flag beside it that could contradict the content.
+///
+/// `card_json` stores the entire card, not just diff fields: a rollback must restore content, and content
+/// is the card. Storing diffs would mean a rollback must replay every diff from v0 to v_target in order —
+/// both a rewrite and a silent production of a card that cannot be reassembled if any diff is lost.
+///
+/// `recorded_at` is epoch milliseconds, the same convention as `state_history.changed_at` and
+/// `divergence_counters.updated_at`.
+///
+/// `PRIMARY KEY (character, version)` is not decoration: it makes "two versions claiming the same number"
+/// impossible at the storage layer, rather than relying on every caller to remember to check the head.
+const SCHEMA_V12: &str = "\
+CREATE TABLE card_revisions (
+    character  TEXT NOT NULL,
+    version    INTEGER NOT NULL,
+    parent     INTEGER,
+    content_hash TEXT NOT NULL,
+    card_json  TEXT NOT NULL,
+    diff_json  TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    source_turns_json TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (character, version)
+) STRICT;
+CREATE INDEX idx_card_revisions_character ON card_revisions(character, version);
+";
+
+/// v13 — cold-start lifecycle runtime (debt-2 phase 1).
+///
+/// Lifecycle state previously lived only in `SessionKernel`'s in-memory binding; `character_states` had no
+/// corresponding column, so there was nowhere to write it at round end and it was lost on restart: a character
+/// whose `AfterTurns(3)` had already completed three rounds would, after restart, go back to zero rounds and
+/// the cold-start text would fire again.
+/// Only the **state** is stored here, not the text. Cold-start text stays in `card.cold_start`, read on
+/// demand at render time; these two columns answer only two questions: is it still in force, and which round.
+/// Copying the text in would create a second source of truth that can disagree with the character card.
+///
+/// `DEFAULT 0` / `DEFAULT 1` are honest defaults, not placeholders: rows written before the upgrade truly
+/// "have no lifecycle recorded", and "recorded as still in force" is the only choice that does not invent a
+/// retirement — backfilling from the `turns` table would be guessing how many rounds a character spoke, and
+/// backfilling `active` from the card would make this table a second source of truth for the runtime.
+const SCHEMA_V13: &str = "\
+ALTER TABLE character_states ADD COLUMN cold_start_turns  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE character_states ADD COLUMN cold_start_active INTEGER NOT NULL DEFAULT 1;
+";
+
+/// v14 — the character's own emotional state (debt-2 phase 2).
+///
+/// `default_emotional_state` has long been written in the character card's `adaptive_interface`, but the
+/// runtime had nothing that could record the "current value", so the divergence counter could only ever judge
+/// emotional_state as Undefined. This column is the landing point for that missing write side: the character's
+/// Chat LLM writes its own words via `set_own_emotional_state`, persisted at round end, read back on restart.
+///
+/// An empty string means "no emotion", not "blank emotion": empty values are trimmed before writing, so this
+/// column holds either the character's actual words or `''`. This is the same reason `CharacterState::emotional_state`
+/// uses `Option<String>` — "has not spoken yet" and "spoke but could not say" are two different things.
+const SCHEMA_V14: &str = "\
+ALTER TABLE character_states ADD COLUMN emotional_state TEXT NOT NULL DEFAULT '';
+";
+
+/// v15 — the character's own "current self" (three evolvable fields).
+///
+/// `core_personality` / `core_principles` / `long_term_goals` have always had card baselines,
+/// but no non-card writer: each round copies the card's value into state, then compares state against card, so the
+/// divergence counter could never be false. These three columns are the landing point for that missing write
+/// side — the character's own Chat LLM writes its own words via `set_own_personality` / `set_own_principles` /
+/// `set_own_long_term_goals`, persisted at round end, read back on restart; synced by the unified card-writing
+/// entry point when the card is revised.
+/// The three columns are independent because they evolve independently: writing personality should not clear goals.
+///
+/// An empty string means "no value", not "empty value": blanks are trimmed and dropped before writing, so this
+/// column holds either elements the character actually wrote or `''`. All three being `''` means this character
+/// has not been baselined yet — which is different from "the baseline is empty", and is the reason
+/// `initialize_evolved` writes only once.
+const SCHEMA_V15: &str = "\
+ALTER TABLE character_states ADD COLUMN evolved_personality  TEXT NOT NULL DEFAULT '';
+ALTER TABLE character_states ADD COLUMN evolved_principles   TEXT NOT NULL DEFAULT '';
+ALTER TABLE character_states ADD COLUMN evolved_long_term_goals TEXT NOT NULL DEFAULT '';
+";
+
+/// v16: the lorebook — the world's own rules, and their version chain.
+///
+/// **No character column, and that is the whole point.** The lorebook is one
+/// world's canon, shared: two people standing in the same room are reading the
+/// same laws. A per-character key here would be a design that a test written
+/// against one character could not catch, and the failure it invites is
+/// different laws in one room rather than an error anywhere.
+///
+/// The chain is a single line: `version` 0, 1, 2, … with `parent` naming the
+/// version each replaced, exactly as `card_revisions` does per character. A
+/// world has one history, so a second line would leave "which version is
+/// current" unanswerable — the same reason the card's chain is one line.
+///
+/// `recorded_at`/`reason` are kept rather than inferred, so an audit can say
+/// why a world's rules changed without a diff of the prose.
+/// v19 — role positioning becomes the fourth evolvable field.
+///
+/// This column fixes the second defect reported by the Goose review, and **only half of it**.
+/// `role_anchors` used to be re-projected from the card every round alongside `core_identity`, so
+/// comparing state against card was always the same value, and the divergence counter could never trigger.
+///
+/// The fix is **to give role positioning a non-card writer**: round 1 seeds it from the card via
+/// `initialize_evolved`, after which the State LLM writes it and the card no longer overwrites it. This way it
+/// can actually change, and the change can be observed.
+///
+/// `core_identity` deliberately gets no column, and deliberately stays in the per-round re-projection list:
+/// that is the author's setting (profession, backstory), and the story should not rewrite it. Its divergence
+/// check has been changed to `Undefined`; see `divergence.rs` `is_observed` for the reasoning.
+const SCHEMA_V19: &str = "\
+ALTER TABLE character_states ADD COLUMN evolved_role_anchors TEXT NOT NULL DEFAULT '';
+";
+
+const SCHEMA_V16: &str = "\
+CREATE TABLE lore_revisions (
+    version     INTEGER PRIMARY KEY,
+    parent      INTEGER,
+    canon       TEXT    NOT NULL,
+    rules       TEXT,
+    reason      TEXT    NOT NULL,
+    recorded_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX lore_revisions_parent ON lore_revisions(parent);
+";
+
+/// v18: the `/lore` replay flag — a one-shot request to put the world back into
+/// the next turn's context.
+///
+/// **Keyed by session, and consumed on read.** The lorebook itself is not
+/// per-session — two people in one room read the same laws — but whether it
+/// needs replaying is a property of a conversation: the user typed `/lore`
+/// because *this* conversation drifted, and a flag that survived into the next
+/// story would replay a world nobody asked about.
+///
+/// Consuming on read rather than clearing later is deliberate. The window that
+/// decides whether the world goes in is chosen a few lines above the injection
+/// point, so a flag cleared afterwards could be missed by a turn that returned
+/// early, and the next turn would replay instead. A read that returns the row
+/// removes it in the same transaction, so "armed" and "armed and this turn used
+/// it" cannot disagree.
+///
+/// No `recorded_at`: a flag that is consumed within one turn has no history
+/// worth auditing, and a timestamp would imply one.
+///
+/// Keyed `(session, character)` so one character can be put back on the
+/// world without the whole cast re-reading it. `character` holds the reserved
+/// value `'*'` for the session-wide case the world page uses.
+///
+/// `payload` distinguishes the two kinds of replay, and they must not
+/// collapse: NULL means "inject the lorebook as it stands", while a value means
+/// "inject exactly this, for this turn only". A column that stored an empty
+/// string for the second case would make "no payload" and "an empty injection"
+/// indistinguishable — and the second is not a thing worth distinguishing from
+/// the first.
+/// v17: role-world — a character's own understanding of the world's rules.
+///
+/// Keyed `(session, character)`, the same key as `character_states`, and
+/// deliberately **not** keyed by character alone. A character's reading of the
+/// world is a product of what happened to them: the soldier who watched the
+/// city fall and the one who never left home are the same character in two
+/// stories, and the second must not inherit the first's conclusion. Nor is it a
+/// column on `character_states` — everything in that table is a fact an
+/// observer could check, and this is a reading that may be wrong.
+///
+/// No `version` chain and no parent: a reading is current state, and what a
+/// character used to believe is held by the memory system, derived from the
+/// events that caused it. Keeping a second history here would be one nothing
+/// queries and that could disagree with the memories behind it.
+const SCHEMA_V17: &str = "\
+CREATE TABLE role_worlds (
+    session      TEXT    NOT NULL,
+    character    TEXT    NOT NULL,
+    content      TEXT    NOT NULL,
+    version      INTEGER NOT NULL DEFAULT 0,
+    source       TEXT    NOT NULL,
+    generated_at INTEGER NOT NULL,
+    PRIMARY KEY (session, character)
+) STRICT;
+";
+
 ///
 /// Supported paths are `0 -> 6` … `5 -> 6`, and `6 -> 6` (no-op). Stages
 /// are applied **cumulatively** inside one transaction and `user_version` is
 /// stamped only after every stage succeeds, so an interrupted migration leaves
 /// the database at its previous version rather than half-upgraded. Any other
 /// version is unsupported (no downgrade/legacy support, D4).
+/// The v18 stage, applied idempotently.
+///
+/// Every object is guarded on its own. A guard on the stage as a whole would
+/// be simpler and wrong: a database can be missing the column while already
+/// having the table, which is what a restored export plus a partial rollback
+/// looks like.
+///
+/// `pragma_table_info` rather than catching the error. A migration that
+/// swallows `duplicate column name` also swallows a *different* `duplicate
+/// column name` — one that means the table is not the table this stage
+/// expects — and turns a loud failure into a schema that is quietly wrong.
+/// v19 — one more evolvable column, guarded the way v18 is.
+///
+/// Same reasoning as [`apply_v18`], and the reason it is a function rather
+/// than a version number: SQLite has no `ADD COLUMN IF NOT EXISTS`, so running
+/// this on a database that already has the column raises `duplicate column
+/// name`. That error is also what a genuinely wrong table raises, so it is
+/// checked against `pragma_table_info` instead of being swallowed.
+fn apply_v19(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "character_states")? {
+        return Ok(());
+    }
+    let has: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') WHERE name = ?1",
+            ["evolved_role_anchors"],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has == 0 {
+        tx.execute_batch(SCHEMA_V19)
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "lore_replay_flags")? {
+        tx.execute_batch(
+            "CREATE TABLE lore_replay_flags (
+                 session    TEXT NOT NULL,
+                 character  TEXT NOT NULL,
+                 armed_at   INTEGER NOT NULL,
+                 payload    TEXT,
+                 PRIMARY KEY (session, character)
+             ) STRICT",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    // A turn that was replaced, by /retry or /edit, points at its
+    // replacement. The old row stays: a transcript that can be rewritten is
+    // not evidence, and a memory's source_excerpt quotes these bodies — so the
+    // text the user first typed is still readable, it simply is not what the
+    // conversation is made of.
+    //
+    // `NOT NULL DEFAULT ''` keeps the read side free of NULL checks, which is
+    // why `NewTurn` has no such field: a turn nobody replaced is not a case.
+    // Guarded on the table as well as the column: a v7 database has no
+    // `turns` yet, and asking a table that does not exist what columns it has
+    // is a query error, not an answer of "no such column".
+    //
+    // Skipping is correct rather than a papering-over. `turns` is created by a
+    // later stage, and a fresh row is already `''` because that is the column's
+    // default — a turn that has never been replaced cannot be marked as one.
+    if table_exists(tx, "turns")? && !column_exists(tx, "turns", "superseded_by")? {
+        tx.execute_batch("ALTER TABLE turns ADD COLUMN superseded_by TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    // The last user line that nobody answered.
+    //
+    // `/retry` and `/edit` act on this and nothing else — they change what the
+    // user said before the reply landed, not any sentence in the story. One row
+    // per session, cleared the moment a character answers, so it cannot outlive
+    // the reply it was waiting for.
+    if !table_exists(tx, "unanswered_user_turns")? {
+        tx.execute_batch(
+            "CREATE TABLE unanswered_user_turns (
+                 session    TEXT NOT NULL PRIMARY KEY,
+                 turn_id    TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT ''
+             ) STRICT",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Whether v18's objects are all present, read without taking a write lock.
+///
+/// The connection, not a `Transaction`: this is the check that decides
+/// whether to *skip* the write transaction, so it must be answerable while
+/// another connection holds the write lock. Asking through a transaction would
+/// mean starting one, which is the thing being avoided.
+///
+/// `turns` is checked for the column rather than the table. A v7 database
+/// has no `turns` at all and does not need the column, so its absence is not a
+/// missing object — and `pragma_table_info` on a table that does not exist
+/// returns no rows, which reads the same as "the column is missing". The two
+/// cases are told apart by whether the table is there at all.
+/// Whether the objects v19 promises are already in place.
+///
+/// The table is checked as well as the column, and for the reason v18's
+/// check is: `pragma_table_info` on an absent table returns no rows, which is
+/// the same answer as "the column is missing" and would send the migration
+/// after a table that is not there.
+fn v19_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'character_states'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_table == 0 {
+        return Ok(true);
+    }
+    let has_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') \
+             WHERE name = 'evolved_role_anchors'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_column > 0)
+}
+
+fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    // v19's objects are checked here too, and the name is now a misnomer.
+    // The fast path means "everything the current version promises is
+    // already here"; a check that only knew about v18 would let a
+    // database stamped 19 open without the column v19 added, and the
+    // failure would surface as a query against a missing column much
+    // later rather than here.
+    if !v19_objects_present(conn)? {
+        return Ok(false);
+    }
+    // v19's objects are checked here too, and the name is now a misnomer.
+    // The fast path says "everything the current version promises is already
+    // here"; a check that only knew about v18 would let a database stamped 19
+    // open without the column v19 added, and the failure would surface as a
+    // query against a missing column much later rather than here.
+
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+             AND name IN ('lore_replay_flags', 'unanswered_user_turns')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if n < 2 {
+        return Ok(false);
+    }
+    let has_turns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_turns == 0 {
+        return Ok(true);
+    }
+    let col: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'superseded_by'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(col > 0)
+}
+
+fn table_exists(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<bool, StoreError> {
+    let n: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n > 0)
+}
+
+fn column_exists(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> Result<bool, StoreError> {
+    let n: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            [table, column],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n > 0)
+}
+
 pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     let current: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -391,9 +836,38 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
     // the upgrade path the day `SCHEMA_VERSION` becomes 7. The v5 -> v6 bump is
     // the third consecutive proof: the constant moved and four lines were
     // appended, and no arm here was touched.
+    // There is no `v == SCHEMA_VERSION => Ok(())` short-circuit here, and
+    // there was never supposed to be one.
+    //
+    // The version number says how far a migration ran. It does not say the
+    // database has every object that version introduces: a build can ship
+    // objects into an already-published version block, an export can be
+    // restored with the number intact and a table missing, and a fixture can
+    // rewind the number while the objects stay. Every one of those databases
+    // reports "already v18", gets skipped, and then fails at the first query
+    // that touches what it never got.
+    //
+    // The stages are individually guarded and cumulative, so running them on
+    // an up-to-date database costs three `pragma` lookups and changes nothing.
+    // That is the trade: an open that is marginally slower, or a file that does
+    // not open at all.
     match current {
-        v if v == SCHEMA_VERSION => Ok(()),
-        v if (0..SCHEMA_VERSION).contains(&v) => {
+        // Read-only fast path, and it is a correctness requirement rather than
+        // a speed one.
+        //
+        // The version being current says nothing about the objects, so this arm
+        // cannot simply be "already v18, done" — but it can check that v18's
+        // objects are all present, which is a read that takes no write lock.
+        //
+        // Without it, every `open` on an up-to-date database begins a write
+        // transaction. Writers contend on it, and a caller that already holds
+        // the write lock — `BEGIN IMMEDIATE` from another connection, which is
+        // exactly how the SQLite pool serializes writers — deadlocks against
+        // its own reader. That surfaced as `database is locked` on open rather
+        // than on the write that was blocked in the first place, which points
+        // at the wrong line entirely.
+        v if v == SCHEMA_VERSION && v18_objects_present(conn)? => Ok(()),
+        v if (0..SCHEMA_VERSION).contains(&v) || v == SCHEMA_VERSION => {
             let tx = conn
                 .transaction()
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -402,8 +876,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
             match inner {
-                v if v == SCHEMA_VERSION => {}
-                inner if (0..SCHEMA_VERSION).contains(&inner) => {
+                inner if (0..=SCHEMA_VERSION).contains(&inner) => {
                     // Cumulative: each stage runs iff the database predates it.
                     // Adding a v7 later means appending one block here, not
                     // editing the arms above.
@@ -443,6 +916,48 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                         tx.execute_batch(SCHEMA_V9)
                             .map_err(|e| StoreError::Migration(e.to_string()))?;
                     }
+                    if inner < 10 {
+                        tx.execute_batch(SCHEMA_V10)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 11 {
+                        tx.execute_batch(SCHEMA_V11)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 12 {
+                        tx.execute_batch(SCHEMA_V12)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 13 {
+                        tx.execute_batch(SCHEMA_V13)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 14 {
+                        tx.execute_batch(SCHEMA_V14)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 15 {
+                        tx.execute_batch(SCHEMA_V15)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 16 {
+                        tx.execute_batch(SCHEMA_V16)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    if inner < 17 {
+                        tx.execute_batch(SCHEMA_V17)
+                            .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    }
+                    // Not `if inner < 18`. Every earlier stage is skipped when
+                    // the database is newer than they are, and that is correct —
+                    // they would re-create what is already there. This one is
+                    // different: it is guarded per object rather than per
+                    // version, so running it on a current database is a handful
+                    // of lookups that finds nothing to do.
+                    //
+                    // Skipping it at version 18 is what made the file not open.
+                    apply_v18(&tx)?;
+                    apply_v19(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

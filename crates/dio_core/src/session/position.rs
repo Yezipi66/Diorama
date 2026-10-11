@@ -1,9 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 /// Health status of a character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Default` is `Normal`: a character nobody has reported on is not known to be
+/// hurt, and `serde(default)` on [`crate::scope::CharacterState::health`] needs a
+/// value for a state that carries none. Inventing `Injured` there would make
+/// every unstated state an emergency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum HealthStatus {
+    #[default]
     Normal,
     Injured,
     Unconscious,

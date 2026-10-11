@@ -1,8 +1,10 @@
 //! SQLite-backed [`CharacterMemoryRepository`] (B6b) and
 //! `SemanticMappingStore` (B6c2-beta Persistence Slice 2B).
 
+mod card_revisions;
 mod codec;
 mod ids;
+mod lorebook;
 /// Slice 2B: SQLite implementation of the frozen `SemanticMappingStore`.
 ///
 /// Private because the module exposes no new public type -- it only provides a
@@ -10,6 +12,7 @@ mod ids;
 /// reach through `dio_retrieval::mapping::SemanticMappingStore`.
 mod mapping;
 mod repo;
+mod role_world;
 mod schema;
 /// v5: SQLite implementation of the frozen `TranscriptStore`.
 ///
@@ -23,8 +26,33 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use dio_core::memory::MemoryError;
+use dio_core::scope::EvolvedField;
+use dio_core::session::EvolvedInterior;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{params, Connection, OptionalExtension};
+
+/// The separator one evolvable interior list is stored with.
+///
+/// The same `"; "` [`dio_core::card_field`] renders a card list with, named here
+/// so the write and the read cannot drift apart: a value written as one list and
+/// read as another would compare unequal to itself.
+const EVOLVED_LIST_SEPARATOR: &str = "; ";
+
+/// Render one evolvable interior list for storage.
+///
+/// Trimmed element-wise, blanks dropped, joined with the canonical separator —
+/// the same shape [`dio_core::card_field`] renders a card list with, so a value
+/// written here compares equal to the same value read off a card. A list of
+/// nothing but blanks renders as the empty string, which the reader turns back
+/// into "nobody wrote this".
+fn render_evolved_list(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(EVOLVED_LIST_SEPARATOR)
+}
 
 use crate::payload::{
     bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
@@ -237,7 +265,7 @@ impl SqliteCharacterMemoryRepository {
     }
 }
 
-// ⭐ State persistence (Slice 2D): character_states table CRUD.
+// State persistence (Slice 2D): character_states table CRUD.
 impl SqliteCharacterMemoryRepository {
     /// Save (upsert) a character's state (health and/or position) to the database.
     pub fn save_character_state(
@@ -257,18 +285,32 @@ impl SqliteCharacterMemoryRepository {
             .unwrap_or_default()
             .as_millis() as i64;
 
-        // Read current state from DB to merge partial updates
-        let existing: Option<(String, String, String, String, String)> = conn
+        // The two cold-start columns are read into `existing` and written back
+        // unchanged. An `ON CONFLICT DO UPDATE` that did not name them would
+        // leave them at the insert-time default, so every `/move` or heal would
+        // silently re-arm a retired cold start.
+        let existing: Option<(String, String, String, String, String, i64, i64)> = conn
             .query_row(
-                "SELECT health, realm, zone, scene, detail FROM character_states WHERE session = ?1 AND character = ?2",
+                "SELECT health, realm, zone, scene, detail, cold_start_turns, cold_start_active \
+                 FROM character_states WHERE session = ?1 AND character = ?2",
                 params![session.as_str(), character.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
 
-        let (health_str, realm, zone, scene, detail) = match existing {
-            Some((h, r, z, s, d)) => (
+        let (health_str, realm, zone, scene, detail, cold_turns, cold_active) = match existing {
+            Some((h, r, z, s, d, t, a)) => (
                 health.map(health_to_str).unwrap_or(h),
                 position.map(|p| p.realm.to_string()).unwrap_or(r),
                 position.map(|p| p.zone.to_string()).unwrap_or(z),
@@ -276,6 +318,8 @@ impl SqliteCharacterMemoryRepository {
                 position
                     .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
                     .unwrap_or(d),
+                t,
+                a,
             ),
             None => (
                 health
@@ -287,18 +331,23 @@ impl SqliteCharacterMemoryRepository {
                 position
                     .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
                     .unwrap_or_default(),
+                0,
+                1,
             ),
         };
 
         conn.execute(
-            "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(session, character) DO UPDATE SET
-               health = excluded.health,
-               realm = excluded.realm,
-               zone = excluded.zone,
-               scene = excluded.scene,
-               detail = excluded.detail,
+            "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, \
+             cold_start_turns, cold_start_active, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               health = excluded.health, \
+               realm = excluded.realm, \
+               zone = excluded.zone, \
+               scene = excluded.scene, \
+               detail = excluded.detail, \
+               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_active = excluded.cold_start_active, \
                updated_at = excluded.updated_at",
             params![
                 session.as_str(),
@@ -308,11 +357,371 @@ impl SqliteCharacterMemoryRepository {
                 zone,
                 scene,
                 detail,
+                cold_turns,
+                cold_active,
                 now.to_string(),
             ],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(())
+    }
+
+    /// Persist one character's cold-start lifecycle runtime: how many rounds it
+    /// has been through, and whether its cold start is still in force.
+    ///
+    /// Written at the end of each round for every character that spoke, and read
+    /// back at bind time to rebuild the binding's lifecycle fact. Without it the
+    /// kernel's answer is rebuilt from zero on every launch, so an `AfterTurns(n)`
+    /// cold start that already expired comes back from the dead still running.
+    ///
+    /// Deliberately narrow: it names only the two lifecycle columns, so a heal
+    /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
+    /// dead character. Two writers on one table each update what they own.
+    ///
+    /// The cold-start *text* is deliberately not here. It stays in
+    /// `card.cold_start` and is read on demand; copying it in would create a
+    /// second copy that can disagree with the card it came from.
+    pub fn save_cold_start_runtime(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        turns: u32,
+        active: bool,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        // Health and position are omitted on purpose: the column defaults give a
+        // row that had none a neutral state, and a row that had one keeps it,
+        // because this statement's `DO UPDATE` names only the two columns it owns.
+        conn.execute(
+            "INSERT INTO character_states (session, character, cold_start_turns, cold_start_active, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_active = excluded.cold_start_active, \
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                i64::from(turns),
+                i64::from(active),
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Persist one character's own emotional state.
+    ///
+    /// Written when the owning character's Chat LLM says what it feels, and read
+    /// back at bind time. Without it the value lives only in the kernel, and a
+    /// restart would hand a character with a running `emotional_state` streak
+    /// back an empty state — which the divergence counter would read as "back on
+    /// baseline" and reset. A streak that a restart silently zeroes is not
+    /// counting anything.
+    ///
+    /// Narrow for the same reason [`Self::save_cold_start_runtime`] is: the
+    /// statement's `DO UPDATE` names only the column it owns, so writing an
+    /// emotion can neither move a body nor re-arm a retired cold start.
+    ///
+    /// A blank value clears the record rather than storing an empty feeling —
+    /// `''` means "has not said", matching the `Option<String>` on the state.
+    pub fn save_emotional_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        emotional_state: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let value = emotional_state.trim();
+        conn.execute(
+            "INSERT INTO character_states (session, character, emotional_state, updated_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               emotional_state = excluded.emotional_state, \
+               updated_at = excluded.updated_at",
+            params![session.as_str(), character.as_str(), value, now.to_string(),],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Read back one character's own emotional state, or `None` if it has never
+    /// said.
+    pub fn load_emotional_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Option<String>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<String> = conn
+            .query_row(
+                "SELECT emotional_state FROM character_states \
+                 WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    }
+
+    /// Persist one character's own current value for the three evolvable
+    /// interior fields.
+    ///
+    /// Written when the owning character's Chat LLM says how it has become, and
+    /// read back at bind time. Without it these values live only in the kernel,
+    /// and a restart would hand a character with a running streak back its
+    /// card's values — which the divergence counter reads as "back on baseline"
+    /// and resets. A streak a restart silently zeroes is not counting anything.
+    ///
+    /// All three are written in one statement on purpose. They are three fields
+    /// of one interior, and three separate writes would leave a reader able to
+    /// observe a state no writer ever held: a personality from this round beside
+    /// goals from the last.
+    ///
+    /// Narrow for the same reason [`Self::save_emotional_state`] is: the
+    /// statement's `DO UPDATE` names only the columns it owns, so writing an
+    /// interior can neither move a body nor re-arm a retired cold start.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. The three lists are joined with the same `"; "`
+    /// separator [`dio_core::card_field`] renders a card list with, so a value
+    /// written here and read back compares equal to the same value in a card.
+    pub fn save_evolved_interior(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        interior: &EvolvedInterior,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let render = |values: &[String]| -> String { render_evolved_list(values) };
+        conn.execute(
+            "INSERT INTO character_states (session, character, evolved_personality, \
+             evolved_principles, evolved_long_term_goals, \
+             evolved_role_anchors, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               evolved_personality = excluded.evolved_personality, \
+               evolved_principles = excluded.evolved_principles, \
+               evolved_long_term_goals = excluded.evolved_long_term_goals, \
+               evolved_role_anchors = excluded.evolved_role_anchors, \
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                render(&interior.personality),
+                render(&interior.principles),
+                render(&interior.long_term_goals),
+                render(&interior.role_anchors),
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Read back one character's own current interior, or `None` when it has
+    /// never been baselined.
+    ///
+    /// `None` is not "its interior is empty": it is "nobody has ever written
+    /// this character's interior", and the two demand different handling. `None`
+    /// is the bind-time baseline's cue; an all-empty triple is a character whose
+    /// baseline was itself empty. Collapsing them would mean re-seeding a
+    /// character whose values had been deliberately cleared.
+    pub fn load_evolved_interior(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Option<EvolvedInterior>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(String, String, String, String)> = conn
+            .query_row(
+                "SELECT evolved_personality, evolved_principles, evolved_long_term_goals, \
+                 evolved_role_anchors \
+                 FROM character_states WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let Some((personality, principles, goals, anchors)) = row else {
+            return Ok(None);
+        };
+        let split = |raw: String| -> Vec<String> {
+            raw.split(EVOLVED_LIST_SEPARATOR)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        // Four columns, one verdict: a character whose only written value is
+        // its role has still been baselined, so the check counts all four.
+        if personality.trim().is_empty()
+            && principles.trim().is_empty()
+            && goals.trim().is_empty()
+            && anchors.trim().is_empty()
+        {
+            return Ok(None);
+        }
+        Ok(Some(EvolvedInterior {
+            personality: split(personality),
+            principles: split(principles),
+            long_term_goals: split(goals),
+            role_anchors: split(anchors),
+        }))
+    }
+
+    /// Persist one character's own current value for **one** evolvable interior
+    /// field.
+    ///
+    /// The narrow writer, and the one the chat loop uses. The three fields
+    /// have three separate tools and therefore three separate writers, and this
+    /// is the statement that keeps that true on the durable side:
+    /// `set_evolved` changes one field, so the statement's `DO UPDATE` names one
+    /// column.
+    ///
+    /// [`Self::save_evolved_interior`] writes all three, which means a write to
+    /// one field persists the current values of the other two as well — a write
+    /// whose author is none of the three tools, landing on two fields whose
+    /// timestamps move for a reason that has nothing to do with them. The values
+    /// usually match, so a value-only check cannot see it; the `updated_at` bump
+    /// is the observable half, and an audit reader asking "when did this field
+    /// last change?" is exactly who it misleads.
+    ///
+    /// Narrow for the same reason [`Self::save_emotional_state`] is: the
+    /// `DO UPDATE` names only the column it owns, so writing an interior field
+    /// can neither move a body nor re-arm a retired cold start. It also does not
+    /// name its neighbours in the `INSERT`, so a field nobody has written stays
+    /// absent rather than becoming a blank value — "nobody expressed this" and
+    /// "the last writer blanked it" are different facts that look identical in a
+    /// row.
+    ///
+    /// The list is joined with the same `"; "` separator
+    /// [`dio_core::card_field`] renders a card list with, so a value written here
+    /// and read back compares equal to the same value in a card.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error.
+    pub fn save_evolved_field(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        field: EvolvedField,
+        values: &[String],
+    ) -> Result<(), StoreError> {
+        use dio_core::scope::EvolvedField as F;
+        let (column, rendered) = match field {
+            F::Personality => ("evolved_personality", render_evolved_list(values)),
+            F::Principles => ("evolved_principles", render_evolved_list(values)),
+            F::RoleAnchors => ("evolved_role_anchors", render_evolved_list(values)),
+            F::LongTermGoals => ("evolved_long_term_goals", render_evolved_list(values)),
+        };
+        // The column is chosen from a closed enum, never from caller text, so it
+        // can be pasted into the statement rather than bound. A statement built
+        // from a parameter would be one refactor away from being injectable.
+        let sql = format!(
+            "INSERT INTO character_states (session, character, {column}, updated_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               {column} = excluded.{column}, \
+               updated_at = excluded.updated_at"
+        );
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            &sql,
+            params![session.as_str(), character.as_str(), rendered, now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The three evolvable columns exactly as the row holds them, untrimmed and
+    /// unparsed.
+    ///
+    /// An inspection surface, not a loader. [`Self::load_evolved_interior`]
+    /// exists to answer "what does this character hold?", and it answers that
+    /// well — but it cannot answer "was this column written by the write I just
+    /// made, or did it happen to already hold this value?", because it returns
+    /// values and the question is about writes. A whole-interior write is
+    /// invisible in the values and obvious in the raw row, so the guarantee that
+    /// one field's write touches only its own column is only testable against
+    /// the raw row.
+    ///
+    /// Returns `(personality, principles, long_term_goals)`, each `""` when the
+    /// column has never been written.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error.
+    pub fn evolved_columns(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<(String, String, String, String), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.query_row(
+            "SELECT evolved_personality, evolved_principles, evolved_long_term_goals, \
+             evolved_role_anchors \
+             FROM character_states WHERE session = ?1 AND character = ?2",
+            params![session.as_str(), character.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?
+        .ok_or_else(|| {
+            StoreError::Sqlite(format!(
+                "character_states: {}/{character} has no row to inspect",
+                session.as_str()
+            ))
+        })
+    }
+
+    /// Read back one character's cold-start lifecycle runtime.
+    ///
+    /// `None` means **no row**, which is a different fact from a row at the
+    /// defaults: the first is a session that never recorded anything about this
+    /// character, the second is one that recorded it as being at the start. The
+    /// bind path has to tell them apart — the second restores, the first
+    /// initializes from the card.
+    pub fn load_cold_start_runtime(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Option<(u32, bool)>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT cold_start_turns, cold_start_active FROM character_states \
+                 WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(|(turns, active)| {
+            // A negative count cannot have been written by this build's domain
+            // types, so it reads as zero rather than as a wrapped `u32`.
+            (u32::try_from(turns).unwrap_or(0), active != 0)
+        }))
     }
 
     /// Load a character's state from the database.
@@ -423,6 +832,110 @@ impl SqliteCharacterMemoryRepository {
             out.push((dio_core::session::CharacterId::new(character), health, pos));
         }
         Ok(out)
+    }
+
+    /// Persist one directed relationship: `owner`'s own feeling about `target`.
+    ///
+    /// Upsert on `(session, owner, target)`, so re-reading a feeling replaces
+    /// it instead of accumulating a second row for the same pair. `owner` and
+    /// `target` are both explicit parameters rather than being inferred from a
+    /// state blob, which is what keeps A → B and B → A in two rows: the
+    /// database has no representation of "the relationship between these two"
+    /// to overwrite.
+    ///
+    /// The caller must be the owner. Nothing here checks *who* is writing —
+    /// the direction lives in the argument, and the only production writer is
+    /// the owning character's own Chat LLM via `set_own_relationship`.
+    pub fn save_relationship(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+        target: &dio_core::session::CharacterId,
+        summary: &str,
+    ) -> Result<(), StoreError> {
+        if owner == target {
+            return Err(StoreError::Sqlite(
+                "a relationship must have a target other than its owner".into(),
+            ));
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO character_relationships (session, owner, target, summary, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(session, owner, target) DO UPDATE SET
+               summary = excluded.summary,
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                owner.as_str(),
+                target.as_str(),
+                summary,
+                now,
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Every relationship `owner` holds, for one session.
+    ///
+    /// Scoped by `owner` in the query, so this can only ever return rows this
+    /// character wrote. There is deliberately no "load all relationships" or
+    /// "load the relationship between two characters" method: a caller that
+    /// wanted another character's opinion would have nothing to call.
+    ///
+    /// The returned rows may name a `target` that is no longer bound — the
+    /// caller decides what to do with a dangling referent (the chat loop drops
+    /// it rather than restoring a feeling about nobody).
+    pub fn load_relationships(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+    ) -> Result<Vec<dio_core::scope::DirectedRelationship>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT target, summary FROM character_relationships
+                 WHERE session = ?1 AND owner = ?2
+                 ORDER BY rowid",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str(), owner.as_str()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (target, summary) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            out.push(dio_core::scope::DirectedRelationship::new(
+                owner.clone(),
+                dio_core::session::CharacterId::new(target),
+                summary,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Drop every relationship `owner` holds. Used when a character leaves the
+    /// session, so a later return does not resurrect a stale first impression.
+    pub fn clear_relationships(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM character_relationships WHERE session = ?1 AND owner = ?2",
+            params![session.as_str(), owner.as_str()],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
     }
 
     /// Save one Chat→Memory mark (feat/llm-tools Phase 3).
@@ -589,7 +1102,124 @@ impl SqliteCharacterMemoryRepository {
     }
 }
 
-// ⭐ Map state persistence (v9): map_states + pending_map_changes.
+// Divergence counter persistence (v11, debt-2 phase 6).
+//
+// Implements `dio_core::divergence::DivergenceStore` so the counter's streaks
+// live in SQLite between runs. Without this, "consecutive divergent
+// observations" would be defeated by a restart: the streak would reset on every
+// launch and a character could drift forever without ever reaching a threshold.
+impl dio_core::divergence::DivergenceStore for SqliteCharacterMemoryRepository {
+    fn load_divergence_counts(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Vec<(dio_core::session::CharacterId, String, u32)>, String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character, field, count FROM divergence_counters \
+                 WHERE session = ?1 ORDER BY character, field",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (character, field, count) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+            // A negative count cannot be written by the counter, and a row that
+            // somehow holds one is clamped rather than surfaced: a corrupt
+            // counter must not become a negative "streak".
+            //
+            // `from_key` filters out rows nobody declared as a divergence
+            // field. `divergence_counters` is a shared table: the role-world
+            // round tally borrows it because both are a per-character,
+            // per-session integer that must survive a restart, and it keys its
+            // row as field='role_world'. Without this filter that row came back
+            // here and reached the UI as an English label climbing toward 20 and
+            // 50 — a number about how far a character has wandered, shown in a
+            // panel about a character's relationship and mood.
+            //
+            // Filtering by `from_key` rather than by naming `role_world` is the
+            // point: any borrowed counter drops out on its own, and the next one
+            // does too without a second edit. An exclusion list would have
+            // needed editing for every borrower, which is the same mistake as
+            // leaving the write un-persisted — a convention in prose that nothing
+            // enforces.
+            if dio_core::divergence::DivergenceField::from_key(&field).is_none() {
+                continue;
+            }
+            out.push((
+                dio_core::session::CharacterId::new(character),
+                field,
+                count.max(0) as u32,
+            ));
+        }
+        Ok(out)
+    }
+
+    fn store_divergence_count(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        field: &str,
+        count: u32,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        // SET, not increment. The caller passes the current streak, so
+        // writing the same value twice must leave one row holding that value —
+        // an accumulating UPDATE here would double a streak on every persist.
+        conn.execute(
+            "INSERT INTO divergence_counters (session, character, field, count, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(session, character, field) DO UPDATE SET \
+               count = excluded.count, updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                field,
+                (count as i64),
+                now
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        Ok(())
+    }
+
+    fn delete_divergence_count(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        field: &str,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        conn.execute(
+            "DELETE FROM divergence_counters WHERE session = ?1 AND character = ?2 AND field = ?3",
+            params![session.as_str(), character.as_str(), field],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        Ok(())
+    }
+}
+
+// Map state persistence (v9): map_states + pending_map_changes.
 impl SqliteCharacterMemoryRepository {
     pub fn load_map_state(&self, id: &str) -> Result<Option<MapState>, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -859,7 +1489,14 @@ pub struct PendingMapChange {
     pub proposed_at: String,
 }
 
-fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
+/// The exact spelling this store persists a health status as.
+///
+/// Public because callers dedup on it: `state_history.health` holds this
+/// string, *not* `HealthStatus`'s `Display` ("受伤"). Comparing a
+/// `Display` against a stored row silently never matches, which is how a
+/// "same value" dedup turns into a no-op that appends a duplicate history
+/// line on every pass.
+pub fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
     match health {
         dio_core::session::position::HealthStatus::Normal => "Normal",
         dio_core::session::position::HealthStatus::Injured => "Injured",

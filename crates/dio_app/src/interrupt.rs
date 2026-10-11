@@ -11,7 +11,7 @@
 //! fatal, and that is the *only* stretch of a conversation long enough for
 //! anyone to want to interrupt.
 //!
-//! # ⚠ What it does not do
+//! # What it does not do
 //!
 //! **It does not make the wait shorter.** The request is inside a blocking
 //! `block_on`, with retries behind it; nothing here reaches into that. What
@@ -25,7 +25,7 @@
 //! retry loop rather than the attempt inside it. That is a separate piece of
 //! work and this is deliberately not half of it.
 //!
-//! # ⭐ The objection this had to answer
+//! # The objection this had to answer
 //!
 //! `chat.rs` says there is no signal handler in this workspace *on purpose*,
 //! and gives the reason: a handler that does slow work makes Ctrl-C look like a
@@ -45,7 +45,7 @@
 //! further along. What is gone is only the case where the user pressed the key
 //! *once*, meaning "not this one", and lost the conversation for it.
 //!
-//! # ⭐ Why `signal-hook` and not two lines of `libc`
+//! # Why `signal-hook` and not two lines of `libc`
 //!
 //! This crate is `#![forbid(unsafe_code)]`, and that is not a style rule to be
 //! suspended for the one file that finds it inconvenient — `forbid` cannot even
@@ -85,7 +85,7 @@ pub fn taken() -> bool {
 
 /// Whether the handler is actually installed.
 ///
-/// ⚠ Exists because registration can fail, and a caller that assumed it could
+/// Exists because registration can fail, and a caller that assumed it could
 /// not would be promising the user something this module is not delivering.
 /// When this is `false`, [`taken`] is always `false` and Ctrl-C during a reply
 /// does what it did before this module existed: it kills the process. That is a
@@ -96,7 +96,7 @@ pub fn armed() -> bool {
     imp::armed()
 }
 
-// ⚠ Everything below lives inside one of the two `imp` modules, including the
+// Everything below lives inside one of the two `imp` modules, including the
 // flag itself. A helper hoisted out to be "shared" would be dead code in the
 // default build, and `-D warnings` is a gate here — the shape of this file is
 // set by the build that uses none of it.
@@ -120,7 +120,7 @@ mod imp {
         static INSTALLED: OnceLock<bool> = OnceLock::new();
         *INSTALLED.get_or_init(|| {
             let shared = flag();
-            // ⭐ Order is the design, not a detail. Actions run in the order
+            // Order is the design, not a detail. Actions run in the order
             // they were registered, so the conditional default is asked first
             // and sees the flag as it was *before* this press set it. First
             // press: flag is clear, so it does nothing and the second action
@@ -156,7 +156,7 @@ mod imp {
 
 /// The default build, and every non-unix one.
 ///
-/// ⭐ Not a degraded mode — it is exactly the behaviour that existed before this
+/// Not a degraded mode — it is exactly the behaviour that existed before this
 /// module, so the offline build keeps its promise of linking nothing that talks
 /// to the machine. The `rich-input` build is the one where a human is sitting
 /// at a terminal, which is the only place a keystroke can come from.
@@ -175,7 +175,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    /// ⚠ The flag is process-wide, and so is a signal. Two tests touching it
+    /// The flag is process-wide, and so is a signal. Two tests touching it
     /// from two threads is one test clearing the other's keystroke — which
     /// would fail rarely, on a machine with enough cores, which is the worst
     /// way for a test to be wrong. Serialised rather than made clever.
@@ -199,12 +199,12 @@ mod tests {
     #[cfg(all(feature = "rich-input", unix))]
     #[test]
     fn a_signal_is_noticed_once_and_then_forgotten() {
-        // ⭐ Raises a real SIGINT at the process rather than setting the flag
+        // Raises a real SIGINT at the process rather than setting the flag
         // directly. The half that would actually break is whether the handler
         // is installed and reachable at all — a flag flipped by a test proves
         // nothing about whether the kernel can get to it.
         //
-        // ⚠ This test would kill the test runner if the ordering described in
+        // This test would kill the test runner if the ordering described in
         // `installed()` were wrong: the conditional default would restore
         // `SIG_DFL` and re-raise on this very first raise. It passing is
         // therefore also the evidence that the first Ctrl-C is survivable.

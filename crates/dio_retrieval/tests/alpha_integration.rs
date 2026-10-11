@@ -6,6 +6,7 @@
 //! authority race (R1 scored, R2 authoritative → R1 never injected).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 
 use dio_core::character_card::CharacterCard;
@@ -16,7 +17,9 @@ use dio_core::memory::{
 };
 use dio_core::session::{CharacterId, SessionId};
 use dio_core::turn_render::TurnInputs;
-use dio_core::{LifecycleMode, RuntimeInput, SequentialIds, SessionKernel, TurnRender};
+use dio_core::{
+    LifecycleMode, NameSource, NoNames, RuntimeInput, SequentialIds, SessionKernel, TurnRender,
+};
 use dio_retrieval::semantic::attribution::OmissionReason;
 use dio_retrieval::{
     retrieve_and_render_alpha, RetrievalQuery, SemanticBranchStatus, StubEmbeddingBackend, StubMode,
@@ -28,6 +31,17 @@ const CARD_ENABLED: &str =
 const RUNTIME_INPUT: &str =
     include_str!("../../dio_core/tests/fixtures/minimal_runtime_input.json");
 const CHAR: &str = "char_00000001";
+
+/// A name table for the render step. The alpha pipeline needs a `NameSource`
+/// only to rewrite stored ids into `{{id:current name}}` before the model sees
+/// them; tests that do not care about that pass `NoNames`.
+struct Cast(BTreeMap<CharacterId, String>);
+
+impl NameSource for Cast {
+    fn name_of(&self, id: &CharacterId) -> Option<&str> {
+        self.0.get(id).map(String::as_str)
+    }
+}
 
 fn card() -> CharacterCard {
     serde_json::from_str(CARD_ENABLED).expect("card fixture parses")
@@ -85,6 +99,61 @@ fn has_candidate_text(render: &TurnRender, needle: &str) -> bool {
     injected_texts(render).iter().any(|t| t.contains(needle))
 }
 
+/// An optional backend may change *which* memories are found. It must never
+/// change what a found memory says.
+///
+/// The semantic path used to inject the raw body, so installing an embedding
+/// model silently swapped recall's output: legacy `{{char:ID}}` spellings
+/// reached the model unrewritten, and a renamed character kept the old name in
+/// every memory written before the rename. Both are invisible to a test suite
+/// that does not configure a backend — which is why the bug survived as long as
+/// it did.
+#[test]
+fn the_semantic_path_renders_identities_the_same_way_the_lexical_one_does() {
+    let ch = CharacterId::new(CHAR);
+    let other = CharacterId::new("char_00000002");
+    let sc = scope("s", CHAR);
+    let (_dir, mut repo) = open_store();
+    // Both spellings: the old one and the current one, with a name the cast
+    // disagrees with so a rewrite is observable.
+    seed(
+        &mut repo,
+        sc.clone(),
+        "k1",
+        "{{char:char_00000002}}借走了她的伞",
+    );
+
+    let cast = Cast(BTreeMap::from([(other.clone(), "迟暮".to_string())]));
+    let kernel = active_kernel(&ch);
+    let stub = StubEmbeddingBackend::default();
+    let query = RetrievalQuery::new(sc, "伞", vec![], vec![]);
+
+    let out = retrieve_and_render_alpha(
+        &repo,
+        &stub,
+        &cast,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
+
+    let injected = injected_texts(&out.render);
+    assert!(
+        injected
+            .iter()
+            .any(|t| t.contains("{{char_00000002:迟暮}}")),
+        "the legacy spelling should have been rewritten against the cast: {injected:?}"
+    );
+    assert!(
+        !injected.iter().any(|t| t.contains("{{char:")),
+        "the legacy spelling reached the model: {injected:?}"
+    );
+}
+
 #[test]
 fn healthy_alpha_reports_three_views_and_injects_hybrid() {
     let ch = CharacterId::new(CHAR);
@@ -97,8 +166,18 @@ fn healthy_alpha_reports_three_views_and_injects_hybrid() {
     let stub = StubEmbeddingBackend::default();
     let query = RetrievalQuery::new(sc, "我们去喝茶吧", vec![], vec![]);
 
-    let out = retrieve_and_render_alpha(&repo, &stub, &query, &kernel, &ch, &card(), inputs())
-        .expect("render ok");
+    let out = retrieve_and_render_alpha(
+        &repo,
+        &stub,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
 
     // Semantic ranked universe: may be filtered by squared threshold.
     // Stub embeddings produce FNV-1a vectors — similarity distribution depends on
@@ -125,8 +204,18 @@ fn semantic_fault_keeps_lexical_and_keeps_rendering() {
     let stub = StubEmbeddingBackend::new(StubMode::ArtifactUnavailable);
     let query = RetrievalQuery::new(sc, "喝茶", vec![], vec![]);
 
-    let out = retrieve_and_render_alpha(&repo, &stub, &query, &kernel, &ch, &card(), inputs())
-        .expect("render still ok");
+    let out = retrieve_and_render_alpha(
+        &repo,
+        &stub,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render still ok");
 
     assert_eq!(out.semantic_branch, SemanticBranchStatus::Invalid);
     assert!(!out.diagnostics.is_empty());
@@ -176,8 +265,18 @@ fn authority_race_r1_is_never_injected() {
     let stub = StubEmbeddingBackend::default();
     let query = RetrievalQuery::new(sc, "喝茶", vec![], vec![]);
 
-    let out = retrieve_and_render_alpha(&src, &stub, &query, &kernel, &ch, &card(), inputs())
-        .expect("render ok");
+    let out = retrieve_and_render_alpha(
+        &src,
+        &stub,
+        &NoNames,
+        &query,
+        &kernel,
+        &ch,
+        &card(),
+        inputs(),
+        None,
+    )
+    .expect("render ok");
 
     // The R1-scored candidate must never be injected (neither old nor stale text),
     // and the R2 body must not be injected with the R1 score either.

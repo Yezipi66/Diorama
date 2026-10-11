@@ -469,6 +469,11 @@ fn branch_rejects_self_inconsistent_manual_snapshot() {
         health: HealthStatus::Normal,
         relation_depth: 0,
         interaction_count: 0,
+        relationships: Vec::new(),
+        cold_start_turns: 0,
+        cold_start_active: true,
+        emotional_state: None,
+        evolved: None,
     });
     let err = SessionKernel::branch(&parent, snap, None, &mut ids).unwrap_err();
     match branch_reason(err) {
@@ -509,34 +514,44 @@ fn narrator_cannot_own_an_output_no_binding_exists() {
     assert!(matches!(err, SessionError::CharacterNotBound { .. }));
 }
 
-// ---- relation depth deepening (BUG-2) ---------------------------------------
+// ---- reply tally / legacy depth bucket -------------------------------------
 
+/// The reply tally and the legacy depth bucket still advance, because an old
+/// session's stored value must round-trip and the Director schedules on the
+/// tally.
+///
+/// debt-2 phase 5: this is deliberately a test of *bookkeeping only*. It is
+/// not a relationship and it decides nothing. The behaviour this test used to
+/// guard — "the 20th reply means full card visibility" — is gone, along with
+/// `relation_depth_to_visibility_depth`; what a character feels about whom now
+/// comes from `set_relationship`, written by that character's own Chat LLM.
 #[test]
-fn relation_depth_deepens_every_ten_interactions_and_caps_at_two() {
+fn the_reply_tally_advances_and_buckets_into_a_legacy_depth() {
     let (mut k, _ids) = active_session();
     let c = cid("char_00000101");
     assert_eq!(k.relation_depth(&c).unwrap(), 0);
+    assert_eq!(k.reply_tally(&c).unwrap(), 0);
 
-    // 9 interactions: still a stranger.
     for _ in 0..9 {
         k.record_interaction_for(&c).unwrap();
     }
     assert_eq!(k.relation_depth(&c).unwrap(), 0);
 
-    // 10th: acquaintance.
     k.record_interaction_for(&c).unwrap();
     assert_eq!(k.relation_depth(&c).unwrap(), 1);
 
-    // 20th: close — full card visibility.
     for _ in 10..20 {
         k.record_interaction_for(&c).unwrap();
     }
     assert_eq!(k.relation_depth(&c).unwrap(), 2);
 
-    // Depth is capped at 2 no matter how many more interactions arrive.
+    // The bucket is capped; the tally is not.
     for _ in 20..45 {
         k.record_interaction_for(&c).unwrap();
     }
     assert_eq!(k.relation_depth(&c).unwrap(), 2);
+    assert_eq!(k.reply_tally(&c).unwrap(), 45);
     assert_eq!(k.binding(&c).unwrap().interaction_count, 45);
+    // And none of that produced a relationship the character never expressed.
+    assert!(k.character_state(&c).unwrap().relationships.is_empty());
 }

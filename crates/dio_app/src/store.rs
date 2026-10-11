@@ -81,11 +81,21 @@ pub fn resolve_bg_queue_path(explicit: Option<&str>) -> Result<PathBuf, AppError
         }
         let store_path = PathBuf::from(p);
         let parent = store_path.parent().unwrap_or(Path::new(""));
-        return Ok(parent.join("background_jobs.db"));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::Usage("--store must name a database file".to_owned()))?;
+        return Ok(parent.join(format!("{stem}.jobs.db")));
     }
     let store = resolve(None)?;
     let parent = store.parent().unwrap_or(Path::new(""));
-    Ok(parent.join("background_jobs.db"))
+    let stem = store
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Usage("store must name a database file".to_owned()))?;
+    Ok(parent.join(format!("{stem}.jobs.db")))
 }
 
 #[cfg(test)]
@@ -106,12 +116,12 @@ mod tests {
     #[test]
     fn bg_queue_path_same_dir_as_store() {
         let p = resolve_bg_queue_path(Some("/tmp/x.db")).expect("ok");
-        assert_eq!(p, PathBuf::from("/tmp/background_jobs.db"));
+        assert_eq!(p, PathBuf::from("/tmp/x.jobs.db"));
     }
 
     #[test]
     fn bg_queue_path_default() {
         let p = resolve_bg_queue_path(None).expect("ok");
-        assert!(p.ends_with("background_jobs.db"), "got {:?}", p);
+        assert!(p.ends_with("memory.jobs.db"), "got {:?}", p);
     }
 }

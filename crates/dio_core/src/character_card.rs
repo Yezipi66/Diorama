@@ -34,7 +34,11 @@ use crate::session::ids::CharacterId;
 /// writer: a card whose version string disagrees with the shape it was actually
 /// written in is worse than a card with no version at all, because the
 /// disagreement is invisible until something tries to migrate it.
-pub const CARD_SCHEMA_VERSION: &str = "v0";
+///
+/// The number behind it lives in [`crate::card_schema`], which is what reads and
+/// migrates it. Raising this constant to `v2` means adding one step there and
+/// nothing here — this is the label a writer stamps, not the ladder.
+pub const CARD_SCHEMA_VERSION: &str = "v1";
 
 /// A Character Card authoring asset.
 ///
@@ -98,6 +102,93 @@ pub struct CharacterCore {
     pub core_principles: Vec<String>,
     #[serde(default)]
     pub role_anchors: Vec<String>,
+    /// Long-term goal tendencies — v1 and later. Empty on a card written
+    /// earlier, which is the default and not a loss: see
+    /// [`CardMigrationStep::V0ToV1`](crate::card_schema::CardMigrationStep::V0ToV1).
+    ///
+    /// `#[serde(default)]` is what makes an old card loadable at all. A field
+    /// added without it turns every card written before it into a parse error,
+    /// and the error names a line and column in a file that is perfectly valid.
+    #[serde(default)]
+    pub long_term_goals: Vec<String>,
+    /// Grammatical gender, for the rare places the system itself has to
+    /// write about a character outside of dialogue.
+    ///
+    /// Declared rather than inferred. Inferring gender from a name or from
+    /// prose gets it wrong for exactly the characters an author cared enough to
+    /// write, and a wrong guess in a system-authored line is not recoverable by
+    /// the model the way an in-fiction one is.
+    ///
+    /// Default is `Unspecified`, which renders neutral wording rather than
+    /// picking one. An author who never fills this in gets `TA`, not a guess.
+    #[serde(default)]
+    pub gender: Gender,
+}
+
+/// Grammatical gender of a character.
+///
+/// Not identity, and not a claim about the author. It exists because
+/// Chinese third-person pronouns are grammatically required and the system
+/// writes at least one line about a character itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Gender {
+    /// No gender given. Renders neutral third-person wording.
+    #[default]
+    Unspecified,
+    Female,
+    Male,
+    /// Rendered as `TA` rather than guessed. A card that states this is
+    /// stating that no pronoun fits, which is different from not answering.
+    Neutral,
+}
+
+impl Gender {
+    /// The third-person subject pronoun to use when the system writes *about*
+    /// this character rather than as them.
+    ///
+    /// Only for system-authored lines. Dialogue the character speaks may use
+    /// whatever the character uses — that is their line, not ours.
+    /// The wire form, matching the `lowercase` serde rename.
+    ///
+    /// Round-trips with [`Gender::parse`]. The card store addresses fields by
+    /// string, so a value that came out of `card_field_value` has to go back
+    /// into `set_card_field_value` unchanged — anything else makes the second
+    /// edit of a field fail for a reason that has nothing to do with the edit.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::Female => "female",
+            Self::Male => "male",
+            Self::Neutral => "neutral",
+        }
+    }
+
+    /// Read a gender from its wire form, case-insensitively.
+    ///
+    /// `None` for anything unrecognised, and the caller is expected to refuse
+    /// rather than default. The difference between "this character is neutral"
+    /// and "nobody answered this question" is the whole reason the enum has
+    /// four arms, so collapsing a typo into `Unspecified` would quietly pick
+    /// the one answer that looks like an absence.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "unspecified" | "" => Some(Self::Unspecified),
+            "female" => Some(Self::Female),
+            "male" => Some(Self::Male),
+            "neutral" => Some(Self::Neutral),
+            _ => None,
+        }
+    }
+
+    pub fn subject(self) -> &'static str {
+        match self {
+            Gender::Female => "她",
+            Gender::Male => "他",
+            Gender::Neutral | Gender::Unspecified => "TA",
+        }
+    }
 }
 
 /// Cold Start — authoring-time relationship/scene initialization material.
@@ -233,6 +324,16 @@ pub struct Extensions {
     /// Reference to a character profile image (a ref string, not the image).
     #[serde(default)]
     pub profile_image_ref: Option<String>,
+    /// Reference to a cropped 1:1 avatar, when the author has framed one out of
+    /// the portrait.
+    ///
+    /// Separate from [`Self::profile_image_ref`] because the two are authored
+    /// separately: a card can carry a full-body portrait and no avatar, or a
+    /// cropped avatar whose portrait was later deleted. Deriving one from the
+    /// other would make that impossible to express, and would hand out a
+    /// full-body picture wearing an avatar's name.
+    #[serde(default)]
+    pub avatar_ref: Option<String>,
     /// Reference to a TTS voice profile (a ref string, not the audio).
     #[serde(default)]
     pub tts_profile_ref: Option<String>,
@@ -277,6 +378,10 @@ impl CharacterCard {
             "core.role_anchors: {}",
             self.core.role_anchors.len()
         ));
+        out.push(format!(
+            "core.long_term_goals: {}",
+            self.core.long_term_goals.len()
+        ));
 
         match &self.cold_start {
             Some(cs) => {
@@ -313,6 +418,10 @@ impl CharacterCard {
         out.push(format!(
             "extensions.profile_image_ref: {}",
             presence(&ext.profile_image_ref)
+        ));
+        out.push(format!(
+            "extensions.avatar_ref: {}",
+            presence(&ext.avatar_ref)
         ));
         out.push(format!(
             "extensions.tts_profile_ref: {}",

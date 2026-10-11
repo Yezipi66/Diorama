@@ -29,7 +29,7 @@
 //!
 //! # Authoring: what changed, and what did not
 //!
-//! ⚠ This module used to say, three times over, that the port never authors a
+//! This module used to say, three times over, that the port never authors a
 //! body. [`WriteModel::extract`] makes that false for **new** bodies: reading a
 //! conversation and writing the sentence is the whole of what it does, and the
 //! conventions that used to be a note to the human caller are now instructions
@@ -128,7 +128,7 @@ pub struct WriteRequest<'a> {
 
 /// The most memories one extraction pass may propose.
 ///
-/// ⭐ A **blast radius**, ⛔ not a density judgement. It answers one question —
+/// A **blast radius**, not a density judgement. It answers one question —
 /// how much can a single malformed or runaway reply commit into a permanent
 /// store before something stops it — and that question is arithmetic. It does
 /// **not** answer "how many memories should a good pass find", which is a matter
@@ -148,7 +148,7 @@ pub struct WriteRequest<'a> {
 /// Rejection costs nothing — the watermark does not move and the turns stay on
 /// disk, so the segment is read again.
 ///
-/// ⚠ Still unmeasured, and it stays a knob until it is not. Every pass records
+/// Still unmeasured, and it stays a knob until it is not. Every pass records
 /// its proposal count on the receipt it writes, so the real distribution is a
 /// SQL query away once conversations have actually been extracted; this number
 /// should be revisited from that, not from another guess.
@@ -174,7 +174,7 @@ pub struct ExtractionRequest<'a> {
     /// compare extracted facts against the card and emit `card_suggestions`
     /// for any conflicts.
     pub card: Option<&'a CharacterCard>,
-    /// ⭐ feat/llm-tools Phase 7: spans the chat LLM marked as worth
+    /// feat/llm-tools Phase 7: spans the chat LLM marked as worth
     /// remembering. A mark is a **hint**: the write model weighs it, but the
     /// final judgement stays here. May be empty; every backend must tolerate
     /// that.
@@ -199,7 +199,7 @@ impl ExtractionRequest<'_> {
     /// last, so the same segment always produces the same prompt and the same
     /// prompt always produces the same cache key.
     ///
-    /// ⭐ This is also the closed set [`crate::extract`] validates against. A
+    /// This is also the closed set [`crate::extract`] validates against. A
     /// body naming somebody who was not there is a hallucinated participant, and
     /// at a **write** boundary the rule is refuse, not degrade — see
     /// `dio_core::placeholder`, which draws exactly that line.
@@ -255,7 +255,7 @@ pub struct ProposedMemory {
 pub struct Extraction {
     /// The proposals, in the order the model offered them.
     ///
-    /// ⭐ **Empty is a valid, complete answer** — "this conversation contained
+    /// **Empty is a valid, complete answer** — "this conversation contained
     /// nothing worth recording" is a finding, and the watermark advances for it.
     pub proposals: Vec<ProposedMemory>,
     /// Suggestions to modify the character card, when the model found OOC.
@@ -446,7 +446,21 @@ pub trait WriteModel {
     /// It is placed in `conversation_cue` so the roleplay model can see the
     /// shape of the conversation it is walking into.
     ///
-    /// ⛔ This is NOT for the current window — that is `recent_context`. This
+    /// This is NOT for the current window — that is `recent_context`. This
     /// is for the turns *before* the window, the ones the sliding window drops.
     fn summarize(&self, turns: &[TurnRecord]) -> Result<String, WriteModelError>;
+
+    /// Form one character's reading of the world's rules.
+    ///
+    /// `prompt` is the **frozen, fully assembled** input built at submit time —
+    /// the roleplay card, the lorebook and what the character has just lived
+    /// through — and it is passed through verbatim. Nothing is assembled here,
+    /// which is what makes a retried job mean the same thing twice: see
+    /// `dio_app::role_world_job` for why the prompt travels in the payload
+    /// instead of being rebuilt at consumption time.
+    ///
+    /// Total, like every other method on this trait. An **empty** return is a
+    /// legitimate answer meaning "this character has formed no view", and is
+    /// not an error — the caller records it as declined and must not retry.
+    fn role_world(&self, prompt: &str) -> Result<String, WriteModelError>;
 }

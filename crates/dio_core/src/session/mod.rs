@@ -40,7 +40,9 @@ pub mod recording;
 
 use std::collections::BTreeMap;
 
-pub use binding::{relation_depth_to_visibility_depth, CharacterBinding, ColdStartFacts};
+use crate::scope::{CharacterState, DirectedRelationship, EvolvedField};
+
+pub use binding::{CharacterBinding, ColdStartFacts, EvolvedInterior};
 pub use branch::{BranchProvenance, SessionSnapshot};
 pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
 pub use ids::{
@@ -242,7 +244,7 @@ impl SessionKernel {
     }
 
     /// Manually advance a character's completed-turn count by one.
-    /// ⭐ Used by the chat loop, which writes turns via `repo.append_turn`
+    /// Used by the chat loop, which writes turns via `repo.append_turn`
     /// (bypassing the kernel's attempt lifecycle) but still needs the kernel's
     /// cold-start evaluator to see an accurate turn count.
     pub fn record_turn_for(&mut self, character: &CharacterId) -> SessionResult<()> {
@@ -251,19 +253,24 @@ impl SessionKernel {
         Ok(())
     }
 
-    /// Record one interaction (a character reply) and deepen the relation when
-    /// enough have accumulated.
+    /// Record one interaction (a character reply).
     ///
-    /// ⭐ BUG-2 fix: `relation_depth` used to be written only at construction
-    /// (`= 0`), so characters stayed Strangers forever and the chat LLM could
-    /// never see personality/principles. Rule: pure counting — every
-    /// `INTERACTIONS_PER_DEPTH` interactions (replies by this character in
-    /// this session) deepen the relation by one step, capped at
-    /// `MAX_RELATION_DEPTH`. Deterministic, no LLM in the loop, testable.
+    /// debt-2 phase 5: this is a **reply tally and nothing more**. It used
+    /// to also bump `relation_depth` every ten replies, and that depth was then
+    /// mapped to card visibility — so ten replies unlocked a stranger's
+    /// personality. Affection is now expressed, not counted: the owning
+    /// character's Chat LLM writes it through
+    /// [`SessionKernel::set_relationship`].
+    ///
+    /// `interaction_count` is kept because the Director schedules on it (who
+    /// has had the floor) and because old sessions recorded it. The
+    /// `relation_depth` bucket it also maintains is legacy: still written so a
+    /// stored value round-trips, and read by nothing that decides anything.
     pub fn record_interaction_for(&mut self, character: &CharacterId) -> SessionResult<()> {
-        /// Interactions (character replies) needed to deepen one step.
+        /// Interactions (character replies) needed to deepen one step. Legacy
+        /// bucketing only — see the method doc.
         pub const INTERACTIONS_PER_DEPTH: u32 = 10;
-        /// Ceiling for relation depth (2 = "close": full card visibility).
+        /// Ceiling for the legacy depth bucket.
         pub const MAX_RELATION_DEPTH: u32 = 2;
         let binding = self.binding_mut(character)?;
         binding.interaction_count = binding.interaction_count.saturating_add(1);
@@ -273,6 +280,16 @@ impl SessionKernel {
             binding.relation_depth += 1;
         }
         Ok(())
+    }
+
+    /// This character's reply tally — how many times it has spoken this
+    /// session.
+    ///
+    /// A scheduling statistic. It is **not** emotional depth and must never be
+    /// used as one; see [`SessionKernel::set_relationship`] for what a
+    /// character actually feels about whom.
+    pub fn reply_tally(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.interaction_count)
     }
 
     /// Set a character's health status. Used by the multi-character chat loop
@@ -332,6 +349,98 @@ impl SessionKernel {
         self.binding(character).map(|b| b.cold_start_facts())
     }
 
+    // -----------------------------------------------------------------------
+    // debt-2 phase 1 — the cold-start lifecycle as a persisted fact.
+    //
+    // Three operations, in the order a session actually needs them: read the
+    // card (or the store) to decide whether a cold start is in force, count the
+    // rounds it survives, and hand the current value to the store. The kernel
+    // owns the value; the store only remembers it.
+    // -----------------------------------------------------------------------
+
+    /// Set the cold-start lifecycle from the card, at bind time.
+    ///
+    /// `enabled` is the card's own `cold_start.enabled`; a card with no cold-start
+    /// section passes `false`. It resets the counter to zero — this is a
+    /// *declaration*, not an increment, so calling it twice must not advance a
+    /// character whose clock has already started. A restart restores instead
+    /// (see [`SessionKernel::restore_cold_start_runtime`]).
+    pub fn initialize_cold_start(
+        &mut self,
+        character: CharacterId,
+        enabled: bool,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(&character)?;
+        binding.cold_start_turns = 0;
+        binding.cold_start_active = enabled;
+        Ok(())
+    }
+
+    /// Restore a cold-start lifecycle recorded by an earlier run.
+    ///
+    /// The restart path, and the reason this phase exists: without it, a launch
+    /// rebuilds the lifecycle from zero and a character whose `AfterTurns(n)`
+    /// cold start already expired gets its introduction handed out again. The
+    /// stored pair is applied verbatim — the kernel does not re-derive `active`
+    /// from the count, because a reader that can recompute the decision is a
+    /// reader that can undo it.
+    pub fn restore_cold_start_runtime(
+        &mut self,
+        character: &CharacterId,
+        turns: u32,
+        active: bool,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.cold_start_turns = turns;
+        binding.cold_start_active = active;
+        Ok(())
+    }
+
+    /// The current cold-start lifecycle, as `(turns, active)`, for writing to
+    /// the store.
+    pub fn cold_start_runtime(&self, character: &CharacterId) -> SessionResult<(u32, bool)> {
+        self.binding(character)
+            .map(|b| (b.cold_start_turns, b.cold_start_active))
+    }
+
+    /// Count one round for a character, and retire its cold start if the round
+    /// reached the threshold.
+    ///
+    /// Called **per participating character** at the end of a round, never once
+    /// for the round: a character that did not speak has not lived through it,
+    /// and retiring its cold start on someone else's schedule would end
+    /// initialization material it never got the chance to use.
+    ///
+    /// The threshold is applied here, at the only moment the kernel both holds
+    /// the count and knows the mode, and the result is a stored value rather than
+    /// a comparison a reader repeats.
+    ///
+    /// `Manual` is untouched: it has no threshold, and it ends only through
+    /// [`SessionKernel::retire_manual`]. Counting a manual binding must never
+    /// retire it.
+    pub fn record_cold_start_round(&mut self, character: &CharacterId) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.cold_start_turns = binding.cold_start_turns.saturating_add(1);
+        if binding.cold_start_active {
+            if let LifecycleMode::AfterTurns(n) = binding.mode {
+                if binding.cold_start_turns >= n {
+                    binding.cold_start_active = false;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// This character's cold-start round counter.
+    pub fn cold_start_turns(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.cold_start_turns)
+    }
+
+    /// Whether this character's cold start is still in force.
+    pub fn cold_start_is_active(&self, character: &CharacterId) -> SessionResult<bool> {
+        self.binding(character).map(|b| b.cold_start_active)
+    }
+
     /// Notify the kernel that a relationship memory has been recorded for a
     /// character. Transitions `OnFirstRelationshipMemory` bindings from
     /// `formed: false` to `formed: true`, which causes the cold-start evaluator
@@ -340,6 +449,11 @@ impl SessionKernel {
         let binding = self.binding_mut(character)?;
         if binding.mode.is_on_first_relationship_memory() {
             binding.relationship_memory_formed = Some(true);
+            // debt-2 phase 1: this is the same kind of event as reaching an
+            // `AfterTurns` threshold — the cold start stops being in force. It
+            // has to reach the stored flag too, or a restart would find the flag
+            // still active while the binding's own fact says it expired.
+            binding.cold_start_active = false;
         }
         Ok(())
     }
@@ -359,6 +473,11 @@ impl SessionKernel {
             }),
             Some(ManualRuntime::Active) => {
                 binding.manual = Some(ManualRuntime::Retired);
+                // debt-2 phase 1: the manual state is the decision, and the
+                // stored flag is what a restart reads. Retire both, so the next
+                // launch does not find an active cold start behind a retired
+                // manual state.
+                binding.cold_start_active = false;
                 Ok(())
             }
         }
@@ -367,6 +486,248 @@ impl SessionKernel {
     /// Get a character's relation depth (controls card visibility).
     pub fn relation_depth(&self, character: &CharacterId) -> SessionResult<u32> {
         self.binding(character).map(|b| b.relation_depth)
+    }
+
+    /// This character's current state, assembled from its binding.
+    ///
+    /// The kernel is the single live source: `health` and `position` are the
+    /// authoritative values `set_health` / `set_position` wrote, and the
+    /// relationship rows are the owner's own. Nothing here reads the character
+    /// card, and nothing here writes to it — the state is the card's projection
+    /// onto this moment, not a new card.
+    pub fn character_state(&self, character: &CharacterId) -> SessionResult<CharacterState> {
+        let binding = self.binding(character)?;
+        let mut state = CharacterState::new(binding.health, Some(binding.position.clone()));
+        state.relationships = binding.relationships.clone();
+        state.emotional_state = binding.emotional_state.clone();
+        if let Some(evolved) = &binding.evolved {
+            for field in EvolvedField::ROSTER {
+                field.apply(&mut state, evolved.get(field).to_vec());
+            }
+        }
+        Ok(state)
+    }
+
+    /// This character's state with the four card-only identity fields filled in.
+    ///
+    /// Replaces the old `character_state_projected`, which re-projected all
+    /// seven card fields on every call and therefore guaranteed that the
+    /// divergence comparison was a copy against its own source. The three
+    /// [`EvolvedField`]s are **not** touched: they are the state's own values,
+    /// baselined once at bind time and written since only by the character's own
+    /// Chat LLM or by a card revision re-basing the field that changed.
+    ///
+    /// The card is whatever the caller is holding; callers that can see the
+    /// revision chain read its head first
+    /// ([`crate::card_revision::current_card`]).
+    pub fn character_state_with_identity(
+        &self,
+        character: &CharacterId,
+        card: &crate::character_card::CharacterCard,
+    ) -> SessionResult<CharacterState> {
+        let mut state = self.character_state(character)?;
+        state.apply_card_identity(card);
+        // A roster field added after this character was bound reads
+        // `Undefined` forever without a fill-in — see [`Self::backfill_evolved`],
+        // which the bind path calls because this one only has `&self`.
+        Ok(state)
+    }
+
+    /// Baseline this character's evolvable interior fields from `card`.
+    ///
+    /// Returns whether it wrote. It writes **once**: a binding that already has
+    /// an [`EvolvedInterior`] is left alone, because re-seeding would restore
+    /// the card's values over a character that has already moved, zeroing a
+    /// divergence streak for a reason that has nothing to do with the
+    /// character. A restart therefore resumes the state the character was in
+    /// rather than starting it over.
+    pub fn initialize_evolved(
+        &mut self,
+        character: &CharacterId,
+        card: &crate::character_card::CharacterCard,
+    ) -> SessionResult<bool> {
+        let binding = self.binding_mut(character)?;
+        if binding.evolved.is_some() {
+            return Ok(false);
+        }
+        let mut evolved = binding::EvolvedInterior::default();
+        for field in EvolvedField::ROSTER {
+            evolved.set(field, field.value_in_card(card));
+        }
+        binding.evolved = Some(evolved);
+        Ok(true)
+    }
+
+    /// Seed a field that a *later version* added to the roster, without
+    /// disturbing the fields that already have values.
+    ///
+    /// [`initialize_evolved`] writes once and refuses to write again, which is
+    /// what keeps a restart from restoring the card's values over a character
+    /// that has moved. That refusal has a consequence when the roster grows: a
+    /// character bound before the new field existed has an interior without it,
+    /// so every comparison of that field reads `Undefined` forever — the
+    /// counter is not stuck at zero, it is absent, and no amount of running the
+    /// story will ever produce a value for it.
+    ///
+    /// So the fill-in is per field rather than per interior: a field with
+    /// nothing in it takes the card's value, and a field that has something is
+    /// left alone. Re-running it is harmless, which is why it can sit on the
+    /// path that already runs rather than on a migration that cannot know what
+    /// the card said.
+    ///
+    /// Returns the fields it wrote.
+    pub fn backfill_evolved(
+        &mut self,
+        character: &CharacterId,
+        card: &crate::character_card::CharacterCard,
+    ) -> SessionResult<Vec<crate::scope::EvolvedField>> {
+        let binding = self.binding_mut(character)?;
+        let Some(evolved) = binding.evolved.as_mut() else {
+            // Never baselined. `initialize_evolved` owns that case and writes
+            // the whole roster; doing it here would answer a question this
+            // method was not asked.
+            return Ok(Vec::new());
+        };
+        let mut written = Vec::new();
+        for field in crate::scope::EvolvedField::ROSTER {
+            if evolved.get(field).is_empty() {
+                evolved.set(field, field.value_in_card(card));
+                written.push(field);
+            }
+        }
+        Ok(written)
+    }
+
+    /// Restore a stored interior over this binding, replacing whatever baseline
+    /// the bind path wrote.
+    ///
+    /// Separate from [`Self::initialize_evolved`] because they answer opposite
+    /// questions. Initialize asks "has this character ever had an interior?" and
+    /// writes the card's values when the answer is no. Restore asks "what did
+    /// this character last say it had become?" — and a character that has said
+    /// something must not be answered with the card's values, or a restart
+    /// silently returns a moved character to its baseline and zeroes a live
+    /// divergence streak.
+    pub fn restore_evolved(
+        &mut self,
+        character: &CharacterId,
+        interior: Option<&binding::EvolvedInterior>,
+    ) -> SessionResult<()> {
+        let Some(interior) = interior else {
+            return Ok(());
+        };
+        let binding = self.binding_mut(character)?;
+        binding.evolved = Some(interior.trimmed());
+        Ok(())
+    }
+
+    /// Record the owner's own current value for one evolvable field.
+    ///
+    /// Ownership is the signature's job rather than a checked parameter, exactly
+    /// as in [`Self::set_emotional_state`]: there is no way to pass "the other
+    /// one", and only the owner's own Chat LLM holds a `&mut SessionKernel` for
+    /// a character it speaks as. A State LLM, the Director and every other
+    /// character have no path in here.
+    pub fn set_evolved(
+        &mut self,
+        character: &CharacterId,
+        field: EvolvedField,
+        values: Vec<String>,
+    ) -> SessionResult<()> {
+        let values = values
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let binding = self.binding_mut(character)?;
+        binding
+            .evolved
+            .get_or_insert_with(binding::EvolvedInterior::default)
+            .set(field, values);
+        Ok(())
+    }
+
+    /// The owner's own current interior, if it has one.
+    ///
+    /// The whole triple rather than one field, because a caller that persists
+    /// it must write all three in one statement — three separate writes would
+    /// let a reader observe a combination no writer ever held.
+    #[must_use]
+    pub fn evolved_interior(&self, character: &CharacterId) -> Option<binding::EvolvedInterior> {
+        self.binding(character).ok()?.evolved.clone()
+    }
+
+    /// The owner's own current value for one evolvable field, if it has one.
+    #[must_use]
+    pub fn evolved(&self, character: &CharacterId, field: EvolvedField) -> Option<&[String]> {
+        self.binding(character)
+            .ok()?
+            .evolved
+            .as_ref()
+            .map(|e| e.get(field))
+    }
+
+    /// Record the owner's own emotional state.
+    ///
+    /// Ownership is the signature's job rather than a checked parameter: there
+    /// is no way to pass "the other one". Only the owner's own Chat LLM has a
+    /// path in here, because a State LLM or a Director holds no `&mut
+    /// SessionKernel` for a character it does not speak as.
+    ///
+    /// A blank value clears the record rather than storing an empty feeling —
+    /// see [`CharacterBinding::emotional_state`] for why `None` and `""` are
+    /// kept apart.
+    pub fn set_emotional_state(
+        &mut self,
+        character: &CharacterId,
+        emotional_state: impl Into<String>,
+    ) -> SessionResult<()> {
+        let binding = self.binding_mut(character)?;
+        binding.emotional_state = Some(emotional_state.into())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(())
+    }
+
+    /// Record `owner`'s own relationship toward `target`.
+    ///
+    /// Direction is enforced by the signature rather than checked later: there
+    /// is no way to pass "the other one". Only the owner's own Chat LLM is
+    /// allowed to call this — a State LLM or the Director has no path into it,
+    /// because neither holds a `&mut SessionKernel` for a character it does not
+    /// speak as.
+    ///
+    /// `target` must be a bound character: a relationship toward somebody the
+    /// session has never heard of has no referent, and storing it would defer
+    /// the error to whoever reads it next.
+    pub fn set_relationship(
+        &mut self,
+        owner: &CharacterId,
+        target: &CharacterId,
+        summary: impl Into<String>,
+    ) -> SessionResult<()> {
+        if owner == target {
+            return Err(SessionError::RelationshipSelfReference {
+                character: owner.clone(),
+            });
+        }
+        if !self.is_bound(target) {
+            return Err(SessionError::RelationshipTargetUnbound {
+                owner: owner.clone(),
+                target: target.clone(),
+            });
+        }
+        let binding = self.binding_mut(owner)?;
+        let relationship = DirectedRelationship::new(owner.clone(), target.clone(), summary);
+        match binding
+            .relationships
+            .iter_mut()
+            .find(|r| &r.target_id == target)
+        {
+            Some(existing) => *existing = relationship,
+            None => binding.relationships.push(relationship),
+        }
+        Ok(())
     }
 
     /// Experimental, auditable reactivation of a retired `Manual` binding
@@ -385,6 +746,10 @@ impl SessionKernel {
             }),
             Some(ManualRuntime::Retired) => {
                 binding.manual = Some(ManualRuntime::Active);
+                // debt-2 phase 1: reactivation is the one auditable way back,
+                // and it has to reach the stored flag as well, or a restart would
+                // undo what the user just did.
+                binding.cold_start_active = true;
                 Ok(())
             }
         }

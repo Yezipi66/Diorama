@@ -1,32 +1,40 @@
-//! `{{char:ID}}` / `{{user:ID}}` placeholders — the projection layer between
-//! what a memory *stores* and what anybody is allowed to *see*.
+//! `{{char_00000003:陆迟}}` / `{{user_00000001:旅人}}` references — the
+//! projection layer between what a memory *stores* and what anybody is allowed
+//! to *see*.
 //!
-//! A memory body never contains a name. It contains identities:
+//! A memory body never contains a bare name. It contains identities, with the
+//! name written beside them as a display layer:
 //!
 //! ```text
-//! {{char:char_00000003}} 看到 {{char:char_00000002}} 在 {{user:user_00000001}} 面前弹了一首歌。
+//! {{char_00000003:陆迟}} 看到 {{char_00000002:苏晚}} 在 {{user_00000001:旅人}} 面前弹了一首歌。
 //! ```
 //!
-//! That is deliberate, and it buys three things that a name-in-the-body design
-//! cannot have:
+//! **The id comes first, and that order is the design.** A Markdown link
+//! (`[苏晚](char_00000002)`) would put the snapshot where a model reads first
+//! and the identity in a destination attribute; a renamed character would then
+//! go on being called by the old name, because the visible text is the part a
+//! model copies. Here the id is the identity and the name is a label the cast
+//! overwrites at read time, so nothing downstream can be misled by a stale one.
 //!
-//! 1. **Renaming is free.** A character renamed from 旅人 to 阿澈 does not
+//! That buys three things that a name-in-the-body design cannot have:
+//!
+//! 1. **Renaming is free.** A character renamed from 苏晚 to 阿澈 does not
 //!    require rewriting a single stored byte; the next render simply says 阿澈.
 //! 2. **"Which memories mention X" is a substring search**, not a semantic
 //!    scan. Every question about the blast radius of removing a character —
 //!    preview, cleanup, re-embedding — reduces to looking for that id.
 //! 3. **A removed character can degrade gracefully.** The id stops resolving,
-//!    and the sentence keeps working (see [`DEFAULT_TOMBSTONE_NAME`]).
+//!    and the sentence keeps working — first to the name stored beside it, then
+//!    to the tombstone.
 //!
-//! Until this module existed there was no reader at all: the braces went
-//! straight to the model, which is the falsification arm of the `anchor-body`
-//! bench (`b3_raw`) running in production by accident rather than by choice.
+//! The legacy `{{char:ID}}` spelling is still read, so a store written before
+//! this change stays readable; it comes out in the new spelling.
 //!
 //! # Two failures that must not be confused
 //!
 //! | | when | this module |
 //! |---|---|---|
-//! | the *text* is malformed — `{{char:char_002}}`, `{{char:` unclosed, `{{ghost:x}}` | the body was written wrong | **refuses** ([`PlaceholderError`]) |
+//! | the *text* is malformed — `{{char:char_002}}`, `{{char:` unclosed, `{{ghost:x}}`, `{{char_00000002:}}` | the body was written wrong | **refuses** ([`PlaceholderError`]) |
 //! | the text is fine but the *identity* is not on file | the card was torn up | **degrades** ([`DEFAULT_TOMBSTONE_NAME`]) |
 //!
 //! The distinction is the whole design. "When in doubt, refuse" is a rule for
@@ -138,6 +146,19 @@ pub enum PlaceholderError {
         /// What sat between the braces.
         body: String,
     },
+    /// An id with nothing beside it: `{{char_00000002:}}`.
+    ///
+    /// Refused rather than read as a nameless reference because a nameless
+    /// reference is indistinguishable, to everything downstream, from one whose
+    /// name was lost — and the whole reason the new form carries a name is so a
+    /// body written today still reads for a character who has since left the
+    /// cast. An empty slot would throw that away at write time.
+    MissingDisplay {
+        /// Byte offset of the opening `{{`.
+        at: usize,
+        /// The id, which is otherwise well-formed.
+        id: CharacterId,
+    },
     /// A namespace other than `char` or `user`.
     UnknownNamespace {
         /// Byte offset of the opening `{{`.
@@ -186,6 +207,12 @@ impl fmt::Display for PlaceholderError {
                 f,
                 "placeholder at byte {at} has no `namespace:id` separator: `{body}`"
             ),
+            Self::MissingDisplay { at, id } => write!(
+                f,
+                "placeholder at byte {at} is `{id}` with no name beside it: \
+                 an id alone is the legacy form, and the new form is \
+                 `{{{{id:名字}}}}`"
+            ),
             Self::UnknownNamespace { at, namespace } => write!(
                 f,
                 "placeholder at byte {at} uses unknown namespace `{namespace}` \
@@ -224,9 +251,31 @@ pub struct Placeholder {
     pub end: usize,
     /// The identity it names.
     pub id: CharacterId,
+    /// The display name written beside the id, empty for the legacy form.
+    ///
+    /// A **snapshot, not the truth**. It is what the text said when the text
+    /// was written, and a reader that prefers it over the cast is a reader that
+    /// cannot follow a rename — the whole reason the id is there. It is kept
+    /// only so a character who has since left the cast still reads as a name
+    /// rather than as a tombstone, and so the model's own view is legible.
+    pub display: String,
 }
 
-/// Locate every placeholder in `text`, left to right.
+/// Whether a word is trying to be an id, as opposed to a namespace.
+///
+/// A prefix test and not a parse, because a parse is exactly what already
+/// failed by the time this is consulted. `char_0000002` and `char_abc` are both
+/// attempts; `char` and `user` are the legacy namespaces and must stay
+/// recognized as such, or every pre-existing memory stops parsing.
+fn looks_like_an_id(word: &str) -> bool {
+    // With the trailing underscore, and this is the whole reason the function
+    // exists: `NS_CHAR` is `"char"` and the id prefix is `"char_"`, so a bare
+    // `starts_with(NS_CHAR)` also matches the legacy namespace and would send
+    // every old memory down the malformed-id path.
+    word.starts_with(&format!("{NS_CHAR}_")) || word.starts_with(&format!("{NS_USER}_"))
+}
+
+/// Pull every placeholder out of `text`, left to right.
 ///
 /// This is a scanner, not a table of `str::replace` calls. A replacement table
 /// can only find spellings somebody already thought of: it silently walks past
@@ -256,19 +305,57 @@ pub fn scan(text: &str) -> Result<Vec<Placeholder>, PlaceholderError> {
                     at: start,
                     body: body.to_string(),
                 })?;
-        if namespace != NS_CHAR && namespace != NS_USER {
-            return Err(PlaceholderError::UnknownNamespace {
-                at: start,
-                namespace: namespace.to_string(),
-            });
-        }
 
-        let id = CharacterId::try_new(raw).map_err(|source| PlaceholderError::BadId {
-            at: start,
-            raw: raw.to_string(),
-            source,
-        })?;
-        if id.is_user() != (namespace == NS_USER) {
+        // Two spellings share one scanner, and which one this is is decided by
+        // whether the text left of the `:` is itself a valid id — not by looking
+        // for a `char_` prefix. `{{char:char_00000002}}` and
+        // `{{char_00000002:苏晚}}` both have a `:` and both are legal; the
+        // legacy one's left side is the bare word `char`, which is not an id, so
+        // the branch is unambiguous without a second rule to keep in step.
+        let (id, display) = match CharacterId::try_new(namespace) {
+            Ok(id) => {
+                let display = raw.trim();
+                if display.is_empty() {
+                    return Err(PlaceholderError::MissingDisplay { at: start, id });
+                }
+                (id, display.to_string())
+            }
+            Err(_) => {
+                // A left side that *looks* like an id and does not parse is a
+                // malformed id, not an unknown namespace. `{{char_0000002:苏晚}}`
+                // is someone typing a seven-digit id, and being told the
+                // namespace `char_0000002` is unknown sends them looking for a
+                // vocabulary problem they do not have.
+                if looks_like_an_id(namespace) {
+                    return Err(PlaceholderError::BadId {
+                        at: start,
+                        raw: namespace.to_string(),
+                        source: CharacterId::try_new(namespace).unwrap_err(),
+                    });
+                }
+                if namespace != NS_CHAR && namespace != NS_USER {
+                    return Err(PlaceholderError::UnknownNamespace {
+                        at: start,
+                        namespace: namespace.to_string(),
+                    });
+                }
+                (
+                    CharacterId::try_new(raw).map_err(|source| PlaceholderError::BadId {
+                        at: start,
+                        raw: raw.to_string(),
+                        source,
+                    })?,
+                    String::new(),
+                )
+            }
+        };
+
+        // The legacy tag is redundant with the prefix by design, so a
+        // disagreement between them is caught rather than resolved.
+        if !display.is_empty() {
+            // Nothing to check: the id spells its own namespace, which is the
+            // point of the new form.
+        } else if id.is_user() != (namespace == NS_USER) {
             return Err(PlaceholderError::NamespaceMismatch {
                 at: start,
                 namespace: namespace.to_string(),
@@ -277,19 +364,29 @@ pub fn scan(text: &str) -> Result<Vec<Placeholder>, PlaceholderError> {
         }
 
         let end = body_end + CLOSE.len();
-        found.push(Placeholder { start, end, id });
+        found.push(Placeholder {
+            start,
+            end,
+            id,
+            display,
+        });
         cursor = end;
     }
 
     Ok(found)
 }
 
-/// Render `text` for human eyes, tombstoning with [`DEFAULT_TOMBSTONE_NAME`].
+/// Render `text` for a reader that wants a **name** — the user, or the
+/// embedding index.
 ///
-/// The same rendered string is what goes to the roleplay model *and* what gets
-/// embedded for retrieval. One rendering, not two: an embedding model has no
-/// idea what `{{char:char_00000002}}` is, so searching for a character by name
+/// The same rendered string is what gets embedded for retrieval, and — through
+/// [`crate::display`]'s user-side pass — what a person reads. One rendering, not
+/// two: an embedding model has no
+/// idea what `{{char_00000002:苏晚}}` is, so searching for a character by name
 /// cannot match a body that never spells one.
+///
+/// The model does **not** read this. It reads [`expand_for_model`], which
+/// keeps the id. This function is for readers that resolve nothing by id.
 pub fn expand<S>(text: &str, names: &S) -> Result<String, PlaceholderError>
 where
     S: NameSource + ?Sized,
@@ -316,9 +413,73 @@ where
     let found = scan(text)?;
     let rendered: Vec<&str> = found
         .iter()
-        .map(|p| names.name_of(&p.id).unwrap_or(tombstone))
+        .map(|p| resolve_name(p, names, tombstone))
         .collect();
     Ok(substitute(text, &found, &rendered))
+}
+
+/// Render `text` the way the **model** reads it: `{{char_00000002:苏晚}}`.
+///
+/// This is the one rendering the LLM sees, and the id comes first on
+/// purpose. The name is the display layer — it is in the text so a reference
+/// reads as a person, and it is written next to the id rather than instead of
+/// it, so a rename is corrected by the cast at read time and two characters
+/// who happen to share a name never collapse into one reference.
+///
+/// The alternative — `[苏晚](char_00000002)`, a Markdown link — puts the
+/// snapshot in the position a reader looks at first and the identity in a
+/// destination attribute, which is exactly backwards: a renamed character would
+/// go on being called by the old name, because the visible text is the part a
+/// model copies.
+pub fn expand_for_model<S>(text: &str, names: &S) -> Result<String, PlaceholderError>
+where
+    S: NameSource + ?Sized,
+{
+    expand_for_model_with(text, names, DEFAULT_TOMBSTONE_NAME)
+}
+
+/// [`expand_for_model`] with a caller-supplied tombstone word.
+pub fn expand_for_model_with<S>(
+    text: &str,
+    names: &S,
+    tombstone: &str,
+) -> Result<String, PlaceholderError>
+where
+    S: NameSource + ?Sized,
+{
+    let found = scan(text)?;
+    let rendered: Vec<String> = found
+        .iter()
+        .map(|p| format!("{{{{{}:{}}}}}", p.id, resolve_name(p, names, tombstone)))
+        .collect();
+    let rendered: Vec<&str> = rendered.iter().map(String::as_str).collect();
+    Ok(substitute(text, &found, &rendered))
+}
+
+/// The name one placeholder reads as: the cast's answer first, then the name
+/// written beside the id, then the tombstone.
+///
+/// The order is the whole point. The cast wins so a rename propagates to
+/// every body written before it; the written name is the second choice so a
+/// character who has since left the cast still reads as a person instead of as
+/// a stranger; the tombstone is last because it is the only one of the three
+/// that says nothing.
+/// One lifetime for all three inputs, because the answer may borrow from
+/// any of them: the cast's name, the name written in the text, or the
+/// tombstone. Giving the placeholder its own shorter lifetime is what the
+/// borrow checker asks for and what makes this impossible.
+fn resolve_name<'a, S>(p: &'a Placeholder, names: &'a S, tombstone: &'a str) -> &'a str
+where
+    S: NameSource + ?Sized,
+{
+    names
+        .name_of(&p.id)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(if p.display.is_empty() {
+            tombstone
+        } else {
+            &p.display
+        })
 }
 
 /// Every identity mentioned in `text`, in order of first appearance, without
@@ -522,6 +683,112 @@ mod tests {
         // Reads poorly; that is the configurer's business, not an error.
         let out = expand_with("{{char:char_00000009}}弹了一首歌。", &NoNames, "").unwrap();
         assert_eq!(out, "弹了一首歌。");
+    }
+
+    // -----------------------------------------------------------------
+    // The new form: id first, name beside it
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn the_new_form_carries_the_id_and_the_name() {
+        let out = expand_for_model("{{char_00000002:苏晚}} 在东京住了三年。", &suwan()).unwrap();
+        assert_eq!(out, "{{char_00000002:苏晚}} 在东京住了三年。");
+    }
+
+    /// A rename must reach every body written before it. The name in the
+    /// text is a snapshot; the cast is the truth, and the cast wins.
+    #[test]
+    fn a_rename_corrects_a_stale_name_in_a_stored_body() {
+        let out = expand_for_model("{{char_00000002:苏晚}}来了。", &suwan()).unwrap();
+        assert_eq!(out, "{{char_00000002:苏晚}}来了。");
+
+        let renamed = Cast::of(&[("char_00000002", "阿澈")]);
+        let out = expand_for_model("{{char_00000002:苏晚}}来了。", &renamed).unwrap();
+        assert_eq!(
+            out, "{{char_00000002:阿澈}}来了。",
+            "the stored name is a snapshot; the cast is the truth"
+        );
+    }
+
+    /// Two characters, one name. The name is the display layer, so it cannot be
+    /// what a reference resolves on.
+    #[test]
+    fn two_characters_who_share_a_name_stay_two_references() {
+        let cast = Cast::of(&[("char_00000002", "无名"), ("char_00000003", "无名")]);
+        let out =
+            expand_for_model("{{char_00000002:无名}}和{{char_00000003:无名}}", &cast).unwrap();
+        assert_eq!(out, "{{char_00000002:无名}}和{{char_00000003:无名}}");
+        assert_eq!(participants(&out).unwrap().len(), 2);
+    }
+
+    /// A character who has left the cast still reads as the person they were.
+    /// The stored name is exactly what makes that possible, and it is why the
+    /// new form is not just the old one with a label bolted on.
+    #[test]
+    fn a_character_who_left_the_cast_still_reads_as_a_name() {
+        let out = expand_for_model("{{char_00000009:苏晚}}来过。", &NoNames).unwrap();
+        assert_eq!(out, "{{char_00000009:苏晚}}来过。");
+    }
+
+    /// The legacy spelling is still read. A store written before this change
+    /// holds `{{char:ID}}` bodies, and refusing them would make a whole
+    /// conversation's memory unreadable for a spelling change.
+    #[test]
+    fn the_legacy_spelling_is_still_read() {
+        let out = expand_for_model("{{char:char_00000002}}来了。", &suwan()).unwrap();
+        assert_eq!(out, "{{char_00000002:苏晚}}来了。");
+        // And it keeps rendering to a name for a reader that wants one.
+        assert_eq!(
+            expand("{{char:char_00000002}}来了。", &suwan()).unwrap(),
+            "苏晚来了。"
+        );
+    }
+
+    #[test]
+    fn an_id_with_no_name_beside_it_is_refused() {
+        assert!(matches!(
+            expand_for_model("{{char_00000002:}}来了。", &suwan()).unwrap_err(),
+            PlaceholderError::MissingDisplay { .. }
+        ));
+    }
+
+    /// A left side that tries to be an id and is not one is reported as a bad
+    /// id. `char_abc` is someone typing a name where the number goes; being told
+    /// the namespace is unknown would send them looking for a vocabulary problem
+    /// they do not have.
+    #[test]
+    fn the_new_form_does_not_relax_the_id_gate() {
+        assert!(matches!(
+            expand_for_model("{{char_abc:苏晚}}", &suwan()).unwrap_err(),
+            PlaceholderError::BadId { .. }
+        ));
+        assert!(matches!(
+            expand_for_model("{{char_0000002:苏晚}}", &suwan()).unwrap_err(),
+            PlaceholderError::BadId { .. }
+        ));
+        // And a word that was never an id attempt is still an unknown namespace,
+        // so the better diagnosis above did not swallow the older one.
+        assert!(matches!(
+            expand_for_model("{{monster:苏晚}}", &suwan()).unwrap_err(),
+            PlaceholderError::UnknownNamespace { .. }
+        ));
+    }
+
+    #[test]
+    fn a_user_persona_uses_the_same_new_form() {
+        let out = expand_for_model("{{user_00000001:旅人}}在。", &suwan()).unwrap();
+        assert_eq!(out, "{{user_00000001:旅人}}在。");
+        assert_eq!(
+            participants(&out).unwrap(),
+            vec![CharacterId::new("user_00000001")]
+        );
+    }
+
+    #[test]
+    fn a_body_may_mix_both_spellings() {
+        let out =
+            expand_for_model("{{char:char_00000002}}和{{char_00000003:陆迟}}。", &suwan()).unwrap();
+        assert_eq!(out, "{{char_00000002:苏晚}}和{{char_00000003:陆迟}}。");
     }
 
     // -----------------------------------------------------------------

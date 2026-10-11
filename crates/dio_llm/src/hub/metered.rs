@@ -45,7 +45,7 @@ use dio_core::transcript::TurnRecord;
 /// A [`WriteModel`] that takes a hub concurrency slot for the duration of each
 /// call.
 ///
-/// ⭐ Holds `Arc<Hub>` instead of `&Hub`, making it `Clone` and `'static`.
+/// Holds `Arc<Hub>` instead of `&Hub`, making it `Clone` and `'static`.
 #[derive(Debug, Clone)]
 pub struct Metered<M> {
     hub: Arc<Hub>,
@@ -104,7 +104,7 @@ impl<M: WriteModel> WriteModel for Metered<M> {
     ///
     /// An extraction call is a provider call with a longer prompt, so a route
     /// that reached the backend without a lease would be a hole in the quota
-    /// rather than a second kind of work. ⭐ This is the reason extraction is a
+    /// rather than a second kind of work. This is the reason extraction is a
     /// second method on this trait instead of a separate trait: a wrapper the
     /// caller could forget to apply is a wrapper that eventually is not applied.
     fn extract(&self, request: &ExtractionRequest<'_>) -> Result<Extraction, WriteModelError> {
@@ -120,6 +120,15 @@ impl<M: WriteModel> WriteModel for Metered<M> {
     fn summarize(&self, turns: &[TurnRecord]) -> Result<String, WriteModelError> {
         let _lease = self.hub.acquire(&self.role).map_err(hub_error_to_write)?;
         self.inner.summarize(turns)
+    }
+
+    /// Takes a lease like every other method, which is the whole reason this
+    /// is a method on `WriteModel` and not a second trait. A role-world pass
+    /// spends the same quota as a memory pass, so a caller reaching it outside
+    /// the hub would be a route to a write model that costs nothing.
+    fn role_world(&self, prompt: &str) -> Result<String, WriteModelError> {
+        let _lease = self.hub.acquire(&self.role).map_err(hub_error_to_write)?;
+        self.inner.role_world(prompt)
     }
 }
 

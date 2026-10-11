@@ -22,6 +22,20 @@ const RUNTIME_INPUT: &str = include_str!("fixtures/minimal_runtime_input.json");
 
 const COLD_START: &str = "character.cold_start";
 const CORE: &str = "character.character_core";
+const STATE: &str = "character.character_state";
+
+/// The two regions the Composer keeps apart: the character's long-term model
+/// and its current state. Debt-2 phase 4 made the first one *absent* from a
+/// dialogue prompt and the second one real, so the four tests below assert the
+/// state region where they used to assert the core.
+fn segment<'a>(render: &'a TurnRender, label: &str) -> Option<&'a str> {
+    render
+        .rendered
+        .segments
+        .iter()
+        .find(|s| s.label == label)
+        .map(|s| s.text.as_str())
+}
 
 fn parse_card(src: &str) -> CharacterCard {
     serde_json::from_str(src).expect("card fixture must parse")
@@ -87,7 +101,12 @@ fn active_include_places_the_cold_start_segment() {
     assert_eq!(out.character, ch);
     assert!(out.diagnostics.is_empty());
     assert!(has_segment(&out, COLD_START));
-    assert!(has_segment(&out, CORE));
+    // The card is not in the prompt; the current state is.
+    assert!(
+        !has_segment(&out, CORE),
+        "the card must not auto-enter dialogue"
+    );
+    assert!(has_segment(&out, STATE));
 }
 
 #[test]
@@ -101,10 +120,10 @@ fn omit_expired_drops_cold_start_without_diagnostics() {
 
     let out = prep(&kernel, &ch, &card).expect("render ok");
 
-    // Normal business omission: no cold-start node, no diagnostics, core stays.
+    // Normal business omission: no cold-start node, no diagnostics, state stays.
     assert!(out.diagnostics.is_empty());
     assert!(!has_segment(&out, COLD_START));
-    assert!(has_segment(&out, CORE));
+    assert!(has_segment(&out, STATE));
 }
 
 #[test]
@@ -123,7 +142,7 @@ fn unresolved_missing_runtime_fact_degrades_softly() {
     assert_eq!(out.diagnostics.len(), 0);
     // Include: cold start is present (Manual-compatible behavior).
     assert!(has_segment(&out, COLD_START));
-    assert!(has_segment(&out, CORE));
+    assert!(has_segment(&out, STATE));
 }
 
 #[test]
@@ -144,11 +163,96 @@ fn frozen_mode_versus_drifted_card_is_soft_invalid_configuration() {
     assert_eq!(d.subject, DiagnosticSubject::ColdStart);
     assert_eq!(d.reason, UnresolvedReason::InvalidConfiguration);
     assert!(!has_segment(&out, COLD_START));
-    assert!(has_segment(&out, CORE));
+    assert!(has_segment(&out, STATE));
 
     // The frozen binding is untouched.
     assert_eq!(kernel.completed_turns(&ch).unwrap(), 0);
     assert_eq!(kernel.phase(), SessionPhase::Active);
+}
+
+// ---------------------------------------------------------------------------
+// Debt-2 phase 4: the card and the state are two regions, and only one of
+// them is in the prompt.
+// ---------------------------------------------------------------------------
+
+/// The core regression of this slice: a character's long-term model is not
+/// handed to the model on every turn. It is the character's to read, and it
+/// reads it through `get_own_card` — a tool that is meaningless if the answer
+/// was already in the prompt.
+#[test]
+fn the_character_card_never_auto_enters_the_dialogue_prompt() {
+    let ch = cid("char_00000001");
+    let (kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    let card = parse_card(CARD_ENABLED);
+
+    let out = prep(&kernel, &ch, &card).expect("render ok");
+
+    assert!(
+        !has_segment(&out, CORE),
+        "the card must reach the model only through get_own_card"
+    );
+    for segment in &out.rendered.segments {
+        assert!(
+            !segment.text.contains("Marlowe"),
+            "card text leaked into segment `{}`: {}",
+            segment.label,
+            segment.text
+        );
+    }
+}
+
+/// The state is the real projection, read from the kernel — so a health change
+/// shows up in the next prompt without the card changing at all.
+#[test]
+fn the_rendered_state_follows_the_kernel() {
+    let ch = cid("char_00000001");
+    let (mut kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    let card = parse_card(CARD_ENABLED);
+
+    let before = segment(&prep(&kernel, &ch, &card).expect("render"), STATE)
+        .expect("state region")
+        .to_owned();
+    assert!(before.contains("正常"), "{before}");
+
+    kernel
+        .set_health(&ch, dio_core::session::position::HealthStatus::Injured)
+        .expect("settle");
+    let after = segment(&prep(&kernel, &ch, &card).expect("render"), STATE)
+        .expect("state region")
+        .to_owned();
+    assert!(after.contains("受伤"), "{after}");
+    assert_ne!(
+        before, after,
+        "a state change must be visible in the next prompt"
+    );
+    // The state region owns the health line. The card region does not exist
+    // here at all, and `core_summary` — the only thing that would put health in
+    // the card — no longer takes a health argument to splice in.
+    assert!(after.contains("Health: 受伤"), "{after}");
+    assert!(
+        !after.contains("Identity:"),
+        "the state region must not restate the long-term model: {after}"
+    );
+}
+
+/// The card is unchanged by any of it: the state region and the card are
+/// composed side by side, and neither is derived from the other.
+#[test]
+fn rendering_the_state_does_not_alter_the_card() {
+    let ch = cid("char_00000001");
+    let (mut kernel, _ids) = new_active(&ch, LifecycleMode::AfterTurns(5));
+    let card = parse_card(CARD_ENABLED);
+    let core_before = dio_core::projection::core_summary(&card.core, 2);
+
+    kernel
+        .set_health(&ch, dio_core::session::position::HealthStatus::Unconscious)
+        .expect("settle");
+    let _ = prep(&kernel, &ch, &card).expect("render");
+
+    assert_eq!(
+        dio_core::projection::core_summary(&card.core, 2),
+        core_before
+    );
 }
 
 // ---------------------------------------------------------------------------

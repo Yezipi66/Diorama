@@ -5,7 +5,7 @@
 //! - filter_witness_view (perspective filtering based on position)
 //! - CharacterBinding (position/health/relation_depth/interaction_count)
 //! - visibility_depth 3-tier filtering (core_summary + project_character_with_depth)
-//! - relation_depth → visibility_depth mapping
+//! - the reply tally is NOT emotional depth (debt-2 phase 5)
 //! - MultiCharDirector (round-robin, @-mention, interaction limiter, decay functions)
 //! - parse_mentions (@-mention extraction)
 //! - DirectorState (round-robin, interaction threshold)
@@ -19,9 +19,7 @@ use dio_core::projection::{
 };
 use dio_core::session::binding::CharacterBinding;
 use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
-use dio_core::session::{
-    relation_depth_to_visibility_depth, CharacterId, LifecycleMode, SequentialIds, SessionKernel,
-};
+use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionKernel};
 
 // =============================================================================
 // PART 1: CharacterPosition 4-tier hierarchy
@@ -193,6 +191,8 @@ fn test_core() -> CharacterCore {
             "village herbalist".to_string(),
             "mentor to apprentice".to_string(),
         ],
+        long_term_goals: vec!["keep the village healthy".to_string()],
+        gender: dio_core::character_card::Gender::Unspecified,
     }
 }
 
@@ -240,6 +240,8 @@ fn visibility_depth_empty_fields_skipped() {
         core_personality: Vec::new(),
         core_principles: Vec::new(),
         role_anchors: Vec::new(),
+        long_term_goals: Vec::new(),
+        gender: dio_core::character_card::Gender::Unspecified,
     };
     let summary = core_summary(&core, 2);
     assert!(!summary.contains("Personality:"));
@@ -270,12 +272,54 @@ fn test_card() -> CharacterCard {
     }
 }
 
+/// debt-2 phase 5 removed `relation_depth_to_visibility_depth`, and with it
+/// the rule it encoded: reply count 0 = stranger (name only), 1 = acquaintance
+/// (+ personality), 2+ = close (principles too). That mapping made a tally
+/// stand in for a relationship, so a character could unlock somebody's
+/// principles just by talking to them enough.
+///
+/// What replaces it is not a higher number but a different question: *who is
+/// reading*. A character reads its own card at full depth because it is the
+/// owner; nobody reads another's card at all, at any depth. The depth
+/// parameter survives on `project_character_with_depth` for entitled readers,
+/// but no counter feeds it.
 #[test]
-fn relation_depth_to_visibility_depth_mapping() {
-    assert_eq!(relation_depth_to_visibility_depth(0), 0); // Stranger
-    assert_eq!(relation_depth_to_visibility_depth(1), 1); // Acquaintance
-    assert_eq!(relation_depth_to_visibility_depth(2), 2); // Close
-    assert_eq!(relation_depth_to_visibility_depth(5), 2); // Very close
+fn reply_count_no_longer_maps_to_card_visibility() {
+    let mut k = SessionKernel::new("s", &mut SequentialIds::new());
+    k.start().expect("start");
+    let c = cid("char_00000001");
+    k.bind_character(
+        c.clone(),
+        LifecycleMode::Manual,
+        CharacterPosition::new("r", "z", "s"),
+    )
+    .expect("bind");
+
+    // Forty replies from a stranger. The tally climbs...
+    for _ in 0..40 {
+        k.record_interaction_for(&c).expect("tally");
+    }
+    assert_eq!(k.reply_tally(&c).expect("tally"), 40);
+    // ...and the character still holds no relationship it did not express.
+    let state = k.character_state(&c).expect("state");
+    assert!(
+        state.relationships.is_empty(),
+        "reply count must not synthesize a relationship"
+    );
+}
+
+/// The card-in projection always fills `character_core`; the state-only one
+/// (`project_character_state_only`) never does. Every test in this file is
+/// about visibility depth of a *projected card*, so the unwrap is stated once
+/// here rather than repeated.
+fn core_summary_of(output: &dio_core::projection::ProjectionOutput) -> &str {
+    &output
+        .scope
+        .character_core
+        .as_ref()
+        .expect("card-in projection fills character_core")
+        .node
+        .summary
 }
 
 #[test]
@@ -285,7 +329,7 @@ fn project_character_with_depth_respects_visibility() {
 
     // depth 0: only name, species, identity
     let output = project_character_with_depth(&card, &runtime, 0);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Name: 药师"));
     assert!(summary.contains("Species: human"));
     assert!(!summary.contains("Personality:"));
@@ -294,29 +338,52 @@ fn project_character_with_depth_respects_visibility() {
 
     // depth 1: + personality
     let output = project_character_with_depth(&card, &runtime, 1);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Personality: gentle, observant, secretive"));
     assert!(!summary.contains("Principles:"));
 
     // depth 2: full disclosure
     let output = project_character_with_depth(&card, &runtime, 2);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Principles:"));
     assert!(summary.contains("Role anchors:"));
 }
 
+/// Health is a current fact, so it belongs to the state, not the card — at
+/// every visibility depth, including the one that reveals everything.
 #[test]
-fn relation_depth_produces_different_projections() {
+fn health_never_appears_in_a_projected_core_summary() {
+    let card = test_card();
+    let runtime = ColdStartRuntime::AfterTurns(0);
+    for depth in 0..=2 {
+        let output = project_character_with_depth(&card, &runtime, depth);
+        let summary = core_summary_of(&output);
+        assert!(
+            !summary.contains("Health"),
+            "depth {depth} leaked a current fact into the card: {summary}"
+        );
+    }
+}
+
+#[test]
+fn projection_depth_is_a_projection_parameter_not_a_reply_count() {
+    // debt-2 phase 5: `relation_depth_to_visibility_depth` is deleted. The
+    // `visibility_depth` parameter of `project_character_with_depth` remains —
+    // it is still a legitimate knob for whoever *does* hold the authority to
+    // show a card (today: `get_own_card`, always at depth 2) — but nothing
+    // derives it from a reply count any more. Ten replies no longer unlock a
+    // stranger's personality, so depth is chosen by a reader's entitlement, not
+    // by how much a character has talked.
     let card = test_card();
     let runtime = ColdStartRuntime::AfterTurns(0);
 
-    let output_stranger = project_character_with_depth(&card, &runtime, 0);
-    let output_friend = project_character_with_depth(&card, &runtime, 2);
+    let shallow = project_character_with_depth(&card, &runtime, 0);
+    let full = project_character_with_depth(&card, &runtime, 2);
 
     assert_ne!(
-        output_stranger.scope.character_core.node.summary,
-        output_friend.scope.character_core.node.summary,
-        "relation_depth should produce different visibility"
+        core_summary_of(&shallow),
+        core_summary_of(&full),
+        "an entitled reader still gets a different projection"
     );
 }
 
@@ -326,7 +393,7 @@ fn project_character_default_is_depth_2() {
     let card = test_card();
     let runtime = ColdStartRuntime::AfterTurns(0);
     let output = project_character(&card, &runtime);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(summary.contains("Principles:"));
     assert!(summary.contains("Role anchors:"));
 }
@@ -450,31 +517,31 @@ fn multi_char_director_user_input_resets_counter() {
 #[test]
 fn multi_char_director_decay_functions() {
     let g = DecayFunction::Geometric;
-    assert!((g.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((g.evaluate(1) - 0.7).abs() < 0.01);
-    assert!((g.evaluate(2) - 0.49).abs() < 0.01);
+    assert!((g.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((g.evaluate(1, 0.7) - 0.7).abs() < 0.01);
+    assert!((g.evaluate(2, 0.7) - 0.49).abs() < 0.01);
 
     let pg = DecayFunction::PowerLawGentle;
-    assert!((pg.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((pg.evaluate(1) - 0.707).abs() < 0.01);
+    assert!((pg.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((pg.evaluate(1, 0.7) - 0.707).abs() < 0.01);
 
     let ps = DecayFunction::PowerLawSteep;
-    assert!((ps.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((ps.evaluate(1) - 0.5).abs() < 0.01);
+    assert!((ps.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((ps.evaluate(1, 0.7) - 0.5).abs() < 0.01);
 
     let sig = DecayFunction::Sigmoid;
-    assert!((sig.evaluate(0) - 0.953).abs() < 0.01);
-    assert!((sig.evaluate(3) - 0.5).abs() < 0.01);
+    assert!((sig.evaluate(0, 0.7) - 0.953).abs() < 0.01);
+    assert!((sig.evaluate(3, 0.7) - 0.5).abs() < 0.01);
 
     let lin = DecayFunction::Linear;
-    assert!((lin.evaluate(0) - 1.0).abs() < 0.01);
-    assert!((lin.evaluate(1) - 0.85).abs() < 0.01);
-    assert!((lin.evaluate(7) - 0.0).abs() < 0.01);
+    assert!((lin.evaluate(0, 0.7) - 1.0).abs() < 0.01);
+    assert!((lin.evaluate(1, 0.7) - 0.85).abs() < 0.01);
+    assert!((lin.evaluate(7, 0.7) - 0.0).abs() < 0.01);
 
     let step = DecayFunction::Step;
-    assert!((step.evaluate_with_threshold(0, 4) - 1.0).abs() < 0.01);
-    assert!((step.evaluate_with_threshold(3, 4) - 1.0).abs() < 0.01);
-    assert!((step.evaluate_with_threshold(4, 4) - 0.0).abs() < 0.01);
+    assert!((step.evaluate_with_threshold(0, 4, 0.7) - 1.0).abs() < 0.01);
+    assert!((step.evaluate_with_threshold(3, 4, 0.7) - 1.0).abs() < 0.01);
+    assert!((step.evaluate_with_threshold(4, 4, 0.7) - 0.0).abs() < 0.01);
 }
 
 #[test]
@@ -746,7 +813,7 @@ fn e2e_summary_all_components() {
     let card = test_card();
     let runtime = ColdStartRuntime::AfterTurns(0);
     let output = project_character_with_depth(&card, &runtime, 0);
-    let summary = &output.scope.character_core.node.summary;
+    let summary = core_summary_of(&output);
     assert!(!summary.contains("Principles:"));
     assert!(!summary.contains("Role anchors:"));
 
@@ -871,7 +938,7 @@ fn session_kernel_character_positions_returns_all() {
 
 #[test]
 fn heal_director_sync_removes_non_communicative() {
-    // Bug 1 fix: /heal 死亡 → director 移出该角色
+    // Bug 1 fix: /heal death → director removes that character
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new("test", &mut ids);
     kernel.start().unwrap();
@@ -923,7 +990,7 @@ fn heal_director_sync_removes_non_communicative() {
 
 #[test]
 fn heal_director_sync_adds_back_communicative() {
-    // Bug 1 fix: /heal 正常 → director 加回该角色
+    // Bug 1 fix: /heal normal → director adds that character back
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new("test", &mut ids);
     kernel.start().unwrap();
