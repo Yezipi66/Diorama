@@ -3009,6 +3009,11 @@ where
             // permanent fact about something the user never saw.
             let mut deferred_self_memory: Option<crate::chat_tools::SelfMemoryWrite> = None;
 
+            // Tool call metadata accumulated across all iterations of this
+            // reply, persisted with the character turn so the front-end
+            // can show what tools were called.
+            let mut tool_calls_meta: Vec<ToolCallMeta> = Vec::new();
+
             let reply = {
                 let mut iterations = 0usize;
                 let mut tool_segments: Vec<dio_core::render::RenderedSegment> = Vec::new();
@@ -3032,7 +3037,6 @@ where
                 // Tool call metadata accumulated across all iterations of this
                 // reply, persisted with the character turn so the front-end
                 // can show what tools were called.
-                let mut tool_calls_meta: Vec<ToolCallMeta> = Vec::new();
 
                 loop {
                     let rendered = if tools_section.is_some() {

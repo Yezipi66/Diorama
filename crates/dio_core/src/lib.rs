@@ -190,8 +190,8 @@ pub use session::{
     SessionPhase, SessionResult, SessionSnapshot,
 };
 pub use transcript::{
-    InMemoryTranscript, NewTurn, TranscriptError, TranscriptResult, TranscriptStore, TurnError,
-    TurnId, TurnRecord,
+    InMemoryTranscript, NewTurn, ToolCallMeta, TranscriptError, TranscriptResult, TranscriptStore,
+    TurnError, TurnId, TurnRecord,
 };
 pub use turn_render::{cold_start_runtime, render_binding, B5bError, TurnInputs, TurnRender};
 pub use window::{older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory};

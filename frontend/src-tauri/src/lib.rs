@@ -957,6 +957,26 @@ fn get_divergence_counts(
         .collect())
 }
 
+/// Read the tool calls recorded for one turn.
+///
+/// The front-end calls this after a reply lands to show which tools were
+/// called, with what arguments and what result came back. Returns an empty
+/// vector for turns that made no tool calls (user turns, plain replies).
+#[tauri::command]
+fn get_last_tool_calls(
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
+) -> Result<Vec<dio_core::transcript::ToolCallMeta>, String> {
+    use dio_core::transcript::TranscriptStore;
+
+    let repo = store_for(&state)?;
+    let id = dio_core::transcript::TurnId::new(turn_id);
+    let turn = repo
+        .turn(&id)
+        .map_err(|e| format!("Failed to read turn: {}", e))?;
+    Ok(turn.tool_calls)
+}
+
 /// ⭐ When long-term evaluation last fired, per character and field.
 ///
 /// From the job queue, not the counter table. A trigger *clears* the counter it
@@ -1816,6 +1836,7 @@ pub fn run() {
             read_card_image,
             add_character_to_session,
             get_divergence_counts,
+            get_last_tool_calls,
             get_long_term_triggers,
             get_card_history,
             compare_card_versions,
