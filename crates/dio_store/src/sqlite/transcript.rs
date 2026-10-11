@@ -13,14 +13,15 @@
 use dio_core::memory::{GameTime, SourceType};
 use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
 use dio_core::transcript::{
-    NewTurn, TranscriptError, TranscriptResult, TranscriptStore, TurnId, TurnRecord,
+    NewTurn, ToolCallMeta, TranscriptError, TranscriptResult, TranscriptStore, TurnId,
+    TurnRecord,
 };
 use rusqlite::OptionalExtension;
 use rusqlite::{params, Row, TransactionBehavior};
 
 use super::{ids, SqliteCharacterMemoryRepository};
 
-const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by";
+const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, tool_calls";
 
 fn bk<E: std::fmt::Display>(e: E) -> TranscriptError {
     TranscriptError::Backend(e.to_string())
@@ -39,6 +40,7 @@ struct TurnRaw {
     seq: i64,
     created_at: String,
     superseded_by: String,
+    tool_calls: String,
 }
 
 fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
@@ -52,6 +54,7 @@ fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
         seq: row.get("seq")?,
         created_at: row.get("created_at")?,
         superseded_by: row.get("superseded_by")?,
+        tool_calls: row.get("tool_calls")?,
     })
 }
 
@@ -67,6 +70,12 @@ fn build_turn(raw: TurnRaw) -> TranscriptResult<TurnRecord> {
     }
     let created_at = GameTime::from_storage(&raw.created_at)
         .map_err(|e| bk(format!("invalid turns.created_at column: {e}")))?;
+    let tool_calls: Vec<ToolCallMeta> = if raw.tool_calls.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&raw.tool_calls)
+            .map_err(|e| bk(format!("invalid turns.tool_calls column: {e}")))?
+    };
     Ok(TurnRecord {
         id: TurnId::new(raw.id),
         session: SessionId::new(raw.session),
@@ -81,6 +90,7 @@ fn build_turn(raw: TurnRaw) -> TranscriptResult<TurnRecord> {
         seq: raw.seq as u64,
         created_at,
         superseded_by: raw.superseded_by,
+        tool_calls,
     })
 }
 
@@ -175,9 +185,11 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         // `seq` is the counter value the id was spelled from, not a second
         // counter, so append order and id order can never disagree.
         let (id, seq) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        let tool_calls_json = serde_json::to_string(&turn.tool_calls)
+            .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
         tx.execute(
-            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id.as_str(),
                 turn.session.as_str(),
@@ -190,6 +202,7 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
                     .unwrap_or_default(),
                 seq,
                 GameTime::to_storage(turn.created_at.as_ref()),
+                tool_calls_json,
             ],
         )
         .map_err(bk)?;
