@@ -38,6 +38,7 @@ dio_core = { path = "../../crates/dio_core" }
 dio_lorebook = { path = "../../crates/dio_lorebook" }
 dio_bg_queue = { path = "../../crates/dio_bg_queue" }
 dio_retrieval = { path = "../../crates/dio_retrieval" }
+tauri-plugin-dialog = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

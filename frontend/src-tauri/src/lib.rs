@@ -1470,6 +1470,62 @@ fn character_name(cards_dir: &str, character_id: &str) -> Option<String> {
     value.get("core")?.get("name")?.as_str().map(str::to_owned)
 }
 
+// --- File Dialog Commands ---
+
+/// Open a save-file dialog and return the chosen path, or `None` if cancelled.
+///
+/// The dialog is constrained to `.char` files, so a user who opens the save
+/// dialog is not offered every file type on the system and does not have to
+/// remember which extension the importer expects.
+#[tauri::command]
+async fn save_file_dialog(
+    app: tauri::AppHandle,
+) -> Option<String> {
+    use std::sync::mpsc;
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+
+    tauri::async_runtime::block_on(async move {
+        app.dialog()
+            .file()
+            .add_filter("Character Package", &["char"])
+            .save_file(move |path| {
+                let _ = tx.lock().unwrap().send(path);
+            });
+    });
+
+    rx.recv().ok().flatten().map(|p| p.to_string())
+}
+
+/// Open an open-file dialog and return the chosen path, or `None` if cancelled.
+///
+/// The dialog is constrained to `.char` files, so a user who opens the picker
+/// is not offered every file type and cannot accidentally pick a file the
+/// importer would refuse.
+#[tauri::command]
+async fn open_file_dialog(
+    app: tauri::AppHandle,
+) -> Option<String> {
+    use std::sync::mpsc;
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+
+    tauri::async_runtime::block_on(async move {
+        app.dialog()
+            .file()
+            .add_filter("Character Package", &["char"])
+            .pick_file(move |path| {
+                let _ = tx.lock().unwrap().send(path);
+            });
+    });
+
+    rx.recv().ok().flatten().map(|p| p.to_string())
+}
+
 // --- Map Approval Commands ---
 
 /// ⭐ feat/worldview: a character's own reading of the world's rules.
@@ -1935,6 +1991,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(state)
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             start_chat,
             send_message,
@@ -1966,6 +2023,8 @@ pub fn run() {
             edit_card_field,
             export_character_char,
             import_character_char,
+            save_file_dialog,
+            open_file_dialog,
             get_recent_outcomes,
             get_retrieval_attribution,
             list_sessions,
