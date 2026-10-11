@@ -452,26 +452,14 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 - TypeScript 编译：pass
 - 修复：onImportSuccess 空回调 → 立即刷新角色列表
 
-#### 任务 4.2：会话切换器（2 天）
+#### 任务 4.2：会话切换器（2 天）✅
 
-**步骤：**
-
-1. **新增 `list_sessions` UI**（Phase 0 已实现 command）
-
-2. **创建 `components/SessionSwitcher.tsx`**：
-   - 列出所有会话
-   - 点击切换
-   - 显示当前会话
-
-3. **修改 `resolve_session` 语义**：
-   - 从"最近故事"改为显式列表
-   - 空故事在列表中可见但标记为"空"
-
-4. **处理幽灵会话问题**：
-   - 空会话在 `turns` 表中不可见
-   - 切换时检查是否有 turns，无则提示"空会话，发送消息后激活"
-
-**验收：** 用户能列出/切换会话，不制造幽灵会话。
+**状态：** ✅ 已完成（2026-10-12）
+- 5 个原子化提交（含 1 个修复）
+- 测试：48 passed（vitest）
+- TypeScript 编译：pass
+- 修复：重复调用 list_sessions → 通过 props 传递 sessions 数据
+- 已知限制：handleSwitchSession 不加载目标会话历史消息（需要后端 switch_session command，后续处理）
 
 #### 任务 4.3：记忆浏览/编辑 UI（2 天）
 
