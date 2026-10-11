@@ -7,7 +7,7 @@ import { useRetrievalAttribution } from "./hooks/useRetrievalAttribution";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import type { ToolCallEvent } from "./types/TauriEvents";
 import { ToolCallPanel } from "./components/ToolCallPanel";
-import { SessionSwitcher } from "./components/SessionSwitcher";
+import { SessionSwitcher, type SessionSummary } from "./components/SessionSwitcher";
 import { RightSidebar } from "./components/RightSidebar";
 
 // --- Types ---
@@ -484,12 +484,13 @@ function MessageBubble({ message, characters }: { message: Message; characters: 
   );
 }
 
-function ChatArea({ messages, input, onInputChange, onSend, characters }: {
+function ChatArea({ messages, input, onInputChange, onSend, characters, notice }: {
   messages: Message[];
   input: string;
   onInputChange: (v: string) => void;
   onSend: () => void;
   characters: Character[];
+  notice?: string | null;
 }) {
   const [mentionQuery, setMentionQuery] = useState("");
   const [mentionStartIndex, setMentionStartIndex] = useState(-1);
@@ -600,6 +601,11 @@ function ChatArea({ messages, input, onInputChange, onSend, characters }: {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="flex-1 overflow-y-auto px-4 py-2">
+        {messages.length === 0 && notice && (
+          <div className="py-2 text-center">
+            <span className="text-xs text-[var(--fg-muted)] italic">{notice}</span>
+          </div>
+        )}
         {messages.map((m) => (
           <MessageBubble key={m.id} message={m} characters={characters} />
         ))}
@@ -1034,7 +1040,16 @@ export default function App() {
   const routeCharacterId = useCharacterRoute();
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [worldLocation, setWorldLocation] = useState<WorldLocation | null>(null);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [emptySessionNotice, setEmptySessionNotice] = useState<string | null>(null);
   const consumedCount = useRef(0);
+
+  // Load session list on mount
+  useEffect(() => {
+    invoke<SessionSummary[]>("list_sessions")
+      .then((result) => setSessions(result))
+      .catch(() => {});
+  }, []);
 
   const fetchCharacters = useCallback(async () => {
     try {
@@ -1195,6 +1210,12 @@ export default function App() {
     setSessionName(sessionId);
     setMessages([]);
     consumedCount.current = 0;
+    const target = sessions.find((s) => s.session_id === sessionId);
+    if (target && target.turn_count === 0) {
+      setEmptySessionNotice("空会话，发送消息后激活");
+    } else {
+      setEmptySessionNotice(null);
+    }
   };
 
   return (
@@ -1220,6 +1241,7 @@ export default function App() {
           onInputChange={setInput}
           onSend={handleSend}
           characters={characters}
+          notice={emptySessionNotice}
         />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>

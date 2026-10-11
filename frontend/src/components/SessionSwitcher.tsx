@@ -59,7 +59,7 @@ export function SessionSwitcher({ currentSessionId, onSwitchSession }: SessionSw
     );
   }
 
-  if (sessions.length === 0) {
+  if (sessions.length <= 1) {
     return null;
   }
 
