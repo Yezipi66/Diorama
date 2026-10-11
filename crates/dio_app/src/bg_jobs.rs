@@ -185,6 +185,77 @@ pub struct BgJobOutcomeDto {
     pub error_redacted: Option<String>,
 }
 
+impl From<BgJobOutcome> for BgJobOutcomeDto {
+    fn from(outcome: BgJobOutcome) -> Self {
+        match outcome {
+            BgJobOutcome::WriteDone { job_id, .. } => Self {
+                job_id,
+                kind: "write_done".into(),
+                status: "done".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: None,
+            },
+            BgJobOutcome::WriteTrouble { job_id, .. } => Self {
+                job_id,
+                kind: "write_trouble".into(),
+                status: "trouble".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: Some("write_trouble".into()),
+            },
+            BgJobOutcome::StateEvaluated { job_id, .. } => Self {
+                job_id,
+                kind: "state_evaluated".into(),
+                status: "done".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: None,
+            },
+            BgJobOutcome::StateTrouble { job_id, .. } => Self {
+                job_id,
+                kind: "state_trouble".into(),
+                status: "trouble".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: Some("state_trouble".into()),
+            },
+            BgJobOutcome::LongTermEvaluated { job_id, .. } => Self {
+                job_id,
+                kind: "long_term_evaluated".into(),
+                status: "done".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: None,
+            },
+            BgJobOutcome::LongTermTrouble { job_id, .. } => Self {
+                job_id,
+                kind: "long_term_trouble".into(),
+                status: "trouble".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: Some("long_term_trouble".into()),
+            },
+            BgJobOutcome::RoleWorldSettled { job_id, .. } => Self {
+                job_id,
+                kind: "role_world_settled".into(),
+                status: "done".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: None,
+            },
+            BgJobOutcome::RoleWorldTrouble { job_id, .. } => Self {
+                job_id,
+                kind: "role_world_trouble".into(),
+                status: "trouble".into(),
+                retry_count: 0,
+                next_retry_at: None,
+                error_redacted: Some("role_world_trouble".into()),
+            },
+        }
+    }
+}
+
 /// The in-process queue consumer. Drop it to stop both lane threads
 /// (in-flight jobs finish first; anything left `running` is recovered by the
 /// next `Queue::open`).
