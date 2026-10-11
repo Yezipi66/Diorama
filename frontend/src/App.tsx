@@ -4,6 +4,7 @@ import "./index.css";
 import { CharacterCardPage } from "./character/CharacterCardPage";
 import { WorldPage } from "./character/WorldPage";
 import { CardVersionView, DivergenceCount } from "./character/types";
+import { useRetrievalAttribution } from "./hooks/useRetrievalAttribution";
 
 // --- Types ---
 
@@ -478,6 +479,8 @@ function withCharacterLinks(text: string, characters: Character[]): React.ReactN
 }
 
 function MessageBubble({ message, characters }: { message: Message; characters: Character[] }) {
+  const { attributions, loading, error } = useRetrievalAttribution(message.turn_id);
+
   if (message.role === "system") {
     return (
       <div className="py-1 text-center">
@@ -501,6 +504,21 @@ function MessageBubble({ message, characters }: { message: Message; characters: 
           <div className="message-role text-[var(--accent)]">{message.characterName}</div>
         )}
         <div className="message-text">{withCharacterLinks(message.text, characters)}</div>
+        {message.turn_id && (
+          <CollapsibleSection title="检索来源" defaultOpen={false}>
+            {loading && <div className="text-xs text-[var(--fg-muted)]">加载中...</div>}
+            {error && <div className="text-xs text-yellow-500">BackendUnavailable</div>}
+            {!loading && !error && attributions.map((attr, i) => (
+              <div key={i} className="text-xs text-[var(--fg-muted)] border-t border-[var(--border)] mt-1 pt-1">
+                <p className="break-words">{attr.content_preview}</p>
+                <p>lexical: {attr.inter}/{attr.q_total}</p>
+                {attr.similarity !== null && <p>semantic: {attr.similarity}</p>}
+                <p>authority_gate: {attr.was_filtered ? 'filtered' : 'pass'}</p>
+                {attr.filter_reason && <p>reason: {attr.filter_reason}</p>}
+              </div>
+            ))}
+          </CollapsibleSection>
+        )}
       </div>
     </div>
   );

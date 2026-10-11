@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/tauri';
+import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useState } from 'react';
 import type { RetrievalAttributionDto } from '../types/RetrievalAttributionDto';
 
