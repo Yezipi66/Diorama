@@ -984,6 +984,45 @@ fn get_last_tool_calls(
 /// never-observed field both look like; the queue row is the only durable record
 /// that a trigger happened at all, and its `status` is the only honest answer to
 /// "and did it land?".
+/// ⭐ Queue statistics for the frontend status bar.
+///
+/// Reads the same `background_jobs.db` the runtime's lanes consume, so the
+/// numbers shown are the numbers the queue is actually working with — not a
+/// second tally computed from a different source.
+#[tauri::command]
+fn get_queue_stats(state: tauri::State<'_, AppState>) -> Result<dio_app::bg_jobs::QueueStats, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        return Ok(dio_app::bg_jobs::QueueStats {
+            pending: 0,
+            running: 0,
+            failed: 0,
+            done: 0,
+        });
+    }
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))?;
+    queue
+        .stats()
+        .map_err(|e| format!("Failed to read queue stats: {e}"))
+}
+
 #[tauri::command]
 fn get_long_term_triggers(
     state: tauri::State<'_, AppState>,
@@ -1837,6 +1876,7 @@ pub fn run() {
             add_character_to_session,
             get_divergence_counts,
             get_last_tool_calls,
+            get_queue_stats,
             get_long_term_triggers,
             get_card_history,
             compare_card_versions,
