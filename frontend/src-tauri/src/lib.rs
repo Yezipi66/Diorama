@@ -1018,9 +1018,15 @@ fn get_queue_stats(state: tauri::State<'_, AppState>) -> Result<dio_app::bg_jobs
         ..Default::default()
     })
     .map_err(|e| format!("Failed to open the job queue: {e}"))?;
-    queue
+    let stats = queue
         .stats()
-        .map_err(|e| format!("Failed to read queue stats: {e}"))
+        .map_err(|e| format!("Failed to read queue stats: {e}"))?;
+    Ok(dio_app::bg_jobs::QueueStats {
+        pending: stats.pending,
+        running: stats.running,
+        failed: stats.failed,
+        done: stats.done,
+    })
 }
 
 /// ⭐ Recent background job outcomes, newest first.
@@ -1868,6 +1874,14 @@ fn add_character_to_session(
     }
 }
 
+#[tauri::command]
+async fn get_retrieval_attribution(
+    _turn_id: String,
+) -> Result<Vec<dio_retrieval::attribution::RetrievalAttributionDto>, String> {
+    // TODO: 从存储读取归因数据
+    Ok(vec![])
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
@@ -1938,6 +1952,7 @@ pub fn run() {
             export_character_char,
             import_character_char,
             get_recent_outcomes,
+            get_retrieval_attribution,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
