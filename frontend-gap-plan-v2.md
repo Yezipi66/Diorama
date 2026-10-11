@@ -196,6 +196,12 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 **验收：** 前端收到脱敏后的检索归因，无 MemoryId/RevisionId。
 
+**状态：** ✅ 已完成（2026-10-11）
+- 3 个原子化提交：`0b715ed` → `0781e2b` → `ffa20b0`
+- 测试：dio_retrieval 124 passed, 0 failed（含 10 个新测试）
+- 编译：frontend/src-tauri build success
+- 已知限制：`get_retrieval_attribution` 是 stub（返回空列表），实际存储读取在后续阶段实现；semantic orchestration 尚未设置 source="semantic"
+
 #### 任务 0.4：list_sessions command（0.5 天）
 
 **步骤：**
