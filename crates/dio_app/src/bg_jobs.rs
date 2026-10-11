@@ -35,6 +35,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use dio_bg_queue::queue::Job;
 use dio_bg_queue::{JobKind, Queue, QueueConfig};
 use dio_core::session::position::HealthStatus;
@@ -158,6 +160,29 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
+}
+
+/// Redacted, frontend-safe representation of a [`BgJobOutcome`].
+///
+/// The chat loop forwards these over the Tauri event bridge. The DTO strips
+/// every field the UI has no business seeing: prompts, endpoints, raw memory
+/// contents, and revision identifiers. `error_redacted` carries only a coarse
+/// enum label ("write_trouble", "state_trouble", …) — never the underlying
+/// error string, which may embed a model endpoint or a prompt fragment.
+#[derive(Debug, Serialize)]
+pub struct BgJobOutcomeDto {
+    /// Persistent queue identity for correlation.
+    pub job_id: String,
+    /// Discriminating label of the source variant ("write_done", "state_evaluated", …).
+    pub kind: String,
+    /// Coarse status: `"done"` or `"trouble"`.
+    pub status: String,
+    /// How many times the queue has retried this job.
+    pub retry_count: u32,
+    /// ISO-8601 timestamp when the next retry is due, if retrying.
+    pub next_retry_at: Option<String>,
+    /// Coarse label describing what went wrong, if `status == "trouble"`.
+    pub error_redacted: Option<String>,
 }
 
 /// The in-process queue consumer. Drop it to stop both lane threads
