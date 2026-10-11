@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTauriEvent } from '../hooks/useTauriEvent';
 import type { BgJobOutcomeEvent, BgJobOutcomeDto } from '../types/TauriEvents';
@@ -12,7 +12,9 @@ interface QueueStatsSnapshot {
     done: number;
 }
 
-function StatusDot({ status }: { status: string }) {
+type JobStatus = 'pending' | 'running' | 'done' | 'trouble';
+
+function StatusDot({ status }: { status: JobStatus }) {
     const color = status === 'done'
         ? 'bg-[var(--success)]'
         : status === 'trouble'
@@ -82,20 +84,24 @@ export function JobQueuePanel() {
     const [stats, setStats] = useState<QueueStatsSnapshot | null>(null);
     const [jobs, setJobs] = useState<BgJobOutcomeDto[]>([]);
 
-    // Fetch initial snapshot
-    const refresh = useCallback(async () => {
-        try {
-            const s = await invoke<QueueStatsSnapshot>('get_queue_stats');
-            setStats(s);
-        } catch {
-            // No active chat session yet — keep previous stats
-        }
-        try {
-            const outcomes = await invoke<BgJobOutcomeDto[]>('get_recent_outcomes', { limit: HISTORY_LIMIT });
-            setJobs(outcomes.slice(0, HISTORY_LIMIT));
-        } catch {
-            // No queue file yet — keep previous jobs
-        }
+    // Fetch initial snapshot (500ms debounce to coalesce rapid Tauri events)
+    const refreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const refresh = useCallback(() => {
+        if (refreshTimeoutRef.current) clearTimeout(refreshTimeoutRef.current);
+        refreshTimeoutRef.current = setTimeout(async () => {
+            try {
+                const s = await invoke<QueueStatsSnapshot>('get_queue_stats');
+                setStats(s);
+            } catch {
+                // No active chat session yet — keep previous stats
+            }
+            try {
+                const outcomes = await invoke<BgJobOutcomeDto[]>('get_recent_outcomes', { limit: HISTORY_LIMIT });
+                setJobs(outcomes.slice(0, HISTORY_LIMIT));
+            } catch {
+                // No queue file yet — keep previous jobs
+            }
+        }, 500);
     }, []);
 
     useEffect(() => {
