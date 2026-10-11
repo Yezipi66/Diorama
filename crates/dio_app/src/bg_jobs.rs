@@ -185,6 +185,15 @@ pub struct BgJobOutcomeDto {
     pub error_redacted: Option<String>,
 }
 
+/// Queue statistics snapshot for the frontend.
+#[derive(Serialize)]
+pub struct QueueStats {
+    pub pending: usize,
+    pub running: usize,
+    pub failed: usize,
+    pub done: usize,
+}
+
 impl From<BgJobOutcome> for BgJobOutcomeDto {
     fn from(outcome: BgJobOutcome) -> Self {
         match outcome {
