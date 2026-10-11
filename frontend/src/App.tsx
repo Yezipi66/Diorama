@@ -5,6 +5,9 @@ import { CharacterCardPage } from "./character/CharacterCardPage";
 import { WorldPage } from "./character/WorldPage";
 import { CardVersionView, DivergenceCount } from "./character/types";
 import { useRetrievalAttribution } from "./hooks/useRetrievalAttribution";
+import { useTauriEvent } from "./hooks/useTauriEvent";
+import type { ToolCallEvent } from "./types/TauriEvents";
+import { ToolCallPanel } from "./components/ToolCallPanel";
 
 // --- Types ---
 
@@ -536,6 +539,11 @@ function ChatArea({ messages, input, onInputChange, onSend, characters }: {
   const [selectedMentionIndex, setSelectedMentionIndex] = useState(0);
   const [showMentionSuggestions, setShowMentionSuggestions] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [hasToolCalls, setHasToolCalls] = useState(false);
+
+  useTauriEvent<ToolCallEvent>('tool-call', () => {
+    setHasToolCalls(true);
+  });
 
   // 处理输入变化，检测 @mention
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -639,6 +647,7 @@ function ChatArea({ messages, input, onInputChange, onSend, characters }: {
           <MessageBubble key={m.id} message={m} characters={characters} />
         ))}
       </div>
+      {hasToolCalls && <ToolCallPanel />}
       <div className="border-t border-[var(--border)] p-3 relative">
         {/* @mention 建议列表 */}
         {showMentionSuggestions && filteredCharacters.length > 0 && (
