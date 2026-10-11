@@ -2,12 +2,50 @@
 
 use dio_core::session::SessionId;
 use dio_core::transcript::TranscriptStore;
+use serde::Serialize;
 
 use crate::AppError;
 use crate::ChatArgs;
 
 /// The prefix for user-facing session ids.
 pub const SESSION_PREFIX: &str = "story_";
+
+/// A concise summary of one story, for the frontend's session list.
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionSummary {
+    pub session_id: String,
+    pub turn_count: usize,
+    /// The in-world time of the last turn, if one was recorded.
+    pub last_active: Option<String>,
+}
+
+/// Summarize every session that has at least one turn, most recently spoken
+/// first — the same order [`TranscriptStore::sessions`] returns.
+pub fn summarize_sessions<S>(store: &S) -> Result<Vec<SessionSummary>, AppError>
+where
+    S: TranscriptStore + ?Sized,
+{
+    let sessions = store
+        .sessions()
+        .map_err(|e| AppError::Memory(format!("cannot read the transcript: {e}")))?;
+    let mut summaries = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let turns = store
+            .recent_turns(&session, usize::MAX)
+            .map_err(|e| AppError::Memory(format!("cannot read the transcript: {e}")))?;
+        let turn_count = turns.len();
+        let last_active = turns
+            .last()
+            .and_then(|t| t.created_at.as_ref())
+            .map(|t| t.as_str().to_string());
+        summaries.push(SessionSummary {
+            session_id: session.as_str().to_string(),
+            turn_count,
+            last_active,
+        });
+    }
+    Ok(summaries)
+}
 
 /// Which story this run is in, and whether it had to be created.
 #[derive(Debug, Clone, PartialEq, Eq)]
