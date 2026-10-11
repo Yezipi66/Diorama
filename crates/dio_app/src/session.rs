@@ -119,3 +119,88 @@ where
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dio_core::memory::SourceType;
+    use dio_core::session::CharacterId;
+    use dio_core::transcript::turn::NewTurn;
+    use dio_core::transcript::InMemoryTranscript;
+
+    fn user() -> CharacterId {
+        CharacterId::new("user_00000001")
+    }
+
+    fn say(store: &mut InMemoryTranscript, session: &str, body: &str) {
+        let turn = NewTurn::new(
+            SessionId::new(session),
+            user(),
+            SourceType::UserMessage,
+            body,
+        )
+        .unwrap();
+        store.append_turn(turn).unwrap();
+    }
+
+    #[test]
+    fn an_empty_store_yields_no_sessions() {
+        let store = InMemoryTranscript::new();
+        let summaries = summarize_sessions(&store).unwrap();
+        assert!(summaries.is_empty());
+    }
+
+    #[test]
+    fn a_session_with_turns_reports_its_count_and_last_active() {
+        let mut store = InMemoryTranscript::new();
+        say(&mut store, "story_00000001", "一");
+        say(&mut store, "story_00000001", "二");
+        say(&mut store, "story_00000001", "三");
+
+        let summaries = summarize_sessions(&store).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].session_id, "story_00000001");
+        assert_eq!(summaries[0].turn_count, 3);
+        // No created_at was set on these turns, so last_active is None.
+        assert_eq!(summaries[0].last_active, None);
+    }
+
+    #[test]
+    fn multiple_sessions_are_ordered_most_recent_first() {
+        let mut store = InMemoryTranscript::new();
+        say(&mut store, "story_00000001", "older");
+        say(&mut store, "story_00000002", "newer");
+
+        let summaries = summarize_sessions(&store).unwrap();
+        assert_eq!(summaries.len(), 2);
+        // story_00000002 was spoken in last, so it comes first.
+        assert_eq!(summaries[0].session_id, "story_00000002");
+        assert_eq!(summaries[0].turn_count, 1);
+        assert_eq!(summaries[1].session_id, "story_00000001");
+        assert_eq!(summaries[1].turn_count, 1);
+    }
+
+    #[test]
+    fn last_active_reflects_the_most_recent_turn() {
+        use dio_core::memory::GameTime;
+        use dio_core::transcript::turn::NewTurn;
+
+        let mut store = InMemoryTranscript::new();
+        let turn = NewTurn::new(
+            SessionId::new("story_00000001"),
+            user(),
+            SourceType::UserMessage,
+            "with time",
+        )
+        .unwrap()
+        .with_created_at(GameTime::new("2026-01-01T00:00:00Z").unwrap());
+        store.append_turn(turn).unwrap();
+
+        let summaries = summarize_sessions(&store).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(
+            summaries[0].last_active.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+    }
+}
