@@ -10,13 +10,35 @@ import { useEffect, useRef } from 'react';
  */
 export function useTauriEvent<T>(event: string, handler: (payload: T) => void) {
     const handlerRef = useRef(handler);
-    handlerRef.current = handler;
+    const mountedRef = useRef(true);
 
     useEffect(() => {
+        handlerRef.current = handler;
+    }, [handler]);
+
+    useEffect(() => {
+        mountedRef.current = true;
         let unlisten: UnlistenFn | undefined;
-        listen<T>(event, (e) => handlerRef.current(e.payload))
-            .then((fn) => { unlisten = fn; })
-            .catch(() => {});
-        return () => { unlisten?.(); };
+
+        listen<T>(event, (e) => {
+            if (mountedRef.current) {
+                handlerRef.current(e.payload);
+            }
+        })
+            .then((fn) => {
+                if (mountedRef.current) {
+                    unlisten = fn;
+                } else {
+                    fn(); // 立即清理
+                }
+            })
+            .catch((err) => {
+                console.error(`Failed to listen to ${event}:`, err);
+            });
+
+        return () => {
+            mountedRef.current = false;
+            unlisten?.();
+        };
     }, [event]);
 }
