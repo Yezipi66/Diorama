@@ -1224,6 +1224,314 @@ fn apply_long_term(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dio_core::memory::extraction::TurnSeq;
+
+    // ---------------------------------------------------------------------------
+    // BgJobOutcomeDto conversion tests
+    // ---------------------------------------------------------------------------
+
+    const SENSITIVE_MARKER: &str = "SENSITIVE_MARKER_9f3a7c";
+
+    fn write_done_outcome() -> BgJobOutcome {
+        BgJobOutcome::WriteDone {
+            job_id: "job-001".into(),
+            character: CharacterId::new("char_00000001"),
+            result: Extracted::Committed {
+                proposed: 3,
+                promoted: 2,
+                through: TurnSeq::new(42),
+            },
+        }
+    }
+
+    fn write_trouble_outcome() -> BgJobOutcome {
+        BgJobOutcome::WriteTrouble {
+            job_id: "job-002".into(),
+            character: CharacterId::new("char_00000001"),
+            error: format!("endpoint https://{SENSITIVE_MARKER}.internal/v1 failed"),
+        }
+    }
+
+    fn state_evaluated_outcome() -> BgJobOutcome {
+        BgJobOutcome::StateEvaluated {
+            job_id: "job-003".into(),
+            changes: vec![StateChange::SetHealth {
+                character: CharacterId::new("char_00000001"),
+                health: HealthStatus::Injured,
+            }],
+        }
+    }
+
+    fn state_trouble_outcome() -> BgJobOutcome {
+        BgJobOutcome::StateTrouble {
+            job_id: "job-004".into(),
+            error: format!("state LLM prompt leak: {SENSITIVE_MARKER}"),
+        }
+    }
+
+    fn long_term_evaluated_outcome() -> BgJobOutcome {
+        BgJobOutcome::LongTermEvaluated {
+            job_id: "job-005".into(),
+            character: CharacterId::new("char_00000001"),
+            evaluation: Box::new(crate::long_term::LongTermEvaluation {
+                session: SessionId::new("sess-001"),
+                character: CharacterId::new("char_00000001"),
+                divergent_field: "core_personality".into(),
+                observations: 7,
+                threshold: 5,
+                summary: "drift detected".into(),
+                accepted: vec![crate::long_term::AcceptedCandidate {
+                    candidate: crate::long_term::CardChangeCandidate {
+                        character: "char_00000001".into(),
+                        field: format!("personality_{SENSITIVE_MARKER}"),
+                        before: "calm".into(),
+                        after: "anxious".into(),
+                        reason: format!("observed repeatedly: {SENSITIVE_MARKER}"),
+                        source_turn_ids: vec!["turn-1".into(), "turn-2".into()],
+                    },
+                    base_card_version: "v3".into(),
+                }],
+                rejected: vec![crate::long_term::RejectedCandidate {
+                    candidate: crate::long_term::CardChangeCandidate {
+                        character: "char_00000001".into(),
+                        field: "relationship".into(),
+                        before: "neutral".into(),
+                        after: "close".into(),
+                        reason: "relationship field".into(),
+                        source_turn_ids: vec![],
+                    },
+                    reason: crate::long_term::LockedField::RelationshipOwnedElsewhere {
+                        field: "relationship".into(),
+                    },
+                }],
+            }),
+            applied: None,
+        }
+    }
+
+    fn long_term_trouble_outcome() -> BgJobOutcome {
+        BgJobOutcome::LongTermTrouble {
+            job_id: "job-006".into(),
+            character: CharacterId::new("char_00000001"),
+            error: format!("card revision {SENSITIVE_MARKER} unavailable"),
+        }
+    }
+
+    fn role_world_settled_outcome() -> BgJobOutcome {
+        BgJobOutcome::RoleWorldSettled {
+            job_id: "job-007".into(),
+            character: CharacterId::new("char_00000001"),
+            outcome: Box::new(crate::role_world_prompt::RoleWorldOutcome::Stored { version: 5 }),
+        }
+    }
+
+    fn role_world_trouble_outcome() -> BgJobOutcome {
+        BgJobOutcome::RoleWorldTrouble {
+            job_id: "job-008".into(),
+            character: CharacterId::new("char_00000001"),
+            error: format!("role-world prompt: {SENSITIVE_MARKER}"),
+        }
+    }
+
+    #[test]
+    fn write_done_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(write_done_outcome());
+        assert_eq!(dto.job_id, "job-001");
+        assert_eq!(dto.kind, "write_done");
+        assert_eq!(dto.status, "done");
+        assert_eq!(dto.retry_count, 0);
+        assert!(dto.next_retry_at.is_none());
+        assert!(dto.error_redacted.is_none());
+    }
+
+    #[test]
+    fn write_trouble_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(write_trouble_outcome());
+        assert_eq!(dto.job_id, "job-002");
+        assert_eq!(dto.kind, "write_trouble");
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.error_redacted.as_deref(), Some("write_trouble"));
+    }
+
+    #[test]
+    fn state_evaluated_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(state_evaluated_outcome());
+        assert_eq!(dto.job_id, "job-003");
+        assert_eq!(dto.kind, "state_evaluated");
+        assert_eq!(dto.status, "done");
+        assert!(dto.error_redacted.is_none());
+    }
+
+    #[test]
+    fn state_trouble_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(state_trouble_outcome());
+        assert_eq!(dto.job_id, "job-004");
+        assert_eq!(dto.kind, "state_trouble");
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.error_redacted.as_deref(), Some("state_trouble"));
+    }
+
+    #[test]
+    fn long_term_evaluated_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(long_term_evaluated_outcome());
+        assert_eq!(dto.job_id, "job-005");
+        assert_eq!(dto.kind, "long_term_evaluated");
+        assert_eq!(dto.status, "done");
+        assert!(dto.error_redacted.is_none());
+    }
+
+    #[test]
+    fn long_term_trouble_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(long_term_trouble_outcome());
+        assert_eq!(dto.job_id, "job-006");
+        assert_eq!(dto.kind, "long_term_trouble");
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.error_redacted.as_deref(), Some("long_term_trouble"));
+    }
+
+    #[test]
+    fn role_world_settled_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(role_world_settled_outcome());
+        assert_eq!(dto.job_id, "job-007");
+        assert_eq!(dto.kind, "role_world_settled");
+        assert_eq!(dto.status, "done");
+        assert!(dto.error_redacted.is_none());
+    }
+
+    #[test]
+    fn role_world_trouble_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(role_world_trouble_outcome());
+        assert_eq!(dto.job_id, "job-008");
+        assert_eq!(dto.kind, "role_world_trouble");
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.error_redacted.as_deref(), Some("role_world_trouble"));
+    }
+
+    #[test]
+    fn dto_serializes_to_json() {
+        let dto = BgJobOutcomeDto::from(write_done_outcome());
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(json.contains("\"job_id\":\"job-001\""));
+        assert!(json.contains("\"kind\":\"write_done\""));
+        assert!(json.contains("\"status\":\"done\""));
+    }
+
+    #[test]
+    fn dto_is_redacted_no_sensitive_markers() {
+        let outcomes = vec![
+            write_done_outcome(),
+            write_trouble_outcome(),
+            state_evaluated_outcome(),
+            state_trouble_outcome(),
+            long_term_evaluated_outcome(),
+            long_term_trouble_outcome(),
+            role_world_settled_outcome(),
+            role_world_trouble_outcome(),
+        ];
+
+        for outcome in outcomes {
+            let dto = BgJobOutcomeDto::from(outcome);
+            let json = serde_json::to_string(&dto).expect("serializes");
+            assert!(
+                !json.contains(SENSITIVE_MARKER),
+                "DTO leaked sensitive marker: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn dto_does_not_contain_character_ids() {
+        let outcomes = vec![
+            write_done_outcome(),
+            write_trouble_outcome(),
+            long_term_evaluated_outcome(),
+            long_term_trouble_outcome(),
+            role_world_settled_outcome(),
+            role_world_trouble_outcome(),
+        ];
+
+        for outcome in outcomes {
+            let dto = BgJobOutcomeDto::from(outcome);
+            let json = serde_json::to_string(&dto).expect("serializes");
+            assert!(
+                !json.contains("char_00000001"),
+                "DTO leaked character id: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn dto_does_not_contain_revision_ids() {
+        let dto = BgJobOutcomeDto::from(long_term_evaluated_outcome());
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(
+            !json.contains("v3"),
+            "DTO leaked card revision: {json}"
+        );
+    }
+
+    #[test]
+    fn dto_does_not_contain_endpoints() {
+        let dto = BgJobOutcomeDto::from(write_trouble_outcome());
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(
+            !json.contains("https://"),
+            "DTO leaked endpoint URL: {json}"
+        );
+    }
+
+    #[test]
+    fn dto_does_not_contain_prompts() {
+        let dto = BgJobOutcomeDto::from(role_world_trouble_outcome());
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(
+            !json.contains("prompt"),
+            "DTO leaked prompt text: {json}"
+        );
+    }
+
+    #[test]
+    fn dto_does_not_contain_memory_contents() {
+        let dto = BgJobOutcomeDto::from(long_term_evaluated_outcome());
+        let json = serde_json::to_string(&dto).expect("serializes");
+        assert!(
+            !json.contains("anxious"),
+            "DTO leaked memory content: {json}"
+        );
+        assert!(
+            !json.contains("calm"),
+            "DTO leaked memory content: {json}"
+        );
+    }
+
+    #[test]
+    fn dto_does_not_contain_raw_error_strings() {
+        let outcomes = vec![
+            write_trouble_outcome(),
+            state_trouble_outcome(),
+            long_term_trouble_outcome(),
+            role_world_trouble_outcome(),
+        ];
+
+        for outcome in outcomes {
+            let dto = BgJobOutcomeDto::from(outcome);
+            let json = serde_json::to_string(&dto).expect("serializes");
+            if let Some(ref redacted) = dto.error_redacted {
+                assert!(
+                    !redacted.contains(SENSITIVE_MARKER),
+                    "error_redacted leaked sensitive data: {redacted}"
+                );
+            }
+            assert!(
+                !json.contains("endpoint"),
+                "DTO leaked raw error: {json}"
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Existing tests
+    // ---------------------------------------------------------------------------
 
     #[test]
     fn a_broken_runner_drains_nothing() {
