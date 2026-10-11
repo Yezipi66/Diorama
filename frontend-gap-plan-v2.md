@@ -109,6 +109,11 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 **验收：** 工具调用持久化到 SQLite，刷新页面后可查看。
 
+**状态：** ✅ 已完成（2026-10-11）
+- 8 个原子化提交：`dc89003` → `38b1fcf` → `c55ab04` → `12e2af7`
+- 测试：dio_core 583 passed, dio_store 260 passed, parity 15 passed
+- 已知限制：dio_app 是 CLI 子进程，无法直接 emit Tauri event；前端通过 `get_last_tool_calls` 轮询
+
 #### 任务 0.2：BgJobOutcome DTO 脱敏（1 天）
 
 **步骤：**
