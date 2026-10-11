@@ -75,9 +75,41 @@ export function CharacterCardPage({
   // is a counter nobody watches.
   const divergence = useDivergenceCounts(characterId);
 
+  // ⭐ Export/import state: a single in-flight flag and a result line. The
+  // result is shown inline rather than as a toast because a user who has just
+  // exported a character wants to see *where* it went, and a toast that
+  // disappears after three seconds is not an answer to that.
+  const [exporting, setExporting] = useState(false);
+  const [exportResult, setExportResult] = useState<string | null>(null);
+
   const applySkin = (next: CardSkin) => {
     setSkin(next);
     saveSkin(next);
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    setExportResult(null);
+    try {
+      const outPath = await invoke<string | null>("save_file_dialog");
+      if (!outPath) {
+        setExporting(false);
+        return;
+      }
+      const result = await invoke<{
+        character_id: string;
+        message: string;
+        path: string;
+        versions: number;
+        baseline_version: number;
+        name: string;
+      }>("export_character_char", { characterId, outPath });
+      setExportResult(result.message);
+    } catch (e: any) {
+      setExportResult(e?.toString() || "导出失败");
+    } finally {
+      setExporting(false);
+    }
   };
 
   const load = useCallback(async () => {
@@ -176,6 +208,14 @@ export function CharacterCardPage({
                 {showSkin ? "收起皮肤" : "皮肤"}
               </button>
               <button
+                onClick={handleExport}
+                disabled={exporting}
+                className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
+                title="导出为 .char 文件"
+              >
+                {exporting ? "导出中…" : "导出 .char"}
+              </button>
+              <button
                 onClick={onClose}
                 className="text-[var(--fg-muted)] hover:text-[var(--fg)] text-lg transition-colors"
                 title="关闭"
@@ -198,6 +238,11 @@ export function CharacterCardPage({
 
           {loading && <div className="text-[var(--fg-muted)]">加载中…</div>}
           {error && <div className="text-[var(--error)] break-words">{error}</div>}
+          {exportResult && (
+            <div className="mb-3 p-2 border border-[var(--cc-border, var(--border))] rounded text-xs text-[var(--fg-muted)] break-words">
+              {exportResult}
+            </div>
+          )}
 
           {warnings.length > 0 && (
             <div className="mb-3 p-2 border border-[var(--warning, var(--border))] rounded text-xs text-[var(--fg-muted)] space-y-1">
