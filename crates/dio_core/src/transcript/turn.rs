@@ -203,6 +203,15 @@ impl NewTurn {
         self.created_at = Some(created_at);
         self
     }
+
+    /// Attach tool call metadata for a turn.
+    ///
+    /// Captured *before* `strip_tool_lines` removes protocol text from the
+    /// character's speech. Empty for user turns and turns with no tool use.
+    pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCallMeta>) -> Self {
+        self.tool_calls = tool_calls;
+        self
+    }
 }
 
 /// One recorded utterance, immutable once written.

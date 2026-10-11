@@ -372,6 +372,7 @@ mod tests {
             seq,
             created_at: None,
             superseded_by: String::new(),
+            tool_calls: vec![],
         }
     }
 

@@ -123,7 +123,7 @@ use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
-use dio_core::transcript::{NewTurn, TranscriptStore};
+use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore};
 use dio_core::window::{
     older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory,
 };
@@ -3029,6 +3029,10 @@ where
                 // result is a message about something that never happened.
                 let mut wire_calls: Vec<dio_llm::ToolCallRequest> = Vec::new();
                 let mut wire_results: Vec<dio_llm::ToolResultMessage> = Vec::new();
+                // Tool call metadata accumulated across all iterations of this
+                // reply, persisted with the character turn so the front-end
+                // can show what tools were called.
+                let mut tool_calls_meta: Vec<ToolCallMeta> = Vec::new();
 
                 loop {
                     let rendered = if tools_section.is_some() {
@@ -3432,6 +3436,19 @@ where
                         answer!(ok, crate::tool_call::render_tool_result(call, ok, &result));
                     }
 
+                    //  Accumulate tool call metadata for the character turn.
+                    //  This is captured *before* `strip_tool_lines` removes
+                    //  protocol text from the character's speech, so the
+                    //  front-end can show what tools were called.
+                    for (call, (ok, result)) in calls.iter().zip(answered.iter()) {
+                        tool_calls_meta.push(ToolCallMeta {
+                            name: call.name.clone(),
+                            arguments: serde_json::Value::Object(call.args.clone()),
+                            result: result.clone(),
+                            success: *ok,
+                        });
+                    }
+
                     //  Answer every call on the wire, in the order the provider
                     // asked. A provider that gets a result for one call and none
                     // for the next in the same turn either errors out or waits
@@ -3575,7 +3592,8 @@ where
                 SourceType::CharacterMessage,
                 reply.text.as_str(),
             )
-            .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?;
+            .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?
+            .with_tool_calls(tool_calls_meta.clone());
             repo.append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
             //  The reply is on disk — the character has actually spoken.
