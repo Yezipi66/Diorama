@@ -390,9 +390,15 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 
 ---
 
-### Phase 3 — 事件流统一（4 天）
+### Phase 3 — 事件流统一（4 天）✅ 已完成
 
 **目标：** 工具调用 + 后台队列统一走 Tauri `listen`，不轮询。
+
+**状态：** ✅ 已完成（2026-10-12）
+- 8 个原子化提交（含 2 个修复）
+- 测试：25 passed（vitest）
+- TypeScript 编译：pass
+- 修复：race condition、refresh 防抖、status 类型收窄
 
 #### 任务 3.1：Tauri event 基础设施（1 天）✅
 
