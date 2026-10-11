@@ -38,7 +38,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use dio_bg_queue::queue::Job;
-use dio_bg_queue::{JobKind, Queue, QueueConfig};
+use dio_bg_queue::{JobKind, JobStatus, Queue, QueueConfig};
 use dio_core::session::position::HealthStatus;
 use dio_core::session::{CharacterId, SessionId};
 use dio_core::transcript::TranscriptStore;
@@ -261,6 +261,34 @@ impl From<BgJobOutcome> for BgJobOutcomeDto {
                 next_retry_at: None,
                 error_redacted: Some("role_world_trouble".into()),
             },
+        }
+    }
+}
+
+impl From<Job> for BgJobOutcomeDto {
+    fn from(job: Job) -> Self {
+        let done = job.status == JobStatus::Done;
+        let next_retry_at = match (done, job.next_retry_at) {
+            (false, Some(millis)) => chrono::DateTime::from_timestamp_millis(millis)
+                .map(|dt| dt.to_rfc3339()),
+            _ => None,
+        };
+        let error_redacted = if done {
+            None
+        } else {
+            Some(job.status.to_string())
+        };
+        Self {
+            job_id: job.id,
+            kind: job.kind.to_string(),
+            status: if done {
+                "done".into()
+            } else {
+                "trouble".into()
+            },
+            retry_count: job.retry_count,
+            next_retry_at,
+            error_redacted,
         }
     }
 }

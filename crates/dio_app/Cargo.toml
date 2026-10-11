@@ -44,6 +44,9 @@ dio_bg_queue = { path = "../dio_bg_queue" }
 # Card files are JSON on disk; the schema itself lives in `dio_core`.
 serde = { workspace = true }
 serde_json = { workspace = true }
+# `BgJobOutcomeDto` renders a queue job's `next_retry_at` (epoch millis) as an
+# ISO-8601 string for the frontend.
+chrono = { version = "0.4", features = ["serde"] }
 # Optional, and the only dependency in this crate that talks to a device. The
 # surface used is four items (`DefaultEditor::new`, `readline`,
 # `add_history_entry`, and two `ReadlineError` variants) — deliberately small,
