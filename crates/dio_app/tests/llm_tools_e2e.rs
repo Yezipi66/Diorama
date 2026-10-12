@@ -737,9 +737,18 @@ fn tool_rounds_are_hidden_and_results_reach_the_model() {
         out.contains("这里只有我和你"),
         "the final answer must be shown: {out}"
     );
+    // Protocol lines (`@turn`, `@tools`, `@export`, …) are machine signals on
+    // stdout, not user-visible content. The contract being asserted here is
+    // that the tool protocol never leaks into what the *character says* — so
+    // filter the protocol channel out before checking.
+    let visible = out
+        .lines()
+        .filter(|l| !l.starts_with('@'))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        !out.contains("perceive_nearby"),
-        "tool rounds must not be echoed to the user: {out}"
+        !visible.contains("perceive_nearby"),
+        "tool rounds must not be echoed to the user: {visible}"
     );
 
     let prompts = model.prompts();

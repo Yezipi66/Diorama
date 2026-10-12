@@ -3678,8 +3678,11 @@ where
             // with the prompt.
             writeln!(out).map_err(io_failed)?;
             writeln!(out, "@turn {}", character_turn_id.as_str()).map_err(io_failed)?;
-            if let Some(ref json) = tool_calls_json {
-                writeln!(out, "@tools {}", json).map_err(io_failed)?;
+            // Signal only: stdout is the *user-visible* channel, and the tool
+            // protocol must never be echoed into it (that is the whole contract
+            // `tool_rounds_are_hidden_and_results_reach_the_model` asserts).
+            if tool_calls_json.is_some() {
+                writeln!(out, "@tools {}", character_turn_id.as_str()).map_err(io_failed)?;
             }
             if characters.len() == 1 {
                 writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
