@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use tauri::Emitter;
 
 // --- Types ---
 
@@ -573,6 +574,7 @@ fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: 
         let world_state = state.world_state.clone();
 
         let app_handle = app.clone();
+        let config_arc = state.config.clone();
         std::thread::spawn(move || {
             let mut accumulated = String::new();
             let mut last_turn_id: Option<String> = None;
@@ -584,12 +586,24 @@ fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: 
                     }
 
                     if let Some(rest) = line.strip_prefix("@tools ") {
-                        if let Ok(calls) = serde_json::from_str::<Vec<dio_core::transcript::ToolCallMeta>>(rest) {
-                            let event = ToolCallEvent {
-                                turn_id: last_turn_id.clone(),
-                                calls,
-                            };
-                            let _ = app_handle.emit("tool-call", &event);
+                        let turn_id = rest.trim().to_string();
+                        use dio_core::transcript::TranscriptStore;
+                        let repo = {
+                            let config_guard = config_arc.lock().unwrap();
+                            config_guard.as_ref().ok_or("No active chat session".to_string()).and_then(|c| {
+                                dio_store::sqlite::SqliteCharacterMemoryRepository::open(&c.store).map_err(|e| e.to_string())
+                            })
+                        };
+                        if let Ok(repo) = repo {
+                            if let Ok(turn) = repo.turn(&dio_core::transcript::TurnId::new(turn_id.clone())) {
+                                if !turn.tool_calls.is_empty() {
+                                    let event = ToolCallEvent {
+                                        turn_id: Some(turn_id),
+                                        calls: turn.tool_calls.clone(),
+                                    };
+                                    let _ = app_handle.emit("tool-call", &event);
+                                }
+                            }
                         }
                         continue;
                     }
