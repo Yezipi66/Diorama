@@ -571,18 +571,20 @@ ALTER TABLE turns ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]';
 /// stage. The table is `STRICT` and keyed by a caller-supplied id.
 const SCHEMA_V21: &str = "\
 CREATE TABLE IF NOT EXISTS retrieval_attributions (
-    id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    turn_id TEXT NOT NULL,
-    content_preview TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    similarity REAL,
-    inter INTEGER NOT NULL,
-    q_total INTEGER NOT NULL,
-    source TEXT NOT NULL,
-    was_filtered INTEGER NOT NULL DEFAULT 0,
-    filter_reason TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id        TEXT    NOT NULL,
+    memory_id      TEXT    NOT NULL,
+    revision_id    TEXT    NOT NULL,
+    session        TEXT    NOT NULL,
+    character      TEXT    NOT NULL,
+    position       INTEGER NOT NULL,
+    inter          INTEGER NOT NULL,
+    q_total        INTEGER NOT NULL,
+    content_preview TEXT    NOT NULL,
+    source         TEXT    NOT NULL,
+    was_filtered   INTEGER NOT NULL,
+    filter_reason  TEXT,
+    UNIQUE (turn_id, memory_id)
 ) STRICT;
 ";
 
