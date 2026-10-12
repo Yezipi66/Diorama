@@ -570,8 +570,14 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
 
         std::thread::spawn(move || {
             let mut accumulated = String::new();
+            let mut last_turn_id: Option<String> = None;
             for line in reader.lines() {
                 if let Ok(line) = line {
+                    if let Some(rest) = line.strip_prefix("@turn ") {
+                        last_turn_id = Some(rest.trim().to_string());
+                        continue;
+                    }
+
                     accumulated.push_str(&line);
                     accumulated.push('\n');
 
@@ -596,7 +602,7 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
                             output_buffer.lock().unwrap().push(ChatOutput {
                                 text,
                                 character_name: Some(name),
-                                turn_id: None,
+                                turn_id: last_turn_id.clone(),
                             });
                         }
                     }
@@ -1884,9 +1890,15 @@ fn add_character_to_session(
 
             std::thread::spawn(move || {
                 let mut accumulated = String::new();
+                let mut last_turn_id: Option<String> = None;
                 for line in reader.lines() {
                     match line {
                         Ok(line) => {
+                            if let Some(rest) = line.strip_prefix("@turn ") {
+                                last_turn_id = Some(rest.trim().to_string());
+                                continue;
+                            }
+
                             accumulated.push_str(&line);
                             accumulated.push('\n');
 
@@ -1912,7 +1924,7 @@ fn add_character_to_session(
                                     output_buffer.lock().unwrap().push(ChatOutput {
                                         text,
                                         character_name: Some(name),
-                                        turn_id: None,
+                                        turn_id: last_turn_id.clone(),
                                     });
                                 }
                             }
