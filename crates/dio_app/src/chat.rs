@@ -123,13 +123,18 @@ use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
-use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore};
+use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore, TurnId};
 use dio_core::window::{
     older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory,
 };
 use dio_core::CharacterCard;
 use dio_llm::{ChatModel, ChatModelMetadata, ChatRequest, Hub, Role};
-use dio_retrieval::{retrieve_and_render, RetrievalQuery};
+use dio_retrieval::{retrieve_and_render, RetrievalAttribution, RetrievalQuery};
+// Phase 5.1: the persisted half of a retrieval attribution. The store crate
+// already depends on retrieval, so this edge is the direction that does not
+// close a cycle.
+use dio_store::sqlite::RetrievalAttributionRecord;
+use dio_store::SqliteCharacterMemoryRepository;
 
 // Only the offline build names the stub; only the networked build names the
 // thinking policy. Scoping each import to the configuration that uses it,
@@ -1139,6 +1144,57 @@ where
 /// Terminal or transcript I/O failed.
 fn io_failed(e: std::io::Error) -> AppError {
     AppError::Io(e.to_string())
+}
+
+/// Persist one turn's retrieval attribution into the store (Phase 5.1).
+///
+/// Attribution is produced by `dio_retrieval` on every recall but is not
+/// model-visible, so it was generated, returned, dropped, and then regenerated
+/// on the next turn — nothing ever kept a copy. The frontend's
+/// `get_retrieval_attribution` command asks the store for exactly this data by
+/// turn id, and had nothing to answer with. This is where the gap closes.
+///
+/// It lives here rather than in `dio_retrieval` because the dependency runs the
+/// other way: `dio_store` depends on `dio_retrieval`, never the reverse, so a
+/// write issued from inside retrieval would be a cycle. `dio_app` is the layer
+/// that already holds both the retrieved outcome and the store.
+///
+/// The turn id is the **character's** turn — the row the recall was assembled
+/// for — not the user's line it answers. The frontend asks about the turn a
+/// message is attached to, so filing provenance under the user's line would
+/// put it one turn behind the reply it produced.
+///
+/// A write failure is not fatal. Attribution is developer/debug provenance: a
+/// store that refuses the row leaves the conversation exactly as it was, and
+/// ending somebody's turn over a diagnostic side-table would trade a real
+/// feature for a non-feature. So it is reported on stderr (visible, not
+/// silent) and the turn continues.
+fn persist_retrieval_attributions(
+    repo: &SqliteCharacterMemoryRepository,
+    turn_id: &TurnId,
+    attributions: &[RetrievalAttribution],
+) -> Result<usize, String> {
+    let turn_id = turn_id.as_str();
+    let mut written = 0usize;
+    for attr in attributions {
+        let record = RetrievalAttributionRecord {
+            turn_id: turn_id.to_string(),
+            memory_id: attr.memory.as_str().to_string(),
+            revision_id: attr.revision.as_str().to_string(),
+            session: attr.scope.session().as_str().to_string(),
+            character: attr.scope.character().as_str().to_string(),
+            position: attr.position,
+            inter: attr.score.inter,
+            q_total: attr.score.q_total,
+            content_preview: attr.content_preview.clone(),
+            source: attr.source.clone(),
+            was_filtered: attr.was_filtered,
+            filter_reason: attr.filter_reason.clone(),
+        };
+        repo.save_retrieval_attribution(turn_id, &record)?;
+        written += 1;
+    }
+    Ok(written)
 }
 
 /// Build the state-LLM settlement payload for one completed chat round.
@@ -2808,6 +2864,12 @@ where
                 role_world_inject::current_reading(&repo, &resolved.session, &target_character);
 
             let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
+            //  Phase 5.1: kept aside so it can be written once this turn has an
+            // id to be filed under. The character's turn row is minted after the
+            // model answers, so nothing at this point in the loop knows the turn
+            // id yet — and minting one here instead would invent a turn that
+            // never happened in the transcript.
+            let mut pending_attributions: Vec<RetrievalAttribution> = Vec::new();
             let mut render = match embedding {
                 Ok(e5) => {
                     let alpha_outcome =
@@ -2828,6 +2890,14 @@ where
                                 recent_memory_ids
                                     .push((attr.memory.as_str().to_string(), current_turn));
                             }
+                            //  The α branch's lexical matched view is the only
+                            // one of its three honest views that carries a full
+                            // `RetrievalAttribution` (memory, revision, scope,
+                            // containment evidence, preview). The semantic
+                            // ranked universe holds a bare cosine with no
+                            // preview and no lexical counts, so persisting it
+                            // would mean inventing the missing columns.
+                            pending_attributions = outcome.lexical_matched_view;
                             outcome.render
                         }
                         Err(e) => {
@@ -2857,6 +2927,7 @@ where
                         role_world.clone(),
                     )
                     .map_err(|e| AppError::Turn(e.to_string()))?;
+                    pending_attributions = outcome.attributions;
                     outcome.render
                 }
             };
@@ -3598,9 +3669,22 @@ where
             )
             .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?
             .with_tool_calls(tool_calls_meta);
-            let character_turn_id = repo.append_turn(character_turn)
+            let character_turn_id = repo
+                .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
             writeln!(out, "@turn {}", character_turn_id.as_str()).map_err(io_failed)?;
+            //  Phase 5.1: the recall that fed this reply now has a turn to be
+            // filed under, so write its provenance — before anything below can
+            // end the round early. `stderr`, not `out`: the reply is already on
+            // screen, and a line of chrome injected between it and the next
+            // prompt would read as something the character said.
+            if !pending_attributions.is_empty() {
+                if let Err(e) =
+                    persist_retrieval_attributions(&repo, &character_turn_id, &pending_attributions)
+                {
+                    eprintln!("⚠ 检索归因写入失败：{e}");
+                }
+            }
             //  The reply is on disk — the character has actually spoken.
             // This is the same criterion as `user_turn_count`: the two counters
             // no longer diverge on failure paths. Placed outside the

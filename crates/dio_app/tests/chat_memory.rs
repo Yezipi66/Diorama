@@ -472,7 +472,83 @@ fn a_memory_outside_the_window_is_still_recalled() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Default config + llm-http feature runs offline (guaranteed by cargo test framework)
+// 8. Phase 5.1: the recall's attribution reaches the store
+// ---------------------------------------------------------------------------
+
+/// The turn id the runtime announced as the character's reply, i.e. the last
+/// `@turn …` line on stdout.
+fn announced_turn_id(out: &str) -> String {
+    out.lines()
+        .filter_map(|l| l.strip_prefix("@turn "))
+        .map(str::trim)
+        .next_back()
+        .expect("a character turn was announced")
+        .to_owned()
+}
+
+#[test]
+fn the_recall_is_attributed_to_the_turn_it_produced() {
+    let f = fixture();
+    let char_a_id = CharacterId::try_new(&f.char_a).expect("char a");
+    let mut repo = reopen(&f);
+    write_memory(
+        &mut repo,
+        "story_00000001",
+        &char_a_id,
+        "k1",
+        "旅人不擅长走结冰的木桥",
+    );
+
+    let (_, recorded, out) = say_with_spy(&f, &[], "木桥很危险\n/quit\n");
+    assert_eq!(recorded, 2, "one exchange = two turns; was: {out}");
+
+    let turn_id = announced_turn_id(&out);
+
+    // Reopened from the file, not from the in-process handle: what matters is
+    // that the row survived the process, which is the whole point of writing
+    // it at all.
+    let repo = reopen(&f);
+    let rows = repo
+        .get_retrieval_attributions(&turn_id)
+        .expect("attributions readable");
+
+    assert_eq!(rows.len(), 1, "one memory matched; rows were: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.turn_id, turn_id, "filed under the wrong turn");
+    assert_eq!(row.source, "lexical", "the offline build recalls lexically");
+    assert_eq!(row.character, f.char_a, "filed under the wrong character");
+    assert!(row.inter > 0, "a matched memory has a non-zero overlap");
+    assert!(
+        row.inter <= row.q_total,
+        "overlap cannot exceed the query's own gram count: {row:?}"
+    );
+    assert_eq!(row.position, 0, "one match is the first result");
+    assert!(!row.was_filtered, "nothing filtered it");
+    assert!(
+        row.content_preview.contains("结冰的木桥"),
+        "preview lost the body: {}",
+        row.content_preview
+    );
+    assert!(!row.memory_id.is_empty() && !row.revision_id.is_empty());
+}
+
+#[test]
+fn a_turn_that_recalled_nothing_files_no_attribution() {
+    let f = fixture();
+    let (_, _, out) = say_with_spy(&f, &[], "你好吗\n/quit\n");
+    let turn_id = announced_turn_id(&out);
+
+    let repo = reopen(&f);
+    assert!(
+        repo.get_retrieval_attributions(&turn_id)
+            .expect("attributions readable")
+            .is_empty(),
+        "a turn with nothing recalled must file nothing, not an empty row"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Default config + llm-http feature runs offline (guaranteed by cargo test framework)
 // ---------------------------------------------------------------------------
 
 // The whole file is runnable offline: the spy never dials a provider, and the
