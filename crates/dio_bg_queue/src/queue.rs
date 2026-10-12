@@ -401,15 +401,9 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn test_queue() -> (Queue, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let config = QueueConfig {
-            db_path: dir.path().join("test.db"),
-            ..Default::default()
-        };
-        (Queue::open(config).unwrap(), dir)
-    }
+    use crate::test_support::{
+        BACKOFF_NEVER_EXPIRES, RETRY_IMMEDIATELY, test_queue, test_queue_with_backoff,
+    };
 
     /// `created_at` is whole seconds, so three triggers inside one second tie.
     /// The tiebreak is `rowid` (insertion order), never the id: ids are UUIDs,
@@ -471,7 +465,12 @@ mod tests {
         // Dual-trigger: a new job in a lane pulls the lane's in-backoff
         // head to "ready now" — active sessions retry stuck heads without
         // waiting out the timer.
-        let (mut q, _dir) = test_queue();
+        //
+        // The window is an hour because this test's subject is "the head is
+        // *still* parked", and with the production 500ms first retry that claim
+        // is only true for 375–625ms — long enough to be lost to a scheduling
+        // delay in a parallel `cargo test --workspace` run.
+        let (mut q, _dir) = test_queue_with_backoff(BACKOFF_NEVER_EXPIRES);
         let id = q
             .submit(JobKind::StateLlm, serde_json::json!({}), None)
             .unwrap();
@@ -492,7 +491,12 @@ mod tests {
     #[test]
     fn kick_does_not_cross_lanes() {
         // A write job must not kick a state lane's head (and vice versa).
-        let (mut q, _dir) = test_queue();
+        //
+        // The hour-long window is what makes this a fact about the kick rule
+        // instead of a race: with the production first retry the state head
+        // leaves backoff on its own after 375–625ms, and this test would pass
+        // or fail depending on how long the machine took between two lines.
+        let (mut q, _dir) = test_queue_with_backoff(BACKOFF_NEVER_EXPIRES);
         let id = q
             .submit(JobKind::StateLlm, serde_json::json!({}), None)
             .unwrap();
@@ -505,6 +509,72 @@ mod tests {
             q.fetch_next_of(JobKind::StateLlm, true).unwrap().is_none(),
             "write submit must not kick the state lane head"
         );
+        // ...and the write job itself is untouched by the state lane's backoff:
+        // it was submitted ready, so its own lane fetches.
+        let write = q.fetch_next_of(JobKind::WriteLlm, false).unwrap().unwrap();
+        assert_eq!(write.kind, JobKind::WriteLlm);
+    }
+
+    /// The other direction of the same rule, so "lanes do not cross" is
+    /// asserted on both sides rather than inferred from one.
+    #[test]
+    fn a_state_submit_does_not_kick_the_write_lane_head() {
+        let (mut q, _dir) = test_queue_with_backoff(BACKOFF_NEVER_EXPIRES);
+        let id = q
+            .submit(JobKind::WriteLlm, serde_json::json!({}), None)
+            .unwrap();
+        q.fetch_next().unwrap();
+        q.mark_failed(&id, "timeout").unwrap(); // write head in backoff
+
+        q.submit(JobKind::StateLlm, serde_json::json!({}), None)
+            .unwrap();
+        assert!(
+            q.fetch_next_of(JobKind::WriteLlm, false).unwrap().is_none(),
+            "state submit must not kick the write lane head"
+        );
+        // The state lane is unaffected by the write lane's parked head.
+        let state = q.fetch_next_of(JobKind::StateLlm, true).unwrap().unwrap();
+        assert_eq!(state.kind, JobKind::StateLlm);
+    }
+
+    /// The retry deadline is *stamped*, not merely implied.
+    ///
+    /// Every other "still in backoff" assertion in this file compares a clock
+    /// reading against a wall-clock window, so what they really assert is that
+    /// the test got there quickly. This one reads the stored deadline and
+    /// bounds it: the first retry sits one `base_delay` away, plus or minus
+    /// the jitter `calculate_backoff` documents, and never at or before now.
+    #[test]
+    fn the_first_retry_deadline_is_one_backoff_away_and_in_the_future() {
+        let (mut q, _dir) = test_queue_with_backoff(BACKOFF_NEVER_EXPIRES);
+        let id = q
+            .submit(JobKind::WriteLlm, serde_json::json!({}), None)
+            .unwrap();
+        q.fetch_next().unwrap();
+
+        let before_ms = chrono::Utc::now().timestamp_millis();
+        q.mark_failed(&id, "timeout").unwrap();
+        let after_ms = chrono::Utc::now().timestamp_millis();
+
+        let stored = q
+            .recent_of(JobKind::WriteLlm, 1)
+            .unwrap()
+            .pop()
+            .expect("the job is readable")
+            .next_retry_at
+            .expect("a transient failure schedules a retry");
+        let base_ms = BACKOFF_NEVER_EXPIRES.as_millis() as i64;
+        // `calculate_backoff` doubles base_delay by 2^retry, caps at
+        // max_backoff, then applies ±25% jitter. With base == max the cap is
+        // what pins retry 1 to exactly one base_delay before the jitter.
+        assert!(
+            stored >= before_ms + base_ms - base_ms / 4,
+            "deadline {stored} is earlier than the jittered backoff from {before_ms}"
+        );
+        assert!(
+            stored <= after_ms + base_ms + base_ms / 4,
+            "deadline {stored} is later than the jittered backoff from {after_ms}"
+        );
     }
 
     #[test]
@@ -512,7 +582,7 @@ mod tests {
         // Temporal ordering: when the oldest state job is in backoff, a
         // LATER ready state job must NOT be fetched (would apply "heal"
         // before an older "injure").
-        let (mut q, _dir) = test_queue();
+        let (mut q, _dir) = test_queue_with_backoff(BACKOFF_NEVER_EXPIRES);
         let old = q
             .submit(JobKind::StateLlm, serde_json::json!({"n": 1}), None)
             .unwrap();
@@ -534,12 +604,21 @@ mod tests {
     #[test]
     fn unlimited_retries_never_park() {
         // No-dead-letter contract: max_retries = None retries forever.
-        let (mut q, _dir) = test_queue();
+        //
+        // Retry-immediately backoff so all 50 rounds really are 50 fetches: with
+        // the production delay a `fetch_next` in the middle of the loop can
+        // legitimately come back empty, and the loop would then be incrementing
+        // retry_count without ever retrying.
+        let (mut q, _dir) = test_queue_with_backoff(RETRY_IMMEDIATELY);
         let id = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), None)
             .unwrap();
-        for _ in 0..50 {
-            q.fetch_next().unwrap();
+        for round in 0..50 {
+            let fetched = q.fetch_next().unwrap();
+            assert!(
+                fetched.is_some(),
+                "round {round} must actually retry the job"
+            );
             assert!(q.mark_failed(&id, "flaky endpoint").unwrap());
         }
         let stats = q.stats().unwrap();
@@ -551,14 +630,21 @@ mod tests {
     fn startup_replays_running_and_failed() {
         // BUG-6 + replay: a crash mid-flight (running) and a parked job
         // (failed) both come back as pending on the next open.
+        //
+        // Retry-immediately, because the second attempt below is a *fetch*: with
+        // a real backoff the fetch may legitimately come back empty and the job
+        // would then be marked failed while still pending — which parks it for
+        // the wrong reason and hides what this test is about.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
-
-        let mut q = Queue::open(QueueConfig {
+        // `test_queue_with_backoff` names its own file; this test is about two
+        // opens of the *same* path, so the config is spelled out here.
+        let config = QueueConfig {
             db_path: path.clone(),
-            ..Default::default()
-        })
-        .unwrap();
+            base_delay: RETRY_IMMEDIATELY,
+            max_backoff: RETRY_IMMEDIATELY,
+        };
+        let mut q = Queue::open(config.clone()).unwrap();
         let running_id = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), None)
             .unwrap();
@@ -619,7 +705,8 @@ mod tests {
 
     #[test]
     fn mark_failed_retries() {
-        let (mut q, _dir) = test_queue();
+        // The transient path leaves the job pending and scheduled, not parked.
+        let (mut q, _dir) = test_queue_with_backoff(BACKOFF_NEVER_EXPIRES);
         let id = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), Some(3))
             .unwrap();
@@ -628,24 +715,87 @@ mod tests {
         let will_retry = q.mark_failed(&id, "timeout").unwrap();
         assert!(will_retry);
 
-        // BUG-4: the 500ms backoff must NOT have expired yet (sub-second
-        // precision). Before the fix, `delay_ms / 1000` truncated to 0 and
-        // the job was immediately fetchable again.
+        // An hour-long window: the job is unfetchable because it is *waiting*,
+        // not because the test was quick. BUG-4 was the same assertion against a
+        // truncated deadline — with a millisecond stamp and the production 500ms
+        // delay, an expired deadline and an unexpired one look identical until
+        // the delay is made large enough that only one of them can happen.
         let job = q.fetch_next().unwrap();
-        assert!(job.is_none(), "first retry should still be in backoff");
+        assert!(job.is_none(), "first retry is still inside its backoff");
+    }
 
-        // ...and after the deadline has passed it becomes fetchable again.
-        // Backoff after the FIRST failure is 500ms * 2^1 = 1000ms ±25%
-        // jitter (750–1250ms); 1400ms covers the worst case so this is not
-        // timing-flaky.
-        std::thread::sleep(std::time::Duration::from_millis(1400));
+    /// The production first retry is sub-second and must stay sub-second.
+    ///
+    /// BUG-4's regression, kept on the *default* config it was written for:
+    /// `calculate_backoff` is applied to a millisecond clock, so the stored
+    /// deadline is ~500ms out. When the delay was computed as `seconds * 1000`
+    /// the sub-second part was discarded and the deadline landed at or before
+    /// now, making a first retry immediately fetchable. Reading the deadline
+    /// off the row is what makes this checkable — the old version could only
+    /// observe it as "a fetch happened soon", which also passes when nothing
+    /// was broken.
+    #[test]
+    fn the_default_first_retry_is_half_a_second_out_in_milliseconds() {
+        let (mut q, _dir) = test_queue(); // production defaults: base_delay 500ms
+        let id = q
+            .submit(JobKind::WriteLlm, serde_json::json!({}), None)
+            .unwrap();
+        q.fetch_next().unwrap();
+
+        let before_ms = chrono::Utc::now().timestamp_millis();
+        q.mark_failed(&id, "timeout").unwrap();
+
+        let stored = q
+            .recent_of(JobKind::WriteLlm, 1)
+            .unwrap()
+            .pop()
+            .expect("the job is readable")
+            .next_retry_at
+            .expect("a transient failure schedules a retry");
+        let base_ms = 500i64;
+        assert!(
+            stored >= before_ms + base_ms * 3 / 4,
+            "the first retry deadline ({stored}) must be at least the jittered \
+             500ms ahead of {before_ms} — a deadline at or before now is BUG-4"
+        );
+        // One hour past the ceiling would mean the milliseconds were truncated
+        // into hours, or the deadline was never bounded at all.
+        assert!(
+            stored <= before_ms + base_ms * 5 / 4 + 3_600_000,
+            "the first retry deadline ({stored}) is implausibly far out"
+        );
+        assert!(
+            q.fetch_next().unwrap().is_none(),
+            "and the job must not be fetchable yet"
+        );
+    }
+
+    /// The other half of the backoff contract: once the deadline has passed, the
+    /// job comes back.
+    ///
+    /// Uses a zero base delay rather than sleeping out the real one. A test that
+    /// waits for a deadline to expire is asserting two things at once — that the
+    /// retry works, and that the machine was idle enough — and only the first
+    /// is about the queue. A deadline already in the past exercises the same
+    /// fetch path with no wall clock involved.
+    #[test]
+    fn a_failed_job_is_fetchable_again_once_its_deadline_has_passed() {
+        let (mut q, _dir) = test_queue_with_backoff(RETRY_IMMEDIATELY);
+        let id = q
+            .submit(JobKind::WriteLlm, serde_json::json!({}), Some(3))
+            .unwrap();
+
+        q.fetch_next().unwrap();
+        q.mark_failed(&id, "timeout").unwrap();
+
         let job = q.fetch_next().unwrap().unwrap();
-        assert_eq!(job.retry_count, 1);
+        assert_eq!(job.id, id);
+        assert_eq!(job.retry_count, 1, "the retry carries the previous attempt");
     }
 
     #[test]
     fn mark_failed_exceeds_max_retries() {
-        let (mut q, _dir) = test_queue();
+        let (mut q, _dir) = test_queue_with_backoff(RETRY_IMMEDIATELY);
         let id = q
             .submit(JobKind::WriteLlm, serde_json::json!({}), Some(2))
             .unwrap();
@@ -655,8 +805,13 @@ mod tests {
         let will_retry = q.mark_failed(&id, "error 1").unwrap();
         assert!(will_retry);
 
-        // Second attempt
-        q.fetch_next().unwrap();
+        // Second attempt — `fetch_next` here has to really fetch: the test
+        // claims the job parks on the second failure, which only holds if the
+        // first failure left it retryable.
+        assert!(
+            q.fetch_next().unwrap().is_some(),
+            "the first failure must leave the job retryable"
+        );
         let will_retry = q.mark_failed(&id, "error 2").unwrap();
         assert!(!will_retry);
 
