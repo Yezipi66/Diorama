@@ -28,6 +28,7 @@ semantic-onnx = ["dep:ort", "dep:tokenizers"]
 
 [dependencies]
 dio_core = { workspace = true }
+dio_store = { path = "../dio_store" }
 unicode-normalization = { workspace = true }
 unicode-general-category = { workspace = true }
 # Stable content/config fingerprinting for the embedding contract (C-2/O-3).
@@ -57,7 +58,6 @@ ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dy
 tokenizers = { version = "0.20.1", optional = true }
 
 [dev-dependencies]
-dio_store = { path = "../dio_store" }
 tempfile = "3"
 serde_json = "1"
 

@@ -275,8 +275,8 @@ pub fn persist_attributions(
         let record = dio_store::sqlite::repo::RetrievalAttributionRecord {
             turn_id: turn_id.to_string(),
             memory_id: attr.memory.to_string(),
-            revision_id: attr.revision.to_string(),
-            session: attr.scope.session().to_string(),
+            revision_id: attr.revision.as_str().to_string(),
+            session: attr.scope.session().as_str().to_string(),
             character: attr.scope.character().to_string(),
             position: attr.position,
             inter: attr.score.inter,
