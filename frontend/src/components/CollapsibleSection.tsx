@@ -1,0 +1,22 @@
+import { useState, type ReactNode } from "react";
+
+export function CollapsibleSection({ title, children, defaultOpen = true, className = "" }: {
+  title: string;
+  children: ReactNode;
+  defaultOpen?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className={`border-b border-[var(--border)] ${className}`}>
+      <button
+        onClick={() => setOpen(!open)}
+        className="w-full px-3 py-2 text-xs font-semibold text-[var(--fg-muted)] uppercase tracking-wider flex items-center justify-between hover:bg-[var(--bg-hover)] transition-colors"
+      >
+        <span>{title}</span>
+        <span className="text-[10px]">{open ? "▼" : "▶"}</span>
+      </button>
+      {open && <div className="px-3 pb-3">{children}</div>}
+    </div>
+  );
+}
