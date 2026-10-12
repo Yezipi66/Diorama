@@ -3655,12 +3655,6 @@ where
                 continue;
             }
 
-            if characters.len() == 1 {
-                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
-            } else {
-                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
-            }
-
             let character_turn = NewTurn::new(
                 resolved.session.clone(),
                 target_character.clone(),
@@ -3672,7 +3666,18 @@ where
             let character_turn_id = repo
                 .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            // The prompt line (`> `) was written without a trailing newline by
+            // PipedLines::next_line; close it so `@turn` stands alone on its
+            // own line. The Tauri stdout parser matches lines with
+            // strip_prefix("@turn "), which fails when the marker shares a line
+            // with the prompt.
+            writeln!(out).map_err(io_failed)?;
             writeln!(out, "@turn {}", character_turn_id.as_str()).map_err(io_failed)?;
+            if characters.len() == 1 {
+                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+            } else {
+                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+            }
             //  Phase 5.1: the recall that fed this reply now has a turn to be
             // filed under, so write its provenance — before anything below can
             // end the round early. `stderr`, not `out`: the reply is already on
