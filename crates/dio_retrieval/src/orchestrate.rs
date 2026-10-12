@@ -262,31 +262,4 @@ where
 }
 
 
-/// Persist attributions to the store if the store supports it.
-///
-/// This is called from the application layer after `retrieve_and_render`
-/// completes, using the returned attributions and the turn_id.
-pub fn persist_attributions(
-    repo: &dio_store::SqliteCharacterMemoryRepository,
-    turn_id: &str,
-    attributions: &[crate::attribution::RetrievalAttribution],
-) -> Result<(), String> {
-    for attr in attributions {
-        let record = dio_store::sqlite::repo::RetrievalAttributionRecord {
-            turn_id: turn_id.to_string(),
-            memory_id: attr.memory.to_string(),
-            revision_id: attr.revision.as_str().to_string(),
-            session: attr.scope.session().as_str().to_string(),
-            character: attr.scope.character().to_string(),
-            position: attr.position,
-            inter: attr.score.inter,
-            q_total: attr.score.q_total,
-            content_preview: attr.content_preview.clone(),
-            source: attr.source.clone(),
-            was_filtered: attr.was_filtered,
-            filter_reason: attr.filter_reason.clone(),
-        };
-        repo.save_retrieval_attribution(turn_id, &record)?;
-    }
-    Ok(())
-}
+
