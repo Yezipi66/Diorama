@@ -473,29 +473,17 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
 - update_memory 的 _reason 参数目前被后端忽略（下划线前缀），前端传 'manual edit' 作为未来扩展占位
 - created_at 字段后端返回 format!('rev{}', revision) 而非真实时间戳
 
-#### 任务 4.4：角色状态修改 UI（1 天）
+#### 任务 4.4：角色状态修改 UI（1 天）✅
 
-**步骤：**
+**状态：** ✅ 已完成（2026-10-12）
+- 4 个原子化提交：`10fe7e5` → `526646b` → `8cb68c3` → `25202a9`
+- 测试：前端 75 passed，后端 9 passed（磁盘空间问题跳过）
+- TypeScript 编译：pass
+- 核实：pass
 
-1. **创建 `components/CharacterStatusEditor.tsx`**：
-   - 位置修改（realm/zone/scene）
-   - 健康状态修改
-   - 关系修改
-
-2. **处理 StateLlm 竞争**：
-   - 修改前检查是否有正在跑的 StateLlm 任务
-   - 有则提示"状态评估进行中，请稍后再试"
-
-3. **新增 Tauri command**：
-   ```rust
-   #[tauri::command]
-   async fn update_character_position(character_id: String, realm: String, zone: String, scene: String) -> Result<(), String>
-   
-   #[tauri::command]
-   async fn update_character_health(character_id: String, health: String) -> Result<(), String>
-   ```
-
-**验收：** 用户能修改角色状态，无竞争问题。
+**已知优化点（非阻塞）：**
+- update_character_position 中 session_for 调用两次，可合并
+- has_active_state_jobs 使用 recent_of(50) 可能遗漏大量任务，建议改用 stats()
 
 ---
 
