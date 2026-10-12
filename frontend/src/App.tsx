@@ -1148,7 +1148,7 @@ export default function App() {
       {
         id: `out_${Date.now()}_${prev.length}`,
         turn_id: output.turn_id ?? undefined,
-        role: (output.character_name ? "character" : "system") as "character" | "system",
+        role: (output.character_name ? "character" : "user") as "character" | "user",
         text: output.text,
         characterName: output.character_name ?? undefined,
         timestamp: Date.now(),
