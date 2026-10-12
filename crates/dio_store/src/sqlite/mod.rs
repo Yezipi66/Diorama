@@ -11,7 +11,9 @@ mod lorebook;
 /// trait implementation on [`SqliteCharacterMemoryRepository`], which callers
 /// reach through `dio_retrieval::mapping::SemanticMappingStore`.
 mod mapping;
-mod repo;
+/// Phase 5.1: `pub` so `RetrievalAttributionRecord` can be re-exported from
+/// the crate root and named in the persistence contract. Bilingual-ready.
+pub mod repo;
 mod role_world;
 mod schema;
 /// v5: SQLite implementation of the frozen `TranscriptStore`.
@@ -60,6 +62,10 @@ use crate::payload::{
 };
 
 pub use schema::SCHEMA_VERSION;
+// Phase 5.1: retrieval-attribution row shape is part of the persistence
+// contract; re-exported so callers (Tauri command, integration tests) do not
+// have to go through the private `repo` module. Bilingual-ready.
+pub use repo::RetrievalAttributionRecord;
 
 /// A pooled SQLite connection.
 pub(crate) type PooledConn = r2d2::PooledConnection<SqliteConnectionManager>;
