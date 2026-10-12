@@ -1983,13 +1983,30 @@ async fn get_retrieval_attribution(
 
     let repo = store_for(&state)?;
     let id = dio_core::transcript::TurnId::new(turn_id);
-    // Confirm the turn exists so a bad id is reported rather than silently
-    // returning empty — the same discipline `get_last_tool_calls` applies.
+    // Confirm the turn exists so a bad id is reported rather than silently returning empty.
     let _turn = repo
         .turn(&id)
         .map_err(|e| format!("Failed to read turn: {}", e))?;
-    // Attribution data is not persisted to the store; see the doc comment.
-    Ok(vec![])
+
+    // Read attributions for this turn from the store.
+    let records = repo
+        .get_retrieval_attributions(&id.to_string())
+        .map_err(|e| format!("Failed to read attributions: {}", e))?;
+
+    let dtos = records
+        .into_iter()
+        .map(|r| dio_retrieval::attribution::RetrievalAttributionDto {
+            content_preview: r.content_preview,
+            position: r.position as usize,
+            similarity: None,
+            inter: r.inter as usize,
+            q_total: r.q_total as usize,
+            source: r.source,
+            was_filtered: r.was_filtered,
+            filter_reason: r.filter_reason,
+        })
+        .collect();
+    Ok(dtos)
 }
 
 /// ⭐ Read the recent turns of one session for the frontend's session switcher.

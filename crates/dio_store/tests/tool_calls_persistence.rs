@@ -233,7 +233,7 @@ fn v19_to_v20_migration_adds_tool_calls_column() {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
 
         // The pre-existing turn should read back with empty tool_calls
         let record = repo.turn(&turn_id).unwrap();
