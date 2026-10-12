@@ -15,16 +15,7 @@ import { ChatArea } from './components/ChatArea';
 import { NewStoryDialog } from './components/NewStoryDialog';
 import { SettingsPage } from './components/SettingsPage';
 
-// --- Types ---
-
-interface Message {
-  id: string;
-  turn_id?: string;
-  role: "user" | "character" | "system";
-  text: string;
-  characterName?: string;
-  timestamp: number;
-}
+import type { Message } from './types/Message';
 
 interface Character {
   id: string;

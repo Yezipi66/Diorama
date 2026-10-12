@@ -3,15 +3,7 @@ import { MessageBubble } from "./MessageBubble";
 import { ToolCallPanel } from "./ToolCallPanel";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import type { ToolCallEvent } from "../types/TauriEvents";
-
-interface Message {
-  id: string;
-  turn_id?: string;
-  role: "user" | "character" | "system";
-  text: string;
-  characterName?: string;
-  timestamp: number;
-}
+import type { Message } from "../types/Message";
 
 interface Character {
   id: string;

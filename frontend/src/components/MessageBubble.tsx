@@ -1,15 +1,7 @@
 import { useRetrievalAttribution } from "../hooks/useRetrievalAttribution";
 import { CollapsibleSection } from "./CollapsibleSection";
 import { withCharacterLinks } from "../utils/characterLinks";
-
-interface Message {
-  id: string;
-  turn_id?: string;
-  role: "user" | "character" | "system";
-  text: string;
-  characterName?: string;
-  timestamp: number;
-}
+import type { Message } from "../types/Message";
 
 interface Character {
   id: string;
