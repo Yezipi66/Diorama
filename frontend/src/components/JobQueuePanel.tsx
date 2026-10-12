@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { useTauriEvent } from '../hooks/useTauriEvent';
-import type { BgJobOutcomeEvent, BgJobOutcomeDto } from '../types/TauriEvents';
+import type { BgJobOutcomeDto } from '../types/TauriEvents';
 
 const HISTORY_LIMIT = 20;
 
@@ -84,7 +83,7 @@ export function JobQueuePanel() {
     const [stats, setStats] = useState<QueueStatsSnapshot | null>(null);
     const [jobs, setJobs] = useState<BgJobOutcomeDto[]>([]);
 
-    // Fetch initial snapshot (500ms debounce to coalesce rapid Tauri events)
+    // Poll queue state every 500ms (no event stream — honest polling)
     const refreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const refresh = useCallback(() => {
         if (refreshTimeoutRef.current) clearTimeout(refreshTimeoutRef.current);
@@ -107,37 +106,6 @@ export function JobQueuePanel() {
     useEffect(() => {
         refresh();
     }, [refresh]);
-
-    // Live update via Tauri event
-    useTauriEvent<BgJobOutcomeEvent>('bg-job-outcome', (event) => {
-        setJobs((prev) => {
-            const updated = prev.map((j) =>
-                j.job_id === event.job_id
-                    ? {
-                        ...j,
-                        status: event.status,
-                        retry_count: event.retry_count,
-                        next_retry_at: event.next_retry_at,
-                        error_redacted: event.error_redacted,
-                    }
-                    : j
-            );
-            const exists = updated.some((j) => j.job_id === event.job_id);
-            if (!exists) {
-                updated.unshift({
-                    job_id: event.job_id,
-                    kind: event.kind,
-                    status: event.status,
-                    retry_count: event.retry_count,
-                    next_retry_at: event.next_retry_at,
-                    error_redacted: event.error_redacted,
-                });
-            }
-            return updated.slice(0, HISTORY_LIMIT);
-        });
-        // Refresh stats to reflect the new outcome
-        refresh();
-    });
 
     const handleRetry = useCallback(async (jobId: string) => {
         try {

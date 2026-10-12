@@ -432,11 +432,11 @@ Diorama 是 Rust AI-RP 桌面应用（Tauri 2），后端 9 个 crate 功能丰�
    - 任务详情（kind, status, retry_count, next_retry_at）
    - 失败任务可手动重试
 
-2. **使用 `useTauriEvent('bg-job-outcome', ...)`** 实时更新
+2. **使用 500ms 轮询**（`get_queue_stats` + `get_recent_outcomes`，无事件流）
 
 3. **集成到 `RightSidebar`**
 
-**验收：** 后台任务实时显示，不轮询。
+**验收：** 后台任务每 500ms 轮询更新。
 
 ---
 

@@ -1,25 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, act, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { JobQueuePanel } from "./JobQueuePanel";
-import { useTauriEvent } from "../hooks/useTauriEvent";
 import { invoke } from "@tauri-apps/api/core";
-import type { BgJobOutcomeEvent, BgJobOutcomeDto } from "../types/TauriEvents";
-
-// Mock useTauriEvent
-vi.mock("../hooks/useTauriEvent", () => ({
-  useTauriEvent: vi.fn(),
-}));
+import type { BgJobOutcomeDto } from "../types/TauriEvents";
 
 // Mock Tauri invoke
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
-const mockedUseTauriEvent = vi.mocked(useTauriEvent);
 const mockedInvoke = vi.mocked(invoke);
-
-// Helper: capture the handler passed to useTauriEvent
-let capturedHandler: ((payload: BgJobOutcomeEvent) => void) | undefined;
 
 const defaultStats = {
   pending: 0,
@@ -40,11 +30,6 @@ const defaultJob: BgJobOutcomeDto = {
 describe("JobQueuePanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    capturedHandler = undefined;
-
-    mockedUseTauriEvent.mockImplementation((_event, handler) => {
-      capturedHandler = handler as (payload: BgJobOutcomeEvent) => void;
-    });
 
     // Default: no stats, no jobs
     mockedInvoke.mockImplementation((cmd: string) => {
@@ -98,62 +83,6 @@ describe("JobQueuePanel", () => {
     expect(screen.getByText(/running: 1/)).toBeDefined();
     expect(screen.getByText(/failed: 2/)).toBeDefined();
     expect(screen.getByText(/done: 10/)).toBeDefined();
-  });
-
-  it("updates job list when bg-job-outcome event is received", async () => {
-    mockedInvoke.mockImplementation((cmd: string) => {
-      if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
-      if (cmd === "get_recent_outcomes") return Promise.resolve([defaultJob]);
-      return Promise.resolve([]);
-    });
-
-    render(<JobQueuePanel />);
-    await screen.findByText("write_done");
-
-    // Simulate a new outcome event
-    act(() => {
-      capturedHandler?.({
-        job_id: "job-002",
-        kind: "state_evaluated",
-        status: "done",
-        retry_count: 0,
-        next_retry_at: null,
-        error_redacted: null,
-      });
-    });
-
-    expect(screen.getByText("state_evaluated")).toBeDefined();
-  });
-
-  it("updates existing job when event matches job_id", async () => {
-    const jobs: BgJobOutcomeDto[] = [
-      { ...defaultJob, job_id: "job-001", kind: "write_done", status: "done" },
-    ];
-    mockedInvoke.mockImplementation((cmd: string) => {
-      if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
-      if (cmd === "get_recent_outcomes") return Promise.resolve(jobs);
-      return Promise.resolve([]);
-    });
-
-    render(<JobQueuePanel />);
-    await screen.findByText("write_done");
-
-    // Simulate an update to the same job
-    act(() => {
-      capturedHandler?.({
-        job_id: "job-001",
-        kind: "write_done",
-        status: "trouble",
-        retry_count: 1,
-        next_retry_at: "2026-10-12T10:00:00Z",
-        error_redacted: "write_trouble",
-      });
-    });
-
-    // The job should now show trouble status (expand to see details)
-    const expandBtn = screen.getByText("▶");
-    fireEvent.click(expandBtn);
-    expect(screen.getByText("write_trouble")).toBeDefined();
   });
 
   it("shows retry button for failed jobs", async () => {
