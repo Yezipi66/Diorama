@@ -3585,7 +3585,7 @@ where
             }
 
             if characters.len() == 1 {
-                writeln!(out, "{}", reply.text).map_err(io_failed)?;
+                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
             } else {
                 writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
             }
@@ -3598,8 +3598,9 @@ where
             )
             .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?
             .with_tool_calls(tool_calls_meta);
-            repo.append_turn(character_turn)
+            let character_turn_id = repo.append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            writeln!(out, "@turn {}", character_turn_id.as_str()).map_err(io_failed)?;
             //  The reply is on disk — the character has actually spoken.
             // This is the same criterion as `user_turn_count`: the two counters
             // no longer diverge on failure paths. Placed outside the
