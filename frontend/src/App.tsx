@@ -288,6 +288,15 @@ export default function App() {
     }
   };
 
+  const [lastChatConfig, setLastChatConfig] = useState<{
+    store: string;
+    session: string;
+    user: string;
+    characters: string[];
+    cards_dir: string;
+    window: number;
+  } | null>(null);
+
   const handleStartChat = async (config: {
     store: string;
     session: string;
@@ -299,6 +308,7 @@ export default function App() {
     try {
       setSessionName(config.session);
       setCardsDir(config.cards_dir);
+      setLastChatConfig(config);
       await invoke("start_chat", { config });
       setChatStarted(true);
       setShowNewStory(false);
@@ -354,6 +364,25 @@ export default function App() {
     setSessionName(sessionId);
     setMessages([]);
     setHistoryLoading(true);
+
+    // If chat is running, restart runtime with the new session
+    if (chatStarted && lastChatConfig) {
+      try {
+        await invoke("stop_chat");
+        setChatStarted(false);
+      } catch (e) {
+        console.error("Stop chat during session switch failed:", e);
+      }
+      try {
+        const newConfig = { ...lastChatConfig, session: sessionId };
+        setCardsDir(newConfig.cards_dir);
+        await invoke("start_chat", { config: newConfig });
+        setChatStarted(true);
+      } catch (e) {
+        console.error("Start chat during session switch failed:", e);
+      }
+    }
+
     try {
       const history = await invoke<{ text: string; character_name: string | null; turn_id: string | null }[]>(
         "get_session_history",
