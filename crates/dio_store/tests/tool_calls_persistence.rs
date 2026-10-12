@@ -233,7 +233,9 @@ fn v19_to_v20_migration_adds_tool_calls_column() {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 21);
+        // v19 → v22: the migration chain applies v20 (tool_calls), v21
+        // (retrieval_attributions), and v22 (similarity) in one pass.
+        assert_eq!(version, 22);
 
         // The pre-existing turn should read back with empty tool_calls
         let record = repo.turn(&turn_id).unwrap();
