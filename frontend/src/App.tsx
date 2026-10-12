@@ -480,13 +480,14 @@ function MessageBubble({ message, characters }: { message: Message; characters: 
   );
 }
 
-function ChatArea({ messages, input, onInputChange, onSend, characters, notice }: {
+function ChatArea({ messages, input, onInputChange, onSend, characters, notice, loading }: {
   messages: Message[];
   input: string;
   onInputChange: (v: string) => void;
   onSend: () => void;
   characters: Character[];
   notice?: string | null;
+  loading?: boolean;
 }) {
   const [mentionQuery, setMentionQuery] = useState("");
   const [mentionStartIndex, setMentionStartIndex] = useState(-1);
@@ -597,7 +598,12 @@ function ChatArea({ messages, input, onInputChange, onSend, characters, notice }
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="flex-1 overflow-y-auto px-4 py-2">
-        {messages.length === 0 && notice && (
+        {loading && (
+          <div className="py-2 text-center">
+            <span className="text-xs text-[var(--fg-muted)] italic">加载历史消息…</span>
+          </div>
+        )}
+        {!loading && messages.length === 0 && notice && (
           <div className="py-2 text-center">
             <span className="text-xs text-[var(--fg-muted)] italic">{notice}</span>
           </div>
@@ -1230,14 +1236,42 @@ export default function App() {
     }
   };
 
-  const handleSwitchSession = (sessionId: string) => {
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const handleSwitchSession = async (sessionId: string) => {
     setSessionName(sessionId);
     setMessages([]);
-    const target = sessions.find((s) => s.session_id === sessionId);
-    if (target && target.turn_count === 0) {
-      setEmptySessionNotice("空会话，发送消息后激活");
-    } else {
-      setEmptySessionNotice(null);
+    setHistoryLoading(true);
+    try {
+      const history = await invoke<{ text: string; character_name: string | null; turn_id: string | null }[]>(
+        "get_session_history",
+        { sessionId, limit: 50 }
+      );
+      const msgs: Message[] = history.map((h, i) => ({
+        id: `hist_${i}_${h.turn_id ?? ""}`,
+        turn_id: h.turn_id ?? undefined,
+        role: (h.character_name ? "character" : "user") as "character" | "user",
+        text: h.text,
+        characterName: h.character_name ?? undefined,
+        timestamp: Date.now(),
+      }));
+      setMessages(msgs);
+      const target = sessions.find((s) => s.session_id === sessionId);
+      if (target && target.turn_count === 0) {
+        setEmptySessionNotice("空会话，发送消息后激活");
+      } else {
+        setEmptySessionNotice(null);
+      }
+    } catch (e) {
+      console.error("Failed to load session history:", e);
+      const target = sessions.find((s) => s.session_id === sessionId);
+      if (target && target.turn_count === 0) {
+        setEmptySessionNotice("空会话，发送消息后激活");
+      } else {
+        setEmptySessionNotice(null);
+      }
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -1267,6 +1301,7 @@ export default function App() {
           onSend={handleSend}
           characters={characters}
           notice={emptySessionNotice}
+          loading={historyLoading}
         />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>
