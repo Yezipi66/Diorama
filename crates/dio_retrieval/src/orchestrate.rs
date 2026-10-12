@@ -77,6 +77,10 @@ fn build_attributions(
             source: "lexical".to_string(),
             was_filtered: false,
             filter_reason: None,
+            // The lexical pipeline has no semantic cosine score. The semantic
+            // orchestration layer will populate this field once it feeds
+            // attributions into the persistence path.
+            similarity: None,
         });
     }
     Ok(out)
@@ -260,6 +264,3 @@ where
         retrieval_diagnostics,
     })
 }
-
-
-

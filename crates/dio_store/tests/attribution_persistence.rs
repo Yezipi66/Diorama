@@ -19,6 +19,7 @@ fn test_record(turn_id: &str, position: u64) -> RetrievalAttributionRecord {
         source: "lexical".to_string(),
         was_filtered: false,
         filter_reason: None,
+        similarity: None,
     }
 }
 

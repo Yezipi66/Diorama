@@ -242,6 +242,7 @@ where
             source: "lexical".to_string(),
             was_filtered: false,
             filter_reason: None,
+            similarity: None,
         });
         lexical_entries.push(LexicalEntry {
             memory: m.memory.clone(),

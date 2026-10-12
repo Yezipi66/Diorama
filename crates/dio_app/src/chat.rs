@@ -1190,6 +1190,7 @@ fn persist_retrieval_attributions(
             source: attr.source.clone(),
             was_filtered: attr.was_filtered,
             filter_reason: attr.filter_reason.clone(),
+            similarity: attr.similarity,
         };
         repo.save_retrieval_attribution(turn_id, &record)?;
         written += 1;

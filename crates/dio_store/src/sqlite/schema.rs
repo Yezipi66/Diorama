@@ -25,7 +25,7 @@ use super::StoreError;
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -588,6 +588,16 @@ CREATE TABLE IF NOT EXISTS retrieval_attributions (
 ) STRICT;
 ";
 
+/// v22 — add `similarity REAL` to `retrieval_attributions`.
+///
+/// Stores the cosine similarity score from semantic retrieval. `None` (NULL)
+/// means the row was lexical-only and has no semantic score. The column is
+/// nullable so pre-existing lexical rows read back as `None` without a
+/// backfill pass — the truth about them.
+const SCHEMA_V22: &str = "\
+ALTER TABLE retrieval_attributions ADD COLUMN similarity REAL;
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -722,6 +732,32 @@ fn apply_v20(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v22 — add `similarity REAL` to `retrieval_attributions`, guarded the way
+/// v18/v19/v20 are.
+///
+/// Same reasoning as [`apply_v20`]: SQLite has no `ADD COLUMN IF NOT EXISTS`,
+/// so running this on a database that already has the column raises
+/// `duplicate column name`. That error is also what a genuinely wrong table
+/// raises, so it is checked against `pragma_table_info` instead of being
+/// swallowed.
+fn apply_v22(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "retrieval_attributions")? {
+        return Ok(());
+    }
+    let has: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('retrieval_attributions') WHERE name = ?1",
+            ["similarity"],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has == 0 {
+        tx.execute_batch(SCHEMA_V22)
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if !table_exists(tx, "lore_replay_flags")? {
         tx.execute_batch(
@@ -842,6 +878,33 @@ fn v20_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     Ok(has_column > 0)
 }
 
+/// Whether the objects v22 promises are already in place.
+///
+/// The table is checked as well as the column, and for the reason v19's and
+/// v20's checks do: `pragma_table_info` on an absent table returns no rows,
+/// which is the same answer as "the column is missing" and would send the
+/// migration after a table that is not there.
+fn v22_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'retrieval_attributions'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_table == 0 {
+        return Ok(true);
+    }
+    let has_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('retrieval_attributions') WHERE name = 'similarity'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_column > 0)
+}
+
 fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     // v19's, v20's, and v21's objects are checked here too, and the name is
     // now a misnomer. The fast path means "everything the current version
@@ -853,6 +916,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
         return Ok(false);
     }
     if !v20_objects_present(conn)? {
+        return Ok(false);
+    }
+    if !v22_objects_present(conn)? {
         return Ok(false);
     }
 
@@ -1049,6 +1115,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v20(&tx)?;
                     tx.execute_batch(SCHEMA_V21)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
+                    apply_v22(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

@@ -31,7 +31,7 @@ pub struct LexicalScoreEvidence {
 /// raw source material, SQL, or database path. The type is intentionally
 /// extensible so a future semantic backend can add fields without moving any
 /// vector type into `dio_core`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RetrievalAttribution {
     /// The matched Memory.
@@ -57,6 +57,12 @@ pub struct RetrievalAttribution {
     pub was_filtered: bool,
     /// Reason for filtering, if `was_filtered` is true.
     pub filter_reason: Option<String>,
+    /// Semantic similarity score (None for lexical-only recall).
+    ///
+    /// Populated by the semantic retrieval orchestration layer when a cosine
+    /// score is available. Lexical-only rows carry `None` — the truth about
+    /// them, not a missing backfill.
+    pub similarity: Option<f32>,
 }
 
 /// Redacted, frontend-safe representation of a [`RetrievalAttribution`].
@@ -89,7 +95,7 @@ impl From<RetrievalAttribution> for RetrievalAttributionDto {
         Self {
             content_preview: attr.content_preview,
             position: attr.position as usize,
-            similarity: None,
+            similarity: attr.similarity,
             inter: attr.score.inter as usize,
             q_total: attr.score.q_total as usize,
             source: attr.source,
@@ -125,6 +131,7 @@ mod tests {
             source: "lexical".to_string(),
             was_filtered: false,
             filter_reason: None,
+            similarity: None,
         }
     }
 

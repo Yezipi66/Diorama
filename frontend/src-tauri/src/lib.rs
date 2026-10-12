@@ -2016,7 +2016,7 @@ async fn get_retrieval_attribution(
         .map(|r| dio_retrieval::attribution::RetrievalAttributionDto {
             content_preview: r.content_preview,
             position: r.position as usize,
-            similarity: None,
+            similarity: r.similarity,
             inter: r.inter as usize,
             q_total: r.q_total as usize,
             source: r.source,

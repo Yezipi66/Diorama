@@ -932,7 +932,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
 /// depends on `dio_retrieval`, but keeping the persisted shape explicit
 /// means the table and its decoder cannot drift from the domain model
 /// by accident).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetrievalAttributionRecord {
     /// The turn that produced this retrieval batch.
     pub turn_id: String,
@@ -958,6 +958,8 @@ pub struct RetrievalAttributionRecord {
     pub was_filtered: bool,
     /// Filter reason, if `was_filtered` is true.
     pub filter_reason: Option<String>,
+    /// Semantic similarity score (None for lexical-only recall).
+    pub similarity: Option<f32>,
 }
 
 fn ensure_retrieval_attributions_table(conn: &Connection) -> Result<(), String> {
@@ -976,6 +978,7 @@ fn ensure_retrieval_attributions_table(conn: &Connection) -> Result<(), String> 
             source         TEXT    NOT NULL,
             was_filtered   INTEGER NOT NULL,
             filter_reason  TEXT,
+            similarity     REAL,
             UNIQUE (turn_id, memory_id)
         ) STRICT",
     )
@@ -1000,8 +1003,8 @@ impl SqliteCharacterMemoryRepository {
             "INSERT INTO retrieval_attributions (
                  turn_id, memory_id, revision_id, session, character,
                  position, inter, q_total, content_preview, source,
-                 was_filtered, filter_reason
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 was_filtered, filter_reason, similarity
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(turn_id, memory_id) DO UPDATE SET
                  revision_id     = excluded.revision_id,
                  session         = excluded.session,
@@ -1012,7 +1015,8 @@ impl SqliteCharacterMemoryRepository {
                  content_preview  = excluded.content_preview,
                  source          = excluded.source,
                  was_filtered    = excluded.was_filtered,
-                 filter_reason   = excluded.filter_reason",
+                 filter_reason   = excluded.filter_reason,
+                 similarity      = excluded.similarity",
             params![
                 turn_id,
                 record.memory_id,
@@ -1026,6 +1030,7 @@ impl SqliteCharacterMemoryRepository {
                 record.source,
                 i64::from(record.was_filtered),
                 record.filter_reason,
+                record.similarity,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1043,7 +1048,7 @@ impl SqliteCharacterMemoryRepository {
             .prepare(
                 "SELECT memory_id, revision_id, session, character,
                         position, inter, q_total, content_preview, source,
-                        was_filtered, filter_reason
+                        was_filtered, filter_reason, similarity
                  FROM retrieval_attributions
                  WHERE turn_id = ?1
                  ORDER BY position",
@@ -1064,6 +1069,7 @@ impl SqliteCharacterMemoryRepository {
                     source: row.get(8)?,
                     was_filtered: row.get::<_, i64>(9)? != 0,
                     filter_reason: row.get(10)?,
+                    similarity: row.get(11)?,
                 })
             })
             .map_err(|e| e.to_string())?;
