@@ -46,6 +46,7 @@ fn turn(seq: u64, speaker: &str, body: &str) -> TurnRecord {
         seq,
         superseded_by: String::new(),
         created_at: None,
+        tool_calls: Vec::new(),
     }
 }
 
