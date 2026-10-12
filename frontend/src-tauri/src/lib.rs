@@ -1933,11 +1933,37 @@ fn add_character_to_session(
     }
 }
 
+/// ⭐ Read retrieval attribution for one turn.
+///
+/// ⚠ **Attribution data is not currently persisted.** The retrieval
+/// orchestration layer (`dio_retrieval::orchestrate`) generates
+/// `Vec<RetrievalAttribution>` at render time and returns them inside
+/// `B6cTurnOutcome`, but no store layer exists today that writes them to a
+/// durable store (the SQLite schema has no attribution table, and the
+/// `CharacterMemoryRepository` trait has no attribution persistence method).
+///
+/// This command opens the running session's store and reads the turn row to
+/// confirm the turn exists, then returns an empty attribution vector — which
+/// is the truthful answer for every turn given the current storage layer.
+///
+/// When attribution persistence is added (a new table + a store method), the
+/// implementation here should be updated to read that table and map rows to
+/// `RetrievalAttributionDto`, replacing this honest empty with real data.
 #[tauri::command]
 async fn get_retrieval_attribution(
-    _turn_id: String,
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
 ) -> Result<Vec<dio_retrieval::attribution::RetrievalAttributionDto>, String> {
-    // TODO: 从存储读取归因数据
+    use dio_core::transcript::TranscriptStore;
+
+    let repo = store_for(&state)?;
+    let id = dio_core::transcript::TurnId::new(turn_id);
+    // Confirm the turn exists so a bad id is reported rather than silently
+    // returning empty — the same discipline `get_last_tool_calls` applies.
+    let _turn = repo
+        .turn(&id)
+        .map_err(|e| format!("Failed to read turn: {}", e))?;
+    // Attribution data is not persisted to the store; see the doc comment.
     Ok(vec![])
 }
 
