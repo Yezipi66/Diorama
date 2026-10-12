@@ -3655,6 +3655,11 @@ where
                 continue;
             }
 
+            let tool_calls_json = if !tool_calls_meta.is_empty() {
+                Some(serde_json::to_string(&tool_calls_meta).unwrap())
+            } else {
+                None
+            };
             let character_turn = NewTurn::new(
                 resolved.session.clone(),
                 target_character.clone(),
@@ -3673,6 +3678,9 @@ where
             // with the prompt.
             writeln!(out).map_err(io_failed)?;
             writeln!(out, "@turn {}", character_turn_id.as_str()).map_err(io_failed)?;
+            if let Some(ref json) = tool_calls_json {
+                writeln!(out, "@tools {}", json).map_err(io_failed)?;
+            }
             if characters.len() == 1 {
                 writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
             } else {

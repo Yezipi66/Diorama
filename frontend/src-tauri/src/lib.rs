@@ -58,6 +58,12 @@ pub struct ChatOutput {
     pub turn_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ToolCallEvent {
+    turn_id: Option<String>,
+    calls: Vec<dio_core::transcript::ToolCallMeta>,
+}
+
 // ⭐ debt-2 phase 10: the audit surface's shapes.
 //
 // Every one of these is a *read* of something already durable — a counter, a
@@ -576,6 +582,17 @@ fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: 
                 if let Ok(line) = line {
                     if let Some(rest) = line.strip_prefix("@turn ") {
                         last_turn_id = Some(rest.trim().to_string());
+                        continue;
+                    }
+
+                    if let Some(rest) = line.strip_prefix("@tools ") {
+                        if let Ok(calls) = serde_json::from_str::<Vec<dio_core::transcript::ToolCallMeta>>(rest) {
+                            let event = ToolCallEvent {
+                                turn_id: last_turn_id.clone(),
+                                calls,
+                            };
+                            let _ = app_handle.emit("tool-call", &event);
+                        }
                         continue;
                     }
 
