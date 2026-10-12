@@ -214,7 +214,6 @@ pub struct AppState {
     pub config: Arc<Mutex<Option<ChatConfig>>>,
     pub llm_statuses: Arc<Mutex<Vec<LLMStatus>>>,
     pub world_state: Arc<Mutex<Option<WorldState>>>,
-    pub output_buffer: Arc<Mutex<Vec<ChatOutput>>>,
 }
 
 // --- Settings (keys.toml) ---
@@ -572,7 +571,6 @@ fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: 
         let reader = BufReader::new(stdout);
         let llm_statuses = state.llm_statuses.clone();
         let world_state = state.world_state.clone();
-        let output_buffer = state.output_buffer.clone();
 
         let app_handle = app.clone();
         std::thread::spawn(move || {
@@ -625,7 +623,6 @@ fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: 
                                 character_name: Some(name.clone()),
                                 turn_id: last_turn_id.clone(),
                             };
-                            output_buffer.lock().unwrap().push(chat_output.clone());
                             let _ = app_handle.emit("chat-output", &chat_output);
                         }
                     }
@@ -927,11 +924,6 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;
 
     Ok(())
-}
-
-#[tauri::command]
-fn get_output(state: tauri::State<'_, AppState>) -> Result<Vec<ChatOutput>, String> {
-    Ok(state.output_buffer.lock().unwrap().clone())
 }
 
 // --- Audit Commands (debt-2 phase 10) ---
@@ -1910,7 +1902,6 @@ fn add_character_to_session(
             let reader = BufReader::new(stdout);
             let llm_statuses = state.llm_statuses.clone();
             let world_state = state.world_state.clone();
-            let output_buffer = state.output_buffer.clone();
 
             let app_handle = app.clone();
             std::thread::spawn(move || {
@@ -1954,7 +1945,6 @@ fn add_character_to_session(
                                         character_name: Some(name.clone()),
                                         turn_id: last_turn_id.clone(),
                                     };
-                                    output_buffer.lock().unwrap().push(chat_output.clone());
                                     let _ = app_handle.emit("chat-output", &chat_output);
                                 }
                             }
@@ -2370,7 +2360,6 @@ pub fn run() {
         config: Arc::new(Mutex::new(None)),
         llm_statuses: Arc::new(Mutex::new(initial_statuses)),
         world_state: Arc::new(Mutex::new(None)),
-        output_buffer: Arc::new(Mutex::new(Vec::new())),
     };
 
     tauri::Builder::default()
@@ -2390,7 +2379,6 @@ pub fn run() {
             stop_chat,
             get_settings,
             save_settings,
-            get_output,
             list_pending_changes,
             approve_map_change,
             reject_map_change,
