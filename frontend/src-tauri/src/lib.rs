@@ -1992,6 +1992,49 @@ async fn get_retrieval_attribution(
     Ok(vec![])
 }
 
+/// ⭐ Read the recent turns of one session for the frontend's session switcher.
+///
+/// The switcher calls this when the user switches to a different session, so
+/// the chat area shows what was last said rather than an empty box. Returns
+/// turns oldest-first (the order they were spoken), each converted to the
+/// same `ChatOutput` shape the `chat-output` event carries.
+#[tauri::command]
+fn get_session_history(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<ChatOutput>, String> {
+    use dio_core::transcript::TranscriptStore;
+
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let cards_dir = config.cards_dir.clone();
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+    drop(config_guard);
+
+    let session = dio_core::session::SessionId::new(session_id);
+    let turns = repo
+        .recent_turns(&session, limit.unwrap_or(50))
+        .map_err(|e| format!("Failed to read session history: {}", e))?;
+
+    Ok(turns
+        .into_iter()
+        .map(|turn| {
+            let character_name = if turn.speaker.is_user() {
+                None
+            } else {
+                character_name(&cards_dir, turn.speaker.as_str())
+            };
+            ChatOutput {
+                text: turn.body,
+                character_name,
+                turn_id: Some(turn.id.as_str().to_string()),
+            }
+        })
+        .collect())
+}
+
 /// ⭐ List every session that has at least one turn, most recently spoken
 /// first. The frontend calls this to populate the session picker.
 #[tauri::command]
@@ -2338,6 +2381,7 @@ pub fn run() {
             open_file_dialog,
             get_recent_outcomes,
             get_retrieval_attribution,
+            get_session_history,
             list_sessions,
             get_memories,
             update_memory,
