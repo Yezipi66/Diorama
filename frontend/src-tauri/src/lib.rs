@@ -1960,20 +1960,17 @@ fn add_character_to_session(
 
 /// ⭐ Read retrieval attribution for one turn.
 ///
-/// ⚠ **Attribution data is not currently persisted.** The retrieval
-/// orchestration layer (`dio_retrieval::orchestrate`) generates
-/// `Vec<RetrievalAttribution>` at render time and returns them inside
-/// `B6cTurnOutcome`, but no store layer exists today that writes them to a
-/// durable store (the SQLite schema has no attribution table, and the
-/// `CharacterMemoryRepository` trait has no attribution persistence method).
+/// Reads from the `retrieval_attributions` table, which is populated by
+/// `persist_retrieval_attributions` in `dio_app/chat.rs` after each recall.
+/// Each row records which memories were retrieved for a turn, their position
+/// in the retrieval order, lexical score evidence, and whether they survived
+/// the filter stage.
 ///
-/// This command opens the running session's store and reads the turn row to
-/// confirm the turn exists, then returns an empty attribution vector — which
-/// is the truthful answer for every turn given the current storage layer.
+/// `similarity` is `None` for lexical-only recall (no semantic score
+/// available); semantic recall will populate it once the write path is extended.
 ///
-/// When attribution persistence is added (a new table + a store method), the
-/// implementation here should be updated to read that table and map rows to
-/// `RetrievalAttributionDto`, replacing this honest empty with real data.
+/// Returns an empty vector if the turn has no attribution rows (e.g. the
+/// turn produced no recall, or the turn does not exist).
 #[tauri::command]
 async fn get_retrieval_attribution(
     state: tauri::State<'_, AppState>,
