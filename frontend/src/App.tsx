@@ -5,7 +5,7 @@ import { CharacterCardPage } from "./character/CharacterCardPage";
 import { WorldPage } from "./character/WorldPage";
 import { useRetrievalAttribution } from "./hooks/useRetrievalAttribution";
 import { useTauriEvent } from "./hooks/useTauriEvent";
-import type { ToolCallEvent } from "./types/TauriEvents";
+import type { ToolCallEvent, ChatOutputEvent, LLMStatusEvent, WorldStateEvent } from "./types/TauriEvents";
 import { ToolCallPanel } from "./components/ToolCallPanel";
 import { SessionSwitcher, type SessionSummary } from "./components/SessionSwitcher";
 import { RightSidebar } from "./components/RightSidebar";
@@ -19,12 +19,6 @@ interface Message {
   text: string;
   characterName?: string;
   timestamp: number;
-}
-
-interface ChatOutput {
-  text: string;
-  character_name: string | null;
-  turn_id?: string | null;
 }
 
 interface Character {
@@ -1045,7 +1039,6 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [emptySessionNotice, setEmptySessionNotice] = useState<string | null>(null);
-  const consumedCount = useRef(0);
 
   // Load session list on mount
   useEffect(() => {
@@ -1091,44 +1084,71 @@ export default function App() {
     }).catch(() => {});
   }, []);
 
-  // Poll LLM status and world state
-  useEffect(() => {
-    if (!chatStarted) return;
-    const interval = setInterval(async () => {
-      try {
-        const statuses = await invoke<LLMStatus[]>("get_llm_status");
-        if (statuses) setLlms(statuses);
-      } catch {}
-      fetchCharacters();
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [chatStarted, fetchCharacters]);
+  // Live update via Tauri events (replaces polling)
+  useTauriEvent<LLMStatusEvent>("llm-status", (status) => {
+    setLlms((prev) => {
+      const idx = prev.findIndex((l) => l.name === status.name);
+      if (idx >= 0) {
+        const updated = [...prev];
+        updated[idx] = {
+          ...updated[idx],
+          status: status.status as LLMStatus["status"],
+          queueDepth: status.queue_depth,
+          lastCall: status.last_call ?? undefined,
+          errorCount: status.error_count,
+        };
+        return updated;
+      }
+      return [
+        ...prev,
+        {
+          name: status.name,
+          status: status.status as LLMStatus["status"],
+          queueDepth: status.queue_depth,
+          lastCall: status.last_call ?? undefined,
+          errorCount: status.error_count,
+        },
+      ];
+    });
+  });
 
-  // Poll CLI output and append new messages
-  useEffect(() => {
-    if (!chatStarted) return;
-    const interval = setInterval(async () => {
-      try {
-        const output = await invoke<ChatOutput[]>("get_output");
-        if (output && output.length > consumedCount.current) {
-          const newItems = output.slice(consumedCount.current);
-          consumedCount.current = output.length;
-          setMessages((prev) => [
-            ...prev,
-            ...newItems.map((item, i) => ({
-              id: `out_${Date.now()}_${i}`,
-              turn_id: item.turn_id ?? undefined,
-              role: (item.character_name ? "character" : "system") as "character" | "system",
-              text: item.text,
-              characterName: item.character_name ?? undefined,
-              timestamp: Date.now(),
-            })),
-          ]);
-        }
-      } catch {}
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [chatStarted]);
+  useTauriEvent<WorldStateEvent>("world-state", (world) => {
+    setCharacters(
+      world.characters.map((c, i) => ({
+        id: rosterId(c.name, i),
+        name: rosterName(c.name),
+        active: true,
+        health: c.health,
+        location: c.location,
+      })),
+    );
+    const firstChar = world.characters[0];
+    if (firstChar && firstChar.location && firstChar.location.includes(":")) {
+      const parts = firstChar.location.split(":");
+      if (parts.length >= 4) {
+        setWorldLocation({
+          realm: parts[0],
+          zone: parts[1],
+          scene: parts[2],
+          detail: parts[3],
+        });
+      }
+    }
+  });
+
+  useTauriEvent<ChatOutputEvent>("chat-output", (output) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `out_${Date.now()}_${prev.length}`,
+        turn_id: output.turn_id ?? undefined,
+        role: (output.character_name ? "character" : "system") as "character" | "system",
+        text: output.text,
+        characterName: output.character_name ?? undefined,
+        timestamp: Date.now(),
+      },
+    ]);
+  });
 
   const handleSend = async () => {
     if (!input.trim()) return;
@@ -1165,7 +1185,6 @@ export default function App() {
       setChatStarted(true);
       setShowNewStory(false);
       setMessages([]);
-      consumedCount.current = 0;
     } catch (e) {
       console.error("Start chat failed:", e);
     }
@@ -1176,7 +1195,6 @@ export default function App() {
       await invoke("stop_chat");
       setChatStarted(false);
       setMessages([]);
-      consumedCount.current = 0;
     } catch (e) {
       console.error("Stop chat failed:", e);
     }
@@ -1215,7 +1233,6 @@ export default function App() {
   const handleSwitchSession = (sessionId: string) => {
     setSessionName(sessionId);
     setMessages([]);
-    consumedCount.current = 0;
     const target = sessions.find((s) => s.session_id === sessionId);
     if (target && target.turn_count === 0) {
       setEmptySessionNotice("空会话，发送消息后激活");

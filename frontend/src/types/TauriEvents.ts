@@ -16,3 +16,30 @@ export interface BgJobOutcomeEvent {
     next_retry_at: string | null;
     error_redacted: string | null;
 }
+
+// Chat output event payload (mirrors ChatOutput from Rust)
+export interface ChatOutputEvent {
+    text: string;
+    character_name: string | null;
+    turn_id: string | null;
+}
+
+// LLM status event payload (mirrors LLMStatus from Rust)
+export interface LLMStatusEvent {
+    name: string;
+    status: string;
+    queue_depth: number;
+    last_call: string | null;
+    error_count: number;
+}
+
+// World state event payload (mirrors WorldState from Rust)
+export interface WorldStateEvent {
+    scene: string;
+    chapter: string;
+    characters: {
+        name: string;
+        location: string;
+        health: string;
+    }[];
+}
