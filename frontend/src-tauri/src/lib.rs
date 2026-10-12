@@ -519,7 +519,7 @@ fn is_safe_image_path(name: &str) -> bool {
 }
 
 #[tauri::command]
-fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<String, String> {
+fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<String, String> {
     let mut process_guard = state.chat_process.lock().unwrap();
 
     // Kill existing process if any
@@ -568,6 +568,7 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
         let world_state = state.world_state.clone();
         let output_buffer = state.output_buffer.clone();
 
+        let app_handle = app.clone();
         std::thread::spawn(move || {
             let mut accumulated = String::new();
             let mut last_turn_id: Option<String> = None;
@@ -585,25 +586,30 @@ fn start_chat(state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<S
                         let mut statuses = llm_statuses.lock().unwrap();
                         if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name)
                         {
-                            *existing = status;
+                            *existing = status.clone();
                         } else {
-                            statuses.push(status);
+                            statuses.push(status.clone());
                         }
+                        drop(statuses);
+                        let _ = app_handle.emit("llm-status", &status);
                     }
 
                     if let Some(world) = parse_world_state(&accumulated) {
-                        *world_state.lock().unwrap() = Some(world);
+                        *world_state.lock().unwrap() = Some(world.clone());
+                        let _ = app_handle.emit("world-state", &world);
                     }
 
                     if line.starts_with('[') && line.contains(']') {
                         if let Some(end) = line.find(']') {
                             let name = line[1..end].to_string();
                             let text = line[end + 1..].trim().to_string();
-                            output_buffer.lock().unwrap().push(ChatOutput {
-                                text,
-                                character_name: Some(name),
+                            let chat_output = ChatOutput {
+                                text: text.clone(),
+                                character_name: Some(name.clone()),
                                 turn_id: last_turn_id.clone(),
-                            });
+                            };
+                            output_buffer.lock().unwrap().push(chat_output.clone());
+                            let _ = app_handle.emit("chat-output", &chat_output);
                         }
                     }
                 }
@@ -1822,6 +1828,7 @@ fn merge_visible_fields(
 
 #[tauri::command]
 fn add_character_to_session(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     cards_dir: String,
     character_id: String,
@@ -1888,6 +1895,7 @@ fn add_character_to_session(
             let world_state = state.world_state.clone();
             let output_buffer = state.output_buffer.clone();
 
+            let app_handle = app.clone();
             std::thread::spawn(move || {
                 let mut accumulated = String::new();
                 let mut last_turn_id: Option<String> = None;
@@ -1907,25 +1915,30 @@ fn add_character_to_session(
                                 if let Some(existing) =
                                     statuses.iter_mut().find(|s| s.name == status.name)
                                 {
-                                    *existing = status;
+                                    *existing = status.clone();
                                 } else {
-                                    statuses.push(status);
+                                    statuses.push(status.clone());
                                 }
+                                drop(statuses);
+                                let _ = app_handle.emit("llm-status", &status);
                             }
 
                             if let Some(world) = parse_world_state(&accumulated) {
-                                *world_state.lock().unwrap() = Some(world);
+                                *world_state.lock().unwrap() = Some(world.clone());
+                                let _ = app_handle.emit("world-state", &world);
                             }
 
                             if line.starts_with('[') && line.contains(']') {
                                 if let Some(end) = line.find(']') {
                                     let name = line[1..end].to_string();
                                     let text = line[end + 1..].trim().to_string();
-                                    output_buffer.lock().unwrap().push(ChatOutput {
-                                        text,
-                                        character_name: Some(name),
+                                    let chat_output = ChatOutput {
+                                        text: text.clone(),
+                                        character_name: Some(name.clone()),
                                         turn_id: last_turn_id.clone(),
-                                    });
+                                    };
+                                    output_buffer.lock().unwrap().push(chat_output.clone());
+                                    let _ = app_handle.emit("chat-output", &chat_output);
                                 }
                             }
                         }
