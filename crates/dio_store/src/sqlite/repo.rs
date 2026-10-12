@@ -922,6 +922,159 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
     }
 }
 
+// ---- retrieval_attributions: debug provenance for retrieval results ----
+
+/// Persisted record of a single retrieval-attribution row.
+///
+/// Mirrors [`dio_retrieval::attribution::RetrievalAttribution`] +
+/// [`dio_retrieval::attribution::LexicalScoreEvidence`] without pulling
+/// those domain types into the SQLite repo (the store crate already
+/// depends on `dio_retrieval`, but keeping the persisted shape explicit
+/// means the table and its decoder cannot drift from the domain model
+/// by accident).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RetrievalAttributionRecord {
+    /// The turn that produced this retrieval batch.
+    pub turn_id: String,
+    /// The matched Memory.
+    pub memory_id: String,
+    /// The Memory's current head revision.
+    pub revision_id: String,
+    /// Owning session.
+    pub session: String,
+    /// Owning character.
+    pub character: String,
+    /// Zero-based position in the deterministic result.
+    pub position: u64,
+    /// `|query grams ∩ document grams|`.
+    pub inter: u32,
+    /// `|query grams|`.
+    pub q_total: u32,
+    /// Content preview (first 200 chars).
+    pub content_preview: String,
+    /// Retrieval source ("lexical" / "semantic" / "hybrid").
+    pub source: String,
+    /// Whether filtered by the authority gate.
+    pub was_filtered: bool,
+    /// Filter reason, if `was_filtered` is true.
+    pub filter_reason: Option<String>,
+}
+
+fn ensure_retrieval_attributions_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS retrieval_attributions (
+            seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+            turn_id        TEXT    NOT NULL,
+            memory_id      TEXT    NOT NULL,
+            revision_id    TEXT    NOT NULL,
+            session        TEXT    NOT NULL,
+            character      TEXT    NOT NULL,
+            position       INTEGER NOT NULL,
+            inter          INTEGER NOT NULL,
+            q_total        INTEGER NOT NULL,
+            content_preview TEXT    NOT NULL,
+            source         TEXT    NOT NULL,
+            was_filtered   INTEGER NOT NULL,
+            filter_reason  TEXT,
+            UNIQUE (turn_id, memory_id)
+        ) STRICT",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+impl SqliteCharacterMemoryRepository {
+    /// Save a single retrieval-attribution row.
+    ///
+    /// Uses `ON CONFLICT … DO UPDATE` keyed on `(turn_id, memory_id)` so
+    /// re-running the same retrieval for the same turn replaces the old row
+    /// instead of accumulating duplicates.
+    pub fn save_retrieval_attribution(
+        &self,
+        turn_id: &str,
+        record: &RetrievalAttributionRecord,
+    ) -> Result<(), String> {
+        let conn = self.conn().map_err(|e| e.to_string())?;
+        ensure_retrieval_attributions_table(&conn)?;
+        conn.execute(
+            "INSERT INTO retrieval_attributions (
+                 turn_id, memory_id, revision_id, session, character,
+                 position, inter, q_total, content_preview, source,
+                 was_filtered, filter_reason
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(turn_id, memory_id) DO UPDATE SET
+                 revision_id     = excluded.revision_id,
+                 session         = excluded.session,
+                 character       = excluded.character,
+                 position        = excluded.position,
+                 inter           = excluded.inter,
+                 q_total         = excluded.q_total,
+                 content_preview  = excluded.content_preview,
+                 source          = excluded.source,
+                 was_filtered    = excluded.was_filtered,
+                 filter_reason   = excluded.filter_reason",
+            params![
+                turn_id,
+                record.memory_id,
+                record.revision_id,
+                record.session,
+                record.character,
+                record.position as i64,
+                record.inter as i64,
+                record.q_total as i64,
+                record.content_preview,
+                record.source,
+                i64::from(record.was_filtered),
+                record.filter_reason,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// All attribution rows for one turn, ordered by position.
+    pub fn get_retrieval_attributions(
+        &self,
+        turn_id: &str,
+    ) -> Result<Vec<RetrievalAttributionRecord>, String> {
+        let conn = self.conn().map_err(|e| e.to_string())?;
+        ensure_retrieval_attributions_table(&conn)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT memory_id, revision_id, session, character,
+                        position, inter, q_total, content_preview, source,
+                        was_filtered, filter_reason
+                 FROM retrieval_attributions
+                 WHERE turn_id = ?1
+                 ORDER BY position",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![turn_id], |row| {
+                Ok(RetrievalAttributionRecord {
+                    turn_id: turn_id.to_string(),
+                    memory_id: row.get(0)?,
+                    revision_id: row.get(1)?,
+                    session: row.get(2)?,
+                    character: row.get(3)?,
+                    position: row.get::<_, i64>(4)? as u64,
+                    inter: row.get::<_, i64>(5)? as u32,
+                    q_total: row.get::<_, i64>(6)? as u32,
+                    content_preview: row.get(7)?,
+                    source: row.get(8)?,
+                    was_filtered: row.get::<_, i64>(9)? != 0,
+                    filter_reason: row.get(10)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+}
+
 impl ActiveMemoryHeadSource for SqliteCharacterMemoryRepository {
     /// Read every `Active` Memory and its current Head for `scope` in one query
     /// (B6c1 §4), ordered `(seq asc, memory asc)`.
