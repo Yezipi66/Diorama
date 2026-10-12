@@ -570,76 +570,24 @@ fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: 
     // Spawn stdout reader thread
     if let Some(stdout) = child.stdout.take() {
         let reader = BufReader::new(stdout);
+        let app_handle = app.clone();
         let llm_statuses = state.llm_statuses.clone();
         let world_state = state.world_state.clone();
-
-        let app_handle = app.clone();
-        let config_arc = state.config.clone();
+        let config = state.config.clone();
         std::thread::spawn(move || {
             let mut accumulated = String::new();
             let mut last_turn_id: Option<String> = None;
             for line in reader.lines() {
                 if let Ok(line) = line {
-                    if let Some(rest) = line.strip_prefix("@turn ") {
-                        last_turn_id = Some(rest.trim().to_string());
-                        continue;
-                    }
-
-                    if let Some(rest) = line.strip_prefix("@tools ") {
-                        let turn_id = rest.trim().to_string();
-                        use dio_core::transcript::TranscriptStore;
-                        let repo = {
-                            let config_guard = config_arc.lock().unwrap();
-                            config_guard.as_ref().ok_or("No active chat session".to_string()).and_then(|c| {
-                                dio_store::sqlite::SqliteCharacterMemoryRepository::open(&c.store).map_err(|e| e.to_string())
-                            })
-                        };
-                        if let Ok(repo) = repo {
-                            if let Ok(turn) = repo.turn(&dio_core::transcript::TurnId::new(turn_id.clone())) {
-                                if !turn.tool_calls.is_empty() {
-                                    let event = ToolCallEvent {
-                                        turn_id: Some(turn_id),
-                                        calls: turn.tool_calls.clone(),
-                                    };
-                                    let _ = app_handle.emit("tool-call", &event);
-                                }
-                            }
-                        }
-                        continue;
-                    }
-
-                    accumulated.push_str(&line);
-                    accumulated.push('\n');
-
-                    if let Some(status) = parse_llm_status(&line) {
-                        let mut statuses = llm_statuses.lock().unwrap();
-                        if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name)
-                        {
-                            *existing = status.clone();
-                        } else {
-                            statuses.push(status.clone());
-                        }
-                        drop(statuses);
-                        let _ = app_handle.emit("llm-status", &status);
-                    }
-
-                    if let Some(world) = parse_world_state(&accumulated) {
-                        *world_state.lock().unwrap() = Some(world.clone());
-                        let _ = app_handle.emit("world-state", &world);
-                    }
-
-                    if line.starts_with('[') && line.contains(']') {
-                        if let Some(end) = line.find(']') {
-                            let name = line[1..end].to_string();
-                            let text = line[end + 1..].trim().to_string();
-                            let chat_output = ChatOutput {
-                                text: text.clone(),
-                                character_name: Some(name.clone()),
-                                turn_id: last_turn_id.clone(),
-                            };
-                            let _ = app_handle.emit("chat-output", &chat_output);
-                        }
-                    }
+                    handle_protocol_line(
+                        &line,
+                        &mut accumulated,
+                        &mut last_turn_id,
+                        &app_handle,
+                        &llm_statuses,
+                        &world_state,
+                        &config,
+                    );
                 }
             }
         });
@@ -947,6 +895,82 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 // it is not a second way to drive it. The one write it performs is an explicit
 // operator rollback, which appends a version through `card_apply::rollback` —
 // the same checked path the runtime uses, never a direct table write.
+
+/// Shared stdout protocol-line parser for both `start_chat` and
+/// `add_character_to_session` reader threads.
+///
+/// Handles:
+/// - `@turn <id>` — update the current turn context
+/// - `@tools <id>` — emit a `tool-call` event if the turn has tool calls
+/// - `[name] text` — emit a `chat-output` event
+/// - LLM status lines — update `llm_statuses` and emit `llm-status`
+/// - World-state JSON — emit `world-state`
+fn handle_protocol_line(
+    line: &str,
+    accumulated: &mut String,
+    last_turn_id: &mut Option<String>,
+    app_handle: &tauri::AppHandle,
+    llm_statuses: &Arc<Mutex<Vec<LLMStatus>>>,
+    world_state: &Arc<Mutex<Option<WorldState>>>,
+    config: &Arc<Mutex<Option<ChatConfig>>>,
+) {
+    if let Some(rest) = line.strip_prefix("@turn ") {
+        *last_turn_id = Some(rest.trim().to_string());
+        return;
+    }
+
+    if let Some(rest) = line.strip_prefix("@tools ") {
+        use dio_core::transcript::TranscriptStore;
+        let turn_id = rest.trim().to_string();
+        let config_guard = config.lock().unwrap();
+        if let Some(cfg) = config_guard.as_ref() {
+            if let Ok(repo) = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&cfg.store) {
+                if let Ok(turn) = repo.turn(&dio_core::transcript::TurnId::new(turn_id.clone())) {
+                    if !turn.tool_calls.is_empty() {
+                        let event = ToolCallEvent {
+                            turn_id: Some(turn_id),
+                            calls: turn.tool_calls.clone(),
+                        };
+                        let _ = app_handle.emit("tool-call", &event);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    accumulated.push_str(line);
+    accumulated.push('\n');
+
+    if let Some(status) = parse_llm_status(line) {
+        let mut statuses = llm_statuses.lock().unwrap();
+        if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
+            *existing = status.clone();
+        } else {
+            statuses.push(status.clone());
+        }
+        drop(statuses);
+        let _ = app_handle.emit("llm-status", &status);
+    }
+
+    if let Some(world) = parse_world_state(accumulated) {
+        *world_state.lock().unwrap() = Some(world.clone());
+        let _ = app_handle.emit("world-state", &world);
+    }
+
+    if line.starts_with('[') && line.contains(']') {
+        if let Some(end) = line.find(']') {
+            let name = line[1..end].to_string();
+            let text = line[end + 1..].trim().to_string();
+            let chat_output = ChatOutput {
+                text: text.clone(),
+                character_name: Some(name.clone()),
+                turn_id: last_turn_id.clone(),
+            };
+            let _ = app_handle.emit("chat-output", &chat_output);
+        }
+    }
+}
 
 /// Open the store named by the running session, or explain that there is none.
 fn store_for(state: &AppState) -> Result<dio_store::SqliteCharacterMemoryRepository, String> {
@@ -1914,56 +1938,25 @@ fn add_character_to_session(
         // Spawn stdout reader thread
         if let Some(stdout) = child.stdout.take() {
             let reader = BufReader::new(stdout);
-            let llm_statuses = state.llm_statuses.clone();
-            let world_state = state.world_state.clone();
 
             let app_handle = app.clone();
+            let llm_statuses = state.llm_statuses.clone();
+            let world_state = state.world_state.clone();
+            let config = state.config.clone();
             std::thread::spawn(move || {
                 let mut accumulated = String::new();
                 let mut last_turn_id: Option<String> = None;
                 for line in reader.lines() {
-                    match line {
-                        Ok(line) => {
-                            if let Some(rest) = line.strip_prefix("@turn ") {
-                                last_turn_id = Some(rest.trim().to_string());
-                                continue;
-                            }
-
-                            accumulated.push_str(&line);
-                            accumulated.push('\n');
-
-                            if let Some(status) = parse_llm_status(&line) {
-                                let mut statuses = llm_statuses.lock().unwrap();
-                                if let Some(existing) =
-                                    statuses.iter_mut().find(|s| s.name == status.name)
-                                {
-                                    *existing = status.clone();
-                                } else {
-                                    statuses.push(status.clone());
-                                }
-                                drop(statuses);
-                                let _ = app_handle.emit("llm-status", &status);
-                            }
-
-                            if let Some(world) = parse_world_state(&accumulated) {
-                                *world_state.lock().unwrap() = Some(world.clone());
-                                let _ = app_handle.emit("world-state", &world);
-                            }
-
-                            if line.starts_with('[') && line.contains(']') {
-                                if let Some(end) = line.find(']') {
-                                    let name = line[1..end].to_string();
-                                    let text = line[end + 1..].trim().to_string();
-                                    let chat_output = ChatOutput {
-                                        text: text.clone(),
-                                        character_name: Some(name.clone()),
-                                        turn_id: last_turn_id.clone(),
-                                    };
-                                    let _ = app_handle.emit("chat-output", &chat_output);
-                                }
-                            }
-                        }
-                        Err(_) => break,
+                    if let Ok(line) = line {
+                        handle_protocol_line(
+                            &line,
+                            &mut accumulated,
+                            &mut last_turn_id,
+                            &app_handle,
+                            &llm_statuses,
+                            &world_state,
+                            &config,
+                        );
                     }
                 }
             });
