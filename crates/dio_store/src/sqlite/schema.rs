@@ -25,7 +25,7 @@ use super::StoreError;
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -563,6 +563,29 @@ const SCHEMA_V20: &str = "\
 ALTER TABLE turns ADD COLUMN tool_calls TEXT NOT NULL DEFAULT '[]';
 ";
 
+/// v21 — retrieval_attributions: append-only audit log of which memories
+/// were retrieved and shown to the retrieval pipeline in each turn.
+///
+/// One row per retrieved content item, recording its position in the
+/// retrieval order, similarity score, and whether it survived the filter
+/// stage. The table is `STRICT` and keyed by a caller-supplied id.
+const SCHEMA_V21: &str = "\
+CREATE TABLE IF NOT EXISTS retrieval_attributions (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    content_preview TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    similarity REAL,
+    inter INTEGER NOT NULL,
+    q_total INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    was_filtered INTEGER NOT NULL DEFAULT 0,
+    filter_reason TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+) STRICT;
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -818,12 +841,12 @@ fn v20_objects_present(conn: &Connection) -> Result<bool, StoreError> {
 }
 
 fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
-    // v19's and v20's objects are checked here too, and the name is now a
-    // misnomer. The fast path means "everything the current version promises
-    // is already here"; a check that only knew about v18 would let a
-    // database stamped 19 or 20 open without the columns they added, and
-    // the failure would surface as a query against a missing column much
-    // later rather than here.
+    // v19's, v20's, and v21's objects are checked here too, and the name is
+    // now a misnomer. The fast path means "everything the current version
+    // promises is already here"; a check that only knew about v18 would let
+    // a database stamped 19, 20, or 21 open without the objects they added,
+    // and the failure would surface as a query against a missing column
+    // much later rather than here.
     if !v19_objects_present(conn)? {
         return Ok(false);
     }
@@ -834,12 +857,12 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     let n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
-             AND name IN ('lore_replay_flags', 'unanswered_user_turns')",
+             AND name IN ('lore_replay_flags', 'unanswered_user_turns', 'retrieval_attributions')",
             [],
             |row| row.get(0),
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-    if n < 2 {
+    if n < 3 {
         return Ok(false);
     }
     let has_turns: i64 = conn
@@ -1022,6 +1045,8 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v18(&tx)?;
                     apply_v19(&tx)?;
                     apply_v20(&tx)?;
+                    tx.execute_batch(SCHEMA_V21)
+                        .map_err(|e| StoreError::Migration(e.to_string()))?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
