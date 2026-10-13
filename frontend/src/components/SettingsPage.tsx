@@ -95,7 +95,7 @@ const defaultSettings: AppSettings = {
   role_anchor_unlock_turn: 50,
   user_turn_window: 20,
   char_turn_window: 20,
-  reply_order: "auto",
+  reply_order: "natural",
   retrieval_threshold: 0.7,
   cooldown_turns: 5,
   show_attribution: true,

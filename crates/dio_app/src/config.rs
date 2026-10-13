@@ -119,6 +119,49 @@ pub const ENV_ROLE_ANCHOR_UNLOCK_TURN: &str = "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN";
 /// early is one it then defends for the rest of the session.
 pub const DEFAULT_ROLE_ANCHOR_UNLOCK_TURN: u32 = 50;
 
+/// Reply strategy for multi-character conversations.
+///
+/// Controls how the system picks which character responds next in a
+/// multi-character scene. The setting travels from the Tauri settings
+/// page through `env.conf` and is read here by [`Settings::from_env`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyStrategy {
+    /// Natural order: director LLM decides, fallback to round-robin.
+    Natural,
+    /// List order: strict round-robin by character list order.
+    List,
+    /// Auto: pick the character with the fewest replies.
+    Auto,
+}
+
+impl ReplyStrategy {
+    /// Parse a strategy from a string (case-insensitive).
+    ///
+    /// Returns `None` for unrecognised values so the caller can fall back
+    /// to [`ReplyStrategy::default`].
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.to_lowercase().as_str() {
+            "natural" => Some(Self::Natural),
+            "list" => Some(Self::List),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
+impl Default for ReplyStrategy {
+    fn default() -> Self {
+        Self::Natural
+    }
+}
+
+/// Environment variable overriding [`Settings::reply_strategy`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the value
+/// a user picks in the app is the same value the next `diorama chat`
+/// process reads. Accepts `natural`, `list`, or `auto` (case-insensitive).
+pub const ENV_REPLY_STRATEGY: &str = "DIORAMA_REPLY_STRATEGY";
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -261,6 +304,12 @@ pub struct Settings {
     ///
     /// Defaults to [`DEFAULT_ROLE_ANCHOR_UNLOCK_TURN`].
     pub role_anchor_unlock_turn: u32,
+    /// Reply strategy for multi-character mode: which character speaks next.
+    ///
+    /// `Natural` (default) lets the director LLM or round-robin decide;
+    /// `List` follows strict character-list order; `Auto` picks whoever
+    /// has spoken least.
+    pub reply_strategy: ReplyStrategy,
 }
 
 impl Default for Settings {
@@ -289,6 +338,7 @@ impl Default for Settings {
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
+            reply_strategy: ReplyStrategy::default(),
         }
     }
 }
@@ -391,6 +441,9 @@ impl Settings {
             role_anchor_unlock_turn: non_empty_var(ENV_ROLE_ANCHOR_UNLOCK_TURN)
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(d.role_anchor_unlock_turn),
+            reply_strategy: non_empty_var(ENV_REPLY_STRATEGY)
+                .and_then(|s| ReplyStrategy::from_str(&s))
+                .unwrap_or(d.reply_strategy),
         }
     }
 

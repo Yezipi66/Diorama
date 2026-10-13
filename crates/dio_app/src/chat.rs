@@ -1472,7 +1472,8 @@ where
             })
             .map(|(id, _, _, _)| id.clone())
             .collect(),
-    );
+    )
+    .with_reply_strategy(settings.reply_strategy);
     let known: Vec<(CharacterId, String)> = characters
         .iter()
         .map(|(id, card, _, _)| (id.clone(), card.core.name.clone()))

@@ -88,6 +88,7 @@ interface AppSettings {
   // zero, so the UI does not offer it.
   divergence_threshold: number;
   role_anchor_unlock_turn: number;
+  reply_order: string; // "natural" | "list" | "auto"
 }
 
 const defaultSettings: AppSettings = {
@@ -118,6 +119,7 @@ const defaultSettings: AppSettings = {
   decay_factor: 0.7,
   divergence_threshold: 10,
   role_anchor_unlock_turn: 50,
+  reply_order: "natural",
 };
 
 // --- Resizable Sidebar Hooks ---
@@ -434,6 +436,7 @@ export default function App() {
           characters={characters}
           notice={emptySessionNotice}
           loading={historyLoading}
+          replyOrder={settings.reply_order}
         />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>

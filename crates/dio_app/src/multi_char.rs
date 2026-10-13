@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use dio_core::session::position::{filter_witness_view, CharacterPosition};
 use dio_core::session::CharacterId;
+use crate::config::ReplyStrategy;
 
 /// Hard ceiling: characters may respond at most this many consecutive responses
 /// before the director *must* hand the conversation back to the user.
@@ -143,6 +144,12 @@ pub struct MultiCharDirector {
     step_threshold: u32,
     /// Decay factor for Geometric decay (overrides 0.7 default).
     decay_factor: f64,
+    /// Reply strategy: how the next speaker is picked when the director LLM
+    /// is not consulted (or as the overriding mode).
+    reply_strategy: ReplyStrategy,
+    /// Per-character speech counts, used by [`ReplyStrategy::Auto`] to pick
+    /// whoever has spoken least.
+    speech_counts: HashMap<CharacterId, u32>,
 }
 
 impl MultiCharDirector {
@@ -157,6 +164,8 @@ impl MultiCharDirector {
             hard_cap: hard_cap(),
             step_threshold: 4,
             decay_factor: decay_factor(),
+            reply_strategy: ReplyStrategy::default(),
+            speech_counts: HashMap::new(),
         }
     }
 
@@ -197,6 +206,13 @@ impl MultiCharDirector {
     #[must_use]
     pub fn with_step_threshold(mut self, threshold: u32) -> Self {
         self.step_threshold = threshold;
+        self
+    }
+
+    /// Set the reply strategy for multi-character mode.
+    #[must_use]
+    pub fn with_reply_strategy(mut self, strategy: ReplyStrategy) -> Self {
+        self.reply_strategy = strategy;
         self
     }
 
@@ -298,9 +314,26 @@ impl MultiCharDirector {
             }
         }
 
-        // Round-robin: pick the next character using round_robin_index
-        let idx = self.round_robin_index % self.characters.len();
-        self.characters.get(idx).cloned()
+        // Strategy-based selection
+        match self.reply_strategy {
+            ReplyStrategy::Natural => {
+                // Round-robin: pick the next character using round_robin_index
+                let idx = self.round_robin_index % self.characters.len();
+                self.characters.get(idx).cloned()
+            }
+            ReplyStrategy::List => {
+                // Strict list order: always pick the first character, advance index
+                let idx = self.round_robin_index % self.characters.len();
+                self.characters.get(idx).cloned()
+            }
+            ReplyStrategy::Auto => {
+                // Pick the character with the fewest replies
+                self.characters
+                    .iter()
+                    .min_by_key(|c| self.speech_counts.get(*c).copied().unwrap_or(0))
+                    .cloned()
+            }
+        }
     }
 
     /// Advance the round-robin index (call when a character is selected).
@@ -319,8 +352,11 @@ impl MultiCharDirector {
     /// consume a `hard_cap` slot. Without this, `hard_cap` counts attempts
     /// rather than actual speech, and the two counters diverge permanently
     /// on failure paths.
-    pub fn record_speech(&mut self, _character: &CharacterId) {
+    pub fn record_speech(&mut self, character: &CharacterId) {
         self.consecutive_responses += 1;
+        // Track per-character speech counts for ReplyStrategy::Auto
+        let count = self.speech_counts.entry(character.clone()).or_insert(0);
+        *count += 1;
     }
 
     /// Record that a character spoke (increments consecutive counter + round_robin_index).
@@ -369,6 +405,8 @@ impl Clone for MultiCharDirector {
             hard_cap: self.hard_cap,
             step_threshold: self.step_threshold,
             decay_factor: self.decay_factor,
+            reply_strategy: self.reply_strategy,
+            speech_counts: self.speech_counts.clone(),
         }
     }
 }

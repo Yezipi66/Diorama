@@ -172,6 +172,9 @@ pub struct AppSettings {
     /// resolves it from the env file this command writes, so a value typed here
     /// is the value the next `diorama chat` reads.
     pub role_anchor_unlock_turn: u32,
+    /// Reply strategy: "natural" (default), "list", or "auto".
+    /// Written to env.conf as DIORAMA_REPLY_STRATEGY.
+    pub reply_order: String,
 }
 
 impl Default for AppSettings {
@@ -204,6 +207,7 @@ impl Default for AppSettings {
             decay_factor: 0.7,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
+            reply_order: "natural".to_string(),
         }
     }
 }
@@ -727,6 +731,13 @@ fn get_settings() -> Result<AppSettings, String> {
             .parse::<u32>()
             .ok()
             .unwrap_or(dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN),
+        reply_order: {
+            let v = get_env("DIORAMA_REPLY_STRATEGY");
+            match dio_app::config::ReplyStrategy::from_str(&v) {
+                Some(_) => v,
+                None => "natural".to_string(),
+            }
+        },
     })
 }
 
@@ -881,6 +892,9 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
         &settings.role_anchor_unlock_turn.to_string(),
     );
+
+    // Reply strategy
+    push(&mut lines, "DIORAMA_REPLY_STRATEGY", &settings.reply_order);
 
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;
