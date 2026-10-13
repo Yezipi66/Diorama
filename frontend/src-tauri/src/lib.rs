@@ -2021,6 +2021,207 @@ fn add_character_to_session(
     }
 }
 
+// --- Character management commands ---
+
+/// A character card summary for the list view.
+#[derive(Debug, Clone, Serialize)]
+pub struct CharacterCardSummary {
+    pub character_id: String,
+    pub name: String,
+    pub species: String,
+    pub active: bool,
+}
+
+/// Create a new character card.
+///
+/// Takes the core fields plus personality and principles as semicolon-separated
+/// lists. The card is written to the cards directory with a minted id.
+#[tauri::command]
+fn create_character(
+    cards_dir: String,
+    name: String,
+    species: String,
+    core_identity: String,
+    core_personality: Vec<String>,
+    core_principles: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    use dio_app::cards;
+
+    let dir = PathBuf::from(&cards_dir);
+
+    // Create the base card (this also mints the ID and writes the file)
+    let loaded = cards::create_card(&dir, &name, &species, &core_identity)
+        .map_err(|e| format!("Failed to create character: {}", e))?;
+
+    // Update with personality and principles
+    let mut card = loaded.card;
+    card.core.core_personality = core_personality;
+    card.core.core_principles = core_principles;
+
+    // Write the updated card back
+    let json = serde_json::to_string_pretty(&card)
+        .map_err(|e| format!("Failed to serialize card: {}", e))?;
+    fs::write(&loaded.path, format!("{}\n", json))
+        .map_err(|e| format!("Failed to write card: {}", e))?;
+
+    Ok(serde_json::json!({
+        "character_id": card.character_id.to_string(),
+        "name": card.core.name,
+        "species": card.core.species,
+    }))
+}
+
+/// List all character cards in a directory.
+///
+/// Returns a summary for each card, including whether it is in the current
+/// session's character list.
+#[tauri::command]
+fn list_characters(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+) -> Result<Vec<CharacterCardSummary>, String> {
+    use dio_app::cards::CardLibrary;
+
+    let dir = PathBuf::from(&cards_dir);
+    let library = CardLibrary::load_dir(&dir)
+        .map_err(|e| format!("Failed to load cards: {}", e))?;
+
+    // Get active character IDs from session config
+    let active_ids: std::collections::HashSet<String> = {
+        let config_guard = state.config.lock().unwrap();
+        config_guard.as_ref()
+            .map(|c| c.characters.iter().cloned().collect())
+            .unwrap_or_default()
+    };
+
+    Ok(library.iter().map(|loaded| {
+        CharacterCardSummary {
+            character_id: loaded.card.character_id.to_string(),
+            name: loaded.card.core.name.clone(),
+            species: loaded.card.core.species.clone(),
+            active: active_ids.contains(&loaded.card.character_id.to_string()),
+        }
+    }).collect())
+}
+
+/// Delete a character card from the directory.
+#[tauri::command]
+fn delete_character(cards_dir: String, character_id: String) -> Result<(), String> {
+    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    if !path.exists() {
+        return Err(format!("Card file not found: {}", path.display()));
+    }
+    fs::remove_file(&path).map_err(|e| format!("Failed to delete card: {}", e))?;
+    Ok(())
+}
+
+/// Set a character's active status in the current session.
+///
+/// Adding a character restarts the chat process with the updated list.
+/// Removing a character does the same. Both operations are no-ops if the
+/// character is already in the desired state.
+#[tauri::command]
+fn set_character_active(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    character_id: String,
+    active: bool,
+) -> Result<String, String> {
+    // Validate card exists
+    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    if !path.exists() {
+        return Err(format!("Card file not found: {}", path.display()));
+    }
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read card file: {}", e))?;
+    let _card: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("Invalid card JSON: {}", e))?;
+
+    let mut config_guard = state.config.lock().unwrap();
+    if let Some(ref mut config) = *config_guard {
+        let currently_active = config.characters.contains(&character_id);
+
+        if active == currently_active {
+            return Ok(format!("Character {} already {}", character_id,
+                if active { "active" } else { "inactive" }));
+        }
+
+        if active {
+            config.characters.push(character_id.clone());
+        } else {
+            config.characters.retain(|c| c != &character_id);
+        }
+
+        // Restart chat if running
+        if let Some(ref mut child) = *state.chat_process.lock().unwrap() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        let mut cmd = Command::new("diorama");
+        cmd.arg("chat")
+            .arg("--cards")
+            .arg(&config.cards_dir)
+            .arg("--user")
+            .arg(&config.user)
+            .arg("--store")
+            .arg(&config.store)
+            .arg("--session")
+            .arg(&config.session)
+            .arg("--characters")
+            .arg(config.characters.join(","))
+            .arg("--dump-chat")
+            .arg("/tmp/diorama_ui_dump.txt");
+
+        if let Some(w) = config.window {
+            cmd.arg("--window").arg(w.to_string());
+        }
+
+        for (key, value) in build_env() {
+            cmd.env(key, value);
+        }
+
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd.spawn()
+            .map_err(|e| format!("Failed to restart diorama: {}", e))?;
+
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            let app_handle = app.clone();
+            let llm_statuses = state.llm_statuses.clone();
+            let world_state = state.world_state.clone();
+            let config = state.config.clone();
+            std::thread::spawn(move || {
+                let mut accumulated = String::new();
+                let mut last_turn_id: Option<String> = None;
+                for line in reader.lines() {
+                    if let Ok(line) = line {
+                        handle_protocol_line(
+                            &line,
+                            &mut accumulated,
+                            &mut last_turn_id,
+                            &app_handle,
+                            &llm_statuses,
+                            &world_state,
+                            &config,
+                        );
+                    }
+                }
+            });
+        }
+
+        *state.chat_process.lock().unwrap() = Some(child);
+        Ok(format!("Character {} {} in session", character_id,
+            if active { "added" } else { "removed" }))
+    } else {
+        Err("No active chat session".to_string())
+    }
+}
+
 /// ⭐ Read retrieval attribution for one turn.
 ///
 /// Reads from the `retrieval_attributions` table, which is populated by
@@ -2508,6 +2709,10 @@ pub fn run() {
             regenerate_turn,
             edit_turn,
             delete_turn,
+            create_character,
+            list_characters,
+            delete_character,
+            set_character_active,
             get_prompt_templates,
         ])
         .run(tauri::generate_context!())

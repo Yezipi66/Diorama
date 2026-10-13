@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./index.css";
 import { CharacterCardPage } from "./character/CharacterCardPage";
+import { CharacterCardListPage } from "./character/CharacterCardListPage";
 import { WorldPage } from "./character/WorldPage";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import type { ChatOutputEvent, LLMStatusEvent, WorldStateEvent } from "./types/TauriEvents";
@@ -141,6 +142,7 @@ export default function App() {
   // it, which is a different thing and lives there.
   const [showWorld, setShowWorld] = useState(false);
   const [showNewStory, setShowNewStory] = useState(false);
+  const [showCharacterManager, setShowCharacterManager] = useState(false);
   const [hoveredChar, setHoveredChar] = useState<Character | null>(null);
   const [chatStarted, setChatStarted] = useState(false);
   const [sessionName, setSessionName] = useState<string | undefined>();
@@ -452,6 +454,7 @@ export default function App() {
           characters={characters}
           onHover={setHoveredChar}
           cardsDir={cardsDir}
+          onOpenCharacterManager={() => setShowCharacterManager(true)}
         />
         <ChatArea
           messages={messages}
@@ -502,6 +505,15 @@ export default function App() {
             </div>
             <WorldPage />
           </div>
+        </div>
+      )}
+
+      {showCharacterManager && (
+        <div className="fixed inset-0 z-40 bg-[var(--bg)]">
+          <CharacterCardListPage
+            cardsDir={cardsDir}
+            onClose={() => setShowCharacterManager(false)}
+          />
         </div>
       )}
 
