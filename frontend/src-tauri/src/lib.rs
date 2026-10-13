@@ -2001,7 +2001,7 @@ async fn get_retrieval_attribution(
 
     // Read attributions for this turn from the store.
     let records = repo
-        .get_retrieval_attributions(&id.to_string())
+        .get_retrieval_attributions(id.as_str())
         .map_err(|e| format!("Failed to read attributions: {}", e))?;
 
     let dtos = records
