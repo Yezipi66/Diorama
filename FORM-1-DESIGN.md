@@ -224,17 +224,22 @@
 
 ## 6. 视角高亮的诚实边界
 
-**当前只能用推断的可见性。**
+**纠正一个常见误解**：`crates/dio_app/src/perspective.rs` 的头注释写着 "NOT WIRED"，容易让人以为整个可见性系统没接。**不是的。**
 
-`crates/dio_app/src/perspective.rs` 声明自己 NOT wired（零调用方），它自己的头注释说读路径是结构性限定，不是权限检查。
+可见性过滤是真实存在且在跑的：
 
-**落地策略**：
-1. 先用派生的可见性：发言者 scope + 在场 + authored-to
-2. Banner 明确标注「推断」
-3. 提供「看全部」逃生口
-4. 等 `get_visibility_map` 真做了再升级
+| 组件 | 位置 | 作用 |
+|---|---|---|
+| `filter_witness_view(text, speaker_pos, observer_pos)` | `dio_core/src/session/position.rs:159` | 同场景返回原文；跨场景剥掉 `*斜体*` / `(括号)` / `（全角）` 的动作神态描写 |
+| 三个生产调用点 | `composer.rs:463`（组装 prompt，主力）、`chat.rs:2712`（写转录前）、`multi_char.rs:391`（调度时） | 每个角色收到的对话历史都经过它 |
 
-**不能假装这个功能是真的。**
+所以**「谁能看到什么」的判断已经在发生**。
+
+**缺的是记录**：`filter_witness_view` 是纯函数，输入两条位置返回一段文本，不留痕。因此事后无法查询「这条消息当时对角色 A / B 是否可见」—— 而这正是前端视角高亮需要的（消息 × 角色的可见性矩阵）。
+
+**所以 `get_visibility_map` 的成本远低于原估**：在现有调用处顺手记一笔（哪个 observer、过滤掉了什么），不需要设计新的权限模型。`perspective.rs` 那份"玩家权限分级"方案仍然未接线，且**本轮不做**。
+
+**落地时的诚实标注**：因为是「事后记录」而非「事前判定」，记录缺失时（老数据）前端只能退回推断，此时 Banner 需标注「推断」并给「看全部」逃生口。
 
 ### Fog of war 是面板属性，不是数据属性
 
@@ -252,7 +257,7 @@
 
 | 契约 | 为什么 | 优先级 |
 |---|---|---|
-| `get_visibility_map(turn_ids)` | 视角高亮的真实数据源 | 高（否则只能推断） |
+| `get_visibility_map(turn_ids)` | 记录已有的可见性判断（见第 6 节 —— 判断已存在，缺的是记录） | 高 |
 | `group_turns(session)` | TurnGroup 需要稳定 id，现在靠轮次邻接推断，遇打断/重生成就崩 | 高 |
 | `get_story_ruler(session)` | 库里**没有**幕/轮/故事时钟/结算点任何字段（"settlement"只存在于一个文档注释里） | 高 |
 | `get_scene_tree(session)` | 应该是 `character_states` 位置的投影，不是新表 —— 已有数据在 `get_world_state` 里，第二个真值源就是树和列表开始打架的原因 | 高 |
