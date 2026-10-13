@@ -124,6 +124,24 @@ pub struct CardVersionView {
     pub is_head: bool,
 }
 
+/// The four prompt templates the runtime ships with, for the settings page.
+///
+/// Each field is the *source file* as a string, read at compile time via
+/// `include_str!`. The frontend displays them read-only so a user can see
+/// exactly what prompt each LLM receives — not a paraphrase, not a version
+/// number, but the template text itself.
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptTemplatesDto {
+    /// `crates/dio_llm/src/prompt.rs` — the Chat LLM system prompt.
+    pub chat: String,
+    /// `crates/dio_llm/src/writer.rs` — the Write LLM system prompt.
+    pub write: String,
+    /// `crates/dio_app/src/director_llm.rs` — the Director LLM system prompt.
+    pub director: String,
+    /// `crates/dio_app/src/state_llm.rs` — the State LLM system prompt.
+    pub state: String,
+}
+
 // --- Settings passed to/from frontend ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -900,6 +918,23 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;
 
     Ok(())
+}
+
+/// Return the four prompt template source files as strings.
+///
+/// The paths are relative to the `lib.rs` file's location at compile time
+/// (`include_str!` resolves relative to the source file). This is a
+/// read-only view for the settings page — the templates are baked into the
+/// binary at build time, so what the user sees is exactly what the runtime
+/// ships with.
+#[tauri::command]
+async fn get_prompt_templates() -> Result<PromptTemplatesDto, String> {
+    Ok(PromptTemplatesDto {
+        chat: include_str!("../../../crates/dio_llm/src/prompt.rs").to_string(),
+        write: include_str!("../../../crates/dio_llm/src/writer.rs").to_string(),
+        director: include_str!("../../../crates/dio_app/src/director_llm.rs").to_string(),
+        state: include_str!("../../../crates/dio_app/src/state_llm.rs").to_string(),
+    })
 }
 
 // --- Audit Commands (debt-2 phase 10) ---
@@ -2473,6 +2508,7 @@ pub fn run() {
             regenerate_turn,
             edit_turn,
             delete_turn,
+            get_prompt_templates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
