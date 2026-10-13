@@ -17,11 +17,7 @@ fn character() -> CharacterId {
     CharacterId::new("char_00000101")
 }
 
-fn append_user_turn(
-    repo: &mut SqliteCharacterMemoryRepository,
-    session: &SessionId,
-    body: &str,
-) {
+fn append_user_turn(repo: &mut SqliteCharacterMemoryRepository, session: &SessionId, body: &str) {
     let turn = NewTurn::new(session.clone(), user(), SourceType::UserMessage, body).unwrap();
     repo.append_turn(turn).unwrap();
 }

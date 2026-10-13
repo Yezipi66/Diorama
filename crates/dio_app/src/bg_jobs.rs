@@ -269,8 +269,9 @@ impl From<Job> for BgJobOutcomeDto {
     fn from(job: Job) -> Self {
         let done = job.status == JobStatus::Done;
         let next_retry_at = match (done, job.next_retry_at) {
-            (false, Some(millis)) => chrono::DateTime::from_timestamp_millis(millis)
-                .map(|dt| dt.to_rfc3339()),
+            (false, Some(millis)) => {
+                chrono::DateTime::from_timestamp_millis(millis).map(|dt| dt.to_rfc3339())
+            }
             _ => None,
         };
         let error_redacted = if done {
@@ -1501,10 +1502,7 @@ mod tests {
     fn dto_does_not_contain_revision_ids() {
         let dto = BgJobOutcomeDto::from(long_term_evaluated_outcome());
         let json = serde_json::to_string(&dto).expect("serializes");
-        assert!(
-            !json.contains("v3"),
-            "DTO leaked card revision: {json}"
-        );
+        assert!(!json.contains("v3"), "DTO leaked card revision: {json}");
     }
 
     #[test]
@@ -1521,10 +1519,7 @@ mod tests {
     fn dto_does_not_contain_prompts() {
         let dto = BgJobOutcomeDto::from(role_world_trouble_outcome());
         let json = serde_json::to_string(&dto).expect("serializes");
-        assert!(
-            !json.contains("prompt"),
-            "DTO leaked prompt text: {json}"
-        );
+        assert!(!json.contains("prompt"), "DTO leaked prompt text: {json}");
     }
 
     #[test]
@@ -1535,10 +1530,7 @@ mod tests {
             !json.contains("anxious"),
             "DTO leaked memory content: {json}"
         );
-        assert!(
-            !json.contains("calm"),
-            "DTO leaked memory content: {json}"
-        );
+        assert!(!json.contains("calm"), "DTO leaked memory content: {json}");
     }
 
     // ---------------------------------------------------------------------------
@@ -1593,10 +1585,7 @@ mod tests {
                     "error_redacted leaked sensitive data: {redacted}"
                 );
             }
-            assert!(
-                !json.contains("endpoint"),
-                "DTO leaked raw error: {json}"
-            );
+            assert!(!json.contains("endpoint"), "DTO leaked raw error: {json}");
         }
     }
 

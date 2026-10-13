@@ -17,7 +17,12 @@ fn user() -> CharacterId {
     CharacterId::new("user_00000001")
 }
 
-fn tool_call_meta(name: &str, args: serde_json::Value, result: &str, success: bool) -> ToolCallMeta {
+fn tool_call_meta(
+    name: &str,
+    args: serde_json::Value,
+    result: &str,
+    success: bool,
+) -> ToolCallMeta {
     ToolCallMeta {
         name: name.to_owned(),
         arguments: args,
@@ -41,12 +46,7 @@ fn tool_calls_round_trip_through_sqlite() {
             "无相关记忆",
             true,
         ),
-        tool_call_meta(
-            "perceive_nearby",
-            serde_json::json!({}),
-            "附近无人",
-            true,
-        ),
+        tool_call_meta("perceive_nearby", serde_json::json!({}), "附近无人", true),
     ];
 
     let turn = NewTurn::new(
@@ -222,7 +222,8 @@ fn v19_to_v20_migration_adds_tool_calls_column() {
         // Manually set version to 19 and drop the column to simulate pre-v20
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch("BEGIN").unwrap();
-        conn.execute_batch("ALTER TABLE turns DROP COLUMN tool_calls").unwrap();
+        conn.execute_batch("ALTER TABLE turns DROP COLUMN tool_calls")
+            .unwrap();
         conn.execute_batch("COMMIT").unwrap();
         conn.pragma_update(None, "user_version", 19).unwrap();
         drop(conn);

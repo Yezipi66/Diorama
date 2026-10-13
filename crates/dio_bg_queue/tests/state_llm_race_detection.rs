@@ -45,7 +45,9 @@ fn running_state_llm_job_is_detected_as_active() {
         .expect("submit");
 
     // Fetch the job — it becomes running
-    let _fetched = queue.fetch_next_of(JobKind::StateLlm, false).expect("fetch");
+    let _fetched = queue
+        .fetch_next_of(JobKind::StateLlm, false)
+        .expect("fetch");
     assert!(_fetched.is_some());
 
     // A running job is active

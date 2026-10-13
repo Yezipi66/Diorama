@@ -13,15 +13,15 @@
 use dio_core::memory::{GameTime, SourceType};
 use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
 use dio_core::transcript::{
-    NewTurn, ToolCallMeta, TranscriptError, TranscriptResult, TranscriptStore, TurnId,
-    TurnRecord,
+    NewTurn, ToolCallMeta, TranscriptError, TranscriptResult, TranscriptStore, TurnId, TurnRecord,
 };
 use rusqlite::OptionalExtension;
 use rusqlite::{params, Row, TransactionBehavior};
 
 use super::{ids, SqliteCharacterMemoryRepository};
 
-const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, tool_calls";
+const TURN_COLS: &str =
+    "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, tool_calls";
 
 fn bk<E: std::fmt::Display>(e: E) -> TranscriptError {
     TranscriptError::Backend(e.to_string())
