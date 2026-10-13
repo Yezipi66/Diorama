@@ -177,13 +177,13 @@ export function SettingsPage({ onClose, onSave }: {
               <section>
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Chat LLM</h3>
                 <div className="space-y-3">
-                  <Field label="Endpoint" value={settings.chat_endpoint} onChange={(v) => update("chat_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
-                  <Field label="Model" value={settings.chat_model} onChange={(v) => update("chat_model", v)} placeholder="gpt-4o" />
-                  <Field label="API Key" value={settings.chat_api_key} onChange={(v) => update("chat_api_key", v)} placeholder="sk-..." password />
-                  <Field label="Timeout (secs)" value={settings.chat_timeout_secs} onChange={(v) => update("chat_timeout_secs", v === "" ? null : parseInt(v))} placeholder="120" type="number" />
+                  <Field label="接口地址" value={settings.chat_endpoint} onChange={(v) => update("chat_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+                  <Field label="模型" value={settings.chat_model} onChange={(v) => update("chat_model", v)} placeholder="gpt-4o" />
+                  <Field label="API 密钥" value={settings.chat_api_key} onChange={(v) => update("chat_api_key", v)} placeholder="sk-..." password />
+                  <Field label="超时时间（秒）" value={settings.chat_timeout_secs} onChange={(v) => update("chat_timeout_secs", v === "" ? null : parseInt(v))} placeholder="120" type="number" />
                   <div className="flex items-center gap-2">
                     <input type="checkbox" checked={settings.chat_thinking} onChange={(e) => update("chat_thinking", e.target.checked)} className="rounded" />
-                    <label className="text-xs text-[var(--fg-muted)]">启用思考模式 (chat_thinking)</label>
+                    <label className="text-xs text-[var(--fg-muted)]">启用思考模式</label>
                   </div>
                 </div>
               </section>
@@ -192,10 +192,10 @@ export function SettingsPage({ onClose, onSave }: {
               <section>
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Write LLM</h3>
                 <div className="space-y-3">
-                  <Field label="Endpoint" value={settings.write_endpoint} onChange={(v) => update("write_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
-                  <Field label="Model" value={settings.write_model} onChange={(v) => update("write_model", v)} placeholder="gpt-4o" />
-                  <Field label="API Key" value={settings.write_api_key} onChange={(v) => update("write_api_key", v)} placeholder="sk-..." password />
-                  <Field label="Timeout (secs)" value={settings.write_timeout_secs} onChange={(v) => update("write_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
+                  <Field label="接口地址" value={settings.write_endpoint} onChange={(v) => update("write_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+                  <Field label="模型" value={settings.write_model} onChange={(v) => update("write_model", v)} placeholder="gpt-4o" />
+                  <Field label="API 密钥" value={settings.write_api_key} onChange={(v) => update("write_api_key", v)} placeholder="sk-..." password />
+                  <Field label="超时时间（秒）" value={settings.write_timeout_secs} onChange={(v) => update("write_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
                 </div>
               </section>
 
@@ -203,12 +203,12 @@ export function SettingsPage({ onClose, onSave }: {
               <section>
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Director LLM</h3>
                 <div className="space-y-3">
-                  <Field label="Endpoint" value={settings.director_endpoint} onChange={(v) => update("director_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
-                  <Field label="Model" value={settings.director_model} onChange={(v) => update("director_model", v)} placeholder="gpt-4o" />
-                  <Field label="API Key" value={settings.director_api_key} onChange={(v) => update("director_api_key", v)} placeholder="sk-..." password />
-                  <Field label="Timeout (secs)" value={settings.director_timeout_secs} onChange={(v) => update("director_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
-                  <Field label="Max Retries" value={settings.director_max_retries} onChange={(v) => update("director_max_retries", parseInt(v) || 0)} type="number" />
-                  <Field label="Retry Delay (ms)" value={settings.director_retry_delay_ms} onChange={(v) => update("director_retry_delay_ms", parseInt(v) || 0)} type="number" />
+                  <Field label="接口地址" value={settings.director_endpoint} onChange={(v) => update("director_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+                  <Field label="模型" value={settings.director_model} onChange={(v) => update("director_model", v)} placeholder="gpt-4o" />
+                  <Field label="API 密钥" value={settings.director_api_key} onChange={(v) => update("director_api_key", v)} placeholder="sk-..." password />
+                  <Field label="超时时间（秒）" value={settings.director_timeout_secs} onChange={(v) => update("director_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
+                  <Field label="最大重试次数" value={settings.director_max_retries} onChange={(v) => update("director_max_retries", parseInt(v) || 0)} type="number" />
+                  <Field label="重试延迟（毫秒）" value={settings.director_retry_delay_ms} onChange={(v) => update("director_retry_delay_ms", parseInt(v) || 0)} type="number" />
                 </div>
               </section>
 
@@ -216,60 +216,12 @@ export function SettingsPage({ onClose, onSave }: {
               <section>
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">State LLM</h3>
                 <div className="space-y-3">
-                  <Field label="Endpoint" value={settings.state_endpoint} onChange={(v) => update("state_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
-                  <Field label="Model" value={settings.state_model} onChange={(v) => update("state_model", v)} placeholder="gpt-4o" />
-                  <Field label="API Key" value={settings.state_api_key} onChange={(v) => update("state_api_key", v)} placeholder="sk-..." password />
-                  <Field label="Timeout (secs)" value={settings.state_timeout_secs} onChange={(v) => update("state_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
-                  <Field label="Max Retries" value={settings.state_max_retries} onChange={(v) => update("state_max_retries", parseInt(v) || 0)} type="number" />
-                  <Field label="Retry Delay (ms)" value={settings.state_retry_delay_ms} onChange={(v) => update("state_retry_delay_ms", parseInt(v) || 0)} type="number" />
-                </div>
-              </section>
-
-              {/* Tool Budget */}
-              <section>
-                <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">工具预算 (Tool Budget)</h3>
-                <div className="space-y-3">
-                  <Field label="Max Tool Iterations" value={settings.max_tool_iterations} onChange={(v) => update("max_tool_iterations", parseInt(v) || 0)} type="number" />
-                  <Field label="Max Tool Calls / Iteration" value={settings.max_tool_calls_per_iteration} onChange={(v) => update("max_tool_calls_per_iteration", parseInt(v) || 0)} type="number" />
-                </div>
-              </section>
-
-              {/* Long-term evolution */}
-              <section>
-                <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">长期演化 (Long-term)</h3>
-                <div className="space-y-3">
-                  <Field
-                    label="偏离阈值 Divergence Threshold (轮)"
-                    value={settings.divergence_threshold}
-                    onChange={(v) => update("divergence_threshold", Math.max(1, parseInt(v) || 1))}
-                    placeholder="10"
-                    type="number"
-                  />
-                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
-                    一个角色的某个字段连续偏离角色卡基线多少轮后，触发一次 State LLM 长期评估。
-                    最小为 1：轮换掉一只是时钟，不是阈值。修改后下次启动生效。
-                  </p>
-                  <Field
-                    label="角色定位解锁轮 Role Anchor Unlock (轮)"
-                    value={settings.role_anchor_unlock_turn}
-                    onChange={(v) => update("role_anchor_unlock_turn", Math.max(0, parseInt(v) || 0))}
-                    placeholder="50"
-                    type="number"
-                  />
-                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
-                    第几轮之后，角色才可以自己写下它在这个故事里扮演的角色
-                    （妖修 / 寻人者 / 债主）。此前这个工具根本不提供给模型。
-                    填 0 表示从第一轮就开放。修改后下次启动生效。
-                  </p>
-                </div>
-              </section>
-
-              {/* Multi-char */}
-              <section>
-                <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">多角色 (Multi-Char)</h3>
-                <div className="space-y-3">
-                  <Field label="Hard Cap" value={settings.hard_cap} onChange={(v) => update("hard_cap", parseInt(v) || 0)} type="number" />
-                  <Field label="Decay Factor" value={settings.decay_factor} onChange={(v) => update("decay_factor", parseFloat(v) || 0)} type="number" step="0.1" />
+                  <Field label="接口地址" value={settings.state_endpoint} onChange={(v) => update("state_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
+                  <Field label="模型" value={settings.state_model} onChange={(v) => update("state_model", v)} placeholder="gpt-4o" />
+                  <Field label="API 密钥" value={settings.state_api_key} onChange={(v) => update("state_api_key", v)} placeholder="sk-..." password />
+                  <Field label="超时时间（秒）" value={settings.state_timeout_secs} onChange={(v) => update("state_timeout_secs", v === "" ? null : parseInt(v))} placeholder="(default)" type="number" />
+                  <Field label="最大重试次数" value={settings.state_max_retries} onChange={(v) => update("state_max_retries", parseInt(v) || 0)} type="number" />
+                  <Field label="重试延迟（毫秒）" value={settings.state_retry_delay_ms} onChange={(v) => update("state_retry_delay_ms", parseInt(v) || 0)} type="number" />
                 </div>
               </section>
             </>
@@ -289,9 +241,9 @@ export function SettingsPage({ onClose, onSave }: {
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">回复顺序</h3>
                 <div className="space-y-2">
                   {[
-                    { value: "natural", label: "Natural（自然顺序）" },
-                    { value: "list", label: "List（列表顺序）" },
-                    { value: "auto", label: "Auto（自动选择）" },
+                    { value: "natural", label: "自然顺序" },
+                    { value: "list", label: "列表顺序" },
+                    { value: "auto", label: "自动选择" },
                   ].map((opt) => (
                     <label key={opt.value} className="flex items-center gap-2 cursor-pointer">
                       <input
@@ -305,6 +257,36 @@ export function SettingsPage({ onClose, onSave }: {
                       <span className="text-sm">{opt.label}</span>
                     </label>
                   ))}
+                </div>
+              </section>
+
+              {/* Tool Budget — moved from LLM tab */}
+              <section>
+                <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">工具预算</h3>
+                <div className="space-y-3">
+                  <Field label="最大工具迭代次数" value={settings.max_tool_iterations} onChange={(v) => update("max_tool_iterations", parseInt(v) || 0)} type="number" />
+                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                    单个回答中工具协议最多尝试几轮
+                  </p>
+                  <Field label="每次迭代最大工具调用数" value={settings.max_tool_calls_per_iteration} onChange={(v) => update("max_tool_calls_per_iteration", parseInt(v) || 0)} type="number" />
+                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                    每轮工具协议最多并行调用几个工具
+                  </p>
+                </div>
+              </section>
+
+              {/* Multi-Char — moved from LLM tab */}
+              <section>
+                <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">多角色</h3>
+                <div className="space-y-3">
+                  <Field label="角色上限" value={settings.hard_cap} onChange={(v) => update("hard_cap", parseInt(v) || 0)} type="number" />
+                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                    同场最多几个角色同时在场
+                  </p>
+                  <Field label="衰减因子" value={settings.decay_factor} onChange={(v) => update("decay_factor", parseFloat(v) || 0)} type="number" step="0.1" />
+                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                    角色连续未发言多少轮后权重衰减（0-1）
+                  </p>
                 </div>
               </section>
             </>
@@ -322,8 +304,8 @@ export function SettingsPage({ onClose, onSave }: {
               <section>
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">检索</h3>
                 <div className="space-y-3">
-                  <Field label="检索阈值 (0-1)" value={settings.retrieval_threshold} onChange={(v) => update("retrieval_threshold", parseFloat(v) || 0)} type="number" step="0.05" />
-                  <Field label="冷却期 (轮)" value={settings.cooldown_turns} onChange={(v) => update("cooldown_turns", parseInt(v) || 0)} type="number" />
+                  <Field label="检索阈值" value={settings.retrieval_threshold} onChange={(v) => update("retrieval_threshold", parseFloat(v) || 0)} type="number" step="0.05" />
+                  <Field label="冷却期（轮）" value={settings.cooldown_turns} onChange={(v) => update("cooldown_turns", parseInt(v) || 0)} type="number" />
                 </div>
               </section>
 
@@ -331,7 +313,34 @@ export function SettingsPage({ onClose, onSave }: {
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">显示</h3>
                 <div className="flex items-center gap-2">
                   <input type="checkbox" checked={settings.show_attribution} onChange={(e) => update("show_attribution", e.target.checked)} className="rounded" />
-                  <label className="text-xs text-[var(--fg-muted)]">显示归因 (show_attribution)</label>
+                  <label className="text-xs text-[var(--fg-muted)]">显示归因</label>
+                </div>
+              </section>
+
+              {/* Long-term evolution — moved from LLM tab */}
+              <section>
+                <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">长期记忆策略</h3>
+                <div className="space-y-3">
+                  <Field
+                    label="偏离阈值（轮）"
+                    value={settings.divergence_threshold}
+                    onChange={(v) => update("divergence_threshold", Math.max(1, parseInt(v) || 1))}
+                    placeholder="10"
+                    type="number"
+                  />
+                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                    角色某个字段连续偏离角色卡基线多少轮后触发长期评估。最小为 1。
+                  </p>
+                  <Field
+                    label="角色定位解锁轮次（轮）"
+                    value={settings.role_anchor_unlock_turn}
+                    onChange={(v) => update("role_anchor_unlock_turn", Math.max(0, parseInt(v) || 0))}
+                    placeholder="50"
+                    type="number"
+                  />
+                  <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
+                    第几轮后角色可以写下自己的角色定位。填 0 表示从第一轮就开放。
+                  </p>
                 </div>
               </section>
             </>
@@ -350,9 +359,9 @@ export function SettingsPage({ onClose, onSave }: {
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">主题</h3>
                 <div className="space-y-2">
                   {[
-                    { value: "dark", label: "Dark" },
-                    { value: "light", label: "Light" },
-                    { value: "system", label: "System" },
+                    { value: "dark", label: "深色" },
+                    { value: "light", label: "浅色" },
+                    { value: "system", label: "跟随系统" },
                   ].map((opt) => (
                     <label key={opt.value} className="flex items-center gap-2 cursor-pointer">
                       <input
@@ -373,9 +382,9 @@ export function SettingsPage({ onClose, onSave }: {
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">字体大小</h3>
                 <div className="space-y-2">
                   {[
-                    { value: "sm", label: "Small" },
-                    { value: "base", label: "Base" },
-                    { value: "lg", label: "Large" },
+                    { value: "sm", label: "小" },
+                    { value: "base", label: "中" },
+                    { value: "lg", label: "大" },
                   ].map((opt) => (
                     <label key={opt.value} className="flex items-center gap-2 cursor-pointer">
                       <input
@@ -396,9 +405,9 @@ export function SettingsPage({ onClose, onSave }: {
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">聊天风格</h3>
                 <div className="space-y-2">
                   {[
-                    { value: "flat", label: "Flat" },
-                    { value: "bubbles", label: "Bubbles" },
-                    { value: "document", label: "Document" },
+                    { value: "flat", label: "扁平" },
+                    { value: "bubbles", label: "气泡" },
+                    { value: "document", label: "文档" },
                   ].map((opt) => (
                     <label key={opt.value} className="flex items-center gap-2 cursor-pointer">
                       <input
