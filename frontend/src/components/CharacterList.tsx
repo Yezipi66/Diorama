@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { CharacterCardPage } from "../character/CharacterCardPage";
 
 interface Character {
   id: string;
@@ -42,6 +43,7 @@ export function CharacterList({ characters, onHover, cardsDir }: {
   const [addCharId, setAddCharId] = useState("");
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+  const [browserCardId, setBrowserCardId] = useState<string | null>(null);
 
   const handleAddCharacter = async () => {
     if (!addCharId.trim()) return;
@@ -56,6 +58,11 @@ export function CharacterList({ characters, onHover, cardsDir }: {
     } catch (e: any) {
       setAddError(e?.toString() || "添加角色失败");
     }
+  };
+
+  const handleCharacterClick = (c: Character) => {
+    setBrowserCardId(c.id);
+    onHover(null);
   };
 
   if (collapsed) {
@@ -117,16 +124,21 @@ export function CharacterList({ characters, onHover, cardsDir }: {
                 }`}
                 onMouseEnter={() => onHover(c)}
                 onMouseLeave={() => onHover(null)}
+                onClick={() => handleCharacterClick(c)}
               >
                 <span
                   className={`w-2 h-2 rounded-full ${
                     c.active ? "bg-[var(--success)]" : "bg-[var(--idle)]"
                   }`}
                 />
-                <span>{c.name}</span>
-                <span className="ml-auto text-[10px] text-[var(--fg-muted)]">
-                  {c.location}
-                </span>
+                <div className="flex flex-col min-w-0">
+                  <span className="truncate">{c.name}</span>
+                  {c.location && (
+                    <span className="text-[10px] text-[var(--fg-muted)] truncate">
+                      {c.location}
+                    </span>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -136,6 +148,19 @@ export function CharacterList({ characters, onHover, cardsDir }: {
         className="w-1 cursor-col-resize bg-[var(--border)] hover:bg-[var(--accent)] transition-colors"
         onMouseDown={onMouseDown}
       />
+
+      {browserCardId && (
+        <div className="fixed inset-0 z-40 bg-[var(--bg)]">
+          <CharacterCardPage
+            characterId={browserCardId}
+            cardsDir={cardsDir}
+            runtime={
+              characters.find((c) => c.id === browserCardId) ?? null
+            }
+            onClose={() => setBrowserCardId(null)}
+          />
+        </div>
+      )}
 
       {showAddDialog && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">

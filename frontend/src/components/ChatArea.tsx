@@ -13,7 +13,13 @@ interface Character {
   location?: string;
 }
 
-export function ChatArea({ messages, input, onInputChange, onSend, characters, notice, loading }: {
+const REPLY_ORDER_LABELS: Record<string, string> = {
+  natural: "Natural",
+  list: "List",
+  auto: "Auto",
+};
+
+export function ChatArea({ messages, input, onInputChange, onSend, characters, notice, loading, replyOrder, onRegenerate, onEdit, onDelete }: {
   messages: Message[];
   input: string;
   onInputChange: (v: string) => void;
@@ -21,6 +27,10 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
   characters: Character[];
   notice?: string | null;
   loading?: boolean;
+  replyOrder?: string;
+  onRegenerate?: (turnId: string) => void;
+  onEdit?: (turnId: string, newText: string) => void;
+  onDelete?: (turnId: string) => void;
 }) {
   const [mentionQuery, setMentionQuery] = useState("");
   const [mentionStartIndex, setMentionStartIndex] = useState(-1);
@@ -142,10 +152,17 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
           </div>
         )}
         {messages.map((m) => (
-          <MessageBubble key={m.id} message={m} characters={characters} />
+          <MessageBubble key={m.id} message={m} characters={characters} onRegenerate={onRegenerate} onEdit={onEdit} onDelete={onDelete} />
         ))}
       </div>
       {hasToolCalls && <ToolCallPanel />}
+      {replyOrder && (
+        <div className="px-1 pb-1">
+          <span className="text-[10px] text-[var(--fg-muted)] bg-[var(--bg-hover)] px-1.5 py-0.5 rounded">
+            {REPLY_ORDER_LABELS[replyOrder] ?? replyOrder} order
+          </span>
+        </div>
+      )}
       <div className="border-t border-[var(--border)] p-3 relative">
         {/* @mention 建议列表 */}
         {showMentionSuggestions && filteredCharacters.length > 0 && (

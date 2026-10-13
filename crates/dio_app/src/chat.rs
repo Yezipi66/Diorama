@@ -1472,7 +1472,8 @@ where
             })
             .map(|(id, _, _, _)| id.clone())
             .collect(),
-    );
+    )
+    .with_reply_strategy(settings.reply_strategy);
     let known: Vec<(CharacterId, String)> = characters
         .iter()
         .map(|(id, card, _, _)| (id.clone(), card.core.name.clone()))
@@ -4592,6 +4593,87 @@ where
     }
 
     Ok(recorded)
+}
+
+/// Regenerate: mark the current turn as superseded so the next chat round regenerates.
+///
+/// The turn is NOT deleted. Its `superseded_by` is set to "regenerated",
+/// which causes the conversation window to skip it. The next time the user
+/// sends a message, the model generates a fresh reply.
+pub fn regenerate_turn(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+) -> Result<(), String> {
+    let id = TurnId::new(turn_id);
+    // Confirm the turn exists
+    let _ = repo
+        .turn(&id)
+        .map_err(|e| format!("cannot read turn: {e}"))?;
+
+    // Mark as superseded with a special marker
+    let marker = TurnId::new("regenerated");
+    repo.supersede_turn(&id, &marker)
+        .map_err(|e| format!("cannot mark turn as regenerated: {e}"))?;
+
+    Ok(())
+}
+
+/// Edit: create a new revision of a turn with new text.
+///
+/// The old turn is marked as superseded by the new turn. The new turn
+/// inherits the session, speaker, and kind from the old one. The revision
+/// chain is preserved — the old body remains readable.
+pub fn edit_turn(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+    new_text: &str,
+) -> Result<(), String> {
+    let id = TurnId::new(turn_id);
+    let old_turn = repo
+        .turn(&id)
+        .map_err(|e| format!("cannot read turn: {e}"))?;
+
+    // Create new turn with same metadata but new body
+    let new_turn = NewTurn::new(
+        old_turn.session.clone(),
+        old_turn.speaker.clone(),
+        old_turn.kind.clone(),
+        new_text,
+    )
+    .map_err(|e| format!("cannot create new turn: {e}"))?;
+
+    let new_id = repo
+        .append_turn(new_turn)
+        .map_err(|e| format!("cannot append new turn: {e}"))?;
+
+    // Mark old turn as superseded by the new one
+    repo.supersede_turn(&id, &new_id)
+        .map_err(|e| format!("cannot supersede old turn: {e}"))?;
+
+    Ok(())
+}
+
+/// Delete: soft-delete a turn by marking it as superseded.
+///
+/// The turn is NOT physically deleted. Its `superseded_by` is set to "deleted",
+/// which causes the conversation window to skip it. The revision chain is
+/// preserved.
+pub fn delete_turn(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+) -> Result<(), String> {
+    let id = TurnId::new(turn_id);
+    // Confirm the turn exists
+    let _ = repo
+        .turn(&id)
+        .map_err(|e| format!("cannot read turn: {e}"))?;
+
+    // Mark as superseded with a special marker
+    let marker = TurnId::new("deleted");
+    repo.supersede_turn(&id, &marker)
+        .map_err(|e| format!("cannot mark turn as deleted: {e}"))?;
+
+    Ok(())
 }
 
 #[cfg(test)]

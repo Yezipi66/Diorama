@@ -88,6 +88,7 @@ interface AppSettings {
   // zero, so the UI does not offer it.
   divergence_threshold: number;
   role_anchor_unlock_turn: number;
+  reply_order: string; // "natural" | "list" | "auto"
 }
 
 const defaultSettings: AppSettings = {
@@ -118,6 +119,7 @@ const defaultSettings: AppSettings = {
   decay_factor: 0.7,
   divergence_threshold: 10,
   role_anchor_unlock_turn: 50,
+  reply_order: "natural",
 };
 
 // --- Resizable Sidebar Hooks ---
@@ -288,6 +290,30 @@ export default function App() {
     window: number;
   } | null>(null);
 
+  const handleRegenerate = async (turnId: string) => {
+    try {
+      await invoke("regenerate_turn", { turnId });
+    } catch (e) {
+      console.error("Regenerate failed:", e);
+    }
+  };
+
+  const handleEdit = async (turnId: string, newText: string) => {
+    try {
+      await invoke("edit_turn", { turnId, newText });
+    } catch (e) {
+      console.error("Edit failed:", e);
+    }
+  };
+
+  const handleDelete = async (turnId: string) => {
+    try {
+      await invoke("delete_turn", { turnId });
+    } catch (e) {
+      console.error("Delete failed:", e);
+    }
+  };
+
   const handleStartChat = async (config: {
     store: string;
     session: string;
@@ -434,6 +460,10 @@ export default function App() {
           characters={characters}
           notice={emptySessionNotice}
           loading={historyLoading}
+          replyOrder={settings.reply_order}
+          onRegenerate={handleRegenerate}
+          onEdit={handleEdit}
+          onDelete={handleDelete}
         />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>

@@ -211,21 +211,21 @@ export function WorldPage() {
             className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1.5 text-xs leading-relaxed focus:outline-none focus:border-[var(--accent)] resize-y"
           />
         </label>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={save}
-            disabled={busy}
-            className="px-3 py-1 rounded bg-[var(--accent)] text-[var(--bg-main)] disabled:opacity-50 hover:opacity-90"
-          >
-            写入新版本
-          </button>
+        <div className="flex items-center justify-end gap-2">
           <button
             onClick={replay}
             disabled={busy}
             title="让下一轮对话重新读一遍设定集。一次性：连点两次也只注入一次。"
             className="px-3 py-1 rounded border border-[var(--border)] disabled:opacity-50 hover:border-[var(--accent)]"
           >
-            召回设定
+            🔄 召回设定
+          </button>
+          <button
+            onClick={save}
+            disabled={busy}
+            className="px-3 py-1 rounded bg-white text-black disabled:opacity-50 hover:bg-gray-200"
+          >
+            💾 写入新版本
           </button>
         </div>
       </div>

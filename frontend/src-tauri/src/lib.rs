@@ -172,6 +172,9 @@ pub struct AppSettings {
     /// resolves it from the env file this command writes, so a value typed here
     /// is the value the next `diorama chat` reads.
     pub role_anchor_unlock_turn: u32,
+    /// Reply strategy: "natural" (default), "list", or "auto".
+    /// Written to env.conf as DIORAMA_REPLY_STRATEGY.
+    pub reply_order: String,
 }
 
 impl Default for AppSettings {
@@ -204,6 +207,7 @@ impl Default for AppSettings {
             decay_factor: 0.7,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
+            reply_order: "natural".to_string(),
         }
     }
 }
@@ -727,6 +731,13 @@ fn get_settings() -> Result<AppSettings, String> {
             .parse::<u32>()
             .ok()
             .unwrap_or(dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN),
+        reply_order: {
+            let v = get_env("DIORAMA_REPLY_STRATEGY");
+            match dio_app::config::ReplyStrategy::from_str(&v) {
+                Some(_) => v,
+                None => "natural".to_string(),
+            }
+        },
     })
 }
 
@@ -881,6 +892,9 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
         &settings.role_anchor_unlock_turn.to_string(),
     );
+
+    // Reply strategy
+    push(&mut lines, "DIORAMA_REPLY_STRATEGY", &settings.reply_order);
 
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;
@@ -2001,7 +2015,7 @@ async fn get_retrieval_attribution(
 
     // Read attributions for this turn from the store.
     let records = repo
-        .get_retrieval_attributions(&id.to_string())
+        .get_retrieval_attributions(id.as_str())
         .map_err(|e| format!("Failed to read attributions: {}", e))?;
 
     let dtos = records
@@ -2061,6 +2075,49 @@ fn get_session_history(
             }
         })
         .collect())
+}
+
+/// Regenerate a turn: mark it as superseded so the next round regenerates.
+#[tauri::command]
+fn regenerate_turn(
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
+) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+    dio_app::chat::regenerate_turn(&mut repo, &turn_id)
+        .map_err(|e| format!("Failed to regenerate turn: {e}"))
+}
+
+/// Edit a turn: create a new revision with updated text.
+#[tauri::command]
+fn edit_turn(
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
+    new_text: String,
+) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+    dio_app::chat::edit_turn(&mut repo, &turn_id, &new_text)
+        .map_err(|e| format!("Failed to edit turn: {e}"))
+}
+
+/// Soft-delete a turn: mark as superseded without physical deletion.
+#[tauri::command]
+fn delete_turn(
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
+) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+    dio_app::chat::delete_turn(&mut repo, &turn_id)
+        .map_err(|e| format!("Failed to delete turn: {e}"))
 }
 
 /// ⭐ List every session that has at least one turn, most recently spoken
@@ -2413,6 +2470,9 @@ pub fn run() {
             update_memory,
             update_character_position,
             update_character_health,
+            regenerate_turn,
+            edit_turn,
+            delete_turn,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
