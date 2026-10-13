@@ -696,7 +696,7 @@ export function SettingsPage({ onClose, onSave }: {
                 <div className="space-y-2">
                   {[
                     { value: "sm", label: "小" },
-                    { value: "base", label: "中" },
+                    { value: "base", label: "标准" },
                     { value: "lg", label: "大" },
                   ].map((opt) => (
                     <label key={opt.value} className="flex items-center gap-2 cursor-pointer">
@@ -718,7 +718,7 @@ export function SettingsPage({ onClose, onSave }: {
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">聊天风格</h3>
                 <div className="space-y-2">
                   {[
-                    { value: "flat", label: "扁平" },
+                    { value: "flat", label: "平铺" },
                     { value: "bubbles", label: "气泡" },
                     { value: "document", label: "文档" },
                   ].map((opt) => (
