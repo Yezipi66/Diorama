@@ -200,4 +200,77 @@ describe("JobQueuePanel", () => {
     expect(screen.getByText(/Next retry:/)).toBeDefined();
     expect(screen.getByText(/Error:/)).toBeDefined();
   });
+
+  it("refreshes job list on polling interval", async () => {
+    vi.useFakeTimers();
+    try {
+      mockedInvoke.mockImplementation((cmd: string) => {
+        if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
+        if (cmd === "get_recent_outcomes") {
+          return Promise.resolve([
+            { ...defaultJob, job_id: "job-new", kind: "new_job", status: "done" },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+
+      render(<JobQueuePanel />);
+      // Advance 500ms to trigger the polling timeout
+      await vi.advanceTimersByTimeAsync(500);
+      // Flush microtasks so React re-renders
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(screen.getByText("new_job")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("updates existing job on polling refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      let outcomesCallCount = 0;
+      mockedInvoke.mockImplementation((cmd: string) => {
+        if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
+        if (cmd === "get_recent_outcomes") {
+          outcomesCallCount++;
+          if (outcomesCallCount === 1) {
+            return Promise.resolve([
+              { ...defaultJob, job_id: "job-001", kind: "write_trouble", status: "trouble", retry_count: 1, error_redacted: "error1" },
+            ]);
+          }
+          return Promise.resolve([
+            { ...defaultJob, job_id: "job-001", kind: "write_trouble", status: "trouble", retry_count: 2, error_redacted: "error2" },
+          ]);
+        }
+        if (cmd === "retry_job") return Promise.resolve(undefined);
+        return Promise.resolve([]);
+      });
+
+      render(<JobQueuePanel />);
+      // Advance 500ms for initial poll
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(screen.getByText("write_trouble")).toBeDefined();
+
+      // Expand to see retry count
+      const expandBtn = screen.getByText("▶");
+      fireEvent.click(expandBtn);
+      expect(screen.getByText("1")).toBeDefined();
+
+      // Click retry → handleRetry calls invoke('retry_job') then refresh()
+      const retryBtn = screen.getByText("↻ 重试");
+      fireEvent.click(retryBtn);
+
+      // Advance 500ms for the refresh timer set by handleRetry
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Retry count should update to 2
+      expect(screen.getByText("2")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
