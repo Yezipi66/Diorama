@@ -1,10 +1,11 @@
 import { SessionSwitcher, type SessionSummary } from "./SessionSwitcher";
 
-export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onStop, chatStarted, onSwitchSession, sessions, sessionsLoading }: {
+export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, onOpenCharacters, onStop, chatStarted, onSwitchSession, sessions, sessionsLoading }: {
   sessionName?: string;
   onNewStory: () => void;
   onOpenSettings: () => void;
   onOpenWorld: () => void;
+  onOpenCharacters: () => void;
   onStop: () => void;
   chatStarted: boolean;
   onSwitchSession: (sessionId: string) => void;
@@ -43,6 +44,12 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
           className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
         >
           世界设定
+        </button>
+        <button
+          onClick={onOpenCharacters}
+          className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
+        >
+          角色
         </button>
         <button
           onClick={onOpenSettings}

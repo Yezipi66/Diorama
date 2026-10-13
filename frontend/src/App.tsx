@@ -11,8 +11,8 @@ import { RightSidebar } from "./components/RightSidebar";
 import { useCharacterRoute } from './hooks/useCharacterRoute';
 import { rosterId, rosterName } from './utils/roster';
 import { TopBar } from './components/TopBar';
-import { CharacterList } from './components/CharacterList';
 import { ChatArea } from './components/ChatArea';
+import { CharacterBar } from './components/CharacterBar';
 import { NewStoryDialog } from './components/NewStoryDialog';
 import { SettingsPage } from './components/SettingsPage';
 
@@ -143,7 +143,6 @@ export default function App() {
   const [showWorld, setShowWorld] = useState(false);
   const [showNewStory, setShowNewStory] = useState(false);
   const [showCharacterManager, setShowCharacterManager] = useState(false);
-  const [hoveredChar, setHoveredChar] = useState<Character | null>(null);
   const [chatStarted, setChatStarted] = useState(false);
   const [sessionName, setSessionName] = useState<string | undefined>();
   const [cardsDir, setCardsDir] = useState<string>("");
@@ -153,6 +152,8 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [emptySessionNotice, setEmptySessionNotice] = useState<string | null>(null);
+  const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
+  const [typingCharacters, setTypingCharacters] = useState<Set<string>>(new Set());
 
   // Load session list on mount
   useEffect(() => {
@@ -224,6 +225,15 @@ export default function App() {
         },
       ];
     });
+
+    // Update typingCharacters based on chat LLM status
+    if (status.name === "对话 LLM") {
+      if (status.status === "working") {
+        setTypingCharacters(new Set(characters.map(c => c.id)));
+      } else {
+        setTypingCharacters(new Set());
+      }
+    }
   });
 
   useTauriEvent<WorldStateEvent>("world-state", (world) => {
@@ -262,6 +272,13 @@ export default function App() {
         timestamp: Date.now(),
       },
     ]);
+
+    if (output.character_name) {
+      const charId = characters.find(c => output.character_name!.includes(c.id))?.id;
+      if (charId) setActiveSpeaker(charId);
+    } else {
+      setActiveSpeaker(null);
+    }
   });
 
   const handleSend = async () => {
@@ -348,27 +365,6 @@ export default function App() {
     }
   };
 
-  const handleSummon = async (char: Character) => {
-    if (!worldLocation) return;
-    try {
-      await invoke("summon_character", {
-        characterId: char.id,
-        targetRealm: worldLocation.realm,
-        targetZone: worldLocation.zone,
-        targetScene: worldLocation.scene,
-      });
-    } catch (e) {
-      console.error("Summon failed:", e);
-    }
-  };
-
-  const handleShowDetails = (char: Character) => {
-    // A link, not a state flag: the in-prose links already point here, and two
-    // ways into one page would drift the moment either one gained a behaviour
-    // the other lacked.
-    window.location.hash = `#/character/${encodeURIComponent(char.id)}`;
-  };
-
   const handleSaveSettings = async (s: AppSettings) => {
     setSettings(s);
     try {
@@ -443,6 +439,7 @@ export default function App() {
         onNewStory={() => setShowNewStory(true)}
         onOpenSettings={() => setShowSettings(true)}
         onOpenWorld={() => setShowWorld(true)}
+        onOpenCharacters={() => setShowCharacterManager(true)}
         onStop={handleStopChat}
         chatStarted={chatStarted}
         onSwitchSession={handleSwitchSession}
@@ -450,12 +447,6 @@ export default function App() {
         sessionsLoading={sessionsLoading}
       />
       <div className="flex-1 flex overflow-hidden">
-        <CharacterList
-          characters={characters}
-          onHover={setHoveredChar}
-          cardsDir={cardsDir}
-          onOpenCharacterManager={() => setShowCharacterManager(true)}
-        />
         <ChatArea
           messages={messages}
           input={input}
@@ -471,6 +462,11 @@ export default function App() {
         />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>
+      <CharacterBar
+        characters={characters}
+        activeSpeaker={activeSpeaker}
+        typingCharacters={typingCharacters}
+      />
 
       {showNewStory && (
         <NewStoryDialog
@@ -514,23 +510,6 @@ export default function App() {
             cardsDir={cardsDir}
             onClose={() => setShowCharacterManager(false)}
           />
-        </div>
-      )}
-
-      {hoveredChar && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg px-4 py-2 shadow-lg flex gap-3 z-40">
-          <button
-            className="text-xs text-[var(--accent)] hover:underline cursor-pointer"
-            onClick={() => handleSummon(hoveredChar)}
-          >
-            召唤
-          </button>
-          <button
-            className="text-xs text-[var(--fg-muted)] hover:underline cursor-pointer"
-            onClick={() => handleShowDetails(hoveredChar)}
-          >
-            详细信息
-          </button>
         </div>
       )}
 
