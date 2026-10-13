@@ -13,50 +13,60 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
   sessionsLoading: boolean;
 }) {
   return (
-    <header className="flex items-center justify-between px-4 py-2 border-b border-[var(--border)] bg-[var(--bg-card)]">
-      <div className="flex items-center gap-3">
-        <span className="text-lg font-bold text-[var(--accent)]">Diorama</span>
+    <header className="h-12 flex items-center justify-between px-4 border-b border-[var(--border)] bg-[var(--bg-card)] shrink-0">
+      {/* 左侧：场景标题 + 角色 */}
+      <div className="flex items-center gap-2 min-w-0">
+        <span className="text-sm font-bold text-[var(--accent)] shrink-0">Diorama</span>
         {sessionName && (
           <>
-            <span className="text-[var(--fg-muted)]">|</span>
-            <span className="font-medium">{sessionName}</span>
+            <span className="text-[var(--fg-muted)] text-xs">|</span>
+            <span className="text-sm font-medium truncate max-w-[200px]">{sessionName}</span>
           </>
         )}
+        <button
+          onClick={onOpenCharacters}
+          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors shrink-0"
+        >
+          角色
+        </button>
       </div>
-      <div className="flex gap-2 items-center">
+
+      {/* 中间：模式切换占位 */}
+      <div className="flex items-center gap-1">
+        <span className="text-[10px] text-[var(--fg-muted)] bg-[var(--bg-hover)] px-2 py-0.5 rounded">
+          对话模式
+        </span>
+      </div>
+
+      {/* 右侧：世界设定 + 设置 + 停止 */}
+      <div className="flex items-center gap-1.5 shrink-0">
         <SessionSwitcher currentSessionId={sessionName} onSwitchSession={onSwitchSession} sessions={sessions} loading={sessionsLoading} />
+        <button
+          onClick={onNewStory}
+          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+        >
+          + 故事
+        </button>
+        <button
+          onClick={onOpenWorld}
+          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+        >
+          世界
+        </button>
+        <button
+          onClick={onOpenSettings}
+          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+        >
+          设置
+        </button>
         {chatStarted && (
           <button
             onClick={onStop}
-            className="px-3 py-1 rounded bg-[var(--error)]/20 hover:bg-[var(--error)]/30 text-[var(--error)] text-sm transition-colors"
+            className="px-2 py-0.5 rounded bg-[var(--error)]/20 hover:bg-[var(--error)]/30 text-[var(--error)] text-xs transition-colors"
           >
             ■ 停止
           </button>
         )}
-        <button
-          onClick={onNewStory}
-          className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
-        >
-          + 新建故事
-        </button>
-        <button
-          onClick={onOpenWorld}
-          className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
-        >
-          世界设定
-        </button>
-        <button
-          onClick={onOpenCharacters}
-          className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
-        >
-          角色
-        </button>
-        <button
-          onClick={onOpenSettings}
-          className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
-        >
-          设置
-        </button>
       </div>
     </header>
   );
