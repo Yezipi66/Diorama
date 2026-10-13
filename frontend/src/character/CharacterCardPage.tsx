@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { PortraitPanel } from "./PortraitPanel";
 import { CardFieldRow } from "./CardFieldRow";
@@ -87,6 +87,51 @@ export function CharacterCardPage({
   // card), and a second panel for memories is enough of a reason to split —
   // a full tab chrome would be overkill for two panels.
   const [activeTab, setActiveTab] = useState<"card" | "memory" | "status">("card");
+
+  // ⭐ Collapsible advanced definitions: the editable card fields are the
+  // "advanced" part of the page — they are what a person changes, not what
+  // they read. Collapsed by default so the page opens to the portrait and
+  // the character's name, not to a wall of text inputs. A chevron + 150ms
+  // transition follows the Rivet accordion pattern: the toggle is always
+  // visible, the body slides open and shut.
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  // ⭐ Multi-greeting state. A card may carry one or more alternative
+  // greetings; if there is more than one the user can cycle through them
+  // with left/right arrows. A single greeting shows without chrome —
+  // adding arrows to a one-item carousel would be a control that does
+  // nothing.
+  const [greetingIndex, setGreetingIndex] = useState(0);
+  const greetings = useMemo(() => {
+    const raw = card?.cold_start;
+    if (!raw) return [];
+    // The backend stores greetings as either a single string or an array.
+    // Accept both shapes so a card written either way displays.
+    const list = Array.isArray(raw) ? raw : [raw];
+    return list.filter((g): g is string => typeof g === "string" && g.trim().length > 0);
+  }, [card]);
+
+  // ⭐ Add-to-session state. The same command the sidebar uses, surfaced
+  // on the card page so a person reading a card can act on what they
+  // read without going back to the sidebar first.
+  const [addingToSession, setAddingToSession] = useState(false);
+  const [addToSessionError, setAddToSessionError] = useState<string | null>(null);
+
+  const handleAddToSession = async () => {
+    setAddingToSession(true);
+    setAddToSessionError(null);
+    try {
+      await invoke("add_character_to_session", {
+        cardsDir,
+        characterId,
+      });
+      onClose();
+    } catch (e: any) {
+      setAddToSessionError(e?.toString() || "添加角色失败");
+    } finally {
+      setAddingToSession(false);
+    }
+  };
 
   // ⭐ Export/import state: a single in-flight flag and a result line. The
   // result is shown inline rather than as a toast because a user who has just
@@ -265,6 +310,14 @@ export function CharacterCardPage({
                 {importing ? "导入中…" : "导入 .char"}
               </button>
               <button
+                onClick={handleAddToSession}
+                disabled={addingToSession}
+                className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--bg)] text-xs font-medium hover:bg-[var(--accent-dim)] transition-colors disabled:opacity-50"
+                title="添加到当前会话"
+              >
+                {addingToSession ? "添加中…" : "添加到会话"}
+              </button>
+              <button
                 onClick={onClose}
                 className="text-[var(--fg-muted)] hover:text-[var(--fg)] text-lg transition-colors"
                 title="关闭"
@@ -335,6 +388,48 @@ export function CharacterCardPage({
                     </div>
                   </div>
 
+                  {greetings.length > 0 && (
+                    <div className="cc-section">
+                      <SectionTitle>开场白</SectionTitle>
+                      {greetings.length === 1 ? (
+                        <p className="text-xs leading-relaxed break-words whitespace-pre-wrap text-[var(--fg)]">
+                          {greetings[0]}
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => setGreetingIndex((i) => (i - 1 + greetings.length) % greetings.length)}
+                              className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+                              title="上一条"
+                            >
+                              ←
+                            </button>
+                            <span className="text-xs text-[var(--fg-muted)]">
+                              {greetingIndex + 1} / {greetings.length}
+                            </span>
+                            <button
+                              onClick={() => setGreetingIndex((i) => (i + 1) % greetings.length)}
+                              className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+                              title="下一条"
+                            >
+                              →
+                            </button>
+                          </div>
+                          <p className="text-xs leading-relaxed break-words whitespace-pre-wrap text-[var(--fg)]">
+                            {greetings[greetingIndex]}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {addToSessionError && (
+                    <div className="mb-3 p-2 border border-[var(--error, var(--border))] rounded text-xs text-[var(--error)] break-words">
+                      {addToSessionError}
+                    </div>
+                  )}
+
                   {/*
                     Tab bar: card fields vs. memories. The card is who somebody
                     *is* and travels when shared; the memory is what they have
@@ -365,19 +460,29 @@ export function CharacterCardPage({
 
                   {activeTab === "card" && (
                     <div className="cc-section">
-                      <SectionTitle>角色卡</SectionTitle>
-                      <div className="space-y-4">
-                        {CARD_FIELDS.map((f) => (
-                          <CardFieldRow
-                            key={f.path}
-                            field={f}
-                            card={card}
-                            divergence={divergence}
-                            onSaved={onSaved}
-                            disabled={loading}
-                          />
-                        ))}
-                      </div>
+                      <button
+                        onClick={() => setAdvancedOpen(!advancedOpen)}
+                        className="w-full flex items-center justify-between group"
+                      >
+                        <SectionTitle>角色卡</SectionTitle>
+                        <span className="text-[var(--fg-muted)] group-hover:text-[var(--fg)] transition-colors text-xs">
+                          {advancedOpen ? "▲" : "▼"}
+                        </span>
+                      </button>
+                      {advancedOpen && (
+                        <div className="space-y-4 mt-2">
+                          {CARD_FIELDS.map((f) => (
+                            <CardFieldRow
+                              key={f.path}
+                              field={f}
+                              card={card}
+                              divergence={divergence}
+                              onSaved={onSaved}
+                              disabled={loading}
+                            />
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
