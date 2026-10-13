@@ -4658,7 +4658,10 @@ pub fn edit_turn(
 /// The turn is NOT physically deleted. Its `superseded_by` is set to "deleted",
 /// which causes the conversation window to skip it. The revision chain is
 /// preserved.
-pub fn delete_turn(repo: &mut SqliteCharacterMemoryRepository, turn_id: &str) -> Result<(), String> {
+pub fn delete_turn(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+) -> Result<(), String> {
     let id = TurnId::new(turn_id);
     // Confirm the turn exists
     let _ = repo

@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
+use crate::config::ReplyStrategy;
 use dio_core::session::position::{filter_witness_view, CharacterPosition};
 use dio_core::session::CharacterId;
-use crate::config::ReplyStrategy;
 
 /// Hard ceiling: characters may respond at most this many consecutive responses
 /// before the director *must* hand the conversation back to the user.
