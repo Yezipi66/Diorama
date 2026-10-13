@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "dio_app"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "dio_bg_queue",
@@ -467,14 +467,14 @@ dependencies = [
 
 [[package]]
 name = "dio_cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dio_app",
 ]
 
 [[package]]
 name = "dio_core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "dio_llm"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dio_core",
  "reqwest",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "dio_lorebook"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dio_core",
  "serde",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "dio_retrieval"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dio_core",
  "dio_store",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "dio_store"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dio_core",
  "dio_lorebook",
