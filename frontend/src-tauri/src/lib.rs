@@ -2077,6 +2077,49 @@ fn get_session_history(
         .collect())
 }
 
+/// Regenerate a turn: mark it as superseded so the next round regenerates.
+#[tauri::command]
+fn regenerate_turn(
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
+) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+    dio_app::chat::regenerate_turn(&mut repo, &turn_id)
+        .map_err(|e| format!("Failed to regenerate turn: {e}"))
+}
+
+/// Edit a turn: create a new revision with updated text.
+#[tauri::command]
+fn edit_turn(
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
+    new_text: String,
+) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+    dio_app::chat::edit_turn(&mut repo, &turn_id, &new_text)
+        .map_err(|e| format!("Failed to edit turn: {e}"))
+}
+
+/// Soft-delete a turn: mark as superseded without physical deletion.
+#[tauri::command]
+fn delete_turn(
+    state: tauri::State<'_, AppState>,
+    turn_id: String,
+) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+    dio_app::chat::delete_turn(&mut repo, &turn_id)
+        .map_err(|e| format!("Failed to delete turn: {e}"))
+}
+
 /// ⭐ List every session that has at least one turn, most recently spoken
 /// first. The frontend calls this to populate the session picker.
 #[tauri::command]
@@ -2427,6 +2470,9 @@ pub fn run() {
             update_memory,
             update_character_position,
             update_character_health,
+            regenerate_turn,
+            edit_turn,
+            delete_turn,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
