@@ -129,9 +129,10 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [characters, setCharacters] = useState<Character[]>([]);
   const [llms, setLlms] = useState<LLMStatus[]>([
-    { name: "Chat LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
-    { name: "Director", status: "inactive", queueDepth: 0, errorCount: 0 },
-    { name: "State", status: "inactive", queueDepth: 0, errorCount: 0 },
+    { name: "对话 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
+    { name: "记忆提取 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
+    { name: "导演 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
+    { name: "状态 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
   ]);
   const [input, setInput] = useState("");
   const [showSettings, setShowSettings] = useState(false);

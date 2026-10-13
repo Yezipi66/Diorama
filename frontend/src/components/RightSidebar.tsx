@@ -237,7 +237,7 @@ function MapApprovalPanel() {
     return (
       <div className="space-y-1 text-xs">
         <div className="flex items-center gap-1 px-2 py-1 rounded bg-[var(--bg-card)]">
-          <span className="text-[var(--fg-muted)]">没有待审批的地图变更</span>
+          <span className="text-[var(--fg-muted)]">没有待处理的地图变更</span>
           <button
             onClick={fetchPending}
             className="ml-auto text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
@@ -253,7 +253,7 @@ function MapApprovalPanel() {
   return (
     <div className="space-y-2 text-xs">
       <div className="flex items-center px-2">
-        <span className="text-[var(--fg-muted)]">待审批变更</span>
+        <span className="text-[var(--fg-muted)]">待处理变更</span>
         <button
           onClick={fetchPending}
           disabled={loading}
@@ -393,7 +393,7 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
       </div>
 
       <div>
-        <div className="text-[var(--fg-muted)] mb-1">最近长期评估</div>
+        <div className="text-[var(--fg-muted)] mb-1">最近记忆更新</div>
         {triggers.length === 0 ? (
           <div className="text-[var(--fg-muted)]">尚未触发</div>
         ) : (
@@ -492,7 +492,8 @@ function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSe
     const n = name.toLowerCase();
     if (n.includes("chat")) return !!settings.chat_endpoint;
     if (n.includes("director")) return !!settings.director_endpoint;
-    if (n.includes("state") || n === "write") return !!settings.state_endpoint;
+    if (n.includes("state")) return !!settings.state_endpoint;
+    if (n.includes("write")) return !!settings.write_endpoint;
     return false;
   };
 
@@ -529,6 +530,7 @@ function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSe
               if (n.includes("chat")) return settings.chat_endpoint || "(未设置)";
               if (n.includes("director")) return settings.director_endpoint || "(未设置)";
               if (n.includes("state")) return settings.state_endpoint || "(未设置)";
+              if (n.includes("write")) return settings.write_endpoint || "(未设置)";
               return "(未知)";
             })()}
           </div>
@@ -538,6 +540,7 @@ function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSe
               if (n.includes("chat")) return settings.chat_model || "(未设置)";
               if (n.includes("director")) return settings.director_model || "(未设置)";
               if (n.includes("state")) return settings.state_model || "(未设置)";
+              if (n.includes("write")) return settings.write_model || "(未设置)";
               return "(未知)";
             })()}
           </div>
@@ -617,10 +620,10 @@ export function RightSidebar({ characters, llms, worldLocation, settings }: {
             ))}
           </div>
         </CollapsibleSection>
-        <CollapsibleSection title="地图审批" defaultOpen={true}>
+        <CollapsibleSection title="地图变更" defaultOpen={true}>
           <MapApprovalPanel />
         </CollapsibleSection>
-        <CollapsibleSection title="长期演化审计" defaultOpen={false}>
+        <CollapsibleSection title="长期记忆" defaultOpen={false}>
           <LongTermAuditPanel characters={characters} />
         </CollapsibleSection>
         <CollapsibleSection title="后台任务" className="mt-auto">
