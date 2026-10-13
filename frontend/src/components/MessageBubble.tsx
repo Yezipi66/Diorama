@@ -1,8 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useRetrievalAttribution } from "../hooks/useRetrievalAttribution";
 import { CollapsibleSection } from "./CollapsibleSection";
 import { withCharacterLinks } from "../utils/characterLinks";
 import type { Message } from "../types/Message";
+
+// ── Avatar cache (shared across all MessageBubble instances) ──
+const avatarCache: Record<string, string> = {};
 
 interface Character {
   id: string;
@@ -20,23 +24,116 @@ export interface MessageBubbleProps {
   onDelete?: (turnId: string) => void;
 }
 
+// ── Typewriter hook ──
+function useTypewriter(text: string, enabled: boolean, speed: number = 25) {
+  const [displayed, setDisplayed] = useState(enabled ? "" : text);
+  const [done, setDone] = useState(!enabled);
+  const idxRef = useRef(0);
+
+  useEffect(() => {
+    if (!enabled) {
+      setDisplayed(text);
+      setDone(true);
+      return;
+    }
+    setDisplayed("");
+    setDone(false);
+    idxRef.current = 0;
+
+    const timer = setInterval(() => {
+      idxRef.current += 1;
+      if (idxRef.current >= text.length) {
+        setDisplayed(text);
+        setDone(true);
+        clearInterval(timer);
+      } else {
+        setDisplayed(text.slice(0, idxRef.current));
+      }
+    }, speed);
+
+    return () => clearInterval(timer);
+  }, [text, enabled, speed]);
+
+  const skip = useCallback(() => {
+    setDisplayed(text);
+    setDone(true);
+  }, [text]);
+
+  return { displayed, done, skip };
+}
+
+// ── Nameplate colour palette (8-colour cycle) ──
+const NAMEPLATE_COLORS = [
+  "#e06c75", // red
+  "#98c379", // green
+  "#e5c07b", // yellow
+  "#61afef", // blue
+  "#c678dd", // purple
+  "#56b6c2", // cyan
+  "#be8c6a", // brown
+  "#7f9f7f", // sage
+];
+
+function colorForName(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = ((hash << 5) - hash + name.charCodeAt(i)) | 0;
+  }
+  return NAMEPLATE_COLORS[Math.abs(hash) % NAMEPLATE_COLORS.length];
+}
+
+// ── Component ──
 export function MessageBubble({ message, characters, onRegenerate, onEdit, onDelete }: MessageBubbleProps) {
   const { attributions, loading, error } = useRetrievalAttribution(message.turn_id);
   const [showActions, setShowActions] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState("");
-
-  if (message.role === "system") {
-    return (
-      <div className="py-1 text-center">
-        <span className="text-xs text-[var(--fg-muted)] italic">{message.text}</span>
-      </div>
-    );
-  }
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
   const isUser = message.role === "user";
   const hasActions = message.turn_id && (onRegenerate || onEdit || onDelete);
 
+  // ── Load avatar for character messages ──
+  useEffect(() => {
+    if (isUser || !message.characterName) {
+      setAvatarUrl(null);
+      return;
+    }
+    const matched = characters.find(c => c.name === message.characterName);
+    if (!matched) {
+      setAvatarUrl(null);
+      return;
+    }
+    // Check cache first
+    if (avatarCache[matched.id]) {
+      setAvatarUrl(avatarCache[matched.id]);
+      return;
+    }
+    invoke<string>("get_character_avatar", { characterId: matched.id })
+      .then(url => {
+        if (url) {
+          avatarCache[matched.id] = url;
+          setAvatarUrl(url);
+        }
+      })
+      .catch(() => {});
+  }, [isUser, message.characterName, characters]);
+
+  // ── Typewriter (only for character messages) ──
+  const typewriterEnabled = !isUser && !editing;
+  const { displayed, done: typewriterDone, skip: skipTypewriter } = useTypewriter(
+    message.text,
+    typewriterEnabled
+  );
+
+  // ── Click handler to skip typewriter ──
+  const handleClick = () => {
+    if (!typewriterDone) {
+      skipTypewriter();
+    }
+  };
+
+  // ── Action handlers ──
   const handleRegenerate = () => {
     if (message.turn_id && onRegenerate) {
       onRegenerate(message.turn_id);
@@ -69,98 +166,151 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
     }
   };
 
+  // ── System message ──
+  if (message.role === "system") {
+    return (
+      <div className="py-1 text-center">
+        <span className="text-xs text-[var(--fg-muted)] italic">{message.text}</span>
+      </div>
+    );
+  }
+
+  const nameColor = message.characterName ? colorForName(message.characterName) : undefined;
+
   return (
     <div
-      className={`flex ${isUser ? "justify-end" : "justify-start"} py-1 group relative`}
+      className={`flex flex-col items-center py-1.5 group relative ${isUser ? "gap-1" : ""}`}
       onMouseEnter={() => setShowActions(true)}
       onMouseLeave={() => setShowActions(false)}
     >
-      {/* Hover action menu */}
-      {hasActions && showActions && !editing && (
-        <div className={`absolute top-0 ${isUser ? "left-0 -translate-x-full pr-1" : "right-0 translate-x-full pl-1"} flex gap-1 z-10`}>
-          {onRegenerate && (
-            <button
-              onClick={handleRegenerate}
-              className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-xs shadow-sm"
-              title="重新生成"
+      {/* ── Card row ── */}
+      <div className={`flex w-full max-w-[70%] ${isUser ? "justify-end" : "justify-start"} gap-2.5`}>
+        {/* Avatar (character messages only) */}
+        {!isUser && (
+          <div className="flex flex-col items-center gap-1 shrink-0 self-start">
+            <div
+              className="w-10 h-10 rounded-full overflow-hidden border-2"
+              style={{ borderColor: nameColor ?? "var(--border)" }}
             >
-              🔄
-            </button>
-          )}
-          {onEdit && (
-            <button
-              onClick={handleEditStart}
-              className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-xs shadow-sm"
-              title="编辑"
-            >
-              ✏️
-            </button>
-          )}
-          {onDelete && (
-            <button
-              onClick={handleDelete}
-              className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-red-900/30 hover:border-red-500/50 text-xs shadow-sm"
-              title="删除"
-            >
-              🗑️
-            </button>
-          )}
-        </div>
-      )}
-
-      <div
-        className={`max-w-[80%] rounded-lg px-3 py-2 ${
-          isUser
-            ? "bg-[var(--bg-hover)] text-right"
-            : "bg-[var(--bg-card)]"
-        }`}
-      >
-        {!isUser && message.characterName && (
-          <div className="message-role text-[var(--accent)]">{message.characterName}</div>
-        )}
-
-        {/* Edit mode */}
-        {editing ? (
-          <div className="space-y-2">
-            <textarea
-              value={editText}
-              onChange={(e) => setEditText(e.target.value)}
-              className="w-full bg-[var(--bg)] border border-[var(--border)] rounded px-2 py-1 text-sm focus:outline-none focus:border-[var(--accent)] min-h-[60px] resize-y"
-              autoFocus
-            />
-            <div className="flex gap-2 justify-end">
-              <button
-                onClick={handleEditCancel}
-                className="px-2 py-1 text-xs rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] transition-colors"
-              >
-                取消
-              </button>
-              <button
-                onClick={handleEditSubmit}
-                className="px-2 py-1 text-xs rounded bg-[var(--accent)] text-[var(--bg)] hover:bg-[var(--accent-dim)] transition-colors"
-              >
-                保存
-              </button>
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={message.characterName}
+                  className="w-full h-full rounded-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full rounded-full bg-[var(--bg-card)] flex items-center justify-center text-[var(--fg-muted)]">
+                  <span className="text-sm">{message.characterName?.[0] ?? "?"}</span>
+                </div>
+              )}
             </div>
           </div>
-        ) : (
-          <div className="message-text">{withCharacterLinks(message.text, characters)}</div>
         )}
 
-        {message.turn_id && !editing && (
-          <CollapsibleSection title="检索来源" defaultOpen={false}>
-            {loading && <div className="text-xs text-[var(--fg-muted)]">加载中...</div>}
-            {error && <div className="text-xs text-yellow-500">BackendUnavailable</div>}
-            {!loading && !error && attributions.map((attr, i) => (
-              <div key={i} className="text-xs text-[var(--fg-muted)] border-t border-[var(--border)] mt-1 pt-1">
-                <p className="break-words">{attr.content_preview}</p>
-                <p>lexical: {attr.inter}/{attr.q_total}</p>
-                {attr.similarity !== null && <p>semantic: {attr.similarity}</p>}
-                <p>authority_gate: {attr.was_filtered ? 'filtered' : 'pass'}</p>
-                {attr.filter_reason && <p>reason: {attr.filter_reason}</p>}
+        {/* Content column */}
+        <div className="flex flex-col gap-1 min-w-0 flex-1">
+          {/* Nameplate */}
+          {!isUser && message.characterName && (
+            <span
+              className="text-xs font-medium select-none"
+              style={{ color: nameColor }}
+            >
+              {message.characterName}
+            </span>
+          )}
+
+          {/* Bubble */}
+          <div
+            onClick={handleClick}
+            className={`rounded-lg px-3 py-2 ${
+              isUser
+                ? "bg-[var(--bg-hover)]"
+                : "bg-[var(--bg-card)] border border-[var(--border)]"
+            } ${!typewriterDone ? "cursor-pointer" : ""}`}
+          >
+            {/* Edit mode */}
+            {editing ? (
+              <div className="space-y-2">
+                <textarea
+                  value={editText}
+                  onChange={(e) => setEditText(e.target.value)}
+                  className="w-full bg-[var(--bg)] border border-[var(--border)] rounded px-2 py-1 text-sm focus:outline-none focus:border-[var(--accent)] min-h-[60px] resize-y"
+                  autoFocus
+                />
+                <div className="flex gap-2 justify-end">
+                  <button
+                    onClick={handleEditCancel}
+                    className="px-2 py-1 text-xs rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] transition-colors"
+                  >
+                    取消
+                  </button>
+                  <button
+                    onClick={handleEditSubmit}
+                    className="px-2 py-1 text-xs rounded bg-[var(--accent)] text-[var(--bg)] hover:bg-[var(--accent-dim)] transition-colors"
+                  >
+                    保存
+                  </button>
+                </div>
               </div>
-            ))}
-          </CollapsibleSection>
+            ) : (
+              <div className="message-text whitespace-pre-wrap break-words">
+                {withCharacterLinks(displayed, characters)}
+                {!typewriterDone && (
+                  <span className="inline-block w-1.5 h-4 bg-[var(--accent)] animate-pulse ml-0.5 align-text-bottom" />
+                )}
+              </div>
+            )}
+
+            {/* Retrieval attribution */}
+            {message.turn_id && !editing && typewriterDone && (
+              <CollapsibleSection title="检索来源" defaultOpen={false}>
+                {loading && <div className="text-xs text-[var(--fg-muted)]">加载中...</div>}
+                {error && <div className="text-xs text-yellow-500">BackendUnavailable</div>}
+                {!loading && !error && attributions.map((attr, i) => (
+                  <div key={i} className="text-xs text-[var(--fg-muted)] border-t border-[var(--border)] mt-1 pt-1">
+                    <p className="break-words">{attr.content_preview}</p>
+                    <p>lexical: {attr.inter}/{attr.q_total}</p>
+                    {attr.similarity !== null && <p>semantic: {attr.similarity}</p>}
+                    <p>authority_gate: {attr.was_filtered ? 'filtered' : 'pass'}</p>
+                    {attr.filter_reason && <p>reason: {attr.filter_reason}</p>}
+                  </div>
+                ))}
+              </CollapsibleSection>
+            )}
+          </div>
+        </div>
+
+        {/* Hover action menu — shown after typewriter completes */}
+        {hasActions && showActions && !editing && typewriterDone && (
+          <div className={`flex gap-1 z-10 self-start shrink-0`}>
+            {onRegenerate && (
+              <button
+                onClick={handleRegenerate}
+                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-xs shadow-sm"
+                title="重新生成"
+              >
+                🔄
+              </button>
+            )}
+            {onEdit && (
+              <button
+                onClick={handleEditStart}
+                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-xs shadow-sm"
+                title="编辑"
+              >
+                ✏️
+              </button>
+            )}
+            {onDelete && (
+              <button
+                onClick={handleDelete}
+                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-red-900/30 hover:border-red-500/50 text-xs shadow-sm"
+                title="删除"
+              >
+                🗑️
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
