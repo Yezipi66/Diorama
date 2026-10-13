@@ -19,7 +19,7 @@ const REPLY_ORDER_LABELS: Record<string, string> = {
   auto: "Auto",
 };
 
-export function ChatArea({ messages, input, onInputChange, onSend, characters, notice, loading, replyOrder }: {
+export function ChatArea({ messages, input, onInputChange, onSend, characters, notice, loading, replyOrder, onRegenerate, onEdit, onDelete }: {
   messages: Message[];
   input: string;
   onInputChange: (v: string) => void;
@@ -28,6 +28,9 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
   notice?: string | null;
   loading?: boolean;
   replyOrder?: string;
+  onRegenerate?: (turnId: string) => void;
+  onEdit?: (turnId: string, newText: string) => void;
+  onDelete?: (turnId: string) => void;
 }) {
   const [mentionQuery, setMentionQuery] = useState("");
   const [mentionStartIndex, setMentionStartIndex] = useState(-1);
@@ -149,7 +152,7 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
           </div>
         )}
         {messages.map((m) => (
-          <MessageBubble key={m.id} message={m} characters={characters} />
+          <MessageBubble key={m.id} message={m} characters={characters} onRegenerate={onRegenerate} onEdit={onEdit} onDelete={onDelete} />
         ))}
       </div>
       {hasToolCalls && <ToolCallPanel />}

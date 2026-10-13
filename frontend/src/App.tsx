@@ -290,6 +290,30 @@ export default function App() {
     window: number;
   } | null>(null);
 
+  const handleRegenerate = async (turnId: string) => {
+    try {
+      await invoke("regenerate_turn", { turnId });
+    } catch (e) {
+      console.error("Regenerate failed:", e);
+    }
+  };
+
+  const handleEdit = async (turnId: string, newText: string) => {
+    try {
+      await invoke("edit_turn", { turnId, newText });
+    } catch (e) {
+      console.error("Edit failed:", e);
+    }
+  };
+
+  const handleDelete = async (turnId: string) => {
+    try {
+      await invoke("delete_turn", { turnId });
+    } catch (e) {
+      console.error("Delete failed:", e);
+    }
+  };
+
   const handleStartChat = async (config: {
     store: string;
     session: string;
@@ -437,6 +461,9 @@ export default function App() {
           notice={emptySessionNotice}
           loading={historyLoading}
           replyOrder={settings.reply_order}
+          onRegenerate={handleRegenerate}
+          onEdit={handleEdit}
+          onDelete={handleDelete}
         />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>
