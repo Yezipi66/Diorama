@@ -163,14 +163,14 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto px-4 py-2">
+      <div className="flex-1 overflow-y-auto flex flex-col items-center gap-3 px-4 py-2">
         {loading && (
-          <div className="py-2 text-center">
+          <div className="w-full py-2 text-center">
             <span className="text-xs text-[var(--fg-muted)] italic">加载历史消息…</span>
           </div>
         )}
         {!loading && messages.length === 0 && notice && (
-          <div className="py-2 text-center">
+          <div className="w-full py-2 text-center">
             <span className="text-xs text-[var(--fg-muted)] italic">{notice}</span>
           </div>
         )}
