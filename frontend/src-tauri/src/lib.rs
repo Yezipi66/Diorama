@@ -1889,6 +1889,77 @@ fn read_card_image(cards_dir: String, image_path: String) -> Result<String, Stri
     Ok(base64_encode(&bytes))
 }
 
+/// Get a character's avatar as a base64 data URL for the character bar.
+///
+/// Reads the character card from the cards directory, extracts the
+/// `extensions.profile_image_ref` field, and if present, reads the
+/// referenced image file and returns it as a base64 data URL.
+/// Returns an empty string if no avatar is set.
+#[tauri::command]
+async fn get_character_avatar(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<String, String> {
+    // Get cards directory from session config, or use default
+    let cards_dir = cards_dir_for(&state).unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        PathBuf::from(home)
+            .join(".diorama/cards")
+            .to_string_lossy()
+            .to_string()
+    });
+
+    // Read the character card
+    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
+    let card: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("Failed to parse card JSON: {}", e))?;
+
+    // Extract profile_image_ref
+    let image_ref = card
+        .get("extensions")
+        .and_then(|ext| ext.get("profile_image_ref"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    let Some(image_ref) = image_ref else {
+        return Ok(String::new());
+    };
+
+    // Validate path safety
+    if !is_safe_image_path(image_ref) {
+        return Err(format!("Unsafe image path: {}", image_ref));
+    }
+
+    // Read the image file
+    let image_path = PathBuf::from(&cards_dir).join(image_ref);
+    let canonical = image_path
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve path: {}", e))?;
+    let cards_canonical = PathBuf::from(&cards_dir)
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve cards dir: {}", e))?;
+    if !canonical.starts_with(&cards_canonical) {
+        return Err("Path escapes cards directory".to_string());
+    }
+
+    let bytes = fs::read(&image_path)
+        .map_err(|e| format!("Failed to read image: {}", e))?;
+
+    // Determine MIME type from extension
+    let mime = match image_path.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "image/png",
+    };
+
+    let b64 = base64_encode(&bytes);
+    Ok(format!("data:{};base64,{}", mime, b64))
+}
+
 /// Overlay the head's values onto the authored card's shape.
 ///
 /// The authored file is the skeleton — it carries the fields this view does not
@@ -2714,6 +2785,7 @@ pub fn run() {
             delete_character,
             set_character_active,
             get_prompt_templates,
+            get_character_avatar,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
