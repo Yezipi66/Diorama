@@ -3146,6 +3146,56 @@ async fn get_retrieval_attribution(
     Ok(dtos)
 }
 
+/// One cell of the visibility matrix: what `character_id` could see of
+/// `turn_id` when it was rendered.
+///
+/// A *read* of a verdict already recorded, not a recomputation. The positions
+/// that produced it are gone by the time this is asked for — a character
+/// moves, so re-deriving the same answer from today's `character_states`
+/// would answer a different question and call it the same one.
+#[derive(Debug, Clone, Serialize)]
+pub struct VisibilityEntry {
+    pub turn_id: String,
+    pub character_id: String,
+    /// `full` (same scene), `filtered` (cross scene), or `own` (the observer
+    /// is the speaker). An unrecognised value is passed through rather than
+    /// mapped: the store does not invent verdicts it did not write.
+    pub verdict: String,
+}
+
+/// ⭐ The visibility matrix for a batch of turns.
+///
+/// What the "视角高亮" surface needs: for each of `turn_ids`, which verdict each
+/// observer got. Batched rather than per-turn because the frontend renders a
+/// window at a time, and N round-trips per render would put the latency of the
+/// render on the store.
+///
+/// A turn with no recorded verdict is simply absent, which is how "never
+/// rendered to anyone" reaches the UI — nothing to highlight is a state, not
+/// an error.
+#[tauri::command]
+async fn get_visibility_map(
+    state: tauri::State<'_, AppState>,
+    turn_ids: Vec<String>,
+) -> Result<Vec<VisibilityEntry>, String> {
+    let repo = store_for(&state)?;
+    let session = session_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+
+    let rows = repo
+        .visibility_map(&session_id, &turn_ids)
+        .map_err(|e| format!("Failed to read visibility map: {e}"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(turn_id, character_id, verdict)| VisibilityEntry {
+            turn_id,
+            character_id,
+            verdict,
+        })
+        .collect())
+}
+
 /// ⭐ Read the recent turns of one session for the frontend's session switcher.
 ///
 /// The switcher calls this when the user switches to a different session, so
@@ -3559,6 +3609,7 @@ pub fn run() {
             get_recent_outcomes,
             get_heartbeat,
             get_retrieval_attribution,
+            get_visibility_map,
             get_session_history,
             list_sessions,
             get_memories,

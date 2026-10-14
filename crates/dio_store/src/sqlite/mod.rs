@@ -1267,6 +1267,116 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// Record what one character could see of one turn when it was rendered.
+    ///
+    /// Upsert on `(session, turn_id, observer_character)`, so re-rendering the
+    /// same turn for the same observer replaces the verdict instead of
+    /// accumulating a second row. Positions move between renders — a character
+    /// who was in the next room when a line was said may be standing beside
+    /// the speaker by the time it is rendered again — and the row has to hold
+    /// the *latest* judgement rather than a pile of historical ones. Which
+    /// render is the latest is a question this store does not answer for free:
+    /// there is no timestamp, because nothing has ever needed "when was this
+    /// judged" and a column that exists for a hypothetical reader is a column
+    /// someone will eventually read as authoritative.
+    ///
+    /// `full` = same scene, verbatim. `filtered` = cross scene, action and
+    /// narration spans stripped. `own` = the observer is the speaker, which is
+    /// the one case `filter_witness_view` never asks about because a
+    /// character's own line is never filtered for itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. A *failure* is left to surface rather than being
+    /// logged and swallowed: a rendering that cannot say what it showed is a
+    /// rendering whose audit trail has a hole in it, and the caller decides
+    /// whether that hole is survivable. Do not reach for
+    /// `map_err(|_| ())` at the call site to make a chat turn survive it.
+    pub fn record_visibility(
+        &self,
+        session: &dio_core::session::SessionId,
+        turn_id: &str,
+        observer: &dio_core::session::CharacterId,
+        verdict: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO turn_visibility (session, turn_id, observer_character, verdict)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session, turn_id, observer_character) DO UPDATE SET
+               verdict = excluded.verdict",
+            params![session.as_str(), turn_id, observer.as_str(), verdict,],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The visibility verdicts for `turn_ids`, as `(turn_id, observer, verdict)`.
+    ///
+    /// The reader half of [`Self::record_visibility`], and the one the
+    /// "视角高亮" frontend hits: it wants a whole batch of turns rendered at
+    /// once, so it asks once for the window rather than once per turn.
+    ///
+    /// Ordered by `turn_id` then `observer_character`, which makes the result
+    /// a function of the table alone: two calls on unchanged data return the
+    /// same rows in the same order, and a renderer can use a pair as a stable
+    /// key.
+    ///
+    /// An unknown turn id is simply absent from the result rather than an
+    /// error. "No verdict was recorded" is the truthful answer for a turn that
+    /// was never rendered to anyone — the frontend draws nothing, which is what
+    /// "nothing was recorded" means.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error.
+    pub fn visibility_map(
+        &self,
+        session: &dio_core::session::SessionId,
+        turn_ids: &[String],
+    ) -> Result<Vec<(String, String, String)>, StoreError> {
+        if turn_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // Turn ids come from our own transcript read, but they are still
+        // caller-supplied text landing inside a statement. They are bound, not
+        // pasted: the placeholders below are `?` marks and the ids travel as
+        // parameters, so a transcript holding an id with a quote in it is a
+        // value and not a second statement.
+        let placeholders = vec!["?"; turn_ids.len()].join(",");
+        let sql = format!(
+            "SELECT turn_id, observer_character, verdict FROM turn_visibility
+             WHERE session = ? AND turn_id IN ({placeholders})
+             ORDER BY turn_id, observer_character"
+        );
+        // `as_str` borrows from `session`, which outlives this scope; the
+        // temporary is bound so the `&dyn ToSql` stays valid for the query.
+        let session_id: &str = session.as_str();
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + turn_ids.len());
+        params.push(&session_id as &dyn rusqlite::ToSql);
+        for id in turn_ids {
+            params.push(id as &dyn rusqlite::ToSql);
+        }
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
     /// The most recent `limit` state-history rows for one character, newest first.
     pub fn state_history_for(
         &self,

@@ -39,7 +39,7 @@ use super::StoreError;
 /// act the story is in, what time it is inside the fiction, or where the last
 /// settlement fell. Those three tables are the only place that answer lives,
 /// which is why they are new tables rather than columns on `turns`.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -664,6 +664,52 @@ CREATE TABLE IF NOT EXISTS world_settlements (
 ) STRICT;
 ";
 
+/// v24 — the witness-visibility matrix: one row per (turn, observer) verdict.
+///
+/// # Why a table and not a second read of the transcript
+///
+/// `filter_witness_view` is a pure function: it takes a body and two positions
+/// and returns what one character could see of it. Nothing about the call is
+/// recorded, so after the fact the only way to answer "was this line visible to
+/// A when it was rendered?" is to re-derive the positions of that moment — and
+/// those are gone, because a character moves. The verdict is a fact about a
+/// render, and it is either stored at the time or not recoverable.
+///
+/// # The three verdicts
+///
+/// - `full` — same scene (`shares_scene`), so the body was shown verbatim.
+/// - `filtered` — cross scene, so `*italics*`, `(parens)` and `（fullwidth）`
+///   action/narration spans were stripped.
+/// - `own` — the observer is the speaker, which is the one case the filter
+///   never sees (a character's own line is never filtered for itself).
+///
+/// # Upsert, not append
+///
+/// The primary key is `(session, turn_id, observer_character)`, and the only
+/// writer replaces. Positions change, so the *same* (turn, observer) pair is
+/// judged again on a later round and may then reach a different answer —
+/// "A was elsewhere when this was said" and "A was standing right there" are
+/// the same render re-judged against a moved body, not two renders. An
+/// append-only table would hold both and leave a reader to pick, which is a
+/// guess this store refuses to make on its own. What is deliberately *not*
+/// stored is a history: there is no `recorded_at` and no version, because
+/// nothing reads "the last five times this pair was judged" and a row that
+/// claimed one would be inventing a story about re-renders.
+///
+/// There is no foreign key onto `turns`. The transcript is append-only and
+/// never deletes, so a referential check would only catch a corrupted
+/// database at the cost of coupling a render-time audit row to a document store.
+const SCHEMA_V24: &str = "\
+CREATE TABLE IF NOT EXISTS turn_visibility (
+    session            TEXT NOT NULL,
+    turn_id            TEXT NOT NULL,
+    observer_character TEXT NOT NULL,
+    verdict            TEXT NOT NULL,
+    PRIMARY KEY (session, turn_id, observer_character)
+) STRICT;
+
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -793,6 +839,22 @@ fn apply_v20(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
     if has == 0 {
         tx.execute_batch(SCHEMA_V20)
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v24 — the witness-visibility table.
+///
+/// Guarded per table rather than per version, for the reason v18/v19/v20 are:
+/// `CREATE TABLE IF NOT EXISTS` is already idempotent here, but the *skip* path
+/// (`v18_objects_present`, which is what avoids taking a write lock on every
+/// open) has to check the same name. A database that was stamped 24 and
+/// restored without it would otherwise take the fast path and fail at the
+/// first read of the visibility matrix.
+fn apply_v24(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turn_visibility")? {
+        tx.execute_batch(SCHEMA_V24)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
     Ok(())
@@ -993,6 +1055,18 @@ fn v22_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     Ok(has_column > 0)
 }
 
+/// Whether the table v24 promises are in place.
+fn v24_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turn_visibility'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_table > 0)
+}
+
 /// Whether the three tables v23 promises are all in place.
 ///
 /// The count is checked against the three names rather than three separate
@@ -1029,6 +1103,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
         return Ok(false);
     }
     if !v23_objects_present(conn)? {
+        return Ok(false);
+    }
+    if !v24_objects_present(conn)? {
         return Ok(false);
     }
 
@@ -1227,6 +1304,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                     apply_v22(&tx)?;
                     apply_v23(&tx)?;
+                    apply_v24(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
