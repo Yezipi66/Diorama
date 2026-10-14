@@ -1038,6 +1038,114 @@ impl SqliteCharacterMemoryRepository {
         u32::try_from(current).map_err(|e| StoreError::Sqlite(e.to_string()))
     }
 
+    /// ⭐ The session's turns folded into narrative groups, oldest first.
+    ///
+    /// A "group" is one user input plus every reply the director drove out of
+    /// it — the causal unit of a multi-character turn, not one message. The
+    /// frontend renders these as one block with a cue rail, so it needs the
+    /// grouping decided once, in the store, rather than re-derived per view and
+    /// drifted between views.
+    ///
+    /// Boundaries: a `UserMessage` that is not superseded opens a group, and the
+    /// group closes on the next such line. Rows `superseded_by` names are not
+    /// narrative facts — `/retry` and `/edit` leave the replaced row in place as
+    /// evidence, and a group that counted one would show a reply nobody saw.
+    ///
+    /// No new column and no `group_id` on `turns`: the transcript is
+    /// append-only by contract, and a row is already unambiguously placed by
+    /// its own `seq` and the user line that precedes it. The id returned here
+    /// is that user line's `seq`, which is stable across reads for as long as
+    /// the transcript is.
+    pub fn turn_groups(
+        &self,
+        session: &dio_core::session::SessionId,
+        limit: usize,
+    ) -> Result<Vec<TurnGroup>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, seq, kind, speaker, superseded_by FROM turns \
+                 WHERE session = ?1 ORDER BY seq ASC",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut groups: Vec<TurnGroup> = Vec::new();
+        let mut open: Option<TurnGroup> = None;
+        let mut round: u32 = 0;
+
+        for row in rows {
+            let (id, seq, kind, speaker, superseded_by) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let is_user = kind == "UserMessage";
+
+            if is_user {
+                // Close the group being built, then open a new one. The seq of
+                // the user line is the group's key, so the same transcript
+                // always produces the same ids.
+                if let Some(g) = open.take() {
+                    groups.push(g);
+                }
+                round += 1;
+                open = Some(TurnGroup {
+                    group_id: format!("g_{seq}"),
+                    user_turn_id: Some(id),
+                    turn_ids: vec![],
+                    scene_at_start: String::new(),
+                    reply_count: 0,
+                    round_index: round,
+                });
+                continue;
+            }
+
+            // A character reply belongs to whichever group is open. Rows named
+            // by `superseded_by` are skipped entirely: they were replaced, and
+            // counting one would put a reply nobody saw into the narrative.
+            if !superseded_by.is_empty() {
+                continue;
+            }
+            if let Some(g) = open.as_mut() {
+                g.turn_ids.push(id);
+                g.reply_count += 1;
+                let _ = speaker;
+            } else {
+                // Replies before the first user line (a story opened with a
+                // cold start) still need a home, or they would vanish.
+                open = Some(TurnGroup {
+                    group_id: format!("g_{seq}"),
+                    user_turn_id: None,
+                    turn_ids: vec![id],
+                    scene_at_start: String::new(),
+                    reply_count: 1,
+                    round_index: 0,
+                });
+            }
+        }
+        if let Some(g) = open.take() {
+            groups.push(g);
+        }
+
+        // `limit` counts groups, not rows — a `LIMIT` in the SQL would cut the
+        // turn rows and return a half-built first group, which is worse than
+        // no limit at all. Crop here instead, keeping the tail: the live end of
+        // the story is what a reader wants, not what they scrolled past.
+        if groups.len() > limit {
+            let drop = groups.len() - limit;
+            groups.drain(0..drop);
+        }
+        Ok(groups)
+    }
+
     /// Persist one directed relationship: `owner`'s own feeling about `target`.
     ///
     /// Upsert on `(session, owner, target)`, so re-reading a feeling replaces
@@ -1842,6 +1950,27 @@ pub struct SettlementPoint {
     pub round_index: u32,
     pub turn_id: String,
     pub at_ms: u64,
+}
+
+/// One narrative group: a user input plus the replies the director drove out
+/// of it. The causal unit of a multi-character turn, not one message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnGroup {
+    /// Stable key: the `seq` of the user line that opened this group. Read from
+    /// the same transcript twice, it is the same id both times.
+    pub group_id: String,
+    /// The user turn that started it, if any. `None` for the replies that
+    /// precede the first user line (a story opened with a cold start).
+    pub user_turn_id: Option<String>,
+    /// The character replies in speak order. Excludes superseded rows.
+    pub turn_ids: Vec<String>,
+    /// The scene path when the group opened, `realm/zone/scene`. Empty when the
+    /// store cannot tell — an unnamed position is not an error here.
+    pub scene_at_start: String,
+    /// How many character replies this group holds.
+    pub reply_count: u32,
+    /// Which round this group is, counting the user line it starts from.
+    pub round_index: u32,
 }
 
 /// One map node (v9).

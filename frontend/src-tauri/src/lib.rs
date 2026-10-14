@@ -216,6 +216,51 @@ async fn get_story_ruler(state: tauri::State<'_, AppState>) -> Result<StoryRuler
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct TurnGroupDto {
+    pub group_id: String,
+    pub user_turn_id: Option<String>,
+    pub turn_ids: Vec<String>,
+    pub scene_at_start: String,
+    pub reply_count: u32,
+    pub round_index: u32,
+}
+
+impl From<dio_store::sqlite::TurnGroup> for TurnGroupDto {
+    fn from(g: dio_store::sqlite::TurnGroup) -> Self {
+        Self {
+            group_id: g.group_id,
+            user_turn_id: g.user_turn_id,
+            turn_ids: g.turn_ids,
+            scene_at_start: g.scene_at_start,
+            reply_count: g.reply_count,
+            round_index: g.round_index,
+        }
+    }
+}
+
+/// ⭐ The session folded into TurnGroups: one user input plus every reply the
+/// director drove out of it. The narrative unit of a multi-character turn.
+///
+/// `limit` counts groups, not turns — the caller reads a window of story, not a
+/// window of rows.
+#[tauri::command]
+async fn group_turns(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+    limit: usize,
+) -> Result<Vec<TurnGroupDto>, String> {
+    let session = match session_id {
+        Some(s) => s,
+        None => session_for(&state)?,
+    };
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+    repo.turn_groups(&session_id, limit)
+        .map(|groups| groups.into_iter().map(TurnGroupDto::from).collect())
+        .map_err(|e| format!("Failed to group turns: {e}"))
+}
+
 // --- Action inbox: unify three exception sources into one entry point ---
 
 #[derive(Debug, Clone, Serialize)]
@@ -3683,6 +3728,7 @@ pub fn run() {
             get_character_avatar,
             get_scene_tree,
             get_story_ruler,
+            group_turns,
             get_action_inbox,
             resolve_action,
         ])
