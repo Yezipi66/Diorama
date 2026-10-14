@@ -269,6 +269,19 @@
 
 **脱敏规则延续**：每个 command 都必须剥离 MemoryId / RevisionId / endpoint / prompt 文本。
 
+### 曾经的 flaky 测试（2026-10-14 已修复）
+
+`crates/dio_app/tests/visibility_recording_e2e.rs::a_filtered_render_leaves_a_verdict_behind` — **曾间歇性失败**（40% 失败率），已由 `6fb3709` 修复，15/15 连过。
+
+**根因**（值得记住）：不是渲染 bug，是**测试在赌导演的衰减硬币**。
+- Round 1 的渲染窗口里只有用户自己的行，而用户轮永远不被判定为角色轮 → verdicts 必然为空
+- 唯一能记录的是 Round 2（跨场景观察者判定 → `filtered`）
+- Round 2 是否发生取决于 `should_continue` 的几何衰减抽签（q=0.7 时约 30%）—— 这个概率正好对应观测到的 40% 失败率
+
+**修复方式**：piped 脚本加第二个用户行，保证跨场景观察者必定发言并被判定（每个用户行重新开在 `consecutive_responses == 0`，衰减必允许一次回复）。同时**强化**契约而非放宽：断言收紧为只允许 `filtered`，并新增 `a_verdict_is_attributed_to_the_observer_it_is_about` 钉死 verdict 方向。
+
+**教训**：一个有概率机制的流程（导演衰减）跑进测试，测试就变成了抛硬币。修法不是 retry 或放宽断言，是**消除测试对概率的依赖**。
+
 ---
 
 ## 8. 落地顺序
