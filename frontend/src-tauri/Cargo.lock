@@ -985,6 +985,7 @@ dependencies = [
 name = "diorama-ui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dio_app",
  "dio_bg_queue",
  "dio_core",
@@ -997,6 +998,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tempfile",
  "toml 0.8.2",
 ]
 

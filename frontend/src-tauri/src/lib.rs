@@ -216,6 +216,227 @@ async fn get_story_ruler(state: tauri::State<'_, AppState>) -> Result<StoryRuler
     })
 }
 
+// --- Action inbox: unify three exception sources into one entry point ---
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    TaskFailed,
+    RetriesSpent,
+    NeedsRuling,
+    MapPending,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionAnchor {
+    #[serde(rename = "type")]
+    pub anchor_type: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionDef {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionItem {
+    pub id: String,
+    pub kind: ActionKind,
+    pub title: String,
+    pub target_character: Option<String>,
+    pub age_ms: u64,
+    pub anchor: Option<ActionAnchor>,
+    pub actions: Vec<ActionDef>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionInbox {
+    pub items: Vec<ActionItem>,
+    pub total_open: u32,
+}
+
+fn jobs_db_path(state: &tauri::State<'_, AppState>) -> Result<std::path::PathBuf, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+    let stem = store_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("store must name a database file")?;
+    Ok(parent.join(format!("{stem}.jobs.db")))
+}
+
+fn open_queue(state: &tauri::State<'_, AppState>) -> Result<dio_bg_queue::Queue, String> {
+    let jobs_path = jobs_db_path(state)?;
+    if !jobs_path.exists() {
+        return Err("__EMPTY__".to_string());
+    }
+    dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))
+}
+
+#[tauri::command]
+async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInbox, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    drop(config_guard);
+
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store_path)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+
+    let mut items: Vec<ActionItem> = Vec::new();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    // Source 1: failed background jobs — every kind. Reading only WriteLlm
+    // would hide a wedge in the strict StateLlm lane or a parked long-term job.
+    match open_queue(&state) {
+        Ok(mut queue) => {
+            for kind in [
+                dio_bg_queue::JobKind::WriteLlm,
+                dio_bg_queue::JobKind::StateLlm,
+                dio_bg_queue::JobKind::StateLongTerm,
+                dio_bg_queue::JobKind::RoleWorld,
+            ] {
+                let outcomes = match queue.recent_of(kind, 200) {
+                    Ok(o) => o,
+                    Err(e) => return Err(format!("Failed to read jobs: {e}")),
+                };
+                for job in outcomes {
+                    if job.status == dio_bg_queue::JobStatus::Failed {
+                        let age = job
+                            .created_at
+                            .and_then(|ts| ts.parse::<i64>().ok())
+                            .map(|secs| now_ms.saturating_sub(secs.max(0) as u64 * 1000))
+                            .unwrap_or(0);
+                        items.push(ActionItem {
+                            id: format!("job:{}", job.id),
+                            kind: ActionKind::TaskFailed,
+                            title: format!("后台任务 {} 失败", job.id),
+                            target_character: None,
+                            age_ms: age,
+                            anchor: None,
+                            actions: vec![
+                                ActionDef { id: "retry".into(), label: "重试".into() },
+                                ActionDef { id: "abandon".into(), label: "放弃".into() },
+                            ],
+                        });
+                    }
+                }
+            }
+        }
+        Err(e) if e == "__EMPTY__" => {}
+        Err(e) => return Err(e),
+    }
+
+    // Source 2: pending map changes (proposer not yet wired — always empty today)
+    let pending_maps = repo
+        .list_pending_map_changes()
+        .map_err(|e| format!("Failed to list pending map changes: {e}"))?;
+    for c in pending_maps {
+        items.push(ActionItem {
+            id: format!("map:{}", c.id),
+            kind: ActionKind::MapPending,
+            title: format!("地图变更待确认: {} ({})", c.name, c.action),
+            target_character: None,
+            age_ms: 0,
+            anchor: Some(ActionAnchor {
+                anchor_type: "scene".into(),
+                id: c.parent_id.clone(),
+            }),
+            actions: vec![
+                ActionDef { id: "approve".into(), label: "通过".into() },
+                ActionDef { id: "reject".into(), label: "拒绝".into() },
+            ],
+        });
+    }
+
+    // Source 3: long-term triggers awaiting ruling
+    let triggers = get_long_term_triggers(state.clone()).await.unwrap_or_default();
+    for t in triggers {
+        if t.status != "done" {
+            items.push(ActionItem {
+                id: format!("lt:{}:{}", t.character, t.field),
+                kind: ActionKind::NeedsRuling,
+                title: format!(
+                    "{} 的 {} 已偏离 {} 次（阈值 {}）",
+                    t.character, t.field, t.observations, t.threshold
+                ),
+                target_character: Some(t.character.clone()),
+                age_ms: 0,
+                anchor: Some(ActionAnchor {
+                    anchor_type: "character".into(),
+                    id: t.character.clone(),
+                }),
+                actions: vec![ActionDef { id: "view".into(), label: "查看".into() }],
+            });
+        }
+    }
+
+    let total_open = items.len() as u32;
+    Ok(ActionInbox { items, total_open })
+}
+
+#[tauri::command]
+async fn resolve_action(
+    state: tauri::State<'_, AppState>,
+    action_id: String,
+    action_def_id: String,
+) -> Result<String, String> {
+    if let Some(rest) = action_id.strip_prefix("job:") {
+        let mut queue = open_queue(&state)?;
+        match action_def_id.as_str() {
+            "retry" => {
+                queue
+                    .retry_failed(rest)
+                    .map_err(|e| format!("Failed to retry job: {e}"))?;
+                Ok(format!("已重试任务 {rest}"))
+            }
+            "abandon" => {
+                queue
+                    .abandon(rest)
+                    .map_err(|e| format!("Failed to abandon job: {e}"))?;
+                Ok(format!("已放弃任务 {rest}"))
+            }
+            _ => Err(format!("Unknown action: {action_def_id}")),
+        }
+    } else if let Some(rest) = action_id.strip_prefix("map:") {
+        let config_guard = state.config.lock().unwrap();
+        let config = config_guard.as_ref().ok_or("No active chat session")?;
+        let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+            .map_err(|e| format!("Failed to open store: {e}"))?;
+        drop(config_guard);
+        let id: i64 = rest
+            .parse()
+            .map_err(|_| format!("Invalid map change id: {rest}"))?;
+        match action_def_id.as_str() {
+            "approve" => {
+                repo.approve_pending_change(id)
+                    .map_err(|e| format!("Failed to approve: {e}"))?;
+                Ok(format!("已批准地图变更 #{id}"))
+            }
+            "reject" => {
+                repo.reject_pending_change(id)
+                    .map_err(|e| format!("Failed to reject: {e}"))?;
+                Ok(format!("已拒绝地图变更 #{id}"))
+            }
+            _ => Err(format!("Unknown action: {action_def_id}")),
+        }
+    } else {
+        Err(format!("Unknown action id: {action_id}"))
+    }
+}
+
 /// One node of the scene hierarchy, at one of four levels.
 ///
 /// ⭐ This is a *projection* of the `character_states` position columns, not a
@@ -3355,6 +3576,8 @@ pub fn run() {
             get_character_avatar,
             get_scene_tree,
             get_story_ruler,
+            get_action_inbox,
+            resolve_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
