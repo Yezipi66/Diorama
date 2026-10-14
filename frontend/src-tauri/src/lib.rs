@@ -362,7 +362,9 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
     }
 
     // Source 3: long-term triggers awaiting ruling
-    let triggers = get_long_term_triggers(state.clone()).await.unwrap_or_default();
+    // `get_long_term_triggers` is a command that takes a `State`, so it cannot
+    // be called from inside another command; this re-reads the queue directly.
+    let triggers = long_term_triggers_for(&state).unwrap_or_default();
     for t in triggers {
         if t.status != "done" {
             items.push(ActionItem {
@@ -1659,6 +1661,60 @@ fn pending_long_term_for(state: &AppState) -> Result<Vec<String>, String> {
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// Every long-term trigger with its full fields, whether or not it has
+/// concluded.
+///
+/// The command `get_long_term_triggers` takes a `State` and so cannot be
+/// called from inside another command; the inbox needs the same rows plus the
+/// payload fields the command drops (field / observations / threshold), so it
+/// reads the queue here instead of shrinking the command to fit.
+fn long_term_triggers_for(state: &AppState) -> Result<Vec<LongTermTrigger>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    // No queue file means no trigger has ever fired here. An empty list is the
+    // truthful answer; an error would make "nothing happened" look broken.
+    if !jobs_path.exists() {
+        return Ok(Vec::new());
+    }
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))?;
+
+    let jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLongTerm, 200)
+        .map_err(|e| format!("Failed to read long-term jobs: {e}"))?;
+
+    Ok(jobs
+        .into_iter()
+        .filter_map(|job| {
+            let request =
+                dio_app::divergence::LongTermEvaluationRequest::from_payload(&job.payload).ok()?;
+            Some(LongTermTrigger {
+                character: request.character,
+                field: request.field,
+                observations: request.observations,
+                threshold: request.threshold,
+                status: job.status.to_string(),
+                created_at: job.created_at,
+            })
+        })
+        .collect())
 }
 
 /// Open the store named by the running session, or explain that there is none.
