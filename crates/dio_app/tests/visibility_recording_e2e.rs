@@ -11,8 +11,9 @@
 //!
 //! That is precisely the shape this contract closes. So the assertions here
 //! are made against the store after a **real conversation** through
-//! `run_chat_multi_char` — two characters in different rooms, one user line,
-//! `visibility_map` asked about every turn that was actually recorded.
+//! `run_chat_multi_char` — two characters in different rooms, two user lines
+//! so the cross-scene observer is guaranteed to speak, `visibility_map` asked
+//! about every turn that was actually recorded.
 //!
 //! # Why the scene split is 大厅 / 后院
 //!
@@ -182,13 +183,37 @@ fn matrix(f: &Fixture) -> Vec<(String, String, String)> {
         .expect("visibility read")
 }
 
+/// The piped script of lines the user types into the session below.
+///
+/// # Why two lines and not one
+///
+/// A verdict is only reached when the render window contains *another
+/// character's* line — the observer's own line is judged `own` by construction,
+/// and a window holding nothing but the user's line has no character turn to
+/// filter at all. So the recording the join is about can only happen from the
+/// **second** character to speak.
+///
+/// The first user line, however, gets exactly one guaranteed response and then
+/// hands the loop over to the director's decay: whether a second character
+/// answers the same user line is a probabilistic draw
+/// (`MultiCharDirector::should_continue`, geometric q=0.7), which is a ~30%
+/// chance of recording nothing. A test that rides that flip is a flaky test.
+///
+/// Prompting a second time settles it: each user line opens with
+/// `consecutive_responses == 0`, where decay always allows one response. Two
+/// lines therefore guarantee at least one cross-observer judgement
+/// (A 大厅 ↔ B 后院) without the loop ever needing to draw twice in a row.
+fn script() -> &'static str {
+    "（她抬手把灯芯挑亮了一点。）\n（后院的灯也亮了。）\n/quit\n"
+}
+
 fn play(f: &Fixture) {
     let members = roster(f);
     let mut out: Vec<u8> = Vec::new();
     let _turns = run_chat_multi_char(
         &args(f),
         &dio_app::Settings::default(),
-        &mut PipedLines::new("（她抬手把灯芯挑亮了一点。）\n/quit\n".as_bytes()),
+        &mut PipedLines::new(script().as_bytes()),
         &mut out,
         &ActionChat,
         "http://localhost",
@@ -231,12 +256,70 @@ fn a_filtered_render_leaves_a_verdict_behind() {
     // filter's *filtered* arm exists for, and the one a shared scene cannot
     // produce — so its presence is what distinguishes a real record from a
     // row written unconditionally.
+    //
+    // `filtered` alone, not "filtered or full": the cast is split across two
+    // scenes, so every cross-observer row must reach the filtered arm. A
+    // record that only ever says `full` is the same constant the intro of this
+    // file says the contract exists to catch.
     assert!(
-        matrix
-            .iter()
-            .any(|(_, _, v)| v == "filtered" || v == "full"),
-        "no observer was judged at all: {matrix:?}"
+        matrix.iter().any(|(_, _, v)| v == "filtered"),
+        "no cross-scene observer was judged `filtered`: {matrix:?}"
     );
+}
+
+#[test]
+fn a_verdict_is_attributed_to_the_observer_it_is_about() {
+    // The direction, not just the presence.
+    //
+    // `filtered` and `full` describe what *someone else* said, and `own`
+    // describes what the observer itself said. A recording that paired a turn
+    // with the wrong observer would satisfy every assertion above — the row
+    // exists, the turn exists, a `filtered` exists somewhere — while attributing
+    // B's line to A. This is the check that pins the direction: a `own` row
+    // must be about the observer's own line, and a cross row must not be.
+    use dio_core::transcript::TranscriptStore;
+
+    let f = fixture();
+    play(&f);
+
+    let matrix = matrix(&f);
+    let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store reopens");
+    let sessions = store.sessions().expect("sessions read");
+    assert!(!sessions.is_empty(), "the conversation recorded no session");
+    let turns: Vec<(String, String)> = store
+        .recent_turns(&sessions[0], 100)
+        .expect("turns read")
+        .into_iter()
+        .map(|t| (t.id.as_str().to_string(), t.speaker.as_str().to_string()))
+        .collect();
+
+    let speaker_of = |turn: &str| -> String {
+        turns
+            .iter()
+            .find(|(id, _)| id == turn)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| panic!("verdict recorded against {turn}, which is not a turn"))
+    };
+
+    assert!(!matrix.is_empty(), "no verdict was recorded at all");
+
+    for (turn, observer, verdict) in &matrix {
+        let speaker = speaker_of(turn);
+        match verdict.as_str() {
+            // The observer is the speaker. The filter never asks about this
+            // pair, so the only way to get it right is to be looking at the
+            // observer when the row is written.
+            "own" => assert_eq!(
+                &speaker, observer,
+                "{observer} was handed its own verdict for {turn}, spoken by {speaker}"
+            ),
+            // Cross-observer: judged about the *other* character's line.
+            _ => assert_ne!(
+                &speaker, observer,
+                "{observer} was judged on {turn}, which {speaker} said about itself"
+            ),
+        }
+    }
 }
 
 #[test]
