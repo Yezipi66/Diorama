@@ -22,7 +22,7 @@
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ ◇DIORAMA ⟨世界名⟩        第37轮 · 世界时间未设置  [收件箱 2] [异常 1] [设置] │ 44px
+│ ◇DIORAMA ⟨世界名⟩              第37轮  📥 2  ⚠️ 1  ⚙️                │ 44px
 ├─────────┬────────────────────────┬───────────────────────────┤
 │ 场景树   │  对话流 (max 680)      │ 行动收件箱                │
 │  L1-L4  │ ┃2px cue rail          │  · 任务失败 / 重试耗尽     │
@@ -48,7 +48,7 @@
 |---|---|---|---|
 | 品牌 | ◇DIORAMA | 点击无操作（已在家） | |
 | 世界名 | ⟨世界名⟩ | 点击开世界设置（唯一导航元素） | |
-| 故事刻度 | 第37轮 · 世界时间未设置 | 轮次来自 `group_turns`；世界时间来自 `get_story_ruler`，当前 State LLM 不产出所以显示「未设置」；幕无机制，不显示 | |
+| 故事刻度 | 第37轮 | 轮次来自 `group_turns`。**刻意没有时间和幕**：RP 是叙事工具不是模拟器，电影不显示"第47分钟"，小说靠章节不靠时钟。`world_clock`（State LLM 不产出故事内时间）和 `story_acts`（无幕机制）不做，也不是待补缺口 | |
 | 收件箱 | 📥 2 | 有未处理项才显示，0 时不渲染（无 ghost zero） | 标准 emoji |
 | 异常 | ⚠️ 1 | 同上 | 标准 emoji |
 | 设置 | ⚙️ | 6 tab 页 | 标准 emoji |
@@ -280,7 +280,7 @@
 | `retry_job(job_id)` / `abandon_job(job_id)` | 队列已有状态机和退避重试，但没用户重入路径 | ✅ 完成 `2391df1` |
 | `get_heartbeat()` | 扩展 `get_llm_status`，需要 `head_pending_ms` 区分「队列 4」和「队列 4 但卡住了」（State lane 跑 strict_order，一个卡住会堵住后面所有） | ✅ 完成 |
 | `@speaker <id>` stdout 协议行 | 真实逐角色思考信号源在导演选角那一刻，现在"对话 LLM working 就全员亮灯"没有信息量 | ✅ 完成 `7747a81` |
-| `in_story_time` 写入点 | 故事内时钟不能前端推导，没有世界时钟是合法的但字段必须显式为 None | ⚠️ **部分写入** —— `world_settlements` 已有生产写入点（`record_settlement`，State LLM 结算且真的改变世界时由 `chat.rs` 调用）。`world_clock` / `story_acts` **仍零写入**：State LLM 当前不产出故事内时间（`StateChange` 只有 health/position/card/scene），且项目里没有任何 act 机制 —— 两者都按设计留空，理由记录在 `record_settlement` 的文档注释里。`get_story_ruler` 因此返回 `last_settlement` 而非 `None`，前端可显示「上次结算」 |
+| `in_story_time` 写入点 | 故事内时钟 | ❌ **不做（决策，2026-10-14 用户确认）** — RP 是叙事工具不是模拟器：电影不显示"第47分钟"，小说靠章节不靠时钟。`world_clock`（State LLM 没有故事内时间可记）和 `story_acts`（幕边界是叙事决策，该由用户「进入下一幕」触发而非评估结果）**不是待补缺口**。`world_settlements` 保留且已完成 —— 它回答「世界最后一次真的变化是什么时候」，那是世界事实不是时间 |
 
 **脱敏规则延续**：每个 command 都必须剥离 MemoryId / RevisionId / endpoint / prompt 文本。
 
