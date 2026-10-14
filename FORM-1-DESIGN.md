@@ -253,21 +253,21 @@
 
 ---
 
-## 7. 需要后端补的契约（9 项）
+## 7. 需要后端补的契约（9 项）—— 落地状态
 
-| 契约 | 为什么 | 优先级 |
+| 契约 | 为什么 | 状态 |
 |---|---|---|
-| `get_visibility_map(turn_ids)` | 记录已有的可见性判断（见第 6 节 —— 判断已存在，缺的是记录） | 高 |
-| `group_turns(session)` | TurnGroup 需要稳定 id，现在靠轮次邻接推断，遇打断/重生成就崩 | 高 |
-| `get_story_ruler(session)` | 库里**没有**幕/轮/故事时钟/结算点任何字段（"settlement"只存在于一个文档注释里） | 高 |
-| `get_scene_tree(session)` | 应该是 `character_states` 位置的投影，不是新表 —— 已有数据在 `get_world_state` 里，第二个真值源就是树和列表开始打架的原因 | 高 |
-| `get_action_inbox()` + `resolve_action()` | 统一三个来源，现在要前端轮询三个接口再关联 | 中 |
-| `retry_job(job_id)` / `abandon_job(job_id)` | 队列有状态机和退避重试，但没有用户重入路径 —— 没有这个按钮就是装饰 | 中 |
-| `get_heartbeat()` | 扩展 `get_llm_status`，需要 `head_pending_ms` 区分「队列 4」和「队列 4 但卡住了」（State lane 跑 strict_order，一个卡住会堵住后面所有） | 中 |
-| `@speaker <id>` stdout 协议行 | 真实逐角色思考信号源在导演选角那一刻，现在"对话 LLM working 就全员亮灯"没有信息量 | 中 |
-| `in_story_time` | 故事内时钟不能前端推导，没有世界时钟是合法的但字段必须显式为 None | 低 |
+| `get_visibility_map(turn_ids)` | 记录已有的可见性判断（见第 6 节 —— 判断已存在，缺的是记录） | ✅ 完成（schema v24 + 批量埋点） |
+| `group_turns(session)` | TurnGroup 需要稳定分组，现在靠轮次邻接推断 | ✅ 完成 `cb5ca4a` |
+| `get_story_ruler(session)` | 库里**没有**幕/轮/故事时钟/结算点任何字段（"settlement"只存在于一个文档注释里） | ✅ 完成 `1593d21`（schema v23 三张表 + SQL 侧轮次推算） |
+| `get_scene_tree(session)` | 应该是 `character_states` 位置的投影，不是新表 —— 已有数据在 `get_world_state` 里，第二个真值源就是树和列表开始打架的原因 | ✅ 完成 `9961f0c` |
+| `get_action_inbox()` + `resolve_action()` | 统一三个来源，现在要前端轮询三个接口再关联 | ✅ 完成 `b158bda` |
+| `retry_job(job_id)` / `abandon_job(job_id)` | 队列已有状态机和退避重试，但没用户重入路径 | ✅ 完成 `2391df1` |
+| `get_heartbeat()` | 扩展 `get_llm_status`，需要 `head_pending_ms` 区分「队列 4」和「队列 4 但卡住了」（State lane 跑 strict_order，一个卡住会堵住后面所有） | ✅ 完成 |
+| `@speaker <id>` stdout 协议行 | 真实逐角色思考信号源在导演选角那一刻，现在"对话 LLM working 就全员亮灯"没有信息量 | ✅ 完成 `7747a81` |
+| `in_story_time` 写入点 | 故事内时钟不能前端推导，没有世界时钟是合法的但字段必须显式为 None | ⚠️ **部分写入** —— `world_settlements` 已有生产写入点（`record_settlement`，State LLM 结算且真的改变世界时由 `chat.rs` 调用）。`world_clock` / `story_acts` **仍零写入**：State LLM 当前不产出故事内时间（`StateChange` 只有 health/position/card/scene），且项目里没有任何 act 机制 —— 两者都按设计留空，理由记录在 `record_settlement` 的文档注释里。`get_story_ruler` 因此返回 `last_settlement` 而非 `None`，前端可显示「上次结算」 |
 
-**脱敏规则延续**：每个 command 都必须剥离 MemoryId / RevisionId / endpoint / prompt 文本。**心跳展开明细和收件箱标题是最可能泄漏的两处**，且都只需要一次点击就能到达。
+**脱敏规则延续**：每个 command 都必须剥离 MemoryId / RevisionId / endpoint / prompt 文本。
 
 ---
 

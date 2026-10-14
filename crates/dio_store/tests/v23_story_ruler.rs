@@ -17,6 +17,8 @@
 //! - Do one session's rows stay out of another's ruler?
 //! - When nothing has been written, does the reader say so instead of
 //!   inventing act 1?
+//! - Does the one production writer — `record_settlement` — round-trip
+//!   through the reader, and does its upsert key hold?
 //!
 //! # The last one is the one this file is really about
 //!
@@ -84,11 +86,15 @@ fn su_wan_says(repo: &mut SqliteCharacterMemoryRepository, session: &SessionId, 
 
 /// Write a row straight into a v23 table.
 ///
-/// There is no writer yet — that is the next task — so the readers under test
-/// have to be exercised against rows that something actually put there. Writing
-/// them through `rusqlite` is also the honest way to test a reader: it fixes
-/// the columns as declared, and a reader that quietly depended on a writer's
-/// convenience would fail here instead of in the field.
+/// The act and clock helpers write by hand because they have no production
+/// writer at all. `write_settlement` is different: `record_settlement` is now
+/// a real production method (it has its own tests further down), and this
+/// helper exists only so the *reader* tests below can exercise a shape the
+/// writer never produces — an out-of-order timestamp on an earlier round, a
+/// turn id that does not exist. Writing them through `rusqlite` is also the
+/// honest way to test a reader: it fixes the columns as declared, and a reader
+/// that quietly depended on a writer's convenience would fail here instead of
+/// in the field.
 fn write_act(path: &Path, session: &SessionId, index: i64, title: &str, started_at: &str) {
     raw(path)
         .execute(
@@ -610,4 +616,159 @@ fn the_ruler_survives_a_reopen() {
         2,
         "the round survives too"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The writer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_recorded_settlement_comes_back_exactly_as_recorded() {
+    // The writer and the reader are two halves of one contract, and this is
+    // the test that they meet. Before this pair existed, the only thing that
+    // put a row in `world_settlements` was a test writing SQL by hand — so
+    // the column list, the types, and the primary key were exercised against
+    // a shape nothing in production ever produced.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    let session = s1();
+
+    repo.record_settlement(&session, 12, "T-00000020", 1_726_000_000_000)
+        .expect("the settlement is recorded");
+
+    let settlement = repo
+        .story_ruler(&session)
+        .last_settlement
+        .expect("readable");
+    assert_eq!(settlement.round_index, 12, "the round is what was written");
+    assert_eq!(
+        settlement.turn_id, "T-00000020",
+        "the anchor is what was written"
+    );
+    assert_eq!(
+        settlement.at_ms, 1_726_000_000_000,
+        "the timestamp is what was written, not rounded or reformatted"
+    );
+}
+
+#[test]
+fn a_recorded_settlement_survives_a_reopen() {
+    // The writer goes through the same pooled connection the readers use, so
+    // this is a transaction-boundary assertion more than a persistence one:
+    // a write that was left in an uncommitted statement would read back
+    // correctly inside the process that made it, and vanish outside it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("story.db");
+    let session = s1();
+
+    // The handle is dropped before the reopen, so the write is proven to be on
+    // disk rather than sitting in a pooled connection's open transaction.
+    {
+        let repo = open(&db);
+        repo.record_settlement(&session, 7, "T-00000011", 1_726_000_000_000)
+            .expect("the settlement is recorded");
+    }
+
+    let reopened = open(&db);
+    assert_eq!(
+        reopened.story_ruler(&session).last_settlement,
+        Some(dio_store::sqlite::SettlementPoint {
+            round_index: 7,
+            turn_id: "T-00000011".to_owned(),
+            at_ms: 1_726_000_000_000,
+        }),
+        "the settlement did not leave the process that recorded it"
+    );
+}
+
+#[test]
+fn recording_the_same_round_twice_refreshes_the_row_instead_of_shadowing_it() {
+    // A settlement is a fact about a *round*, so its key is
+    // `(session, round_index)` and not the turn that carried it. A replay —
+    // a re-run round, a manual re-evaluation, a queue job delivered twice —
+    // arrives with the same round and a fresh anchor, and it has to refresh
+    // the row rather than sit beside it. If it did not, `last_settlement`
+    // would still resolve correctly while `COUNT(*)` drifted, and a later
+    // reader that counted rows would report a story that settled twice.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    let session = s1();
+
+    repo.record_settlement(&session, 3, "T-FIRST", 1_000)
+        .expect("the first write lands");
+    repo.record_settlement(&session, 3, "T-SECOND", 2_000)
+        .expect("the second write lands too");
+
+    let settlement = repo
+        .story_ruler(&session)
+        .last_settlement
+        .expect("readable");
+    assert_eq!(
+        settlement.turn_id, "T-SECOND",
+        "the second write is the one that stands, not the first"
+    );
+    assert_eq!(settlement.at_ms, 2_000, "and its timestamp with it");
+
+    // Two writes, one row. The count is the assertion that catches a key
+    // that forgot `round_index`: the row count climbs while every reader
+    // keeps answering correctly.
+    let rows: i64 = raw(&db)
+        .query_row(
+            "SELECT COUNT(*) FROM world_settlements WHERE session = ?1 AND round_index = 3",
+            rusqlite::params![session.as_str()],
+            |r| r.get(0),
+        )
+        .expect("counted");
+    assert_eq!(rows, 1, "the same round is one settlement, not two: {rows}");
+}
+
+#[test]
+fn a_later_round_is_the_latest_settlement_and_earlier_rounds_stay() {
+    // The upsert documents what it does and does not own: it replaces a
+    // round's row, it does not delete the rounds before it. A story that
+    // settled at round 3 and then at round 9 reports round 9 — and still
+    // holds round 3, because "the last settlement" is a question about the
+    // newest one, not a claim that the earlier one was undone.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+    let session = s1();
+
+    repo.record_settlement(&session, 3, "T-3", 1_000)
+        .expect("round 3");
+    repo.record_settlement(&session, 9, "T-9", 2_000)
+        .expect("round 9");
+
+    let settlement = repo
+        .story_ruler(&session)
+        .last_settlement
+        .expect("readable");
+    assert_eq!(settlement.round_index, 9, "the newest round is the latest");
+
+    let rows: i64 = raw(&db)
+        .query_row(
+            "SELECT COUNT(*) FROM world_settlements WHERE session = ?1",
+            rusqlite::params![session.as_str()],
+            |r| r.get(0),
+        )
+        .expect("counted");
+    assert_eq!(rows, 2, "both rounds are still on file: {rows}");
+}
+
+#[test]
+fn one_sessions_recorded_settlement_stays_out_of_anothers() {
+    // The primary key starts with `session`, and this is the assertion that
+    // a writer scoped its parameters rather than relying on the key to save
+    // it: a missing `session` filter would write one session's settlement
+    // and let the other session's ruler answer about it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("story.db");
+    let repo = open(&db);
+
+    repo.record_settlement(&s1(), 12, "T-00000020", 1_726_000_000_000)
+        .expect("the settlement is recorded");
+
+    assert_eq!(repo.story_ruler(&s2()).last_settlement, None);
 }

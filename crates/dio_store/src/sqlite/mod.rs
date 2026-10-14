@@ -952,7 +952,69 @@ impl SqliteCharacterMemoryRepository {
         Ok(text)
     }
 
-    /// The most recent settlement for `session`, or `None` if none was recorded.
+    /// ⭐ Record that the world settled at `round_index`.
+    ///
+    /// The one writer behind `world_settlements`: called by the chat loop the
+    /// moment the state LLM's changes were actually applied to the kernel, so
+    /// the row means "the world changed here" and not "the loop ran here".
+    /// The caller is responsible for that condition — a call with a round
+    /// where nothing was applied would turn "last settlement" into "last
+    /// pass", which is a different and far less useful claim.
+    ///
+    /// Upsert on `(session, round_index)`: a settlement is a fact about a
+    /// round, and re-reading the same round — a replayed round, a manual
+    /// `/state` re-run — must refresh the row rather than shadow it. The
+    /// `turn_id` is deliberately *not* part of the identity: the round is
+    /// what the ruler measures, and a turn id can legitimately be corrected
+    /// by `/edit` while the round it closed stays the same round.
+    ///
+    /// # What is deliberately not written here
+    ///
+    /// `world_clock` and `story_acts` stay untouched by this method, and not
+    /// by oversight:
+    ///
+    /// - The state LLM's output ([`dio_app::state_llm::StateChange`]) carries
+    ///   health, position, card fields and scene events. It carries **no
+    ///   in-story time**, so there is nothing to put in `world_clock` and
+    ///   inventing a wall-clock reading as a story time would be a
+    ///   fabrication the ruler then displays as fact.
+    /// - No act mechanism exists: nothing in the codebase opens, closes, or
+    ///   names an act, and an act boundary is a *narrative* decision ("the
+    ///   second act starts here") that a state evaluator has no standing to
+    ///   make. `story_acts` waits for a user-driven act command, not an
+    ///   automatic writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. Callers treat it as advisory: the settlement is
+    /// a fact the UI reads and no model reads, so failing to record it must
+    /// not end a conversation.
+    pub fn record_settlement(
+        &self,
+        session: &dio_core::session::SessionId,
+        round_index: u32,
+        turn_id: &str,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO world_settlements (session, round_index, turn_id, at_ms) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session, round_index) DO UPDATE SET \
+               turn_id = excluded.turn_id, \
+               at_ms = excluded.at_ms",
+            params![
+                session.as_str(),
+                i64::from(round_index),
+                turn_id,
+                at_ms as i64,
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// ⭐ The most recent settlement for `session`, or `None` if none was recorded.
     ///
     /// Ordered by `round_index DESC`, not by `at_ms`. The two disagree exactly
     /// when rounds are backfilled or a settlement is written late; the round is

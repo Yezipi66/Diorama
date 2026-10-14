@@ -1267,6 +1267,90 @@ fn state_settlement_payload(
     })
 }
 
+/// ⭐ Record one world settlement: the state LLM's changes were applied and
+/// the world is now different from what it was.
+///
+/// Called from every site that applies a state settlement — the round's own
+/// inline barrier, the drain that catches a deferred one, and the drain on
+/// exit — and from nowhere else. It is deliberately *not* called from the
+/// scheduling site: a settlement job that was queued, ran, and applied nothing
+/// is a pass, not a world change, and recording it would turn "last
+/// settlement" into "last pass", which is a different and far less useful
+/// claim.
+///
+/// # The two values are read, not passed
+///
+/// Both the round and the turn are derived from the store at write time, and
+/// they are derived for the round the settlement *lands* in rather than the one
+/// it was queued for. For the normal path — the round's own barrier waits for
+/// its own job — those are the same round, and the user turn of the round being
+/// settled is the newest user line on disk. For the deferred path, where a lane
+/// outage pushed the settlement into the next round's drain, the newest user
+/// line is that earlier round's line, because the next round's line has not
+/// been written yet — which happens to be the right anchor for a settlement of
+/// that earlier round. Neither case fabricates a value; both read what the
+/// transcript actually holds.
+///
+/// # What is never written here
+///
+/// `world_clock` and `story_acts` stay unwritten, by decision and not by
+/// omission — see [`dio_store::sqlite::SqliteCharacterMemoryRepository::record_settlement`]
+/// for why the state LLM has no in-story time to record and why an act boundary
+/// is a narrative decision rather than an evaluation result.
+///
+/// Warns and continues rather than failing the round: the settlement is a fact
+/// the header reads and no model reads, so losing it is worth an eprintln, not
+/// worth ending a conversation over.
+fn record_world_settlement(
+    repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) {
+    // `current_round_index` is the round *in progress* — completed rounds plus
+    // one — because a session with nothing typed yet is at the start of round
+    // one. A settlement closes a round that already finished, so the number to
+    // record is one less. Reading it as-is would stamp every settlement with
+    // the round that had just begun, and the header's "settled N rounds ago"
+    // would be off by one for every entry after the first.
+    let Ok(in_progress) = repo.current_round_index(session) else {
+        eprintln!("⚠ 无法推算当前轮次，本轮未记录结算点");
+        return;
+    };
+    let round_index = in_progress.saturating_sub(1);
+    // The user line the settlement belongs to, or `''` when the transcript
+    // somehow holds none. Absence is recorded as absence rather than guessed
+    // at with a character's reply: a settlement anchored to the wrong speaker
+    // is worse than one anchored to nothing.
+    let turn_id = latest_user_turn_id(repo, session).unwrap_or_default();
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    if let Err(e) = repo.record_settlement(session, round_index, &turn_id, at_ms) {
+        eprintln!("⚠ 无法记录世界结算点（第 {round_index} 轮）: {e}");
+    }
+}
+
+/// The newest non-superseded user line in this session, if there is one.
+///
+/// Superseded rows are skipped for the same reason `current_round_index`
+/// skips them: `/retry` and `/edit` leave the replaced line on disk as
+/// evidence, and a settlement anchored to text nobody said any more would point
+/// the header at a row the window no longer shows.
+fn latest_user_turn_id(
+    repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Option<String> {
+    // Bounded, not "the whole transcript": the newest user line is at the end,
+    // and `recent_turns` stops after its LIMIT. A window large enough to span
+    // a long round of replies between two user lines is enough.
+    let turns = repo.recent_turns(session, 64).ok()?;
+    turns
+        .iter()
+        .rev()
+        .find(|turn| matches!(turn.kind, SourceType::UserMessage) && turn.superseded_by.is_empty())
+        .map(|turn| turn.id.as_str().to_string())
+}
+
 /// Multi-character conversation loop.
 ///
 /// Runs a conversation where multiple characters share the same session.
@@ -2430,6 +2514,13 @@ where
                             )
                             .unwrap_or(0);
                             if applied > 0 {
+                                // The world really moved, so the story ruler's
+                                // "last settlement" has a new answer. Recorded
+                                // only here — a settlement that applied
+                                // nothing is a pass, not a change, and the
+                                // header would be reporting "last ran" as if
+                                // it were "last changed".
+                                record_world_settlement(&repo, &resolved.session);
                                 // Keep the director's rotation in sync with
                                 // any health changes the state LLM made.
                                 for (id, _, _, _) in &characters {
@@ -4288,6 +4379,7 @@ where
                         )
                         .unwrap_or(0);
                         if applied > 0 {
+                            record_world_settlement(&repo, &resolved.session);
                             for (id, _, _, _) in &characters {
                                 if let Ok(health) = kernel.health(id) {
                                     if dio_core::session::position::is_communicative(health) {
@@ -4620,6 +4712,11 @@ where
                                 )
                                 .unwrap_or(0);
                                 if applied > 0 {
+                                    // Same rule as the live path: the exit
+                                    // drain settles a round that was deferred
+                                    // behind a lane outage, and that round
+                                    // changed the world too.
+                                    record_world_settlement(&repo, &resolved.session);
                                     writeln!(out, "（世界变化了：{applied} 项状态已更新）（尾扫）")
                                         .map_err(io_failed)?;
                                 }
