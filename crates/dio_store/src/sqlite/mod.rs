@@ -840,6 +840,43 @@ impl SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
+    /// Every stored placement in one session, ordered by character id.
+    ///
+    /// This is the read side of the position columns as written, for callers
+    /// that project them into a hierarchy rather than comparing two positions.
+    /// `ORDER BY character` makes the result a function of the table alone: two
+    /// calls on unchanged data return the same rows in the same order, which is
+    /// what lets a renderer treat an id as a stable key.
+    pub fn character_placements(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Vec<CharacterPlacement>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character, realm, zone, scene, detail FROM character_states \
+                 WHERE session = ?1 ORDER BY character",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                Ok(CharacterPlacement {
+                    character: dio_core::session::CharacterId::new(r.get::<_, String>(0)?),
+                    realm: r.get(1)?,
+                    zone: r.get(2)?,
+                    scene: r.get(3)?,
+                    detail: r.get(4)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
     /// ⭐ The story ruler for one session: the act, the in-story clock, and the
     /// last settlement, each absent unless something has written it.
     ///
@@ -1630,6 +1667,28 @@ pub struct StateHistoryEntry {
     pub detail: String,
     pub reason: String,
     pub changed_at: String,
+}
+
+/// One character's stored position, as the four `character_states` columns
+/// hold them.
+///
+/// Deliberately *not* a [`CharacterPosition`]: that type's constructor
+/// substitutes the placeholder names `"realm"` / `"zone"` / `"scene"` for empty
+/// columns, which is right for a reader that needs a usable position and wrong
+/// for a reader that has to answer "does this character have a location at
+/// all". A hierarchy built over the placeholders would show a real place called
+/// "realm" and count as a location a character is at. Emptiness stays emptiness
+/// here.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CharacterPlacement {
+    pub character: dio_core::session::CharacterId,
+    pub realm: String,
+    pub zone: String,
+    pub scene: String,
+    /// The empty string, not `None`, because that is how the column stores
+    /// "no detail" — the reader has to keep the distinction or it invents a
+    /// detail node for every character who is only at a scene.
+    pub detail: String,
 }
 
 /// ⭐ The story ruler as storage reads it: the three v23 facts, none of them
