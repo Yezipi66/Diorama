@@ -6,7 +6,7 @@
 use dio_core::memory::SourceType;
 use dio_core::session::CharacterId;
 use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore};
-use dio_store::SqliteCharacterMemoryRepository;
+use dio_store::{SqliteCharacterMemoryRepository, SCHEMA_VERSION};
 use rusqlite::Connection;
 
 fn character() -> CharacterId {
@@ -234,9 +234,20 @@ fn v19_to_v20_migration_adds_tool_calls_column() {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        // v19 → v22: the migration chain applies v20 (tool_calls), v21
-        // (retrieval_attributions), and v22 (similarity) in one pass.
-        assert_eq!(version, 22);
+        // v19 → current: the migration chain applies v20 (tool_calls), v21
+        // (retrieval_attributions), v22 (similarity) and v23 (the story-ruler
+        // tables) in one pass.
+        //
+        // Asserted against `SCHEMA_VERSION` rather than a literal, for the
+        // reason the v13 guard was written that way: a literal here is only ever
+        // satisfied by editing this test when the schema moves on, and the
+        // ordering claim — "everything after v20 lands too" — is what the test
+        // is actually about.
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(
+            SCHEMA_VERSION > 20,
+            "this test only means something while later stages exist to apply"
+        );
 
         // The pre-existing turn should read back with empty tool_calls
         let record = repo.turn(&turn_id).unwrap();

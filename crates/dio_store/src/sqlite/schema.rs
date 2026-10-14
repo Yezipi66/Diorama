@@ -19,13 +19,27 @@ use super::StoreError;
 /// `13` = additive cold-start lifecycle runtime on `character_states`
 /// (debt-2 phase 1),
 /// `14` = additive owner emotional state on `character_states` (debt-2 phase 2),
-/// `15` = additive owner evolvable interior on `character_states`.
+/// `15` = additive owner evolvable interior on `character_states`,
+/// `16` = additive lorebook revision chain,
+/// `17` = additive per-character role-world,
+/// `18` = additive lore replay flags plus the `turns.superseded_by` column,
+/// `19` = additive `character_states.evolved_role_anchors`,
+/// `20` = additive `turns.tool_calls`,
+/// `21` = additive retrieval-attribution audit log,
+/// `22` = additive `retrieval_attributions.similarity`,
+/// `23` = additive story structure — acts, the world clock, settlement points.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
 /// existed, the only value the state ever held for those fields was a per-round
 /// copy of the card, so every comparison was a copy against its own source.
-pub const SCHEMA_VERSION: i64 = 22;
+///
+/// v23 answers a question the transcript cannot: *where in the story are we*.
+/// A session can run for hundreds of turns, and nothing recorded said which
+/// act the story is in, what time it is inside the fiction, or where the last
+/// settlement fell. Those three tables are the only place that answer lives,
+/// which is why they are new tables rather than columns on `turns`.
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -598,6 +612,58 @@ const SCHEMA_V22: &str = "\
 ALTER TABLE retrieval_attributions ADD COLUMN similarity REAL;
 ";
 
+/// v23 — the story ruler: three tables that say *where the story is*.
+///
+/// # Why tables and not columns on `turns`
+///
+/// `turns` is the hot table — every round appends to it and every window read
+/// walks it. `ALTER TABLE ... ADD COLUMN` on it rewrites the schema under every
+/// live cursor and takes a write lock for as long as it takes. Three tables
+/// that are written once per story beat and read once per render are not worth
+/// that cost, and keeping them separate also keeps them *out* of the
+/// append-only contract `transcript.rs` states: nothing in this migration adds
+/// an `UPDATE` or a `DELETE` to a transcript reader.
+///
+/// # `story_acts` — which act the story is in
+///
+/// Keyed `(session, act_index)`, not autoincrement, because the number has to
+/// mean something outside this database: a settlement recorded at round 41
+/// should still be attributable after the act numbering is corrected, and a
+/// caller reading act 2 must be able to ask for act 2 without first reading
+/// act 1.
+///
+/// `started_at_turn` is a turn id, not a `seq`. The turn id is the only key
+/// that survives `/retry` and `/edit`: a `seq` points at a row the transcript
+/// has stopped counting, and an act whose start points at a regenerated turn
+/// would be anchored to text nobody has said.
+///
+/// `title` defaults to `''` rather than being nullable, following v4's
+/// convention: absence is encoded as the empty string and the reader turns it
+/// back into `None`, so there is exactly one way "no title" can be stored.
+const SCHEMA_V23: &str = "\
+CREATE TABLE IF NOT EXISTS story_acts (
+    session         TEXT    NOT NULL,
+    act_index       INTEGER NOT NULL,
+    title           TEXT    NOT NULL DEFAULT '',
+    started_at_turn TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (session, act_index)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS world_clock (
+    session         TEXT NOT NULL PRIMARY KEY,
+    in_story_time   TEXT NOT NULL DEFAULT '',
+    updated_at_turn TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS world_settlements (
+    session     TEXT    NOT NULL,
+    round_index INTEGER NOT NULL,
+    turn_id     TEXT    NOT NULL,
+    at_ms       INTEGER NOT NULL,
+    PRIMARY KEY (session, round_index)
+) STRICT;
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -728,6 +794,28 @@ fn apply_v20(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if has == 0 {
         tx.execute_batch(SCHEMA_V20)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v23 — the story-ruler tables.
+///
+/// Guarded per table rather than per version, for the reason v18/v19/v20 are:
+/// `CREATE TABLE IF NOT EXISTS` is already idempotent here, but the *skip* path
+/// (`v18_objects_present`, which is what avoids taking a write lock on every
+/// open) has to check the same three names. A database that was stamped 23 and
+/// restored without one of them would otherwise take the fast path and fail at
+/// the first read that touches the missing table.
+fn apply_v23(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    for table in ["story_acts", "world_clock", "world_settlements"] {
+        if !table_exists(tx, table)? {
+            tx.execute_batch(SCHEMA_V23)
+                .map_err(|e| StoreError::Migration(e.to_string()))?;
+            // The batch creates all three, so the first missing one was the
+            // only reason to run it. Anything else is left for the next open
+            // rather than being re-run in a loop.
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -905,6 +993,25 @@ fn v22_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     Ok(has_column > 0)
 }
 
+/// Whether the three tables v23 promises are all in place.
+///
+/// The count is checked against the three names rather than three separate
+/// queries for the same reason v19/v20/v22 check the table as well as the
+/// column: `pragma_table_info` on an absent table returns no rows, which reads
+/// exactly like "the column is missing", and a migration that trusts that
+/// answer goes looking for a table that is not there.
+fn v23_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+             AND name IN ('story_acts', 'world_clock', 'world_settlements')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n >= 3)
+}
+
 fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     // v19's, v20's, and v21's objects are checked here too, and the name is
     // now a misnomer. The fast path means "everything the current version
@@ -919,6 +1026,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
         return Ok(false);
     }
     if !v22_objects_present(conn)? {
+        return Ok(false);
+    }
+    if !v23_objects_present(conn)? {
         return Ok(false);
     }
 
@@ -1116,6 +1226,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     tx.execute_batch(SCHEMA_V21)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                     apply_v22(&tx)?;
+                    apply_v23(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

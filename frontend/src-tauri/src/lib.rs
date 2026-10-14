@@ -124,6 +124,93 @@ pub struct CardVersionView {
     pub is_head: bool,
 }
 
+/// ⭐ Where the story stands, for a header that has to say it in one line.
+///
+/// The four fields are four *different kinds* of claim, and the wire shape keeps
+/// them apart rather than flattening them into strings that always have
+/// something in them:
+///
+/// - `round_index` is **computed** from the transcript. It is always present:
+///   a session is on some round, and the empty session is round 1.
+/// - `act_index`, `in_story_time` and `last_settlement` are **stored** (v23) or
+///   **absent**. `None` here means nobody has written one, and the frontend
+///   renders `ACT -` / "story time not set" / "no settlement yet".
+///
+/// That split is the whole point. A caller that wanted a string would have to
+/// invent a placeholder for the two missing cases, and an invented "Act 1" on a
+/// story nobody has structured is a fact the header would then display forever.
+/// `Option` forces the unknown to stay unknown.
+#[derive(Debug, Clone, Serialize)]
+pub struct StoryRuler {
+    /// Which act, 1-based. `None` = never set; the frontend shows `ACT -`.
+    pub act_index: Option<u32>,
+    /// The act's title, when it has one. `None` when there is no act at all.
+    pub act_title: Option<String>,
+    /// The round the story is currently on. Always at least 1.
+    pub round_index: u32,
+    /// The world clock's reading, verbatim (no parsing, no reformatting).
+    /// `None` = no clock has been written.
+    pub in_story_time: Option<String>,
+    /// The last settlement point. `None` = none recorded.
+    pub last_settlement: Option<Settlement>,
+}
+
+/// One settlement point: where the story last settled down.
+#[derive(Debug, Clone, Serialize)]
+pub struct Settlement {
+    /// The round the settlement fell at.
+    pub round_index: u32,
+    /// The turn that carried it, so the transcript row can be found again.
+    pub turn_id: String,
+    /// Wall-clock epoch milliseconds — for "N days ago", not story time.
+    pub at_ms: u64,
+}
+
+/// ⭐ The story ruler for the running session.
+///
+/// Read-only and total: every failure below the *store* is a `None` rather
+/// than an error, because the header is decoration on a chat window and a
+/// chat window that fails to open because a story beat has not been written is
+/// worse than one that says `ACT -`. The two failures that *are* errors are the
+/// ones that mean nothing can be answered at all: no session is running, or the
+/// round count could not be computed at all.
+#[tauri::command]
+async fn get_story_ruler(state: tauri::State<'_, AppState>) -> Result<StoryRuler, String> {
+    let session = session_for(&state)?;
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+
+    // The one computed field. It is an error rather than a `None` because
+    // `round_index` is not optional on the wire — there is no honest way to
+    // render a header with no round on it.
+    let round_index = repo
+        .current_round_index(&session_id)
+        .map_err(|e| format!("Failed to count rounds: {e}"))?;
+
+    // The three stored ones. `story_ruler` already collapses "no row" and "an
+    // unreadable row" into `None`, which is the right level of strictness for
+    // a header: it is better to say nothing than to guess.
+    let stored = repo.story_ruler(&session_id);
+
+    Ok(StoryRuler {
+        act_index: stored.act.as_ref().map(|act| act.index),
+        // A blank title is not a title. `ACT 3` is what an unnamed act looks
+        // like; `ACT 3 ""` is a rendering bug.
+        act_title: stored
+            .act
+            .as_ref()
+            .filter(|act| !act.title.trim().is_empty())
+            .map(|act| act.title.clone()),
+        round_index,
+        in_story_time: stored.in_story_time,
+        last_settlement: stored.last_settlement.map(|point| Settlement {
+            round_index: point.round_index,
+            turn_id: point.turn_id,
+            at_ms: point.at_ms,
+        }),
+    })
+}
+
 /// The four prompt templates the runtime ships with, for the settings page.
 ///
 /// Each field is the *source file* as a string, read at compile time via
@@ -2786,6 +2873,7 @@ pub fn run() {
             set_character_active,
             get_prompt_templates,
             get_character_avatar,
+            get_story_ruler,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

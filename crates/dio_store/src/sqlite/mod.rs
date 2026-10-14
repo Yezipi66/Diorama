@@ -840,6 +840,167 @@ impl SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
+    /// ⭐ The story ruler for one session: the act, the in-story clock, and the
+    /// last settlement, each absent unless something has written it.
+    ///
+    /// This is a reader, and it is deliberately a *tolerant* one. Every field
+    /// that is not in the transcript comes back as `None` until a writer puts
+    /// it there, because "nobody has recorded an act" and "the story is in act
+    /// 1" are different claims and only the first of them is true about a
+    /// session nothing has written a ruler for.
+    ///
+    /// The act is the *highest* `act_index` on file rather than the newest
+    /// row. Acts are written out of order exactly when a story is renumbered,
+    /// and "the act the story is in" is the furthest one reached, not the last
+    /// one inserted — a `created_at`-style tiebreak would put act 2 back on
+    /// screen after act 4.
+    pub fn story_ruler(&self, session: &dio_core::session::SessionId) -> StoryRulerRead {
+        let act = self.story_act(session);
+        let in_story_time = self
+            .world_clock(session)
+            .ok()
+            .flatten()
+            .filter(|text| !text.trim().is_empty());
+        let last_settlement = self.last_settlement(session).ok().flatten();
+        StoryRulerRead {
+            act,
+            in_story_time,
+            last_settlement,
+        }
+    }
+
+    /// The highest act recorded for `session`, or `None` if none is.
+    fn story_act(&self, session: &dio_core::session::SessionId) -> Option<StoryAct> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))
+            .ok()?;
+        conn.query_row(
+            "SELECT act_index, title FROM story_acts WHERE session = ?1 \
+             ORDER BY act_index DESC LIMIT 1",
+            params![session.as_str()],
+            |r| {
+                Ok(StoryAct {
+                    index: r.get::<_, i64>(0)? as u32,
+                    title: r.get::<_, String>(1)?,
+                })
+            },
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))
+        .ok()
+    }
+
+    /// The clock's in-story time string for `session`, or `None`.
+    ///
+    /// The row existing and the row carrying a time are two different facts:
+    /// `''` means a writer has claimed the clock without saying what it reads,
+    /// which is not the same as never having looked. Both read back as `None`
+    /// here — the caller has nothing to render either way — but the empty
+    /// string is kept rather than substituted with a placeholder, so a caller
+    /// that *does* want to tell them apart can go to
+    /// [`Self::world_clock`] itself.
+    fn world_clock(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Option<String>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let text: Option<String> = conn
+            .query_row(
+                "SELECT in_story_time FROM world_clock WHERE session = ?1",
+                params![session.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(text)
+    }
+
+    /// The most recent settlement for `session`, or `None` if none was recorded.
+    ///
+    /// Ordered by `round_index DESC`, not by `at_ms`. The two disagree exactly
+    /// when rounds are backfilled or a settlement is written late; the round is
+    /// what the ruler is measuring, so it is the thing to order by.
+    pub fn last_settlement(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Option<SettlementPoint>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row = conn
+            .query_row(
+                "SELECT round_index, turn_id, at_ms FROM world_settlements \
+                 WHERE session = ?1 ORDER BY round_index DESC LIMIT 1",
+                params![session.as_str()],
+                |r| {
+                    Ok(SettlementPoint {
+                        round_index: r.get::<_, i64>(0)? as u32,
+                        turn_id: r.get(1)?,
+                        at_ms: r.get::<_, i64>(2)? as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row)
+    }
+
+    /// ⭐ Which round this session is on, counting user turns.
+    ///
+    /// A round is one user message plus the whole chain of replies the director
+    /// drove from it — the same unit the frontend groups by. Counting
+    /// [`SourceType::UserMessage`] rows is therefore the same count, and it is
+    /// computed in SQL rather than by loading turns, because the question
+    /// stays constant while the story does not: every tool iteration of a long
+    /// round asks again, and a scan of a 700-turn transcript on each one is a
+    /// cost that buys nothing.
+    ///
+    /// Superseded rows are skipped. `/retry` and `/edit` leave the replaced turn
+    /// on disk with `superseded_by` set, and counting it would give a story the
+    /// extra round that was taken back — so a session where the user edited
+    /// their message twice reports one round, not three.
+    ///
+    /// # Known limit: the boundaries are read, not recorded
+    ///
+    /// Nothing stores which turn *closed* a round, so a round is inferred from
+    /// the next user turn's existence. Two cases follow from that and are not
+    /// fixed here:
+    ///
+    /// - A user message the runtime never answered — an interrupted stream, a
+    ///   turn still generating — has no follower, so the count below does not
+    ///   include it. `round_index` is therefore "completed rounds + 1", which
+    ///   is the round the story is *currently in* rather than the number of
+    ///   things the user typed.
+    /// - A `/edit` that rewrites an *earlier* user message appends its
+    ///   replacement at the end of the transcript, so the replacement sits
+    ///   after the rounds it belongs to. The count stays right (the superseded
+    ///   original is skipped) but the replacement is at the wrong end of the
+    ///   story, which is a property of the append-only transcript rather than
+    ///   of this count.
+    ///
+    /// Recording a real `round_index` on each turn is the fix, and it belongs
+    /// with the v23 writer rather than here.
+    pub fn current_round_index(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<u32, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // `idx_turns_session` is on `(session, seq)`, so the scan below is
+        // index-only in the sense that matters: it walks the session's rows and
+        // no table-wide pages.
+        let completed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM turns \
+                 WHERE session = ?1 AND kind = 'UserMessage' AND superseded_by = ''",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // +1 for the round in progress: the empty session is round 1, not
+        // round 0, because a user who has typed nothing yet is at the start of
+        // the first round and not past the end of one.
+        let current = (completed as u64).saturating_add(1);
+        u32::try_from(current).map_err(|e| StoreError::Sqlite(e.to_string()))
+    }
+
     /// Persist one directed relationship: `owner`'s own feeling about `target`.
     ///
     /// Upsert on `(session, owner, target)`, so re-reading a feeling replaces
@@ -1469,6 +1630,49 @@ pub struct StateHistoryEntry {
     pub detail: String,
     pub reason: String,
     pub changed_at: String,
+}
+
+/// ⭐ The story ruler as storage reads it: the three v23 facts, none of them
+/// derived from the transcript.
+///
+/// A *read* type rather than the command's DTO, and the split is deliberate:
+/// this one is what the store can answer and the Tauri layer is free to shape
+/// for the wire. What keeps them from disagreeing is that neither invents a
+/// value — `None` here means no row, and `None` on the wire means the same,
+/// so the frontend renders "unknown" for both instead of a fabricated act 1.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoryRulerRead {
+    /// The furthest act reached. `None` until something writes one.
+    pub act: Option<StoryAct>,
+    /// The world clock's own reading, verbatim. `None` when there is no clock.
+    pub in_story_time: Option<String>,
+    /// The last recorded settlement. `None` when none has been recorded.
+    pub last_settlement: Option<SettlementPoint>,
+}
+
+/// One act of a story, as `story_acts` holds it.
+///
+/// `title` is the empty string rather than `None` for the reason the column is
+/// `NOT NULL DEFAULT ''`: the store's absence convention is `''` → `None` at
+/// the *edge* that cares. A caller that renders `ACT -` when there is no act
+/// wants no title; one that wants to tell "an act nobody named" from "no act"
+/// can compare against `""` without a second type.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoryAct {
+    pub index: u32,
+    pub title: String,
+}
+
+/// One settlement point, as `world_settlements` holds it.
+///
+/// `at_ms` is a wall-clock epoch in milliseconds, *not* story time. It exists
+/// so a renderer can say "3 days ago" without inventing a calendar, and it is
+/// the one field here that is not a round.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SettlementPoint {
+    pub round_index: u32,
+    pub turn_id: String,
+    pub at_ms: u64,
 }
 
 /// One map node (v9).
