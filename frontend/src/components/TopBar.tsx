@@ -31,13 +31,6 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
         </button>
       </div>
 
-      {/* 中间：模式切换占位 */}
-      <div className="flex items-center gap-1">
-        <span className="text-[10px] text-[var(--fg-muted)] bg-[var(--bg-hover)] px-2 py-0.5 rounded">
-          对话模式
-        </span>
-      </div>
-
       {/* 右侧：世界设定 + 设置 + 停止 */}
       <div className="flex items-center gap-1.5 shrink-0">
         <SessionSwitcher currentSessionId={sessionName} onSwitchSession={onSwitchSession} sessions={sessions} loading={sessionsLoading} />

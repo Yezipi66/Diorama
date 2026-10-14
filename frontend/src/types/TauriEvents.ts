@@ -43,3 +43,8 @@ export interface WorldStateEvent {
         health: string;
     }[];
 }
+
+// Speaker change event payload (mirrors SpeakerChangeEvent from Rust)
+export interface SpeakerChangeEvent {
+    character_id: string;
+}

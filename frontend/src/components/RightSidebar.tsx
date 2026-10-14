@@ -91,6 +91,18 @@ interface CardVersionView {
   changes: { field: string; before: string | null; after: string | null }[];
 }
 
+// --- Shared helpers ---
+
+function statusColor(s: LLMStatus["status"]) {
+  switch (s) {
+    case "idle": return "bg-[var(--idle)]";
+    case "working": return "bg-[var(--working)]";
+    case "error": return "bg-[var(--error)]";
+    case "degraded": return "bg-[var(--degraded)]";
+    case "inactive": return "bg-[var(--inactive)]";
+  }
+}
+
 // --- Hooks ---
 
 function useRightResizableSidebar(initialWidth: number, minWidth: number, maxWidth: number) {
@@ -487,16 +499,6 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
 function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSettings }) {
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const statusColor = (s: LLMStatus["status"]) => {
-    switch (s) {
-      case "idle": return "bg-[var(--idle)]";
-      case "working": return "bg-[var(--working)]";
-      case "error": return "bg-[var(--error)]";
-      case "degraded": return "bg-[var(--degraded)]";
-      case "inactive": return "bg-[var(--inactive)]";
-    }
-  };
-
   const statusLabel = (s: LLMStatus["status"]) => {
     switch (s) {
       case "idle": return "空闲";
@@ -604,16 +606,6 @@ export function RightSidebar({ characters, llms, worldLocation, settings }: {
   settings: AppSettings;
 }) {
   const { width, collapsed, setCollapsed, onMouseDown, containerRef } = useRightResizableSidebar(256, 200, 480);
-
-  const statusColor = (s: LLMStatus["status"]) => {
-    switch (s) {
-      case "idle": return "bg-[var(--idle)]";
-      case "working": return "bg-[var(--working)]";
-      case "error": return "bg-[var(--error)]";
-      case "degraded": return "bg-[var(--degraded)]";
-      case "inactive": return "bg-[var(--inactive)]";
-    }
-  };
 
   if (collapsed) {
     const displayLocation = worldLocation;

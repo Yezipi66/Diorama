@@ -5,7 +5,7 @@ import { CharacterCardPage } from "./character/CharacterCardPage";
 import { CharacterCardListPage } from "./character/CharacterCardListPage";
 import { WorldPage } from "./character/WorldPage";
 import { useTauriEvent } from "./hooks/useTauriEvent";
-import type { ChatOutputEvent, LLMStatusEvent, WorldStateEvent } from "./types/TauriEvents";
+import type { ChatOutputEvent, LLMStatusEvent, SpeakerChangeEvent, WorldStateEvent } from "./types/TauriEvents";
 import type { SessionSummary } from "./components/SessionSwitcher";
 import { RightSidebar } from "./components/RightSidebar";
 import { useCharacterRoute } from './hooks/useCharacterRoute';
@@ -258,6 +258,10 @@ export default function App() {
         });
       }
     }
+  });
+
+  useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
+    setActiveSpeaker(event.character_id);
   });
 
   useTauriEvent<ChatOutputEvent>("chat-output", (output) => {

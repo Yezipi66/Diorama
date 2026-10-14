@@ -65,6 +65,11 @@ struct ToolCallEvent {
     calls: Vec<dio_core::transcript::ToolCallMeta>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SpeakerChangeEvent {
+    pub character_id: String,
+}
+
 // ⭐ debt-2 phase 10: the audit surface's shapes.
 //
 // Every one of these is a *read* of something already durable — a counter, a
@@ -124,6 +129,418 @@ pub struct CardVersionView {
     pub is_head: bool,
 }
 
+/// ⭐ Where the story stands, for a header that has to say it in one line.
+///
+/// The four fields are four *different kinds* of claim, and the wire shape keeps
+/// them apart rather than flattening them into strings that always have
+/// something in them:
+///
+/// - `round_index` is **computed** from the transcript. It is always present:
+///   a session is on some round, and the empty session is round 1.
+/// - `act_index`, `in_story_time` and `last_settlement` are **stored** (v23) or
+///   **absent**. `None` here means nobody has written one, and the frontend
+///   renders `ACT -` / "story time not set" / "no settlement yet".
+///
+/// That split is the whole point. A caller that wanted a string would have to
+/// invent a placeholder for the two missing cases, and an invented "Act 1" on a
+/// story nobody has structured is a fact the header would then display forever.
+/// `Option` forces the unknown to stay unknown.
+#[derive(Debug, Clone, Serialize)]
+pub struct StoryRuler {
+    /// Which act, 1-based. `None` = never set; the frontend shows `ACT -`.
+    pub act_index: Option<u32>,
+    /// The act's title, when it has one. `None` when there is no act at all.
+    pub act_title: Option<String>,
+    /// The round the story is currently on. Always at least 1.
+    pub round_index: u32,
+    /// The world clock's reading, verbatim (no parsing, no reformatting).
+    /// `None` = no clock has been written.
+    pub in_story_time: Option<String>,
+    /// The last settlement point. `None` = none recorded.
+    pub last_settlement: Option<Settlement>,
+}
+
+/// One settlement point: where the story last settled down.
+#[derive(Debug, Clone, Serialize)]
+pub struct Settlement {
+    /// The round the settlement fell at.
+    pub round_index: u32,
+    /// The turn that carried it, so the transcript row can be found again.
+    pub turn_id: String,
+    /// Wall-clock epoch milliseconds — for "N days ago", not story time.
+    pub at_ms: u64,
+}
+
+/// ⭐ The story ruler for the running session.
+///
+/// Read-only and total: every failure below the *store* is a `None` rather
+/// than an error, because the header is decoration on a chat window and a
+/// chat window that fails to open because a story beat has not been written is
+/// worse than one that says `ACT -`. The two failures that *are* errors are the
+/// ones that mean nothing can be answered at all: no session is running, or the
+/// round count could not be computed at all.
+#[tauri::command]
+async fn get_story_ruler(state: tauri::State<'_, AppState>) -> Result<StoryRuler, String> {
+    let session = session_for(&state)?;
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+
+    // The one computed field. It is an error rather than a `None` because
+    // `round_index` is not optional on the wire — there is no honest way to
+    // render a header with no round on it.
+    let round_index = repo
+        .current_round_index(&session_id)
+        .map_err(|e| format!("Failed to count rounds: {e}"))?;
+
+    // The three stored ones. `story_ruler` already collapses "no row" and "an
+    // unreadable row" into `None`, which is the right level of strictness for
+    // a header: it is better to say nothing than to guess.
+    let stored = repo.story_ruler(&session_id);
+
+    Ok(StoryRuler {
+        act_index: stored.act.as_ref().map(|act| act.index),
+        // A blank title is not a title. `ACT 3` is what an unnamed act looks
+        // like; `ACT 3 ""` is a rendering bug.
+        act_title: stored
+            .act
+            .as_ref()
+            .filter(|act| !act.title.trim().is_empty())
+            .map(|act| act.title.clone()),
+        round_index,
+        in_story_time: stored.in_story_time,
+        last_settlement: stored.last_settlement.map(|point| Settlement {
+            round_index: point.round_index,
+            turn_id: point.turn_id,
+            at_ms: point.at_ms,
+        }),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TurnGroupDto {
+    pub group_id: String,
+    pub user_turn_id: Option<String>,
+    pub turn_ids: Vec<String>,
+    pub scene_at_start: String,
+    pub reply_count: u32,
+    pub round_index: u32,
+}
+
+impl From<dio_store::sqlite::TurnGroup> for TurnGroupDto {
+    fn from(g: dio_store::sqlite::TurnGroup) -> Self {
+        Self {
+            group_id: g.group_id,
+            user_turn_id: g.user_turn_id,
+            turn_ids: g.turn_ids,
+            scene_at_start: g.scene_at_start,
+            reply_count: g.reply_count,
+            round_index: g.round_index,
+        }
+    }
+}
+
+/// ⭐ The session folded into TurnGroups: one user input plus every reply the
+/// director drove out of it. The narrative unit of a multi-character turn.
+///
+/// `limit` counts groups, not turns — the caller reads a window of story, not a
+/// window of rows.
+#[tauri::command]
+async fn group_turns(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+    limit: usize,
+) -> Result<Vec<TurnGroupDto>, String> {
+    let session = match session_id {
+        Some(s) => s,
+        None => session_for(&state)?,
+    };
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+    repo.turn_groups(&session_id, limit)
+        .map(|groups| groups.into_iter().map(TurnGroupDto::from).collect())
+        .map_err(|e| format!("Failed to group turns: {e}"))
+}
+
+// --- Action inbox: unify three exception sources into one entry point ---
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    TaskFailed,
+    RetriesSpent,
+    NeedsRuling,
+    MapPending,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionAnchor {
+    #[serde(rename = "type")]
+    pub anchor_type: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionDef {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionItem {
+    pub id: String,
+    pub kind: ActionKind,
+    pub title: String,
+    pub target_character: Option<String>,
+    pub age_ms: u64,
+    pub anchor: Option<ActionAnchor>,
+    pub actions: Vec<ActionDef>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionInbox {
+    pub items: Vec<ActionItem>,
+    pub total_open: u32,
+}
+
+fn jobs_db_path(state: &tauri::State<'_, AppState>) -> Result<std::path::PathBuf, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+    let stem = store_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("store must name a database file")?;
+    Ok(parent.join(format!("{stem}.jobs.db")))
+}
+
+fn open_queue(state: &tauri::State<'_, AppState>) -> Result<dio_bg_queue::Queue, String> {
+    let jobs_path = jobs_db_path(state)?;
+    if !jobs_path.exists() {
+        return Err("__EMPTY__".to_string());
+    }
+    dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))
+}
+
+#[tauri::command]
+async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInbox, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    drop(config_guard);
+
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store_path)
+        .map_err(|e| format!("Failed to open store: {e}"))?;
+
+    let mut items: Vec<ActionItem> = Vec::new();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    // Source 1: failed background jobs — every kind. Reading only WriteLlm
+    // would hide a wedge in the strict StateLlm lane or a parked long-term job.
+    match open_queue(&state) {
+        Ok(mut queue) => {
+            for kind in [
+                dio_bg_queue::JobKind::WriteLlm,
+                dio_bg_queue::JobKind::StateLlm,
+                dio_bg_queue::JobKind::StateLongTerm,
+                dio_bg_queue::JobKind::RoleWorld,
+            ] {
+                let outcomes = match queue.recent_of(kind, 200) {
+                    Ok(o) => o,
+                    Err(e) => return Err(format!("Failed to read jobs: {e}")),
+                };
+                for job in outcomes {
+                    if job.status == dio_bg_queue::JobStatus::Failed {
+                        // `created_at` is already epoch seconds as i64; the
+                        // `max(0)` is what keeps a clock skew from producing a
+                        // subtraction that would underflow.
+                        let age = now_ms
+                            .saturating_sub(job.created_at.max(0) as u64 * 1000);
+                        items.push(ActionItem {
+                            id: format!("job:{}", job.id),
+                            kind: ActionKind::TaskFailed,
+                            title: format!("后台任务 {} 失败", job.id),
+                            target_character: None,
+                            age_ms: age,
+                            anchor: None,
+                            actions: vec![
+                                ActionDef { id: "retry".into(), label: "重试".into() },
+                                ActionDef { id: "abandon".into(), label: "放弃".into() },
+                            ],
+                        });
+                    }
+                }
+            }
+        }
+        Err(e) if e == "__EMPTY__" => {}
+        Err(e) => return Err(e),
+    }
+
+    // Source 2: pending map changes (proposer not yet wired — always empty today)
+    let pending_maps = repo
+        .list_pending_map_changes()
+        .map_err(|e| format!("Failed to list pending map changes: {e}"))?;
+    for c in pending_maps {
+        items.push(ActionItem {
+            id: format!("map:{}", c.id),
+            kind: ActionKind::MapPending,
+            title: format!("地图变更待确认: {} ({})", c.name, c.action),
+            target_character: None,
+            age_ms: 0,
+            anchor: Some(ActionAnchor {
+                anchor_type: "scene".into(),
+                id: c.parent_id.clone(),
+            }),
+            actions: vec![
+                ActionDef { id: "approve".into(), label: "通过".into() },
+                ActionDef { id: "reject".into(), label: "拒绝".into() },
+            ],
+        });
+    }
+
+    // Source 3: long-term triggers awaiting ruling
+    // `get_long_term_triggers` is a command that takes a `State`, so it cannot
+    // be called from inside another command; this re-reads the queue directly.
+    let triggers = long_term_triggers_for(&state).unwrap_or_default();
+    for t in triggers {
+        if t.status != "done" {
+            items.push(ActionItem {
+                id: format!("lt:{}:{}", t.character, t.field),
+                kind: ActionKind::NeedsRuling,
+                title: format!(
+                    "{} 的 {} 已偏离 {} 次（阈值 {}）",
+                    t.character, t.field, t.observations, t.threshold
+                ),
+                target_character: Some(t.character.clone()),
+                age_ms: 0,
+                anchor: Some(ActionAnchor {
+                    anchor_type: "character".into(),
+                    id: t.character.clone(),
+                }),
+                actions: vec![ActionDef { id: "view".into(), label: "查看".into() }],
+            });
+        }
+    }
+
+    let total_open = items.len() as u32;
+    Ok(ActionInbox { items, total_open })
+}
+
+#[tauri::command]
+async fn resolve_action(
+    state: tauri::State<'_, AppState>,
+    action_id: String,
+    action_def_id: String,
+) -> Result<String, String> {
+    if let Some(rest) = action_id.strip_prefix("job:") {
+        let mut queue = open_queue(&state)?;
+        match action_def_id.as_str() {
+            "retry" => {
+                queue
+                    .retry_failed(rest)
+                    .map_err(|e| format!("Failed to retry job: {e}"))?;
+                Ok(format!("已重试任务 {rest}"))
+            }
+            "abandon" => {
+                queue
+                    .abandon(rest)
+                    .map_err(|e| format!("Failed to abandon job: {e}"))?;
+                Ok(format!("已放弃任务 {rest}"))
+            }
+            _ => Err(format!("Unknown action: {action_def_id}")),
+        }
+    } else if let Some(rest) = action_id.strip_prefix("map:") {
+        let config_guard = state.config.lock().unwrap();
+        let config = config_guard.as_ref().ok_or("No active chat session")?;
+        let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+            .map_err(|e| format!("Failed to open store: {e}"))?;
+        drop(config_guard);
+        let id: i64 = rest
+            .parse()
+            .map_err(|_| format!("Invalid map change id: {rest}"))?;
+        match action_def_id.as_str() {
+            "approve" => {
+                repo.approve_pending_change(id)
+                    .map_err(|e| format!("Failed to approve: {e}"))?;
+                Ok(format!("已批准地图变更 #{id}"))
+            }
+            "reject" => {
+                repo.reject_pending_change(id)
+                    .map_err(|e| format!("Failed to reject: {e}"))?;
+                Ok(format!("已拒绝地图变更 #{id}"))
+            }
+            _ => Err(format!("Unknown action: {action_def_id}")),
+        }
+    } else {
+        Err(format!("Unknown action id: {action_id}"))
+    }
+}
+
+/// One node of the scene hierarchy, at one of four levels.
+///
+/// ⭐ This is a *projection* of the `character_states` position columns, not a
+/// table of its own. Nothing here is stored: a node exists because some
+/// character is stored under it, and it stops existing the moment no character
+/// is. A second table would be a second answer to "where is this character",
+/// and two answers is exactly how a tree and a roster start disagreeing.
+///
+/// `node_id` is the path itself — `"终南/山门/后山石阶/石阶顶"` — because a
+/// position is already a path and a stable id is one a caller can rebuild from
+/// the data it has. It is not an autoincrement key: the same place must keep the
+/// same id across two reads, or a renderer keyed on it will drop and rebuild
+/// every row on every refresh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneTreeNode {
+    /// The `/`-joined path from the realm down to this node. Unique per node.
+    pub node_id: String,
+    /// 1 = realm, 2 = zone, 3 = scene, 4 = detail.
+    pub level: u8,
+    /// This node's own name — the last segment of `node_id`, never abbreviated.
+    pub name: String,
+    /// The enclosing node's `node_id`. `None` only at level 1.
+    pub parent_id: Option<String>,
+    /// Everyone physically at this node.
+    ///
+    /// Present at *every* level along a character's path, not just the leaf. A
+    /// renderer only draws avatars on leaves, but "who is anywhere under here"
+    /// is the question a parent node is asked, and a parent that answered with
+    /// an empty list would be lying by omission.
+    pub character_ids: Vec<String>,
+    /// Of those characters, the ones with a long-term evaluation that has not
+    /// concluded. A badge, not a claim about the story.
+    pub pending_long_term: Vec<String>,
+}
+
+/// The whole hierarchy, plus where the story currently is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneTree {
+    /// Every node, parents before children, siblings grouped and in name order.
+    ///
+    /// The order is a function of the placements alone, so two reads of
+    /// unchanged data return the same list in the same order.
+    pub nodes: Vec<SceneTreeNode>,
+    /// `node_id`s from the realm down to the current scene, outermost first.
+    ///
+    /// Empty when the story has no scene yet, or names a place nobody is stored
+    /// at — both are "the story is not here", and the caller marks no node
+    /// rather than guessing which one it meant.
+    pub current_path: Vec<String>,
+}
+
+/// The separator between path segments in a `node_id`.
+///
+/// Matches `CharacterPosition`'s `Display`, so an id built here and a position
+/// printed by `/status` are the same string.
+pub const SCENE_PATH_SEPARATOR: char = '/';
+
 /// The four prompt templates the runtime ships with, for the settings page.
 ///
 /// Each field is the *source file* as a string, read at compile time via
@@ -140,6 +557,32 @@ pub struct PromptTemplatesDto {
     pub director: String,
     /// `crates/dio_app/src/state_llm.rs` — the State LLM system prompt.
     pub state: String,
+}
+
+// --- Heartbeat ---
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HeartbeatLane {
+    pub lane: String,
+    pub state: String,
+    pub queue_depth: u32,
+    pub head_pending_ms: u64,
+    pub last_call_at_ms: u64,
+    pub error_count: u32,
+    pub last_outcomes: Vec<LaneOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneOutcome {
+    pub kind: String,
+    pub at_ms: u64,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Heartbeat {
+    pub lanes: Vec<HeartbeatLane>,
+    pub total_anomalies: u32,
 }
 
 // --- Settings passed to/from frontend ---
@@ -547,7 +990,11 @@ fn is_safe_image_path(name: &str) -> bool {
 }
 
 #[tauri::command]
-fn start_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: ChatConfig) -> Result<String, String> {
+fn start_chat(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    config: ChatConfig,
+) -> Result<String, String> {
     let mut process_guard = state.chat_process.lock().unwrap();
 
     // Kill existing process if any
@@ -968,6 +1415,15 @@ fn handle_protocol_line(
         return;
     }
 
+    if let Some(rest) = line.strip_prefix("@speaker ") {
+        let character_id = rest.trim().to_string();
+        let event = SpeakerChangeEvent {
+            character_id: character_id.clone(),
+        };
+        let _ = app_handle.emit("speaker-change", &event);
+        return;
+    }
+
     if let Some(rest) = line.strip_prefix("@tools ") {
         use dio_core::transcript::TranscriptStore;
         let turn_id = rest.trim().to_string();
@@ -1019,6 +1475,291 @@ fn handle_protocol_line(
             let _ = app_handle.emit("chat-output", &chat_output);
         }
     }
+}
+
+/// Build the hierarchy from stored placements. Pure: no I/O, no globals.
+///
+/// ⭐ Every node is derived. A character at `realm/zone/scene/detail` creates
+/// all four nodes and appears in all four `character_ids`, because the prefix is
+/// what "is under here" means — a parent that listed only its own residents
+/// would make the tree answer a question nobody asked.
+///
+/// Two decisions worth stating because they change what a caller sees:
+///
+/// - **A character with no realm has no place, so no node.** An empty column is
+///   not a level; it is the absence of one. `CharacterPosition` would have
+///   answered `"realm"`/`"zone"`/`"scene"` here, and that would put every
+///   placed-but-unlocated character under a realm named `realm`.
+/// - **A character stops at whatever level it actually has.** The path is
+///   truncated at the last non-empty segment, so a character known only to a
+///   scene becomes a leaf at level 3 instead of an invented level-4 child.
+///
+/// Ordering is deterministic: by `(level, path)` using a `BTreeMap`, so two
+/// reads of unchanged data return identical node lists. A renderer keying on
+/// `node_id` then never re-orders rows under it.
+fn build_scene_tree(
+    placements: &[dio_store::sqlite::CharacterPlacement],
+    pending_long_term: &[String],
+    current_scene: &str,
+) -> SceneTree {
+    let mut nodes: std::collections::BTreeMap<String, SceneTreeNode> =
+        std::collections::BTreeMap::new();
+    let pending: std::collections::BTreeSet<&str> =
+        pending_long_term.iter().map(|s| s.as_str()).collect();
+
+    for placement in placements {
+        let segments = [
+            placement.realm.as_str(),
+            placement.zone.as_str(),
+            placement.scene.as_str(),
+            placement.detail.as_str(),
+        ];
+        // Stop at the last segment that is actually filled in.
+        let Some(depth) = segments.iter().rposition(|s| !s.trim().is_empty()) else {
+            // No location recorded at all. No node, no membership — a character
+            // with nowhere to be is not standing in an unnamed place.
+            continue;
+        };
+
+        let character = placement.character.as_str().to_string();
+        for level in 0..=depth {
+            let name = segments[level].trim();
+            let node_id = segments[..=level]
+                .iter()
+                .map(|s| s.trim())
+                .collect::<Vec<_>>()
+                .join(&SCENE_PATH_SEPARATOR.to_string());
+
+            let node = nodes
+                .entry(node_id.clone())
+                .or_insert_with(|| SceneTreeNode {
+                    name: name.to_string(),
+                    node_id: node_id.clone(),
+                    level: (level + 1) as u8,
+                    parent_id: if level == 0 {
+                        None
+                    } else {
+                        Some(segments[..level].join(&SCENE_PATH_SEPARATOR.to_string()))
+                    },
+                    character_ids: Vec::new(),
+                    pending_long_term: Vec::new(),
+                });
+            // Placements are one row per character, but a defensive `contains`
+            // costs nothing and keeps the invariant local: a node lists a
+            // character at most once, even if the caller hands us a repeated row.
+            if !node.character_ids.contains(&character) {
+                node.character_ids.push(character.clone());
+                if pending.contains(character.as_str()) {
+                    node.pending_long_term.push(character.clone());
+                }
+            }
+        }
+    }
+
+    SceneTree {
+        nodes: nodes.into_values().collect(),
+        current_path: current_scene_path(current_scene, placements),
+    }
+}
+
+/// Split the running story's scene into `node_id`s, keeping only the prefixes
+/// that are actually in the tree.
+///
+/// `world_state.scene` is `realm:zone:scene` (or the full `...:detail`) as
+/// `/status` prints it — a *claim* about where the story is, produced before
+/// anybody is known to be there. It is matched against the tree rather than
+/// trusted outright: a segment with no node means the story is somewhere no
+/// character is stored, and the honest answer is the deepest prefix that does
+/// match, or empty. Fabricating the missing node would put a place on the map
+/// that no character's position supports.
+fn current_scene_path(
+    current_scene: &str,
+    placements: &[dio_store::sqlite::CharacterPlacement],
+) -> Vec<String> {
+    let segments: Vec<&str> = current_scene
+        .split(':')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return Vec::new();
+    }
+
+    let existing: std::collections::BTreeSet<String> = {
+        let mut ids = std::collections::BTreeSet::new();
+        for placement in placements {
+            let parts = [
+                placement.realm.as_str(),
+                placement.zone.as_str(),
+                placement.scene.as_str(),
+                placement.detail.as_str(),
+            ];
+            if let Some(depth) = parts.iter().rposition(|s| !s.trim().is_empty()) {
+                for level in 0..=depth {
+                    ids.insert(parts[..=level].join(&SCENE_PATH_SEPARATOR.to_string()));
+                }
+            }
+        }
+        ids
+    };
+
+    let mut path = Vec::new();
+    for level in 0..segments.len() {
+        let candidate = segments[..=level].join(&SCENE_PATH_SEPARATOR.to_string());
+        if !existing.contains(&candidate) {
+            break;
+        }
+        path.push(candidate);
+    }
+    path
+}
+
+/// ⭐ The scene hierarchy, projected from stored character positions.
+///
+/// One read of `character_placements`, no second source of truth: the nodes
+/// here are exactly the prefixes of the positions the runtime already wrote,
+/// which is what keeps this tree and the cast roster describing the same world.
+///
+/// `pending_long_term` comes from the job queue's own `StateLongTerm` rows, so
+/// a badge here means the same thing the audit surface means by it: an
+/// evaluation that has not concluded. A queue that does not exist yet has
+/// nothing pending, which is the truthful answer rather than an error.
+#[tauri::command]
+async fn get_scene_tree(state: tauri::State<'_, AppState>) -> Result<SceneTree, String> {
+    let session = session_for(&state)?;
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session.clone());
+
+    let placements = repo
+        .character_placements(&session_id)
+        .map_err(|e| format!("Failed to read character placements: {}", e))?;
+
+    // The queue sits beside the store, under its own name — the same resolution
+    // `get_long_term_triggers` does. Reusing it as a function would be nicer,
+    // but it is a command that takes a `State`, and this one is mid-read.
+    let pending_long_term = pending_long_term_for(&state).unwrap_or_else(|_| Vec::new());
+
+    let current_scene = state
+        .world_state
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|w| w.scene.clone())
+        .unwrap_or_default();
+
+    Ok(build_scene_tree(
+        &placements,
+        &pending_long_term,
+        &current_scene,
+    ))
+}
+
+/// The characters with a long-term evaluation that has not concluded.
+///
+/// Best-effort by design: the tree is still worth rendering without badges, so
+/// an unreadable queue costs the badges and not the hierarchy. The caller gets
+/// an empty list rather than an error, exactly as `get_long_term_triggers`
+/// returns an empty list when no queue file exists.
+fn pending_long_term_for(state: &AppState) -> Result<Vec<String>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        return Ok(Vec::new());
+    }
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))?;
+
+    let jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLongTerm, 200)
+        .map_err(|e| format!("Failed to read long-term jobs: {e}"))?;
+
+    // Only `done` means the evaluation concluded. `pending`, `running` and
+    // `failed` are all "has not concluded" — a failed evaluation still has not
+    // moved the card, and marking it settled would hide exactly the case a user
+    // opens this panel to find.
+    let mut out: Vec<String> = jobs
+        .into_iter()
+        .filter(|job| job.status != dio_bg_queue::types::JobStatus::Done)
+        .filter_map(|job| {
+            let request =
+                dio_app::divergence::LongTermEvaluationRequest::from_payload(&job.payload).ok()?;
+            Some(request.character)
+        })
+        .collect();
+    // The queue returns newest first and several rows may name one character;
+    // the tree wants each character once.
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// Every long-term trigger with its full fields, whether or not it has
+/// concluded.
+///
+/// The command `get_long_term_triggers` takes a `State` and so cannot be
+/// called from inside another command; the inbox needs the same rows plus the
+/// payload fields the command drops (field / observations / threshold), so it
+/// reads the queue here instead of shrinking the command to fit.
+fn long_term_triggers_for(state: &AppState) -> Result<Vec<LongTermTrigger>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    // No queue file means no trigger has ever fired here. An empty list is the
+    // truthful answer; an error would make "nothing happened" look broken.
+    if !jobs_path.exists() {
+        return Ok(Vec::new());
+    }
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))?;
+
+    let jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLongTerm, 200)
+        .map_err(|e| format!("Failed to read long-term jobs: {e}"))?;
+
+    Ok(jobs
+        .into_iter()
+        .filter_map(|job| {
+            let request =
+                dio_app::divergence::LongTermEvaluationRequest::from_payload(&job.payload).ok()?;
+            Some(LongTermTrigger {
+                character: request.character,
+                field: request.field,
+                observations: request.observations,
+                threshold: request.threshold,
+                status: job.status.to_string(),
+                created_at: job.created_at,
+            })
+        })
+        .collect())
 }
 
 /// Open the store named by the running session, or explain that there is none.
@@ -1100,7 +1841,9 @@ fn get_last_tool_calls(
 /// numbers shown are the numbers the queue is actually working with — not a
 /// second tally computed from a different source.
 #[tauri::command]
-fn get_queue_stats(state: tauri::State<'_, AppState>) -> Result<dio_app::bg_jobs::QueueStats, String> {
+fn get_queue_stats(
+    state: tauri::State<'_, AppState>,
+) -> Result<dio_app::bg_jobs::QueueStats, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let store_path = std::path::PathBuf::from(&config.store);
@@ -1189,7 +1932,181 @@ fn get_recent_outcomes(
     all_jobs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     all_jobs.truncate(limit);
 
-    Ok(all_jobs.into_iter().map(dio_app::bg_jobs::BgJobOutcomeDto::from).collect())
+    Ok(all_jobs
+        .into_iter()
+        .map(dio_app::bg_jobs::BgJobOutcomeDto::from)
+        .collect())
+}
+
+/// ⭐ Per-lane heartbeat: queue depth, head pending time, and recent outcomes.
+///
+/// Reads the same `background_jobs.db` the runtime's lanes consume, so the
+/// numbers shown are the numbers the queue is actually working with. Three
+/// lanes are reported (write, director, state); a lane with no jobs and no
+/// configuration is `inactive`.
+///
+/// `head_pending_ms` distinguishes "queue 4" from "queue 4 but stuck": it is
+/// the milliseconds the oldest pending/running job has been waiting, computed
+/// from `next_retry_at` (if in backoff) or `created_at`.
+///
+/// `last_outcomes` carries the 5 most recent job results, redacted: only the
+/// job kind, timestamp, and ok/fail are returned — never the prompt,
+/// endpoint, MemoryId, or RevisionId.
+#[tauri::command]
+async fn get_heartbeat(state: tauri::State<'_, AppState>) -> Result<Heartbeat, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        return Ok(Heartbeat {
+            lanes: vec![
+                HeartbeatLane {
+                    lane: "write".into(),
+                    state: "inactive".into(),
+                    queue_depth: 0,
+                    head_pending_ms: 0,
+                    last_call_at_ms: 0,
+                    error_count: 0,
+                    last_outcomes: vec![],
+                },
+                HeartbeatLane {
+                    lane: "director".into(),
+                    state: "inactive".into(),
+                    queue_depth: 0,
+                    head_pending_ms: 0,
+                    last_call_at_ms: 0,
+                    error_count: 0,
+                    last_outcomes: vec![],
+                },
+                HeartbeatLane {
+                    lane: "state".into(),
+                    state: "inactive".into(),
+                    queue_depth: 0,
+                    head_pending_ms: 0,
+                    last_call_at_ms: 0,
+                    error_count: 0,
+                    last_outcomes: vec![],
+                },
+            ],
+            total_anomalies: 0,
+        });
+    }
+
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+
+    // The three lanes and their job kinds.
+    let lane_kinds: [(&str, dio_bg_queue::JobKind); 3] = [
+        ("write", dio_bg_queue::JobKind::WriteLlm),
+        ("director", dio_bg_queue::JobKind::StateLongTerm),
+        ("state", dio_bg_queue::JobKind::StateLlm),
+    ];
+
+    let mut lanes = Vec::new();
+    let mut total_anomalies = 0u32;
+
+    for (lane_name, kind) in &lane_kinds {
+        let jobs = queue
+            .recent_of(kind.clone(), 200)
+            .map_err(|e| format!("Failed to read jobs: {e}"))?;
+
+        let queue_depth = jobs
+            .iter()
+            .filter(|j| {
+                j.status == dio_bg_queue::JobStatus::Pending
+                    || j.status == dio_bg_queue::JobStatus::Running
+            })
+            .count() as u32;
+
+        let error_count = jobs
+            .iter()
+            .filter(|j| j.status == dio_bg_queue::JobStatus::Failed)
+            .count() as u32;
+
+        // head_pending_ms: the oldest pending/running job's wait time.
+        let head_pending_ms = jobs
+            .iter()
+            .filter(|j| {
+                j.status == dio_bg_queue::JobStatus::Pending
+                    || j.status == dio_bg_queue::JobStatus::Running
+            })
+            .min_by_key(|j| j.created_at)
+            .map(|j| {
+                let base_ms = j
+                    .next_retry_at
+                    .filter(|t| *t > 0)
+                    .unwrap_or(j.created_at);
+                now_ms.saturating_sub(base_ms.max(0) as u64)
+            })
+            .unwrap_or(0);
+
+        // last_call_at_ms: the most recent job's updated_at (any status).
+        let last_call_at_ms = jobs
+            .iter()
+            .map(|j| j.updated_at)
+            .max()
+            .unwrap_or(0)
+            .max(0) as u64;
+
+        // last_outcomes: 5 most recent jobs, redacted.
+        let mut sorted: Vec<_> = jobs.iter().collect();
+        sorted.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let last_outcomes: Vec<LaneOutcome> = sorted
+            .into_iter()
+            .take(5)
+            .map(|j| LaneOutcome {
+                kind: j.kind.to_string(),
+                at_ms: j.created_at.max(0) as u64,
+                ok: j.status == dio_bg_queue::JobStatus::Done,
+            })
+            .collect();
+
+        // Determine lane state.
+        let state = if queue_depth == 0 && error_count == 0 && last_outcomes.is_empty() {
+            "inactive"
+        } else if error_count > 0 {
+            "error"
+        } else if queue_depth > 0 {
+            "working"
+        } else {
+            "idle"
+        };
+
+        if error_count > 0 || (queue_depth > 0 && head_pending_ms > 300_000) {
+            total_anomalies += 1;
+        }
+
+        lanes.push(HeartbeatLane {
+            lane: lane_name.to_string(),
+            state: state.to_string(),
+            queue_depth,
+            head_pending_ms,
+            last_call_at_ms,
+            error_count,
+            last_outcomes,
+        });
+    }
+
+    Ok(Heartbeat {
+        lanes,
+        total_anomalies,
+    })
 }
 
 #[tauri::command]
@@ -1334,23 +2251,13 @@ fn rollback_card_version(
     // ⭐ Through `commit_card_change`: a rollback is a card write like any other,
     // and the state and the divergence counters were both measured against the
     // version it just replaced.
-    let revision = dio_app::card_apply::commit_card_change(
-        &repo,
-        &session,
-        &character,
-        || {
-            let revision = dio_app::card_apply::rollback(
-                &repo,
-                &character,
-                target_version,
-                &reason,
-                recorded_at,
-            )?;
-            // `commit_card_change` hands back the closure's first value; the
-            // caller here wants the version it produced.
-            Ok((revision.clone(), revision))
-        },
-    )
+    let revision = dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
+        let revision =
+            dio_app::card_apply::rollback(&repo, &character, target_version, &reason, recorded_at)?;
+        // `commit_card_change` hands back the closure's first value; the
+        // caller here wants the version it produced.
+        Ok((revision.clone(), revision))
+    })
     .map_err(|e| format!("Rollback refused: {}", e))?;
     Ok(format!(
         "{} 已回退到 v{} 的内容（新版本 v{}）: {}",
@@ -1422,13 +2329,8 @@ fn edit_card_field(
     let edit = dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
         // The `ManualEdit` carries the revision it produced, so the pair is the
         // same value twice rather than a value and a separate lookup.
-        let edit = dio_app::card_apply::apply_manual_edit(
-            &repo,
-            &character,
-            &field,
-            &value,
-            recorded_at,
-        )?;
+        let edit =
+            dio_app::card_apply::apply_manual_edit(&repo, &character, &field, &value, recorded_at)?;
         Ok((edit.clone(), edit.revision.clone()))
     })
     .map_err(|e| format!("编辑被拒绝: {}", e))?;
@@ -1586,9 +2488,7 @@ fn character_name(cards_dir: &str, character_id: &str) -> Option<String> {
 /// dialog is not offered every file type on the system and does not have to
 /// remember which extension the importer expects.
 #[tauri::command]
-async fn save_file_dialog(
-    app: tauri::AppHandle,
-) -> Option<String> {
+async fn save_file_dialog(app: tauri::AppHandle) -> Option<String> {
     use std::sync::mpsc;
     use tauri_plugin_dialog::DialogExt;
 
@@ -1613,9 +2513,7 @@ async fn save_file_dialog(
 /// is not offered every file type and cannot accidentally pick a file the
 /// importer would refuse.
 #[tauri::command]
-async fn open_file_dialog(
-    app: tauri::AppHandle,
-) -> Option<String> {
+async fn open_file_dialog(app: tauri::AppHandle) -> Option<String> {
     use std::sync::mpsc;
     use tauri_plugin_dialog::DialogExt;
 
@@ -1913,8 +2811,8 @@ async fn get_character_avatar(
     let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
-    let card: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse card JSON: {}", e))?;
+    let card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
 
     // Extract profile_image_ref
     let image_ref = card
@@ -1944,8 +2842,7 @@ async fn get_character_avatar(
         return Err("Path escapes cards directory".to_string());
     }
 
-    let bytes = fs::read(&image_path)
-        .map_err(|e| format!("Failed to read image: {}", e))?;
+    let bytes = fs::read(&image_path).map_err(|e| format!("Failed to read image: {}", e))?;
 
     // Determine MIME type from extension
     let mime = match image_path.extension().and_then(|e| e.to_str()) {
@@ -2154,25 +3051,27 @@ fn list_characters(
     use dio_app::cards::CardLibrary;
 
     let dir = PathBuf::from(&cards_dir);
-    let library = CardLibrary::load_dir(&dir)
-        .map_err(|e| format!("Failed to load cards: {}", e))?;
+    let library =
+        CardLibrary::load_dir(&dir).map_err(|e| format!("Failed to load cards: {}", e))?;
 
     // Get active character IDs from session config
     let active_ids: std::collections::HashSet<String> = {
         let config_guard = state.config.lock().unwrap();
-        config_guard.as_ref()
+        config_guard
+            .as_ref()
             .map(|c| c.characters.iter().cloned().collect())
             .unwrap_or_default()
     };
 
-    Ok(library.iter().map(|loaded| {
-        CharacterCardSummary {
+    Ok(library
+        .iter()
+        .map(|loaded| CharacterCardSummary {
             character_id: loaded.card.character_id.to_string(),
             name: loaded.card.core.name.clone(),
             species: loaded.card.core.species.clone(),
             active: active_ids.contains(&loaded.card.character_id.to_string()),
-        }
-    }).collect())
+        })
+        .collect())
 }
 
 /// Delete a character card from the directory.
@@ -2204,18 +3103,21 @@ fn set_character_active(
     if !path.exists() {
         return Err(format!("Card file not found: {}", path.display()));
     }
-    let content = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read card file: {}", e))?;
-    let _card: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Invalid card JSON: {}", e))?;
+    let content =
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read card file: {}", e))?;
+    let _card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Invalid card JSON: {}", e))?;
 
     let mut config_guard = state.config.lock().unwrap();
     if let Some(ref mut config) = *config_guard {
         let currently_active = config.characters.contains(&character_id);
 
         if active == currently_active {
-            return Ok(format!("Character {} already {}", character_id,
-                if active { "active" } else { "inactive" }));
+            return Ok(format!(
+                "Character {} already {}",
+                character_id,
+                if active { "active" } else { "inactive" }
+            ));
         }
 
         if active {
@@ -2257,7 +3159,8 @@ fn set_character_active(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd.spawn()
+        let mut child = cmd
+            .spawn()
             .map_err(|e| format!("Failed to restart diorama: {}", e))?;
 
         if let Some(stdout) = child.stdout.take() {
@@ -2286,8 +3189,11 @@ fn set_character_active(
         }
 
         *state.chat_process.lock().unwrap() = Some(child);
-        Ok(format!("Character {} {} in session", character_id,
-            if active { "added" } else { "removed" }))
+        Ok(format!(
+            "Character {} {} in session",
+            character_id,
+            if active { "added" } else { "removed" }
+        ))
     } else {
         Err("No active chat session".to_string())
     }
@@ -2341,6 +3247,56 @@ async fn get_retrieval_attribution(
     Ok(dtos)
 }
 
+/// One cell of the visibility matrix: what `character_id` could see of
+/// `turn_id` when it was rendered.
+///
+/// A *read* of a verdict already recorded, not a recomputation. The positions
+/// that produced it are gone by the time this is asked for — a character
+/// moves, so re-deriving the same answer from today's `character_states`
+/// would answer a different question and call it the same one.
+#[derive(Debug, Clone, Serialize)]
+pub struct VisibilityEntry {
+    pub turn_id: String,
+    pub character_id: String,
+    /// `full` (same scene), `filtered` (cross scene), or `own` (the observer
+    /// is the speaker). An unrecognised value is passed through rather than
+    /// mapped: the store does not invent verdicts it did not write.
+    pub verdict: String,
+}
+
+/// ⭐ The visibility matrix for a batch of turns.
+///
+/// What the "视角高亮" surface needs: for each of `turn_ids`, which verdict each
+/// observer got. Batched rather than per-turn because the frontend renders a
+/// window at a time, and N round-trips per render would put the latency of the
+/// render on the store.
+///
+/// A turn with no recorded verdict is simply absent, which is how "never
+/// rendered to anyone" reaches the UI — nothing to highlight is a state, not
+/// an error.
+#[tauri::command]
+async fn get_visibility_map(
+    state: tauri::State<'_, AppState>,
+    turn_ids: Vec<String>,
+) -> Result<Vec<VisibilityEntry>, String> {
+    let repo = store_for(&state)?;
+    let session = session_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+
+    let rows = repo
+        .visibility_map(&session_id, &turn_ids)
+        .map_err(|e| format!("Failed to read visibility map: {e}"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(turn_id, character_id, verdict)| VisibilityEntry {
+            turn_id,
+            character_id,
+            verdict,
+        })
+        .collect())
+}
+
 /// ⭐ Read the recent turns of one session for the frontend's session switcher.
 ///
 /// The switcher calls this when the user switches to a different session, so
@@ -2386,10 +3342,7 @@ fn get_session_history(
 
 /// Regenerate a turn: mark it as superseded so the next round regenerates.
 #[tauri::command]
-fn regenerate_turn(
-    state: tauri::State<'_, AppState>,
-    turn_id: String,
-) -> Result<(), String> {
+fn regenerate_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -2415,10 +3368,7 @@ fn edit_turn(
 
 /// Soft-delete a turn: mark as superseded without physical deletion.
 #[tauri::command]
-fn delete_turn(
-    state: tauri::State<'_, AppState>,
-    turn_id: String,
-) -> Result<(), String> {
+fn delete_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -2430,7 +3380,9 @@ fn delete_turn(
 /// ⭐ List every session that has at least one turn, most recently spoken
 /// first. The frontend calls this to populate the session picker.
 #[tauri::command]
-fn list_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<dio_app::session::SessionSummary>, String> {
+fn list_sessions(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<dio_app::session::SessionSummary>, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -2529,10 +3481,8 @@ async fn update_memory(
     let mut repo = store_for(&state)?;
     let id = MemoryId::new(memory_id);
 
-    let new_revision = NewRevision::new(
-        MemoryContent::new(content, 1),
-        WriteAuthority::SlashCommand,
-    );
+    let new_revision =
+        NewRevision::new(MemoryContent::new(content, 1), WriteAuthority::SlashCommand);
 
     repo.add_revision(&id, new_revision)
         .map_err(|e| format!("Failed to update memory: {}", e))?;
@@ -2608,18 +3558,13 @@ async fn update_character_position(
 ) -> Result<(), String> {
     // Check for active state jobs
     if has_active_state_jobs(&state)? {
-        return Err(
-            "有 StateLlm 后台任务正在运行，请等待完成后再修改位置".to_string()
-        );
+        return Err("有 StateLlm 后台任务正在运行，请等待完成后再修改位置".to_string());
     }
 
     let repo = store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
-    let position = dio_core::session::CharacterPosition::new(
-        realm.clone(),
-        zone.clone(),
-        scene.clone(),
-    );
+    let position =
+        dio_core::session::CharacterPosition::new(realm.clone(), zone.clone(), scene.clone());
 
     // Save to store
     repo.save_character_state(
@@ -2633,13 +3578,8 @@ async fn update_character_position(
     // Append state history
     let session_id = dio_core::session::SessionId::new(session_for(&state)?);
     if let Ok(Some((health, _))) = repo.load_character_state(&session_id, &character) {
-        let _ = repo.append_state_history(
-            &session_id,
-            &character,
-            health,
-            &position,
-            "手动修改位置",
-        );
+        let _ =
+            repo.append_state_history(&session_id, &character, health, &position, "手动修改位置");
     }
 
     Ok(())
@@ -2657,9 +3597,7 @@ async fn update_character_health(
 ) -> Result<(), String> {
     // Check for active state jobs
     if has_active_state_jobs(&state)? {
-        return Err(
-            "有 StateLlm 后台任务正在运行，请等待完成后再修改健康状态".to_string()
-        );
+        return Err("有 StateLlm 后台任务正在运行，请等待完成后再修改健康状态".to_string());
     }
 
     let health_status = match health.to_lowercase().as_str() {
@@ -2669,7 +3607,12 @@ async fn update_character_health(
         "死亡" | "dead" => dio_core::session::position::HealthStatus::Dead,
         "沉睡" | "睡眠" | "sleeping" => dio_core::session::position::HealthStatus::Sleeping,
         "缺席" | "absent" => dio_core::session::position::HealthStatus::Absent,
-        _ => return Err(format!("无效的健康状态: {}。有效值: 正常/受伤/昏迷/死亡/沉睡/缺席", health)),
+        _ => {
+            return Err(format!(
+                "无效的健康状态: {}。有效值: 正常/受伤/昏迷/死亡/沉睡/缺席",
+                health
+            ))
+        }
     };
 
     let session_id = dio_core::session::SessionId::new(session_for(&state)?);
@@ -2677,13 +3620,8 @@ async fn update_character_health(
     let character = dio_core::session::CharacterId::new(character_id.clone());
 
     // Save to store
-    repo.save_character_state(
-        &session_id,
-        &character,
-        None,
-        Some(health_status),
-    )
-    .map_err(|e| format!("Failed to update health: {}", e))?;
+    repo.save_character_state(&session_id, &character, None, Some(health_status))
+        .map_err(|e| format!("Failed to update health: {}", e))?;
 
     // Append state history
     if let Ok(Some((_, pos))) = repo.load_character_state(&session_id, &character) {
@@ -2770,7 +3708,9 @@ pub fn run() {
             save_file_dialog,
             open_file_dialog,
             get_recent_outcomes,
+            get_heartbeat,
             get_retrieval_attribution,
+            get_visibility_map,
             get_session_history,
             list_sessions,
             get_memories,
@@ -2786,7 +3726,262 @@ pub fn run() {
             set_character_active,
             get_prompt_templates,
             get_character_avatar,
+            get_scene_tree,
+            get_story_ruler,
+            group_turns,
+            get_action_inbox,
+            resolve_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod scene_tree_tests {
+    use super::*;
+    use dio_store::sqlite::CharacterPlacement;
+
+    fn placement(
+        character: &str,
+        realm: &str,
+        zone: &str,
+        scene: &str,
+        detail: &str,
+    ) -> CharacterPlacement {
+        CharacterPlacement {
+            character: dio_core::session::CharacterId::new(character),
+            realm: realm.to_string(),
+            zone: zone.to_string(),
+            scene: scene.to_string(),
+            detail: detail.to_string(),
+        }
+    }
+
+    fn node<'a>(tree: &'a SceneTree, id: &str) -> &'a SceneTreeNode {
+        tree.nodes
+            .iter()
+            .find(|n| n.node_id == id)
+            .unwrap_or_else(|| panic!("node {id} exists"))
+    }
+
+    #[test]
+    fn two_characters_in_different_places_build_two_subtrees() {
+        let tree = build_scene_tree(
+            &[
+                placement("char_00000101", "终南", "山门", "后山石阶", "石阶顶"),
+                placement("char_00000102", "东海", "渡口", "旧船坞", ""),
+            ],
+            &[],
+            "",
+        );
+
+        assert_eq!(
+            tree.nodes.len(),
+            7,
+            "东海/渡口/旧船坞 has 3, 终南/... has 4"
+        );
+        assert_eq!(node(&tree, "终南").level, 1);
+        assert_eq!(node(&tree, "终南/山门").level, 2);
+        assert_eq!(node(&tree, "终南/山门/后山石阶").level, 3);
+        assert_eq!(node(&tree, "终南/山门/后山石阶/石阶顶").level, 4);
+
+        // A character is at *every* node on its path, so a parent node can
+        // answer "who is anywhere under here".
+        for id in [
+            "终南",
+            "终南/山门",
+            "终南/山门/后山石阶",
+            "终南/山门/后山石阶/石阶顶",
+        ] {
+            assert_eq!(
+                node(&tree, id).character_ids,
+                vec!["char_00000101"],
+                "char_1 belongs at {id}"
+            );
+        }
+
+        assert_eq!(
+            node(&tree, "东海/渡口/旧船坞").character_ids,
+            vec!["char_00000102"]
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .all(|n| n.name != "旧船坞" || n.level == 3),
+            "no detail node is invented for a character without one"
+        );
+    }
+
+    #[test]
+    fn parents_and_children_are_linked_and_names_stay_whole() {
+        let tree = build_scene_tree(
+            &[placement(
+                "char_00000101",
+                "终南",
+                "山门",
+                "后山石阶",
+                "石阶顶",
+            )],
+            &[],
+            "",
+        );
+
+        assert_eq!(node(&tree, "终南").parent_id, None, "a realm has no parent");
+        assert_eq!(node(&tree, "终南/山门").parent_id.as_deref(), Some("终南"));
+        assert_eq!(
+            node(&tree, "终南/山门/后山石阶/石阶顶")
+                .parent_id
+                .as_deref(),
+            Some("终南/山门/后山石阶")
+        );
+        assert_eq!(node(&tree, "终南/山门/后山石阶").name, "后山石阶");
+    }
+
+    #[test]
+    fn a_character_known_only_to_a_scene_becomes_a_leaf_at_level_three() {
+        let tree = build_scene_tree(
+            &[placement("char_00000101", "终南", "山门", "后山石阶", "")],
+            &[],
+            "",
+        );
+        assert_eq!(tree.nodes.len(), 3, "no fourth node is invented");
+        assert_eq!(node(&tree, "终南/山门/后山石阶").level, 3);
+    }
+
+    #[test]
+    fn a_character_with_no_realm_gets_no_node_at_all() {
+        let tree = build_scene_tree(&[placement("char_00000101", "", "", "", "")], &[], "");
+        assert!(
+            tree.nodes.is_empty(),
+            "an unlocated character is not standing in a place named 'realm'"
+        );
+    }
+
+    #[test]
+    fn two_characters_in_one_room_appear_once_on_the_same_leaf() {
+        let tree = build_scene_tree(
+            &[
+                placement("char_00000101", "终南", "山门", "后山石阶", "石阶顶"),
+                placement("char_00000102", "终南", "山门", "后山石阶", "石阶顶"),
+            ],
+            &[],
+            "",
+        );
+
+        let leaf = node(&tree, "终南/山门/后山石阶/石阶顶");
+        assert_eq!(leaf.character_ids.len(), 2);
+        assert_eq!(leaf.character_ids, vec!["char_00000101", "char_00000102"]);
+    }
+
+    #[test]
+    fn pending_long_term_marks_only_the_named_character_at_every_level() {
+        let tree = build_scene_tree(
+            &[
+                placement("char_00000101", "终南", "山门", "后山石阶", "石阶顶"),
+                placement("char_00000102", "终南", "山门", "藏经阁", ""),
+            ],
+            &["char_00000102".to_string()],
+            "",
+        );
+
+        assert_eq!(
+            node(&tree, "终南/山门/藏经阁").pending_long_term,
+            vec!["char_00000102"]
+        );
+        assert_eq!(
+            node(&tree, "终南").pending_long_term,
+            vec!["char_00000102"],
+            "the badge rides up the path with the character"
+        );
+        assert!(node(&tree, "终南/山门/后山石阶")
+            .pending_long_term
+            .is_empty());
+    }
+
+    #[test]
+    fn the_current_path_is_the_matching_prefix_of_the_running_scene() {
+        let placements = &[placement(
+            "char_00000101",
+            "终南",
+            "山门",
+            "后山石阶",
+            "石阶顶",
+        )];
+
+        let tree = build_scene_tree(placements, &[], "终南:山门:后山石阶:石阶顶");
+        assert_eq!(
+            tree.current_path,
+            vec![
+                "终南",
+                "终南/山门",
+                "终南/山门/后山石阶",
+                "终南/山门/后山石阶/石阶顶"
+            ]
+        );
+
+        // Three segments still resolves: the story's scene may be coarser than
+        // the detail a character happens to be stored at.
+        let tree = build_scene_tree(placements, &[], "终南:山门:后山石阶");
+        assert_eq!(
+            tree.current_path,
+            vec!["终南", "终南/山门", "终南/山门/后山石阶"]
+        );
+    }
+
+    #[test]
+    fn a_scene_nobody_is_at_stops_at_the_deepest_prefix_that_matches() {
+        let tree = build_scene_tree(
+            &[placement("char_00000101", "终南", "山门", "后山石阶", "")],
+            &[],
+            "终南:山门:无人的地方",
+        );
+        assert_eq!(
+            tree.current_path,
+            vec!["终南", "终南/山门"],
+            "the unmatched scene is not put on the map"
+        );
+    }
+
+    #[test]
+    fn no_current_scene_reads_as_an_empty_path_not_an_error() {
+        let placements = &[placement("char_00000101", "终南", "山门", "后山石阶", "")];
+        assert!(build_scene_tree(placements, &[], "")
+            .current_path
+            .is_empty());
+        assert!(build_scene_tree(placements, &[], "未知")
+            .current_path
+            .is_empty());
+    }
+
+    #[test]
+    fn no_placements_gives_an_empty_tree_rather_than_an_error() {
+        let tree = build_scene_tree(&[], &[], "终南:山门:后山石阶");
+        assert!(tree.nodes.is_empty());
+        assert!(tree.current_path.is_empty());
+    }
+
+    #[test]
+    fn the_same_placements_always_produce_the_same_tree() {
+        let placements = [
+            placement("char_00000102", "终南", "山门", "藏经阁", ""),
+            placement("char_00000101", "东海", "渡口", "旧船坞", "船底"),
+            placement("char_00000103", "终南", "山门", "后山石阶", ""),
+        ];
+        let a = build_scene_tree(&placements, &[], "终南:山门:后山石阶");
+        let b = build_scene_tree(&placements, &[], "终南:山门:后山石阶");
+        assert_eq!(a, b, "order is a function of the data, not of insertion");
+    }
+
+    #[test]
+    fn the_tree_carries_no_prompt_or_endpoint() {
+        let tree = build_scene_tree(
+            &[placement("char_00000101", "终南", "山门", "后山石阶", "")],
+            &["char_00000101".to_string()],
+            "终南:山门:后山石阶",
+        );
+        let json = serde_json::to_string(&tree).expect("serializes");
+        for leak in ["prompt", "endpoint", "api_key", "system"] {
+            assert!(!json.contains(leak), "{leak} must not cross this boundary");
+        }
+    }
 }
