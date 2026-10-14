@@ -314,11 +314,11 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
                 };
                 for job in outcomes {
                     if job.status == dio_bg_queue::JobStatus::Failed {
-                        let age = job
-                            .created_at
-                            .and_then(|ts| ts.parse::<i64>().ok())
-                            .map(|secs| now_ms.saturating_sub(secs.max(0) as u64 * 1000))
-                            .unwrap_or(0);
+                        // `created_at` is already epoch seconds as i64; the
+                        // `max(0)` is what keeps a clock skew from producing a
+                        // subtraction that would underflow.
+                        let age = now_ms
+                            .saturating_sub(job.created_at.max(0) as u64 * 1000);
                         items.push(ActionItem {
                             id: format!("job:{}", job.id),
                             kind: ActionKind::TaskFailed,
