@@ -124,9 +124,7 @@ use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore, TurnId};
-use dio_core::window::{
-    older_turns_for_summary, windowed_history, ConversationWindow, WindowedHistory,
-};
+use dio_core::window::{older_turns_for_summary, ConversationWindow, WindowedHistory};
 use dio_core::CharacterCard;
 use dio_llm::{ChatModel, ChatModelMetadata, ChatRequest, Hub, Role};
 use dio_retrieval::{retrieve_and_render, RetrievalAttribution, RetrievalQuery};
@@ -162,6 +160,45 @@ pub const DEFAULT_WINDOW_TURNS: usize = 20;
 
 /// The prefix minted story ids carry.
 pub const SESSION_PREFIX: &str = "story_";
+
+/// How many rows beyond the window the chat loop fetches when it needs the
+/// turn **records** back rather than only the prompt-side turns.
+///
+/// A mirror of `dio_core`'s private `SUPERSEDED_SLACK`. It exists because
+/// `ConversationTurn` refuses to carry an id, so recording a visibility
+/// verdict means re-deriving the window from the records the window was built
+/// from — and a bound chosen here would otherwise be a second, independent
+/// truncation policy. `kept_records` is what turns the mirror into an
+/// assertion: if the window ever keeps a different number of turns than this
+/// bound accounts for, that function returns an empty pairing and the filter
+/// runs without recording rather than attributing verdicts to the wrong rows.
+const VISIBILITY_WINDOW_SLACK: usize = 8;
+
+/// The subset of `fetched` the window keeps, oldest first — the same turns
+/// [`dio_core::window::ConversationWindow::apply`] keeps, in the same order.
+///
+/// The pairing this enables is the whole reason the function exists:
+/// `ConversationTurn` deliberately carries no id, so a verdict recorded
+/// against a turn has to be matched to a record by something. `zip`ing by
+/// index would be one way and it is wrong — `apply` drops superseded rows, so
+/// every turn after the first `/retry` would be attributed to its neighbour's
+/// id. The *ids* themselves never enter: only the count is used to slice, and
+/// the slices are index-aligned because both come from the same filtered
+/// sequence.
+///
+/// Returns an empty vector when the slice does not line up, which the caller
+/// treats as "record nothing" rather than as a silent misalignment.
+fn kept_records<'a>(
+    fetched: &'a [dio_core::transcript::TurnRecord],
+    window: ConversationWindow,
+) -> Vec<&'a dio_core::transcript::TurnRecord> {
+    let current: Vec<&dio_core::transcript::TurnRecord> = fetched
+        .iter()
+        .filter(|t| t.superseded_by.is_empty())
+        .collect();
+    let start = current.len().saturating_sub(window.max_turns());
+    current[start..].to_vec()
+}
 
 /// What the user types to leave.
 pub const QUIT_COMMAND: &str = "/quit";
@@ -2696,21 +2733,81 @@ where
 
             writeln!(out, "@speaker {}", target_character.as_str()).map_err(io_failed)?;
 
-            let history = windowed_history(&repo, &resolved.session, window)
-                .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
-
             // Perspective filtering: each character can only see dialogue from other characters in the same scene
-            let history = WindowedHistory {
-                turns: history
+            //
+            // # Why the ids are re-fetched
+            //
+            // A `ConversationTurn` carries no id — its own documentation says
+            // "No timestamp and no id", because duplicating them would create
+            // "a second, competing history of the same turns". So the verdict
+            // this filter reaches cannot be written against the turn it is
+            // about unless the turn records are read alongside it.
+            //
+            // `windowed_history` does exactly two things — `recent_turns` with
+            // the window's bound, then `window.apply` — so doing them here
+            // instead of calling it yields the *same* `WindowedHistory` with
+            // the records still in hand. `apply` decides everything from what
+            // it is given, so the two paths cannot disagree about which turns
+            // are kept.
+            //
+            // # The bound
+            //
+            // `fetch_limit` is public (`max_turns + 1`); the window's second
+            // over-fetch — `SUPERSEDED_SLACK`, covering the rows `/retry` and
+            // `/edit` leave behind — is private to `dio_core` and cannot be
+            // named from here. It is mirrored by `VISIBILITY_WINDOW_SLACK`
+            // below, and `kept_records` is the assertion that the mirror
+            // still holds: it returns `None` rather than a silently short or
+            // long pairing, which would attribute a verdict to the wrong
+            // turn and read as truth.
+            //
+            // # Why the write is batched
+            //
+            // This is the hot path. The window is walked per observer on every
+            // reply — a window of 20 with a cast of 4 is 80 judgements each
+            // time — and one synchronous INSERT per pair would put a lock
+            // acquire and a disk sync on every one of them.
+            let mut visibility_verdicts: Vec<(String, String, &str)> = Vec::new();
+            let fetched = repo
+                .recent_turns(
+                    &resolved.session,
+                    window.fetch_limit() + VISIBILITY_WINDOW_SLACK,
+                )
+                .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
+            let history = window.apply(&fetched);
+            let records = kept_records(&fetched, window);
+            // Asserted, not assumed: if the two disagree the pairing is
+            // meaningless, and a silently short `zip` would attribute the
+            // last verdict to whichever turn happened to line up.
+            let turns = if records.len() == history.turns.len() {
+                history
                     .turns
                     .iter()
-                    .map(|turn| match &turn.speaker {
+                    .zip(records.iter().copied())
+                    .map(|(turn, record)| match &turn.speaker {
                         TurnSpeaker::User { .. } => turn.clone(),
                         TurnSpeaker::Character { id } => {
                             let sp = kernel.character_positions().get(id).cloned();
                             let op = kernel.position(&target_character).ok();
                             match (sp, op) {
                                 (Some(sp), Some(op)) => {
+                                    let verdict = if id == &target_character {
+                                        // The observer is the speaker. The filter
+                                        // never asks about this pair — a
+                                        // character's own line is never filtered
+                                        // for itself — so the verdict is decided
+                                        // here, where the pair is in hand.
+                                        "own"
+                                    } else if sp.shares_scene(&op) {
+                                        "full"
+                                    } else {
+                                        "filtered"
+                                    };
+                                    visibility_verdicts.push((
+                                        record.id.as_str().to_string(),
+                                        target_character.as_str().to_string(),
+                                        verdict,
+                                    ));
                                     let filtered = filter_witness_view(&turn.text, &sp, &op);
                                     ConversationTurn {
                                         speaker: turn.speaker.clone(),
@@ -2721,9 +2818,23 @@ where
                             }
                         }
                     })
-                    .collect(),
-                ..history
+                    .collect()
+            } else {
+                history.turns.clone()
             };
+            let history = WindowedHistory { turns, ..history };
+
+            if !visibility_verdicts.is_empty() {
+                if let Err(e) =
+                    repo.record_visibility_batch(&resolved.session, &visibility_verdicts)
+                {
+                    // Warned rather than fatal. The filter has already decided
+                    // what this character sees; it is the *record* of that
+                    // decision that failed, and ending a conversation over an
+                    // audit row the model never reads is a bad trade.
+                    eprintln!("⚠ 可见性判定写入失败：{e}");
+                }
+            }
 
             let history = if let Some(writer) = writer.as_ref() {
                 if history.more_before && history.summary.is_none() {

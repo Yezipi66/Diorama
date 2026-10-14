@@ -1419,6 +1419,67 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// Record one render's worth of verdicts in a single transaction.
+    ///
+    /// The whole of why this exists rather than a loop over
+    /// [`Self::record_visibility`]: the verdicts are produced by the chat
+    /// loop's history rebuild, which walks **every character × every turn in
+    /// the window** on every single reply. Calling the single-row writer
+    /// there would put a synchronous `INSERT` per (character, turn) pair on
+    /// the hot path — a 20-turn window with a cast of four is 80 writes per
+    /// reply, each paying a lock acquire and a disk sync. One transaction
+    /// with one prepared statement makes it 80 cheap row writes and one
+    /// commit.
+    ///
+    /// Semantics are exactly [`Self::record_visibility`]'s, per row: the
+    /// upsert replaces on `(session, turn_id, observer_character)`, and a
+    /// `verdict` outside the three the schema names is stored as given —
+    /// judge at the call site, not here.
+    ///
+    /// An empty slice writes nothing and does not open a transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. The batch is atomic: a failure mid-way rolls
+    /// back the whole render rather than leaving half an audit trail, for
+    /// the same reason [`Self::record_visibility`] refuses to swallow a
+    /// failure — a partial record of what was shown is worse than a
+    /// missing one, because it reads as truth.
+    pub fn record_visibility_batch(
+        &self,
+        session: &dio_core::session::SessionId,
+        verdicts: &[(String, String, &str)],
+    ) -> Result<(), StoreError> {
+        if verdicts.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO turn_visibility (session, turn_id, observer_character, verdict)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(session, turn_id, observer_character) DO UPDATE SET
+                       verdict = excluded.verdict",
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            for (turn_id, observer, verdict) in verdicts {
+                stmt.execute(params![
+                    session.as_str(),
+                    turn_id.as_str(),
+                    observer.as_str(),
+                    verdict,
+                ])
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
     /// The visibility verdicts for `turn_ids`, as `(turn_id, observer, verdict)`.
     ///
     /// The reader half of [`Self::record_visibility`], and the one the

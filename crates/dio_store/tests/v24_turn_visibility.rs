@@ -426,3 +426,124 @@ fn the_visibility_matrix_survives_a_reopen() {
     let verdicts: Vec<&str> = map.iter().map(|(_, _, v)| v.as_str()).collect();
     assert_eq!(verdicts, vec!["filtered", "own"], "the matrix is durable");
 }
+
+// ---------------------------------------------------------------------------
+// The batch writer (v24's second half)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_batch_write_rows_each_of_its_verdicts() {
+    // The chat loop produces its verdicts in one sweep of the window and
+    // writes them in one call. What is being asserted is that the sweep does
+    // not lose its tail — the obvious bug in a loop that forgets to commit
+    // one of its statements, or that stops a row short.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = open(&dir.path().join("vis.db"));
+    let session = s1();
+
+    let verdicts = vec![
+        (
+            "turn_00000001".to_string(),
+            char_a().as_str().to_string(),
+            "filtered",
+        ),
+        (
+            "turn_00000001".to_string(),
+            char_b().as_str().to_string(),
+            "full",
+        ),
+        (
+            "turn_00000002".to_string(),
+            char_a().as_str().to_string(),
+            "own",
+        ),
+    ];
+    repo.record_visibility_batch(&session, &verdicts)
+        .expect("batch recorded");
+
+    let mut map = repo
+        .visibility_map(
+            &session,
+            &["turn_00000001".to_string(), "turn_00000002".to_string()],
+        )
+        .expect("readable");
+    map.sort();
+    assert_eq!(
+        map,
+        vec![
+            (
+                "turn_00000001".to_string(),
+                char_a().as_str().to_string(),
+                "filtered".to_string()
+            ),
+            (
+                "turn_00000001".to_string(),
+                char_b().as_str().to_string(),
+                "full".to_string()
+            ),
+            (
+                "turn_00000002".to_string(),
+                char_a().as_str().to_string(),
+                "own".to_string()
+            ),
+        ],
+        "every row of the batch landed, each with its own verdict"
+    );
+}
+
+#[test]
+fn an_empty_batch_writes_nothing_and_says_nothing() {
+    // The chat loop calls this on every reply, including the first, when
+    // nothing has been judged yet. An `Ok` for empty input is what lets the
+    // caller skip its own emptiness check.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("vis.db");
+    let repo = open(&db);
+    let session = s1();
+
+    repo.record_visibility_batch(&session, &[])
+        .expect("an empty batch is a no-op, not an error");
+
+    let n: i64 = raw(&db)
+        .query_row("SELECT COUNT(*) FROM turn_visibility", [], |r| r.get(0))
+        .expect("readable");
+    assert_eq!(n, 0, "an empty batch created nothing");
+}
+
+#[test]
+fn a_batch_write_upserts_exactly_as_the_single_write_does() {
+    // The batch is the hot path and the single write is not, so the two have
+    // to agree: a row written by one and then by the other must be one row
+    // with the latest verdict, or re-rendering a turn would accumulate cells.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("vis.db");
+    let repo = open(&db);
+    let session = s1();
+
+    repo.record_visibility(&session, "turn_00000001", &char_a(), "filtered")
+        .expect("single write");
+    repo.record_visibility_batch(
+        &session,
+        &[(
+            "turn_00000001".to_string(),
+            char_a().as_str().to_string(),
+            "full",
+        )],
+    )
+    .expect("batch write over the same cell");
+
+    let n: i64 = raw(&db)
+        .query_row(
+            "SELECT COUNT(*) FROM turn_visibility
+             WHERE session = ?1 AND turn_id = ?2 AND observer_character = ?3",
+            rusqlite::params![session.as_str(), "turn_00000001", char_a().as_str()],
+            |r| r.get(0),
+        )
+        .expect("readable");
+    assert_eq!(n, 1, "the batch replaced the single write's row");
+
+    let map = repo
+        .visibility_map(&session, &["turn_00000001".to_string()])
+        .expect("readable");
+    assert_eq!(map[0].2, "full", "the batch's verdict is the surviving one");
+}
