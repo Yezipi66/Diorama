@@ -2694,6 +2694,8 @@ where
 
             director.advance_round_robin();
 
+            writeln!(out, "@speaker {}", target_character.as_str()).map_err(io_failed)?;
+
             let history = windowed_history(&repo, &resolved.session, window)
                 .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
 

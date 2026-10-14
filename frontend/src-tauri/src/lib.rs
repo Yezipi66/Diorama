@@ -65,6 +65,11 @@ struct ToolCallEvent {
     calls: Vec<dio_core::transcript::ToolCallMeta>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SpeakerChangeEvent {
+    pub character_id: String,
+}
+
 // ⭐ debt-2 phase 10: the audit surface's shapes.
 //
 // Every one of these is a *read* of something already durable — a counter, a
@@ -284,6 +289,32 @@ pub struct PromptTemplatesDto {
     pub director: String,
     /// `crates/dio_app/src/state_llm.rs` — the State LLM system prompt.
     pub state: String,
+}
+
+// --- Heartbeat ---
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HeartbeatLane {
+    pub lane: String,
+    pub state: String,
+    pub queue_depth: u32,
+    pub head_pending_ms: u64,
+    pub last_call_at_ms: u64,
+    pub error_count: u32,
+    pub last_outcomes: Vec<LaneOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneOutcome {
+    pub kind: String,
+    pub at_ms: u64,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Heartbeat {
+    pub lanes: Vec<HeartbeatLane>,
+    pub total_anomalies: u32,
 }
 
 // --- Settings passed to/from frontend ---
@@ -1116,6 +1147,15 @@ fn handle_protocol_line(
         return;
     }
 
+    if let Some(rest) = line.strip_prefix("@speaker ") {
+        let character_id = rest.trim().to_string();
+        let event = SpeakerChangeEvent {
+            character_id: character_id.clone(),
+        };
+        let _ = app_handle.emit("speaker-change", &event);
+        return;
+    }
+
     if let Some(rest) = line.strip_prefix("@tools ") {
         use dio_core::transcript::TranscriptStore;
         let turn_id = rest.trim().to_string();
@@ -1574,6 +1614,177 @@ fn get_recent_outcomes(
         .into_iter()
         .map(dio_app::bg_jobs::BgJobOutcomeDto::from)
         .collect())
+}
+
+/// ⭐ Per-lane heartbeat: queue depth, head pending time, and recent outcomes.
+///
+/// Reads the same `background_jobs.db` the runtime's lanes consume, so the
+/// numbers shown are the numbers the queue is actually working with. Three
+/// lanes are reported (write, director, state); a lane with no jobs and no
+/// configuration is `inactive`.
+///
+/// `head_pending_ms` distinguishes "queue 4" from "queue 4 but stuck": it is
+/// the milliseconds the oldest pending/running job has been waiting, computed
+/// from `next_retry_at` (if in backoff) or `created_at`.
+///
+/// `last_outcomes` carries the 5 most recent job results, redacted: only the
+/// job kind, timestamp, and ok/fail are returned — never the prompt,
+/// endpoint, MemoryId, or RevisionId.
+#[tauri::command]
+async fn get_heartbeat(state: tauri::State<'_, AppState>) -> Result<Heartbeat, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let store_path = std::path::PathBuf::from(&config.store);
+    let jobs_path = {
+        let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
+        let stem = store_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("store must name a database file")?;
+        parent.join(format!("{stem}.jobs.db"))
+    };
+    drop(config_guard);
+
+    if !jobs_path.exists() {
+        return Ok(Heartbeat {
+            lanes: vec![
+                HeartbeatLane {
+                    lane: "write".into(),
+                    state: "inactive".into(),
+                    queue_depth: 0,
+                    head_pending_ms: 0,
+                    last_call_at_ms: 0,
+                    error_count: 0,
+                    last_outcomes: vec![],
+                },
+                HeartbeatLane {
+                    lane: "director".into(),
+                    state: "inactive".into(),
+                    queue_depth: 0,
+                    head_pending_ms: 0,
+                    last_call_at_ms: 0,
+                    error_count: 0,
+                    last_outcomes: vec![],
+                },
+                HeartbeatLane {
+                    lane: "state".into(),
+                    state: "inactive".into(),
+                    queue_depth: 0,
+                    head_pending_ms: 0,
+                    last_call_at_ms: 0,
+                    error_count: 0,
+                    last_outcomes: vec![],
+                },
+            ],
+            total_anomalies: 0,
+        });
+    }
+
+    let queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: jobs_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("Failed to open the job queue: {e}"))?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+
+    // The three lanes and their job kinds.
+    let lane_kinds: [(&str, dio_bg_queue::JobKind); 3] = [
+        ("write", dio_bg_queue::JobKind::WriteLlm),
+        ("director", dio_bg_queue::JobKind::StateLongTerm),
+        ("state", dio_bg_queue::JobKind::StateLlm),
+    ];
+
+    let mut lanes = Vec::new();
+    let mut total_anomalies = 0u32;
+
+    for (lane_name, kind) in &lane_kinds {
+        let jobs = queue
+            .recent_of(kind.clone(), 200)
+            .map_err(|e| format!("Failed to read jobs: {e}"))?;
+
+        let queue_depth = jobs
+            .iter()
+            .filter(|j| {
+                j.status == dio_bg_queue::JobStatus::Pending
+                    || j.status == dio_bg_queue::JobStatus::Running
+            })
+            .count() as u32;
+
+        let error_count = jobs
+            .iter()
+            .filter(|j| j.status == dio_bg_queue::JobStatus::Failed)
+            .count() as u32;
+
+        // head_pending_ms: the oldest pending/running job's wait time.
+        let head_pending_ms = jobs
+            .iter()
+            .filter(|j| {
+                j.status == dio_bg_queue::JobStatus::Pending
+                    || j.status == dio_bg_queue::JobStatus::Running
+            })
+            .min_by_key(|j| j.created_at)
+            .map(|j| {
+                let base_ms = j
+                    .next_retry_at
+                    .filter(|t| *t > 0)
+                    .unwrap_or(j.created_at);
+                now_ms.saturating_sub(base_ms.max(0) as u64)
+            })
+            .unwrap_or(0);
+
+        // last_call_at_ms: the most recent job's updated_at (any status).
+        let last_call_at_ms = jobs
+            .iter()
+            .map(|j| j.updated_at)
+            .max()
+            .unwrap_or(0)
+            .max(0) as u64;
+
+        // last_outcomes: 5 most recent jobs, redacted.
+        let mut sorted: Vec<_> = jobs.iter().collect();
+        sorted.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let last_outcomes: Vec<LaneOutcome> = sorted
+            .into_iter()
+            .take(5)
+            .map(|j| LaneOutcome {
+                kind: j.kind.to_string(),
+                at_ms: j.created_at.max(0) as u64,
+                ok: j.status == dio_bg_queue::JobStatus::Done,
+            })
+            .collect();
+
+        // Determine lane state.
+        let state = if queue_depth == 0 && error_count == 0 && last_outcomes.is_empty() {
+            "inactive"
+        } else if error_count > 0 {
+            "error"
+        } else if queue_depth > 0 {
+            "working"
+        } else {
+            "idle"
+        };
+
+        if error_count > 0 || (queue_depth > 0 && head_pending_ms > 300_000) {
+            total_anomalies += 1;
+        }
+
+        lanes.push(HeartbeatLane {
+            lane: lane_name.to_string(),
+            state: state.to_string(),
+            queue_depth,
+            head_pending_ms,
+            last_call_at_ms,
+            error_count,
+            last_outcomes,
+        });
+    }
+
+    Ok(Heartbeat {
+        lanes,
+        total_anomalies,
+    })
 }
 
 #[tauri::command]
@@ -3125,6 +3336,7 @@ pub fn run() {
             save_file_dialog,
             open_file_dialog,
             get_recent_outcomes,
+            get_heartbeat,
             get_retrieval_attribution,
             get_session_history,
             list_sessions,
