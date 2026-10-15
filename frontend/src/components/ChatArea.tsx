@@ -206,8 +206,6 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
             onRegenerate={onRegenerate}
             onEdit={onEdit}
             onDelete={onDelete}
-            actIndex={groupedData.ruler?.actIndex ?? null}
-            actTitle={groupedData.ruler?.actTitle ?? null}
           />
         ))}
       </div>

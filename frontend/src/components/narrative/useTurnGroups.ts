@@ -11,18 +11,6 @@ export interface TurnGroup {
   roundIndex: number;
 }
 
-export interface StoryRuler {
-  actIndex: number | null;
-  actTitle: string | null;
-  roundIndex: number;
-  inStoryTime: string | null;
-  lastSettlement: {
-    roundIndex: number;
-    turnId: string;
-    atMs: number;
-  } | null;
-}
-
 interface TurnGroupDto {
   group_id: string;
   user_turn_id: string | null;
@@ -32,24 +20,11 @@ interface TurnGroupDto {
   round_index: number;
 }
 
-interface StoryRulerDto {
-  act_index: number | null;
-  act_title: string | null;
-  round_index: number;
-  in_story_time: string | null;
-  last_settlement: {
-    round_index: number;
-    turn_id: string;
-    at_ms: number;
-  } | null;
-}
-
 export interface GroupedTurns {
   groups: {
     group: TurnGroup;
     messages: Message[];
   }[];
-  ruler: StoryRuler | null;
 }
 
 const FALLBACK_GROUP: TurnGroup = {
@@ -72,25 +47,8 @@ function convertGroup(dto: TurnGroupDto): TurnGroup {
   };
 }
 
-function convertRuler(dto: StoryRulerDto): StoryRuler {
-  return {
-    actIndex: dto.act_index,
-    actTitle: dto.act_title,
-    roundIndex: dto.round_index,
-    inStoryTime: dto.in_story_time,
-    lastSettlement: dto.last_settlement
-      ? {
-          roundIndex: dto.last_settlement.round_index,
-          turnId: dto.last_settlement.turn_id,
-          atMs: dto.last_settlement.at_ms,
-        }
-      : null,
-  };
-}
-
 export function useTurnGroups(messages: Message[]): { data: GroupedTurns; loading: boolean } {
   const [rawGroups, setRawGroups] = useState<TurnGroup[]>([]);
-  const [ruler, setRuler] = useState<StoryRuler | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -99,13 +57,9 @@ export function useTurnGroups(messages: Message[]): { data: GroupedTurns; loadin
 
     async function fetchGroups() {
       try {
-        const [groupDtos, rulerDto] = await Promise.all([
-          invoke<TurnGroupDto[]>("group_turns", { limit: 50 }),
-          invoke<StoryRulerDto>("get_story_ruler", {}),
-        ]);
+        const groupDtos = await invoke<TurnGroupDto[]>("group_turns", { limit: 50 });
         if (!cancelled) {
           setRawGroups(groupDtos.map(convertGroup));
-          setRuler(convertRuler(rulerDto));
         }
       } catch {
         // 无后端时保持空数据
@@ -148,5 +102,5 @@ export function useTurnGroups(messages: Message[]): { data: GroupedTurns; loadin
     return result;
   }, [messages, rawGroups]);
 
-  return { data: { groups, ruler }, loading };
+  return { data: { groups }, loading };
 }

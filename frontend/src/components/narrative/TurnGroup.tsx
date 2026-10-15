@@ -24,10 +24,6 @@ interface TurnGroupProps {
   onRegenerate?: (turnId: string) => void;
   onEdit?: (turnId: string, newText: string) => void;
   onDelete?: (turnId: string) => void;
-  /** ⭐ Bilingual-ready: act_index from get_story_ruler (1-based, null = unset) */
-  actIndex?: number | null;
-  /** ⭐ Bilingual-ready: act_title from get_story_ruler */
-  actTitle?: string | null;
 }
 
 export function TurnGroup({
@@ -42,13 +38,11 @@ export function TurnGroup({
   onRegenerate,
   onEdit,
   onDelete,
-  actIndex,
-  actTitle,
 }: TurnGroupProps) {
   const roundLabel = `第 ${roundIndex} 轮`;
-  // ⭐ Bilingual-ready: chapter/section label from get_story_ruler (act_index 1-based)
-  const chapterLabel = actIndex != null ? `第${actIndex}章第${roundIndex}节` : `第0章第${roundIndex}节`;
-  const chapterDisplay = actTitle ? `${chapterLabel} · ${actTitle}` : chapterLabel;
+  // ⭐ Bilingual-ready: chapter/section label
+  // 章节系统后端未实现，暂为默认值；接入点见 CHAPTER-SYSTEM-DESIGN.md
+  const chapterLabel = "第0章第1节";
 
   return (
     <section className="w-full max-w-3xl relative pl-[18px]">
@@ -60,7 +54,7 @@ export function TurnGroup({
       <div className="text-[10px] text-[var(--fg-faint)] mb-2 flex gap-[10px] items-baseline">
         {sceneAtStart && <span>{sceneAtStart}</span>}
         <span className="text-[var(--fg-subtle)] [font-variant-numeric:tabular-nums]">{roundLabel}</span>
-        <span>{chapterDisplay}</span>
+        <span>{chapterLabel}</span>
       </div>
 
       {/* Director bar */}
