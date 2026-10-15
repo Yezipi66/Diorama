@@ -297,7 +297,7 @@ impl SqliteCharacterMemoryRepository {
         // silently re-arm a retired cold start.
         let existing: Option<(String, String, String, String, String, i64, i64)> = conn
             .query_row(
-                "SELECT health, realm, zone, scene, detail, cold_start_turns, cold_start_active \
+                "SELECT health, realm, zone, scene, detail, cold_start_rounds, cold_start_active \
                  FROM character_states WHERE session = ?1 AND character = ?2",
                 params![session.as_str(), character.as_str()],
                 |r| {
@@ -344,7 +344,7 @@ impl SqliteCharacterMemoryRepository {
 
         conn.execute(
             "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, \
-             cold_start_turns, cold_start_active, updated_at) \
+             cold_start_rounds, cold_start_active, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT(session, character) DO UPDATE SET \
                health = excluded.health, \
@@ -352,7 +352,7 @@ impl SqliteCharacterMemoryRepository {
                zone = excluded.zone, \
                scene = excluded.scene, \
                detail = excluded.detail, \
-               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_rounds = excluded.cold_start_rounds, \
                cold_start_active = excluded.cold_start_active, \
                updated_at = excluded.updated_at",
             params![
@@ -403,10 +403,10 @@ impl SqliteCharacterMemoryRepository {
         // row that had none a neutral state, and a row that had one keeps it,
         // because this statement's `DO UPDATE` names only the two columns it owns.
         conn.execute(
-            "INSERT INTO character_states (session, character, cold_start_turns, cold_start_active, updated_at) \
+            "INSERT INTO character_states (session, character, cold_start_rounds, cold_start_active, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(session, character) DO UPDATE SET \
-               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_rounds = excluded.cold_start_rounds, \
                cold_start_active = excluded.cold_start_active, \
                updated_at = excluded.updated_at",
             params![
@@ -716,7 +716,7 @@ impl SqliteCharacterMemoryRepository {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let row: Option<(i64, i64)> = conn
             .query_row(
-                "SELECT cold_start_turns, cold_start_active FROM character_states \
+                "SELECT cold_start_rounds, cold_start_active FROM character_states \
                  WHERE session = ?1 AND character = ?2",
                 params![session.as_str(), character.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?)),

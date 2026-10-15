@@ -2838,6 +2838,98 @@ fn get_character_card(
     Ok(merge_visible_fields(authored, current))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ColdStartStatus {
+    pub is_active: bool,
+    pub rounds_remaining: Option<u32>,
+    pub policy: String,
+}
+
+#[tauri::command]
+fn get_cold_start_status(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    character_id: String,
+) -> Result<ColdStartStatus, String> {
+    // Read the card to get the expiry policy and enabled flag
+    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
+    let card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
+
+    let cold_start = card.get("cold_start");
+    let card_enabled = cold_start
+        .and_then(|cs| cs.get("enabled"))
+        .and_then(|e| e.as_bool())
+        .unwrap_or(false);
+    let policy = cold_start
+        .and_then(|cs| cs.get("expiry_policy"))
+        .map(policy_label)
+        .unwrap_or_else(|| "None".to_string());
+
+    // Try to read the store for runtime state; fall back to card defaults
+    let Ok(repo) = store_for(&state) else {
+        return Ok(ColdStartStatus {
+            is_active: card_enabled,
+            rounds_remaining: compute_rounds_remaining(cold_start, 0, card_enabled),
+            policy,
+        });
+    };
+    let session = session_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+
+    let (rounds, store_active) = repo
+        .load_cold_start_runtime(&session_id, &character)
+        .map_err(|e| format!("Failed to read cold-start runtime: {}", e))?
+        .unwrap_or((0, card_enabled));
+
+    // The store's active flag is authoritative when a row exists; the card's
+    // `enabled` is the starting point before any runtime has recorded a decision.
+    let effective_active = store_active && card_enabled;
+
+    Ok(ColdStartStatus {
+        is_active: effective_active,
+        rounds_remaining: compute_rounds_remaining(cold_start, rounds, effective_active),
+        policy,
+    })
+}
+
+/// Compute rounds remaining for AfterTurns policies.
+fn compute_rounds_remaining(
+    cold_start: Option<&serde_json::Value>,
+    completed: u32,
+    is_active: bool,
+) -> Option<u32> {
+    if !is_active {
+        return None;
+    }
+    let policy = cold_start?.get("expiry_policy")?;
+    // AfterTurns is serialized as `{ "AfterTurns": n }`
+    if let Some(n) = policy.get("AfterTurns").and_then(|v| v.as_u64()) {
+        Some((n as u32).saturating_sub(completed))
+    } else {
+        None
+    }
+}
+
+/// Extract a human-readable label from an expiry_policy JSON value.
+fn policy_label(policy: &serde_json::Value) -> String {
+    if let Some(s) = policy.as_str() {
+        return s.to_string();
+    }
+    if let Some(obj) = policy.as_object() {
+        for (key, val) in obj {
+            if let Some(n) = val.as_u64() {
+                return format!("{}({})", key, n);
+            }
+            return key.clone();
+        }
+    }
+    "Unknown".to_string()
+}
+
 /// ⭐ Read an image file from the cards directory, base64-encoded.
 ///
 /// The frontend needs this to display portraits that were landed in the
@@ -3769,6 +3861,7 @@ pub fn run() {
             reject_map_change,
             summon_character,
             get_character_card,
+            get_cold_start_status,
             read_card_image,
             add_character_to_session,
             get_divergence_counts,

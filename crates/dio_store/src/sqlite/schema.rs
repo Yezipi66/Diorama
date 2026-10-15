@@ -39,7 +39,7 @@ use super::StoreError;
 /// act the story is in, what time it is inside the fiction, or where the last
 /// settlement fell. Those three tables are the only place that answer lives,
 /// which is why they are new tables rather than columns on `turns`.
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -494,7 +494,7 @@ CREATE INDEX idx_card_revisions_character ON card_revisions(character, version);
 /// retirement — backfilling from the `turns` table would be guessing how many rounds a character spoke, and
 /// backfilling `active` from the card would make this table a second source of truth for the runtime.
 const SCHEMA_V13: &str = "\
-ALTER TABLE character_states ADD COLUMN cold_start_turns  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE character_states ADD COLUMN cold_start_rounds INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE character_states ADD COLUMN cold_start_active INTEGER NOT NULL DEFAULT 1;
 ";
 
@@ -710,6 +710,16 @@ CREATE TABLE IF NOT EXISTS turn_visibility (
 
 ";
 
+/// v25 — rename `cold_start_turns` to `cold_start_rounds`.
+///
+/// The column was added in v13 as `cold_start_turns` but has always counted
+/// *rounds* (user turns), not individual messages. The name was misleading.
+/// SQLite ≥ 3.25 supports `ALTER TABLE … RENAME COLUMN`, and the bundled
+/// rusqlite (0.31) ships a SQLite well above that floor.
+const SCHEMA_V25: &str = "\
+ALTER TABLE character_states RENAME COLUMN cold_start_turns TO cold_start_rounds;
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -855,6 +865,23 @@ fn apply_v20(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
 fn apply_v24(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if !table_exists(tx, "turn_visibility")? {
         tx.execute_batch(SCHEMA_V24)
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v25 — rename `cold_start_turns` → `cold_start_rounds`.
+///
+/// The column was introduced in v13 as `cold_start_turns` but has always
+/// counted **rounds** (user turns), not individual messages. SQLite ≥ 3.25
+/// supports `ALTER TABLE … RENAME COLUMN`; the bundled rusqlite (0.31) ships
+/// a SQLite well above that floor.
+///
+/// Guarded so this is a no-op on a database that already has the new name
+/// (e.g. one created after the v13 definition was updated).
+fn apply_v25(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if column_exists(tx, "character_states", "cold_start_turns")? {
+        tx.execute_batch(SCHEMA_V25)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
     Ok(())
@@ -1305,6 +1332,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v22(&tx)?;
                     apply_v23(&tx)?;
                     apply_v24(&tx)?;
+                    apply_v25(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

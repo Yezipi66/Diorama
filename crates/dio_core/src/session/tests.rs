@@ -470,7 +470,7 @@ fn branch_rejects_self_inconsistent_manual_snapshot() {
         relation_depth: 0,
         interaction_count: 0,
         relationships: Vec::new(),
-        cold_start_turns: 0,
+        cold_start_rounds: 0,
         cold_start_active: true,
         emotional_state: None,
         evolved: None,
