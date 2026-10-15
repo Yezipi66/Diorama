@@ -52,6 +52,13 @@ pub struct WorldCharacter {
     pub health: String,
 }
 
+/// The dominant hue of a character's portrait, for UI theming.
+#[derive(Debug, Clone, Serialize)]
+pub struct PortraitHue {
+    /// 0-360, or None when no portrait exists or no hue could be extracted.
+    pub hue: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatOutput {
     pub text: String,
@@ -3043,6 +3050,132 @@ async fn get_character_avatar(
     Ok(format!("data:{};base64,{}", mime, b64))
 }
 
+/// Extract the dominant hue (0-360) from a portrait image.
+///
+/// The algorithm downsizes the image to a small working size, then bins
+/// every pixel by saturation and value. Only "colourful" pixels — those
+/// above a minimum saturation and brightness — participate in the vote,
+/// so that skin tones, white backgrounds and dark outlines don't drown
+/// out the palette. The winning bin is the one whose pixels carry the
+/// highest total saturation-weighted chroma, and the returned hue is the
+/// circular mean hue inside that bin.
+fn dominant_hue(img: &image::DynamicImage) -> Option<u32> {
+    let rgb = img.to_rgb8();
+    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    // Downsample to at most 64×64 — far more than enough for a palette.
+    let step = ((w * h) / (64 * 64)).max(1);
+    let mut bins = vec![(0u32, 0f32, 0f32, 0f32); 36]; // (count, Σsat, Σhue_cos, Σhue_sin)
+    let mut total = 0usize;
+    for pixel in rgb.pixels() {
+        if total % step != 0 {
+            total += 1;
+            continue;
+        }
+        total += 1;
+        let [r, g, b] = [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32];
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        if max < 30.0 || delta < 20.0 {
+            continue; // skip near-grayscale / near-black
+        }
+        let sat = delta / max;
+        // Hue in degrees (0-360)
+        let hue: f32 = if max == r {
+            60.0 * (((g - b) / delta) % 6.0)
+        } else if max == g {
+            60.0 * ((b - r) / delta + 2.0)
+        } else {
+            60.0 * ((r - g) / delta + 4.0)
+        };
+        let hue = hue.rem_euclid(360.0);
+        let bin = ((hue / 10.0) as usize).min(35);
+        let entry = &mut bins[bin];
+        entry.0 += 1;
+        entry.1 += sat;
+        entry.2 += sat * hue.to_radians().cos();
+        entry.3 += sat * hue.to_radians().sin();
+    }
+    // Pick the bin with the highest total saturation weight.
+    let best = bins
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.0 > 0)
+        .max_by(|(_, a), (_, b)| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let (_, best) = best?;
+    if best.1 <= 0.0 {
+        return None;
+    }
+    let mean_hue = (best.3.atan2(best.2)).to_degrees().rem_euclid(360.0);
+    Some((mean_hue.round() as u32).min(360))
+}
+
+/// ⭐ Get the dominant hue of a character's portrait, for UI theming.
+///
+/// Returns `PortraitHue { hue: Some(0-360) }` when a portrait exists and
+/// a hue can be extracted, or `None` when there is no portrait, the image
+/// cannot be decoded, or the image is essentially monochrome.
+#[tauri::command]
+async fn get_portrait_hue(character_id: String) -> Result<PortraitHue, String> {
+    // Find the cards directory from the active session config.
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cards_dir = PathBuf::from(&home)
+        .join(".diorama/cards")
+        .to_string_lossy()
+        .to_string();
+
+    // Read the character card to get the image reference.
+    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
+    let card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
+
+    let image_ref = card
+        .get("extensions")
+        .and_then(|ext| ext.get("profile_image_ref"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    let Some(image_ref) = image_ref else {
+        return Ok(PortraitHue { hue: None });
+    };
+
+    if !is_safe_image_path(image_ref) {
+        return Ok(PortraitHue { hue: None });
+    }
+
+    let image_path = PathBuf::from(&cards_dir).join(image_ref);
+    let canonical = match image_path.canonicalize() {
+        Ok(c) => c,
+        Err(_) => return Ok(PortraitHue { hue: None }),
+    };
+    let cards_canonical = match PathBuf::from(&cards_dir).canonicalize() {
+        Ok(c) => c,
+        Err(_) => return Ok(PortraitHue { hue: None }),
+    };
+    if !canonical.starts_with(&cards_canonical) {
+        return Ok(PortraitHue { hue: None });
+    }
+
+    let bytes = match fs::read(&image_path) {
+        Ok(b) => b,
+        Err(_) => return Ok(PortraitHue { hue: None }),
+    };
+
+    let img = match image::load_from_memory(&bytes) {
+        Ok(i) => i,
+        Err(_) => return Ok(PortraitHue { hue: None }),
+    };
+
+    Ok(PortraitHue {
+        hue: dominant_hue(&img),
+    })
+}
+
 /// Overlay the head's values onto the authored card's shape.
 ///
 /// The authored file is the skeleton — it carries the fields this view does not
@@ -3882,6 +4015,7 @@ pub fn run() {
             get_cold_start_status,
             retire_cold_start,
             read_card_image,
+            get_portrait_hue,
             add_character_to_session,
             get_divergence_counts,
             get_last_tool_calls,
@@ -4304,5 +4438,90 @@ mod scene_tree_tests {
         for leak in ["prompt", "endpoint", "api_key", "system"] {
             assert!(!json.contains(leak), "{leak} must not cross this boundary");
         }
+    }
+}
+
+#[cfg(test)]
+mod portrait_hue_tests {
+    use super::*;
+
+    /// A pure-red image must return hue ≈ 0.
+    #[test]
+    fn pure_red_gives_hue_zero() {
+        let mut img = image::RgbImage::new(4, 4);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgb([255, 0, 0]);
+        }
+        let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
+        assert!(hue.is_some(), "pure red must produce a hue");
+        let h = hue.unwrap();
+        assert!(h <= 10 || h >= 350, "pure red should be near 0, got {h}");
+    }
+
+    /// A pure-green image must return hue ≈ 120.
+    #[test]
+    fn pure_green_gives_hue_120() {
+        let mut img = image::RgbImage::new(4, 4);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgb([0, 255, 0]);
+        }
+        let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
+        assert!(hue.is_some());
+        let h = hue.unwrap();
+        assert!((h as i32 - 120).abs() <= 10, "pure green should be near 120, got {h}");
+    }
+
+    /// A pure-blue image must return hue ≈ 240.
+    #[test]
+    fn pure_blue_gives_hue_240() {
+        let mut img = image::RgbImage::new(4, 4);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgb([0, 0, 255]);
+        }
+        let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
+        assert!(hue.is_some());
+        let h = hue.unwrap();
+        assert!((h as i32 - 240).abs() <= 10, "pure blue should be near 240, got {h}");
+    }
+
+    /// A grayscale image has no dominant hue — all pixels are skipped.
+    #[test]
+    fn grayscale_image_returns_none() {
+        let mut img = image::RgbImage::new(4, 4);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgb([128, 128, 128]);
+        }
+        let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
+        assert!(hue.is_none(), "grayscale must not produce a hue");
+    }
+
+    /// A mostly-red image with a small green patch still returns red.
+    #[test]
+    fn dominant_color_wins_over_small_patch() {
+        let mut img = image::RgbImage::new(8, 8);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgb([255, 0, 0]);
+        }
+        // Paint a 2×2 green patch in the corner — much smaller than the red area.
+        for y in 0..2 {
+            for x in 0..2 {
+                img.put_pixel(x, y, image::Rgb([0, 255, 0]));
+            }
+        }
+        let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
+        assert!(hue.is_some());
+        let h = hue.unwrap();
+        assert!(h <= 10 || h >= 350, "red should dominate, got {h}");
+    }
+
+    /// A very dark image (all pixels near black) returns None.
+    #[test]
+    fn very_dark_image_returns_none() {
+        let mut img = image::RgbImage::new(4, 4);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgb([5, 5, 5]);
+        }
+        let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
+        assert!(hue.is_none(), "near-black image must not produce a hue");
     }
 }

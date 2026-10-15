@@ -40,6 +40,7 @@ dio_bg_queue = { path = "../../crates/dio_bg_queue" }
 dio_retrieval = { path = "../../crates/dio_retrieval" }
 tauri-plugin-dialog = "2"
 chrono = "0.4"
+image = "0.25"
 
 
 [dev-dependencies]
