@@ -90,6 +90,7 @@ interface AppSettings {
   divergence_threshold: number;
   role_anchor_unlock_turn: number;
   reply_order: string; // "natural" | "list" | "auto"
+  world_name: string; // top-bar title; "" shows nothing
 }
 
 const defaultSettings: AppSettings = {
@@ -121,6 +122,7 @@ const defaultSettings: AppSettings = {
   divergence_threshold: 10,
   role_anchor_unlock_turn: 50,
   reply_order: "natural",
+  world_name: "",
 };
 
 // --- Resizable Sidebar Hooks ---

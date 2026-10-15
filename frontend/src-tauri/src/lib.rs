@@ -670,6 +670,9 @@ pub struct AppSettings {
     /// Reply strategy: "natural" (default), "list", or "auto".
     /// Written to env.conf as DIORAMA_REPLY_STRATEGY.
     pub reply_order: String,
+    /// The world's name, shown in the top bar. Empty means show nothing.
+    /// Written to env.conf as DIORAMA_WORLD_NAME.
+    pub world_name: String,
 }
 
 impl Default for AppSettings {
@@ -703,6 +706,7 @@ impl Default for AppSettings {
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             reply_order: "natural".to_string(),
+            world_name: String::new(),
         }
     }
 }
@@ -1237,6 +1241,7 @@ fn get_settings() -> Result<AppSettings, String> {
                 None => "natural".to_string(),
             }
         },
+        world_name: get_env("DIORAMA_WORLD_NAME"),
     })
 }
 
@@ -1394,6 +1399,11 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 
     // Reply strategy
     push(&mut lines, "DIORAMA_REPLY_STRATEGY", &settings.reply_order);
+
+    // World name — skipped when empty, so an unnamed world leaves no key in
+    // env.conf and reads back as empty rather than as `export X=""`, which
+    // would make the top bar render an empty title.
+    push(&mut lines, "DIORAMA_WORLD_NAME", &settings.world_name);
 
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;

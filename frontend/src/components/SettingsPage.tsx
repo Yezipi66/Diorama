@@ -55,6 +55,8 @@ interface AppSettings {
   user_turn_window: number;
   char_turn_window: number;
   reply_order: string; // "natural" | "list" | "auto"
+  // World name shown in the top bar; empty string = show nothing.
+  world_name: string;
   // Memory (new)
   retrieval_threshold: number;
   cooldown_turns: number;
@@ -96,6 +98,7 @@ const defaultSettings: AppSettings = {
   user_turn_window: 20,
   char_turn_window: 20,
   reply_order: "natural",
+  world_name: "",
   retrieval_threshold: 0.7,
   cooldown_turns: 5,
   show_attribution: true,
@@ -668,7 +671,18 @@ export function SettingsPage({ onClose, onSave }: {
 
           {activeTab === "ui" && (
             <>
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
+                <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">世界名</h3>
+                <p className="text-xs text-[var(--fg-muted)] mb-3">显示在顶栏。留空则不显示。</p>
+                <Field
+                  label="世界名"
+                  value={settings.world_name}
+                  onChange={(v) => update("world_name", v)}
+                  placeholder="云隐剑冢"
+                />
+              </section>
+
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">主题</h3>
                 <div className="space-y-2">
                   {[
