@@ -191,13 +191,12 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
             <span className="text-xs text-[var(--fg-muted)] italic">暂无消息</span>
           </div>
         )}
-        {!loading && groupedData.groups.map((groupData, i) => (
+        {!loading && groupedData.groups.map((groupData) => (
           <TurnGroup
             key={groupData.group.groupId}
             groupId={groupData.group.groupId}
             sceneAtStart={groupData.group.sceneAtStart}
             roundIndex={groupData.group.roundIndex}
-            groupIndex={i}
             messages={groupData.messages}
             characters={characters}
             activeSpeaker={activeSpeaker}

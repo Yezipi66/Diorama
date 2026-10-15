@@ -15,7 +15,6 @@ interface TurnGroupProps {
   groupId: string;
   sceneAtStart: string;
   roundIndex: number;
-  groupIndex: number;
   messages: Message[];
   characters: Character[];
   activeSpeaker?: string | null;
@@ -30,7 +29,6 @@ interface TurnGroupProps {
 export function TurnGroup({
   sceneAtStart,
   roundIndex,
-  groupIndex,
   messages,
   characters,
   activeSpeaker,
@@ -41,7 +39,7 @@ export function TurnGroup({
   onEdit,
   onDelete,
 }: TurnGroupProps) {
-  const roundLabel = groupIndex === 0 ? "上一轮" : groupIndex === 1 ? "这一轮" : `第 ${roundIndex} 轮`;
+  const roundLabel = `第 ${roundIndex} 轮`;
 
   return (
     <section className="w-full max-w-[680px] relative pl-[18px]">
