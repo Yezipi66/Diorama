@@ -1,9 +1,10 @@
 import { useState, useRef } from "react";
-import { MessageBubble } from "./MessageBubble";
 import { ToolCallPanel } from "./ToolCallPanel";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import type { ToolCallEvent } from "../types/TauriEvents";
 import type { Message } from "../types/Message";
+import { useTurnGroups } from "./narrative/useTurnGroups";
+import { TurnGroup } from "./narrative/TurnGroup";
 
 interface Character {
   id: string;
@@ -39,6 +40,8 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [hasToolCalls, setHasToolCalls] = useState(false);
   const [oocMode, setOocMode] = useState(false);
+
+  const { data: groupedData } = useTurnGroups(messages);
 
   useTauriEvent<ToolCallEvent>('tool-call', () => {
     setHasToolCalls(true);
@@ -163,7 +166,7 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto flex flex-col items-center gap-3 px-4 py-2">
+      <div className="flex-1 overflow-y-auto flex flex-col items-center gap-[26px] px-6 py-[18px]">
         {loading && (
           <div className="w-full py-2 text-center">
             <span className="text-xs text-[var(--fg-muted)] italic">加载历史消息…</span>
@@ -174,8 +177,24 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
             <span className="text-xs text-[var(--fg-muted)] italic">{notice}</span>
           </div>
         )}
-        {messages.map((m) => (
-          <MessageBubble key={m.id} message={m} characters={characters} onRegenerate={onRegenerate} onEdit={onEdit} onDelete={onDelete} />
+        {!loading && messages.length === 0 && !notice && (
+          <div className="w-full py-2 text-center">
+            <span className="text-xs text-[var(--fg-muted)] italic">暂无消息</span>
+          </div>
+        )}
+        {!loading && groupedData.groups.map((groupData, i) => (
+          <TurnGroup
+            key={groupData.group.groupId}
+            groupId={groupData.group.groupId}
+            sceneAtStart={groupData.group.sceneAtStart}
+            roundIndex={groupData.group.roundIndex}
+            groupIndex={i}
+            messages={groupData.messages}
+            characters={characters}
+            onRegenerate={onRegenerate}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
         ))}
       </div>
       {hasToolCalls && <ToolCallPanel />}
