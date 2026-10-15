@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { CharacterCardData, CARD_FIELDS, CardEditResult } from "./types";
+import { CharacterCardData, CARD_FIELDS, CardEditResult, PortraitHue } from "./types";
 import { CardFieldRow } from "./CardFieldRow";
 import { VersionChain } from "./VersionChain";
 import { DivergenceBadge } from "./DivergenceBadge";
@@ -144,9 +144,9 @@ export function CharacterManagerPage({
         // ⭐ Try the backend color-extraction command. If it does not exist
         // or fails, fall back to a neutral hue — the page must never be
         // blocked by a missing command.
-        const hue = await invoke<number>("get_portrait_hue", { characterId: selectedId });
-        if (!cancelled && typeof hue === "number") {
-          setCharHue(hue);
+        const result = await invoke<PortraitHue>("get_portrait_hue", { characterId: selectedId });
+        if (!cancelled && result.hue != null) {
+          setCharHue(result.hue);
         }
       } catch {
         // Command does not exist or failed — keep neutral fallback

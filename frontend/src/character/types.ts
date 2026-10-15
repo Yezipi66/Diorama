@@ -168,3 +168,9 @@ export interface CardVersionView {
   changes: CardFieldChange[];
   is_head: boolean;
 }
+
+/** Return type of the `get_portrait_hue` command. */
+export interface PortraitHue {
+  /** 0-360, or null when extraction fails or no portrait exists. */
+  hue: number | null;
+}
