@@ -14,14 +14,10 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
 }) {
   return (
     <header className="h-11 flex items-center justify-between px-4 border-b border-[var(--edge-hairline)] shrink-0">
-      {/* 左侧：品牌 + 会话 */}
+      {/* 左侧：会话名 */}
       <div className="flex items-center gap-2 min-w-0">
-        <span className="text-[11px] font-bold tracking-[.14em] text-[var(--accent)] shrink-0">DIORAMA</span>
         {sessionName && (
-          <>
-            <span className="text-[var(--fg-muted)] text-xs">|</span>
-            <span className="text-sm font-medium truncate max-w-[200px]">{sessionName}</span>
-          </>
+          <span className="text-sm font-medium truncate max-w-[200px]">{sessionName}</span>
         )}
         <button
           onClick={onOpenCharacters}
