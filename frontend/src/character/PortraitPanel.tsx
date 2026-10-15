@@ -108,7 +108,7 @@ export function PortraitPanel({
         <button
           onClick={() => fileRef.current?.click()}
           disabled={busy}
-          className="px-2 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors disabled:opacity-50"
+          className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors disabled:opacity-50"
         >
           {asset ? "更换立绘" : "上传立绘"}
         </button>
@@ -122,13 +122,13 @@ export function PortraitPanel({
                 else setDraft(asset.avatar);
                 setCropping(!cropping);
               }}
-              className="px-2 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+              className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
             >
               {cropping ? "完成框选" : "框选头像"}
             </button>
             <button
               onClick={onClear}
-              className="px-2 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--error)] transition-colors"
+              className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--error)] transition-colors"
             >
               移除
             </button>
@@ -157,8 +157,8 @@ export function PortraitPanel({
 function PortraitFrame({ children }: { children: React.ReactNode }) {
   return (
     <div
-      className="relative w-[300px] h-[450px] rounded border border-[var(--border)] overflow-hidden"
-      style={{ background: "var(--cc-portrait-bg, var(--bg-card))" }}
+      className="relative w-[300px] h-[450px] rounded border border-[var(--edge-border)] overflow-hidden"
+      style={{ background: "var(--cc-portrait-bg, var(--bg-raised))" }}
     >
       {children}
     </div>
@@ -310,14 +310,14 @@ function drawnBox(
 function AvatarCircle({ crop, dataUrl }: { crop: AvatarCrop | null; dataUrl: string | null }) {
   if (!crop || !dataUrl) {
     return (
-      <div className="w-[120px] h-[120px] rounded-full border border-[var(--border)] bg-[var(--bg-card)] flex items-center justify-center text-[var(--fg-muted)] text-xs text-center">
+      <div className="w-[120px] h-[120px] rounded-full border border-[var(--edge-border)] bg-[var(--bg-raised)] flex items-center justify-center text-[var(--fg-muted)] text-xs text-center">
         无头像
       </div>
     );
   }
   const c = clampCrop(crop);
   return (
-    <div className="w-[120px] h-[120px] rounded-full border border-[var(--border)] overflow-hidden relative">
+    <div className="w-[120px] h-[120px] rounded-full border border-[var(--edge-border)] overflow-hidden relative">
       <img
         src={dataUrl}
         alt="头像"

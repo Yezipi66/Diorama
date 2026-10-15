@@ -289,14 +289,14 @@ export function CharacterCardPage({
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setShowSkin(!showSkin)}
-                className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+                className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
               >
                 {showSkin ? "收起皮肤" : "皮肤"}
               </button>
               <button
                 onClick={handleExport}
                 disabled={exporting}
-                className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
+                className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
                 title="导出为 .char 文件"
               >
                 {exporting ? "导出中…" : "导出 .char"}
@@ -304,7 +304,7 @@ export function CharacterCardPage({
               <button
                 onClick={handleImport}
                 disabled={importing}
-                className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
+                className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
                 title="从 .char 文件导入"
               >
                 {importing ? "导入中…" : "导入 .char"}
@@ -312,7 +312,7 @@ export function CharacterCardPage({
               <button
                 onClick={handleAddToSession}
                 disabled={addingToSession}
-                className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--bg)] text-xs font-medium hover:bg-[var(--accent-dim)] transition-colors disabled:opacity-50"
+                className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--bg-canvas)] text-xs font-medium hover:opacity-85 transition-opacity disabled:opacity-50"
                 title="添加到当前会话"
               >
                 {addingToSession ? "添加中…" : "添加到会话"}
@@ -341,18 +341,18 @@ export function CharacterCardPage({
           {loading && <div className="text-[var(--fg-muted)]">加载中…</div>}
           {error && <div className="text-[var(--error)] break-words">{error}</div>}
           {exportResult && (
-            <div className="mb-3 p-2 border border-[var(--cc-border, var(--border))] rounded text-xs text-[var(--fg-muted)] break-words">
+            <div className="mb-3 p-2 border border-[var(--cc-border, var(--edge-border))] rounded text-xs text-[var(--fg-muted)] break-words">
               {exportResult}
             </div>
           )}
           {importResult && (
-            <div className="mb-3 p-2 border border-[var(--cc-border, var(--border))] rounded text-xs text-[var(--fg-muted)] break-words">
+            <div className="mb-3 p-2 border border-[var(--cc-border, var(--edge-border))] rounded text-xs text-[var(--fg-muted)] break-words">
               {importResult}
             </div>
           )}
 
           {warnings.length > 0 && (
-            <div className="mb-3 p-2 border border-[var(--warning, var(--border))] rounded text-xs text-[var(--fg-muted)] space-y-1">
+            <div className="mb-3 p-2 border border-[var(--warning, var(--edge-border))] rounded text-xs text-[var(--fg-muted)] space-y-1">
               <div className="text-[var(--fg)]">已保存，但请注意：</div>
               {warnings.map((w, i) => (
                 <div key={i}>· {w.message}</div>
@@ -381,7 +381,7 @@ export function CharacterCardPage({
             <div className="flex-1 min-w-0 space-y-4">
               {card && (
                 <>
-                  <div className="border-b border-[var(--cc-border, var(--border))] pb-3">
+                  <div className="border-b border-[var(--cc-border, var(--edge-border))] pb-3">
                     <div className="text-xl font-bold text-[var(--fg)]">{card.core.name}</div>
                     <div className="text-sm text-[var(--fg-muted)]">
                       {card.character_id} — {card.core.species}
@@ -400,7 +400,7 @@ export function CharacterCardPage({
                           <div className="flex items-center gap-2">
                             <button
                               onClick={() => setGreetingIndex((i) => (i - 1 + greetings.length) % greetings.length)}
-                              className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+                              className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
                               title="上一条"
                             >
                               ←
@@ -410,7 +410,7 @@ export function CharacterCardPage({
                             </span>
                             <button
                               onClick={() => setGreetingIndex((i) => (i + 1) % greetings.length)}
-                              className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+                              className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
                               title="下一条"
                             >
                               →
@@ -425,7 +425,7 @@ export function CharacterCardPage({
                   )}
 
                   {addToSessionError && (
-                    <div className="mb-3 p-2 border border-[var(--error, var(--border))] rounded text-xs text-[var(--error)] break-words">
+                    <div className="mb-3 p-2 border border-[var(--error, var(--edge-border))] rounded text-xs text-[var(--error)] break-words">
                       {addToSessionError}
                     </div>
                   )}
@@ -437,7 +437,7 @@ export function CharacterCardPage({
                     tabs keep both reachable without making the page a pile of
                     sections nobody can scan.
                   */}
-                  <div className="flex gap-1 border-b border-[var(--cc-border, var(--border))] pb-0">
+                  <div className="flex gap-1 border-b border-[var(--cc-border, var(--edge-border))] pb-0">
                     <TabButton
                       active={activeTab === "card"}
                       onClick={() => setActiveTab("card")}
@@ -566,7 +566,7 @@ export function CharacterCardPage({
               )}
 
               {card && (
-                <div className="text-xs text-[var(--fg-muted)] border-t border-[var(--cc-border, var(--border))] pt-3">
+                <div className="text-xs text-[var(--fg-muted)] border-t border-[var(--cc-border, var(--edge-border))] pt-3">
                   手动编辑会作为新版本记入历史，随时可以切回基线。列表字段用{" "}
                   <code>; </code> 分隔多项。 · schema {card.schema_version}
                 </div>
@@ -593,7 +593,7 @@ function TabButton({
       onClick={onClick}
       className={`px-3 py-1 text-xs font-semibold rounded-t transition-colors ${
         active
-          ? "bg-[var(--cc-bg, var(--bg-card))] border border-b-0 border-[var(--cc-border, var(--border))] text-[var(--fg)] -mb-px"
+          ? "bg-[var(--cc-bg, var(--bg-raised))] border border-b-0 border-[var(--cc-border, var(--edge-border))] text-[var(--fg)] -mb-px"
           : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
       }`}
     >

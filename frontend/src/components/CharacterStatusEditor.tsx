@@ -105,27 +105,27 @@ export function CharacterStatusEditor({
             onChange={(e) => setRealm(e.target.value)}
             placeholder="realm"
             disabled={saving}
-            className="w-1/3 bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
+            className="w-1/3 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
           />
           <input
             value={zone}
             onChange={(e) => setZone(e.target.value)}
             placeholder="zone"
             disabled={saving}
-            className="w-1/3 bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
+            className="w-1/3 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
           />
           <input
             value={scene}
             onChange={(e) => setScene(e.target.value)}
             placeholder="scene"
             disabled={saving}
-            className="w-1/3 bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
+            className="w-1/3 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
           />
         </div>
         <button
           onClick={savePosition}
           disabled={saving}
-          className="mt-1 px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
+          className="mt-1 px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
         >
           保存位置
         </button>
@@ -139,7 +139,7 @@ export function CharacterStatusEditor({
           value={health}
           onChange={(e) => setHealth(e.target.value)}
           disabled={saving}
-          className="bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
+          className="bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-2 py-1 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--accent)]"
         >
           <option value="正常">正常</option>
           <option value="受伤">受伤</option>
@@ -151,7 +151,7 @@ export function CharacterStatusEditor({
         <button
           onClick={saveHealth}
           disabled={saving}
-          className="ml-1 px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
+          className="ml-1 px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors disabled:opacity-50"
         >
           保存状态
         </button>

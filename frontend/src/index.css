@@ -1,21 +1,97 @@
 @import "tailwindcss";
 
+/* ⭐ FORM-1 设计令牌（FORM-1-DESIGN.md §4 视觉系统，定稿 126a0bf）
+ *
+ * 三条从这里长出整套界面的规则：
+ *
+ * 1. **层级只靠明度，不靠阴影** —— 表面四级阶梯，相邻差 ≥0.03 OKLCH。
+ *    舞台与卡片零阴影，阴影只给 overlay。
+ * 2. **MACHINE 是唯一的颜色语义** —— 一个 accent（lantern 暖金属）加一组
+ *    机器灯。不用颜色区分角色：身份靠头像 + 名字 + 尺寸。
+ * 3. **一条描边走天下** —— hairline 分区，border 成形，strong 只在
+ *    2px 元素（名牌下划线、cue rail）上出现。
+ *
+ * 旧令牌已废除：--bg / --bg-card / --bg-hover / --border / --accent-dim。 */
 :root {
-  --bg: #1a1a2e;
-  --bg-card: #16213e;
-  --bg-hover: #0f3460;
-  --fg: #e0e0e0;
-  --fg-muted: #8892b0;
-  --accent: #64ffda;
-  --accent-dim: #4a9b8e;
-  --border: #2a2a4a;
-  --error: #ff6b6b;
-  --warning: #ffd93d;
-  --success: #6bcb77;
-  --idle: #8892b0;
-  --working: #4da6ff;
-  --degraded: #ffd93d;
-  --inactive: #3a3a5a;
+  /* 表面四级明度阶梯 */
+  --bg-canvas:  oklch(.165 .012 270); /* 全局底 */
+  --bg-rail:    oklch(.196 .013 270); /* 两侧轨 */
+  --bg-raised:  oklch(.232 .014 270); /* 卡片 / 输入框 */
+  --bg-overlay: oklch(.268 .015 270); /* 抽屉 / 弹层 / hover */
+
+  /* 文字四级 */
+  --fg:        oklch(.97 .004 270);
+  --fg-muted:  oklch(.74 .012 270);
+  --fg-subtle: oklch(.60 .014 270);
+  --fg-faint:  oklch(.48 .012 270);
+
+  /* 描边三级 */
+  --edge-hairline: oklch(1 0 0 / 7%);
+  --edge-border:   oklch(1 0 0 / 12%);
+  --edge-strong:   oklch(1 0 0 / 20%);
+
+  /* MACHINE 通道：唯一强调色 + 机器五态 */
+  --accent:   oklch(.80 .11 82);
+  --idle:     oklch(.62 .02 265);
+  --working:  oklch(.70 .13 235);
+  --degraded: oklch(.78 .14 80);
+  --error:    oklch(.66 .19 25);
+  --inactive: oklch(.38 .01 265);
+
+  /* 生命状态（设计 §4）—— 与 MACHINE 灯分开的一栏：灯说的是机器怎么了，
+     状态说的是角色怎么了。正常刻意无色：健康是不需要被看见的状态。 */
+  --life-hurt:        oklch(.78 .14 80);  /* amber，与 degraded 同一个色相 */
+  --life-unconscious: oklch(.62 .12 300); /* violet */
+  --life-dead:        oklch(.55 .12 25);  /* muted red */
+  --life-sleeping:    oklch(.58 .12 265); /* indigo */
+  --life-absent:      var(--inactive);    /* 灰（配虚线框） */
+
+  /* 遗留状态色。amber 已收敛到 degraded（MACHINE 语义里的同一个琥珀）；
+     green 是非 MACHINE 语义的成功态，暂留到 S2 组件重写时消解 —— 现在删掉
+     会让「工具调用成功」和「角色在场」两个指示器直接失效。 */
+  --warning: var(--degraded);
+  --success: oklch(.72 .12 155);
+
+  /* 字体：叙事正文衬线，输入与 UI sans（设计 §4）*/
+  --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  --sans: ui-sans-serif, system-ui, "Inter", "Noto Sans SC", "PingFang SC", sans-serif;
+
+  /* 形状（设计 §4）：dot/tag 999 · badge·input 6 · card 8 · panel 10 */
+  --r-badge: 6px;
+  --r-card: 8px;
+  --r-panel: 10px;
+}
+
+/* Tailwind v4 主题映射。用 `inline` 而不是 `@theme`：这些值本身是 var()
+   引用，inline 让 utility 直接引用 :root 上的变量，运行时换肤才生效。 */
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-rail: var(--bg-rail);
+  --color-raised: var(--bg-raised);
+  --color-overlay: var(--bg-overlay);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-subtle: var(--fg-subtle);
+  --color-fg-faint: var(--fg-faint);
+  --color-hairline: var(--edge-hairline);
+  --color-border: var(--edge-border);
+  --color-strong: var(--edge-strong);
+  --color-accent: var(--accent);
+  --color-idle: var(--idle);
+  --color-working: var(--working);
+  --color-degraded: var(--degraded);
+  --color-error: var(--error);
+  --color-inactive: var(--inactive);
+  --color-life-hurt: var(--life-hurt);
+  --color-life-unconscious: var(--life-unconscious);
+  --color-life-dead: var(--life-dead);
+  --color-life-sleeping: var(--life-sleeping);
+  --color-life-absent: var(--life-absent);
+  --radius-badge: var(--r-badge);
+  --radius-card: var(--r-card);
+  --radius-panel: var(--r-panel);
+  --font-serif: var(--serif);
+  --font-sans: var(--sans);
 }
 
 * {
@@ -24,11 +100,11 @@
 
 body {
   margin: 0;
-  background: var(--bg);
+  background: var(--bg-canvas);
   color: var(--fg);
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: var(--sans);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.7;
   overflow: hidden;
   height: 100vh;
 }
@@ -45,14 +121,14 @@ body {
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: var(--bg);
+  background: var(--bg-canvas);
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
+  background: var(--edge-border);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--bg-hover);
+  background: var(--edge-strong);
 }
 
 /* ⭐ The character card's skin layer.
@@ -70,18 +146,18 @@ body {
   --cc-backdrop-dim: 0.55;
   --cc-backdrop-sat: 0.6;
   --cc-backdrop-opacity: 0.5;
-  --cc-frame-bg: var(--bg-card);
-  --cc-frame-border: var(--border);
+  --cc-frame-bg: var(--bg-raised);
+  --cc-frame-border: var(--edge-border);
   --cc-frame-width: 1px;
   --cc-frame-radius: 8px;
   --cc-frame-texture: none;
-  --cc-portrait-bg: var(--bg-card);
-  --cc-border: var(--border);
+  --cc-portrait-bg: var(--bg-raised);
+  --cc-border: var(--edge-border);
   --cc-accent: var(--accent);
   --cc-backdrop: none;
 
   position: relative;
-  background: var(--bg);
+  background: var(--bg-canvas);
 }
 
 .cc-backdrop {
@@ -120,14 +196,15 @@ body {
 }
 
 /* A section inside the card. Its rule is fainter than the outer frame on
-   purpose: the frame is the edge of the thing, the rules are the folds of
-   the paper inside it, and two equally loud edges make a page with no
+   purpose: the frame is the edge of the thing, the rules are the folds of the
+   paper inside it, and two equally loud edges make a page with no
    structure left. */
 .cc-section {
   border-top: 1px solid var(--cc-border);
   padding-top: 10px;
 }
 
+/* 名牌：sans 12/600 —— 角色名不进入衬线池（设计 §4）*/
 .message-role {
   font-weight: 600;
   font-size: 12px;
@@ -136,16 +213,23 @@ body {
   margin-bottom: 2px;
 }
 
+/* 叙事正文：衬线 15.5/1.85，正文永不低于 15px（设计 §4）。
+   用户输入不走这条规则 —— 它是 sans 14/1.7，刻意与角色区分。 */
 .message-text {
+  font-family: var(--serif);
+  font-size: 15.5px;
+  line-height: 1.85;
   white-space: pre-wrap;
   word-break: break-word;
+  color: oklch(.93 .006 270);
 }
 
+/* （动作神态）与 *斜体* 都是叙事内部的声音，压一档明度而不是压一档颜色 */
 .message-text .italic {
   color: var(--fg-muted);
   font-style: italic;
 }
 
 .message-text .bracket {
-  color: var(--accent-dim);
+  color: var(--fg-subtle);
 }

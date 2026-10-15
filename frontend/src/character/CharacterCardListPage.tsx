@@ -63,18 +63,18 @@ export function CharacterCardListPage({ cardsDir, onClose }: {
 
   if (selectedId) {
     return (
-      <div className="h-full bg-[var(--bg)] overflow-y-auto">
+      <div className="h-full bg-[var(--bg-canvas)] overflow-y-auto">
         <div className="max-w-4xl mx-auto p-6">
           <div className="flex items-center justify-between mb-6">
             <button
               onClick={() => setSelectedId(null)}
-              className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
+              className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm transition-colors"
             >
               ← 返回列表
             </button>
             <button
               onClick={onClose}
-              className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
+              className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm transition-colors"
             >
               关闭
             </button>
@@ -92,13 +92,13 @@ export function CharacterCardListPage({ cardsDir, onClose }: {
   }
 
   return (
-    <div className="h-full bg-[var(--bg)] overflow-y-auto">
+    <div className="h-full bg-[var(--bg-canvas)] overflow-y-auto">
       <div className="max-w-4xl mx-auto p-6 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-xl font-bold text-[var(--accent)]">角色卡管理</h2>
           <button
             onClick={onClose}
-            className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
+            className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm transition-colors"
           >
             关闭
           </button>
@@ -126,7 +126,7 @@ export function CharacterCardListPage({ cardsDir, onClose }: {
             {characters.map((c) => (
               <div
                 key={c.character_id}
-                className="flex items-center gap-4 p-3 border border-[var(--border)] rounded hover:bg-[var(--bg-card)] transition-colors"
+                className="flex items-center gap-4 p-3 border border-[var(--edge-border)] rounded hover:bg-[var(--bg-raised)] transition-colors"
               >
                 <span
                   className={`w-2 h-2 rounded-full ${
@@ -143,7 +143,7 @@ export function CharacterCardListPage({ cardsDir, onClose }: {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     onClick={() => setSelectedId(c.character_id)}
-                    className="px-2 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+                    className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
                   >
                     详情
                   </button>

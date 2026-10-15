@@ -31,13 +31,13 @@ export function NewStoryDialog({ onClose, onStart }: {
   };
 
   return (
-    <div className="fixed inset-0 bg-[var(--bg)] z-50 overflow-y-auto">
+    <div className="fixed inset-0 bg-[var(--bg-canvas)] z-50 overflow-y-auto">
       <div className="max-w-2xl mx-auto py-8 px-4">
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-xl font-bold text-[var(--accent)]">新建故事</h2>
           <button
             onClick={onClose}
-            className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
+            className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm transition-colors"
           >
             取消
           </button>
@@ -50,7 +50,7 @@ export function NewStoryDialog({ onClose, onStart }: {
               value={session}
               onChange={(e) => setSession(e.target.value)}
               placeholder="留空自动生成"
-              className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
+              className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
@@ -59,7 +59,7 @@ export function NewStoryDialog({ onClose, onStart }: {
               value={store}
               onChange={(e) => setStore(e.target.value)}
               placeholder="留空使用默认路径"
-              className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
+              className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
@@ -68,7 +68,7 @@ export function NewStoryDialog({ onClose, onStart }: {
               value={cardsDir}
               onChange={(e) => setCardsDir(e.target.value)}
               placeholder="留空使用默认路径"
-              className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
+              className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
@@ -76,7 +76,7 @@ export function NewStoryDialog({ onClose, onStart }: {
             <input
               value={user}
               onChange={(e) => setUser(e.target.value)}
-              className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
+              className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
@@ -85,7 +85,7 @@ export function NewStoryDialog({ onClose, onStart }: {
               value={charInput}
               onChange={(e) => setCharInput(e.target.value)}
               placeholder="char_00000113, char_00000125"
-              className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
+              className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
           <div>
@@ -96,7 +96,7 @@ export function NewStoryDialog({ onClose, onStart }: {
               onChange={(e) => setWindowSize(parseInt(e.target.value) || 20)}
               min={5}
               max={100}
-              className="w-32 bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
+              className="w-32 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
         </div>
@@ -104,13 +104,13 @@ export function NewStoryDialog({ onClose, onStart }: {
         <div className="mt-8 flex gap-3">
           <button
             onClick={handleStart}
-            className="px-6 py-2 bg-[var(--accent)] text-[var(--bg)] rounded font-medium hover:bg-[var(--accent-dim)] transition-colors"
+            className="px-6 py-2 bg-[var(--accent)] text-[var(--bg-canvas)] rounded font-medium hover:opacity-85 transition-opacity"
           >
             开始故事
           </button>
           <button
             onClick={onClose}
-            className="px-4 py-2 bg-[var(--bg-hover)] hover:bg-[var(--border)] rounded transition-colors"
+            className="px-4 py-2 bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] rounded transition-colors"
           >
             取消
           </button>

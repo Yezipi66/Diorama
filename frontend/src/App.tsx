@@ -12,7 +12,7 @@ import { useCharacterRoute } from './hooks/useCharacterRoute';
 import { rosterId, rosterName } from './utils/roster';
 import { TopBar } from './components/TopBar';
 import { ChatArea } from './components/ChatArea';
-import { CharacterBar } from './components/CharacterBar';
+import { LeftRail } from './components/LeftRail';
 import { NewStoryDialog } from './components/NewStoryDialog';
 import { SettingsPage } from './components/SettingsPage';
 
@@ -452,7 +452,16 @@ export default function App() {
         sessions={sessions}
         sessionsLoading={sessionsLoading}
       />
-      <div className="flex-1 flex overflow-hidden">
+      {/* 三栏：场景树/cast/角色库 268 · 对话流 flex（内容 max 680）· 行动收件箱/心跳 288。
+          无底栏 —— 心跳已合入右轨底部（FORM-1-DESIGN.md §1）。 */}
+      <div className="flex-1 grid grid-cols-[268px_1fr_288px] overflow-hidden">
+        <LeftRail
+          characters={characters}
+          worldLocation={worldLocation}
+          activeSpeaker={activeSpeaker}
+          typingCharacters={typingCharacters}
+          onOpenCharacters={() => setShowCharacterManager(true)}
+        />
         <ChatArea
           messages={messages}
           input={input}
@@ -468,11 +477,6 @@ export default function App() {
         />
         <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
       </div>
-      <CharacterBar
-        characters={characters}
-        activeSpeaker={activeSpeaker}
-        typingCharacters={typingCharacters}
-      />
 
       {showNewStory && (
         <NewStoryDialog
@@ -490,7 +494,7 @@ export default function App() {
 
       {showWorld && (
         <div
-          className="fixed inset-0 z-40 bg-[var(--bg)] overflow-y-auto"
+          className="fixed inset-0 z-40 bg-[var(--bg-canvas)] overflow-y-auto"
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowWorld(false);
           }}
@@ -500,7 +504,7 @@ export default function App() {
               <span />
               <button
                 onClick={() => setShowWorld(false)}
-                className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm"
+                className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm"
               >
                 关闭
               </button>
@@ -511,7 +515,7 @@ export default function App() {
       )}
 
       {showCharacterManager && (
-        <div className="fixed inset-0 z-40 bg-[var(--bg)]">
+        <div className="fixed inset-0 z-40 bg-[var(--bg-canvas)]">
           <CharacterCardListPage
             cardsDir={cardsDir}
             onClose={() => setShowCharacterManager(false)}
@@ -520,7 +524,7 @@ export default function App() {
       )}
 
       {routeCharacterId && (
-        <div className="fixed inset-0 z-40 bg-[var(--bg)]">
+        <div className="fixed inset-0 z-40 bg-[var(--bg-canvas)]">
           <CharacterCardPage
             characterId={routeCharacterId}
             cardsDir={cardsDir}

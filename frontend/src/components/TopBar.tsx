@@ -13,10 +13,10 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
   sessionsLoading: boolean;
 }) {
   return (
-    <header className="h-12 flex items-center justify-between px-4 border-b border-[var(--border)] bg-[var(--bg-card)] shrink-0">
-      {/* 左侧：场景标题 + 角色 */}
+    <header className="h-11 flex items-center justify-between px-4 border-b border-[var(--edge-hairline)] shrink-0">
+      {/* 左侧：品牌 + 会话 */}
       <div className="flex items-center gap-2 min-w-0">
-        <span className="text-sm font-bold text-[var(--accent)] shrink-0">Diorama</span>
+        <span className="text-[11px] font-bold tracking-[.14em] text-[var(--accent)] shrink-0">DIORAMA</span>
         {sessionName && (
           <>
             <span className="text-[var(--fg-muted)] text-xs">|</span>
@@ -25,7 +25,7 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
         )}
         <button
           onClick={onOpenCharacters}
-          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors shrink-0"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors shrink-0"
         >
           角色
         </button>
@@ -36,19 +36,19 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
         <SessionSwitcher currentSessionId={sessionName} onSwitchSession={onSwitchSession} sessions={sessions} loading={sessionsLoading} />
         <button
           onClick={onNewStory}
-          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
         >
           + 故事
         </button>
         <button
           onClick={onOpenWorld}
-          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
         >
           世界
         </button>
         <button
           onClick={onOpenSettings}
-          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
         >
           设置
         </button>

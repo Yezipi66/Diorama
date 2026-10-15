@@ -150,7 +150,7 @@ export function SkinPanel({
 
       <button
         onClick={() => onChange(DEFAULT_SKIN)}
-        className="px-2 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors"
+        className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] transition-colors"
       >
         恢复默认皮肤
       </button>
@@ -211,7 +211,7 @@ function ColorField({
         type="color"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-8 h-6 bg-transparent border border-[var(--border)] rounded cursor-pointer"
+        className="w-8 h-6 bg-transparent border border-[var(--edge-border)] rounded cursor-pointer"
       />
     </label>
   );

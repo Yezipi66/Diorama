@@ -190,7 +190,7 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
           <div className="flex flex-col items-center gap-1 shrink-0 self-start">
             <div
               className="w-10 h-10 rounded-full overflow-hidden border-2"
-              style={{ borderColor: nameColor ?? "var(--border)" }}
+              style={{ borderColor: nameColor ?? "var(--edge-border)" }}
             >
               {avatarUrl ? (
                 <img
@@ -199,7 +199,7 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
                   className="w-full h-full rounded-full object-cover"
                 />
               ) : (
-                <div className="w-full h-full rounded-full bg-[var(--bg-card)] flex items-center justify-center text-[var(--fg-muted)]">
+                <div className="w-full h-full rounded-full bg-[var(--bg-raised)] flex items-center justify-center text-[var(--fg-muted)]">
                   <span className="text-sm">{message.characterName?.[0] ?? "?"}</span>
                 </div>
               )}
@@ -224,8 +224,8 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
             onClick={handleClick}
             className={`rounded-lg px-3 py-2 ${
               isUser
-                ? "bg-[var(--bg-hover)]"
-                : "bg-[var(--bg-card)] border border-[var(--border)]"
+                ? "bg-[var(--bg-overlay)]"
+                : "bg-[var(--bg-raised)] border border-[var(--edge-border)]"
             } ${!typewriterDone ? "cursor-pointer" : ""}`}
           >
             {/* Edit mode */}
@@ -234,19 +234,19 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
                 <textarea
                   value={editText}
                   onChange={(e) => setEditText(e.target.value)}
-                  className="w-full bg-[var(--bg)] border border-[var(--border)] rounded px-2 py-1 text-sm focus:outline-none focus:border-[var(--accent)] min-h-[60px] resize-y"
+                  className="w-full bg-[var(--bg-canvas)] border border-[var(--edge-border)] rounded px-2 py-1 text-sm focus:outline-none focus:border-[var(--accent)] min-h-[60px] resize-y"
                   autoFocus
                 />
                 <div className="flex gap-2 justify-end">
                   <button
                     onClick={handleEditCancel}
-                    className="px-2 py-1 text-xs rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] transition-colors"
+                    className="px-2 py-1 text-xs rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] transition-colors"
                   >
                     取消
                   </button>
                   <button
                     onClick={handleEditSubmit}
-                    className="px-2 py-1 text-xs rounded bg-[var(--accent)] text-[var(--bg)] hover:bg-[var(--accent-dim)] transition-colors"
+                    className="px-2 py-1 text-xs rounded bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-85 transition-opacity"
                   >
                     保存
                   </button>
@@ -267,7 +267,7 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
                 {loading && <div className="text-xs text-[var(--fg-muted)]">加载中...</div>}
                 {error && <div className="text-xs text-yellow-500">BackendUnavailable</div>}
                 {!loading && !error && attributions.map((attr, i) => (
-                  <div key={i} className="text-xs text-[var(--fg-muted)] border-t border-[var(--border)] mt-1 pt-1">
+                  <div key={i} className="text-xs text-[var(--fg-muted)] border-t border-[var(--edge-border)] mt-1 pt-1">
                     <p className="break-words">{attr.content_preview}</p>
                     <p>lexical: {attr.inter}/{attr.q_total}</p>
                     {attr.similarity !== null && <p>semantic: {attr.similarity}</p>}
@@ -286,7 +286,7 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
             {onRegenerate && (
               <button
                 onClick={handleRegenerate}
-                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-xs shadow-sm"
+                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-raised)] border border-[var(--edge-border)] hover:bg-[var(--bg-overlay)] text-xs shadow-sm"
                 title="重新生成"
               >
                 🔄
@@ -295,7 +295,7 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
             {onEdit && (
               <button
                 onClick={handleEditStart}
-                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-xs shadow-sm"
+                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-raised)] border border-[var(--edge-border)] hover:bg-[var(--bg-overlay)] text-xs shadow-sm"
                 title="编辑"
               >
                 ✏️
@@ -304,7 +304,7 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
             {onDelete && (
               <button
                 onClick={handleDelete}
-                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-card)] border border-[var(--border)] hover:bg-red-900/30 hover:border-red-500/50 text-xs shadow-sm"
+                className="w-7 h-7 flex items-center justify-center rounded bg-[var(--bg-raised)] border border-[var(--edge-border)] hover:bg-red-900/30 hover:border-red-500/50 text-xs shadow-sm"
                 title="删除"
               >
                 🗑️

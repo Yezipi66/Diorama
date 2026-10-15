@@ -175,7 +175,7 @@ function PromptTab() {
   return (
     <div className="space-y-6">
       {PROMPT_META.map(({ key, title, desc }) => (
-        <section key={key} className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+        <section key={key} className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
           <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-2">
             {title}
           </h3>
@@ -183,7 +183,7 @@ function PromptTab() {
           <textarea
             readOnly
             value={templates?.[key] ?? ""}
-            className="w-full h-48 p-3 text-xs font-mono bg-[var(--bg-hover)] border border-[var(--border)] rounded text-[var(--fg)] resize-y focus:outline-none focus:border-[var(--accent)]"
+            className="w-full h-48 p-3 text-xs font-mono bg-[var(--bg-overlay)] border border-[var(--edge-border)] rounded text-[var(--fg)] resize-y focus:outline-none focus:border-[var(--accent)]"
             spellCheck={false}
           />
         </section>
@@ -304,7 +304,7 @@ function WorldSection() {
 
   if (loading) {
     return (
-      <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+      <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
         <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">世界</h3>
         <span className="text-xs text-[var(--fg-muted)]">读取中…</span>
       </section>
@@ -312,7 +312,7 @@ function WorldSection() {
   }
 
   return (
-    <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4 space-y-4">
+    <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4 space-y-4">
       <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider">世界</h3>
       <p className="text-xs text-[var(--fg-muted)] leading-relaxed">
         设定集是所有角色共享的客观基调。角色第一次出场时会读一次，
@@ -328,13 +328,13 @@ function WorldSection() {
         </div>
       )}
       {notice && !error && (
-        <div className="border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg-muted)]">
+        <div className="border border-[var(--edge-border)] rounded px-2 py-1 text-xs text-[var(--fg-muted)]">
           {notice}
         </div>
       )}
 
       {!world?.present ? (
-        <div className="border border-dashed border-[var(--border)] rounded px-3 py-4 text-xs text-[var(--fg-muted)]">
+        <div className="border border-dashed border-[var(--edge-border)] rounded px-3 py-4 text-xs text-[var(--fg-muted)]">
           这个项目还没有设定集。在下面写下第一条即可。
         </div>
       ) : null}
@@ -347,7 +347,7 @@ function WorldSection() {
             onChange={(e) => setCanon(e.target.value)}
             rows={5}
             placeholder="所有人都当作真的事。例：魏国危在旦夕，蜀汉正在北伐。"
-            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded px-3 py-2 text-xs leading-relaxed focus:outline-none focus:border-[var(--accent)] resize-y"
+            className="w-full bg-[var(--bg-canvas)] border border-[var(--edge-border)] rounded px-3 py-2 text-xs leading-relaxed focus:outline-none focus:border-[var(--accent)] resize-y"
           />
         </label>
         <label className="block space-y-1">
@@ -357,7 +357,7 @@ function WorldSection() {
             onChange={(e) => setRules(e.target.value)}
             rows={3}
             placeholder="为真但不人人皆知的事。例：钟楼敲十三下不是宵禁，是城破的信号。"
-            className="w-full bg-[var(--bg)] border border-[var(--border)] rounded px-3 py-2 text-xs leading-relaxed focus:outline-none focus:border-[var(--accent)] resize-y"
+            className="w-full bg-[var(--bg-canvas)] border border-[var(--edge-border)] rounded px-3 py-2 text-xs leading-relaxed focus:outline-none focus:border-[var(--accent)] resize-y"
           />
         </label>
         <div className="flex items-center justify-end gap-2">
@@ -365,14 +365,14 @@ function WorldSection() {
             onClick={replay}
             disabled={busy}
             title="让下一轮对话重新读一遍设定集。一次性：连点两次也只注入一次。"
-            className="px-3 py-2 rounded border border-[var(--border)] disabled:opacity-50 hover:border-[var(--accent)] text-xs transition-colors"
+            className="px-3 py-2 rounded border border-[var(--edge-border)] disabled:opacity-50 hover:border-[var(--accent)] text-xs transition-colors"
           >
             🔄 召回设定
           </button>
           <button
             onClick={save}
             disabled={busy}
-            className="px-3 py-2 rounded bg-[var(--accent)] text-[var(--bg)] disabled:opacity-50 hover:bg-[var(--accent-dim)] text-xs transition-colors"
+            className="px-3 py-2 rounded bg-[var(--accent)] text-[var(--bg-canvas)] disabled:opacity-50 hover:opacity-85 text-xs transition-opacity"
           >
             💾 写入新版本
           </button>
@@ -390,7 +390,7 @@ function WorldSection() {
                 setNotice(null);
                 setError(null);
               }}
-              className="flex-1 bg-[var(--bg)] border border-[var(--border)] rounded px-3 py-2 text-xs focus:outline-none focus:border-[var(--accent)]"
+              className="flex-1 bg-[var(--bg-canvas)] border border-[var(--edge-border)] rounded px-3 py-2 text-xs focus:outline-none focus:border-[var(--accent)]"
             >
               <option value="">（选择要回退的版本）</option>
               {world.history.map((h) => (
@@ -402,7 +402,7 @@ function WorldSection() {
             <button
               onClick={revert}
               disabled={busy || selected === null}
-              className="px-3 py-2 rounded border border-[var(--border)] disabled:opacity-50 hover:border-[var(--accent)] text-xs transition-colors"
+              className="px-3 py-2 rounded border border-[var(--edge-border)] disabled:opacity-50 hover:border-[var(--accent)] text-xs transition-colors"
             >
               回退
             </button>
@@ -412,7 +412,7 @@ function WorldSection() {
             {world.history.map((h) => (
               <li
                 key={h.version}
-                className="border-l-2 border-[var(--border)] pl-2 py-0.5 text-xs text-[var(--fg-muted)]"
+                className="border-l-2 border-[var(--edge-border)] pl-2 py-0.5 text-xs text-[var(--fg-muted)]"
               >
                 <span className="text-[var(--fg)]">v{h.version}</span>
                 {h.parent !== null && <span className="opacity-60"> ← v{h.parent}</span>}
@@ -454,28 +454,28 @@ export function SettingsPage({ onClose, onSave }: {
 
   if (loading) {
     return (
-      <div className="fixed inset-0 bg-[var(--bg)] z-50 flex items-center justify-center">
+      <div className="fixed inset-0 bg-[var(--bg-canvas)] z-50 flex items-center justify-center">
         <span className="text-[var(--fg-muted)]">加载中…</span>
       </div>
     );
   }
 
   return (
-    <div className="fixed inset-0 bg-[var(--bg)] z-50 overflow-y-auto">
+    <div className="fixed inset-0 bg-[var(--bg-canvas)] z-50 overflow-y-auto">
       <div className="max-w-3xl mx-auto py-8 px-4">
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-xl font-bold text-[var(--accent)]">设置</h2>
           <button
             onClick={onClose}
-            className="px-3 py-2 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors"
+            className="px-3 py-2 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm transition-colors"
           >
             关闭
           </button>
         </div>
 
         {/* Tab bar */}
-        <div className="flex gap-1 border-b border-[var(--border)] mb-6 overflow-x-auto">
+        <div className="flex gap-1 border-b border-[var(--edge-border)] mb-6 overflow-x-auto">
           {TABS.map((tab) => (
             <button
               key={tab.id}
@@ -496,7 +496,7 @@ export function SettingsPage({ onClose, onSave }: {
           {activeTab === "llm" && (
             <>
               {/* Chat LLM */}
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Chat LLM</h3>
                 <div className="space-y-3">
                   <Field label="接口地址" value={settings.chat_endpoint} onChange={(v) => update("chat_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
@@ -511,7 +511,7 @@ export function SettingsPage({ onClose, onSave }: {
               </section>
 
               {/* Write LLM */}
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Write LLM</h3>
                 <div className="space-y-3">
                   <Field label="接口地址" value={settings.write_endpoint} onChange={(v) => update("write_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
@@ -522,7 +522,7 @@ export function SettingsPage({ onClose, onSave }: {
               </section>
 
               {/* Director LLM */}
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">Director LLM</h3>
                 <div className="space-y-3">
                   <Field label="接口地址" value={settings.director_endpoint} onChange={(v) => update("director_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
@@ -535,7 +535,7 @@ export function SettingsPage({ onClose, onSave }: {
               </section>
 
               {/* State LLM */}
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">State LLM</h3>
                 <div className="space-y-3">
                   <Field label="接口地址" value={settings.state_endpoint} onChange={(v) => update("state_endpoint", v)} placeholder="https://api.openai.com/v1/chat/completions" />
@@ -551,7 +551,7 @@ export function SettingsPage({ onClose, onSave }: {
 
           {activeTab === "turns" && (
             <>
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">轮次窗口</h3>
                 <div className="space-y-3">
                   <Field label="用户轮次窗口" value={settings.user_turn_window} onChange={(v) => update("user_turn_window", parseInt(v) || 0)} type="number" />
@@ -559,7 +559,7 @@ export function SettingsPage({ onClose, onSave }: {
                 </div>
               </section>
 
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">回复顺序</h3>
                 <div className="space-y-2">
                   {[
@@ -583,7 +583,7 @@ export function SettingsPage({ onClose, onSave }: {
               </section>
 
               {/* Tool Budget — moved from LLM tab */}
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">工具预算</h3>
                 <div className="space-y-3">
                   <Field label="最大工具迭代次数" value={settings.max_tool_iterations} onChange={(v) => update("max_tool_iterations", parseInt(v) || 0)} type="number" />
@@ -598,7 +598,7 @@ export function SettingsPage({ onClose, onSave }: {
               </section>
 
               {/* Multi-Char — moved from LLM tab */}
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">多角色</h3>
                 <div className="space-y-3">
                   <Field label="角色上限" value={settings.hard_cap} onChange={(v) => update("hard_cap", parseInt(v) || 0)} type="number" />
@@ -620,7 +620,7 @@ export function SettingsPage({ onClose, onSave }: {
 
           {activeTab === "memory" && (
             <>
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">检索</h3>
                 <div className="space-y-3">
                   <Field label="检索阈值" value={settings.retrieval_threshold} onChange={(v) => update("retrieval_threshold", parseFloat(v) || 0)} type="number" step="0.05" />
@@ -628,7 +628,7 @@ export function SettingsPage({ onClose, onSave }: {
                 </div>
               </section>
 
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">显示</h3>
                 <div className="flex items-center gap-2">
                   <input type="checkbox" checked={settings.show_attribution} onChange={(e) => update("show_attribution", e.target.checked)} className="rounded" />
@@ -637,7 +637,7 @@ export function SettingsPage({ onClose, onSave }: {
               </section>
 
               {/* Long-term evolution — moved from LLM tab */}
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">长期记忆策略</h3>
                 <div className="space-y-3">
                   <Field
@@ -705,7 +705,7 @@ export function SettingsPage({ onClose, onSave }: {
                 </div>
               </section>
 
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">字体大小</h3>
                 <div className="space-y-2">
                   {[
@@ -728,7 +728,7 @@ export function SettingsPage({ onClose, onSave }: {
                 </div>
               </section>
 
-              <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-4">
+              <section className="rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] p-4">
                 <h3 className="text-sm font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-3">聊天风格</h3>
                 <div className="space-y-2">
                   {[
@@ -758,13 +758,13 @@ export function SettingsPage({ onClose, onSave }: {
         <div className="mt-8 flex gap-3">
           <button
             onClick={handleSave}
-            className="px-4 py-2 bg-[var(--accent)] text-[var(--bg)] rounded font-medium hover:bg-[var(--accent-dim)] transition-colors"
+            className="px-4 py-2 bg-[var(--accent)] text-[var(--bg-canvas)] rounded font-medium hover:opacity-85 transition-opacity"
           >
             保存
           </button>
           <button
             onClick={onClose}
-            className="px-4 py-2 border border-[var(--border)] hover:bg-[var(--bg-hover)] rounded transition-colors"
+            className="px-4 py-2 border border-[var(--edge-border)] hover:bg-[var(--bg-overlay)] rounded transition-colors"
           >
             取消
           </button>

@@ -27,10 +27,10 @@ function JobCard({ job, onRetry }: { job: BgJobOutcomeDto; onRetry: (jobId: stri
     const canRetry = job.status === 'trouble';
 
     return (
-        <div className="rounded bg-[var(--bg-card)] border border-[var(--border)]">
+        <div className="rounded bg-[var(--bg-raised)] border border-[var(--edge-border)]">
             <button
                 onClick={() => setExpanded(!expanded)}
-                className="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors"
+                className="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-[var(--bg-overlay)] transition-colors"
             >
                 <StatusDot status={job.status} />
                 <span className="text-xs font-mono text-[var(--accent)] truncate">{job.kind}</span>
@@ -121,10 +121,10 @@ export function JobQueuePanel() {
     }
 
     return (
-        <div className="border-t border-[var(--border)] bg-[var(--bg)]">
+        <div className="border-t border-[var(--edge-border)] bg-[var(--bg-canvas)]">
             {/* Queue stats summary */}
             {stats && (
-                <div className="px-3 py-1.5 flex items-center gap-3 text-[10px] text-[var(--fg-muted)] border-b border-[var(--border)]">
+                <div className="px-3 py-1.5 flex items-center gap-3 text-[10px] text-[var(--fg-muted)] border-b border-[var(--edge-border)]">
                     <span>pending: {stats.pending}</span>
                     <span>running: {stats.running}</span>
                     <span>failed: {stats.failed}</span>

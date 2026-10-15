@@ -86,28 +86,28 @@ export function MemoryBrowser({ characterId, sessionId, refreshKey }: MemoryBrow
             {memories.map((memory) => (
                 <div
                     key={memory.id}
-                    className="p-2 border border-[var(--border)] rounded text-xs"
+                    className="p-2 border border-[var(--edge-border)] rounded text-xs"
                 >
                     {editingId === memory.id ? (
                         <div className="space-y-2">
                             <textarea
                                 value={editContent}
                                 onChange={(e) => setEditContent(e.target.value)}
-                                className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)] resize-none focus:outline-none focus:border-[var(--accent)]"
+                                className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-2 py-1 text-xs text-[var(--fg)] resize-none focus:outline-none focus:border-[var(--accent)]"
                                 rows={3}
                                 autoFocus
                             />
                             <div className="flex gap-2 justify-end">
                                 <button
                                     onClick={cancelEdit}
-                                    className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors"
+                                    className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] transition-colors"
                                 >
                                     取消
                                 </button>
                                 <button
                                     onClick={saveEdit}
                                     disabled={saving}
-                                    className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors disabled:opacity-50"
+                                    className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] transition-colors disabled:opacity-50"
                                 >
                                     {saving ? '保存中…' : '保存'}
                                 </button>
@@ -124,7 +124,7 @@ export function MemoryBrowser({ characterId, sessionId, refreshKey }: MemoryBrow
                                 </span>
                                 <button
                                     onClick={() => startEdit(memory)}
-                                    className="ml-auto px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+                                    className="ml-auto px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
                                 >
                                     编辑
                                 </button>

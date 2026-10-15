@@ -181,22 +181,22 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
       {hasToolCalls && <ToolCallPanel />}
       {replyOrder && (
         <div className="px-1 pb-1">
-          <span className="text-[10px] text-[var(--fg-muted)] bg-[var(--bg-hover)] px-1.5 py-0.5 rounded">
+          <span className="text-[10px] text-[var(--fg-muted)] bg-[var(--bg-overlay)] px-1.5 py-0.5 rounded">
             {REPLY_ORDER_LABELS[replyOrder] ?? replyOrder} order
           </span>
         </div>
       )}
 
       {/* 输入区 */}
-      <div className="border-t border-[var(--border)] bg-[var(--bg-card)] p-3 shrink-0">
+      <div className="border-t border-[var(--edge-border)] bg-[var(--bg-raised)] p-3 shrink-0">
         {/* @mention 建议列表 */}
         {showMentionSuggestions && filteredCharacters.length > 0 && (
-          <div className="absolute bottom-full left-0 right-0 mb-1 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg shadow-lg overflow-hidden z-50">
+          <div className="absolute bottom-full left-0 right-0 mb-1 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-lg shadow-lg overflow-hidden z-50">
             {filteredCharacters.map((c, i) => (
               <div
                 key={c.id}
                 className={`px-3 py-2 cursor-pointer ${
-                  i === selectedMentionIndex ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
+                  i === selectedMentionIndex ? "bg-[var(--bg-overlay)]" : "hover:bg-[var(--bg-overlay)]"
                 }`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => selectMention(c)}
@@ -214,7 +214,7 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
         <div className="flex items-center gap-1 mb-2">
           <button
             onClick={handleEmojiInsert}
-            className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+            className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
             title="插入 emoji"
           >
             😊
@@ -222,7 +222,7 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
           <button
             onClick={handleOocToggle}
             className={`px-2 py-0.5 rounded text-xs transition-colors ${
-              oocMode ? "bg-[var(--accent)]/20 text-[var(--accent)]" : "bg-[var(--bg-hover)] hover:bg-[var(--border)]"
+              oocMode ? "bg-[var(--accent)]/20 text-[var(--accent)]" : "bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)]"
             }`}
             title="OOC 模式"
           >
@@ -230,7 +230,7 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
           </button>
           <button
             onClick={handleMemoryRecall}
-            className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-xs transition-colors"
+            className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
             title="记忆召回"
           >
             /memory
@@ -250,11 +250,11 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
             onBlur={() => setShowMentionSuggestions(false)}
             placeholder="输入消息… (Enter 发送, Shift+Enter 换行, @ 提及角色)"
             rows={1}
-            className="flex-1 bg-[var(--bg-card)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] transition-colors resize-none"
+            className="flex-1 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] transition-colors resize-none"
           />
           <button
             onClick={onSend}
-            className="w-9 h-9 rounded-full bg-[var(--accent)] text-[var(--bg)] flex items-center justify-center hover:bg-[var(--accent-dim)] transition-colors shrink-0"
+            className="w-9 h-9 rounded-full bg-[var(--accent)] text-[var(--bg-canvas)] flex items-center justify-center hover:opacity-85 transition-opacity shrink-0"
             title="发送"
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

@@ -142,10 +142,10 @@ function CollapsibleSection({ title, children, defaultOpen = true, className = "
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div className={`rounded-lg border border-[var(--border)] bg-[var(--bg-card)] ${className}`}>
+    <div className={`rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] ${className}`}>
       <button
         onClick={() => setOpen(!open)}
-        className="w-full px-3 py-2 text-xs font-semibold text-[var(--fg-muted)] uppercase tracking-wider flex items-center justify-between hover:bg-[var(--bg-hover)] transition-colors rounded-t-lg"
+        className="w-full px-3 py-2 text-xs font-semibold text-[var(--fg-muted)] uppercase tracking-wider flex items-center justify-between hover:bg-[var(--bg-overlay)] transition-colors rounded-t-lg"
       >
         <span>{title}</span>
         <span className="text-[10px]">{open ? "▼" : "▶"}</span>
@@ -186,7 +186,7 @@ function WorldPanel({ location, characters }: { location: WorldLocation | null; 
           <span>{location.detail}</span>
         </div>
       </div>
-      <div className="pt-2 mt-1 border-t border-[var(--border)]">
+      <div className="pt-2 mt-1 border-t border-[var(--edge-border)]">
         <div className="text-[10px] font-semibold text-[var(--fg-muted)] uppercase tracking-wider mb-1">在场人物</div>
         {presentChars.length === 0 ? (
           <div className="text-[var(--fg-muted)]">无</div>
@@ -257,7 +257,7 @@ function MapApprovalPanel() {
   if (pendingChanges.length === 0 && !loading) {
     return (
       <div className="space-y-1 text-xs">
-        <div className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border)]">
+        <div className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-[var(--bg-raised)] border border-[var(--edge-border)]">
           <span className="text-[var(--fg-muted)]">没有待处理的地图变更</span>
           <button
             onClick={fetchPending}
@@ -285,7 +285,7 @@ function MapApprovalPanel() {
         </button>
       </div>
       {pendingChanges.map((c) => (
-        <div key={c.id} className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] space-y-1.5">
+        <div key={c.id} className="p-2.5 rounded-lg bg-[var(--bg-raised)] border border-[var(--edge-border)] space-y-1.5">
           <div className="flex items-center gap-1.5">
             <span className="font-mono text-[10px] text-[var(--accent)]">#{c.id}</span>
             <span className="text-[var(--fg-muted)]">[{layerLabel(c.layer)}]</span>
@@ -298,13 +298,13 @@ function MapApprovalPanel() {
           <div className="flex gap-2 pt-0.5">
             <button
               onClick={() => handleApprove(c.id)}
-              className="px-2.5 py-1 rounded bg-[var(--success)] text-[var(--bg)] text-[10px] font-medium hover:opacity-80 transition-opacity"
+              className="px-2.5 py-1 rounded bg-[var(--success)] text-[var(--bg-canvas)] text-[10px] font-medium hover:opacity-80 transition-opacity"
             >
               ✓ 批准
             </button>
             <button
               onClick={() => handleReject(c.id)}
-              className="px-2.5 py-1 rounded bg-[var(--error)] text-[var(--bg)] text-[10px] font-medium hover:opacity-80 transition-opacity"
+              className="px-2.5 py-1 rounded bg-[var(--error)] text-[var(--bg-canvas)] text-[10px] font-medium hover:opacity-80 transition-opacity"
             >
               ✗ 驳回
             </button>
@@ -389,7 +389,7 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
         </span>
         <button
           onClick={refresh}
-          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] transition-colors"
         >
           刷新
         </button>
@@ -403,9 +403,9 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
         {counts.length === 0 ? (
           <div className="text-[var(--fg-muted)] text-[10px]">暂无记录</div>
         ) : (
-          <div className="rounded-lg border border-[var(--border)] overflow-hidden">
+          <div className="rounded-lg border border-[var(--edge-border)] overflow-hidden">
             {counts.map((c, i) => (
-              <div key={`${c.character}:${c.field}`} className={`flex justify-between py-1 px-2.5 ${i > 0 ? "border-t border-[var(--border)]" : ""}`}>
+              <div key={`${c.character}:${c.field}`} className={`flex justify-between py-1 px-2.5 ${i > 0 ? "border-t border-[var(--edge-border)]" : ""}`}>
                 <span className="truncate">{c.character} · {fieldLabel(c.field)}</span>
                 <span className={c.count > 0 ? "text-[var(--degraded)]" : "text-[var(--fg-muted)]"}>
                   {c.count}
@@ -422,9 +422,9 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
         {triggers.length === 0 ? (
           <div className="text-[var(--fg-muted)] text-[10px]">尚未触发</div>
         ) : (
-          <div className="rounded-lg border border-[var(--border)] overflow-hidden">
+          <div className="rounded-lg border border-[var(--edge-border)] overflow-hidden">
             {triggers.slice(0, 8).map((t, i) => (
-              <div key={`${t.character}:${t.field}:${t.created_at}`} className={`py-1 px-2.5 ${i > 0 ? "border-t border-[var(--border)]" : ""}`}>
+              <div key={`${t.character}:${t.field}:${t.created_at}`} className={`py-1 px-2.5 ${i > 0 ? "border-t border-[var(--edge-border)]" : ""}`}>
                 <div className="flex justify-between">
                   <span className="truncate">{t.character} · {fieldLabel(t.field)}</span>
                   <span className={t.status === "done" ? "text-[var(--idle)]" : "text-[var(--degraded)]"}>
@@ -447,7 +447,7 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
           <select
             value={selected ?? ""}
             onChange={(e) => loadHistory(e.target.value)}
-            className="w-full mb-1.5 bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs focus:outline-none focus:border-[var(--accent)]"
+            className="w-full mb-1.5 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-2 py-1 text-xs focus:outline-none focus:border-[var(--accent)]"
           >
             {characters.map(c => (
               <option key={c.id} value={c.id}>{c.name}</option>
@@ -459,7 +459,7 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
         ) : (
           <div className="space-y-0">
             {[...history].reverse().map((v, i) => (
-              <div key={v.version} className={`py-1.5 ${i > 0 ? "border-t border-[var(--border)]" : ""}`}>
+              <div key={v.version} className={`py-1.5 ${i > 0 ? "border-t border-[var(--edge-border)]" : ""}`}>
                 <div className="flex justify-between items-center">
                   <span className="flex items-center gap-1.5">
                     <span className={`w-1.5 h-1.5 rounded-full ${v.is_head ? "bg-[var(--accent)]" : "bg-[var(--inactive)]"}`} />
@@ -469,7 +469,7 @@ function LongTermAuditPanel({ characters }: { characters: Character[] }) {
                   {!v.is_head && v.version !== history[history.length - 1].version && (
                     <button
                       onClick={() => rollback(v.version)}
-                      className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors"
+                      className="px-1.5 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] transition-colors"
                     >
                       回退
                     </button>
@@ -529,8 +529,8 @@ function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSe
             key={llm.name}
             className={`rounded-lg border transition-colors cursor-pointer ${
               isExpanded
-                ? "border-[var(--accent)] bg-[var(--bg-hover)]"
-                : "border-[var(--border)] bg-[var(--bg-card)] hover:border-[var(--accent)]"
+                ? "border-[var(--accent)] bg-[var(--bg-overlay)]"
+                : "border-[var(--edge-border)] bg-[var(--bg-raised)] hover:border-[var(--accent)]"
             }`}
             onClick={() => setExpanded(isExpanded ? null : llm.name)}
           >
@@ -549,7 +549,7 @@ function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSe
 
             {/* Expanded details */}
             {isExpanded && (
-              <div className="px-2.5 pb-2 pt-1 border-t border-[var(--border)] space-y-1">
+              <div className="px-2.5 pb-2 pt-1 border-t border-[var(--edge-border)] space-y-1">
                 <div className="flex justify-between text-xs">
                   <span className="text-[var(--fg-muted)]">状态</span>
                   <span>{configured ? statusLabel(llm.status) : "未配置"}</span>
@@ -568,7 +568,7 @@ function LLMStatusPanel({ llms, settings }: { llms: LLMStatus[]; settings: AppSe
                   <span className="text-[var(--fg-muted)]">错误次数</span>
                   <span className={llm.errorCount > 0 ? "text-[var(--error)]" : ""}>{llm.errorCount}</span>
                 </div>
-                <div className="text-[var(--fg-muted)] text-[10px] pt-1.5 mt-1 border-t border-[var(--border)]">
+                <div className="text-[var(--fg-muted)] text-[10px] pt-1.5 mt-1 border-t border-[var(--edge-border)]">
                   {(() => {
                     const n = llm.name.toLowerCase();
                     if (n.includes("chat")) return `端点: ${settings.chat_endpoint || "(未设置)"}`;
@@ -610,7 +610,7 @@ export function RightSidebar({ characters, llms, worldLocation, settings }: {
   if (collapsed) {
     const displayLocation = worldLocation;
     return (
-      <div className="w-10 border-l border-[var(--border)] bg-[var(--bg-card)] flex flex-col items-center py-2 gap-2">
+      <div className="w-10 border-l border-[var(--edge-border)] bg-[var(--bg-raised)] flex flex-col items-center py-2 gap-2">
         <button
           onClick={() => setCollapsed(false)}
           className="text-[var(--fg-muted)] hover:text-[var(--fg)] text-lg transition-colors"
@@ -622,7 +622,7 @@ export function RightSidebar({ characters, llms, worldLocation, settings }: {
           {displayLocation ? `${displayLocation.realm}·${displayLocation.zone}·${displayLocation.scene}·${displayLocation.detail}` : "未连接"}
         </div>
         <div className="mt-auto flex flex-col items-center gap-2 pb-2">
-          <div className="w-6 border-t border-[var(--border)]" />
+          <div className="w-6 border-t border-[var(--edge-border)]" />
           {llms.map((llm) => (
             <span key={llm.name} className={`w-2 h-2 rounded-full ${statusColor(llm.status)}`} title={`${llm.name}: ${llm.status}`} />
           ))}
@@ -634,10 +634,10 @@ export function RightSidebar({ characters, llms, worldLocation, settings }: {
   return (
     <div className="flex" ref={containerRef}>
       <div
-        className="w-1 flex-shrink-0 cursor-col-resize bg-[var(--border)] hover:bg-[var(--accent)] transition-colors"
+        className="w-1 flex-shrink-0 cursor-col-resize bg-[var(--edge-border)] hover:bg-[var(--accent)] transition-colors"
         onMouseDown={onMouseDown}
       />
-      <aside className="border-l border-[var(--border)] bg-[var(--bg)] flex flex-col overflow-y-auto" style={{ width }}>
+      <aside className="border-l border-[var(--edge-border)] bg-[var(--bg-canvas)] flex flex-col overflow-y-auto" style={{ width }}>
         <div className="flex items-center justify-end px-3 py-2">
           <button
             onClick={() => setCollapsed(true)}

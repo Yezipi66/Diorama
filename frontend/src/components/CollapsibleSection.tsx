@@ -8,10 +8,10 @@ export function CollapsibleSection({ title, children, defaultOpen = true, classN
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div className={`rounded-lg border border-[var(--border)] bg-[var(--bg-card)] ${className}`}>
+    <div className={`rounded-lg border border-[var(--edge-border)] bg-[var(--bg-raised)] ${className}`}>
       <button
         onClick={() => setOpen(!open)}
-        className="w-full px-3 py-2 text-xs font-semibold text-[var(--fg-muted)] uppercase tracking-wider flex items-center justify-between hover:bg-[var(--bg-hover)] transition-colors rounded-t-lg"
+        className="w-full px-3 py-2 text-xs font-semibold text-[var(--fg-muted)] uppercase tracking-wider flex items-center justify-between hover:bg-[var(--bg-overlay)] transition-colors rounded-t-lg"
       >
         <span>{title}</span>
         <span className="text-[10px]">{open ? "▼" : "▶"}</span>

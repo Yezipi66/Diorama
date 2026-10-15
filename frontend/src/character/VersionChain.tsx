@@ -104,7 +104,7 @@ export function VersionChain({ characterId }: { characterId: string }) {
             setCompareTo(null);
             setNotice(null);
           }}
-          className="flex-1 bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 text-xs focus:outline-none focus:border-[var(--accent)]"
+          className="flex-1 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-2 py-1 text-xs focus:outline-none focus:border-[var(--accent)]"
         >
           {history.length === 0 && <option value="">（无版本）</option>}
           {[...history].reverse().map((v) => (
@@ -118,14 +118,14 @@ export function VersionChain({ characterId }: { characterId: string }) {
         <button
           onClick={compare}
           disabled={busy || selected === null || selected === head?.version}
-          className="px-2 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors disabled:opacity-50"
+          className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] transition-colors disabled:opacity-50"
         >
           对比
         </button>
         <button
           onClick={setBaseline}
           disabled={busy || selected === null}
-          className="px-2 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[10px] transition-colors disabled:opacity-50"
+          className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-[10px] transition-colors disabled:opacity-50"
         >
           设为基线
         </button>
@@ -158,7 +158,7 @@ export function VersionChain({ characterId }: { characterId: string }) {
           <summary className="cursor-pointer hover:text-[var(--fg)]">全部版本（{history.length}）</summary>
           <div className="mt-1 space-y-1">
             {[...history].reverse().map((v) => (
-              <div key={v.version} className="py-0.5 border-b border-[var(--border)]">
+              <div key={v.version} className="py-0.5 border-b border-[var(--edge-border)]">
                 <div className="flex justify-between">
                   <span>
                     v{v.version}

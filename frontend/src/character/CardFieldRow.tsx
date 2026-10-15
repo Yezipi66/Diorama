@@ -94,7 +94,7 @@ export function CardFieldRow({
           value={value}
           onChange={(e) => setValue(e.target.value)}
           disabled={saving || disabled}
-          className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
+          className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
         >
           {field.choices.map((c) => (
             <option key={c.value} value={c.value}>
@@ -108,7 +108,7 @@ export function CardFieldRow({
           onChange={(e) => setValue(e.target.value)}
           disabled={saving || disabled}
           rows={2}
-          className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
+          className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
         />
       )}
       {error && <div className="text-xs text-[var(--error)] mt-1">{error}</div>}
@@ -118,14 +118,14 @@ export function CardFieldRow({
           // Disabled until the value differs, so the button never reports a
           // refusal the user did not cause.
           disabled={!dirty || saving || disabled}
-          className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--bg)] text-xs disabled:opacity-50"
+          className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--bg-canvas)] text-xs disabled:opacity-50"
         >
           {saving ? "保存中…" : "保存"}
         </button>
         <button
           onClick={() => { setValue(current); setError(null); setEditing(false); }}
           disabled={saving || disabled}
-          className="px-2 py-0.5 rounded bg-[var(--bg-hover)] text-xs disabled:opacity-50"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] text-xs disabled:opacity-50"
         >
           取消
         </button>

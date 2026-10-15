@@ -9,10 +9,10 @@ function ToolCallCard({ call }: { call: ToolCallMeta }) {
   const args = typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments, null, 2);
 
   return (
-    <div className="rounded bg-[var(--bg-card)] border border-[var(--border)]">
+    <div className="rounded bg-[var(--bg-raised)] border border-[var(--edge-border)]">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors"
+        className="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-[var(--bg-overlay)] transition-colors"
       >
         <span className={`w-2 h-2 rounded-full flex-shrink-0 ${call.success ? 'bg-[var(--success)]' : 'bg-[var(--error)]'}`} />
         <span className="text-xs font-mono text-[var(--accent)] truncate">{call.name}</span>
@@ -52,10 +52,10 @@ export function ToolCallPanel() {
   });
 
   return (
-    <div className="border-t border-[var(--border)] bg-[var(--bg)]">
+    <div className="border-t border-[var(--edge-border)] bg-[var(--bg-canvas)]">
       {/* Current calls */}
       {currentCalls.length > 0 && (
-        <div className="border-b border-[var(--border)]">
+        <div className="border-b border-[var(--edge-border)]">
           <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--fg-muted)] uppercase tracking-wider">
             当前执行 ({currentCalls.length})
           </div>
@@ -70,7 +70,7 @@ export function ToolCallPanel() {
       {history.length > 0 && (
         <div>
           <details className="group">
-            <summary className="px-3 py-1.5 text-[10px] font-semibold text-[var(--fg-muted)] uppercase tracking-wider cursor-pointer hover:bg-[var(--bg-hover)] transition-colors list-none">
+            <summary className="px-3 py-1.5 text-[10px] font-semibold text-[var(--fg-muted)] uppercase tracking-wider cursor-pointer hover:bg-[var(--bg-overlay)] transition-colors list-none">
               <span className="group-open:rotate-90 inline-block mr-1 transition-transform">▶</span>
               历史 ({history.length})
             </summary>

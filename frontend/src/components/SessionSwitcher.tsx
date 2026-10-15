@@ -42,19 +42,19 @@ export function SessionSwitcher({ currentSessionId, onSwitchSession, sessions, l
     <div className="relative">
       <button
         onClick={() => setShowDropdown(!showDropdown)}
-        className="px-3 py-1 rounded bg-[var(--bg-hover)] hover:bg-[var(--border)] text-sm transition-colors flex items-center gap-1"
+        className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm transition-colors flex items-center gap-1"
         title="切换会话"
       >
         <span className="max-w-[120px] truncate">{displayLabel}</span>
         <span className="text-[10px]">{showDropdown ? "▲" : "▼"}</span>
       </button>
       {showDropdown && (
-        <div className="absolute top-full left-0 mt-1 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg shadow-lg overflow-hidden z-50 min-w-[200px]">
+        <div className="absolute top-full left-0 mt-1 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-lg shadow-lg overflow-hidden z-50 min-w-[200px]">
           {sessions.map((s) => (
             <div
               key={s.session_id}
-              className={`px-3 py-2 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors ${
-                s.session_id === currentSessionId ? "bg-[var(--bg-hover)]" : ""
+              className={`px-3 py-2 cursor-pointer hover:bg-[var(--bg-overlay)] transition-colors ${
+                s.session_id === currentSessionId ? "bg-[var(--bg-overlay)]" : ""
               }`}
               onClick={() => handleSelect(s.session_id)}
             >
