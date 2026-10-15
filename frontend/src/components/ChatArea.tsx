@@ -40,8 +40,13 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [hasToolCalls, setHasToolCalls] = useState(false);
   const [oocMode, setOocMode] = useState(false);
+  const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
 
   const { data: groupedData } = useTurnGroups(messages);
+
+  useTauriEvent<{ character_id: string }>('speaker-change', (event) => {
+    setActiveSpeaker(event.character_id);
+  });
 
   useTauriEvent<ToolCallEvent>('tool-call', () => {
     setHasToolCalls(true);
@@ -191,6 +196,7 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
             groupIndex={i}
             messages={groupData.messages}
             characters={characters}
+            activeSpeaker={activeSpeaker}
             onRegenerate={onRegenerate}
             onEdit={onEdit}
             onDelete={onDelete}

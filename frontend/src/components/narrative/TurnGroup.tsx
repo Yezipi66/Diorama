@@ -1,5 +1,6 @@
 import type { Message } from "../../types/Message";
 import { MessageBubble } from "../MessageBubble";
+import { DirectorBar } from "./DirectorBar";
 
 interface Character {
   id: string;
@@ -16,6 +17,7 @@ interface TurnGroupProps {
   groupIndex: number;
   messages: Message[];
   characters: Character[];
+  activeSpeaker?: string | null;
   onRegenerate?: (turnId: string) => void;
   onEdit?: (turnId: string, newText: string) => void;
   onDelete?: (turnId: string) => void;
@@ -27,6 +29,7 @@ export function TurnGroup({
   groupIndex,
   messages,
   characters,
+  activeSpeaker,
   onRegenerate,
   onEdit,
   onDelete,
@@ -45,6 +48,9 @@ export function TurnGroup({
         <span className="text-[var(--fg-subtle)] [font-variant-numeric:tabular-nums]">{roundLabel}</span>
         <span>未命名篇章</span>
       </div>
+
+      {/* Director bar */}
+      <DirectorBar messages={messages} characters={characters} activeSpeaker={activeSpeaker} />
 
       {/* messages */}
       <div>
