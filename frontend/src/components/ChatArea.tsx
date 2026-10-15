@@ -5,6 +5,8 @@ import type { ToolCallEvent } from "../types/TauriEvents";
 import type { Message } from "../types/Message";
 import { useTurnGroups } from "./narrative/useTurnGroups";
 import { TurnGroup } from "./narrative/TurnGroup";
+import { useNarrativePerspective } from "./narrative/useNarrativePerspective";
+import { useVisibilityMap } from "./narrative/useVisibilityMap";
 
 interface Character {
   id: string;
@@ -43,6 +45,8 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
   const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
 
   const { data: groupedData } = useTurnGroups(messages);
+  const perspective = useNarrativePerspective();
+  const { map: visibilityMap } = useVisibilityMap(messages);
 
   useTauriEvent<{ character_id: string }>('speaker-change', (event) => {
     setActiveSpeaker(event.character_id);
@@ -197,6 +201,9 @@ export function ChatArea({ messages, input, onInputChange, onSend, characters, n
             messages={groupData.messages}
             characters={characters}
             activeSpeaker={activeSpeaker}
+            selectedCharacterId={perspective.selected}
+            visibilityMap={visibilityMap}
+            onPerspectiveToggle={perspective.toggle}
             onRegenerate={onRegenerate}
             onEdit={onEdit}
             onDelete={onDelete}

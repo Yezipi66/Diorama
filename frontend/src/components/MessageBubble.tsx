@@ -19,6 +19,8 @@ interface Character {
 export interface MessageBubbleProps {
   message: Message;
   characters: Character[];
+  selectedCharacterId?: string | null;
+  onPerspectiveToggle?: (characterId: string) => void;
   onRegenerate?: (turnId: string) => void;
   onEdit?: (turnId: string, newText: string) => void;
   onDelete?: (turnId: string) => void;
@@ -83,7 +85,7 @@ function colorForName(name: string): string {
 }
 
 // ── Component ──
-export function MessageBubble({ message, characters, onRegenerate, onEdit, onDelete }: MessageBubbleProps) {
+export function MessageBubble({ message, characters, selectedCharacterId, onPerspectiveToggle, onRegenerate, onEdit, onDelete }: MessageBubbleProps) {
   const { attributions, loading, error } = useRetrievalAttribution(message.turn_id);
   const [showActions, setShowActions] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -218,12 +220,28 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
         <div className="flex flex-col gap-1 min-w-0 flex-1">
           {/* Nameplate */}
           {!isUser && message.characterName && (
-            <span
-              className="text-xs font-medium select-none"
-              style={{ color: nameColor }}
-            >
-              {message.characterName}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                className="text-xs font-medium select-none"
+                style={{ color: nameColor }}
+              >
+                {message.characterName}
+              </span>
+              {(() => {
+                const char = characters.find(c => c.name === message.characterName);
+                if (!char || !onPerspectiveToggle) return null;
+                const isSelected = selectedCharacterId === char.id;
+                return (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); onPerspectiveToggle(char.id); }}
+                    className="text-[9px] text-[var(--fg-faint)] hover:text-[var(--fg-muted)] border border-[var(--edge-border)] hover:border-[var(--edge-strong)] rounded px-1.5 py-0.5 transition-colors"
+                    title="以此视角查看"
+                  >
+                    {isSelected ? "退出视角" : "以此视角查看"}
+                  </button>
+                );
+              })()}
+            </div>
           )}
 
           {/* Bubble */}

@@ -1,6 +1,7 @@
 import type { Message } from "../../types/Message";
 import { MessageBubble } from "../MessageBubble";
 import { DirectorBar } from "./DirectorBar";
+import type { VisibilityMap } from "./useVisibilityMap";
 
 interface Character {
   id: string;
@@ -18,6 +19,9 @@ interface TurnGroupProps {
   messages: Message[];
   characters: Character[];
   activeSpeaker?: string | null;
+  selectedCharacterId?: string | null;
+  visibilityMap?: VisibilityMap;
+  onPerspectiveToggle?: (characterId: string) => void;
   onRegenerate?: (turnId: string) => void;
   onEdit?: (turnId: string, newText: string) => void;
   onDelete?: (turnId: string) => void;
@@ -30,6 +34,9 @@ export function TurnGroup({
   messages,
   characters,
   activeSpeaker,
+  selectedCharacterId,
+  visibilityMap,
+  onPerspectiveToggle,
   onRegenerate,
   onEdit,
   onDelete,
@@ -54,17 +61,32 @@ export function TurnGroup({
 
       {/* messages */}
       <div>
-        {messages.map((m) => (
-          <div key={m.id} className="mb-4 last:mb-0">
-            <MessageBubble
-              message={m}
-              characters={characters}
-              onRegenerate={onRegenerate}
-              onEdit={onEdit}
-              onDelete={onDelete}
-            />
-          </div>
-        ))}
+        {messages.map((m) => {
+          let dimmed = false;
+          if (selectedCharacterId && visibilityMap && m.turn_id) {
+            const charVis = visibilityMap.get(m.turn_id);
+            if (charVis) {
+              const verdict = charVis.get(selectedCharacterId);
+              if (verdict === "filtered") {
+                dimmed = true;
+              }
+            }
+          }
+
+          return (
+            <div key={m.id} className={`mb-4 last:mb-0 ${dimmed ? "opacity-28" : ""}`}>
+              <MessageBubble
+                message={m}
+                characters={characters}
+                selectedCharacterId={selectedCharacterId}
+                onPerspectiveToggle={onPerspectiveToggle}
+                onRegenerate={onRegenerate}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
+            </div>
+          );
+        })}
       </div>
     </section>
   );
