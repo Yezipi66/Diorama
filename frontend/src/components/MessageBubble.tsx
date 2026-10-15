@@ -126,9 +126,16 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
     typewriterEnabled
   );
 
-  // ── Click handler to skip typewriter ──
+  // ── Click / key handler to skip typewriter ──
   const handleClick = () => {
     if (!typewriterDone) {
+      skipTypewriter();
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!typewriterDone) {
+      e.preventDefault();
       skipTypewriter();
     }
   };
@@ -222,6 +229,8 @@ export function MessageBubble({ message, characters, onRegenerate, onEdit, onDel
           {/* Bubble */}
           <div
             onClick={handleClick}
+            onKeyDown={handleKeyDown}
+            tabIndex={!typewriterDone ? 0 : undefined}
             className={`rounded-lg px-3 py-2 ${
               isUser
                 ? "bg-[var(--bg-overlay)]"
