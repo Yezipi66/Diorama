@@ -24,8 +24,6 @@ pub enum ColdStartFacts {
     OnFirstRelationshipMemory {
         formed: bool,
     },
-    OnLeaveInitialStateUnknown,
-    CustomUnsupported,
     /// debt-2 phase 1: this binding's cold start is **not in force**, and the
     /// persisted lifecycle is the fact — not a threshold a reader could
     /// recompute.
@@ -293,8 +291,6 @@ impl CharacterBinding {
             LifecycleMode::OnFirstRelationshipMemory => ColdStartFacts::OnFirstRelationshipMemory {
                 formed: self.relationship_memory_formed.unwrap_or(false),
             },
-            LifecycleMode::OnLeaveInitialState => ColdStartFacts::OnLeaveInitialStateUnknown,
-            LifecycleMode::Custom => ColdStartFacts::CustomUnsupported,
         }
     }
 }

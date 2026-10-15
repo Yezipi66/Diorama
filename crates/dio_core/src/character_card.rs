@@ -222,11 +222,11 @@ pub struct ColdStart {
 /// How/when cold start retires. Parsed but never evaluated in B2 (evaluation is
 /// B3 / Runtime / Composer).
 ///
-/// `#[non_exhaustive]` + a structured `Custom` variant keeps future strategies
-/// open without weakening the type into a bare string.
+/// `#[non_exhaustive]` keeps future strategies open without weakening the type
+/// into a bare string.
 ///
-/// Only `PartialEq` is derived: `Custom.params` may hold a `serde_json::Value`,
-/// which is `PartialEq` but not `Eq`.
+/// Only `PartialEq` is derived: downstream variants may hold values that are
+/// `PartialEq` but not `Eq`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ExpiryPolicy {
@@ -234,17 +234,8 @@ pub enum ExpiryPolicy {
     AfterTurns(u32),
     /// Retire once the first relationship memory is formed.
     OnFirstRelationshipMemory,
-    /// Retire once relationship state leaves the initial/unknown state.
-    OnLeaveInitialState,
     /// Retire only by explicit runtime/authoring action.
     Manual,
-    /// Structured escape hatch for future strategies: a named kind plus optional
-    /// free-form parameters. B2 parses only; it never interprets `params`.
-    Custom {
-        kind: String,
-        #[serde(default)]
-        params: Option<serde_json::Value>,
-    },
 }
 
 impl ExpiryPolicy {
@@ -252,9 +243,7 @@ impl ExpiryPolicy {
         match self {
             ExpiryPolicy::AfterTurns(n) => format!("AfterTurns({n})"),
             ExpiryPolicy::OnFirstRelationshipMemory => "OnFirstRelationshipMemory".to_string(),
-            ExpiryPolicy::OnLeaveInitialState => "OnLeaveInitialState".to_string(),
             ExpiryPolicy::Manual => "Manual".to_string(),
-            ExpiryPolicy::Custom { kind, .. } => format!("Custom({kind})"),
         }
     }
 }

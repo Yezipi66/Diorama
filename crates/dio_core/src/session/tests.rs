@@ -314,7 +314,7 @@ fn manual_facts_report_state() {
 }
 
 #[test]
-fn unsupported_producers_report_unknown_never_false() {
+fn on_first_relationship_memory_reports_formed_false_initially() {
     let mut ids = SequentialIds::new();
     let mut k = SessionKernel::new("a", &mut ids);
     bind(
@@ -322,17 +322,11 @@ fn unsupported_producers_report_unknown_never_false() {
         "char_00000107",
         LifecycleMode::OnFirstRelationshipMemory,
     );
-    bind(&mut k, "char_00000109", LifecycleMode::OnLeaveInitialState);
-    bind(&mut k, "char_00000108", LifecycleMode::Custom);
     let mem = k.cold_start_facts(&cid("char_00000107")).unwrap();
-    let leave = k.cold_start_facts(&cid("char_00000109")).unwrap();
-    let custom = k.cold_start_facts(&cid("char_00000108")).unwrap();
     assert_eq!(
         mem,
         ColdStartFacts::OnFirstRelationshipMemory { formed: false }
     );
-    assert_eq!(leave, ColdStartFacts::OnLeaveInitialStateUnknown);
-    assert_eq!(custom, ColdStartFacts::CustomUnsupported);
 }
 
 // ---- manual operations ------------------------------------------------------

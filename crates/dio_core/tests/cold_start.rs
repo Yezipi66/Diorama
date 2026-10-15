@@ -198,9 +198,8 @@ fn projected_card_omits_cold_start_when_expired() {
 }
 
 #[test]
-fn unresolved_policy_propagates_diagnostic_without_blocking() {
-    // A Custom expiry policy has no evaluator in B4 -> Unresolved -> diagnostic,
-    // cold start skipped, but the rest of the scope still projects and composes.
+fn after_turns_expiry_omits_cold_start_without_diagnostic() {
+    // AfterTurns(1) with elapsed=1 -> Expired -> normal Omit, no diagnostic.
     let card = CharacterCard {
         schema_version: "v0".to_string(),
         character_id: CharacterId::new("char_0000010E"),
@@ -221,23 +220,15 @@ fn unresolved_policy_propagates_diagnostic_without_blocking() {
             initial_scene_hint: None,
             initial_user_assumption: None,
             opening_behavior_guidance: None,
-            expiry_policy: ExpiryPolicy::Custom {
-                kind: "after_scene".to_string(),
-                params: None,
-            },
+            expiry_policy: ExpiryPolicy::AfterTurns(1),
         }),
         adaptive_interface: Default::default(),
         extensions: Default::default(),
     };
 
-    let out = project_character(&card, &ColdStartRuntime::Custom);
+    let out = project_character(&card, &ColdStartRuntime::AfterTurns(1));
     assert!(out.scope.cold_start_projection.is_none());
-    assert_eq!(out.diagnostics.len(), 1);
-    assert_eq!(out.diagnostics[0].subject, DiagnosticSubject::ColdStart);
-    assert_eq!(
-        out.diagnostics[0].reason,
-        UnresolvedReason::UnsupportedPolicy
-    );
+    assert!(out.diagnostics.is_empty());
 
     // The rest of the scope composes fine (conversation continues).
     let ri = assemble(EMPTY, out.scope);

@@ -14,7 +14,7 @@
 //! | `zh_su_wan` | full card, cold start on, `ExternalMemory` ownership |
 //! | `zh_lu_chi` | cold start **off** yet still carrying a required expiry |
 //! | `zh_user_persona` | the user as a card — no cold start at all |
-//! | `zh_narrator` | `ExpiryPolicy::Custom` escape hatch on real data |
+//! | `zh_narrator` | `ExpiryPolicy::Manual` on real data |
 //! | `en_marlow` | same schema, English content, no code path differs |
 
 use dio_core::character_card::{ExpiryPolicy, StateOwnership};
@@ -132,17 +132,10 @@ fn the_user_card_has_no_cold_start_and_no_adaptive_state() {
 }
 
 #[test]
-fn narrator_uses_the_custom_expiry_escape_hatch_without_interpreting_it() {
+fn narrator_uses_manual_expiry_policy_on_real_data() {
     let card = parse(NARRATOR);
     let cs = card.cold_start.expect("section present");
-    match &cs.expiry_policy {
-        ExpiryPolicy::Custom { kind, params } => {
-            assert_eq!(kind.as_str(), "on_scene_change");
-            // Parsed, never interpreted: absent params stay absent.
-            assert!(params.is_none());
-        }
-        other => panic!("expected Custom, got {other:?}"),
-    }
+    assert_eq!(cs.expiry_policy, ExpiryPolicy::Manual);
     assert_eq!(
         card.adaptive_interface.state_ownership,
         StateOwnership::ExternalSystem

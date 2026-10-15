@@ -55,10 +55,9 @@ use crate::session::{CharacterId, ColdStartFacts, ManualRuntime, SessionKernel, 
 /// Total and deterministic; no arithmetic, no evaluation. The Include / Omit /
 /// Unresolved verdict is B4's, reached inside [`project_character`]. Honesty
 /// rules: an `Unknown` producer maps to `None` and is **never** fabricated into
-/// `Some(true)`/`Some(false)`; `Custom` always maps to
-/// [`ColdStartRuntime::Custom`] (→ `Unresolved(UnsupportedPolicy)`), never faked
-/// into Include/Omit. The `AfterTurns` count is passed through unchanged (B5a's
-/// completed-turn count aligns with B4's `>= n` expiry without adjustment).
+/// `Some(true)`/`Some(false)`. The `AfterTurns` count is passed through
+/// unchanged (B5a's completed-turn count aligns with B4's `>= n` expiry without
+/// adjustment).
 #[must_use]
 pub fn cold_start_runtime(facts: ColdStartFacts) -> ColdStartRuntime {
     match facts {
@@ -69,8 +68,6 @@ pub fn cold_start_runtime(facts: ColdStartFacts) -> ColdStartRuntime {
         ColdStartFacts::OnFirstRelationshipMemory { formed } => {
             ColdStartRuntime::OnFirstRelationshipMemory(Some(formed))
         }
-        ColdStartFacts::OnLeaveInitialStateUnknown => ColdStartRuntime::OnLeaveInitialState(None),
-        ColdStartFacts::CustomUnsupported => ColdStartRuntime::Custom,
         // debt-2 phase 1: a retired binding is reported as retired, and the
         // projection reads that rather than re-deriving the threshold. There is
         // no count to pass through and no mode to pair it with — the decision
@@ -421,18 +418,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn leave_initial_unknown_maps_to_none_never_some() {
-        let got = cold_start_runtime(ColdStartFacts::OnLeaveInitialStateUnknown);
-        assert_eq!(got, ColdStartRuntime::OnLeaveInitialState(None));
-    }
-
-    #[test]
-    fn custom_maps_to_custom_never_faked() {
-        let got = cold_start_runtime(ColdStartFacts::CustomUnsupported);
-        assert_eq!(got, ColdStartRuntime::Custom);
-    }
-
     /// debt-2 phase 1. The mapping is what stops a retired cold start from
     /// being rebuilt at read time, so it is pinned at the seam: a `Retired` fact
     /// carries no mode and no count, because there is nothing left for an
@@ -445,6 +430,6 @@ mod tests {
         // retired binding, and none of them would omit it.
         assert_ne!(got, ColdStartRuntime::AfterTurns(0));
         assert_ne!(got, ColdStartRuntime::Manual(ManualState::Active));
-        assert_ne!(got, ColdStartRuntime::Custom);
+        assert_ne!(got, ColdStartRuntime::Retired);
     }
 }
