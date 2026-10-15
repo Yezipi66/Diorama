@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { JobQueuePanel } from "./JobQueuePanel";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn, type Event, type EventCallback } from "@tauri-apps/api/event";
 import type { BgJobOutcomeDto } from "../types/TauriEvents";
 
 // Mock Tauri invoke
@@ -9,7 +10,14 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
+// Mock the Tauri event API — the panel is event-driven via bg-job-outcome.
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(),
+}));
+
 const mockedInvoke = vi.mocked(invoke);
+const mockedListen = vi.mocked(listen);
+const unlistenMock: UnlistenFn = () => {};
 
 const defaultStats = {
   pending: 0,
@@ -30,6 +38,7 @@ const defaultJob: BgJobOutcomeDto = {
 describe("JobQueuePanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedListen.mockResolvedValue(unlistenMock);
 
     // Default: no stats, no jobs
     mockedInvoke.mockImplementation((cmd: string) => {
@@ -201,76 +210,92 @@ describe("JobQueuePanel", () => {
     expect(screen.getByText(/Error:/)).toBeDefined();
   });
 
-  it("refreshes job list on polling interval", async () => {
-    vi.useFakeTimers();
-    try {
-      mockedInvoke.mockImplementation((cmd: string) => {
-        if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
-        if (cmd === "get_recent_outcomes") {
-          return Promise.resolve([
-            { ...defaultJob, job_id: "job-new", kind: "new_job", status: "done" },
-          ]);
-        }
-        return Promise.resolve([]);
-      });
+  it("refreshes job list on a bg-job-outcome event", async () => {
+    // Capture the event callback the hook hands to `listen`. Real timers are
+    // fine here — the hook no longer owns a debounce timer for the panel.
+    const listeners: EventCallback<BgJobOutcomeDto>[] = [];
+    mockedListen.mockImplementation((_event, callback) => {
+      listeners.push(callback as EventCallback<BgJobOutcomeDto>);
+      return Promise.resolve(unlistenMock);
+    });
 
-      render(<JobQueuePanel />);
-      // Advance 500ms to trigger the polling timeout
-      await vi.advanceTimersByTimeAsync(500);
-      // Flush microtasks so React re-renders
-      await vi.advanceTimersByTimeAsync(0);
+    let outcomesCalls = 0;
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
+      if (cmd === "get_recent_outcomes") {
+        outcomesCalls++;
+        return Promise.resolve(
+          outcomesCalls === 1
+            ? []
+            : [{ ...defaultJob, job_id: "job-new", kind: "new_job", status: "done" }],
+        );
+      }
+      return Promise.resolve([]);
+    });
 
-      expect(screen.getByText("new_job")).toBeDefined();
-    } finally {
-      vi.useRealTimers();
-    }
+    render(<JobQueuePanel />);
+
+    // Mount refresh finds an empty queue.
+    await screen.findByText("暂无后台任务");
+    await vi.waitFor(() => expect(listeners.length).toBeGreaterThan(0));
+
+    // A bg-job-outcome event is the trigger now, not a 500ms timer.
+    listeners[0]!({
+      event: "bg-job-outcome",
+      id: 1,
+      payload: { ...defaultJob, job_id: "job-new", kind: "new_job", status: "done" },
+    } as Event<BgJobOutcomeDto>);
+
+    await screen.findByText("new_job");
+    expect(listeners.length).toBe(1);
   });
 
-  it("updates existing job on polling refresh", async () => {
-    vi.useFakeTimers();
-    try {
-      let outcomesCallCount = 0;
-      mockedInvoke.mockImplementation((cmd: string) => {
-        if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
-        if (cmd === "get_recent_outcomes") {
-          outcomesCallCount++;
-          if (outcomesCallCount === 1) {
-            return Promise.resolve([
-              { ...defaultJob, job_id: "job-001", kind: "write_trouble", status: "trouble", retry_count: 1, error_redacted: "error1" },
-            ]);
-          }
+  it("updates existing job after a bg-job-outcome event", async () => {
+    const listeners: EventCallback<BgJobOutcomeDto>[] = [];
+    mockedListen.mockImplementation((_event, callback) => {
+      listeners.push(callback as EventCallback<BgJobOutcomeDto>);
+      return Promise.resolve(unlistenMock);
+    });
+    const fireOutcome = () =>
+      listeners[0]!({
+        event: "bg-job-outcome",
+        id: 1,
+        payload: { ...defaultJob, job_id: "job-001", kind: "write_done", status: "done", retry_count: 1 },
+      } as Event<BgJobOutcomeDto>);
+
+    let outcomesCallCount = 0;
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_queue_stats") return Promise.resolve(defaultStats);
+      if (cmd === "get_recent_outcomes") {
+        outcomesCallCount++;
+        if (outcomesCallCount === 1) {
           return Promise.resolve([
-            { ...defaultJob, job_id: "job-001", kind: "write_trouble", status: "trouble", retry_count: 2, error_redacted: "error2" },
+            { ...defaultJob, job_id: "job-001", kind: "write_trouble", status: "trouble", retry_count: 1, error_redacted: "error1" },
           ]);
         }
-        if (cmd === "retry_job") return Promise.resolve(undefined);
-        return Promise.resolve([]);
-      });
+        return Promise.resolve([
+          { ...defaultJob, job_id: "job-001", kind: "write_trouble", status: "trouble", retry_count: 2, error_redacted: "error2" },
+        ]);
+      }
+      if (cmd === "retry_job") return Promise.resolve(undefined);
+      return Promise.resolve([]);
+    });
 
-      render(<JobQueuePanel />);
-      // Advance 500ms for initial poll
-      await vi.advanceTimersByTimeAsync(500);
-      await vi.advanceTimersByTimeAsync(0);
+    render(<JobQueuePanel />);
+    await screen.findByText("write_trouble");
+    await vi.waitFor(() => expect(listeners.length).toBeGreaterThan(0));
 
-      expect(screen.getByText("write_trouble")).toBeDefined();
+    // Expand to see retry count
+    const expandBtn = screen.getByText("▶");
+    fireEvent.click(expandBtn);
+    expect(screen.getByText("1")).toBeDefined();
 
-      // Expand to see retry count
-      const expandBtn = screen.getByText("▶");
-      fireEvent.click(expandBtn);
-      expect(screen.getByText("1")).toBeDefined();
+    // Click retry → handleRetry calls invoke('retry_job') then refreshes.
+    const retryBtn = screen.getByText("↻ 重试");
+    fireEvent.click(retryBtn);
+    fireOutcome();
 
-      // Click retry → handleRetry calls invoke('retry_job') then refresh()
-      const retryBtn = screen.getByText("↻ 重试");
-      fireEvent.click(retryBtn);
-
-      // Advance 500ms for the refresh timer set by handleRetry
-      await vi.advanceTimersByTimeAsync(500);
-      await vi.advanceTimersByTimeAsync(0);
-
-      // Retry count should update to 2
-      expect(screen.getByText("2")).toBeDefined();
-    } finally {
-      vi.useRealTimers();
-    }
+    // Retry count should update to 2 (event-driven refresh, no 500ms wait).
+    await vi.waitFor(() => expect(screen.getByText("2")).toBeDefined());
   });
 });

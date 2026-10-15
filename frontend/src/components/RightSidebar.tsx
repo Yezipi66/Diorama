@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useEventDrivenRefresh } from "../hooks/useEventDrivenRefresh";
 
 /** ⭐ Bilingual-ready: every user-visible string in this rail is inline Chinese
  *  so a future i18n layer can be introduced by moving them into a lookup table.
@@ -100,8 +101,6 @@ const KIND_LABEL: Record<ActionKind, string> = {
   map_pending: "新地点",
 };
 
-const POLL_MS = 2000;
-
 /** `age_ms` renders as the mockup does — "刚才 / 5 分钟前" — coarse because a
  *  to-the-second age on an item nobody has looked at for an hour is noise. */
 function ageLabel(age_ms: number): string {
@@ -142,11 +141,11 @@ function ActionInboxBlock() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  useEventDrivenRefresh({
+    event: "bg-job-outcome",
+    idleMs: 15_000,
+    onRefresh: load,
+  });
 
   const resolve = async (item: ActionItem, def: ActionDef) => {
     setBusyId(`${item.id}:${def.id}`);
@@ -231,11 +230,11 @@ function HeartbeatBlock() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  useEventDrivenRefresh({
+    event: "bg-job-outcome",
+    idleMs: 10_000,
+    onRefresh: load,
+  });
 
   const lanes = hb?.lanes ?? [];
   const anomalies = hb?.total_anomalies ?? 0;
@@ -279,9 +278,9 @@ function HeartbeatBlock() {
 /**
  * ⭐ Bilingual-ready: the rail is the machine's confession booth and nothing
  * else. The inbox answers "what needs me"; the heartbeat answers "is the
- * machine healthy". Both are polled rather than pushed because neither is a
- * message — they are readings, and a 2s cadence is cheap next to a turn.
- */
+ * machine healthy". Both are readings rather than messages, so they refresh on
+ * `bg-job-outcome` (the backend announcing queue work) with a lazy idle
+ * fallback as insurance — no tight polling cadence anymore. */
 export function RightSidebar() {
   return (
     <aside className="bg-[var(--bg-rail)] border-l border-[var(--edge-hairline)] flex flex-col overflow-hidden">

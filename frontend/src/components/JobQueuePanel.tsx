@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useEventDrivenRefresh } from '../hooks/useEventDrivenRefresh';
 import type { BgJobOutcomeDto } from '../types/TauriEvents';
 
 const HISTORY_LIMIT = 20;
@@ -83,29 +84,36 @@ export function JobQueuePanel() {
     const [stats, setStats] = useState<QueueStatsSnapshot | null>(null);
     const [jobs, setJobs] = useState<BgJobOutcomeDto[]>([]);
 
-    // Poll queue state every 500ms (no event stream — honest polling)
-    const refreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    const refresh = useCallback(() => {
-        if (refreshTimeoutRef.current) clearTimeout(refreshTimeoutRef.current);
-        refreshTimeoutRef.current = setTimeout(async () => {
-            try {
-                const s = await invoke<QueueStatsSnapshot>('get_queue_stats');
-                setStats(s);
-            } catch {
-                // No active chat session yet — keep previous stats
-            }
-            try {
-                const outcomes = await invoke<BgJobOutcomeDto[]>('get_recent_outcomes', { limit: HISTORY_LIMIT });
-                setJobs(outcomes.slice(0, HISTORY_LIMIT));
-            } catch {
-                // No queue file yet — keep previous jobs
-            }
-        }, 500);
+    // Event-driven: the queue panel is exactly what `bg-job-outcome` talks
+    // about, so a finished (or retrying) job refreshes it now; the idle timer is
+    // insurance against a dropped event, not the primary path (was: 500ms poll).
+    const inFlightRef = useRef(false);
+    const refresh = useCallback(async () => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      try {
+        try {
+          const s = await invoke<QueueStatsSnapshot>('get_queue_stats');
+          setStats(s);
+        } catch {
+          // No active chat session yet — keep previous stats
+        }
+        try {
+          const outcomes = await invoke<BgJobOutcomeDto[]>('get_recent_outcomes', { limit: HISTORY_LIMIT });
+          setJobs(outcomes.slice(0, HISTORY_LIMIT));
+        } catch {
+          // No queue file yet — keep previous jobs
+        }
+      } finally {
+        inFlightRef.current = false;
+      }
     }, []);
 
-    useEffect(() => {
-        refresh();
-    }, [refresh]);
+    useEventDrivenRefresh({
+      event: "bg-job-outcome",
+      idleMs: 10_000,
+      onRefresh: refresh,
+    });
 
     const handleRetry = useCallback(async (jobId: string) => {
         try {
