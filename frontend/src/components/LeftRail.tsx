@@ -106,7 +106,7 @@ export function LeftRail({
       {/* ── 场景树（空间真值） ── */}
       <div className="px-3 pt-3 pb-1 flex items-center justify-between">
         <span className="text-[10px] font-semibold uppercase tracking-[.09em] text-[var(--fg-faint)]">
-          场景 <b className="text-[var(--fg-subtle)] font-semibold">{tree.length} 层</b>
+          场景
         </span>
       </div>
       <div className="px-3 pb-2 text-xs">
