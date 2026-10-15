@@ -131,7 +131,7 @@ export function LeftRail({
                   {i < tree.length - 1 ? (
                     <button
                       onClick={() => setTreeOpen((p) => ({ ...p, [i]: !open }))}
-                      className="w-3 text-[9px] text-[var(--fg-faint)] shrink-0"
+                      className="w-3 text-[9px] text-[var(--fg-faint)] shrink-0 cursor-pointer hover:text-[var(--fg-muted)] transition-colors"
                       aria-label={open ? "折叠" : "展开"}
                     >
                       {open ? "▾" : "▸"}
@@ -230,7 +230,7 @@ export function LeftRail({
         </span>
         <button
           onClick={onOpenCharacters}
-          className="text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
+          className="text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors cursor-pointer"
         >
           管理
         </button>

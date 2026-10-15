@@ -42,7 +42,7 @@ export function SessionSwitcher({ currentSessionId, onSwitchSession, sessions, l
     <div className="relative">
       <button
         onClick={() => setShowDropdown(!showDropdown)}
-        className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-sm transition-colors flex items-center gap-1"
+        className="px-3 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-strong)] text-sm transition-colors flex items-center gap-1 cursor-pointer"
         title="切换会话"
       >
         <span className="max-w-[120px] truncate">{displayLabel}</span>

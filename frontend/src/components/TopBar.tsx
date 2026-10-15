@@ -21,7 +21,7 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
         )}
         <button
           onClick={onOpenCharacters}
-          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors shrink-0"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-strong)] text-xs transition-colors shrink-0 cursor-pointer"
         >
           角色
         </button>
@@ -32,26 +32,26 @@ export function TopBar({ sessionName, onNewStory, onOpenSettings, onOpenWorld, o
         <SessionSwitcher currentSessionId={sessionName} onSwitchSession={onSwitchSession} sessions={sessions} loading={sessionsLoading} />
         <button
           onClick={onNewStory}
-          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-strong)] text-xs transition-colors cursor-pointer"
         >
           + 故事
         </button>
         <button
           onClick={onOpenWorld}
-          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-strong)] text-xs transition-colors cursor-pointer"
         >
           世界
         </button>
         <button
           onClick={onOpenSettings}
-          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs transition-colors"
+          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-strong)] text-xs transition-colors cursor-pointer"
         >
           设置
         </button>
         {chatStarted && (
           <button
             onClick={onStop}
-            className="px-2 py-0.5 rounded bg-[var(--error)]/20 hover:bg-[var(--error)]/30 text-[var(--error)] text-xs transition-colors"
+            className="px-2 py-0.5 rounded bg-[var(--error)]/20 hover:bg-[var(--error)]/30 text-[var(--error)] text-xs transition-colors cursor-pointer"
           >
             ■ 停止
           </button>
