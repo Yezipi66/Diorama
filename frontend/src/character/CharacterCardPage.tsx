@@ -24,6 +24,13 @@ export interface CharacterRuntime {
   location?: string;
 }
 
+/** Cold start status returned by the get_cold_start_status command. */
+interface ColdStartStatus {
+  is_active: boolean;
+  rounds_remaining: number | null;
+  policy: string;
+}
+
 
 /**
  * ⭐ The character card page.
@@ -117,6 +124,13 @@ export function CharacterCardPage({
   const [addingToSession, setAddingToSession] = useState(false);
   const [addToSessionError, setAddToSessionError] = useState<string | null>(null);
 
+  // ⭐ Cold start status and retire state. The status is fetched once per
+  // character and after a retire action. The retire button only shows when
+  // the cold start is still active.
+  const [coldStartStatus, setColdStartStatus] = useState<ColdStartStatus | null>(null);
+  const [retiringColdStart, setRetiringColdStart] = useState(false);
+  const [retireError, setRetireError] = useState<string | null>(null);
+
   const handleAddToSession = async () => {
     setAddingToSession(true);
     setAddToSessionError(null);
@@ -130,6 +144,31 @@ export function CharacterCardPage({
       setAddToSessionError(e?.toString() || "添加角色失败");
     } finally {
       setAddingToSession(false);
+    }
+  };
+
+  const loadColdStartStatus = useCallback(async () => {
+    try {
+      const status = await invoke<ColdStartStatus>("get_cold_start_status", {
+        cardsDir,
+        characterId,
+      });
+      setColdStartStatus(status);
+    } catch {
+      // Non-fatal: the status section will just not show.
+    }
+  }, [characterId, cardsDir]);
+
+  const handleRetireColdStart = async () => {
+    setRetiringColdStart(true);
+    setRetireError(null);
+    try {
+      await invoke("retire_cold_start", { characterId });
+      await loadColdStartStatus();
+    } catch (e: any) {
+      setRetireError(e?.toString() || "退役失败");
+    } finally {
+      setRetiringColdStart(false);
     }
   };
 
@@ -215,6 +254,8 @@ export function CharacterCardPage({
   }, [characterId, cardsDir]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => { void loadColdStartStatus(); }, [loadColdStartStatus]);
 
   useEffect(() => {
     setPortraitError(null);
@@ -494,20 +535,55 @@ export function CharacterCardPage({
                   )}
 
                   {activeTab === "status" && (
-                    <div className="cc-section">
-                      <SectionTitle>状态修改</SectionTitle>
-                      <p className="text-xs text-[var(--fg-muted)] mb-2">
-                        手动修改角色位置和健康状态。如果有 StateLlm 后台任务正在运行，修改会被拒绝。
-                      </p>
-                      <CharacterStatusEditor
-                        characterId={characterId}
-                        initialHealth={runtime?.health}
-                        initialLocation={runtime?.location}
-                        onUpdated={() => {
-                          load();
-                          onRuntimeUpdated?.();
-                        }}
-                      />
+                    <div className="space-y-4">
+                      <div className="cc-section">
+                        <SectionTitle>状态修改</SectionTitle>
+                        <p className="text-xs text-[var(--fg-muted)] mb-2">
+                          手动修改角色位置和健康状态。如果有 StateLlm 后台任务正在运行，修改会被拒绝。
+                        </p>
+                        <CharacterStatusEditor
+                          characterId={characterId}
+                          initialHealth={runtime?.health}
+                          initialLocation={runtime?.location}
+                          onUpdated={() => {
+                            load();
+                            onRuntimeUpdated?.();
+                          }}
+                        />
+                      </div>
+
+                      {coldStartStatus && coldStartStatus.policy !== "None" && (
+                        <div className="cc-section">
+                          <SectionTitle>冷启动</SectionTitle>
+                          <div className="flex items-center justify-between text-xs mb-2">
+                            <span className="text-[var(--fg-muted)]">
+                              策略：{coldStartStatus.policy}
+                            </span>
+                            <span className={coldStartStatus.is_active ? "text-[var(--fg)]" : "text-[var(--inactive)]"}>
+                              {coldStartStatus.is_active ? "生效中" : "已退役"}
+                            </span>
+                          </div>
+                          {coldStartStatus.is_active && (
+                            <div className="space-y-2">
+                              {coldStartStatus.rounds_remaining !== null && (
+                                <p className="text-xs text-[var(--fg-muted)]">
+                                  剩余轮次：{coldStartStatus.rounds_remaining}
+                                </p>
+                              )}
+                              <button
+                                onClick={handleRetireColdStart}
+                                disabled={retiringColdStart}
+                                className="px-3 py-1 text-xs rounded bg-[var(--error)] text-[var(--fg)] hover:opacity-85 transition-opacity disabled:opacity-50"
+                              >
+                                {retiringColdStart ? "退役中…" : "退役冷启动"}
+                              </button>
+                              {retireError && (
+                                <p className="text-xs text-[var(--error)]">{retireError}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
