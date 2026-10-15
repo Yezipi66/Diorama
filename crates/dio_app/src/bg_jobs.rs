@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use dio_bg_queue::queue::Job;
 use dio_bg_queue::{JobKind, JobStatus, Queue, QueueConfig};
@@ -51,7 +51,13 @@ use crate::extract::{extract_if_due, Extracted};
 use crate::state_llm::{StateChange, StateLlm};
 
 /// What a finished background job reports back to the chat loop.
-#[derive(Debug)]
+///
+/// `Clone` because the outcome is also *read*: the stdout announce derives its
+/// labels from one and the owning DTO conversion consumes another, so a caller
+/// holding one outcome for the result channel can ask about it without building
+/// a second. `Debug` is unchanged in kind; this adds nothing to what already
+/// crosses a thread boundary.
+#[derive(Debug, Clone)]
 pub enum BgJobOutcome {
     /// A write_llm pass finished. `Declined`/`NotDue` are successes — see the
     /// module docs for why they must not be retried by the queue.
@@ -162,14 +168,27 @@ pub enum BgJobOutcome {
     },
 }
 
-/// Redacted, frontend-safe representation of a [`BgJobOutcome`].
+/// Queue statistics snapshot for the frontend.
+#[derive(Serialize)]
+pub struct QueueStats {
+    pub pending: usize,
+    pub running: usize,
+    pub failed: usize,
+    pub done: usize,
+}
+
+/// The one line a finished job puts on stdout, as `@bg-job {json}`.
 ///
-/// The chat loop forwards these over the Tauri event bridge. The DTO strips
-/// every field the UI has no business seeing: prompts, endpoints, raw memory
-/// contents, and revision identifiers. `error_redacted` carries only a coarse
-/// enum label ("write_trouble", "state_trouble", …) — never the underlying
-/// error string, which may embed a model endpoint or a prompt fragment.
-#[derive(Debug, Serialize)]
+/// The stdout protocol is a *notification* channel, not a second way to read
+/// the queue: every field here is already duplicated by the persists-to-disk
+/// job row that `get_recent_outcomes` reads, so a missed line costs a poll and
+/// nothing else. What the line buys is that the frontend no longer has to
+/// poll to find out that something finished.
+///
+/// The redaction contract is inherited from [`BgJobOutcomeDto`] — same fields,
+/// same coarse `error` label — and this type is what the Tauri side emits, so
+/// the wire shape is identical whether a line arrives or a command returns.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BgJobOutcomeDto {
     /// Persistent queue identity for correlation.
     pub job_id: String,
@@ -185,82 +204,87 @@ pub struct BgJobOutcomeDto {
     pub error_redacted: Option<String>,
 }
 
-/// Queue statistics snapshot for the frontend.
-#[derive(Serialize)]
-pub struct QueueStats {
-    pub pending: usize,
-    pub running: usize,
-    pub failed: usize,
-    pub done: usize,
+/// The outcome's own answers about itself, so a label is named in one place.
+///
+/// A borrowing accessor rather than a second conversion because the stdout
+/// announce and this DTO's owning conversion must agree about every label:
+/// the frontend is allowed to pin one shape and `get_recent_outcomes` already
+/// returns it. Two matches naming "write_trouble" twice is exactly the drift
+/// that leaves an event describing a job the command then contradicts.
+///
+/// The owning [`From`] below is built on these, so adding a variant is one
+/// arm here and not two.
+impl BgJobOutcome {
+    /// The queue identity, whatever variant this is.
+    pub fn job_id(&self) -> &str {
+        match self {
+            Self::WriteDone { job_id, .. }
+            | Self::WriteTrouble { job_id, .. }
+            | Self::StateEvaluated { job_id, .. }
+            | Self::StateTrouble { job_id, .. }
+            | Self::LongTermEvaluated { job_id, .. }
+            | Self::LongTermTrouble { job_id, .. }
+            | Self::RoleWorldSettled { job_id, .. }
+            | Self::RoleWorldTrouble { job_id, .. } => job_id,
+        }
+    }
+
+    /// The frontend-facing name of this outcome ("write_done", "state_trouble").
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::WriteDone { .. } => "write_done",
+            Self::WriteTrouble { .. } => "write_trouble",
+            Self::StateEvaluated { .. } => "state_evaluated",
+            Self::StateTrouble { .. } => "state_trouble",
+            Self::LongTermEvaluated { .. } => "long_term_evaluated",
+            Self::LongTermTrouble { .. } => "long_term_trouble",
+            Self::RoleWorldSettled { .. } => "role_world_settled",
+            Self::RoleWorldTrouble { .. } => "role_world_trouble",
+        }
+    }
+
+    /// Whether the job's work is finished for good.
+    ///
+    /// A *refusal* is a success — a model that declined, a gate that did not
+    /// trip and a watermark already past are all answers, and the queue marks
+    /// those jobs done. Only the `*Trouble` half is work still owed, which the
+    /// queue keeps retrying.
+    pub fn succeeded(&self) -> bool {
+        !matches!(
+            self,
+            Self::WriteTrouble { .. }
+                | Self::StateTrouble { .. }
+                | Self::LongTermTrouble { .. }
+                | Self::RoleWorldTrouble { .. }
+        )
+    }
 }
 
 impl From<BgJobOutcome> for BgJobOutcomeDto {
     fn from(outcome: BgJobOutcome) -> Self {
-        match outcome {
-            BgJobOutcome::WriteDone { job_id, .. } => Self {
-                job_id,
-                kind: "write_done".into(),
-                status: "done".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: None,
+        Self::from_outcome(&outcome)
+    }
+}
+
+impl BgJobOutcomeDto {
+    /// The borrowed form, shared by the owning conversion and the stdout
+    /// announce so neither can label a variant the other does not.
+    pub fn from_outcome(outcome: &BgJobOutcome) -> Self {
+        let done = outcome.succeeded();
+        Self {
+            job_id: outcome.job_id().to_string(),
+            kind: outcome.kind().to_string(),
+            status: if done {
+                "done".to_string()
+            } else {
+                "trouble".to_string()
             },
-            BgJobOutcome::WriteTrouble { job_id, .. } => Self {
-                job_id,
-                kind: "write_trouble".into(),
-                status: "trouble".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: Some("write_trouble".into()),
-            },
-            BgJobOutcome::StateEvaluated { job_id, .. } => Self {
-                job_id,
-                kind: "state_evaluated".into(),
-                status: "done".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: None,
-            },
-            BgJobOutcome::StateTrouble { job_id, .. } => Self {
-                job_id,
-                kind: "state_trouble".into(),
-                status: "trouble".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: Some("state_trouble".into()),
-            },
-            BgJobOutcome::LongTermEvaluated { job_id, .. } => Self {
-                job_id,
-                kind: "long_term_evaluated".into(),
-                status: "done".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: None,
-            },
-            BgJobOutcome::LongTermTrouble { job_id, .. } => Self {
-                job_id,
-                kind: "long_term_trouble".into(),
-                status: "trouble".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: Some("long_term_trouble".into()),
-            },
-            BgJobOutcome::RoleWorldSettled { job_id, .. } => Self {
-                job_id,
-                kind: "role_world_settled".into(),
-                status: "done".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: None,
-            },
-            BgJobOutcome::RoleWorldTrouble { job_id, .. } => Self {
-                job_id,
-                kind: "role_world_trouble".into(),
-                status: "trouble".into(),
-                retry_count: 0,
-                next_retry_at: None,
-                error_redacted: Some("role_world_trouble".into()),
-            },
+            retry_count: 0,
+            next_retry_at: None,
+            // The trouble label is the variant's own name, so a reader can tell
+            // a refused write pass from a failed settlement without the queue
+            // knowing about either.
+            error_redacted: (!done).then(|| outcome.kind().to_string()),
         }
     }
 }
@@ -634,20 +658,82 @@ type Handled = Result<BgJobOutcome, (BgJobOutcome, String)>;
 
 /// Commit a finished job: mark done on success, mark failed (retry path) on
 /// trouble, and forward the outcome to the chat loop either way.
+///
+/// This is also the one place a job's outcome is announced on the stdout
+/// protocol (`@bg-job {json}`), because it is the one place the queue's own
+/// status write happens. Announcing anywhere else — at the call site, or in
+/// the handler that returned the outcome — would either miss the lane that
+/// marks a job failed, or announce a status the queue then did not commit.
+/// `mark_failed`'s return is what distinguishes "retrying" from "retries
+/// exhausted" (`Err` only parks a job when a retry budget existed to spend),
+/// so the announcement reports the path the queue actually took.
+///
+/// Nothing else may be written to stdout: it is the frontend's protocol pipe.
 fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutcome>) {
     match outcome {
         Ok(o) => {
             let _ = queue.mark_done(&job.id);
+            announce(job, &o, false);
             let _ = tx.send(o);
         }
         Err((o, why)) => {
             // Transient trouble → the queue retries (backoff cap 5min is
             // the breaker). max_retries=None on our submissions means this
             // never parks.
-            let _ = queue.mark_failed(&job.id, &why);
+            let parked = !queue.mark_failed(&job.id, &why).unwrap_or(false);
+            // Either way the queue recorded one more attempt, so the count the
+            // frontend sees is the attempt that just failed, not the one
+            // before it.
+            announce(job, &o, parked);
             let _ = tx.send(o);
         }
     }
+}
+
+/// Write one `@bg-job {json}` line to stdout for the Tauri reader to emit.
+///
+/// Best-effort by construction: stdout is already the protocol pipe for
+/// `@turn`/`@tools`/`@speaker`, so a write failure here is the same failure
+/// those already accept. The job's outcome is durable on disk either way.
+fn announce(job: &Job, outcome: &BgJobOutcome, parked: bool) {
+    let dto = announced_dto(job, outcome, parked);
+    println!(
+        "@bg-job {}",
+        serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string())
+    );
+}
+
+/// What one announced line says, as the DTO the Tauri reader parses.
+///
+/// Borrows the outcome rather than cloning it: this is on the announce path,
+/// and a long-term evaluation carries a whole card that the announce would
+/// only read two strings out of before forwarding the same outcome over the
+/// result channel anyway.
+fn announced_dto(job: &Job, outcome: &BgJobOutcome, parked: bool) -> BgJobOutcomeDto {
+    let mut dto = BgJobOutcomeDto::from_outcome(outcome);
+    // `next_retry_at` is always `None`, and that is not an omission:
+    // [`Queue::mark_failed`] computes the new backoff deadline internally and
+    // does not return it, and the deadline the fetched row carries is either
+    // `None` or already past. Reporting either would be a lie about when the
+    // job runs next, and `null` is what the frontend's DTO already treats as
+    // "no deadline". Reading the row back would answer it, and that is exactly
+    // what `get_recent_outcomes` is for.
+
+    // A success keeps the row's own retry count (what it took to succeed); a
+    // failure reports the attempt that just failed, which is one more than the
+    // count the fetch saw.
+    dto.retry_count = if outcome.succeeded() {
+        job.retry_count
+    } else {
+        job.retry_count.saturating_add(1)
+    };
+    if parked {
+        // A parked job is not waiting for anything. The DTO's trouble label is
+        // the variant name — right for "transient failure, retrying", wrong for
+        // "gave up" — so the terminal case names the queue's own status.
+        dto.error_redacted = Some("retries_exhausted".to_string());
+    }
+    dto
 }
 
 /// The card a job carries, brought to the current schema version.
@@ -1587,6 +1673,181 @@ mod tests {
             }
             assert!(!json.contains("endpoint"), "DTO leaked raw error: {json}");
         }
+    }
+
+    // ---------------------------------------------------------------------------
+    // stdout announce tests
+    // ---------------------------------------------------------------------------
+
+    /// One job row, as a lane would have fetched it.
+    fn a_job() -> Job {
+        Job {
+            id: "job-9f3a7c".to_string(),
+            kind: JobKind::WriteLlm,
+            payload: serde_json::json!({}),
+            status: JobStatus::Pending,
+            retry_count: 0,
+            max_retries: None,
+            next_retry_at: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    /// The DTO a success announces: the variant's label, the row's own retry
+    /// count, no error, and no deadline.
+    #[test]
+    fn a_success_announces_done_with_the_retry_count_it_took() {
+        let dto = announced_dto(&a_job(), &write_done_outcome(), false);
+        assert_eq!(dto.job_id, "job-001");
+        assert_eq!(dto.kind, "write_done");
+        assert_eq!(dto.status, "done");
+        assert_eq!(dto.retry_count, 0);
+        assert!(dto.error_redacted.is_none());
+        assert!(dto.next_retry_at.is_none());
+    }
+
+    /// A job that succeeded on the third attempt reports *three*. The frontend
+    /// shows "retries", and a row that succeeded after retries reading zero
+    /// makes the panel claim a job never struggled.
+    #[test]
+    fn a_success_after_retries_reports_the_count_it_took() {
+        let mut job = a_job();
+        job.retry_count = 2;
+        let dto = announced_dto(&job, &write_done_outcome(), false);
+        assert_eq!(dto.retry_count, 2);
+    }
+
+    /// The retrying half of trouble: still labelled by its variant, and the
+    /// count is the attempt that just failed.
+    #[test]
+    fn a_retrying_failure_reports_one_more_attempt_than_it_had() {
+        let mut job = a_job();
+        job.retry_count = 4;
+        let dto = announced_dto(&job, &write_trouble_outcome(), false);
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.kind, "write_trouble");
+        assert_eq!(dto.retry_count, 5, "the attempt that just failed");
+        assert_eq!(dto.error_redacted.as_deref(), Some("write_trouble"));
+    }
+
+    /// The parked half of trouble is terminal, and the label must not read as
+    /// "that variant failed" — the job is finished, not waiting.
+    #[test]
+    fn a_parked_job_is_labelled_retries_exhausted() {
+        let mut job = a_job();
+        job.retry_count = 5;
+        let dto = announced_dto(&job, &write_trouble_outcome(), true);
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.retry_count, 6);
+        assert_eq!(dto.error_redacted.as_deref(), Some("retries_exhausted"));
+    }
+
+    /// Each lane's trouble variant keeps its own label, so the frontend can
+    /// tell "the write pass failed" from "the settlement failed" without the
+    /// queue knowing about either.
+    #[test]
+    fn every_trouble_variant_announces_under_its_own_name() {
+        let problems = [
+            announced_dto(&a_job(), &write_trouble_outcome(), false),
+            announced_dto(&a_job(), &state_trouble_outcome(), false),
+            announced_dto(&a_job(), &long_term_trouble_outcome(), false),
+            announced_dto(&a_job(), &role_world_trouble_outcome(), false),
+        ];
+        let labels: Vec<&str> = problems.iter().map(|d| d.kind.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "write_trouble",
+                "state_trouble",
+                "long_term_trouble",
+                "role_world_trouble"
+            ]
+        );
+        assert!(problems.iter().all(|d| d.status == "trouble"));
+    }
+
+    /// The redaction contract is inherited, not re-stated: whatever the owning
+    /// conversion strips, the announce strips too, because it goes through the
+    /// same conversion rather than assembling its own DTO.
+    #[test]
+    fn the_announced_dto_is_as_redacted_as_the_commanded_one() {
+        for outcome in [
+            write_done_outcome(),
+            write_trouble_outcome(),
+            state_trouble_outcome(),
+            long_term_evaluated_outcome(),
+            role_world_trouble_outcome(),
+        ] {
+            let announced = announced_dto(&a_job(), &outcome, false);
+            let commanded = BgJobOutcomeDto::from(outcome);
+            assert_eq!(announced.job_id, commanded.job_id);
+            assert_eq!(announced.kind, commanded.kind);
+            assert_eq!(announced.status, commanded.status);
+            assert_eq!(announced.error_redacted, commanded.error_redacted);
+            assert_eq!(announced.next_retry_at, commanded.next_retry_at);
+            // The one field that may differ, because only the announce knows
+            // which attempt just failed. It differs for every trouble outcome
+            // (zero in the command's own DTO, one here) and cannot differ for
+            // a success, whose count the announce passes through unchanged.
+            if announced.status == "trouble" {
+                assert_ne!(announced.retry_count, commanded.retry_count);
+            } else {
+                assert_eq!(announced.retry_count, commanded.retry_count);
+            }
+        }
+    }
+
+    /// `next_retry_at` is deliberately never announced, so the DTO the frontend
+    /// receives is a conclusion rather than a guess about a deadline. `null` is
+    /// what the existing DTO treats as "no deadline".
+    #[test]
+    fn no_announce_ever_claims_a_retry_deadline() {
+        let mut job = a_job();
+        job.next_retry_at = Some(1_700_000_000_000);
+        for parked in [false, true] {
+            let dto = announced_dto(&job, &write_trouble_outcome(), parked);
+            assert!(
+                dto.next_retry_at.is_none(),
+                "a deadline the queue did not hand back is not ours to claim"
+            );
+        }
+    }
+
+    /// The wire format itself: one prefix, one JSON object, one line. The
+    /// parser reads by line, so an embedded newline would split one event into
+    /// two and the frontend would see a truncated payload.
+    #[test]
+    fn the_wire_line_is_one_prefix_one_object_one_line() {
+        let dto = announced_dto(&a_job(), &write_done_outcome(), false);
+        let line = format!(
+            "@bg-job {}",
+            serde_json::to_string(&dto).expect("serializes")
+        );
+        assert!(
+            line.starts_with("@bg-job "),
+            "the reader strips this exact prefix"
+        );
+        let rest = line.strip_prefix("@bg-job ").expect("the prefix is there");
+        let parsed: BgJobOutcomeDto = serde_json::from_str(rest).expect("round trips");
+        assert_eq!(parsed, dto, "nothing is lost on the way to the wire");
+        assert!(
+            !line.contains('\n'),
+            "an embedded newline would become two events"
+        );
+    }
+
+    /// The whole decision the lane depends on: which DTO a job gets depends
+    /// only on its outcome and whether the queue parked it.
+    #[test]
+    fn the_parked_flag_not_the_variant_decides_the_terminal_label() {
+        let retrying = announced_dto(&a_job(), &write_trouble_outcome(), false);
+        let parked = announced_dto(&a_job(), &write_trouble_outcome(), true);
+        assert_ne!(
+            retrying.error_redacted, parked.error_redacted,
+            "the same job must read differently when it stopped for good"
+        );
+        assert_eq!(retrying.status, parked.status, "both are trouble");
     }
 
     // ---------------------------------------------------------------------------

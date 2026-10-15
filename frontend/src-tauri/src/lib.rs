@@ -1441,7 +1441,9 @@ async fn get_prompt_templates() -> Result<PromptTemplatesDto, String> {
 ///
 /// Handles:
 /// - `@turn <id>` — update the current turn context
+/// - `@speaker <id>` — emit a `speaker-change` event
 /// - `@tools <id>` — emit a `tool-call` event if the turn has tool calls
+/// - `@bg-job <json>` — emit a `bg-job-outcome` event for a finished job
 /// - `[name] text` — emit a `chat-output` event
 /// - LLM status lines — update `llm_statuses` and emit `llm-status`
 /// - World-state JSON — emit `world-state`
@@ -1498,6 +1500,22 @@ fn handle_protocol_line(
                     }
                 }
             }
+        }
+        return;
+    }
+
+    // `@bg-job {json}` — a background job reached a terminal state. The
+    // payload is the same redacted DTO the `get_recent_outcomes` command
+    // returns, so the frontend's types are shared by the event and the
+    // polling fallback rather than forked into two shapes.
+    //
+    // Parsed strictly and failure is silent: an unparseable line cannot be
+    // any of this backend's output, so guessing at it would only risk
+    // emitting a record that names a job that does not exist. The queue is
+    // durable — a dropped line costs a poll, not a lost outcome.
+    if let Some(rest) = line.strip_prefix("@bg-job ") {
+        if let Ok(event) = serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>(rest.trim()) {
+            let _ = app_handle.emit("bg-job-outcome", &event);
         }
         return;
     }
@@ -3793,6 +3811,138 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+// ---------------------------------------------------------------------------
+// `@bg-job` stdout protocol line
+// ---------------------------------------------------------------------------
+
+/// The exact payloads the backend writes to stdout, and exactly what the
+/// reader in `handle_protocol_line` does with them, so the assertions below
+/// are on the wire shape and not on a struct the writer already flattened.
+#[cfg(test)]
+mod bg_job_protocol_tests {
+    use dio_app::bg_jobs::BgJobOutcomeDto;
+
+    fn json_of(event: &BgJobOutcomeDto) -> String {
+        serde_json::to_string(event).expect("serializes")
+    }
+
+    /// What a `write_llm` job that succeeded says. One line, one object, with
+    /// the prefix the reader strips — anything else and the two sides of this
+    /// pipe have quietly different formats.
+    #[test]
+    fn a_done_job_is_one_prefix_one_object_one_line() {
+        let event = dio_app::bg_jobs::BgJobOutcomeDto {
+            job_id: "job-001".to_string(),
+            kind: "write_done".to_string(),
+            status: "done".to_string(),
+            retry_count: 0,
+            next_retry_at: None,
+            error_redacted: None,
+        };
+        let line = format!("@bg-job {}", json_of(&event));
+        let rest = line
+            .strip_prefix("@bg-job ")
+            .expect("the reader strips exactly this prefix");
+        assert_eq!(rest, json_of(&event), "nothing is added or reordered");
+        assert!(!line.contains('\n'), "an embedded newline would be two events");
+    }
+
+    /// Backwards and forwards: whatever the backend serializes, the reader
+    /// parses back into the same DTO, including a payload that carries *every*
+    /// field. A field that survives a round trip here cannot be silently
+    /// dropped on the way to the frontend's `BgJobOutcomeDto`.
+    #[test]
+    fn a_fully_populated_payload_round_trips() {
+        let event = dio_app::bg_jobs::BgJobOutcomeDto {
+            job_id: "9f3a7c1e-0000-4000-8000-000000000000".to_string(),
+            kind: "state_trouble".to_string(),
+            status: "trouble".to_string(),
+            retry_count: 3,
+            next_retry_at: None,
+            error_redacted: Some("state_trouble".to_string()),
+        };
+        let json = json_of(&event);
+        let back: dio_app::bg_jobs::BgJobOutcomeDto =
+            serde_json::from_str(&json).expect("round trips");
+        assert_eq!(back, event);
+        assert!(json.contains("\"retry_count\":3"));
+    }
+
+    /// A parked job — retries exhausted — is the one case whose error label is
+    /// the queue's own status rather than a variant name. It must reach the
+    /// frontend as that, or a job that stopped for good reads as one that is
+    /// still retrying.
+    #[test]
+    fn a_parked_job_keeps_its_terminal_label() {
+        let json = json_of(&dio_app::bg_jobs::BgJobOutcomeDto {
+            job_id: "job-009".to_string(),
+            kind: "write_trouble".to_string(),
+            status: "trouble".to_string(),
+            retry_count: 6,
+            next_retry_at: None,
+            error_redacted: Some("retries_exhausted".to_string()),
+        });
+        let back: dio_app::bg_jobs::BgJobOutcomeDto =
+            serde_json::from_str(&json).expect("round trips");
+        assert_eq!(back.status, "trouble");
+        assert_eq!(back.error_redacted.as_deref(), Some("retries_exhausted"));
+        assert!(back.next_retry_at.is_none(), "a parked job waits for nothing");
+    }
+
+    /// Malformed JSON must not become an event and must not panic. This is the
+    /// whole reason the branch parses strictly: `handle_protocol_line` runs on
+    /// the reader thread for every line the backend writes, and a panic there
+    /// kills the stream, not one line.
+    #[test]
+    fn malformed_json_is_dropped_not_fatal() {
+        for bad in [
+            "@bg-job ",           // empty payload
+            "@bg-job not json",   // a bare word
+            "@bg-job {",          // truncated
+            "@bg-job []",         // the wrong JSON type
+            "@bg-job {}",         // an object missing every field
+            "@bg-job 12",         // a bare number
+        ] {
+            let rest = bad.strip_prefix("@bg-job ").expect("the prefix is there");
+            let parsed = serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>(rest);
+            assert!(
+                parsed.is_err(),
+                "{bad:?} must be rejected, not guessed at: {parsed:?}"
+            );
+        }
+    }
+
+    /// A valid object that is *not* a DTO — right shape, wrong fields — is
+    /// still an error, because the reader emits the whole record and a missing
+    /// field would be `default`'d into a job id that names nothing.
+    #[test]
+    fn a_valid_object_with_no_fields_is_still_rejected() {
+        let parsed =
+            serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>("{\"other\":1}");
+        assert!(parsed.is_err());
+    }
+
+    /// No redacted field may come back as something that leaks. The DTO lives
+    /// on the backend side and is what this crate's `get_recent_outcomes`
+    /// already returns, so pinning it here too is what keeps the event and the
+    /// command from being the same job described two ways.
+    #[test]
+    fn the_announced_dto_carries_no_prompt_or_endpoint() {
+        let event = dio_app::bg_jobs::BgJobOutcomeDto {
+            job_id: "job-001".to_string(),
+            kind: "role_world_trouble".to_string(),
+            status: "trouble".to_string(),
+            retry_count: 1,
+            next_retry_at: None,
+            error_redacted: Some("role_world_trouble".to_string()),
+        };
+        let json = json_of(&event);
+        for leak in ["prompt", "endpoint", "api_key", "https://"] {
+            assert!(!json.contains(leak), "{leak} must not cross this boundary");
+        }
+    }
 }
 
 #[cfg(test)]
