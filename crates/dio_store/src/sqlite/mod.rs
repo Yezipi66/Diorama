@@ -1208,6 +1208,68 @@ impl SqliteCharacterMemoryRepository {
         Ok(groups)
     }
 
+    /// ⭐ How many times each character spoke in the recent `limit` groups.
+    ///
+    /// The number the director bar needs to show a rotation that has gone
+    /// lopsided: a session where one character has answered eleven of the
+    /// last twelve replies is round-robin that has quietly stopped working,
+    /// and `reply_count` per group cannot show it — it reports how busy a
+    /// *group* was, not who was busy.
+    ///
+    /// Reuses [`Self::turn_groups`]' grouping rather than a second SQL window:
+    /// "the recent N groups" must mean the same thing in both places, or the
+    /// stats and the cue rail would disagree about which replies are recent.
+    /// That is also where superseded rows are excluded, so a `/retry` nobody
+    /// saw never lands in a count.
+    ///
+    /// Speakers with a zero count are absent, not reported as zero: the caller
+    /// builds a proportion bar, and a placeholder row would be a bar segment
+    /// for somebody who has not spoken. Counts sum to the session's reply
+    /// count in the window; the user is not a speaker here.
+    pub fn speaker_stats(
+        &self,
+        session: &dio_core::session::SessionId,
+        limit: usize,
+    ) -> Result<Vec<(String, u32)>, StoreError> {
+        let groups = self.turn_groups(session, limit)?;
+        // The whole window, as turn ids: the set of replies the recent groups
+        // hold is what defines "recent" here, so grouping and stats cannot
+        // disagree about it.
+        let wanted: std::collections::HashSet<&str> = groups
+            .iter()
+            .flat_map(|g| g.turn_ids.iter().map(String::as_str))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT id, speaker FROM turns WHERE session = ?1")
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut tally: Vec<(String, u32)> = Vec::new();
+        for row in rows {
+            let (id, speaker) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            if !wanted.contains(id.as_str()) {
+                continue;
+            }
+            if let Some(slot) = tally.iter_mut().find(|(s, _)| *s == speaker) {
+                slot.1 += 1;
+            } else {
+                tally.push((speaker, 1));
+            }
+        }
+        // Loudest first: the bar's lead row is the imbalance the user opened
+        // it to see, and it should not be the one they have to scan for.
+        tally.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(tally)
+    }
+
     /// Persist one directed relationship: `owner`'s own feeling about `target`.
     ///
     /// Upsert on `(session, owner, target)`, so re-reading a feeling replaces

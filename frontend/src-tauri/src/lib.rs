@@ -273,6 +273,28 @@ async fn group_turns(
         .map_err(|e| format!("Failed to group turns: {e}"))
 }
 
+/// ⭐ How many times each character spoke over the recent `limit` groups.
+///
+/// The director bar's expanded view uses this to show a rotation that has
+/// gone lopsided, which `reply_count` per group cannot: that reports how
+/// busy a *group* was, not who was busy. The window is groups, so it means
+/// exactly what [`group_turns`] means.
+#[tauri::command]
+async fn get_speaker_stats(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+    limit: usize,
+) -> Result<Vec<(String, u32)>, String> {
+    let session = match session_id {
+        Some(s) => s,
+        None => session_for(&state)?,
+    };
+    let repo = store_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+    repo.speaker_stats(&session_id, limit)
+        .map_err(|e| format!("Failed to tally speakers: {e}"))
+}
+
 // --- Action inbox: unify three exception sources into one entry point ---
 
 #[derive(Debug, Clone, Serialize)]
@@ -3755,6 +3777,7 @@ pub fn run() {
             get_scene_tree,
             get_story_ruler,
             group_turns,
+            get_speaker_stats,
             get_action_inbox,
             resolve_action,
         ])
