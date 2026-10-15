@@ -193,7 +193,7 @@ export function MessageBubble({ message, characters, selectedCharacterId, onPers
       onMouseLeave={() => setShowActions(false)}
     >
       {/* ── Card row ── */}
-      <div className={`flex w-full max-w-[70%] ${isUser ? "justify-end" : "justify-start"} gap-2.5`}>
+      <div className={`flex w-full ${isUser ? "justify-end" : "justify-start"} gap-2.5`}>
         {/* Avatar (character messages only) */}
         {!isUser && (
           <div className="flex flex-col items-center gap-1 shrink-0 self-start">

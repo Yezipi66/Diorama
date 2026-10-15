@@ -42,7 +42,7 @@ export function TurnGroup({
   const roundLabel = `第 ${roundIndex} 轮`;
 
   return (
-    <section className="w-full max-w-[680px] relative pl-[18px]">
+    <section className="w-full max-w-3xl relative pl-[18px]">
       {/* cue rail — 只标记当前说话者，无角色色 */}
       <div className="absolute left-0 top-[2px] bottom-[2px] w-[2px] rounded-[1px] bg-[var(--edge-border)]" />
       <div className="absolute left-0 w-[2px] rounded-[1px] bg-[var(--accent)] top-[2px] h-[60px]" />
