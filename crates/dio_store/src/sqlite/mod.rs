@@ -382,6 +382,60 @@ impl SqliteCharacterMemoryRepository {
     ///
     /// Deliberately narrow: it names only the two lifecycle columns, so a heal
     /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
+    /// Whether a character has any memories in the current session.
+    ///
+    /// Used by the `OnFirstRelationshipMemory` expiry policy: if the character
+    /// has at least one memory row, the relationship memory has formed and the
+    /// cold start can retire.
+    pub fn has_memories(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(count > 0)
+    }
+
+    /// Permanently retire a character's cold start lifecycle.
+    ///
+    /// This is the backend for the `retire_cold_start` Tauri command. It sets
+    /// `cold_start_active = false` in the store, which is the authoritative
+    /// flag read on the next session launch. The retirement is permanent: there
+    /// is no reactivation path through this method.
+    pub fn retire_cold_start(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO character_states (session, character, cold_start_rounds, cold_start_active, updated_at) \
+             VALUES (?1, ?2, 0, 0, ?3) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               cold_start_active = 0, \
+               updated_at = excluded.updated_at",
+            params![session.as_str(), character.as_str(), now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+/// Persist one character's cold-start lifecycle state.
+    ///
+    /// Deliberately narrow: it names only the two lifecycle columns, so a heal
+    /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
     /// dead character. Two writers on one table each update what they own.
     ///
     /// The cold-start *text* is deliberately not here. It stays in

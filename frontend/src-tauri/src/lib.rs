@@ -2896,6 +2896,24 @@ fn get_cold_start_status(
     })
 }
 
+/// Permanently retire a character's cold start lifecycle.
+///
+/// This is the backend for the "退役冷启动" button on the character card page.
+/// It sets `cold_start_active = false` in the store, which is the authoritative
+/// flag read on the next session launch. The retirement is permanent.
+#[tauri::command]
+fn retire_cold_start(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<(), String> {
+    let repo = store_for(&state)?;
+    let session = session_for(&state)?;
+    let session_id = dio_core::session::SessionId::new(session);
+    let character = dio_core::session::CharacterId::new(character_id);
+    repo.retire_cold_start(&session_id, &character)
+        .map_err(|e| format!("Failed to retire cold start: {}", e))
+}
+
 /// Compute rounds remaining for AfterTurns policies.
 fn compute_rounds_remaining(
     cold_start: Option<&serde_json::Value>,
@@ -3862,6 +3880,7 @@ pub fn run() {
             summon_character,
             get_character_card,
             get_cold_start_status,
+            retire_cold_start,
             read_card_image,
             add_character_to_session,
             get_divergence_counts,

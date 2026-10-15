@@ -4651,6 +4651,17 @@ where
                 writeln!(out, "⚠ {id} 的冷启动计数未能推进: {e}").map_err(io_failed)?;
                 continue;
             }
+            // OnFirstRelationshipMemory: check if the character has any memories
+            // in this session. If so, the relationship memory has formed and the
+            // cold start should retire. This check runs alongside AfterTurns
+            // (which is handled inside record_cold_start_round).
+            if let Ok(true) = kernel.cold_start_is_active(&id) {
+                if let Ok(true) = repo.has_memories(&resolved.session, &id) {
+                    if let Err(e) = kernel.notify_relationship_memory(&id) {
+                        writeln!(out, "⚠ {id} 的关系记忆通知失败: {e}").map_err(io_failed)?;
+                    }
+                }
+            }
             match kernel.cold_start_runtime(&id) {
                 Ok((turns, active)) => {
                     if let Err(e) =
