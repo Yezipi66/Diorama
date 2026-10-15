@@ -114,10 +114,126 @@
 ## 五、执行流程
 
 1. **起草计划**（本文档）✅
-2. **派子 Agent 做 F S1** → 独立复核（读码 + tsc + vitest）→ 通过则 commit
-3. **派子 Agent 做 F S2**（世界名占位符）→ 独立复核 → 通过则 commit
+2. **派子 Agent 做 F S1** → 独立复核（读码 + tsc + vitest）→ 通过则 commit ✅（`6c7e43e`，已 push）
+3. **派子 Agent 做 F S2 返工**（右轨重做）→ 独立复核 → 通过则 commit
 4. **S3-S10 按 FORM-1-DESIGN.md 顺序推进**（每条前端链子落地时再回头看 B 缺口是否需要）
 5. **复核未通过** → 打回子 Agent 修改 → 重新复核
+
+---
+
+## 五之二、F S1 复盘：为什么右轨返工
+
+| 做了什么 | 结果 |
+|---|---|
+| `6c7e43e` index.css 令牌 + 三栏网格 + LeftRail 新建 + 289 处变量重命名 | ✅ 落地并 push |
+| RightSidebar | ❌ **没动**，还是旧 `w-10` 竖排图标栏，无心跳无行动收件箱 |
+
+**根因（我的管理失误）**：派活时只给了文字规格「三栏网格 268px/1fr/288px」，**没有把 `~/form1-mockup-v2.html` 作为视觉目标交给子 Agent**。子 Agent 按自己的理解保留了旧右栏。设计文档里写清了右轨四块（心跳三条 lane + 行动收件箱），但我没传递到 brief 里。
+
+**教训**：凡有原型的活，brief 里必须写「打开 `~/form1-mockup-v2.html`，逐块对照实现」，而不是只给尺寸数字。
+
+---
+
+## 五之三、F S2 返工：右轨重做
+
+**目标**：把 `RightSidebar.tsx` 从旧图标栏改为原型的右轨。
+
+```
+┌──────────────────┐
+│ 需要你处理  2     │  ← 行动收件箱（有内容才显示）
+│  ┌────────────┐  │
+│  │ 新地点 ...  │  │
+│  │ 记忆提取 ..│  │
+│  └────────────┘  │
+│                  │
+│ 心跳              │  ← 常驻，贴右轨尾
+│  ● 记忆提取  队列2│
+│  ● 导演      上轮1│
+│  ● 世界状态  降级 │
+│ ⚠ 1 项异常        │
+└──────────────────┘
+```
+
+**硬性要求**：
+1. **打开 `~/form1-mockup-v2.html`**，右栏部分逐块对照（不是读描述，是对照 DOM/CSS）
+2. 右轨宽 288px，两块：行动收件箱（有内容才显示）+ 心跳（常驻贴尾）
+3. 行动收件箱接 `get_action_inbox` + `resolve_action`（后端合约 #8 已就绪）
+4. 心跳接 `get_heartbeat`（后端合约 #8 已就绪），三条 lane = 记忆提取 / 导演 / 世界状态，灯用五态色
+5. **不加第三块**。用户明确：右轨不是垃圾堆
+6. 心跳和收件箱都要 `⭐ Bilingual-ready` 注释
+
+**文件**：`frontend/src/components/RightSidebar.tsx`（重写）+ `frontend/src/App.tsx`（接线）
+
+**提交**：`feat(right-rail): fold heartbeat and action inbox into the right rail`
+
+**验收**：
+- `npx tsc --noEmit` 通过 + vitest 无回归
+- 右轨逐块和原型一致（不靠描述，靠对照）
+- 行动收件箱空态不占位（无内容就只剩心跳）
+- 三条 lane 接真实 `get_heartbeat` 数据，不是硬编码
+
+---
+
+## 五之四、F S2 交付：右轨两块（已复核，待决定）
+
+**产出**：`7b4f4fc` feat(right-rail): fold heartbeat and action inbox into the right rail（3 文件 +352/-660）
+
+`RightSidebar.tsx` 685 → 292 行，删掉旧 `w-10` 竖排图标栏。只留两块：
+
+| 块 | 数据源 | 空态 |
+|---|---|---|
+| 行动收件箱 | `get_action_inbox` + `resolve_action` | 无内容返回 null，不占位 |
+| 心跳 | `get_heartbeat`，三条 lane（write→记忆提取 / director→导演 / state→世界状态） | 常驻贴右轨尾部 |
+
+111 passed（106 + 5 新 RightSidebar 测试），tsc 0 错。旧四组件（ToolCallPanel/JobQueuePanel/MemoryBrowser + 在场人物）文件都保留，各自有真实去向。
+
+⚠️ **本提交未 push**，等下面这个缺陷处理完再决定。
+
+---
+
+## 五之五、轮询债（用户 2026-10-15 裁决：事件腿 + 惰性腿）
+
+**缺陷**：右轨用了 2s 轮询，且全前端已累积 **4 处**轮询：
+
+| 位置 | 频率 | 后果 |
+|---|---|---|
+| `RightSidebar.tsx:147,236`（新写） | 2s | 右轨收件箱 + 心跳各一处 |
+| `useDivergence.ts:49` | **1s** | 一整天反复问"有没有异常" |
+| `JobQueuePanel.tsx` | 500ms | 最勤的一处 |
+
+用户原话：「轮询可以懒一点，每次投递的时候带上钩子触发更新，更新后记得重置轮询。相当于触发轮询更新两条路」。
+
+**这不是前端偷懒，是后端没给通道**：已 emit 的只有 5 个事件（speaker-change / tool-call / llm-status / world-state / chat-output），`bg-job-outcome` emit 次数 = 0。
+
+**现成的通道**：子进程 stdout 协议管道已跑着 4 种信号（`@turn` / `@speaker` / `@tools`），`lib.rs` 有解析线程消费并 emit。补 `@bg-job` 只需后端一处输出 + 前端解析加一个分支。
+
+**两条腿方案**：
+```
+事件腿（快）：job 状态变更 → println!("@bg-job {json}") → lib.rs 解析 → emit("bg-job-outcome")
+              → 前端 listen → 立刻刷新 + 重置计时器
+惰性腿（保险）：兜底轮询放宽到 15s；每次事件触发后重置计时器
+```
+
+比纯事件好：纯事件会漏（进程重启 / 事件丢失），惰性腿兜底；事件来过就重置，两条腿不重复干活。
+
+### 分工（按序，B 先）
+
+**B1 后端 emit**（`@bg-job` 协议行 + emit）—— 前置，没有它前端钩子接的是空气
+- 文件：`crates/dio_app/src/bg_jobs.rs`（job 状态变更输出协议行）+ `frontend/src-tauri/src/lib.rs`（解析线程加分支 + emit）
+- 提交：`feat(bg-queue): announce job outcomes over the stdout protocol`
+- 验收：job 完成/失败时确实 emit，新增测试
+
+**F1 前端钩子**（`useEventDrivenRefresh`）
+- 钩子语义：`{ event, idleMs, onRefresh }` —— listen 事件立即刷新并重置计时器；无事件则到 idleMs 兜底刷新
+- 文件：`frontend/src/hooks/useEventDrivenRefresh.ts`（新）+ `RightSidebar.tsx`（先用上）+ `useDivergence.ts` + `JobQueuePanel.tsx`
+- 提交：`feat(frontend): replace polling with an event-driven refresh hook`
+- 验收：4 处轮询全部改成钩子；无事件时 15s 兜底；事件到达立即刷新；tsc + vitest 无回归
+
+### 严禁
+
+- 不许用 2s / 1s / 500ms 这类高频轮询
+- 事件腿不许只写 listen 不验证后端真的会 emit
+- 钩子必须处理 listener 泄漏（unmount 时 removeEventListener）
 
 ---
 
