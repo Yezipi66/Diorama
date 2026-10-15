@@ -45,6 +45,12 @@ export interface WorldStateEvent {
 }
 
 // Speaker change event payload (mirrors SpeakerChangeEvent from Rust)
+//
+// `thought` is `None` for every selection the backend currently makes — the
+// director decides *who* speaks, never *why*, so there is no text to show.
+// It is present so the moment a source exists (a reason the director returns
+// alongside the id) the renderer can consume it without a protocol change.
 export interface SpeakerChangeEvent {
     character_id: string;
+    thought: string | null;
 }

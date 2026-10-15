@@ -68,6 +68,18 @@ struct ToolCallEvent {
 #[derive(Debug, Clone, Serialize)]
 pub struct SpeakerChangeEvent {
     pub character_id: String,
+    /// The director's reason for picking this speaker, when there is one.
+    ///
+    /// `None` for every selection the current pipeline makes: the director's
+    /// decision surface ([`dio_app::director::DirectorLlm::decide`]) returns a
+    /// bare `CharacterId` — who speaks, never why — and the rule-based
+    /// round-robin fallback has no reason to report at all. A synthetic
+    /// placeholder string ("正在构思…") would be a made-up inner thought shown
+    /// as a character's, which the renderer would present as real.
+    ///
+    /// The field exists so the frontend can consume the moment a source does:
+    /// the format contract is one optional text after the id, space-separated.
+    pub thought: Option<String>,
 }
 
 // ⭐ debt-2 phase 10: the audit surface's shapes.
@@ -1415,10 +1427,24 @@ fn handle_protocol_line(
         return;
     }
 
+    // `@speaker <id> [<thought>]` — the space-separated tail after the id is
+    // the director's reason, when the backend emits one. The rest of the line
+    // is taken whole rather than split on the first space only: a reason is a
+    // sentence, and re-joining it here would drop its own spacing. Empty tail
+    // (a bare id) is `None`, never `Some("")` — "no thought" and "a blank
+    // thought" are different states and the renderer distinguishes them.
     if let Some(rest) = line.strip_prefix("@speaker ") {
-        let character_id = rest.trim().to_string();
+        let rest = rest.trim();
+        let (character_id, thought) = match rest.split_once(' ') {
+            Some((id, tail)) => {
+                let thought = tail.trim();
+                (id.trim().to_string(), if thought.is_empty() { None } else { Some(thought.to_string()) })
+            }
+            None => (rest.to_string(), None),
+        };
         let event = SpeakerChangeEvent {
-            character_id: character_id.clone(),
+            character_id,
+            thought,
         };
         let _ = app_handle.emit("speaker-change", &event);
         return;
