@@ -26,14 +26,6 @@ interface Character {
   location?: string;
 }
 
-interface LLMStatus {
-  name: string;
-  status: "idle" | "working" | "error" | "degraded" | "inactive";
-  queueDepth: number;
-  lastCall?: string;
-  errorCount: number;
-}
-
 interface WorldLocation {
   realm: string;
   zone: string;
@@ -131,12 +123,6 @@ const defaultSettings: AppSettings = {
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [characters, setCharacters] = useState<Character[]>([]);
-  const [llms, setLlms] = useState<LLMStatus[]>([
-    { name: "对话 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
-    { name: "记忆提取 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
-    { name: "导演 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
-    { name: "状态 LLM", status: "inactive", queueDepth: 0, errorCount: 0 },
-  ]);
   const [input, setInput] = useState("");
   const [showSettings, setShowSettings] = useState(false);
   // ⭐ The world is shared by every character, so it is a top-level page rather
@@ -203,31 +189,6 @@ export default function App() {
 
   // Live update via Tauri events (replaces polling)
   useTauriEvent<LLMStatusEvent>("llm-status", (status) => {
-    setLlms((prev) => {
-      const idx = prev.findIndex((l) => l.name === status.name);
-      if (idx >= 0) {
-        const updated = [...prev];
-        updated[idx] = {
-          ...updated[idx],
-          status: status.status as LLMStatus["status"],
-          queueDepth: status.queue_depth,
-          lastCall: status.last_call ?? undefined,
-          errorCount: status.error_count,
-        };
-        return updated;
-      }
-      return [
-        ...prev,
-        {
-          name: status.name,
-          status: status.status as LLMStatus["status"],
-          queueDepth: status.queue_depth,
-          lastCall: status.last_call ?? undefined,
-          errorCount: status.error_count,
-        },
-      ];
-    });
-
     // Update typingCharacters based on chat LLM status
     if (status.name === "对话 LLM") {
       if (status.status === "working") {
@@ -475,7 +436,7 @@ export default function App() {
           onEdit={handleEdit}
           onDelete={handleDelete}
         />
-        <RightSidebar characters={characters} llms={llms} worldLocation={worldLocation} settings={settings} />
+        <RightSidebar />
       </div>
 
       {showNewStory && (
