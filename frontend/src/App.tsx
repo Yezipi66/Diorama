@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./index.css";
 import { CharacterCardPage } from "./character/CharacterCardPage";
-import { CharacterCardListPage } from "./character/CharacterCardListPage";
+import { CharacterManagerPage } from "./character/CharacterManagerPage";
 import { WorldPage } from "./character/WorldPage";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import type { ChatOutputEvent, LLMStatusEvent, SpeakerChangeEvent, WorldStateEvent } from "./types/TauriEvents";
@@ -476,12 +476,10 @@ export default function App() {
       )}
 
       {showCharacterManager && (
-        <div className="fixed inset-0 z-40 bg-[var(--bg-canvas)]">
-          <CharacterCardListPage
-            cardsDir={cardsDir}
-            onClose={() => setShowCharacterManager(false)}
-          />
-        </div>
+        <CharacterManagerPage
+          cardsDir={cardsDir}
+          onClose={() => setShowCharacterManager(false)}
+        />
       )}
 
       {routeCharacterId && (
