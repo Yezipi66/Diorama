@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEventDrivenRefresh } from "../hooks/useEventDrivenRefresh";
 
@@ -63,16 +63,6 @@ interface Heartbeat {
   lanes: HeartbeatLane[];
   total_anomalies: number;
 }
-
-// --- Lamp: the five machine states, one colour each ---
-
-const LAMP: Record<LaneState, string> = {
-  idle: "bg-[var(--idle)]",
-  working: "bg-[var(--working)] animate-pulse",
-  degraded: "bg-[var(--degraded)]",
-  error: "bg-[var(--error)]",
-  inactive: "bg-[var(--inactive)]",
-};
 
 /** ⭐ Bilingual-ready: one label per lane key. The backend lane ids stay in
  *  Latin script (they are the queue's own names); only what a person reads is
@@ -221,6 +211,9 @@ function ActionInboxBlock() {
 
 function HeartbeatBlock() {
   const [hb, setHb] = useState<Heartbeat | null>(null);
+  const [beating, setBeating] = useState<Record<string, boolean>>({});
+  const prevLanesRef = useRef<Record<string, number>>({});
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const load = useCallback(async () => {
     try {
@@ -236,24 +229,41 @@ function HeartbeatBlock() {
     onRefresh: load,
   });
 
+  // 检测 last_call_at_ms 变化，触发搏动
+  useEffect(() => {
+    if (!hb) return;
+    const prev = prevLanesRef.current;
+    const newBeating: Record<string, boolean> = {};
+    let changed = false;
+    for (const lane of hb.lanes) {
+      const prevMs = prev[lane.lane];
+      if (prevMs !== undefined && prevMs !== lane.last_call_at_ms) {
+        newBeating[lane.lane] = true;
+        changed = true;
+      }
+      prev[lane.lane] = lane.last_call_at_ms;
+    }
+    if (changed) {
+      setBeating(newBeating);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setBeating({}), 600);
+    }
+  }, [hb]);
+
   const lanes = hb?.lanes ?? [];
   const anomalies = hb?.total_anomalies ?? 0;
 
   return (
     <div className="mt-auto pb-3">
-      <div className="px-3 pt-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[.09em] text-[var(--fg-faint)]">
-        {/* ⭐ Bilingual-ready */}
-        心跳
-      </div>
+      {/* ⭐ Bilingual-ready: lane labels + queue captions, no per-lane prose */}
       <div className="px-3 flex flex-col gap-[3px]">
         {LANES.map((key) => {
           const lane = lanes.find((l) => l.lane === key);
-          const state: LaneState = lane && LAMP[lane.state] ? lane.state : "inactive";
           const caption = lane ? laneCaption(lane) : "未启用";
           return (
             <div key={key} className="flex items-center gap-2 py-1 text-[11.5px]">
-              {/* ⭐ Bilingual-ready: lamp colour + queue caption, no per-lane prose */}
-              <span className={`w-[7px] h-[7px] rounded-full shrink-0 ${LAMP[state]}`} />
+              {/* 脉冲线：LLM 触发时搏动（心电图式） */}
+              <span className={`w-[12px] h-[2px] bg-[var(--accent)] shrink-0 ${beating[key] ? "pulse-line" : ""}`} />
               <span className="text-[var(--fg-muted)] w-[62px] shrink-0">{LANE_LABEL[key]}</span>
               <span className="ml-auto text-[10px] text-[var(--fg-faint)] tabular-nums truncate">{caption}</span>
             </div>

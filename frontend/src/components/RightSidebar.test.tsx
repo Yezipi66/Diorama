@@ -58,7 +58,7 @@ describe("RightSidebar", () => {
     mockBackend({ items: [], total_open: 0 });
     const { container } = render(<RightSidebar />);
 
-    await waitFor(() => expect(present("心跳")).toBe(true));
+    await waitFor(() => expect(present("记忆提取")).toBe(true));
     // The inbox eyebrow is absent rather than rendered empty — an empty inbox
     // must not occupy space (FORM-1-IMPL-PLAN §五之三).
     expect(present("需要你处理")).toBe(false);
@@ -117,7 +117,7 @@ describe("RightSidebar", () => {
 
     // The heartbeat block is permanent; with no session it degrades to
     // inactive lanes rather than erroring out.
-    await waitFor(() => expect(present("心跳")).toBe(true));
+    await waitFor(() => expect(present("记忆提取")).toBe(true));
     expect(present("需要你处理")).toBe(false);
     expect(present("运行正常")).toBe(true);
   });

@@ -233,3 +233,15 @@ body {
 .message-text .bracket {
   color: var(--fg-subtle);
 }
+
+/* 心跳脉冲线：LLM 触发时搏动一次（心电图式）。accent 色，无角色色。 */
+@keyframes pulse-beat {
+  0% { transform: scaleX(1); opacity: .55; }
+  50% { transform: scaleX(1.6); opacity: 1; }
+  100% { transform: scaleX(1); opacity: .55; }
+}
+
+.pulse-line {
+  animation: pulse-beat 0.6s ease-out;
+  transform-origin: left center;
+}
