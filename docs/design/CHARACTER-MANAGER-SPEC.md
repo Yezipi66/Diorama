@@ -62,18 +62,28 @@
 :root {
   /* colorthief 运行时注入；file:// 下提取失败时保持 null，页面用中性色 */
   --char-hue: null;
-  --char-600: oklch(.55 .15 var(--char-hue, 270));
+  --char-50:  oklch(.97 .01 var(--char-hue));
+  --char-200: oklch(.88 .04 var(--char-hue));
+  --char-400: oklch(.72 .12 var(--char-hue));
+  --char-600: oklch(.55 .15 var(--char-hue));
+  --char-800: oklch(.35 .10 var(--char-hue));
 }
 ```
 
-**必须使用 `--char-hue` 的元素**：
+**必须使用 `--char-hue` 的元素**（角色相关）：
 - 页面背景渐变（`radial-gradient` 用 `var(--char-hue)`）
 - 角色列表选中态（`border-left-color: var(--char-600)`）
 - 身份段头像描边（`border: 2px solid var(--char-600)`）
 - 分页 tab 下划线（`border-bottom-color: var(--char-600)`）
 - 版本链圆点（`background: var(--char-600)`）
+- 字段卡片 hover 边框（`border-color: var(--char-400)`）
 
 **禁止使用 `--accent` 替代角色色**：`--accent` 是固定暖金属色，只用于主按钮和强调元素，不用于角色相关配色。
+
+**提取失败时的 fallback**：
+- `get_portrait_hue` 返回 `None` 或命令不存在时，`--char-hue` 保持 `null`
+- 页面元素使用 `var(--char-hue, 270)` 回退到中性蓝紫色
+- 立绘背景蒙版保持固定暗色（不依赖角色色）
 
 ### 3.2 立绘背景
 
@@ -198,8 +208,8 @@
 
 - 调 `list_characters` 刷新角色列表
 - 自动选中新角色
-- 显示角色详情（默认显示角色卡 tab，因为用户刚创建的是角色卡）
-- 不跳转对话界面
+- 显示角色详情，停在进入创建流程前的那个 tab；新建的是角色卡，用户可自己切去角色卡 tab 查看
+- 不跳转对话界面（用户还没开始对话，跳转会困惑）
 
 ---
 
@@ -213,6 +223,7 @@
 - [ ] 身份段头像描边使用 `var(--char-600)`
 - [ ] 分页 tab 下划线使用 `var(--char-600)`
 - [ ] 版本链圆点使用 `var(--char-600)`
+- [ ] 字段卡片 hover 边框使用 `var(--char-400)`
 - [ ] 提取失败时 fallback 到中性色 270°
 
 ### 5.2 布局
