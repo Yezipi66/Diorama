@@ -103,7 +103,7 @@ export function NarrativeStream({ sessionId, avatars, positions }: NarrativeStre
       <Composer
         onSend={stream.send}
         disabled={disabled}
-        disabledReason={disabled ? "当前没有进行中的对话，先开始一个故事再发送。" : null}
+        disabledReason={null}
       />
     </div>
   );
