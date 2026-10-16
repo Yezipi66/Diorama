@@ -15,6 +15,8 @@ import {
 } from "./portrait";
 import { CharacterCreateForm, CreateCharacterResult } from "./CharacterCreateForm";
 import type { CharacterSummary } from "./CharacterCardListPage";
+import { Button } from "../components/ui/button";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 
 /**
  * ⭐ The character manager page (demo-v6 layout).
@@ -73,6 +75,13 @@ export function CharacterManagerPage({
 
   // Show the create-character form (replaces the detail area)
   const [showCreateForm, setShowCreateForm] = useState(false);
+
+  // Remember which tab was active before entering create flow
+  const tabBeforeCreateRef = useRef<"state" | "card">("state");
+
+  // Avatar crop editing state
+  const [editingAvatar, setEditingAvatar] = useState(false);
+  const [avatarDraft, setAvatarDraft] = useState<import("./portrait").AvatarCrop | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -202,6 +211,8 @@ export function CharacterManagerPage({
     setCard(null);
     setPortrait(null);
     setCharHue(null);
+    // ⭐ Stay on the tab that was active before entering create flow
+    setActiveTab(tabBeforeCreateRef.current);
   };
 
   // ---- Portrait upload ----
@@ -228,6 +239,32 @@ export function CharacterManagerPage({
     setPortrait(null);
   };
 
+  // ---- Avatar editing ----
+
+  const handleAvatarClick = () => {
+    if (!portrait) return;
+    setAvatarDraft(portrait.avatar);
+    setEditingAvatar(true);
+  };
+
+  const handleAvatarCropSave = () => {
+    if (!portrait || !avatarDraft || !selectedId) return;
+    const updated = { ...portrait, avatar: avatarDraft };
+    const problem = savePortrait(selectedId, updated);
+    if (problem) {
+      setPortraitError(problem);
+      return;
+    }
+    setPortrait(updated);
+    setEditingAvatar(false);
+    setAvatarDraft(null);
+  };
+
+  const handleAvatarCropCancel = () => {
+    setEditingAvatar(false);
+    setAvatarDraft(null);
+  };
+
   // ---- Card edit ----
 
   const onSaved = async (result: CardEditResult) => {
@@ -250,12 +287,9 @@ export function CharacterManagerPage({
     >
       {/* ── 顶栏 ── */}
       <header className="flex items-center gap-3 px-4 h-11 border-b border-[var(--edge-hairline)] bg-[var(--bg-rail)] shrink-0">
-        <button
-          onClick={onClose}
-          className="px-2 py-0.5 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
-        >
+        <Button variant="ghost" size="sm" onClick={onClose} className="px-2 py-0.5 text-xs">
           ← 返回
-        </button>
+        </Button>
         <span className="text-sm font-semibold text-[var(--fg)]">角色管理</span>
         <div className="flex-1" />
       </header>
@@ -277,7 +311,7 @@ export function CharacterManagerPage({
                 key={c.character_id}
                 className={`group flex items-center gap-2.5 px-3 py-2 border-l-2 transition-colors cursor-pointer ${
                   c.character_id === selectedId
-                    ? "border-l-[var(--accent)] bg-[var(--bg-raised)]"
+                    ? "border-l-[var(--char-600)] bg-[var(--bg-raised)]"
                     : "border-l-transparent hover:bg-[var(--bg-raised)]"
                 }`}
                 onClick={() => {
@@ -305,33 +339,39 @@ export function CharacterManagerPage({
                 />
                 {/* Row actions (visible on hover) */}
                 <span className="hidden group-hover:flex items-center gap-1 shrink-0">
-                  <button
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-auto px-1 py-0 text-[10px] text-[var(--fg-faint)] hover:text-[var(--fg)]"
                     onClick={(e) => handleToggleActive(c.character_id, c.active, e)}
-                    className="text-[10px] text-[var(--fg-faint)] hover:text-[var(--fg)] transition-colors"
                   >
                     {c.active ? "停用" : "启用"}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-auto px-1 py-0 text-[10px] text-[var(--error)] hover:opacity-80"
                     onClick={(e) => handleDelete(c.character_id, e)}
-                    className="text-[10px] text-[var(--error)] hover:opacity-80 transition-opacity"
                   >
                     删除
-                  </button>
+                  </Button>
                 </span>
               </div>
             ))}
           </div>
           <div className="p-3 border-t border-[var(--edge-hairline)]">
-            <button
+            <Button
+              variant="outline"
+              className="w-full py-2 border-dashed text-xs text-[var(--fg-faint)] hover:text-[var(--fg-muted)]"
               onClick={() => {
+                tabBeforeCreateRef.current = activeTab;
                 setShowCreateForm(true);
                 setSelectedId(null);
                 setError(null);
               }}
-              className="w-full py-2 rounded-lg border border-dashed border-[var(--edge-border)] hover:border-[var(--edge-strong)] text-xs text-[var(--fg-faint)] hover:text-[var(--fg-muted)] transition-colors"
             >
               + 新建角色
-            </button>
+            </Button>
           </div>
         </aside>
 
@@ -388,48 +428,60 @@ export function CharacterManagerPage({
             />
             {selectedId && (
               <>
-                <button
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="px-2 py-1 text-xs backdrop-blur-sm bg-[var(--bg-overlay)]"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors backdrop-blur-sm"
                 >
                   上传立绘
-                </button>
+                </Button>
                 {portrait && (
-                  <button
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="px-2 py-1 text-xs text-[var(--error)] backdrop-blur-sm bg-[var(--bg-overlay)]"
                     onClick={handlePortraitClear}
-                    className="px-2 py-1 rounded bg-[var(--bg-overlay)] hover:bg-[var(--edge-border)] text-xs text-[var(--error)] transition-colors backdrop-blur-sm"
                   >
                     移除
-                  </button>
+                  </Button>
                 )}
               </>
             )}
             {portrait && (
               <div className="flex items-center gap-1 px-2 py-1 rounded bg-[var(--bg-overlay)] backdrop-blur-sm">
-                <button
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto px-1 py-0 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)]"
                   onClick={() => setZoom((z) => Math.max(50, z - 10))}
-                  className="text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
                 >
                   −
-                </button>
+                </Button>
                 <span className="text-[10px] text-[var(--fg-muted)] tabular-nums w-8 text-center">
                   {zoom}%
                 </span>
-                <button
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto px-1 py-0 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)]"
                   onClick={() => setZoom((z) => Math.min(200, z + 10))}
-                  className="text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors"
                 >
                   +
-                </button>
+                </Button>
               </div>
             )}
           </div>
 
           {/* 共享身份段 */}
           <div className="relative z-10 flex items-center gap-4 px-6 py-3.5 border-b border-[var(--edge-hairline)] bg-[oklch(.165_.012_270_/.88)] backdrop-blur-sm shrink-0">
-            {/* Avatar */}
-            <span
-              className="w-12 h-12 rounded-full shrink-0 border-2 border-[var(--accent)] bg-[var(--bg-overlay)] flex items-center justify-center overflow-hidden"
+            {/* Avatar — click to edit */}
+            <button
+              type="button"
+              onClick={handleAvatarClick}
+              disabled={!portrait}
+              className="w-12 h-12 rounded-full shrink-0 border-2 border-[var(--char-600)] bg-[var(--bg-overlay)] flex items-center justify-center overflow-hidden disabled:cursor-default cursor-pointer hover:opacity-80 transition-opacity"
+              title={portrait ? "点击编辑头像" : undefined}
             >
               {avatarDataUrl && avatarCrop ? (
                 <img
@@ -448,7 +500,7 @@ export function CharacterManagerPage({
                   {selectedChar?.name[0] ?? "?"}
                 </span>
               )}
-            </span>
+            </button>
             <div className="min-w-0">
               <div className="text-base font-semibold text-[var(--fg)] truncate">
                 {selectedChar?.name ?? "选择角色"}
@@ -463,29 +515,25 @@ export function CharacterManagerPage({
             </div>
           </div>
 
-          {/* 分页 tab */}
-          <nav className="relative z-10 flex px-5 border-b border-[var(--edge-hairline)] bg-[oklch(.165_.012_270_/.88)] backdrop-blur-sm shrink-0">
-            <button
-              onClick={() => setActiveTab("state")}
-              className={`px-4 py-2.5 text-xs transition-colors border-b-2 ${
-                activeTab === "state"
-                  ? "text-[var(--fg)] border-b-[var(--accent)]"
-                  : "text-[var(--fg-faint)] border-b-transparent hover:text-[var(--fg-muted)]"
-              }`}
-            >
-              角色状态
-            </button>
-            <button
-              onClick={() => setActiveTab("card")}
-              className={`px-4 py-2.5 text-xs transition-colors border-b-2 ${
-                activeTab === "card"
-                  ? "text-[var(--fg)] border-b-[var(--accent)]"
-                  : "text-[var(--fg-faint)] border-b-transparent hover:text-[var(--fg-muted)]"
-              }`}
-            >
-              角色卡
-            </button>
-          </nav>
+          {/* 分页 tab — using shadcn/ui Tabs */}
+          <div className="relative z-10 border-b border-[var(--edge-hairline)] bg-[oklch(.165_.012_270_/.88)] backdrop-blur-sm shrink-0">
+            <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "state" | "card")}>
+              <TabsList className="bg-transparent h-auto px-5 py-0 rounded-none">
+                <TabsTrigger
+                  value="state"
+                  className="px-4 py-2.5 text-xs rounded-none border-b-2 border-transparent data-[state=active]:border-[var(--char-600)] data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                >
+                  角色状态
+                </TabsTrigger>
+                <TabsTrigger
+                  value="card"
+                  className="px-4 py-2.5 text-xs rounded-none border-b-2 border-transparent data-[state=active]:border-[var(--char-600)] data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                >
+                  角色卡
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
 
           {/* 字段区 */}
           <div className="relative z-10 flex-1 overflow-y-auto px-6 py-5">
@@ -515,8 +563,8 @@ export function CharacterManagerPage({
             )}
 
             {selectedId && card && (
-              <>
-                {activeTab === "state" && (
+              <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "state" | "card")}>
+                <TabsContent value="state" className="mt-0">
                   <div className="space-y-6">
                     {/* 身份 section (editable) */}
                     <section>
@@ -582,9 +630,9 @@ export function CharacterManagerPage({
                       </section>
                     )}
                   </div>
-                )}
+                </TabsContent>
 
-                {activeTab === "card" && (
+                <TabsContent value="card" className="mt-0">
                   <div className="space-y-6">
                     {/* 身份 section (read-only) */}
                     <section>
@@ -643,8 +691,8 @@ export function CharacterManagerPage({
                       <VersionChain characterId={selectedId} />
                     </section>
                   </div>
-                )}
-              </>
+                </TabsContent>
+              </Tabs>
             )}
 
             {/* Portrait error */}
@@ -656,6 +704,39 @@ export function CharacterManagerPage({
           )}
         </main>
       </div>
+
+      {/* ── Avatar crop modal ── */}
+      {editingAvatar && portrait && avatarDraft && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-lg p-6 max-w-sm w-full mx-4 space-y-4">
+            <h3 className="text-sm font-semibold text-[var(--fg)]">编辑头像</h3>
+            <p className="text-xs text-[var(--fg-muted)]">拖动框选区域，右下角缩放</p>
+            <div className="flex justify-center">
+              <div className="relative w-[200px] h-[200px] rounded-full border-2 border-[var(--char-600)] overflow-hidden bg-[var(--bg-overlay)]">
+                <img
+                  src={portrait.dataUrl}
+                  alt=""
+                  className="absolute max-w-none"
+                  style={{
+                    width: `${(1 / avatarDraft.size) * 100}%`,
+                    height: `${(1 / avatarDraft.size) * 100}%`,
+                    left: `${(-avatarDraft.x / avatarDraft.size) * 100}%`,
+                    top: `${(-avatarDraft.y / avatarDraft.size) * 100}%`,
+                  }}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={handleAvatarCropCancel}>
+                取消
+              </Button>
+              <Button size="sm" onClick={handleAvatarCropSave} className="bg-[var(--accent)] text-[var(--bg-canvas)]">
+                保存
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -672,21 +753,21 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 /** ⭐ A field card row in the read-only / editable field list. */
 function FieldCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-3 px-3.5 py-2.5 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-lg">
+    <div className="flex items-center gap-3 px-3.5 py-2.5 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-lg hover:border-[var(--char-400)] transition-colors">
       {children}
     </div>
   );
 }
 
-/** ⭐ Gender label for the identity meta line. */
+/** ⭐ Gender label for the identity meta line. ⭐ Bilingual-ready */
 function genderLabel(gender: string): string {
   switch (gender) {
     case "female":
-      return "女（用 她）";
+      return "女";
     case "male":
-      return "男（用 他）";
+      return "男";
     case "neutral":
-      return "中性（用 TA）";
+      return "中性";
     default:
       return "未指定";
   }
