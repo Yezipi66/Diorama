@@ -1,5 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  getWorldLorebook,
+  setWorldLorebook,
+  revertWorldLorebook,
+  armWorldReplay,
+} from "../api";
 
 export interface WorldVersion {
   version: number;
@@ -29,7 +34,7 @@ export function useWorldLorebook() {
 
   const load = useCallback(async () => {
     try {
-      const w = await invoke<WorldView>("get_world_lorebook");
+      const w = (await getWorldLorebook()) as WorldView;
       setWorld(w);
       setCanon(w.canon);
       setRules(w.rules ?? "");
@@ -56,7 +61,7 @@ export function useWorldLorebook() {
     setBusy(true);
     setError(null);
     try {
-      const version = await invoke<number>("set_world_lorebook", {
+      const version = await setWorldLorebook({
         canon,
         rules: rules.trim() ? rules : null,
         reason,
@@ -85,7 +90,7 @@ export function useWorldLorebook() {
     setBusy(true);
     setError(null);
     try {
-      const version = await invoke<number>("revert_world_lorebook", { to: selected, reason });
+      const version = await revertWorldLorebook(selected, reason);
       setNotice(`已回退到 v${selected} 的内容（写入新版本 v${version}）`);
       setSelected(null);
       await load();
@@ -100,7 +105,7 @@ export function useWorldLorebook() {
     setBusy(true);
     setError(null);
     try {
-      await invoke("arm_world_replay");
+      await armWorldReplay();
       setNotice("已设定：下一轮会重新注入设定集");
     } catch (e) {
       setError(String(e));

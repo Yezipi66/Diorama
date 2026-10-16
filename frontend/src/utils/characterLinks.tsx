@@ -43,7 +43,7 @@ export function withCharacterLinks(text: string, characters: CharacterLinkTarget
       <a
         key={`${at}-${m[0]}`}
         href={`#/character/${who?.id ?? ""}`}
-        className="underline decoration-dotted underline-offset-2 hover:text-[var(--accent)]"
+        className="underline decoration-dotted underline-offset-2 hover:text-primary"
         title={who?.id}
       >
         {m[0]}

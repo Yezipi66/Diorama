@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { getVisibilityMap } from "../../api";
 import type { Message } from "../../types/Message";
 
 interface VisibilityEntry {
@@ -31,7 +31,7 @@ export function useVisibilityMap(messages: Message[]): { map: VisibilityMap; loa
 
     async function fetchVisibility() {
       try {
-        const entries = await invoke<VisibilityEntry[]>("get_visibility_map", { turnIds });
+        const entries = (await getVisibilityMap(turnIds)) as VisibilityEntry[];
         if (!cancelled) {
           const newMap: VisibilityMap = new Map();
           for (const entry of entries) {

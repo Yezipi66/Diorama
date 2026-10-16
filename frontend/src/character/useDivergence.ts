@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { getDivergenceCounts, getSettings } from "../api";
 import { useEventDrivenRefresh } from "../hooks/useEventDrivenRefresh";
 import { DivergenceCount } from "./types";
 
@@ -34,8 +34,8 @@ export function useDivergenceCounts(characterId: string): DivergenceView {
   const refresh = useCallback(async () => {
     try {
       const [rows, settings] = await Promise.all([
-        invoke<DivergenceCount[]>("get_divergence_counts"),
-        invoke<{ divergence_threshold?: number }>("get_settings"),
+        getDivergenceCounts() as Promise<DivergenceCount[]>,
+        getSettings() as Promise<{ divergence_threshold?: number }>,
       ]);
       setCounts(rows ?? []);
       setThreshold(settings?.divergence_threshold ?? null);

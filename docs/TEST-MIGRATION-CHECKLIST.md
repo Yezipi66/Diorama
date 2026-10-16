@@ -1,8 +1,8 @@
 # 待迁移测试清单
 
-**日期**：2026-10-16
+**日期**：2026-10-17
 **状态**：待执行
-**来源**：外援评审（pasted_content_2026-10-16_16-21-05）
+**来源**：外援裁决
 
 ---
 
@@ -16,7 +16,7 @@
 
 ---
 
-## 必须迁移（12 + 14 + 11 + 5 = 42 条断言）
+## 必须迁移（12 + 14 + 11 + 6 = 43 条断言）
 
 ### CharacterCardPage.test.tsx（12 条）
 
@@ -66,15 +66,14 @@
 10. shows 选择会话 when no current session matches
 11. toggles dropdown on click
 
-### LeftRail.test.tsx（只迁下列行为，共 5 条）
+### LeftRail.test.tsx（只迁下列行为，共 6 条）
 
 1. survives no world state without crashing
-2. underlines only the active speaker
-3. shows typing dots for the speaking character
-4. loads an avatar per character and puts it in the strip
-5. falls back to the surname when the avatar is missing
-6. opens the character manager from the roster header
-7. marks injured characters and leaves healthy ones unmarked
+2. shows typing dots for the speaking character
+3. loads an avatar per character and puts it in the strip
+4. falls back to the surname when the avatar is missing
+5. opens the character manager from the roster header
+6. marks injured characters and leaves healthy ones unmarked
 
 **不迁移**（断言的是假树，新测试用 get_scene_tree mock 数据）：
 - renders scene tree levels from the breadcrumb
@@ -106,11 +105,10 @@
 ## 新测试必须覆盖（重写时新写）
 
 - 场景树用 `get_scene_tree` mock 数据，断言兄弟节点和 `current_path`
-- 角色色不用于区分角色（demo 裁决 #7）
 - 视角切换（`useNarrativePerspective`）
 - 可见性隔离（`useVisibilityMap`）
 - 健康状态在名单和输入状态上真实反映
 - 正在输入只显示真正被调度发言的那个角色
 - 世界注记只做前后两次 world-state 事件的 health/location 差异
-- 工具调用口头禅（用户自定义，按角色按工具）
+- 台词中的中英文括号内容渲染为内心想法，不使用 SpeakerChangeEvent.thought
 - 所有 invoke 失败都有用户可见反馈

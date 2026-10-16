@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { getSettings } from "../api";
 
 // ─── Settings model ─────────────────────────────────────────────────────────
 
@@ -100,8 +100,8 @@ export function useSettingsForm(onSave: (settings: AppSettings) => void) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    invoke<AppSettings>("get_settings").then((s) => {
-      setSettings(s);
+    getSettings().then((s) => {
+      setSettings(s as unknown as AppSettings);
       setLoading(false);
     }).catch(() => setLoading(false));
   }, []);

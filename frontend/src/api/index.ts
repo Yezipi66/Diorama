@@ -124,12 +124,23 @@ export async function getWorldLorebook(): Promise<unknown> {
   return invoke("get_world_lorebook", {});
 }
 
-export async function setWorldLorebook(lorebook: unknown): Promise<void> {
-  return invoke<void>("set_world_lorebook", { lorebook });
+export async function setWorldLorebook(params: {
+  canon: string;
+  rules: string | null;
+  reason: string;
+}): Promise<number> {
+  return invoke<number>("set_world_lorebook", params);
 }
 
-export async function revertWorldLorebook(version: number): Promise<void> {
-  return invoke<void>("revert_world_lorebook", { version });
+export async function revertWorldLorebook(
+  to: number,
+  reason: string,
+): Promise<number> {
+  return invoke<number>("revert_world_lorebook", { to, reason });
+}
+
+export async function armWorldReplay(): Promise<void> {
+  return invoke<void>("arm_world_replay", {});
 }
 
 // ─── 叙事 ───

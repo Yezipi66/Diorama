@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { groupTurns } from "../../api";
 import type { Message } from "../../types/Message";
 
 export interface TurnGroup {
@@ -57,7 +57,7 @@ export function useTurnGroups(messages: Message[]): { data: GroupedTurns; loadin
 
     async function fetchGroups() {
       try {
-        const groupDtos = await invoke<TurnGroupDto[]>("group_turns", { limit: 50 });
+        const groupDtos = (await groupTurns("", 50)) as TurnGroupDto[];
         if (!cancelled) {
           setRawGroups(groupDtos.map(convertGroup));
         }
