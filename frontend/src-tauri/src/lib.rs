@@ -64,6 +64,12 @@ pub struct ChatOutput {
     pub text: String,
     pub character_name: Option<String>,
     pub turn_id: Option<String>,
+    /// 说话角色的 id（char_xxx）。用户发言为 None。
+    ///
+    /// 前端要靠它对齐 speaker-change 的 character_id、拿头像和位置、
+    /// 判断「自己的视角看自己的内心想法」。名字不带 id 后缀（历史里的
+    /// 名字来自角色卡），所以不能从名字反推。
+    pub speaker_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1091,12 +1097,14 @@ fn start_chat(
         std::thread::spawn(move || {
             let mut accumulated = String::new();
             let mut last_turn_id: Option<String> = None;
+            let mut last_speaker_id: Option<String> = None;
             for line in reader.lines() {
                 if let Ok(line) = line {
                     handle_protocol_line(
                         &line,
                         &mut accumulated,
                         &mut last_turn_id,
+                        &mut last_speaker_id,
                         &app_handle,
                         &llm_statuses,
                         &world_state,
@@ -1458,6 +1466,7 @@ fn handle_protocol_line(
     line: &str,
     accumulated: &mut String,
     last_turn_id: &mut Option<String>,
+    last_speaker_id: &mut Option<String>,
     app_handle: &tauri::AppHandle,
     llm_statuses: &Arc<Mutex<Vec<LLMStatus>>>,
     world_state: &Arc<Mutex<Option<WorldState>>>,
@@ -1484,9 +1493,10 @@ fn handle_protocol_line(
             None => (rest.to_string(), None),
         };
         let event = SpeakerChangeEvent {
-            character_id,
+            character_id: character_id.clone(),
             thought,
         };
+        *last_speaker_id = Some(character_id);
         let _ = app_handle.emit("speaker-change", &event);
         return;
     }
@@ -1554,6 +1564,10 @@ fn handle_protocol_line(
                 text: text.clone(),
                 character_name: Some(name.clone()),
                 turn_id: last_turn_id.clone(),
+                // 导演先发 `@speaker <id>` 再轮到这个人说话，所以这里记的
+                // 就是这条台词的说话人。用户的台词不走这条分支（CLI 回显
+                // 不带 [name] 前缀），所以 None 是诚实的。
+                speaker_id: last_speaker_id.clone(),
             };
             let _ = app_handle.emit("chat-output", &chat_output);
         }
@@ -3282,12 +3296,14 @@ fn add_character_to_session(
             std::thread::spawn(move || {
                 let mut accumulated = String::new();
                 let mut last_turn_id: Option<String> = None;
+                let mut last_speaker_id: Option<String> = None;
                 for line in reader.lines() {
                     if let Ok(line) = line {
                         handle_protocol_line(
                             &line,
                             &mut accumulated,
                             &mut last_turn_id,
+                            &mut last_speaker_id,
                             &app_handle,
                             &llm_statuses,
                             &world_state,
@@ -3513,12 +3529,14 @@ fn set_character_active(
             std::thread::spawn(move || {
                 let mut accumulated = String::new();
                 let mut last_turn_id: Option<String> = None;
+                let mut last_speaker_id: Option<String> = None;
                 for line in reader.lines() {
                     if let Ok(line) = line {
                         handle_protocol_line(
                             &line,
                             &mut accumulated,
                             &mut last_turn_id,
+                            &mut last_speaker_id,
                             &app_handle,
                             &llm_statuses,
                             &world_state,
@@ -3667,7 +3685,8 @@ fn get_session_history(
     Ok(turns
         .into_iter()
         .map(|turn| {
-            let character_name = if turn.speaker.is_user() {
+            let is_user = turn.speaker.is_user();
+            let character_name = if is_user {
                 None
             } else {
                 character_name(&cards_dir, turn.speaker.as_str())
@@ -3676,6 +3695,11 @@ fn get_session_history(
                 text: turn.body,
                 character_name,
                 turn_id: Some(turn.id.as_str().to_string()),
+                speaker_id: if is_user {
+                    None
+                } else {
+                    Some(turn.speaker.as_str().to_string())
+                },
             }
         })
         .collect())
