@@ -64,6 +64,8 @@
 
 /* Tailwind v4 主题映射。用 `inline` 而不是 `@theme`：这些值本身是 var()
    引用，inline 让 utility 直接引用 :root 上的变量，运行时换肤才生效。 */
+
+/* FORM-1 原生令牌 */
 @theme inline {
   --color-canvas: var(--bg-canvas);
   --color-rail: var(--bg-rail);
@@ -92,6 +94,47 @@
   --radius-panel: var(--r-panel);
   --font-serif: var(--serif);
   --font-sans: var(--sans);
+}
+
+/* shadcn/ui 语义变量映射层 —— 让 kit 的组件 className 能直接用在项目上。
+ * kit 组件写的是 bg-background / text-foreground / border-input 这类语义 utility，
+ * 这里把语义变量指向 FORM-1 的 OKLCH 令牌。这样组件源码零改动就能接入。 */
+@theme inline {
+  /* 表面 */
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--fg);
+  --color-card: var(--bg-raised);
+  --color-card-foreground: var(--fg);
+  --color-popover: var(--bg-overlay);
+  --color-popover-foreground: var(--fg);
+  --color-primary: var(--accent);
+  --color-primary-foreground: oklch(.20 .04 82);
+  --color-secondary: var(--bg-raised);
+  --color-secondary-foreground: var(--fg);
+  --color-muted: var(--bg-raised);
+  --color-muted-foreground: var(--fg-muted);
+  --color-accent: var(--bg-overlay);
+  --color-accent-foreground: var(--fg);
+  --color-destructive: var(--error);
+  --color-destructive-foreground: var(--fg);
+  --color-border: var(--edge-border);
+  --color-input: var(--edge-border);
+  --color-ring: var(--accent);
+  --color-ring-offset: var(--bg-canvas);
+  --color-sidebar-background: var(--bg-rail);
+  --color-sidebar-foreground: var(--fg-muted);
+  --color-sidebar-primary: var(--accent);
+  --color-sidebar-primary-foreground: oklch(.20 .04 82);
+  --color-sidebar-accent: var(--bg-overlay);
+  --color-sidebar-accent-foreground: var(--fg);
+  --color-sidebar-border: var(--edge-border);
+  --color-sidebar-ring: var(--accent);
+  --radius-lg: var(--r-panel);
+  --radius-md: var(--r-card);
+  --radius-sm: var(--r-badge);
+  --radius-xl: calc(var(--r-panel) + 4px);
+  --radius-2xl: calc(var(--r-panel) + 8px);
+  --radius-full: 9999px;
 }
 
 * {
