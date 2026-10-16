@@ -282,37 +282,36 @@ export function CharacterManagerPage({
 
   return (
     <div
-      className="h-full flex flex-col bg-[var(--bg-canvas)] overflow-hidden"
+      className="h-full flex flex-col bg-canvas overflow-hidden"
       style={{ "--char-hue": charHue ?? 270 } as React.CSSProperties}
     >
       {/* ── 顶栏 ── */}
-      <header className="flex items-center gap-3 px-4 h-11 border-b border-[var(--edge-hairline)] bg-[var(--bg-rail)] shrink-0">
+      <header className="flex items-center gap-3 px-4 h-11 border-b border-hairline bg-rail shrink-0">
         <Button variant="ghost" size="sm" onClick={onClose} className="px-2 py-0.5 text-xs">
           ← 返回
         </Button>
-        <span className="text-sm font-semibold text-[var(--fg)]">角色管理</span>
+        <span className="text-sm font-semibold text-fg">角色管理</span>
         <div className="flex-1" />
       </header>
-
       {/* ── 主体两栏 ── */}
       <div className="flex-1 grid grid-cols-[220px_1fr] overflow-hidden">
         {/* ── 左栏：角色列表 ── */}
-        <aside className="border-r border-[var(--edge-hairline)] flex flex-col bg-[var(--bg-rail)] overflow-hidden">
-          <div className="px-3 pt-3 pb-2 text-[10px] font-semibold uppercase tracking-[.09em] text-[var(--fg-faint)]">
+        <aside className="border-r border-hairline flex flex-col bg-rail overflow-hidden">
+          <div className="px-3 pt-3 pb-2 text-[10px] font-semibold uppercase tracking-[.09em] text-fg-faint">
             角色
           </div>
           <div className="flex-1 overflow-y-auto">
-            {loading && <div className="text-xs text-[var(--fg-muted)] text-center py-4">加载中…</div>}
+            {loading && <div className="text-xs text-fg-muted text-center py-4">加载中…</div>}
             {!loading && characters.length === 0 && (
-              <div className="text-xs text-[var(--fg-faint)] text-center py-4">暂无角色</div>
+              <div className="text-xs text-fg-faint text-center py-4">暂无角色</div>
             )}
             {!loading && characters.map((c) => (
               <div
                 key={c.character_id}
                 className={`group flex items-center gap-2.5 px-3 py-2 border-l-2 transition-colors cursor-pointer ${
                   c.character_id === selectedId
-                    ? "border-l-[var(--char-600)] bg-[var(--bg-raised)]"
-                    : "border-l-transparent hover:bg-[var(--bg-raised)]"
+                    ? "border-l-[var(--char-600)] bg-raised"
+                    : "border-l-transparent hover:bg-raised"
                 }`}
                 onClick={() => {
                   setSelectedId(c.character_id);
@@ -322,19 +321,19 @@ export function CharacterManagerPage({
               >
                 {/* Avatar circle */}
                 <span
-                  className="w-8 h-8 rounded-full shrink-0 bg-[var(--bg-overlay)] border border-[var(--edge-border)] flex items-center justify-center font-serif text-sm text-[var(--fg-muted)] overflow-hidden"
+                  className="w-8 h-8 rounded-full shrink-0 bg-overlay border border-edge-border flex items-center justify-center font-serif text-sm text-fg-muted overflow-hidden"
                 >
                   {c.name[0]}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-medium text-[var(--fg)] truncate">{c.name}</span>
-                  <span className="block text-[10px] text-[var(--fg-faint)] truncate">
+                  <span className="block text-[13px] font-medium text-fg truncate">{c.name}</span>
+                  <span className="block text-[10px] text-fg-faint truncate">
                     {c.species}{c.active ? "" : " · 未启用"}
                   </span>
                 </span>
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    c.active ? "bg-[var(--success)]" : "bg-[var(--idle)]"
+                    c.active ? "bg-success" : "bg-idle"
                   }`}
                 />
                 {/* Row actions (visible on hover) */}
@@ -342,7 +341,7 @@ export function CharacterManagerPage({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-auto px-1 py-0 text-[10px] text-[var(--fg-faint)] hover:text-[var(--fg)]"
+                    className="h-auto px-1 py-0 text-[10px] text-fg-faint hover:text-fg"
                     onClick={(e) => handleToggleActive(c.character_id, c.active, e)}
                   >
                     {c.active ? "停用" : "启用"}
@@ -350,7 +349,7 @@ export function CharacterManagerPage({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-auto px-1 py-0 text-[10px] text-[var(--error)] hover:opacity-80"
+                    className="h-auto px-1 py-0 text-[10px] text-error hover:opacity-80"
                     onClick={(e) => handleDelete(c.character_id, e)}
                   >
                     删除
@@ -359,10 +358,10 @@ export function CharacterManagerPage({
               </div>
             ))}
           </div>
-          <div className="p-3 border-t border-[var(--edge-hairline)]">
+          <div className="p-3 border-t border-hairline">
             <Button
               variant="outline"
-              className="w-full py-2 border-dashed text-xs text-[var(--fg-faint)] hover:text-[var(--fg-muted)]"
+              className="w-full py-2 border-dashed text-xs text-fg-faint hover:text-fg-muted"
               onClick={() => {
                 tabBeforeCreateRef.current = activeTab;
                 setShowCreateForm(true);
@@ -431,7 +430,7 @@ export function CharacterManagerPage({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="px-2 py-1 text-xs backdrop-blur-sm bg-[var(--bg-overlay)]"
+                  className="px-2 py-1 text-xs backdrop-blur-sm bg-overlay"
                   onClick={() => fileInputRef.current?.click()}
                 >
                   上传立绘
@@ -440,7 +439,7 @@ export function CharacterManagerPage({
                   <Button
                     variant="outline"
                     size="sm"
-                    className="px-2 py-1 text-xs text-[var(--error)] backdrop-blur-sm bg-[var(--bg-overlay)]"
+                    className="px-2 py-1 text-xs text-error backdrop-blur-sm bg-overlay"
                     onClick={handlePortraitClear}
                   >
                     移除
@@ -449,22 +448,22 @@ export function CharacterManagerPage({
               </>
             )}
             {portrait && (
-              <div className="flex items-center gap-1 px-2 py-1 rounded bg-[var(--bg-overlay)] backdrop-blur-sm">
+              <div className="flex items-center gap-1 px-2 py-1 rounded bg-overlay backdrop-blur-sm">
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-auto px-1 py-0 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                  className="h-auto px-1 py-0 text-xs text-fg-muted hover:text-fg"
                   onClick={() => setZoom((z) => Math.max(50, z - 10))}
                 >
                   −
                 </Button>
-                <span className="text-[10px] text-[var(--fg-muted)] tabular-nums w-8 text-center">
+                <span className="text-[10px] text-fg-muted tabular-nums w-8 text-center">
                   {zoom}%
                 </span>
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-auto px-1 py-0 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                  className="h-auto px-1 py-0 text-xs text-fg-muted hover:text-fg"
                   onClick={() => setZoom((z) => Math.min(200, z + 10))}
                 >
                   +
@@ -474,13 +473,13 @@ export function CharacterManagerPage({
           </div>
 
           {/* 共享身份段 */}
-          <div className="relative z-10 flex items-center gap-4 px-6 py-3.5 border-b border-[var(--edge-hairline)] bg-[oklch(.165_.012_270_/.88)] backdrop-blur-sm shrink-0">
+          <div className="relative z-10 flex items-center gap-4 px-6 py-3.5 border-b border-hairline bg-[oklch(.165_.012_270_/.88)] backdrop-blur-sm shrink-0">
             {/* Avatar — click to edit */}
             <button
               type="button"
               onClick={handleAvatarClick}
               disabled={!portrait}
-              className="w-12 h-12 rounded-full shrink-0 border-2 border-[var(--char-600)] bg-[var(--bg-overlay)] flex items-center justify-center overflow-hidden disabled:cursor-default cursor-pointer hover:opacity-80 transition-opacity"
+              className="w-12 h-12 rounded-full shrink-0 border-2 border-[var(--char-600)] bg-overlay flex items-center justify-center overflow-hidden disabled:cursor-default cursor-pointer hover:opacity-80 transition-opacity"
               title={portrait ? "点击编辑头像" : undefined}
             >
               {avatarDataUrl && avatarCrop ? (
@@ -496,16 +495,16 @@ export function CharacterManagerPage({
                   }}
                 />
               ) : (
-                <span className="font-serif text-xl text-[var(--fg-muted)]">
+                <span className="font-serif text-xl text-fg-muted">
                   {selectedChar?.name[0] ?? "?"}
                 </span>
               )}
             </button>
             <div className="min-w-0">
-              <div className="text-base font-semibold text-[var(--fg)] truncate">
+              <div className="text-base font-semibold text-fg truncate">
                 {selectedChar?.name ?? "选择角色"}
               </div>
-              <div className="text-xs text-[var(--fg-muted)] mt-0.5">
+              <div className="text-xs text-fg-muted mt-0.5">
                 {card?.core.species ?? selectedChar?.species ?? ""}
                 {card?.core.gender && card.core.gender !== "unspecified"
                   ? ` · ${genderLabel(card.core.gender)}`
@@ -516,7 +515,7 @@ export function CharacterManagerPage({
           </div>
 
           {/* 分页 tab — using shadcn/ui Tabs */}
-          <div className="relative z-10 border-b border-[var(--edge-hairline)] bg-[oklch(.165_.012_270_/.88)] backdrop-blur-sm shrink-0">
+          <div className="relative z-10 border-b border-hairline bg-[oklch(.165_.012_270_/.88)] backdrop-blur-sm shrink-0">
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "state" | "card")}>
               <TabsList className="bg-transparent h-auto px-5 py-0 rounded-none">
                 <TabsTrigger
@@ -538,14 +537,14 @@ export function CharacterManagerPage({
           {/* 字段区 */}
           <div className="relative z-10 flex-1 overflow-y-auto px-6 py-5">
             {error && (
-              <div className="mb-4 p-3 border border-[var(--error)] rounded text-sm text-[var(--error)] bg-[var(--bg-raised)]">
+              <div className="mb-4 p-3 border border-error rounded text-sm text-error bg-raised">
                 {error}
               </div>
             )}
 
             {warnings.length > 0 && (
-              <div className="mb-4 p-3 border border-[var(--warning)] rounded text-xs text-[var(--fg-muted)] bg-[var(--bg-raised)] space-y-1">
-                <div className="text-[var(--fg)]">已保存，但请注意：</div>
+              <div className="mb-4 p-3 border border-degraded rounded text-xs text-fg-muted bg-raised space-y-1">
+                <div className="text-fg">已保存，但请注意：</div>
                 {warnings.map((w, i) => (
                   <div key={i}>· {w.message}</div>
                 ))}
@@ -553,13 +552,13 @@ export function CharacterManagerPage({
             )}
 
             {!selectedId && (
-              <div className="text-sm text-[var(--fg-faint)] text-center py-8">
+              <div className="text-sm text-fg-faint text-center py-8">
                 从左侧选择一个角色，或点击「+ 新建角色」
               </div>
             )}
 
             {selectedId && cardLoading && (
-              <div className="text-sm text-[var(--fg-muted)] text-center py-8">加载中…</div>
+              <div className="text-sm text-fg-muted text-center py-8">加载中…</div>
             )}
 
             {selectedId && card && (
@@ -572,7 +571,7 @@ export function CharacterManagerPage({
                       <div className="space-y-3">
                         {CARD_FIELDS.slice(0, 3).map((f) => (
                           <FieldCard key={f.path}>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">{f.label}</span>
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">{f.label}</span>
                             <div className="flex-1 min-w-0">
                               <CardFieldRow
                                 field={f}
@@ -593,7 +592,7 @@ export function CharacterManagerPage({
                       <div className="space-y-3">
                         {CARD_FIELDS.slice(3).map((f) => (
                           <FieldCard key={f.path}>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">{f.label}</span>
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">{f.label}</span>
                             <div className="flex-1 min-w-0">
                               <CardFieldRow
                                 field={f}
@@ -615,14 +614,14 @@ export function CharacterManagerPage({
                         <SectionTitle>冷启动</SectionTitle>
                         <div className="space-y-3">
                           <FieldCard>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">初始场景</span>
-                            <span className="flex-1 text-[13px] text-[var(--fg)] font-serif break-words">
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">初始场景</span>
+                            <span className="flex-1 text-[13px] text-fg font-serif break-words">
                               {String(card.cold_start.initial_scene ?? card.cold_start.scene ?? "—")}
                             </span>
                           </FieldCard>
                           <FieldCard>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">开场引导</span>
-                            <span className="flex-1 text-[13px] text-[var(--fg)] font-serif break-words">
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">开场引导</span>
+                            <span className="flex-1 text-[13px] text-fg font-serif break-words">
                               {String(card.cold_start.opening_hook ?? card.cold_start.greeting ?? "—")}
                             </span>
                           </FieldCard>
@@ -640,8 +639,8 @@ export function CharacterManagerPage({
                       <div className="space-y-3">
                         {CARD_FIELDS.slice(0, 3).map((f) => (
                           <FieldCard key={f.path}>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">{f.label}</span>
-                            <span className="flex-1 text-[13px] text-[var(--fg)] font-serif break-words">
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">{f.label}</span>
+                            <span className="flex-1 text-[13px] text-fg font-serif break-words">
                               {f.read(card) || "—"}
                             </span>
                           </FieldCard>
@@ -655,8 +654,8 @@ export function CharacterManagerPage({
                       <div className="space-y-3">
                         {CARD_FIELDS.slice(3).map((f) => (
                           <FieldCard key={f.path}>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">{f.label}</span>
-                            <span className="flex-1 text-[13px] text-[var(--fg)] font-serif break-words">
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">{f.label}</span>
+                            <span className="flex-1 text-[13px] text-fg font-serif break-words">
                               {f.read(card) || "—"}
                             </span>
                           </FieldCard>
@@ -670,14 +669,14 @@ export function CharacterManagerPage({
                         <SectionTitle>冷启动</SectionTitle>
                         <div className="space-y-3">
                           <FieldCard>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">初始场景</span>
-                            <span className="flex-1 text-[13px] text-[var(--fg)] font-serif break-words">
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">初始场景</span>
+                            <span className="flex-1 text-[13px] text-fg font-serif break-words">
                               {String(card.cold_start.initial_scene ?? card.cold_start.scene ?? "—")}
                             </span>
                           </FieldCard>
                           <FieldCard>
-                            <span className="text-xs text-[var(--fg-muted)] min-w-[72px] shrink-0">开场引导</span>
-                            <span className="flex-1 text-[13px] text-[var(--fg)] font-serif break-words">
+                            <span className="text-xs text-fg-muted min-w-[72px] shrink-0">开场引导</span>
+                            <span className="flex-1 text-[13px] text-fg font-serif break-words">
                               {String(card.cold_start.opening_hook ?? card.cold_start.greeting ?? "—")}
                             </span>
                           </FieldCard>
@@ -697,7 +696,7 @@ export function CharacterManagerPage({
 
             {/* Portrait error */}
             {portraitError && (
-              <div className="mt-4 text-xs text-[var(--error)] text-center">{portraitError}</div>
+              <div className="mt-4 text-xs text-error text-center">{portraitError}</div>
             )}
           </div>
             </>
@@ -708,11 +707,11 @@ export function CharacterManagerPage({
       {/* ── Avatar crop modal ── */}
       {editingAvatar && portrait && avatarDraft && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-lg p-6 max-w-sm w-full mx-4 space-y-4">
-            <h3 className="text-sm font-semibold text-[var(--fg)]">编辑头像</h3>
-            <p className="text-xs text-[var(--fg-muted)]">拖动框选区域，右下角缩放</p>
+          <div className="bg-raised border border-edge-border rounded-lg p-6 max-w-sm w-full mx-4 space-y-4">
+            <h3 className="text-sm font-semibold text-fg">编辑头像</h3>
+            <p className="text-xs text-fg-muted">拖动框选区域，右下角缩放</p>
             <div className="flex justify-center">
-              <div className="relative w-[200px] h-[200px] rounded-full border-2 border-[var(--char-600)] overflow-hidden bg-[var(--bg-overlay)]">
+              <div className="relative w-[200px] h-[200px] rounded-full border-2 border-[var(--char-600)] overflow-hidden bg-overlay">
                 <img
                   src={portrait.dataUrl}
                   alt=""
@@ -730,7 +729,7 @@ export function CharacterManagerPage({
               <Button variant="outline" size="sm" onClick={handleAvatarCropCancel}>
                 取消
               </Button>
-              <Button size="sm" onClick={handleAvatarCropSave} className="bg-[var(--accent)] text-[var(--bg-canvas)]">
+              <Button size="sm" onClick={handleAvatarCropSave} className="bg-accent text-canvas">
                 保存
               </Button>
             </div>
@@ -744,7 +743,7 @@ export function CharacterManagerPage({
 /** ⭐ A labeled section heading. */
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <div className="text-[10px] font-semibold uppercase tracking-[.09em] text-[var(--fg-faint)] mb-2">
+    <div className="text-[10px] font-semibold uppercase tracking-[.09em] text-fg-faint mb-2">
       {children}
     </div>
   );
@@ -753,7 +752,7 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 /** ⭐ A field card row in the read-only / editable field list. */
 function FieldCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-3 px-3.5 py-2.5 bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded-lg hover:border-[var(--char-400)] transition-colors">
+    <div className="flex items-center gap-3 px-3.5 py-2.5 bg-raised border border-edge-border rounded-lg hover:border-[var(--char-400)] transition-colors">
       {children}
     </div>
   );

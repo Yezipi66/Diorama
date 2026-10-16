@@ -106,13 +106,13 @@ export function CharacterCreateForm({
     <div className="space-y-5">
       {/* Header */}
       <div>
-        <h3 className="text-sm font-semibold text-[var(--fg)]">新建角色</h3>
-        <p className="text-xs text-[var(--fg-faint)] mt-1">* 必填，其余可选</p>
+        <h3 className="text-sm font-semibold text-fg">新建角色</h3>
+        <p className="text-xs text-fg-faint mt-1">* 必填，其余可选</p>
       </div>
 
       {/* Error */}
       {error && (
-        <div className="p-3 border border-[var(--error)] rounded text-sm text-[var(--error)] bg-[var(--bg-raised)]">
+        <div className="p-3 border border-error rounded text-sm text-error bg-raised">
           {error}
         </div>
       )}
@@ -121,9 +121,9 @@ export function CharacterCreateForm({
       <div className="space-y-4">
         {/* 姓名 — 必填 */}
         <div>
-          <Label htmlFor="char-name" className="flex items-center gap-1 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-name" className="flex items-center gap-1 text-sm font-medium text-fg mb-1.5">
             姓名
-            <span className="text-[var(--error)] text-xs">*</span>
+            <span className="text-error text-xs">*</span>
           </Label>
           <Input
             id="char-name"
@@ -136,9 +136,9 @@ export function CharacterCreateForm({
 
         {/* 性别 — 必填 */}
         <div>
-          <Label htmlFor="char-gender" className="flex items-center gap-1 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-gender" className="flex items-center gap-1 text-sm font-medium text-fg mb-1.5">
             性别
-            <span className="text-[var(--error)] text-xs">*</span>
+            <span className="text-error text-xs">*</span>
           </Label>
           <Select value={form.gender} onValueChange={(v) => update("gender", v)}>
             <SelectTrigger id="char-gender" className="w-full">
@@ -159,9 +159,9 @@ export function CharacterCreateForm({
       <div className="space-y-4">
         {/* 物种 — 建议填 */}
         <div>
-          <Label htmlFor="char-species" className="flex items-center gap-1.5 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-species" className="flex items-center gap-1.5 text-sm font-medium text-fg mb-1.5">
             物种
-            <span className="text-[10px] text-[var(--fg-faint)]">建议填</span>
+            <span className="text-[10px] text-fg-faint">建议填</span>
           </Label>
           <Input
             id="char-species"
@@ -177,9 +177,9 @@ export function CharacterCreateForm({
       <div className="space-y-4">
         {/* 核心身份 — 可选 */}
         <div>
-          <Label htmlFor="char-core-identity" className="flex items-center gap-1.5 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-core-identity" className="flex items-center gap-1.5 text-sm font-medium text-fg mb-1.5">
             核心身份
-            <span className="text-[10px] text-[var(--fg-faint)]">可选</span>
+            <span className="text-[10px] text-fg-faint">可选</span>
           </Label>
           <Input
             id="char-core-identity"
@@ -192,9 +192,9 @@ export function CharacterCreateForm({
 
         {/* 性格特征 — 可选 */}
         <div>
-          <Label htmlFor="char-core-personality" className="flex items-center gap-1.5 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-core-personality" className="flex items-center gap-1.5 text-sm font-medium text-fg mb-1.5">
             性格特征
-            <span className="text-[10px] text-[var(--fg-faint)]">可选</span>
+            <span className="text-[10px] text-fg-faint">可选</span>
           </Label>
           <textarea
             id="char-core-personality"
@@ -202,15 +202,15 @@ export function CharacterCreateForm({
             onChange={(e) => update("corePersonality", e.target.value)}
             placeholder="用分号分隔，如：寡言；重诺；外冷内热"
             rows={2}
-            className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm text-[var(--fg)] placeholder:text-[var(--fg-faint)] focus:outline-none focus:border-[var(--accent)] resize-none"
+            className="w-full bg-raised border border-edge-border rounded-md px-3 py-2 text-sm text-fg placeholder:text-fg-faint focus:outline-none focus:border-accent resize-none"
           />
         </div>
 
         {/* 核心原则 — 可选 */}
         <div>
-          <Label htmlFor="char-core-principles" className="flex items-center gap-1.5 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-core-principles" className="flex items-center gap-1.5 text-sm font-medium text-fg mb-1.5">
             核心原则
-            <span className="text-[10px] text-[var(--fg-faint)]">可选</span>
+            <span className="text-[10px] text-fg-faint">可选</span>
           </Label>
           <textarea
             id="char-core-principles"
@@ -218,15 +218,15 @@ export function CharacterCreateForm({
             onChange={(e) => update("corePrinciples", e.target.value)}
             placeholder="用分号分隔，如：绝不背叛同伴；说到做到"
             rows={2}
-            className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm text-[var(--fg)] placeholder:text-[var(--fg-faint)] focus:outline-none focus:border-[var(--accent)] resize-none"
+            className="w-full bg-raised border border-edge-border rounded-md px-3 py-2 text-sm text-fg placeholder:text-fg-faint focus:outline-none focus:border-accent resize-none"
           />
         </div>
 
         {/* 角色定位 — 可选 */}
         <div>
-          <Label htmlFor="char-role-anchors" className="flex items-center gap-1.5 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-role-anchors" className="flex items-center gap-1.5 text-sm font-medium text-fg mb-1.5">
             角色定位
-            <span className="text-[10px] text-[var(--fg-faint)]">可选</span>
+            <span className="text-[10px] text-fg-faint">可选</span>
           </Label>
           <textarea
             id="char-role-anchors"
@@ -234,15 +234,15 @@ export function CharacterCreateForm({
             onChange={(e) => update("roleAnchors", e.target.value)}
             placeholder="用分号分隔，如：队伍领袖；情报专家"
             rows={2}
-            className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm text-[var(--fg)] placeholder:text-[var(--fg-faint)] focus:outline-none focus:border-[var(--accent)] resize-none"
+            className="w-full bg-raised border border-edge-border rounded-md px-3 py-2 text-sm text-fg placeholder:text-fg-faint focus:outline-none focus:border-accent resize-none"
           />
         </div>
 
         {/* 长期目标 — 可选 */}
         <div>
-          <Label htmlFor="char-long-term-goals" className="flex items-center gap-1.5 text-sm font-medium text-[var(--fg)] mb-1.5">
+          <Label htmlFor="char-long-term-goals" className="flex items-center gap-1.5 text-sm font-medium text-fg mb-1.5">
             长期目标
-            <span className="text-[10px] text-[var(--fg-faint)]">可选</span>
+            <span className="text-[10px] text-fg-faint">可选</span>
           </Label>
           <textarea
             id="char-long-term-goals"
@@ -250,7 +250,7 @@ export function CharacterCreateForm({
             onChange={(e) => update("longTermGoals", e.target.value)}
             placeholder="用分号分隔，如：找到失散的家人；成为传奇冒险者"
             rows={2}
-            className="w-full bg-[var(--bg-raised)] border border-[var(--edge-border)] rounded px-3 py-2 text-sm text-[var(--fg)] placeholder:text-[var(--fg-faint)] focus:outline-none focus:border-[var(--accent)] resize-none"
+            className="w-full bg-raised border border-edge-border rounded-md px-3 py-2 text-sm text-fg placeholder:text-fg-faint focus:outline-none focus:border-accent resize-none"
           />
         </div>
       </div>
@@ -260,7 +260,7 @@ export function CharacterCreateForm({
         <Button
           onClick={handleSubmit}
           disabled={!canSubmit}
-          className="bg-[var(--accent)] text-[var(--bg-canvas)] hover:opacity-90"
+          className="bg-accent text-canvas hover:opacity-90"
         >
           {submitting ? "创建中…" : "创建"}
         </Button>
@@ -268,7 +268,7 @@ export function CharacterCreateForm({
           variant="outline"
           onClick={onCancel}
           disabled={submitting}
-          className="bg-[var(--bg-overlay)] text-[var(--fg-muted)] hover:text-[var(--fg)]"
+          className="bg-overlay text-fg-muted hover:text-fg"
         >
           取消
         </Button>
