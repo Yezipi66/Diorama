@@ -1557,7 +1557,10 @@ fn handle_protocol_line(
     }
 
     if line.starts_with('[') && line.contains(']') {
-        if let Some(output) = parse_chat_output_line(line, last_turn_id, last_speaker_id) {
+        let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
+        let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(d, id));
+        if let Some(output) = parse_chat_output_line(line, last_turn_id, last_speaker_id, &resolve_name)
+        {
             let _ = app_handle.emit("chat-output", &output);
         }
     }
@@ -1565,17 +1568,30 @@ fn handle_protocol_line(
 
 /// 把一条 `[name] text` 台词行转成 `ChatOutput`，并消费掉待用的 speaker id。
 ///
-/// `@speaker <id>` 只对它后面那一条台词负责，所以这里把 `last_speaker_id`
-/// 取走并清空（用掉即清）。不清的话，一条没有 `@speaker` 前缀的台词
-/// —— `/as` 代演那行（`chat.rs` 写的是 `（由你代演）[name] text`，前面
-/// 没有 `@speaker`）、重试回显 —— 会沿用上一位说话人的 id，把别人的话
-/// 记到他头上。
+/// # 协议依据（读代码得出，不是推断）
 ///
-/// 不是台词行时返回 `None`，且不动 `last_speaker_id`。
+/// `crates/dio_app/src/chat.rs` 里 `run_chat_multi_char` 在 2825 行写
+/// `@speaker <id>`，然后从 `characters` 里按这个 id 取出 `card`（2817-2821），
+/// 到 3894 行写 `[card.core.name] <reply>`。所以正常路径上 `@speaker` 的 id
+/// 与紧随其后的 `[name]` 是同一个角色 —— 这是「用前一条的 id」的依据。
+///
+/// 但有三条路径**不写** `@speaker` 却写 `[name]`：
+///   - `/as` 代演：2455 行 `（由你代演）[name] <line>`
+///   - 单角色会话的另一条分支（3894/3896 两个 arm）
+///   - 重试/回显
+/// 它们前面没有 id，`take()` 之后就是 `None`。
+///
+/// # 为什么还要校验名字
+///
+/// 光靠 `take()` 只能防「沿用上一条」，防不住「顺序错位」（例如读线程重启后
+/// 残留一条 id）。所以再拿 id 去角色卡查真实名字，与 `[name]` 比对：
+/// 对不上就输出 `None` —— 宁可这条没有归属，也不能把话记到别人头上。
+/// 查不到角色卡时（文件缺失）保留 id：无法证伪不等于证伪。
 fn parse_chat_output_line(
     line: &str,
     last_turn_id: &Option<String>,
     last_speaker_id: &mut Option<String>,
+    resolve_name: &dyn Fn(&str) -> Option<String>,
 ) -> Option<ChatOutput> {
     if !line.starts_with('[') {
         return None;
@@ -1583,11 +1599,20 @@ fn parse_chat_output_line(
     let end = line.find(']')?;
     let name = line[1..end].to_string();
     let text = line[end + 1..].trim().to_string();
+
+    let speaker_id = match last_speaker_id.take() {
+        Some(id) => match resolve_name(&id) {
+            Some(expected) if expected != name => None,
+            _ => Some(id),
+        },
+        None => None,
+    };
+
     Some(ChatOutput {
         text,
         character_name: Some(name),
         turn_id: last_turn_id.clone(),
-        speaker_id: last_speaker_id.take(),
+        speaker_id,
     })
 }
 
@@ -1901,20 +1926,78 @@ fn session_for(state: &AppState) -> Result<String, String> {
 pub struct ChatStatus {
     pub running: bool,
     pub session_id: Option<String>,
+    /// 本次会话的角色名册：角色 id → 名字。
+    ///
+    /// 前端要用它给「正在输入」显示名字。名字不能从消息回溯 —— 开局第一个
+    /// 发言者还没说过话，回溯不到，思考点整个不显示。名册在开局时就有了。
+    /// 放这里是因为前端不该知道 cards_dir 路径，而这个命令本来就返回会话状态。
+    pub roster: Vec<RosterEntry>,
 }
 
+/// 名册里的一项。
+#[derive(Debug, Clone, Serialize)]
+pub struct RosterEntry {
+    pub character_id: String,
+    pub name: String,
+}
+
+/// `running` 以 `chat_process` 为准，不是以 `config` 为准。
+///
+/// `stop_chat` 杀掉子进程并清 `chat_process`，但**不清 `config`** ——
+/// config 是「上次开局用的参数」，进程才是「现在有没有对话在跑」。
+/// 若按 config 判定，停止对话后这里仍会报 `running: true` + 旧 session_id，
+/// 输入框不禁用，用户又要靠发送失败才发现，正是这个命令要消灭的事。
+///
+/// 没有进程时 `session_id` 为 `None`：一个已经停掉的会话不是「当前会话」。
 #[tauri::command]
 fn get_chat_status(state: tauri::State<'_, AppState>) -> ChatStatus {
-    let config_guard = state.config.lock().unwrap();
-    match config_guard.as_ref() {
-        Some(config) => ChatStatus {
-            running: true,
-            session_id: Some(config.session.clone()),
-        },
-        None => ChatStatus {
+    let (has_process, config) = {
+        let has_process = state.chat_process.lock().unwrap().is_some();
+        let config = state.config.lock().unwrap().clone();
+        (has_process, config)
+    };
+    let session = config.as_ref().map(|c| c.session.clone());
+    let roster = config
+        .as_ref()
+        .map(|c| session_roster(&c.cards_dir, &c.characters))
+        .unwrap_or_default();
+    let mut status = chat_status(has_process, session);
+    status.roster = roster;
+    status
+}
+
+/// 会话名册：配置里的角色 id 逐个查角色卡名字。
+///
+/// 读不到卡的角色跳过 —— 一个查不到名字的条目对「显示谁在说话」没有用，
+/// 而编一个名字更糟。顺序按配置，保证同一会话每次渲染一致。
+fn session_roster(cards_dir: &str, character_ids: &[String]) -> Vec<RosterEntry> {
+    character_ids
+        .iter()
+        .filter_map(|id| {
+            character_name(cards_dir, id).map(|name| RosterEntry {
+                character_id: id.clone(),
+                name,
+            })
+        })
+        .collect()
+}
+
+/// 判定逻辑本身：只有进程在跑才算 running。
+///
+/// 抽出来是为了可测 —— `get_chat_status` 要 `tauri::State`，测试里造不出来，
+/// 而这里能直接喂「有进程/没进程」和「config 里记着哪个会话」。
+fn chat_status(has_process: bool, config_session: Option<String>) -> ChatStatus {
+    if !has_process {
+        return ChatStatus {
             running: false,
             session_id: None,
-        },
+            roster: Vec::new(),
+        };
+    }
+    ChatStatus {
+        running: true,
+        session_id: config_session,
+        roster: Vec::new(),
     }
 }
 
@@ -4159,6 +4242,15 @@ pub fn run() {
 mod chat_output_line_tests {
     use super::*;
 
+    /// 假角色卡：只有 char_001 叫「剑修」，char_002 叫「云锦」。
+    fn card_name(id: &str) -> Option<String> {
+        match id {
+            "char_001" => Some("剑修".to_string()),
+            "char_002" => Some("云锦".to_string()),
+            _ => None,
+        }
+    }
+
     /// `@speaker` 只对它后面那一条台词负责：一条台词行取走 id 之后，
     /// 待用 id 必须清空。
     #[test]
@@ -4166,7 +4258,7 @@ mod chat_output_line_tests {
         let mut pending = Some("char_001".to_string());
         let turn = Some("turn_7".to_string());
 
-        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending)
+        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, &card_name)
             .expect("a bracketed line is a chat output");
         assert_eq!(first.speaker_id.as_deref(), Some("char_001"));
         assert_eq!(first.character_name.as_deref(), Some("剑修"));
@@ -4174,25 +4266,51 @@ mod chat_output_line_tests {
         assert!(pending.is_none(), "the id was used up by that one line");
     }
 
-    /// 这是 Hark 指出的 bug：`/as` 代演那行（`（由你代演）[name] text`）
-    /// 前面没有 `@speaker`，如果 id 不清，它会顶着上一位说话人的 id。
+    /// `take()` 防的是「沿用上一条」：`/as` 代演那行
+    /// （`（由你代演）[name] text`）前面没有 `@speaker`，必须得到 None。
     #[test]
     fn a_line_without_a_pending_speaker_gets_none_not_the_previous_one() {
         let mut pending = Some("char_001".to_string());
         let turn = None;
 
-        // 上一位说了话。
-        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending).unwrap();
+        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, &card_name).unwrap();
         assert_eq!(first.speaker_id.as_deref(), Some("char_001"));
 
         // 紧接着一条没有 `@speaker` 的台词：必须是 None，不能是 char_001。
-        let second = parse_chat_output_line("[云锦] （由你代演）他的伤我来。", &turn, &mut pending)
-            .expect("still a chat output");
+        let second =
+            parse_chat_output_line("[云锦] （由你代演）他的伤我来。", &turn, &mut pending, &card_name)
+                .expect("still a chat output");
         assert_eq!(
             second.speaker_id, None,
             "an unattributed line must not inherit the previous speaker"
         );
         assert_eq!(second.character_name.as_deref(), Some("云锦"));
+    }
+
+    /// 名字与 id 对不上时输出 None：顺序错位（读线程重启后残留 id）
+    /// 不能把话记到别人头上。
+    #[test]
+    fn a_name_that_disagrees_with_the_pending_id_yields_none() {
+        let mut pending = Some("char_001".to_string());
+        let turn = None;
+
+        // 待用的 id 是剑修，台词却是云锦说的 —— 不能归给剑修。
+        let out = parse_chat_output_line("[云锦] 他的伤我来。", &turn, &mut pending, &card_name)
+            .expect("still a chat output");
+        assert_eq!(
+            out.speaker_id, None,
+            "an id whose card name disagrees with the line must not be used"
+        );
+        assert_eq!(out.character_name.as_deref(), Some("云锦"));
+        assert!(pending.is_none(), "the bad id is consumed, not left to poison the next line");
+    }
+
+    /// 查不到角色卡时保留 id：无法证伪不等于证伪。
+    #[test]
+    fn an_unknown_card_keeps_the_id() {
+        let mut pending = Some("char_999".to_string());
+        let out = parse_chat_output_line("[无名] 谁？", &None, &mut pending, &card_name).unwrap();
+        assert_eq!(out.speaker_id.as_deref(), Some("char_999"));
     }
 
     /// 非台词行不消费待用的 id —— 否则夹在 `@speaker` 和台词之间的
@@ -4204,13 +4322,14 @@ mod chat_output_line_tests {
 
         for line in ["@turn turn_9", "⚠ 导演 LLM 不可用", "=== 角色状态 ===", ""] {
             assert!(
-                parse_chat_output_line(line, &turn, &mut pending).is_none(),
+                parse_chat_output_line(line, &turn, &mut pending, &card_name).is_none(),
                 "{line:?} is not a chat output"
             );
         }
         assert_eq!(pending.as_deref(), Some("char_002"), "still waiting");
 
-        let out = parse_chat_output_line("[狐妖] 檐角也塌了一角。", &turn, &mut pending).unwrap();
+        let out =
+            parse_chat_output_line("[云锦] 檐角也塌了一角。", &turn, &mut pending, &card_name).unwrap();
         assert_eq!(out.speaker_id.as_deref(), Some("char_002"));
     }
 
@@ -4219,9 +4338,33 @@ mod chat_output_line_tests {
     fn only_a_leading_bracket_marks_a_line() {
         let mut pending = None;
         let turn = None;
-        assert!(parse_chat_output_line("他说 [这样] 不对", &turn, &mut pending).is_none());
+        assert!(parse_chat_output_line("他说 [这样] 不对", &turn, &mut pending, &card_name).is_none());
         // 行首有 '[' 但没有 ']' 时不 panic，也不产出。
-        assert!(parse_chat_output_line("[没有闭合", &turn, &mut pending).is_none());
+        assert!(parse_chat_output_line("[没有闭合", &turn, &mut pending, &card_name).is_none());
+    }
+
+    /// Hark 阻塞项 #1：start → stop → status。
+    /// 停止后 `running` 必须是 false，且不带出旧 session_id。
+    #[test]
+    fn status_is_false_after_stop_even_though_config_survives() {
+        // start：进程在跑，config 记着会话。
+        let started = chat_status(true, Some("s_42".to_string()));
+        assert!(started.running);
+        assert_eq!(started.session_id.as_deref(), Some("s_42"));
+
+        // stop：stop_chat 杀进程、清 chat_process，但**不清 config**。
+        // 判定必须只看进程，否则这里会谎报 running: true。
+        let stopped = chat_status(false, Some("s_42".to_string()));
+        assert!(!stopped.running, "a stopped chat is not running");
+        assert_eq!(stopped.session_id, None, "a stopped session is not current");
+    }
+
+    /// 从没开过局：没有进程也没有 config。
+    #[test]
+    fn status_is_false_before_any_start() {
+        let status = chat_status(false, None);
+        assert!(!status.running);
+        assert_eq!(status.session_id, None);
     }
 }
 

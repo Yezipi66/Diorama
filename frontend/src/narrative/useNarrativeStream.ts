@@ -24,7 +24,11 @@ interface TurnGroupDto {
   round_index: number;
 }
 
-export function useNarrativeStream(sessionId: string | null, running: boolean | null = null) {
+export function useNarrativeStream(
+  sessionId: string | null,
+  running: boolean | null = null,
+  roster: Record<string, string> = {},
+) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [groups, setGroups] = useState<TurnGroupDto[]>([]);
   const [loading, setLoading] = useState(false);
@@ -171,18 +175,13 @@ export function useNarrativeStream(sessionId: string | null, running: boolean | 
     return result;
   }, [groups, messages]);
 
-  // 思考点要显示名字和头像，但 speaker-change 只给 id。
-  // 名字从该角色最近的一条消息里取 —— 不在前端维护第二份名册。
+  // 思考点要显示名字，但 speaker-change 只给 id。
+  // 名字来自真实名册（get_chat_status 的 roster）—— 不是消息回溯：
+  // 开局第一个发言者还没说过话，回溯不到，思考点会整个不显示。
   const typingCharacterName = useMemo(() => {
     if (typingCharacterId == null) return null;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (m.character_id === typingCharacterId && m.characterName) {
-        return m.characterName;
-      }
-    }
-    return null;
-  }, [typingCharacterId, messages]);
+    return roster[typingCharacterId] ?? null;
+  }, [typingCharacterId, roster]);
 
   return {
     messages,

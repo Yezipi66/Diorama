@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { ArrowRight } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 
@@ -57,9 +58,7 @@ export function Composer({ onSend, disabled = false, disabledReason = null }: Co
             className="flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 min-h-6"
           />
           <Button size="icon" onClick={() => void submit()} disabled={!canSend} aria-label="发送">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4">
-              <path d="M5 12h14M12 5l7 7-7 7" />
-            </svg>
+            <ArrowRight className="h-4 w-4" />
           </Button>
         </div>
         {disabled && disabledReason ? (

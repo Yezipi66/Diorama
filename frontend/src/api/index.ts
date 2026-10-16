@@ -75,8 +75,17 @@ export async function getPortraitHue(characterId: string): Promise<{ hue: number
 
 // ─── 角色列表 ───
 
-export async function listCharacters(cardsDir: string): Promise<unknown[]> {
-  return invoke("list_characters", { cardsDir });
+/** 后端 `CharacterCardSummary` 的真实形状。 */
+export interface CharacterSummaryDto {
+  character_id: string;
+  name: string;
+  species: string;
+  /** 在本次会话配置里；与健康状态无关。 */
+  active: boolean;
+}
+
+export async function listCharacters(cardsDir: string): Promise<CharacterSummaryDto[]> {
+  return invoke<CharacterSummaryDto[]>("list_characters", { cardsDir });
 }
 
 export async function updateCharacterPosition(
@@ -124,6 +133,8 @@ export interface ChatOutputDto {
 export interface ChatStatusDto {
   running: boolean;
   session_id: string | null;
+  /** 本次会话的角色名册：思考点显示名字用，不靠消息回溯。 */
+  roster: { character_id: string; name: string }[];
 }
 
 /** 把后端的一行历史转成前端 `Message`。 */

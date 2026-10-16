@@ -21,14 +21,22 @@ export interface NarrativeStreamProps {
   sessionId: string | null;
   /** 后端是否有对话在跑；null 表示还没查到。 */
   running?: boolean | null;
+  /** 角色 id → 名字。来自 get_chat_status 的名册，思考点用。 */
+  roster?: Record<string, string>;
   /** 角色 id → 头像 data URL。 */
   avatars?: Record<string, string>;
   /** 角色 id → 位置字符串。 */
   positions?: Record<string, string>;
 }
 
-export function NarrativeStream({ sessionId, running = null, avatars, positions }: NarrativeStreamProps) {
-  const stream = useNarrativeStream(sessionId, running);
+export function NarrativeStream({
+  sessionId,
+  running = null,
+  roster = {},
+  avatars,
+  positions,
+}: NarrativeStreamProps) {
+  const stream = useNarrativeStream(sessionId, running, roster);
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
   const visibility = useVisibilityMap(stream.messages);
