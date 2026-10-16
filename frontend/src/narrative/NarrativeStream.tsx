@@ -53,7 +53,7 @@ export function NarrativeStream({ sessionId, avatars, positions }: NarrativeStre
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {stream.error ? (
-        <div className="mx-6 mt-3 rounded-md border border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        <div className="mx-6 mt-3 rounded-md border border-destructive bg-destructive/15 px-3 py-2 text-sm text-destructive">
           {stream.error}
         </div>
       ) : null}
