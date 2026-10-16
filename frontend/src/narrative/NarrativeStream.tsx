@@ -3,6 +3,7 @@ import { ScrollArea } from "../components/ui/scroll-area";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { TurnGroup } from "./TurnGroup";
 import { Composer } from "./Composer";
+import { TypingIndicator } from "./TypingIndicator";
 import { useNarrativeStream } from "./useNarrativeStream";
 import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
@@ -18,14 +19,16 @@ import type { ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../ty
 
 export interface NarrativeStreamProps {
   sessionId: string | null;
+  /** 后端是否有对话在跑；null 表示还没查到。 */
+  running?: boolean | null;
   /** 角色 id → 头像 data URL。 */
   avatars?: Record<string, string>;
   /** 角色 id → 位置字符串。 */
   positions?: Record<string, string>;
 }
 
-export function NarrativeStream({ sessionId, avatars, positions }: NarrativeStreamProps) {
-  const stream = useNarrativeStream(sessionId);
+export function NarrativeStream({ sessionId, running = null, avatars, positions }: NarrativeStreamProps) {
+  const stream = useNarrativeStream(sessionId, running);
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
   const visibility = useVisibilityMap(stream.messages);
@@ -33,7 +36,12 @@ export function NarrativeStream({ sessionId, avatars, positions }: NarrativeStre
 
   // 事件接线：新消息、轮到谁、世界状态。
   useTauriEvent<ChatOutputEvent>("chat-output", (event) => {
-    stream.appendOutput(event.character_name ?? "", event.text, event.turn_id ?? null);
+    stream.appendOutput(
+      event.character_name ?? "",
+      event.text,
+      event.turn_id ?? null,
+      event.speaker_id ?? null,
+    );
   });
   useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
     stream.setSpeaker(event.character_id);
@@ -96,6 +104,19 @@ export function NarrativeStream({ sessionId, avatars, positions }: NarrativeStre
             </div>
           ))}
 
+          {/* 正在输入：只对 speaker-change 选中的那一个角色。 */}
+          {stream.typingCharacterName ? (
+            <TypingIndicator
+              characterName={stream.typingCharacterName}
+              avatarUrl={
+                stream.typingCharacterId ? avatars?.[stream.typingCharacterId] ?? null : null
+              }
+              position={
+                stream.typingCharacterId ? positions?.[stream.typingCharacterId] ?? null : null
+              }
+            />
+          ) : null}
+
           <div ref={bottomRef} />
         </div>
       </ScrollArea>
@@ -103,7 +124,7 @@ export function NarrativeStream({ sessionId, avatars, positions }: NarrativeStre
       <Composer
         onSend={stream.send}
         disabled={disabled}
-        disabledReason={null}
+        disabledReason={disabled ? "当前没有进行中的对话，先开始一个故事再发送。" : null}
       />
     </div>
   );

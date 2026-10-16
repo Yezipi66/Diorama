@@ -22,6 +22,8 @@ export interface ChatOutputEvent {
     text: string;
     character_name: string | null;
     turn_id: string | null;
+    /** 说话角色 id（char_xxx）；用户发言为 null。 */
+    speaker_id: string | null;
 }
 
 // LLM status event payload (mirrors LLMStatus from Rust)

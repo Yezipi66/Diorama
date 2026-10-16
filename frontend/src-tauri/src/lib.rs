@@ -1876,6 +1876,31 @@ fn session_for(state: &AppState) -> Result<String, String> {
         .ok_or_else(|| "No active chat session".to_string())
 }
 
+/// 后端是否有一个对话在跑，以及是哪个会话。
+///
+/// 前端启动时用它决定输入框是加载历史还是禁用 —— 不靠 send 失败才发现。
+/// 只读，不改任何状态；没有对话在跑不是错误，是 `running: false`。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatStatus {
+    pub running: bool,
+    pub session_id: Option<String>,
+}
+
+#[tauri::command]
+fn get_chat_status(state: tauri::State<'_, AppState>) -> ChatStatus {
+    let config_guard = state.config.lock().unwrap();
+    match config_guard.as_ref() {
+        Some(config) => ChatStatus {
+            running: true,
+            session_id: Some(config.session.clone()),
+        },
+        None => ChatStatus {
+            running: false,
+            session_id: None,
+        },
+    }
+}
+
 /// ⭐ Every current divergence streak for the running session, one row per
 /// (character, field).
 ///
@@ -4081,6 +4106,7 @@ pub fn run() {
             get_visibility_map,
             get_session_history,
             list_sessions,
+            get_chat_status,
             get_memories,
             update_memory,
             update_character_position,

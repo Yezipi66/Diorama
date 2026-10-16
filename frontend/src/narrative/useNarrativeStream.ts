@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSessionHistory, groupTurns, sendMessage } from "../api";
 import type { Message } from "../types/Message";
-import { rosterId } from "../utils/roster";
 
 /**
  * 叙事流的数据层：历史、分组、实时消息、正在输入。
@@ -25,7 +24,7 @@ interface TurnGroupDto {
   round_index: number;
 }
 
-export function useNarrativeStream(sessionId: string | null) {
+export function useNarrativeStream(sessionId: string | null, running: boolean | null = null) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [groups, setGroups] = useState<TurnGroupDto[]>([]);
   const [loading, setLoading] = useState(false);
@@ -60,29 +59,37 @@ export function useNarrativeStream(sessionId: string | null) {
     void reload();
   }, [reload]);
 
+  // 后端明确说没在跑 —— 输入框禁用，不等 send 失败才发现。
+  useEffect(() => {
+    if (running === false) setNoSession(true);
+  }, [running]);
+
   // ── 收到新消息（chat-output 事件）──
-  const appendOutput = useCallback((characterName: string, text: string, turnId: string | null) => {
-    nextIdRef.current += 1;
-    const id = `live_${nextIdRef.current}`;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id,
-        turn_id: turnId ?? undefined,
-        role: "character",
-        text,
-        character_id: null,
-        characterName,
-        timestamp: Date.now(),
-      },
-    ]);
-    // 该角色说完了，思考点清除。
-    setTypingCharacterId((current) => {
-      if (current == null) return null;
-      const said = rosterId(characterName, -1);
-      return said === current ? null : current;
-    });
-  }, []);
+  const appendOutput = useCallback(
+    (characterName: string, text: string, turnId: string | null, speakerId: string | null) => {
+      nextIdRef.current += 1;
+      const id = `live_${nextIdRef.current}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id,
+          turn_id: turnId ?? undefined,
+          role: "character",
+          text,
+          character_id: speakerId,
+          characterName,
+          timestamp: Date.now(),
+        },
+      ]);
+      // 该角色说完了，思考点清除。按 speaker_id 对齐 —— 名字不带 id 后缀，
+      // 从名字解析 id 会落空，悬挂的思考点就永远不清。
+      setTypingCharacterId((current) => {
+        if (current == null) return null;
+        return speakerId != null && speakerId === current ? null : current;
+      });
+    },
+    [],
+  );
 
   // ── 轮到谁说话（speaker-change 事件）──
   const setSpeaker = useCallback((characterId: string) => {
@@ -164,12 +171,26 @@ export function useNarrativeStream(sessionId: string | null) {
     return result;
   }, [groups, messages]);
 
+  // 思考点要显示名字和头像，但 speaker-change 只给 id。
+  // 名字从该角色最近的一条消息里取 —— 不在前端维护第二份名册。
+  const typingCharacterName = useMemo(() => {
+    if (typingCharacterId == null) return null;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.character_id === typingCharacterId && m.characterName) {
+        return m.characterName;
+      }
+    }
+    return null;
+  }, [typingCharacterId, messages]);
+
   return {
     messages,
     grouped,
     loading,
     error,
     typingCharacterId,
+    typingCharacterName,
     noSession,
     reload,
     appendOutput,

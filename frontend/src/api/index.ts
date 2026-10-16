@@ -106,8 +106,47 @@ export async function sendMessage(message: string): Promise<string> {
   return invoke<string>("send_message", { message });
 }
 
+/**
+ * 后端 `ChatOutput` 的真实形状（src-tauri/src/lib.rs）。
+ *
+ * 后端返回 snake_case 且**没有** id / role / timestamp —— 直接 cast 成
+ * `Message[]` 会让 `characterName` 永远是 undefined，每一句角色台词都
+ * 被当成用户输入。必须显式转换，不能假类型。
+ */
+export interface ChatOutputDto {
+  text: string;
+  character_name: string | null;
+  turn_id: string | null;
+  speaker_id: string | null;
+}
+
+/** 后端 `get_chat_status` 的返回。 */
+export interface ChatStatusDto {
+  running: boolean;
+  session_id: string | null;
+}
+
+/** 把后端的一行历史转成前端 `Message`。 */
+export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message {
+  const isUser = dto.speaker_id == null && dto.character_name == null;
+  return {
+    id: dto.turn_id ?? `history_${index}`,
+    turn_id: dto.turn_id ?? undefined,
+    role: isUser ? "user" : "character",
+    text: dto.text,
+    character_id: dto.speaker_id,
+    characterName: dto.character_name ?? undefined,
+    timestamp: 0,
+  };
+}
+
 export async function getSessionHistory(sessionId: string): Promise<Message[]> {
-  return invoke<Message[]>("get_session_history", { sessionId });
+  const rows = await invoke<ChatOutputDto[]>("get_session_history", { sessionId });
+  return (rows ?? []).map(chatOutputToMessage);
+}
+
+export async function getChatStatus(): Promise<ChatStatusDto> {
+  return invoke<ChatStatusDto>("get_chat_status", {});
 }
 
 // ─── 世界 ───
