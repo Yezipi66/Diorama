@@ -108,7 +108,7 @@ pub mod tool_call;
 pub mod unanswered;
 pub mod voice;
 
-pub use cards::{CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
+pub use cards::{create_card_full, CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
 pub use chat::{
     run_chat, run_chat_extracting, run_chat_multi_char, run_chat_source, ChatArgs, Leaving,
     LineSource, PipedLines, Spoken,

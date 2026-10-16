@@ -3319,10 +3319,10 @@ pub struct CharacterCardSummary {
     pub active: bool,
 }
 
-/// Create a new character card.
+/// Create a new character card with all 8 CharacterCore fields.
 ///
-/// Takes the core fields plus personality and principles as semicolon-separated
-/// lists. The card is written to the cards directory with a minted id.
+/// Required: `name` (non-empty after trim), `gender` (one of "female", "male",
+/// "neutral", "unspecified"). All other fields are optional.
 #[tauri::command]
 fn create_character(
     cards_dir: String,
@@ -3331,25 +3331,47 @@ fn create_character(
     core_identity: String,
     core_personality: Vec<String>,
     core_principles: Vec<String>,
+    role_anchors: Vec<String>,
+    long_term_goals: Vec<String>,
+    gender: String,
 ) -> Result<serde_json::Value, String> {
     use dio_app::cards;
 
+    // --- Validation ---
+    if name.trim().is_empty() {
+        return Err("Name is required".to_string());
+    }
+    let gender_lower = gender.trim().to_ascii_lowercase();
+    let parsed_gender = match gender_lower.as_str() {
+        "female" => dio_core::character_card::Gender::Female,
+        "male" => dio_core::character_card::Gender::Male,
+        "neutral" => dio_core::character_card::Gender::Neutral,
+        "unspecified" => dio_core::character_card::Gender::Unspecified,
+        _ => {
+            return Err(format!(
+                "Invalid gender '{}'. Must be one of: female, male, neutral, unspecified",
+                gender
+            ))
+        }
+    };
+
     let dir = PathBuf::from(&cards_dir);
 
-    // Create the base card (this also mints the ID and writes the file)
-    let loaded = cards::create_card(&dir, &name, &species, &core_identity)
-        .map_err(|e| format!("Failed to create character: {}", e))?;
+    // Create the card with all fields populated
+    let loaded = cards::create_card_full(
+        &dir,
+        &name,
+        &species,
+        &core_identity,
+        core_personality,
+        core_principles,
+        role_anchors,
+        long_term_goals,
+        parsed_gender,
+    )
+    .map_err(|e| format!("Failed to create character: {}", e))?;
 
-    // Update with personality and principles
-    let mut card = loaded.card;
-    card.core.core_personality = core_personality;
-    card.core.core_principles = core_principles;
-
-    // Write the updated card back
-    let json = serde_json::to_string_pretty(&card)
-        .map_err(|e| format!("Failed to serialize card: {}", e))?;
-    fs::write(&loaded.path, format!("{}\n", json))
-        .map_err(|e| format!("Failed to write card: {}", e))?;
+    let card = loaded.card;
 
     Ok(serde_json::json!({
         "character_id": card.character_id.to_string(),
@@ -4523,5 +4545,174 @@ mod portrait_hue_tests {
         }
         let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
         assert!(hue.is_none(), "near-black image must not produce a hue");
+    }
+}
+
+#[cfg(test)]
+mod create_character_tests {
+    use super::*;
+
+    fn temp_cards_dir() -> String {
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let path = dir.into_path();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn create_character_with_only_name_and_gender_succeeds() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "Alice".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "female".to_string(),
+        );
+        assert!(result.is_ok(), "expected Ok, got {:?}", result);
+        let val = result.unwrap();
+        assert_eq!(val["name"], "Alice");
+    }
+
+    #[test]
+    fn create_character_empty_name_fails() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "female".to_string(),
+        );
+        assert!(result.is_err(), "expected Err for empty name");
+    }
+
+    #[test]
+    fn create_character_whitespace_name_fails() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "   ".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "female".to_string(),
+        );
+        assert!(result.is_err(), "expected Err for whitespace-only name");
+    }
+
+    #[test]
+    fn create_character_empty_gender_fails() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "Bob".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "".to_string(),
+        );
+        assert!(result.is_err(), "expected Err for empty gender");
+    }
+
+    #[test]
+    fn create_character_invalid_gender_fails() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "Charlie".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "invalid".to_string(),
+        );
+        assert!(result.is_err(), "expected Err for invalid gender");
+    }
+
+    #[test]
+    fn create_character_all_fields_succeeds() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "Diana".to_string(),
+            "Human".to_string(),
+            "A brave warrior".to_string(),
+            vec!["brave".to_string(), "kind".to_string()],
+            vec!["honor".to_string()],
+            vec!["leader".to_string()],
+            vec!["protect the realm".to_string()],
+            "female".to_string(),
+        );
+        assert!(result.is_ok(), "expected Ok, got {:?}", result);
+        let val = result.unwrap();
+        assert_eq!(val["name"], "Diana");
+        assert_eq!(val["species"], "Human");
+    }
+
+    #[test]
+    fn create_character_unspecified_gender_succeeds() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "Eve".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "unspecified".to_string(),
+        );
+        assert!(result.is_ok(), "expected Ok for unspecified gender");
+    }
+
+    #[test]
+    fn create_character_neutral_gender_succeeds() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "Frank".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "neutral".to_string(),
+        );
+        assert!(result.is_ok(), "expected Ok for neutral gender");
+    }
+
+    #[test]
+    fn create_character_male_gender_succeeds() {
+        let dir = temp_cards_dir();
+        let result = create_character(
+            dir,
+            "Grace".to_string(),
+            "".to_string(),
+            "".to_string(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            "male".to_string(),
+        );
+        assert!(result.is_ok(), "expected Ok for male gender");
     }
 }
