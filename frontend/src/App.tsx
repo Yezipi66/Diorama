@@ -406,7 +406,7 @@ export default function App() {
         onNewStory={() => setShowNewStory(true)}
         onOpenSettings={() => setShowSettings(true)}
         onOpenWorld={() => setShowWorld(true)}
-        onOpenCharacters={() => setShowCharacterManager(true)}
+
         onStop={handleStopChat}
         chatStarted={chatStarted}
         onSwitchSession={handleSwitchSession}
