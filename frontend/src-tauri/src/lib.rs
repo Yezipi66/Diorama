@@ -1557,21 +1557,38 @@ fn handle_protocol_line(
     }
 
     if line.starts_with('[') && line.contains(']') {
-        if let Some(end) = line.find(']') {
-            let name = line[1..end].to_string();
-            let text = line[end + 1..].trim().to_string();
-            let chat_output = ChatOutput {
-                text: text.clone(),
-                character_name: Some(name.clone()),
-                turn_id: last_turn_id.clone(),
-                // 导演先发 `@speaker <id>` 再轮到这个人说话，所以这里记的
-                // 就是这条台词的说话人。用户的台词不走这条分支（CLI 回显
-                // 不带 [name] 前缀），所以 None 是诚实的。
-                speaker_id: last_speaker_id.clone(),
-            };
-            let _ = app_handle.emit("chat-output", &chat_output);
+        if let Some(output) = parse_chat_output_line(line, last_turn_id, last_speaker_id) {
+            let _ = app_handle.emit("chat-output", &output);
         }
     }
+}
+
+/// 把一条 `[name] text` 台词行转成 `ChatOutput`，并消费掉待用的 speaker id。
+///
+/// `@speaker <id>` 只对它后面那一条台词负责，所以这里把 `last_speaker_id`
+/// 取走并清空（用掉即清）。不清的话，一条没有 `@speaker` 前缀的台词
+/// —— `/as` 代演那行（`chat.rs` 写的是 `（由你代演）[name] text`，前面
+/// 没有 `@speaker`）、重试回显 —— 会沿用上一位说话人的 id，把别人的话
+/// 记到他头上。
+///
+/// 不是台词行时返回 `None`，且不动 `last_speaker_id`。
+fn parse_chat_output_line(
+    line: &str,
+    last_turn_id: &Option<String>,
+    last_speaker_id: &mut Option<String>,
+) -> Option<ChatOutput> {
+    if !line.starts_with('[') {
+        return None;
+    }
+    let end = line.find(']')?;
+    let name = line[1..end].to_string();
+    let text = line[end + 1..].trim().to_string();
+    Some(ChatOutput {
+        text,
+        character_name: Some(name),
+        turn_id: last_turn_id.clone(),
+        speaker_id: last_speaker_id.take(),
+    })
 }
 
 /// Build the hierarchy from stored placements. Pure: no I/O, no globals.
@@ -4138,6 +4155,76 @@ pub fn run() {
 /// The exact payloads the backend writes to stdout, and exactly what the
 /// reader in `handle_protocol_line` does with them, so the assertions below
 /// are on the wire shape and not on a struct the writer already flattened.
+#[cfg(test)]
+mod chat_output_line_tests {
+    use super::*;
+
+    /// `@speaker` 只对它后面那一条台词负责：一条台词行取走 id 之后，
+    /// 待用 id 必须清空。
+    #[test]
+    fn a_speaker_id_is_consumed_by_the_next_line() {
+        let mut pending = Some("char_001".to_string());
+        let turn = Some("turn_7".to_string());
+
+        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending)
+            .expect("a bracketed line is a chat output");
+        assert_eq!(first.speaker_id.as_deref(), Some("char_001"));
+        assert_eq!(first.character_name.as_deref(), Some("剑修"));
+        assert_eq!(first.turn_id.as_deref(), Some("turn_7"));
+        assert!(pending.is_none(), "the id was used up by that one line");
+    }
+
+    /// 这是 Hark 指出的 bug：`/as` 代演那行（`（由你代演）[name] text`）
+    /// 前面没有 `@speaker`，如果 id 不清，它会顶着上一位说话人的 id。
+    #[test]
+    fn a_line_without_a_pending_speaker_gets_none_not_the_previous_one() {
+        let mut pending = Some("char_001".to_string());
+        let turn = None;
+
+        // 上一位说了话。
+        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending).unwrap();
+        assert_eq!(first.speaker_id.as_deref(), Some("char_001"));
+
+        // 紧接着一条没有 `@speaker` 的台词：必须是 None，不能是 char_001。
+        let second = parse_chat_output_line("[云锦] （由你代演）他的伤我来。", &turn, &mut pending)
+            .expect("still a chat output");
+        assert_eq!(
+            second.speaker_id, None,
+            "an unattributed line must not inherit the previous speaker"
+        );
+        assert_eq!(second.character_name.as_deref(), Some("云锦"));
+    }
+
+    /// 非台词行不消费待用的 id —— 否则夹在 `@speaker` 和台词之间的
+    /// 状态行会把归属吃掉。
+    #[test]
+    fn a_non_chat_line_does_not_consume_the_pending_id() {
+        let mut pending = Some("char_002".to_string());
+        let turn = None;
+
+        for line in ["@turn turn_9", "⚠ 导演 LLM 不可用", "=== 角色状态 ===", ""] {
+            assert!(
+                parse_chat_output_line(line, &turn, &mut pending).is_none(),
+                "{line:?} is not a chat output"
+            );
+        }
+        assert_eq!(pending.as_deref(), Some("char_002"), "still waiting");
+
+        let out = parse_chat_output_line("[狐妖] 檐角也塌了一角。", &turn, &mut pending).unwrap();
+        assert_eq!(out.speaker_id.as_deref(), Some("char_002"));
+    }
+
+    /// 括号里的文本是台词正文，不是协议。方括号在行首才是台词标记。
+    #[test]
+    fn only_a_leading_bracket_marks_a_line() {
+        let mut pending = None;
+        let turn = None;
+        assert!(parse_chat_output_line("他说 [这样] 不对", &turn, &mut pending).is_none());
+        // 行首有 '[' 但没有 ']' 时不 panic，也不产出。
+        assert!(parse_chat_output_line("[没有闭合", &turn, &mut pending).is_none());
+    }
+}
+
 #[cfg(test)]
 mod bg_job_protocol_tests {
     use dio_app::bg_jobs::BgJobOutcomeDto;
