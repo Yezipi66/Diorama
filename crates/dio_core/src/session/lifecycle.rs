@@ -11,10 +11,8 @@ use crate::character_card::ExpiryPolicy;
 
 /// The frozen, mutually exclusive cold-start lifecycle mode of one binding.
 ///
-/// This mirrors the card [`ExpiryPolicy`] variants but drops `Custom`'s
-/// authoring parameters: B5a only records *which* mode is frozen, never
-/// interprets custom params (no evaluator). `Manual` is one selected mode here,
-/// not an override layered over another mode.
+/// This mirrors the card [`ExpiryPolicy`] variants. `Manual` is one selected
+/// mode here, not an override layered over another mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum LifecycleMode {
@@ -22,24 +20,17 @@ pub enum LifecycleMode {
     AfterTurns(u32),
     /// Retire only by explicit manual action (see [`ManualRuntime`]).
     Manual,
-    /// Expire once the first relationship memory forms (no B5a producer).
+    /// Expire once the first relationship memory forms.
     OnFirstRelationshipMemory,
-    /// Expire once relationship state leaves the initial state (no B5a producer).
-    OnLeaveInitialState,
-    /// Custom strategy (no B5a evaluator).
-    Custom,
 }
 
 impl LifecycleMode {
-    /// Freeze the lifecycle mode from a card expiry policy. `Custom`'s params
-    /// are intentionally discarded — B5a records the mode only.
+    /// Freeze the lifecycle mode from a card expiry policy.
     pub fn from_expiry_policy(policy: &ExpiryPolicy) -> Self {
         match policy {
             ExpiryPolicy::AfterTurns(n) => LifecycleMode::AfterTurns(*n),
             ExpiryPolicy::Manual => LifecycleMode::Manual,
             ExpiryPolicy::OnFirstRelationshipMemory => LifecycleMode::OnFirstRelationshipMemory,
-            ExpiryPolicy::OnLeaveInitialState => LifecycleMode::OnLeaveInitialState,
-            ExpiryPolicy::Custom { .. } => LifecycleMode::Custom,
         }
     }
 

@@ -24,8 +24,6 @@ pub enum ColdStartFacts {
     OnFirstRelationshipMemory {
         formed: bool,
     },
-    OnLeaveInitialStateUnknown,
-    CustomUnsupported,
     /// debt-2 phase 1: this binding's cold start is **not in force**, and the
     /// persisted lifecycle is the fact — not a threshold a reader could
     /// recompute.
@@ -84,7 +82,7 @@ pub struct CharacterBinding {
     /// characters that spoke. Kept separate so restoring a cold start from the
     /// store cannot rewrite the session clock, and vice versa.
     #[serde(default)]
-    pub cold_start_turns: u32,
+    pub cold_start_rounds: u32,
     /// debt-2 phase 1: whether this binding's cold start is still in force.
     ///
     /// `false` for a card with no cold-start section and for a card whose
@@ -255,7 +253,7 @@ impl CharacterBinding {
             // false, calls `initialize_cold_start` with `false` — so starting
             // from `true` costs nothing and keeps a mode-only binding honest
             // about the mode it was given.
-            cold_start_turns: 0,
+            cold_start_rounds: 0,
             cold_start_active: true,
             emotional_state: None,
             evolved: None,
@@ -293,8 +291,6 @@ impl CharacterBinding {
             LifecycleMode::OnFirstRelationshipMemory => ColdStartFacts::OnFirstRelationshipMemory {
                 formed: self.relationship_memory_formed.unwrap_or(false),
             },
-            LifecycleMode::OnLeaveInitialState => ColdStartFacts::OnLeaveInitialStateUnknown,
-            LifecycleMode::Custom => ColdStartFacts::CustomUnsupported,
         }
     }
 }

@@ -311,6 +311,44 @@ impl Queue {
     /// A job row is evidence that work was *scheduled*, never evidence of a
     /// conclusion: `status` and `last_error` are carried through so a reader can
     /// see the difference between "evaluated" and "still retrying".
+    /// Re-queue a failed job for a fresh attempt.
+    ///
+    /// Resets status to `pending`, clears `next_retry_at` and zeroes
+    /// `retry_count` so the backoff sequence restarts from the base delay.
+    /// Only a `failed` (parked) job can be re-queued: a `done` job has no
+    /// payload worth replaying, and a `pending`/`running` one is already going.
+    pub fn retry_failed(&mut self, id: &str) -> Result<(), QueueError> {
+        let now = Utc::now().timestamp();
+        let changed = self.conn.execute(
+            "UPDATE background_jobs SET status = 'pending', retry_count = 0, \
+             next_retry_at = NULL, last_error = NULL, updated_at = ?1 \
+             WHERE id = ?2 AND status = 'failed'",
+            params![now, id],
+        )?;
+        if changed == 0 {
+            return Err(QueueError::NotFound(id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Drop a parked job from the queue entirely.
+    ///
+    /// Marks the row `done` so it stops being a candidate for replay, but keeps
+    /// the row itself — the record that a job was abandoned is history, and
+    /// deleting it would make the action untraceable.
+    pub fn abandon(&mut self, id: &str) -> Result<(), QueueError> {
+        let now = Utc::now().timestamp();
+        let changed = self.conn.execute(
+            "UPDATE background_jobs SET status = 'done', updated_at = ?1 \
+             WHERE id = ?2 AND status = 'failed'",
+            params![now, id],
+        )?;
+        if changed == 0 {
+            return Err(QueueError::NotFound(id.to_string()));
+        }
+        Ok(())
+    }
+
     pub fn recent_of(&self, kind: JobKind, limit: usize) -> Result<Vec<Job>, QueueError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, payload, status, retry_count, max_retries, next_retry_at, \
@@ -389,7 +427,27 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         id: row.get(0)?,
         kind,
         payload: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
-        status: serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or(JobStatus::Pending),
+        // Read as a plain string, not JSON: the column stores `pending`,
+        // `running`, `failed`, `done` with no quotes, and `serde_json::from_str`
+        // on an unquoted word fails silently into `unwrap_or(Pending)` — which
+        // makes every job look pending and quietly breaks status checks
+        // everywhere `row_to_job` is called. Unknown values error loudly.
+        status: match row.get::<_, String>(3)?.as_str() {
+            "pending" => JobStatus::Pending,
+            "running" => JobStatus::Running,
+            "failed" => JobStatus::Failed,
+            "done" => JobStatus::Done,
+            other => {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("unknown job status: {other}"),
+                    )),
+                ));
+            }
+        },
         retry_count: row.get(4)?,
         max_retries: row.get(5)?,
         next_retry_at: row.get(6)?,

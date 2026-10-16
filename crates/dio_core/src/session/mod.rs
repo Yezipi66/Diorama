@@ -371,7 +371,7 @@ impl SessionKernel {
         enabled: bool,
     ) -> SessionResult<()> {
         let binding = self.binding_mut(&character)?;
-        binding.cold_start_turns = 0;
+        binding.cold_start_rounds = 0;
         binding.cold_start_active = enabled;
         Ok(())
     }
@@ -391,7 +391,7 @@ impl SessionKernel {
         active: bool,
     ) -> SessionResult<()> {
         let binding = self.binding_mut(character)?;
-        binding.cold_start_turns = turns;
+        binding.cold_start_rounds = turns;
         binding.cold_start_active = active;
         Ok(())
     }
@@ -400,7 +400,7 @@ impl SessionKernel {
     /// the store.
     pub fn cold_start_runtime(&self, character: &CharacterId) -> SessionResult<(u32, bool)> {
         self.binding(character)
-            .map(|b| (b.cold_start_turns, b.cold_start_active))
+            .map(|b| (b.cold_start_rounds, b.cold_start_active))
     }
 
     /// Count one round for a character, and retire its cold start if the round
@@ -420,10 +420,10 @@ impl SessionKernel {
     /// retire it.
     pub fn record_cold_start_round(&mut self, character: &CharacterId) -> SessionResult<()> {
         let binding = self.binding_mut(character)?;
-        binding.cold_start_turns = binding.cold_start_turns.saturating_add(1);
+        binding.cold_start_rounds = binding.cold_start_rounds.saturating_add(1);
         if binding.cold_start_active {
             if let LifecycleMode::AfterTurns(n) = binding.mode {
-                if binding.cold_start_turns >= n {
+                if binding.cold_start_rounds >= n {
                     binding.cold_start_active = false;
                 }
             }
@@ -432,8 +432,8 @@ impl SessionKernel {
     }
 
     /// This character's cold-start round counter.
-    pub fn cold_start_turns(&self, character: &CharacterId) -> SessionResult<u32> {
-        self.binding(character).map(|b| b.cold_start_turns)
+    pub fn cold_start_rounds(&self, character: &CharacterId) -> SessionResult<u32> {
+        self.binding(character).map(|b| b.cold_start_rounds)
     }
 
     /// Whether this character's cold start is still in force.

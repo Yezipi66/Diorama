@@ -468,7 +468,7 @@ CREATE TABLE semantic_mappings (
              character, with no branches and no merge table"
         );
         assert!(
-            has_column(&conn, "character_states", "cold_start_turns"),
+            has_column(&conn, "character_states", "cold_start_rounds"),
             "v13 adds the cold-start round counter beside the state it belongs to"
         );
         assert!(

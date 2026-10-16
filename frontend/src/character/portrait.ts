@@ -1,95 +1,57 @@
-// ⭐ Where a portrait and its avatar crop live.
+// 立绘与头像裁剪的工具函数。
 //
-// The `.char` package puts `portrait.png` / `avatar.png` in the archive, and
-// `import_char` lands them in the cards directory. The frontend reads them
-// from there via `loadPortraitFromCards`, falling back to localStorage for
-// backwards compatibility with portraits saved before the cards directory
-// existed.
+// 立绘来源是后端：get_character_card 的 extensions.profile_image_ref 指向
+// 卡片目录里的文件，read_card_image 读出字节。图不落在浏览器存储里。
 
-import { invoke } from "@tauri-apps/api/core";
-import { CharacterCardData } from "./types";
+import { getCharacterCard, readCardImage } from "../api";
 
-/** ⭐ A portrait reduced to what the UI needs, plus the crop the avatar uses. */
+/** 立绘缩减到 UI 需要的部分，加上头像用的裁剪框。 */
 export interface PortraitAsset {
-  /** A data URL. Downscaled on import so localStorage is not the bottleneck. */
+  /** data URL。 */
   dataUrl: string;
-  /** Natural size of the *original* file, kept so the crop survives a re-import. */
+  /** 原图的自然尺寸，重新导入时用来保住裁剪框。 */
   naturalWidth: number;
   naturalHeight: number;
   /**
-   * The avatar crop as a fraction of the image's own box, not of the frame.
-   * Fractions are what make the crop stable: the frame resizes with the window
-   * and with the skin, and a crop recorded in pixels would slide off the face
-   * the moment the panel got wider.
+   * 头像裁剪框，用图片自身盒子的比例表示，不用画框的比例。
+   * 比例才是稳定的：画框会随窗口和皮肤变化，用像素记录的裁剪框
+   * 在面板变宽的那一刻就会滑离人脸。
    */
   avatar: AvatarCrop;
 }
 
 export interface AvatarCrop {
-  /** Left edge, 0..1. */
+  /** 左边界，0..1。 */
   x: number;
-  /** Top edge, 0..1. */
+  /** 上边界，0..1。 */
   y: number;
-  /** Side length, 0..1. The system fixes the aspect at 1:1, so one number. */
+  /** 边长，0..1。系统固定 1:1，所以一个数就够。 */
   size: number;
 }
 
 /**
- * The default crop: the upper part of the picture, square, centred.
+ * 默认裁剪框：图片上方、正方形、居中。
  *
- * Portraits are conventionally head-and-shoulders, so the top third is where a
- * face is; and it is a sane thing to show before the user has cropped at all,
- * rather than a full-body thumbnail that reads as a mistake.
+ * 立绘一般是头肩构图，上三分之一是人脸所在；在用户还没裁剪之前，
+ * 显示这个是合理的，而不是一张读起来像错误的全身缩略图。
  */
 export const DEFAULT_AVATAR_CROP: AvatarCrop = { x: 0.35, y: 0.05, size: 0.3 };
 
-const KEY_PREFIX = "diorama.character.portrait.";
-
-const storageKey = (characterId: string) => `${KEY_PREFIX}${characterId}`;
-
-export function loadPortrait(characterId: string): PortraitAsset | null {
-  try {
-    const raw = window.localStorage.getItem(storageKey(characterId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PortraitAsset>;
-    if (typeof parsed.dataUrl !== "string" || !parsed.avatar) return null;
-    return {
-      dataUrl: parsed.dataUrl,
-      naturalWidth: parsed.naturalWidth ?? 0,
-      naturalHeight: parsed.naturalHeight ?? 0,
-      avatar: parsed.avatar,
-    };
-  } catch {
-    // A corrupt entry is a missing entry. Storage is a cache of a picture the
-    // user can re-import in two clicks; refusing to render the page over it
-    // would be the larger loss.
-    return null;
-  }
-}
-
 /**
- * Read a portrait from the cards directory, via the card's
- * `extensions.profile_image_ref`.
+ * 从卡片目录读立绘，经由卡片的 extensions.profile_image_ref。
  *
- * Returns null when the card has no ref, the file cannot be read, or the
- * backend is unreachable — the caller is expected to fall back to
- * localStorage in that case.
+ * 卡片没有 ref、文件读不出、后端不可达时返回 null。
  */
 export async function loadPortraitFromCards(
   characterId: string,
-  cardsDir: string,
 ): Promise<PortraitAsset | null> {
   try {
-    const card = await invoke<CharacterCardData>("get_character_card", {
-      cardsDir,
-      characterId,
-    });
-    const ref = card?.extensions?.profile_image_ref;
+    const card = await getCharacterCard(characterId);
+    const ref = (card as { extensions?: { profile_image_ref?: string } })?.extensions
+      ?.profile_image_ref;
     if (!ref || typeof ref !== "string") return null;
-    const base64 = await invoke<string>("read_card_image", {
-      cardsDir,
-      imagePath: ref,
-    });
+    const base64 = await readCardImage(ref);
+    if (!base64) return null;
     const ext = ref.toLowerCase().split(".").pop();
     const mime =
       ext === "png"
@@ -118,31 +80,11 @@ export async function loadPortraitFromCards(
   }
 }
 
-export function savePortrait(characterId: string, asset: PortraitAsset): string | null {
-  try {
-    window.localStorage.setItem(storageKey(characterId), JSON.stringify(asset));
-    return null;
-  } catch (e) {
-    // localStorage is a few megabytes; a 1200px PNG will not fit. Say so
-    // instead of failing silently, since the import looked successful.
-    return e instanceof Error ? e.message : String(e);
-  }
-}
-
-export function clearPortrait(characterId: string): void {
-  try {
-    window.localStorage.removeItem(storageKey(characterId));
-  } catch {
-    /* nothing to do: the entry is already unreachable */
-  }
-}
-
 /**
- * The largest edge a stored portrait keeps.
+ * 存储立绘保留的最大边长。
  *
- * The panel is at most ~300 CSS px wide, so 900 (3x for a hidpi display) is
- * already past the point where the extra pixels are visible. Downscaling here
- * rather than at display time is what keeps a photo importable.
+ * 面板最宽约 300 CSS px，所以 900（hidpi 下的 3 倍）已经超过肉眼可见的
+ * 上限。在这里而不是显示时缩放，是一张照片能被导入的原因。
  */
 const MAX_STORED_EDGE = 900;
 
@@ -150,16 +92,15 @@ const ACCEPTED = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export interface ImportResult {
   asset: PortraitAsset;
-  /** A rejected file's reason, or null when the file was accepted. */
+  /** 被拒文件的原因，接受时为 null。 */
   error: string | null;
 }
 
 /**
- * Read a chosen file into a storable asset.
+ * 把选中的文件读成可用的 asset。
  *
- * Rejects anything that is not png / jpg / webp, because the spec names those
- * three and a format the exporter cannot read is a picture the user has to
- * re-import by hand later.
+ * 拒绝非 png / jpg / webp 的文件，因为规范只认这三种，
+ * 而导出器读不了的格式是用户以后得手动重导的图。
  */
 export function importPortraitFile(file: File): Promise<ImportResult> {
   if (!ACCEPTED.has(file.type)) {
@@ -197,16 +138,16 @@ export function importPortraitFile(file: File): Promise<ImportResult> {
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext("2d");
-        // PNG keeps its alpha; a webp or jpg has none and this is a no-op for
-        // them, so one path serves all three formats.
+        // PNG 保留 alpha；webp 或 jpg 没有 alpha，这对它们是 no-op，
+        // 所以一条路径服务三种格式。
         ctx?.drawImage(img, 0, 0, w, h);
         resolve({
           asset: {
             dataUrl: canvas.toDataURL(file.type === "image/jpeg" ? "image/jpeg" : "image/png"),
             naturalWidth: img.naturalWidth,
             naturalHeight: img.naturalHeight,
-            // A square in the *image's* own proportions. Defaulting to thirds of
-            // a 1:4 banner would give a sliver nobody framed on purpose.
+            // 在图片自身比例下的正方形。对一张 1:4 的长条图默认取三分之一，
+            // 会给出一个没人故意取景的细条。
             avatar: defaultCropFor(img.naturalWidth, img.naturalHeight),
           },
           error: null,
@@ -218,7 +159,7 @@ export function importPortraitFile(file: File): Promise<ImportResult> {
   });
 }
 
-/** The centred top-third square, clamped so it never leaves the image. */
+/** 居中的上方三分之一正方形，夹紧到不越出图片。 */
 function defaultCropFor(w: number, h: number): AvatarCrop {
   const size = Math.min(1, Math.max(0.1, Math.min(w, h) / Math.max(w, h)));
   return {
@@ -228,7 +169,7 @@ function defaultCropFor(w: number, h: number): AvatarCrop {
   };
 }
 
-/** Keep a crop inside the image and non-degenerate, whatever the drag did. */
+/** 无论拖动做了什么，都把裁剪框夹在图片内且不退化。 */
 export function clampCrop(crop: AvatarCrop): AvatarCrop {
   const size = Math.min(1, Math.max(0.05, crop.size));
   return {
@@ -238,15 +179,14 @@ export function clampCrop(crop: AvatarCrop): AvatarCrop {
   };
 }
 
-/** Move a crop by a pointer delta expressed as a fraction of the image box. */
+/** 按指针位移移动裁剪框，位移用图片盒子的比例表示。 */
 export function moveCrop(crop: AvatarCrop, dx: number, dy: number): AvatarCrop {
   return clampCrop({ ...crop, x: crop.x + dx, y: crop.y + dy });
 }
 
-/** Resize about the crop's own centre, so a corner drag feels anchored. */
+/** 围绕裁剪框自身中心缩放，这样拖角手感是锚定的。 */
 export function resizeCrop(crop: AvatarCrop, factor: number): AvatarCrop {
   const next = clampCrop({ ...crop, size: crop.size * factor });
-  // Re-anchor on the centre the drag was actually holding.
   const cx = crop.x + crop.size / 2;
   const cy = crop.y + crop.size / 2;
   return clampCrop({ ...next, x: cx - next.size / 2, y: cy - next.size / 2 });

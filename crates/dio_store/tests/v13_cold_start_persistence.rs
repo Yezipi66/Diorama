@@ -17,7 +17,7 @@
 //! has rows in `character_states` and no cold-start columns. The migration must
 //! add the columns without inventing a value for them: the honest state of a row
 //! written before this feature existed is "no lifecycle recorded", which is what
-//! the column default says. Backfilling `cold_start_turns` from the turns table
+//! the column default says. Backfilling `cold_start_rounds` from the turns table
 //! would be a guess about how many of those rounds *this character* spoke, and
 //! `cold_start_active` set from the card would be a second source of truth about
 //! a runtime that the kernel owns.
@@ -62,7 +62,7 @@ fn column_names(path: &std::path::Path) -> Vec<String> {
 fn raw_runtime(path: &std::path::Path, session: &SessionId, character: &CharacterId) -> (i64, i64) {
     raw(path)
         .query_row(
-            "SELECT cold_start_turns, cold_start_active FROM character_states \
+            "SELECT cold_start_rounds, cold_start_active FROM character_states \
              WHERE session = ?1 AND character = ?2",
             rusqlite::params![session.as_str(), character.as_str()],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
@@ -112,7 +112,7 @@ fn the_schema_carries_the_cold_start_columns() {
     open(&db);
     let columns = column_names(&db);
     assert!(
-        columns.iter().any(|c| c == "cold_start_turns"),
+        columns.iter().any(|c| c == "cold_start_rounds"),
         "{columns:?}"
     );
     assert!(

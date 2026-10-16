@@ -297,7 +297,7 @@ impl SqliteCharacterMemoryRepository {
         // silently re-arm a retired cold start.
         let existing: Option<(String, String, String, String, String, i64, i64)> = conn
             .query_row(
-                "SELECT health, realm, zone, scene, detail, cold_start_turns, cold_start_active \
+                "SELECT health, realm, zone, scene, detail, cold_start_rounds, cold_start_active \
                  FROM character_states WHERE session = ?1 AND character = ?2",
                 params![session.as_str(), character.as_str()],
                 |r| {
@@ -344,7 +344,7 @@ impl SqliteCharacterMemoryRepository {
 
         conn.execute(
             "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, \
-             cold_start_turns, cold_start_active, updated_at) \
+             cold_start_rounds, cold_start_active, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT(session, character) DO UPDATE SET \
                health = excluded.health, \
@@ -352,7 +352,7 @@ impl SqliteCharacterMemoryRepository {
                zone = excluded.zone, \
                scene = excluded.scene, \
                detail = excluded.detail, \
-               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_rounds = excluded.cold_start_rounds, \
                cold_start_active = excluded.cold_start_active, \
                updated_at = excluded.updated_at",
             params![
@@ -382,6 +382,60 @@ impl SqliteCharacterMemoryRepository {
     ///
     /// Deliberately narrow: it names only the two lifecycle columns, so a heal
     /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
+    /// Whether a character has any memories in the current session.
+    ///
+    /// Used by the `OnFirstRelationshipMemory` expiry policy: if the character
+    /// has at least one memory row, the relationship memory has formed and the
+    /// cold start can retire.
+    pub fn has_memories(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(count > 0)
+    }
+
+    /// Permanently retire a character's cold start lifecycle.
+    ///
+    /// This is the backend for the `retire_cold_start` Tauri command. It sets
+    /// `cold_start_active = false` in the store, which is the authoritative
+    /// flag read on the next session launch. The retirement is permanent: there
+    /// is no reactivation path through this method.
+    pub fn retire_cold_start(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO character_states (session, character, cold_start_rounds, cold_start_active, updated_at) \
+             VALUES (?1, ?2, 0, 0, ?3) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               cold_start_active = 0, \
+               updated_at = excluded.updated_at",
+            params![session.as_str(), character.as_str(), now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+/// Persist one character's cold-start lifecycle state.
+    ///
+    /// Deliberately narrow: it names only the two lifecycle columns, so a heal
+    /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
     /// dead character. Two writers on one table each update what they own.
     ///
     /// The cold-start *text* is deliberately not here. It stays in
@@ -403,10 +457,10 @@ impl SqliteCharacterMemoryRepository {
         // row that had none a neutral state, and a row that had one keeps it,
         // because this statement's `DO UPDATE` names only the two columns it owns.
         conn.execute(
-            "INSERT INTO character_states (session, character, cold_start_turns, cold_start_active, updated_at) \
+            "INSERT INTO character_states (session, character, cold_start_rounds, cold_start_active, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(session, character) DO UPDATE SET \
-               cold_start_turns = excluded.cold_start_turns, \
+               cold_start_rounds = excluded.cold_start_rounds, \
                cold_start_active = excluded.cold_start_active, \
                updated_at = excluded.updated_at",
             params![
@@ -716,7 +770,7 @@ impl SqliteCharacterMemoryRepository {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let row: Option<(i64, i64)> = conn
             .query_row(
-                "SELECT cold_start_turns, cold_start_active FROM character_states \
+                "SELECT cold_start_rounds, cold_start_active FROM character_states \
                  WHERE session = ?1 AND character = ?2",
                 params![session.as_str(), character.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -838,6 +892,436 @@ impl SqliteCharacterMemoryRepository {
             out.push((dio_core::session::CharacterId::new(character), health, pos));
         }
         Ok(out)
+    }
+
+    /// Every stored placement in one session, ordered by character id.
+    ///
+    /// This is the read side of the position columns as written, for callers
+    /// that project them into a hierarchy rather than comparing two positions.
+    /// `ORDER BY character` makes the result a function of the table alone: two
+    /// calls on unchanged data return the same rows in the same order, which is
+    /// what lets a renderer treat an id as a stable key.
+    pub fn character_placements(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Vec<CharacterPlacement>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character, realm, zone, scene, detail FROM character_states \
+                 WHERE session = ?1 ORDER BY character",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                Ok(CharacterPlacement {
+                    character: dio_core::session::CharacterId::new(r.get::<_, String>(0)?),
+                    realm: r.get(1)?,
+                    zone: r.get(2)?,
+                    scene: r.get(3)?,
+                    detail: r.get(4)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// ⭐ The story ruler for one session: the act, the in-story clock, and the
+    /// last settlement, each absent unless something has written it.
+    ///
+    /// This is a reader, and it is deliberately a *tolerant* one. Every field
+    /// that is not in the transcript comes back as `None` until a writer puts
+    /// it there, because "nobody has recorded an act" and "the story is in act
+    /// 1" are different claims and only the first of them is true about a
+    /// session nothing has written a ruler for.
+    ///
+    /// The act is the *highest* `act_index` on file rather than the newest
+    /// row. Acts are written out of order exactly when a story is renumbered,
+    /// and "the act the story is in" is the furthest one reached, not the last
+    /// one inserted — a `created_at`-style tiebreak would put act 2 back on
+    /// screen after act 4.
+    pub fn story_ruler(&self, session: &dio_core::session::SessionId) -> StoryRulerRead {
+        let act = self.story_act(session);
+        let in_story_time = self
+            .world_clock(session)
+            .ok()
+            .flatten()
+            .filter(|text| !text.trim().is_empty());
+        let last_settlement = self.last_settlement(session).ok().flatten();
+        StoryRulerRead {
+            act,
+            in_story_time,
+            last_settlement,
+        }
+    }
+
+    /// The highest act recorded for `session`, or `None` if none is.
+    fn story_act(&self, session: &dio_core::session::SessionId) -> Option<StoryAct> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))
+            .ok()?;
+        conn.query_row(
+            "SELECT act_index, title FROM story_acts WHERE session = ?1 \
+             ORDER BY act_index DESC LIMIT 1",
+            params![session.as_str()],
+            |r| {
+                Ok(StoryAct {
+                    index: r.get::<_, i64>(0)? as u32,
+                    title: r.get::<_, String>(1)?,
+                })
+            },
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))
+        .ok()
+    }
+
+    /// The clock's in-story time string for `session`, or `None`.
+    ///
+    /// The row existing and the row carrying a time are two different facts:
+    /// `''` means a writer has claimed the clock without saying what it reads,
+    /// which is not the same as never having looked. Both read back as `None`
+    /// here — the caller has nothing to render either way — but the empty
+    /// string is kept rather than substituted with a placeholder, so a caller
+    /// that *does* want to tell them apart can go to
+    /// [`Self::world_clock`] itself.
+    fn world_clock(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Option<String>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let text: Option<String> = conn
+            .query_row(
+                "SELECT in_story_time FROM world_clock WHERE session = ?1",
+                params![session.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(text)
+    }
+
+    /// ⭐ Record that the world settled at `round_index`.
+    ///
+    /// The one writer behind `world_settlements`: called by the chat loop the
+    /// moment the state LLM's changes were actually applied to the kernel, so
+    /// the row means "the world changed here" and not "the loop ran here".
+    /// The caller is responsible for that condition — a call with a round
+    /// where nothing was applied would turn "last settlement" into "last
+    /// pass", which is a different and far less useful claim.
+    ///
+    /// Upsert on `(session, round_index)`: a settlement is a fact about a
+    /// round, and re-reading the same round — a replayed round, a manual
+    /// `/state` re-run — must refresh the row rather than shadow it. The
+    /// `turn_id` is deliberately *not* part of the identity: the round is
+    /// what the ruler measures, and a turn id can legitimately be corrected
+    /// by `/edit` while the round it closed stays the same round.
+    ///
+    /// # What is deliberately not written here
+    ///
+    /// `world_clock` and `story_acts` stay untouched by this method, and not
+    /// by oversight:
+    ///
+    /// - The state LLM's output ([`dio_app::state_llm::StateChange`]) carries
+    ///   health, position, card fields and scene events. It carries **no
+    ///   in-story time**, so there is nothing to put in `world_clock` and
+    ///   inventing a wall-clock reading as a story time would be a
+    ///   fabrication the ruler then displays as fact.
+    /// - No act mechanism exists: nothing in the codebase opens, closes, or
+    ///   names an act, and an act boundary is a *narrative* decision ("the
+    ///   second act starts here") that a state evaluator has no standing to
+    ///   make. `story_acts` waits for a user-driven act command, not an
+    ///   automatic writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. Callers treat it as advisory: the settlement is
+    /// a fact the UI reads and no model reads, so failing to record it must
+    /// not end a conversation.
+    pub fn record_settlement(
+        &self,
+        session: &dio_core::session::SessionId,
+        round_index: u32,
+        turn_id: &str,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO world_settlements (session, round_index, turn_id, at_ms) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session, round_index) DO UPDATE SET \
+               turn_id = excluded.turn_id, \
+               at_ms = excluded.at_ms",
+            params![
+                session.as_str(),
+                i64::from(round_index),
+                turn_id,
+                at_ms as i64,
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// ⭐ The most recent settlement for `session`, or `None` if none was recorded.
+    ///
+    /// Ordered by `round_index DESC`, not by `at_ms`. The two disagree exactly
+    /// when rounds are backfilled or a settlement is written late; the round is
+    /// what the ruler is measuring, so it is the thing to order by.
+    pub fn last_settlement(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Option<SettlementPoint>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row = conn
+            .query_row(
+                "SELECT round_index, turn_id, at_ms FROM world_settlements \
+                 WHERE session = ?1 ORDER BY round_index DESC LIMIT 1",
+                params![session.as_str()],
+                |r| {
+                    Ok(SettlementPoint {
+                        round_index: r.get::<_, i64>(0)? as u32,
+                        turn_id: r.get(1)?,
+                        at_ms: r.get::<_, i64>(2)? as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row)
+    }
+
+    /// ⭐ Which round this session is on, counting user turns.
+    ///
+    /// A round is one user message plus the whole chain of replies the director
+    /// drove from it — the same unit the frontend groups by. Counting
+    /// [`SourceType::UserMessage`] rows is therefore the same count, and it is
+    /// computed in SQL rather than by loading turns, because the question
+    /// stays constant while the story does not: every tool iteration of a long
+    /// round asks again, and a scan of a 700-turn transcript on each one is a
+    /// cost that buys nothing.
+    ///
+    /// Superseded rows are skipped. `/retry` and `/edit` leave the replaced turn
+    /// on disk with `superseded_by` set, and counting it would give a story the
+    /// extra round that was taken back — so a session where the user edited
+    /// their message twice reports one round, not three.
+    ///
+    /// # Known limit: the boundaries are read, not recorded
+    ///
+    /// Nothing stores which turn *closed* a round, so a round is inferred from
+    /// the next user turn's existence. Two cases follow from that and are not
+    /// fixed here:
+    ///
+    /// - A user message the runtime never answered — an interrupted stream, a
+    ///   turn still generating — has no follower, so the count below does not
+    ///   include it. `round_index` is therefore "completed rounds + 1", which
+    ///   is the round the story is *currently in* rather than the number of
+    ///   things the user typed.
+    /// - A `/edit` that rewrites an *earlier* user message appends its
+    ///   replacement at the end of the transcript, so the replacement sits
+    ///   after the rounds it belongs to. The count stays right (the superseded
+    ///   original is skipped) but the replacement is at the wrong end of the
+    ///   story, which is a property of the append-only transcript rather than
+    ///   of this count.
+    ///
+    /// Recording a real `round_index` on each turn is the fix, and it belongs
+    /// with the v23 writer rather than here.
+    pub fn current_round_index(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<u32, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // `idx_turns_session` is on `(session, seq)`, so the scan below is
+        // index-only in the sense that matters: it walks the session's rows and
+        // no table-wide pages.
+        let completed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM turns \
+                 WHERE session = ?1 AND kind = 'UserMessage' AND superseded_by = ''",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // +1 for the round in progress: the empty session is round 1, not
+        // round 0, because a user who has typed nothing yet is at the start of
+        // the first round and not past the end of one.
+        let current = (completed as u64).saturating_add(1);
+        u32::try_from(current).map_err(|e| StoreError::Sqlite(e.to_string()))
+    }
+
+    /// ⭐ The session's turns folded into narrative groups, oldest first.
+    ///
+    /// A "group" is one user input plus every reply the director drove out of
+    /// it — the causal unit of a multi-character turn, not one message. The
+    /// frontend renders these as one block with a cue rail, so it needs the
+    /// grouping decided once, in the store, rather than re-derived per view and
+    /// drifted between views.
+    ///
+    /// Boundaries: a `UserMessage` that is not superseded opens a group, and the
+    /// group closes on the next such line. Rows `superseded_by` names are not
+    /// narrative facts — `/retry` and `/edit` leave the replaced row in place as
+    /// evidence, and a group that counted one would show a reply nobody saw.
+    ///
+    /// No new column and no `group_id` on `turns`: the transcript is
+    /// append-only by contract, and a row is already unambiguously placed by
+    /// its own `seq` and the user line that precedes it. The id returned here
+    /// is that user line's `seq`, which is stable across reads for as long as
+    /// the transcript is.
+    pub fn turn_groups(
+        &self,
+        session: &dio_core::session::SessionId,
+        limit: usize,
+    ) -> Result<Vec<TurnGroup>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, seq, kind, speaker, superseded_by FROM turns \
+                 WHERE session = ?1 ORDER BY seq ASC",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut groups: Vec<TurnGroup> = Vec::new();
+        let mut open: Option<TurnGroup> = None;
+        let mut round: u32 = 0;
+
+        for row in rows {
+            let (id, seq, kind, speaker, superseded_by) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let is_user = kind == "UserMessage";
+
+            if is_user {
+                // Close the group being built, then open a new one. The seq of
+                // the user line is the group's key, so the same transcript
+                // always produces the same ids.
+                if let Some(g) = open.take() {
+                    groups.push(g);
+                }
+                round += 1;
+                open = Some(TurnGroup {
+                    group_id: format!("g_{seq}"),
+                    user_turn_id: Some(id),
+                    turn_ids: vec![],
+                    scene_at_start: String::new(),
+                    reply_count: 0,
+                    round_index: round,
+                });
+                continue;
+            }
+
+            // A character reply belongs to whichever group is open. Rows named
+            // by `superseded_by` are skipped entirely: they were replaced, and
+            // counting one would put a reply nobody saw into the narrative.
+            if !superseded_by.is_empty() {
+                continue;
+            }
+            if let Some(g) = open.as_mut() {
+                g.turn_ids.push(id);
+                g.reply_count += 1;
+                let _ = speaker;
+            } else {
+                // Replies before the first user line (a story opened with a
+                // cold start) still need a home, or they would vanish.
+                open = Some(TurnGroup {
+                    group_id: format!("g_{seq}"),
+                    user_turn_id: None,
+                    turn_ids: vec![id],
+                    scene_at_start: String::new(),
+                    reply_count: 1,
+                    round_index: 0,
+                });
+            }
+        }
+        if let Some(g) = open.take() {
+            groups.push(g);
+        }
+
+        // `limit` counts groups, not rows — a `LIMIT` in the SQL would cut the
+        // turn rows and return a half-built first group, which is worse than
+        // no limit at all. Crop here instead, keeping the tail: the live end of
+        // the story is what a reader wants, not what they scrolled past.
+        if groups.len() > limit {
+            let drop = groups.len() - limit;
+            groups.drain(0..drop);
+        }
+        Ok(groups)
+    }
+
+    /// ⭐ How many times each character spoke in the recent `limit` groups.
+    ///
+    /// The number the director bar needs to show a rotation that has gone
+    /// lopsided: a session where one character has answered eleven of the
+    /// last twelve replies is round-robin that has quietly stopped working,
+    /// and `reply_count` per group cannot show it — it reports how busy a
+    /// *group* was, not who was busy.
+    ///
+    /// Reuses [`Self::turn_groups`]' grouping rather than a second SQL window:
+    /// "the recent N groups" must mean the same thing in both places, or the
+    /// stats and the cue rail would disagree about which replies are recent.
+    /// That is also where superseded rows are excluded, so a `/retry` nobody
+    /// saw never lands in a count.
+    ///
+    /// Speakers with a zero count are absent, not reported as zero: the caller
+    /// builds a proportion bar, and a placeholder row would be a bar segment
+    /// for somebody who has not spoken. Counts sum to the session's reply
+    /// count in the window; the user is not a speaker here.
+    pub fn speaker_stats(
+        &self,
+        session: &dio_core::session::SessionId,
+        limit: usize,
+    ) -> Result<Vec<(String, u32)>, StoreError> {
+        let groups = self.turn_groups(session, limit)?;
+        // The whole window, as turn ids: the set of replies the recent groups
+        // hold is what defines "recent" here, so grouping and stats cannot
+        // disagree about it.
+        let wanted: std::collections::HashSet<&str> = groups
+            .iter()
+            .flat_map(|g| g.turn_ids.iter().map(String::as_str))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT id, speaker FROM turns WHERE session = ?1")
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut tally: Vec<(String, u32)> = Vec::new();
+        for row in rows {
+            let (id, speaker) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            if !wanted.contains(id.as_str()) {
+                continue;
+            }
+            if let Some(slot) = tally.iter_mut().find(|(s, _)| *s == speaker) {
+                slot.1 += 1;
+            } else {
+                tally.push((speaker, 1));
+            }
+        }
+        // Loudest first: the bar's lead row is the imbalance the user opened
+        // it to see, and it should not be the one they have to scan for.
+        tally.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(tally)
     }
 
     /// Persist one directed relationship: `owner`'s own feeling about `target`.
@@ -1067,6 +1551,177 @@ impl SqliteCharacterMemoryRepository {
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(())
+    }
+
+    /// Record what one character could see of one turn when it was rendered.
+    ///
+    /// Upsert on `(session, turn_id, observer_character)`, so re-rendering the
+    /// same turn for the same observer replaces the verdict instead of
+    /// accumulating a second row. Positions move between renders — a character
+    /// who was in the next room when a line was said may be standing beside
+    /// the speaker by the time it is rendered again — and the row has to hold
+    /// the *latest* judgement rather than a pile of historical ones. Which
+    /// render is the latest is a question this store does not answer for free:
+    /// there is no timestamp, because nothing has ever needed "when was this
+    /// judged" and a column that exists for a hypothetical reader is a column
+    /// someone will eventually read as authoritative.
+    ///
+    /// `full` = same scene, verbatim. `filtered` = cross scene, action and
+    /// narration spans stripped. `own` = the observer is the speaker, which is
+    /// the one case `filter_witness_view` never asks about because a
+    /// character's own line is never filtered for itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. A *failure* is left to surface rather than being
+    /// logged and swallowed: a rendering that cannot say what it showed is a
+    /// rendering whose audit trail has a hole in it, and the caller decides
+    /// whether that hole is survivable. Do not reach for
+    /// `map_err(|_| ())` at the call site to make a chat turn survive it.
+    pub fn record_visibility(
+        &self,
+        session: &dio_core::session::SessionId,
+        turn_id: &str,
+        observer: &dio_core::session::CharacterId,
+        verdict: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO turn_visibility (session, turn_id, observer_character, verdict)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session, turn_id, observer_character) DO UPDATE SET
+               verdict = excluded.verdict",
+            params![session.as_str(), turn_id, observer.as_str(), verdict,],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Record one render's worth of verdicts in a single transaction.
+    ///
+    /// The whole of why this exists rather than a loop over
+    /// [`Self::record_visibility`]: the verdicts are produced by the chat
+    /// loop's history rebuild, which walks **every character × every turn in
+    /// the window** on every single reply. Calling the single-row writer
+    /// there would put a synchronous `INSERT` per (character, turn) pair on
+    /// the hot path — a 20-turn window with a cast of four is 80 writes per
+    /// reply, each paying a lock acquire and a disk sync. One transaction
+    /// with one prepared statement makes it 80 cheap row writes and one
+    /// commit.
+    ///
+    /// Semantics are exactly [`Self::record_visibility`]'s, per row: the
+    /// upsert replaces on `(session, turn_id, observer_character)`, and a
+    /// `verdict` outside the three the schema names is stored as given —
+    /// judge at the call site, not here.
+    ///
+    /// An empty slice writes nothing and does not open a transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error. The batch is atomic: a failure mid-way rolls
+    /// back the whole render rather than leaving half an audit trail, for
+    /// the same reason [`Self::record_visibility`] refuses to swallow a
+    /// failure — a partial record of what was shown is worse than a
+    /// missing one, because it reads as truth.
+    pub fn record_visibility_batch(
+        &self,
+        session: &dio_core::session::SessionId,
+        verdicts: &[(String, String, &str)],
+    ) -> Result<(), StoreError> {
+        if verdicts.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO turn_visibility (session, turn_id, observer_character, verdict)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(session, turn_id, observer_character) DO UPDATE SET
+                       verdict = excluded.verdict",
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            for (turn_id, observer, verdict) in verdicts {
+                stmt.execute(params![
+                    session.as_str(),
+                    turn_id.as_str(),
+                    observer.as_str(),
+                    verdict,
+                ])
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The visibility verdicts for `turn_ids`, as `(turn_id, observer, verdict)`.
+    ///
+    /// The reader half of [`Self::record_visibility`], and the one the
+    /// "视角高亮" frontend hits: it wants a whole batch of turns rendered at
+    /// once, so it asks once for the window rather than once per turn.
+    ///
+    /// Ordered by `turn_id` then `observer_character`, which makes the result
+    /// a function of the table alone: two calls on unchanged data return the
+    /// same rows in the same order, and a renderer can use a pair as a stable
+    /// key.
+    ///
+    /// An unknown turn id is simply absent from the result rather than an
+    /// error. "No verdict was recorded" is the truthful answer for a turn that
+    /// was never rendered to anyone — the frontend draws nothing, which is what
+    /// "nothing was recorded" means.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error.
+    pub fn visibility_map(
+        &self,
+        session: &dio_core::session::SessionId,
+        turn_ids: &[String],
+    ) -> Result<Vec<(String, String, String)>, StoreError> {
+        if turn_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // Turn ids come from our own transcript read, but they are still
+        // caller-supplied text landing inside a statement. They are bound, not
+        // pasted: the placeholders below are `?` marks and the ids travel as
+        // parameters, so a transcript holding an id with a quote in it is a
+        // value and not a second statement.
+        let placeholders = vec!["?"; turn_ids.len()].join(",");
+        let sql = format!(
+            "SELECT turn_id, observer_character, verdict FROM turn_visibility
+             WHERE session = ? AND turn_id IN ({placeholders})
+             ORDER BY turn_id, observer_character"
+        );
+        // `as_str` borrows from `session`, which outlives this scope; the
+        // temporary is bound so the `&dyn ToSql` stays valid for the query.
+        let session_id: &str = session.as_str();
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(1 + turn_ids.len());
+        params.push(&session_id as &dyn rusqlite::ToSql);
+        for id in turn_ids {
+            params.push(id as &dyn rusqlite::ToSql);
+        }
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
     }
 
     /// The most recent `limit` state-history rows for one character, newest first.
@@ -1469,6 +2124,92 @@ pub struct StateHistoryEntry {
     pub detail: String,
     pub reason: String,
     pub changed_at: String,
+}
+
+/// One character's stored position, as the four `character_states` columns
+/// hold them.
+///
+/// Deliberately *not* a [`CharacterPosition`]: that type's constructor
+/// substitutes the placeholder names `"realm"` / `"zone"` / `"scene"` for empty
+/// columns, which is right for a reader that needs a usable position and wrong
+/// for a reader that has to answer "does this character have a location at
+/// all". A hierarchy built over the placeholders would show a real place called
+/// "realm" and count as a location a character is at. Emptiness stays emptiness
+/// here.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CharacterPlacement {
+    pub character: dio_core::session::CharacterId,
+    pub realm: String,
+    pub zone: String,
+    pub scene: String,
+    /// The empty string, not `None`, because that is how the column stores
+    /// "no detail" — the reader has to keep the distinction or it invents a
+    /// detail node for every character who is only at a scene.
+    pub detail: String,
+}
+
+/// ⭐ The story ruler as storage reads it: the three v23 facts, none of them
+/// derived from the transcript.
+///
+/// A *read* type rather than the command's DTO, and the split is deliberate:
+/// this one is what the store can answer and the Tauri layer is free to shape
+/// for the wire. What keeps them from disagreeing is that neither invents a
+/// value — `None` here means no row, and `None` on the wire means the same,
+/// so the frontend renders "unknown" for both instead of a fabricated act 1.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoryRulerRead {
+    /// The furthest act reached. `None` until something writes one.
+    pub act: Option<StoryAct>,
+    /// The world clock's own reading, verbatim. `None` when there is no clock.
+    pub in_story_time: Option<String>,
+    /// The last recorded settlement. `None` when none has been recorded.
+    pub last_settlement: Option<SettlementPoint>,
+}
+
+/// One act of a story, as `story_acts` holds it.
+///
+/// `title` is the empty string rather than `None` for the reason the column is
+/// `NOT NULL DEFAULT ''`: the store's absence convention is `''` → `None` at
+/// the *edge* that cares. A caller that renders `ACT -` when there is no act
+/// wants no title; one that wants to tell "an act nobody named" from "no act"
+/// can compare against `""` without a second type.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoryAct {
+    pub index: u32,
+    pub title: String,
+}
+
+/// One settlement point, as `world_settlements` holds it.
+///
+/// `at_ms` is a wall-clock epoch in milliseconds, *not* story time. It exists
+/// so a renderer can say "3 days ago" without inventing a calendar, and it is
+/// the one field here that is not a round.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SettlementPoint {
+    pub round_index: u32,
+    pub turn_id: String,
+    pub at_ms: u64,
+}
+
+/// One narrative group: a user input plus the replies the director drove out
+/// of it. The causal unit of a multi-character turn, not one message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnGroup {
+    /// Stable key: the `seq` of the user line that opened this group. Read from
+    /// the same transcript twice, it is the same id both times.
+    pub group_id: String,
+    /// The user turn that started it, if any. `None` for the replies that
+    /// precede the first user line (a story opened with a cold start).
+    pub user_turn_id: Option<String>,
+    /// The character replies in speak order. Excludes superseded rows.
+    pub turn_ids: Vec<String>,
+    /// The scene path when the group opened, `realm/zone/scene`. Empty when the
+    /// store cannot tell — an unnamed position is not an error here.
+    pub scene_at_start: String,
+    /// How many character replies this group holds.
+    pub reply_count: u32,
+    /// Which round this group is, counting the user line it starts from.
+    pub round_index: u32,
 }
 
 /// One map node (v9).

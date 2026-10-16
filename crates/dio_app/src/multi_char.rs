@@ -381,6 +381,32 @@ impl MultiCharDirector {
     }
 
     /// Filter transcript text based on witness position.
+    ///
+    /// # Why this records nothing
+    ///
+    /// The v24 visibility matrix wants a verdict recorded wherever this filter
+    /// runs, and this is one of the `filter_witness_view` call sites. Three
+    /// things about it make recording the wrong move here rather than a
+    /// missing one:
+    ///
+    /// 1. **It has no production caller.** `MultiCharDirector`'s positions are
+    ///    a *scheduling* view — the director decides who speaks next — and
+    ///    `chat.rs` filters its history from the **kernel**, not from here.
+    ///    Every caller of this method is a test.
+    /// 2. **It holds no session and no turn id.** `text: &str` is the only
+    ///    thing handed in; a verdict recorded from here could not be keyed to
+    ///    a turn even if a session were reachable.
+    /// 3. **`self` borrows `&self`, with no store behind it.** `MultiCharDirector`
+    ///    lives in a crate that reaches persistence only through the caller.
+    ///
+    /// A verdict written from a function like this would be a guess about
+    /// which render it belonged to. The call site that *does* hold the turn
+    /// id, the observer and the session is `chat.rs`'s history rebuild, and
+    /// that is the one that records.
+    ///
+    /// `dio_core::composer` holds the third `filter_witness_view` call site
+    /// (prompt assembly) and records nothing for the same reason plus one: it
+    /// is inside `dio_core`, which has no dependency on `dio_store`.
     pub fn filter_transcript(
         &self,
         text: &str,

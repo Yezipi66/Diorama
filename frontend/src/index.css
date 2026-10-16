@@ -1,151 +1,94 @@
 @import "tailwindcss";
 
+/* shadcn/ui 设计令牌。
+ * 变量定义在 :root（亮色）与 .dark（暗色），再由 @theme inline 映射成
+ * --color-*，供 bg-background / text-foreground 等 utility 使用。 */
+
 :root {
-  --bg: #1a1a2e;
-  --bg-card: #16213e;
-  --bg-hover: #0f3460;
-  --fg: #e0e0e0;
-  --fg-muted: #8892b0;
-  --accent: #64ffda;
-  --accent-dim: #4a9b8e;
-  --border: #2a2a4a;
-  --error: #ff6b6b;
-  --warning: #ffd93d;
-  --success: #6bcb77;
-  --idle: #8892b0;
-  --working: #4da6ff;
-  --degraded: #ffd93d;
-  --inactive: #3a3a5a;
+  --background: hsl(0 0% 100%);
+  --foreground: hsl(240 10% 3.9%);
+  --card: hsl(0 0% 100%);
+  --card-foreground: hsl(240 10% 3.9%);
+  --popover: hsl(0 0% 100%);
+  --popover-foreground: hsl(240 10% 3.9%);
+  --primary: hsl(240 5.9% 10%);
+  --primary-foreground: hsl(0 0% 98%);
+  --secondary: hsl(240 4.8% 95.9%);
+  --secondary-foreground: hsl(240 5.9% 10%);
+  --muted: hsl(240 4.8% 95.9%);
+  --muted-foreground: hsl(240 3.8% 46.1%);
+  --accent: hsl(240 4.8% 95.9%);
+  --accent-foreground: hsl(240 5.9% 10%);
+  --destructive: hsl(0 72.22% 50.59%);
+  --destructive-foreground: hsl(0 0% 98%);
+  --border: hsl(240 5.9% 90%);
+  --input: hsl(240 5.9% 90%);
+  --ring: hsl(240 5% 64.9%);
+  --radius: 0.5rem;
 }
 
-* {
-  box-sizing: border-box;
+.dark {
+  --background: hsl(240 10% 3.9%);
+  --foreground: hsl(0 0% 98%);
+  --card: hsl(240 10% 3.9%);
+  --card-foreground: hsl(0 0% 98%);
+  --popover: hsl(240 10% 3.9%);
+  --popover-foreground: hsl(0 0% 98%);
+  --primary: hsl(0 0% 98%);
+  --primary-foreground: hsl(240 5.9% 10%);
+  --secondary: hsl(240 3.7% 15.9%);
+  --secondary-foreground: hsl(0 0% 98%);
+  --muted: hsl(240 3.7% 15.9%);
+  --muted-foreground: hsl(240 5% 64.9%);
+  --accent: hsl(240 3.7% 15.9%);
+  --accent-foreground: hsl(0 0% 98%);
+  --destructive: hsl(0 62.8% 30.6%);
+  --destructive-foreground: hsl(0 0% 98%);
+  --border: hsl(240 3.7% 15.9%);
+  --input: hsl(240 3.7% 15.9%);
+  --ring: hsl(240 4.9% 83.9%);
 }
 
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  font-size: 14px;
-  line-height: 1.6;
-  overflow: hidden;
-  height: 100vh;
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
 }
 
-#root {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-/* Scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: var(--bg);
-}
-::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--bg-hover);
-}
-
-/* ⭐ The character card's skin layer.
- *
- * Every value here is a variable the page sets inline (see character/skin.ts),
- * so this block is the *only* thing a new skin has to touch. Nothing in it
- * assumes a particular colour, a particular picture, or a particular ratio.
- *
- * The backdrop is its own element rather than a background on the container,
- * for one reason: the text sits on top of it, and `filter: blur()` on an
- * ancestor blurs descendants too. Separating the layers is what lets the
- * backdrop be defocused while the card stays sharp. */
-.cc-root {
-  --cc-backdrop-blur: 14px;
-  --cc-backdrop-dim: 0.55;
-  --cc-backdrop-sat: 0.6;
-  --cc-backdrop-opacity: 0.5;
-  --cc-frame-bg: var(--bg-card);
-  --cc-frame-border: var(--border);
-  --cc-frame-width: 1px;
-  --cc-frame-radius: 8px;
-  --cc-frame-texture: none;
-  --cc-portrait-bg: var(--bg-card);
-  --cc-border: var(--border);
-  --cc-accent: var(--accent);
-  --cc-backdrop: none;
-
-  position: relative;
-  background: var(--bg);
-}
-
-.cc-backdrop {
-  position: absolute;
-  inset: 0;
-  background-image: var(--cc-backdrop);
-  background-size: cover;
-  background-position: center;
-  filter: blur(var(--cc-backdrop-blur))
-          brightness(calc(1 - var(--cc-backdrop-dim)))
-          saturate(var(--cc-backdrop-sat));
-  opacity: var(--cc-backdrop-opacity);
-  pointer-events: none;
-}
-
-/* The scrolling element, so the backdrop behind it does not scroll with the
-   content: a backdrop that slides up with the text reads as a printing
-   error rather than as a picture behind glass. */
-.cc-scroll {
-  position: relative;
-  height: 100%;
-  overflow-y: auto;
-}
-
-.cc-frame {
-  position: relative;
-  margin: 12px;
-  padding: 20px;
-  min-height: calc(100% - 24px);
-  background-color: var(--cc-frame-bg);
-  /* The texture sits *over* the fill and *under* the content, at whatever
-     opacity the skin's hatch already carries. */
-  background-image: var(--cc-frame-texture);
-  border: var(--cc-frame-width) solid var(--cc-frame-border);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
-}
-
-/* A section inside the card. Its rule is fainter than the outer frame on
-   purpose: the frame is the edge of the thing, the rules are the folds of
-   the paper inside it, and two equally loud edges make a page with no
-   structure left. */
-.cc-section {
-  border-top: 1px solid var(--cc-border);
-  padding-top: 10px;
-}
-
-.message-role {
-  font-weight: 600;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin-bottom: 2px;
-}
-
-.message-text {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.message-text .italic {
-  color: var(--fg-muted);
-  font-style: italic;
-}
-
-.message-text .bracket {
-  color: var(--accent-dim);
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+  }
+  #root {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
 }

@@ -89,7 +89,7 @@ fn an_enabled_card_starts_active_at_zero_turns() {
     k.initialize_cold_start(c.clone(), enabled(policy)).unwrap();
 
     assert!(k.cold_start_is_active(&c).unwrap());
-    assert_eq!(k.cold_start_turns(&c).unwrap(), 0);
+    assert_eq!(k.cold_start_rounds(&c).unwrap(), 0);
     assert!(
         matches!(
             k.cold_start_facts(&c).unwrap(),
@@ -119,7 +119,7 @@ fn a_disabled_card_starts_inactive_even_with_a_threshold() {
         !k.cold_start_is_active(&c).unwrap(),
         "a disabled cold start is never reactivated by counting"
     );
-    assert_eq!(k.cold_start_turns(&c).unwrap(), 9);
+    assert_eq!(k.cold_start_rounds(&c).unwrap(), 9);
 }
 
 #[test]
@@ -137,10 +137,10 @@ fn initializing_again_starts_the_clock_over_rather_than_adding_to_it() {
     k.initialize_cold_start(c.clone(), true).unwrap();
     k.record_cold_start_round(&c).unwrap();
     k.record_cold_start_round(&c).unwrap();
-    assert_eq!(k.cold_start_turns(&c).unwrap(), 2);
+    assert_eq!(k.cold_start_rounds(&c).unwrap(), 2);
     k.initialize_cold_start(c.clone(), true).unwrap();
     assert_eq!(
-        k.cold_start_turns(&c).unwrap(),
+        k.cold_start_rounds(&c).unwrap(),
         0,
         "a re-declaration is a fresh start, not a third round"
     );
@@ -169,9 +169,9 @@ fn each_round_a_character_speaks_advances_only_that_character() {
 
     // Round 1: only the painter speaks.
     k.record_cold_start_round(&painter).unwrap();
-    assert_eq!(k.cold_start_turns(&painter).unwrap(), 1);
+    assert_eq!(k.cold_start_rounds(&painter).unwrap(), 1);
     assert_eq!(
-        k.cold_start_turns(&healer).unwrap(),
+        k.cold_start_rounds(&healer).unwrap(),
         0,
         "a character that said nothing this round is unchanged"
     );
@@ -194,7 +194,7 @@ fn each_round_a_character_speaks_advances_only_that_character() {
         !k.cold_start_is_active(&healer).unwrap(),
         "four counted rounds reach the healer's own threshold of 4"
     );
-    assert_eq!(k.cold_start_turns(&healer).unwrap(), 4);
+    assert_eq!(k.cold_start_rounds(&healer).unwrap(), 4);
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn the_threshold_flips_active_and_does_not_come_back() {
         k.record_cold_start_round(&c).unwrap();
     }
     assert!(!k.cold_start_is_active(&c).unwrap());
-    assert_eq!(k.cold_start_turns(&c).unwrap(), 7);
+    assert_eq!(k.cold_start_rounds(&c).unwrap(), 7);
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn a_restored_runtime_comes_back_exactly_as_it_was_written() {
         .restore_cold_start_runtime(&c, turns, active)
         .unwrap();
 
-    assert_eq!(restarted.cold_start_turns(&c).unwrap(), 3);
+    assert_eq!(restarted.cold_start_rounds(&c).unwrap(), 3);
     assert!(restarted.cold_start_is_active(&c).unwrap());
     assert_eq!(
         restarted.cold_start_runtime(&c).unwrap(),
@@ -371,7 +371,7 @@ fn a_character_that_never_spoke_restores_at_zero_and_stays_active() {
         .bind_character(c.clone(), LifecycleMode::AfterTurns(3), pos())
         .unwrap();
     restarted.restore_cold_start_runtime(&c, 0, true).unwrap();
-    assert_eq!(restarted.cold_start_turns(&c).unwrap(), 0);
+    assert_eq!(restarted.cold_start_rounds(&c).unwrap(), 0);
     assert!(restarted.cold_start_is_active(&c).unwrap());
 }
 
@@ -401,12 +401,12 @@ fn a_branch_inherits_the_counter_and_the_retirement() {
     let snapshot = parent.snapshot();
     let branch = SessionKernel::branch(&parent, snapshot, Some("第二章".into()), &mut ids).unwrap();
 
-    assert_eq!(branch.cold_start_turns(&retired_char).unwrap(), 2);
+    assert_eq!(branch.cold_start_rounds(&retired_char).unwrap(), 2);
     assert!(
         !branch.cold_start_is_active(&retired_char).unwrap(),
         "the branch inherits the retirement, it does not restart the clock"
     );
-    assert_eq!(branch.cold_start_turns(&live_char).unwrap(), 1);
+    assert_eq!(branch.cold_start_rounds(&live_char).unwrap(), 1);
     assert!(branch.cold_start_is_active(&live_char).unwrap());
 }
 
@@ -426,10 +426,10 @@ fn a_branch_keeps_counting_from_the_branch_point() {
     branch.record_cold_start_round(&c).unwrap();
     branch.record_cold_start_round(&c).unwrap();
 
-    assert_eq!(branch.cold_start_turns(&c).unwrap(), 3);
+    assert_eq!(branch.cold_start_rounds(&c).unwrap(), 3);
     assert!(!branch.cold_start_is_active(&c).unwrap());
     // The parent is untouched: a branch is a copy, not a cursor.
-    assert_eq!(parent.cold_start_turns(&c).unwrap(), 1);
+    assert_eq!(parent.cold_start_rounds(&c).unwrap(), 1);
     assert!(parent.cold_start_is_active(&c).unwrap());
 }
 
@@ -449,6 +449,6 @@ fn a_snapshot_taken_before_a_restore_still_round_trips_through_json() {
     let json = serde_json::to_string(&k.snapshot()).expect("snapshot serializes");
     let back: dio_core::SessionSnapshot = serde_json::from_str(&json).expect("snapshot reads");
     let binding = &back.bindings[0];
-    assert_eq!(binding.cold_start_turns, 1);
+    assert_eq!(binding.cold_start_rounds, 1);
     assert!(binding.cold_start_active);
 }

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useState } from "react";
+import { getDivergenceCounts, getSettings } from "../api";
+import { useEventDrivenRefresh } from "../hooks/useEventDrivenRefresh";
 import { DivergenceCount } from "./types";
 
 /**
@@ -14,9 +15,10 @@ import { DivergenceCount } from "./types";
  * invented would quietly disagree with the scheduler the moment the setting
  * changed.
  *
- * Polled rather than pushed because the only notification available is the same
- * one-second world poll the rest of the UI already runs; a counter that only
- * updates on a page reload would be a counter nobody trusts.
+ * Refreshed rather than polled: `bg-job-outcome` fires when a queue job
+ * resolves, which is exactly when a divergence count can change (a failed or
+ * retried write job lands in the trigger ledger). The idle fallback keeps a
+ * dropped event from leaving a stale counter on screen.
  */
 export interface DivergenceView {
   /** Observed streak per counter key, for this character only. */
@@ -32,8 +34,8 @@ export function useDivergenceCounts(characterId: string): DivergenceView {
   const refresh = useCallback(async () => {
     try {
       const [rows, settings] = await Promise.all([
-        invoke<DivergenceCount[]>("get_divergence_counts"),
-        invoke<{ divergence_threshold?: number }>("get_settings"),
+        getDivergenceCounts() as Promise<DivergenceCount[]>,
+        getSettings() as Promise<{ divergence_threshold?: number }>,
       ]);
       setCounts(rows ?? []);
       setThreshold(settings?.divergence_threshold ?? null);
@@ -44,11 +46,11 @@ export function useDivergenceCounts(characterId: string): DivergenceView {
     }
   }, []);
 
-  useEffect(() => {
-    void refresh();
-    const interval = setInterval(() => void refresh(), 1000);
-    return () => clearInterval(interval);
-  }, [refresh]);
+  useEventDrivenRefresh({
+    event: "bg-job-outcome",
+    idleMs: 15_000,
+    onRefresh: refresh,
+  });
 
   const out = new Map<string, number>();
   for (const row of counts) {

@@ -656,6 +656,57 @@ pub fn create_card(
     create_card_in(dir, IdNamespace::Cast, name, species, core_identity)
 }
 
+/// Create a character card with all 8 CharacterCore fields populated.
+///
+/// Unlike [`create_card`], which leaves personality/principles/role_anchors/
+/// long_term_goals empty and gender as `Unspecified`, this function accepts
+/// the full set of core fields so callers can populate them at creation time.
+pub fn create_card_full(
+    dir: impl AsRef<Path>,
+    name: &str,
+    species: &str,
+    core_identity: &str,
+    core_personality: Vec<String>,
+    core_principles: Vec<String>,
+    role_anchors: Vec<String>,
+    long_term_goals: Vec<String>,
+    gender: dio_core::character_card::Gender,
+) -> Result<LoadedCard, MintError> {
+    let dir = dir.as_ref();
+    let id = mint_id(dir, IdNamespace::Cast)?;
+    let card = CharacterCard {
+        schema_version: CARD_SCHEMA_VERSION.to_owned(),
+        character_id: id.clone(),
+        core: CharacterCore {
+            name: name.to_owned(),
+            species: species.to_owned(),
+            core_identity: core_identity.to_owned(),
+            core_personality,
+            core_principles,
+            role_anchors,
+            long_term_goals,
+            gender,
+        },
+        cold_start: None,
+        adaptive_interface: AdaptiveInterface::default(),
+        extensions: Extensions::default(),
+    };
+
+    let path = dir.join(format!("{id}.{CARD_EXTENSION}"));
+    if path.exists() {
+        return Err(MintError::CardExists { path });
+    }
+    let json = serde_json::to_string_pretty(&card).map_err(|e| MintError::CardUnwritable {
+        path: path.clone(),
+        cause: e.to_string(),
+    })?;
+    std::fs::write(&path, format!("{json}\n")).map_err(|e| MintError::CardUnwritable {
+        path: path.clone(),
+        cause: e.to_string(),
+    })?;
+    Ok(LoadedCard { path, card })
+}
+
 /// Issue an id in `namespace` and write a new card carrying it.
 ///
 /// The persona is written by this same function rather than by a second one. A

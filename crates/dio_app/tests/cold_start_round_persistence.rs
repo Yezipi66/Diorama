@@ -146,7 +146,7 @@ fn a_round_of_play_survives_a_restart_for_the_character_that_spoke() {
     restarted.start().expect("starts");
     bind(&mut restarted, &repo, &card);
 
-    assert_eq!(restarted.cold_start_turns(&painter()).expect("reads"), 2);
+    assert_eq!(restarted.cold_start_rounds(&painter()).expect("reads"), 2);
     assert!(restarted.cold_start_is_active(&painter()).expect("reads"));
     assert!(
         matches!(
@@ -183,7 +183,7 @@ fn a_retirement_written_by_a_round_is_read_back_as_a_retirement() {
     restarted.start().expect("starts");
     bind(&mut restarted, &repo, &card);
 
-    assert_eq!(restarted.cold_start_turns(&painter()).expect("reads"), 2);
+    assert_eq!(restarted.cold_start_rounds(&painter()).expect("reads"), 2);
     assert_eq!(
         restarted.cold_start_facts(&painter()).expect("reads"),
         ColdStartFacts::Retired,
@@ -220,8 +220,8 @@ fn a_round_counts_only_the_characters_that_spoke_in_it() {
     settle_round(&mut kernel, &repo, &[&painter(), &healer()]);
     settle_round(&mut kernel, &repo, &[&painter()]);
 
-    assert_eq!(kernel.cold_start_turns(&painter()).expect("reads"), 3);
-    assert_eq!(kernel.cold_start_turns(&healer()).expect("reads"), 1);
+    assert_eq!(kernel.cold_start_rounds(&painter()).expect("reads"), 3);
+    assert_eq!(kernel.cold_start_rounds(&healer()).expect("reads"), 1);
     assert!(!kernel.cold_start_is_active(&painter()).expect("reads"));
     assert!(
         kernel.cold_start_is_active(&healer()).expect("reads"),
@@ -266,7 +266,7 @@ fn a_character_who_spoke_twice_in_one_round_is_counted_once() {
             .expect("writes");
     }
 
-    assert_eq!(kernel.cold_start_turns(&painter()).expect("reads"), 1);
+    assert_eq!(kernel.cold_start_rounds(&painter()).expect("reads"), 1);
     assert_eq!(
         repo.load_cold_start_runtime(&session(), &painter())
             .expect("reads"),

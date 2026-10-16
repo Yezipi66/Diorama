@@ -162,6 +162,14 @@ impl Default for ReplyStrategy {
 /// process reads. Accepts `natural`, `list`, or `auto` (case-insensitive).
 pub const ENV_REPLY_STRATEGY: &str = "DIORAMA_REPLY_STRATEGY";
 
+/// Environment variable overriding [`Settings::world_name`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the world
+/// name a user types in the app is the one a headless `diorama chat` reports.
+/// An unset or blank value is "no world name" — the top bar then has nothing
+/// to show, which is the honest state for a session nobody has named.
+pub const ENV_WORLD_NAME: &str = "DIORAMA_WORLD_NAME";
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -310,6 +318,19 @@ pub struct Settings {
     /// `List` follows strict character-list order; `Auto` picks whoever
     /// has spoken least.
     pub reply_strategy: ReplyStrategy,
+    /// The name of the world this session happens in, as the top bar shows it.
+    ///
+    /// Empty by default, and empty means "show nothing" — which is why this
+    /// field must never be given a placeholder value ("未命名世界"). A filler
+    /// string would be persisted as if the user had chosen it, and the next
+    /// launch would render it as a real title. An unnamed world is a world
+    /// with no title-bar entry.
+    ///
+    /// Session metadata rather than Lorebook content: the Lorebook holds what
+    /// is true inside the world, and a title is not a fact about it. It lives
+    /// with the user-tunable settings because the user names their own world
+    /// once, not per turn.
+    pub world_name: String,
 }
 
 impl Default for Settings {
@@ -339,6 +360,7 @@ impl Default for Settings {
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
             reply_strategy: ReplyStrategy::default(),
+            world_name: String::new(),
         }
     }
 }
@@ -444,6 +466,10 @@ impl Settings {
             reply_strategy: non_empty_var(ENV_REPLY_STRATEGY)
                 .and_then(|s| ReplyStrategy::from_str(&s))
                 .unwrap_or(d.reply_strategy),
+            // Trimmed, like every other string knob. An unset or whitespace
+            // world name means "no world name", not a single space the top
+            // bar would render as a title consisting of nothing.
+            world_name: non_empty_var(ENV_WORLD_NAME).unwrap_or_default(),
         }
     }
 
@@ -708,6 +734,29 @@ mod tests {
             Role::write().default_failure_policy(),
             Role::chat().default_failure_policy()
         );
+    }
+
+    /// An unnamed world must read back as empty rather than as a placeholder.
+    ///
+    /// The top bar renders whatever it is given; a filler title persisted as
+    /// if the user had typed it would be indistinguishable from a real one on
+    /// the next launch.
+    #[test]
+    fn the_default_world_name_is_empty_not_a_placeholder() {
+        assert!(
+            Settings::default().world_name.is_empty(),
+            "no world has been named yet, and a placeholder would be a lie"
+        );
+    }
+
+    /// The value typed in the app must be the value the next process reads —
+    /// the same contract every other env-backed settings field holds.
+    #[test]
+    fn a_named_world_survives_the_environment_round_trip() {
+        std::env::set_var(ENV_WORLD_NAME, "云隐剑冢");
+        let s = Settings::from_env();
+        std::env::remove_var(ENV_WORLD_NAME);
+        assert_eq!(s.world_name, "云隐剑冢");
     }
 
     #[test]
