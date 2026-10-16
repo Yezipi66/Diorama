@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
-import { getVisibilityMap } from "../../api";
-import type { Message } from "../../types/Message";
+import { getVisibilityMap } from "../api";
+import type { Message } from "../types/Message";
 
 interface VisibilityEntry {
   turn_id: string;

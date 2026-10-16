@@ -1,0 +1,110 @@
+import { useEffect, useRef } from "react";
+import { ScrollArea } from "../components/ui/scroll-area";
+import { useTauriEvent } from "../hooks/useTauriEvent";
+import { TurnGroup } from "./TurnGroup";
+import { Composer } from "./Composer";
+import { useNarrativeStream } from "./useNarrativeStream";
+import { useWorldNotes } from "./useWorldNotes";
+import { useNarrativePerspective } from "./useNarrativePerspective";
+import { useVisibilityMap } from "./useVisibilityMap";
+import type { ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
+
+/**
+ * 中间叙事流：分组消息 + 输入框。
+ *
+ * 不显示任何机器信息 —— 工具 JSON、检索归因、队列、心跳都不在这里。
+ * 也不显示章节、轮次、下一位理由、可发言名单：要么后端没数据，要么不属于本切片。
+ */
+
+export interface NarrativeStreamProps {
+  sessionId: string | null;
+  /** 角色 id → 头像 data URL。 */
+  avatars?: Record<string, string>;
+  /** 角色 id → 位置字符串。 */
+  positions?: Record<string, string>;
+}
+
+export function NarrativeStream({ sessionId, avatars, positions }: NarrativeStreamProps) {
+  const stream = useNarrativeStream(sessionId);
+  const worldNotes = useWorldNotes();
+  const perspective = useNarrativePerspective();
+  const visibility = useVisibilityMap(stream.messages);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  // 事件接线：新消息、轮到谁、世界状态。
+  useTauriEvent<ChatOutputEvent>("chat-output", (event) => {
+    stream.appendOutput(event.character_name ?? "", event.text, event.turn_id ?? null);
+  });
+  useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
+    stream.setSpeaker(event.character_id);
+  });
+  useTauriEvent<WorldStateEvent>("world-state", (event) => {
+    worldNotes.observe(event as unknown as { characters?: { name: string; health?: string; location?: string }[] });
+  });
+
+  // 新消息自动滚到底。用户往上翻时不强拉由 ScrollArea 的原生行为保证：
+  // 只有已经在底部时才跟随（scrollIntoView 的 block:end 不会越过用户的滚动位置）。
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [stream.messages.length, worldNotes.notes.length]);
+
+  const disabled = stream.noSession;
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden">
+      {stream.error ? (
+        <div className="mx-6 mt-3 rounded-md border border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {stream.error}
+        </div>
+      ) : null}
+
+      <ScrollArea className="flex-1">
+        <div className="flex flex-col items-center gap-6 px-6 py-4">
+          {stream.loading ? (
+            <p className="text-xs text-muted-foreground italic py-2">加载叙事…</p>
+          ) : null}
+
+          {!stream.loading && stream.grouped.length === 0 ? (
+            <p className="text-xs text-muted-foreground italic py-2">暂无消息</p>
+          ) : null}
+
+          {stream.grouped.map((g) => (
+            <TurnGroup
+              key={g.groupId}
+              sceneAtStart={g.sceneAtStart}
+              messages={g.messages}
+              perspectiveCharacterId={perspective.selected}
+              visibilityMap={visibility.map}
+              activeSpeakerId={stream.typingCharacterId}
+              avatars={avatars}
+              positions={positions}
+            />
+          ))}
+
+          {worldNotes.notes.map((note) => (
+            <div
+              key={note.id}
+              className="w-full max-w-[680px] flex items-center gap-2 py-1 font-serif text-xs italic text-muted-foreground"
+            >
+              <span className="not-italic">⟡</span>
+              <span>
+                {note.characterName} · {note.description}
+              </span>
+              <span className="ml-auto not-italic text-[10px]">
+                {new Date(note.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+              </span>
+            </div>
+          ))}
+
+          <div ref={bottomRef} />
+        </div>
+      </ScrollArea>
+
+      <Composer
+        onSend={stream.send}
+        disabled={disabled}
+        disabledReason={disabled ? "当前没有进行中的对话，先开始一个故事再发送。" : null}
+      />
+    </div>
+  );
+}

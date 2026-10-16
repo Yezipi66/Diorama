@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
-import { groupTurns } from "../../api";
-import type { Message } from "../../types/Message";
+import { groupTurns } from "../api";
+import type { Message } from "../types/Message";
 
 export interface TurnGroup {
   groupId: string;

@@ -102,6 +102,10 @@ export async function listSessions(): Promise<unknown[]> {
   return invoke("list_sessions", {});
 }
 
+export async function sendMessage(message: string): Promise<string> {
+  return invoke<string>("send_message", { message });
+}
+
 export async function getSessionHistory(sessionId: string): Promise<Message[]> {
   return invoke<Message[]>("get_session_history", { sessionId });
 }
