@@ -97,9 +97,12 @@
 }
 
 /* shadcn/ui 语义变量映射层 —— 让 kit 的组件 className 能直接用在项目上。
- * kit 组件写的是 bg-background / text-foreground / border-input 这类语义 utility，
- * 这里把语义变量指向 FORM-1 的 OKLCH 令牌。这样组件源码零改动就能接入。 */
-@theme inline {
+ * kit 组件写的是 bg-background / text-foreground / border-input 这类 semantic utility，
+ * 这里把语义变量指向 FORM-1 的 OKLCH 令牌。这样组件源码零改动就能接入。
+ *
+ * 注意：必须放在 :root 里，不能用 @theme inline。Tailwind v4 的 @theme inline
+ * 不会输出用 var() 引用其他变量的值，导致 bg-background 等 utility 无效。 */
+:root {
   /* 表面 */
   --color-background: var(--bg-canvas);
   --color-foreground: var(--fg);
