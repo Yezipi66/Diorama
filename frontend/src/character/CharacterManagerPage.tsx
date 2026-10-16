@@ -13,6 +13,7 @@ import {
   savePortrait,
   importPortraitFile,
 } from "./portrait";
+import { CharacterCreateForm, CreateCharacterResult } from "./CharacterCreateForm";
 import type { CharacterSummary } from "./CharacterCardListPage";
 
 /**
@@ -69,6 +70,9 @@ export function CharacterManagerPage({
 
   // Warnings from the last card edit
   const [warnings, setWarnings] = useState<CardEditResult["warnings"]>([]);
+
+  // Show the create-character form (replaces the detail area)
+  const [showCreateForm, setShowCreateForm] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -191,23 +195,13 @@ export function CharacterManagerPage({
     }
   };
 
-  const handleCreate = async () => {
-    const name = window.prompt("角色姓名：");
-    if (!name?.trim()) return;
-    const species = window.prompt("物种：", "人类") ?? "人类";
-    try {
-      await invoke("create_character", {
-        cardsDir,
-        name: name.trim(),
-        species: species.trim(),
-        core_identity: "",
-        core_personality: [],
-        core_principles: [],
-      });
-      await loadCharacters();
-    } catch (e: any) {
-      setError(e?.toString() ?? "创建角色失败");
-    }
+  const handleCreateSuccess = async (result: CreateCharacterResult) => {
+    setShowCreateForm(false);
+    await loadCharacters();
+    setSelectedId(result.character_id);
+    setCard(null);
+    setPortrait(null);
+    setCharHue(null);
   };
 
   // ---- Portrait upload ----
@@ -329,7 +323,11 @@ export function CharacterManagerPage({
           </div>
           <div className="p-3 border-t border-[var(--edge-hairline)]">
             <button
-              onClick={handleCreate}
+              onClick={() => {
+                setShowCreateForm(true);
+                setSelectedId(null);
+                setError(null);
+              }}
               className="w-full py-2 rounded-lg border border-dashed border-[var(--edge-border)] hover:border-[var(--edge-strong)] text-xs text-[var(--fg-faint)] hover:text-[var(--fg-muted)] transition-colors"
             >
               + 新建角色
@@ -337,8 +335,18 @@ export function CharacterManagerPage({
           </div>
         </aside>
 
-        {/* ── 右栏：详情 ── */}
+        {/* ── 右栏：详情 / 新建表单 ── */}
         <main className="relative flex flex-col overflow-hidden">
+          {showCreateForm ? (
+            <div className="relative z-10 flex-1 overflow-y-auto px-6 py-5">
+              <CharacterCreateForm
+                cardsDir={cardsDir}
+                onCreated={handleCreateSuccess}
+                onCancel={() => setShowCreateForm(false)}
+              />
+            </div>
+          ) : (
+            <>
           {/* 立绘背景 */}
           <div className="absolute inset-0 z-0">
             {portrait && (
@@ -644,6 +652,8 @@ export function CharacterManagerPage({
               <div className="mt-4 text-xs text-[var(--error)] text-center">{portraitError}</div>
             )}
           </div>
+            </>
+          )}
         </main>
       </div>
     </div>
