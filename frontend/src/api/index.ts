@@ -1,0 +1,243 @@
+/**
+ * Diorama 前端到 Tauri 后端的 API 调用契约。
+ *
+ * 所有 invoke 调用集中在这里，不散落在各个组件里。
+ * 组件只 import 这些函数，不直接调 invoke。
+ *
+ * 每个函数对应 src-tauri/src/lib.rs 里的一个 #[tauri::command]。
+ * 参数和返回类型必须与 Rust 侧一致。
+ */
+import { invoke } from "@tauri-apps/api/core";
+import type { CharacterCardData } from "../character/types";
+import type { Message } from "../types/Message";
+import type { ToolCallMeta } from "../types/ToolCallMeta";
+import type { MemoryDto } from "../types/MemoryDto";
+import type { RetrievalAttributionDto } from "../types/RetrievalAttributionDto";
+
+// ─── 角色卡 ───
+
+export async function getCharacterCard(characterId: string): Promise<CharacterCardData> {
+  return invoke<CharacterCardData>("get_character_card", { characterId });
+}
+
+export async function editCardField(
+  characterId: string,
+  field: string,
+  value: string,
+): Promise<{ version: number; warnings: { field: string; message: string }[] }> {
+  return invoke("edit_card_field", { characterId, field, value });
+}
+
+export async function getCardHistory(characterId: string): Promise<unknown[]> {
+  return invoke("get_card_history", { characterId });
+}
+
+export async function compareCardVersions(
+  characterId: string,
+  v1: number,
+  v2: number,
+): Promise<unknown[]> {
+  return invoke("compare_card_versions", { characterId, v1, v2 });
+}
+
+export async function rollbackCardVersion(
+  characterId: string,
+  version: number,
+): Promise<void> {
+  return invoke<void>("rollback_card_version", { characterId, version });
+}
+
+export async function createCharacter(params: {
+  cardsDir: string;
+  name: string;
+  species: string;
+  coreIdentity: string;
+  corePersonality: string[];
+  corePrinciples: string[];
+  roleAnchors: string[];
+  longTermGoals: string[];
+  gender: string;
+}): Promise<{ character_id: string; name: string; species: string }> {
+  return invoke("create_character", params);
+}
+
+export async function getCharacterAvatar(characterId: string): Promise<string | null> {
+  return invoke<string | null>("get_character_avatar", { characterId });
+}
+
+export async function readCardImage(path: string): Promise<string | null> {
+  return invoke<string | null>("read_card_image", { path });
+}
+
+export async function getPortraitHue(characterId: string): Promise<{ hue: number | null }> {
+  return invoke("get_portrait_hue", { characterId });
+}
+
+// ─── 角色列表 ───
+
+export async function listCharacters(cardsDir: string): Promise<unknown[]> {
+  return invoke("list_characters", { cardsDir });
+}
+
+export async function updateCharacterPosition(
+  characterId: string,
+  realm: string,
+  zone: string,
+  scene: string,
+  detail: string,
+): Promise<void> {
+  return invoke<void>("update_character_position", { characterId, realm, zone, scene, detail });
+}
+
+export async function updateCharacterHealth(
+  characterId: string,
+  health: string,
+): Promise<void> {
+  return invoke<void>("update_character_health", { characterId, health });
+}
+
+// ─── 会话 ───
+
+export async function listSessions(): Promise<unknown[]> {
+  return invoke("list_sessions", {});
+}
+
+export async function getSessionHistory(sessionId: string): Promise<Message[]> {
+  return invoke<Message[]>("get_session_history", { sessionId });
+}
+
+// ─── 世界 ───
+
+export async function getWorldState(): Promise<unknown> {
+  return invoke("get_world_state", {});
+}
+
+export async function getSceneTree(): Promise<unknown> {
+  return invoke("get_scene_tree", {});
+}
+
+export async function getStoryRuler(): Promise<unknown> {
+  return invoke("get_story_ruler", {});
+}
+
+export async function getWorldLorebook(): Promise<unknown> {
+  return invoke("get_world_lorebook", {});
+}
+
+export async function setWorldLorebook(lorebook: unknown): Promise<void> {
+  return invoke<void>("set_world_lorebook", { lorebook });
+}
+
+export async function revertWorldLorebook(version: number): Promise<void> {
+  return invoke<void>("revert_world_lorebook", { version });
+}
+
+// ─── 叙事 ───
+
+export async function groupTurns(sessionId: string, limit: number): Promise<unknown[]> {
+  return invoke("group_turns", { sessionId, limit });
+}
+
+export async function getVisibilityMap(turnIds: string[]): Promise<unknown> {
+  return invoke("get_visibility_map", { turnIds });
+}
+
+export async function getRetrievalAttribution(
+  turnId: string,
+): Promise<RetrievalAttributionDto | null> {
+  return invoke<RetrievalAttributionDto | null>("get_retrieval_attribution", { turnId });
+}
+
+// ─── 设置 ───
+
+export async function getSettings(): Promise<Record<string, unknown>> {
+  return invoke("get_settings", {});
+}
+
+export async function getPromptTemplates(): Promise<Record<string, string>> {
+  return invoke("get_prompt_templates", {});
+}
+
+// ─── 工具调用 ───
+
+export async function getToolCalls(turnId: string): Promise<ToolCallMeta[]> {
+  return invoke<ToolCallMeta[]>("get_tool_calls", { turnId });
+}
+
+// ─── 记忆 ───
+
+export async function getMemories(characterId: string): Promise<MemoryDto[]> {
+  return invoke<MemoryDto[]>("get_memories", { characterId });
+}
+
+// ─── 队列/后台 ───
+
+export async function getHeartbeat(): Promise<unknown> {
+  return invoke("get_heartbeat", {});
+}
+
+export async function getDivergenceCounts(): Promise<unknown[]> {
+  return invoke("get_divergence_counts", {});
+}
+
+export async function getColdStartStatus(characterId: string): Promise<{
+  is_active: boolean;
+  rounds_remaining: number | null;
+  policy: string;
+}> {
+  return invoke("get_cold_start_status", { characterId });
+}
+
+// ─── 收件箱 ───
+
+export async function getActionInbox(): Promise<{ items: ActionItem[]; total_open: number }> {
+  return invoke("get_action_inbox", {});
+}
+
+export async function resolveAction(actionId: string, actionDefId: string): Promise<void> {
+  return invoke<void>("resolve_action", { actionId, actionDefId });
+}
+
+// ─── 文件对话框 ───
+
+export async function saveFileDialog(): Promise<string | null> {
+  return invoke<string | null>("save_file_dialog", {});
+}
+
+export async function openFileDialog(): Promise<string | null> {
+  return invoke<string | null>("open_file_dialog", {});
+}
+
+// ─── 角色状态 ───
+
+export async function getRoleWorld(characterId: string): Promise<string | null> {
+  return invoke<string | null>("get_role_world", { characterId });
+}
+
+// ─── 导出/导入 ───
+
+export async function exportCharacterChar(path: string, characterId: string): Promise<void> {
+  return invoke<void>("export_character_char", { path, characterId });
+}
+
+export async function importCharacterChar(path: string): Promise<{
+  message: string;
+  name: string;
+}> {
+  return invoke("import_character_char", { path });
+}
+
+// ─── 类型补充 ───
+
+export interface ActionItem {
+  id: string;
+  kind: string;
+  title: string;
+  target_character: string | null;
+  age_ms: number;
+  anchor: { type: string; id: string } | null;
+  actions: { id: string; label: string }[];
+}
+
+// Re-export types consumers may need
+export type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
