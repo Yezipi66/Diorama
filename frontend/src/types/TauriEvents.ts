@@ -70,3 +70,13 @@ export interface ChatExitEvent {
     /** stderr 的最后几行（最多 20 行）。 */
     stderr_tail: string[];
 }
+
+/**
+ * `chat-note` 事件：运行时状态行（mirrors `ChatNoteEvent` from Rust）。
+ *
+ * 后端以 `@note …` 写在 stdout 上（如 `…世界正在变化...`）。它不是任何角色
+ * 说的话 —— 早先它不带前缀，前端就把它当上一条回复的续行接进了角色正文里。
+ */
+export interface ChatNoteEvent {
+    text: string;
+}

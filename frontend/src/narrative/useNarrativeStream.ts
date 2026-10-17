@@ -36,6 +36,13 @@ export function useNarrativeStream(
   const [error, setError] = useState<string | null>(null);
   /** 正在输入的角色 id。speaker-change 设，chat-output 或换人时清。 */
   const [typingCharacterId, setTypingCharacterId] = useState<string | null>(null);
+  /**
+   * 运行时状态行（`chat-note`）：`…世界正在变化...` 这类进程自己打印的行。
+   *
+   * 只存在于实时流里 —— 它们不进数据库，所以重新加载历史时清空，不能把上
+   * 一个会话的行留在新会话的时间线上。
+   */
+  const [runtimeNotes, setRuntimeNotes] = useState<{ id: string; text: string }[]>([]);
   const nextIdRef = useRef(0);
 
   /**
@@ -56,6 +63,8 @@ export function useNarrativeStream(
     if (!sessionId) return;
     setLoading(true);
     setError(null);
+    // 运行时行不进数据库，换会话/重载历史时必须清掉上一批。
+    setRuntimeNotes([]);
     try {
       const [history, groupDtos] = await Promise.all([
         getSessionHistory(sessionId),
@@ -107,6 +116,14 @@ export function useNarrativeStream(
   const setSpeaker = useCallback((characterId: string) => {
     // 换人时上一个思考点必然清除，不留悬挂。
     setTypingCharacterId(characterId);
+  }, []);
+
+  // ── 运行时状态行（chat-note 事件）──
+  const appendNote = useCallback((text: string) => {
+    if (text.length === 0) return;
+    nextIdRef.current += 1;
+    const id = `note_${nextIdRef.current}`;
+    setRuntimeNotes((prev) => [...prev, { id, text }]);
   }, []);
 
   // ── 发送 ──
@@ -201,9 +218,11 @@ export function useNarrativeStream(
     error,
     typingCharacterId,
     typingCharacterName,
+    runtimeNotes,
     noSession,
     reload,
     appendOutput,
+    appendNote,
     setSpeaker,
     send,
     setError,

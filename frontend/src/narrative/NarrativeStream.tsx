@@ -9,7 +9,7 @@ import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
 import { exitNotice } from "./exitNotice";
-import type { ChatExitEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
+import type { ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
  * 中间叙事流：分组消息 + 输入框。
@@ -69,6 +69,10 @@ export function NarrativeStream({
   useTauriEvent<ChatExitEvent>("chat-exit", (event) => {
     stream.setError(exitNotice(event));
   });
+  // 运行时状态行：不是任何角色说的话，渲染成独立的一行小字。
+  useTauriEvent<ChatNoteEvent>("chat-note", (event) => {
+    stream.appendNote(event.text);
+  });
 
   // 新消息自动滚到底。用户往上翻时不强拉由 ScrollArea 的原生行为保证：
   // 只有已经在底部时才跟随（scrollIntoView 的 block:end 不会越过用户的滚动位置）。
@@ -107,6 +111,17 @@ export function NarrativeStream({
               avatars={avatars}
               positions={positions}
             />
+          ))}
+
+          {/* 运行时状态行：进程自己打印的，不是任何角色说的话。
+              独立成行、居中、小字 —— 混进角色正文里会被读成台词。 */}
+          {stream.runtimeNotes.map((note) => (
+            <div
+              key={note.id}
+              className="w-full max-w-[680px] text-center font-serif text-[11px] italic text-muted-foreground py-1 select-none"
+            >
+              {note.text}
+            </div>
           ))}
 
           {worldNotes.notes.map((note) => (

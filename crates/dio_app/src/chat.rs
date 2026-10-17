@@ -4386,7 +4386,13 @@ where
                 let settlement_job = queue
                     .submit(dio_bg_queue::JobKind::StateLlm, payload, None)
                     .map_err(|e| AppError::Turn(format!("cannot queue state settlement: {e}")))?;
-                writeln!(out, "…世界正在变化...").map_err(io_failed)?;
+                //  `@note` 前缀：这是运行时状态行，不是任何角色说的话。
+                //
+                //  不加前缀时它是一行普通 stdout，前端读线程会把它当作上一条
+                //  回复的续行，接进角色的正文里（截图里它就挤在苏晚的话下面）。
+                //  前端按 `@note` 把它渲染成一行独立的小字；CLI 用户本来就看得
+                //  到 `@turn`/`@speaker` 这些协议行，所以这不新增机器味。
+                writeln!(out, "@note …世界正在变化...").map_err(io_failed)?;
 
                 // Critical state is a round barrier: wait for this exact queue
                 // identity and apply it before the next Director decision. Write

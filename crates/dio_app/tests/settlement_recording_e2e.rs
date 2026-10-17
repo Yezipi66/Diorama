@@ -380,6 +380,15 @@ fn a_settlement_that_applied_nothing_records_no_settlement() {
         "the settlement pass must actually have run, or this test proves nothing: {out}"
     );
 
+    // The note must carry the `@note` prefix. Without it the Tauri reader treats
+    // the line as a continuation of the character's reply and appends it to
+    // their speech — which is exactly what the owner saw in the screenshot.
+    assert!(
+        out.lines()
+            .any(|line| line.trim() == "@note …世界正在变化..."),
+        "the runtime note must be a protocol line: {out}"
+    );
+
     let ruler = ruler(&f, "e2e_settlement_nochange");
     assert_eq!(
         ruler.last_settlement, None,

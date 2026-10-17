@@ -60,6 +60,43 @@ describe("useNarrativeStream 思考点名册", () => {
 });
 
 /**
+ * 运行时状态行（`chat-note`）：`…世界正在变化...` 这类进程自己打印的行。
+ *
+ * 它**不是**任何角色说的话，所以不能进 messages：进了就会被当作台词渲染，
+ * 早先甚至被当成上一条回复的续行接进角色正文。
+ */
+describe("useNarrativeStream 运行时行", () => {
+  it("appendNote 收进 runtimeNotes，不进 messages", () => {
+    const { result } = renderHook(() => useNarrativeStream(null, true, {}));
+
+    act(() => result.current.appendNote("…世界正在变化..."));
+
+    expect(result.current.runtimeNotes.map((n) => n.text)).toEqual([
+      "…世界正在变化...",
+    ]);
+    expect(result.current.messages).toHaveLength(0);
+  });
+
+  it("空文本不产出运行时行", () => {
+    const { result } = renderHook(() => useNarrativeStream(null, true, {}));
+    act(() => result.current.appendNote(""));
+    expect(result.current.runtimeNotes).toHaveLength(0);
+  });
+
+  it("多次到达按顺序累积", () => {
+    const { result } = renderHook(() => useNarrativeStream(null, true, {}));
+    act(() => {
+      result.current.appendNote("第一次");
+      result.current.appendNote("第二次");
+    });
+    expect(result.current.runtimeNotes.map((n) => n.text)).toEqual([
+      "第一次",
+      "第二次",
+    ]);
+  });
+});
+
+/**
  * 输入框禁用是 `running` 和 `sessionId` 的**派生值**，不是 state。
  *
  * 之前是一个 `noSession` state：挂载时 `running === false` 就置 true，
