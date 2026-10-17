@@ -56,3 +56,17 @@ export interface SpeakerChangeEvent {
     character_id: string;
     thought: string | null;
 }
+
+/**
+ * `chat-exit` 事件：`diorama chat` 子进程结束了（mirrors `ChatExit` from Rust）。
+ *
+ * 退出码和 stderr 尾巴**只在这条事件里存在** —— 之后查 `get_chat_status`
+ * 只能得到「没有对话在跑」，问不出「为什么」。所以前端收到它必须当场显示，
+ * 否则用户看到的就是界面突然不动了，没有任何线索。
+ */
+export interface ChatExitEvent {
+    /** 退出码；被信号杀死时为 null。 */
+    code: number | null;
+    /** stderr 的最后几行（最多 20 行）。 */
+    stderr_tail: string[];
+}

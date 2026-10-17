@@ -106,6 +106,19 @@ pub struct ChatNoteEvent {
     pub text: String,
 }
 
+/// 子进程结束了：退出码 + stderr 尾巴。
+///
+/// 与 `chat-status` 分开，因为「没有对话在跑」是状态，「它为什么停了」是
+/// 一次性的事实 —— 前者每查一次都会得到（`get_chat_status` 也答），后者只
+/// 存在于这一瞬间，之后的查询再也不会重现它。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatExit {
+    /// 退出码；被信号杀死时为 `None`。
+    pub code: Option<i32>,
+    /// stderr 的最后几行（最多 `STDERR_TAIL_LINES` 行）。
+    pub stderr_tail: Vec<String>,
+}
+
 // ⭐ debt-2 phase 10: the audit surface's shapes.
 //
 // Every one of these is a *read* of something already durable — a counter, a
@@ -1136,9 +1149,10 @@ fn start_chat(
     // 子进程立即退出时读线程可能追不上这一步。
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let pid = child.id();
     *process_guard = Some(child);
     drop(process_guard);
-    ChatReaders::of(&app, &state).attach(stdout, stderr);
+    ChatReaders::of(&app, &state).attach(stdout, stderr, pid);
 
     // 立即返回，不等横幅。
     //
@@ -1827,6 +1841,8 @@ struct ChatReaders {
     config: Arc<Mutex<Option<ChatConfig>>>,
     llm_statuses: Arc<Mutex<Vec<LLMStatus>>>,
     world_state: Arc<Mutex<Option<WorldState>>>,
+    /// 子进程的槽位。收尾时用它判断「槽里这个还是不是我」，并在退场时清空。
+    chat_process: Arc<Mutex<Option<Child>>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
@@ -1838,12 +1854,16 @@ impl ChatReaders {
             config: state.config.clone(),
             llm_statuses: state.llm_statuses.clone(),
             world_state: state.world_state.clone(),
+            chat_process: state.chat_process.clone(),
             stderr_tail: state.stderr_tail.clone(),
         }
     }
 
     /// 接上 stdout / stderr 两条读线程。stdin 不碰 —— 它属于 `send_message`。
-    fn attach(self, stdout: Option<ChildStdout>, stderr: Option<ChildStderr>) {
+    ///
+    /// `pid` 是刚才那个子进程的：stdout 读到结尾时用它确认要收的是**它**，
+    /// 而不是之后重启的另一个。
+    fn attach(self, stdout: Option<ChildStdout>, stderr: Option<ChildStderr>, pid: u32) {
         if let Some(stderr) = stderr {
             let tail = self.stderr_tail.clone();
             std::thread::spawn(move || {
@@ -1867,6 +1887,8 @@ impl ChatReaders {
             let config = self.config.clone();
             let llm_statuses = self.llm_statuses.clone();
             let world_state = self.world_state.clone();
+            let chat_process = self.chat_process.clone();
+            let stderr_tail = self.stderr_tail.clone();
             std::thread::spawn(move || {
                 let mut protocol = ChatProtocol::new();
                 for line in BufReader::new(stdout).lines() {
@@ -1883,9 +1905,56 @@ impl ChatReaders {
                 }
                 // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
                 flush_pending_chat(&mut protocol, &app);
+                report_exit(pid, &app, &chat_process, &stderr_tail);
             });
         }
     }
+}
+
+/// 子进程的 stdout 关了：把它从槽里清掉，并告诉前端它停了、为什么停。
+///
+/// 三件事缺一不可，缺哪一件用户都会看到一件假象：
+/// - 不清 `chat_process`：界面继续显示「对话在跑」、输入框可用，而发送会
+///   写进一个已经死掉的 stdin（或者根本没用）—— 状态与事实脱节。
+/// - 不发 `chat-status(running: false)`：输入框要等到下一次刷新才禁用。
+/// - 不发 `chat-exit`：退出码和 stderr 尾巴只存在于这一瞬间，之后再也查不到，
+///   用户看到的就是「界面突然不动了」，没有任何线索。
+fn report_exit(
+    pid: u32,
+    app: &tauri::AppHandle,
+    chat_process: &Arc<Mutex<Option<Child>>>,
+    stderr_tail: &Arc<Mutex<VecDeque<String>>>,
+) {
+    // 只清**它自己**。重启过的会话里槽位上是新的 child：拿 pid 比一下再动，
+    // 否则上一个进程的线程会把新进程从槽里清掉，界面从此以为没有对话 ——
+    // 而它明明在跑。已经被 `stop_chat` 取走的进程也不在这里收尸（那边自己
+    // kill + wait + 报状态）。
+    let exited = {
+        let mut slot = chat_process.lock().unwrap();
+        match slot.as_ref().map(Child::id) {
+            Some(current) if current == pid => slot.take(),
+            _ => None,
+        }
+    };
+    let Some(mut child) = exited else { return };
+
+    // 取出来之后独占，可以 wait：拿退出码。信号杀死时 `code()` 是 None，
+    // 那是事实，不编一个 0。
+    let code = child.wait().ok().and_then(|status| status.code());
+
+    let _ = app.emit(
+        "chat-status",
+        &ChatStatus {
+            running: false,
+            session_id: None,
+            roster: Vec::new(),
+        },
+    );
+    let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
+    let _ = app.emit("chat-exit", &ChatExit {
+        code,
+        stderr_tail: tail,
+    });
 }
 
 /// 把一条 `[name] text` 台词行转成 `ChatOutput`，并消费掉待用的 speaker id。
@@ -3826,8 +3895,9 @@ fn add_character_to_session(
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        let pid = child.id();
         *state.chat_process.lock().unwrap() = Some(child);
-        ChatReaders::of(&app, &state).attach(stdout, stderr);
+        ChatReaders::of(&app, &state).attach(stdout, stderr, pid);
 
         Ok(format!(
             "Character {} added, session restarted",
@@ -4036,8 +4106,9 @@ fn set_character_active(
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+        let pid = child.id();
         *state.chat_process.lock().unwrap() = Some(child);
-        ChatReaders::of(&app, &state).attach(stdout, stderr);
+        ChatReaders::of(&app, &state).attach(stdout, stderr, pid);
 
         Ok(format!(
             "Character {} {} in session",

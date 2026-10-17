@@ -8,7 +8,8 @@ import { useNarrativeStream } from "./useNarrativeStream";
 import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
-import type { ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
+import { exitNotice } from "./exitNotice";
+import type { ChatExitEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
  * 中间叙事流：分组消息 + 输入框。
@@ -59,6 +60,14 @@ export function NarrativeStream({
   });
   useTauriEvent<WorldStateEvent>("world-state", (event) => {
     worldNotes.observe(event as unknown as { characters?: { name: string; health?: string; location?: string }[] });
+  });
+  // 子进程死了：退出码 + stderr 尾巴当场显示。
+  //
+  // 这条事件是「为什么停了」唯一的载体 —— `chat-status` 只会说「没在跑」，
+  // 而且它随时可查；退出码和 stderr 只存在这一瞬间。不显示它，用户看到的
+  // 就是界面突然不动了。
+  useTauriEvent<ChatExitEvent>("chat-exit", (event) => {
+    stream.setError(exitNotice(event));
   });
 
   // 新消息自动滚到底。用户往上翻时不强拉由 ScrollArea 的原生行为保证：
