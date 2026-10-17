@@ -503,6 +503,7 @@ pub fn extract_if_due<S, M, O>(
     card: Option<&CharacterCard>,
     positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
     marks: &[dio_llm::MarkedSpan],
+    dump_chat_path: Option<&std::path::Path>,
 ) -> Result<Extracted, AppError>
 where
     S: CharacterMemoryRepository + ActiveMemoryHeadSource + TranscriptStore,
@@ -549,9 +550,60 @@ where
     };
 
     observer.asking(&request);
+    //  The "write" role's record: the exact segment this pass showed the model
+    // and what it answered. Built before the call so both the answer and the
+    // failure arm carry the same input, and written to the same file the chat
+    // prompt goes to — one `--dump-chat`, one section per model.
+    //
+    //  A dump that cannot be written is reported and swallowed: losing an
+    // instrument must not lose a turn.
+    let dump_input = dump_chat_path.map(|path| {
+        let mut body = String::new();
+        body.push_str(&format!("session: {}\n", session.as_str()));
+        body.push_str(&format!("character: {}\n", character.as_str()));
+        body.push_str(&format!(
+            "card: {}\n",
+            card.map(|c| c.core.name.clone())
+                .unwrap_or_else(|| "(none)".to_owned())
+        ));
+        body.push_str(&format!(
+            "watermark: {}\n",
+            watermark
+                .as_ref()
+                .map_or("(never)".to_owned(), |m| m.value().to_string())
+        ));
+        body.push_str(&format!("known facts: {}\n", known.len()));
+        body.push_str(&format!("marks: {}\n", marks.len()));
+        body.push_str(&format!("segment ({} turns):\n", segment.len()));
+        for turn in &segment {
+            body.push_str(&format!(
+                "  #{} {}: {}\n",
+                turn.seq,
+                turn.speaker,
+                turn.body.trim()
+            ));
+        }
+        (path, body)
+    });
+    let dump_outcome = |outcome: &str| {
+        if let Some((path, body)) = &dump_input {
+            let written = crate::dump_chat::append_section(
+                *path,
+                "write",
+                &format!("{body}--- outcome ---\n{outcome}\n"),
+            );
+            if let Err(err) = written {
+                eprintln!("⚠ write dump write failed: {err}");
+            }
+        }
+    };
     let extraction = match model.extract(&request) {
         Ok(extraction) => {
             observer.answered(&request, Ok(&extraction));
+            dump_outcome(&format!(
+                "answered: {} proposals",
+                extraction.proposals.len()
+            ));
             extraction
         }
         Err(err) => {
@@ -562,6 +614,7 @@ where
             // old code wrapped everything in Ok(Declined), which made the
             // queue mark the job done — "write model unreachable" became
             // "nothing worth remembering" and was never retried.
+            dump_outcome(&format!("error: {err}"));
             return Err(AppError::Io(format!("write model transport error: {err}")));
         }
     };

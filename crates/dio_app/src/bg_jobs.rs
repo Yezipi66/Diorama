@@ -825,6 +825,11 @@ fn handle_write<X: WriteModel>(
         .get("dump_path")
         .and_then(|v| v.as_str())
         .map(std::path::PathBuf::from);
+    let dump_chat_path = job
+        .payload
+        .get("dump_chat_path")
+        .and_then(|v| v.as_str())
+        .map(std::path::PathBuf::from);
     let mut observer: Option<DumpObserver> =
         dump_path.map(|p| DumpObserver::new(Some(Dump::new(p))));
     if let Some(ref mut obs) = observer {
@@ -837,6 +842,7 @@ fn handle_write<X: WriteModel>(
             card.as_ref(),
             &positions,
             &marks,
+            dump_chat_path.as_deref(),
         );
         // Consume marks only on a commit: Declined/NotDue/Stale leave them
         // pending so the next pass sees them again.
@@ -868,6 +874,7 @@ fn handle_write<X: WriteModel>(
             card.as_ref(),
             &positions,
             &marks,
+            None,
         );
         if matches!(result, Ok(Extracted::Committed { .. })) {
             let _ = repo.mark_consumed(&mark_ids);

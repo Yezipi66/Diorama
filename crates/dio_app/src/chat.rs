@@ -2765,6 +2765,45 @@ where
                     }
                 }
 
+                //  The director's record: the exact question it was asked and
+                // the verdict it returned. This is the only proof on disk that
+                // the director LLM was reached rather than silently bypassed
+                // (mention, decay, hard cap, or the BUG-9 degraded turn).
+                //
+                //  A dump that cannot be written is reported and swallowed:
+                // losing an instrument must not lose a turn.
+                if let Some(dump_path) = args.dump_chat.as_deref().map(std::path::Path::new) {
+                    let mut body = String::new();
+                    body.push_str(&format!("said: {}\n", said.trim()));
+                    body.push_str(&format!(
+                        "candidates: {}\n",
+                        candidates
+                            .iter()
+                            .map(|(id, card, health, replies)| format!(
+                                "{} ({name} / {health:?} / replies={replies})",
+                                id.as_str(),
+                                name = card.core.name,
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    body.push_str("recent turns:\n");
+                    for turn in &recent_turns {
+                        body.push_str(&format!("  {turn}\n"));
+                    }
+                    body.push_str(&format!(
+                        "outcome: {}\n",
+                        match &director_result {
+                            Some(id) => format!("selected {}", id.as_str()),
+                            None => format!("failed after {max_retries} attempts: {last_err_msg}"),
+                        }
+                    ));
+                    if let Err(err) = crate::dump_chat::append_section(dump_path, "director", &body)
+                    {
+                        let _ = writeln!(out, "!! director dump write failed: {err}");
+                    }
+                }
+
                 if director_result.is_some() {
                     director_result.clone()
                 } else {
@@ -4153,6 +4192,10 @@ where
                                 "db_path": store::resolve(args.store.as_deref()).ok(),
                                 "card": card.clone(),
                                 "dump_path": args.dump.clone(),
+                                //  The same file the chat prompt goes to, so
+                                // the queue path leaves the same "write"
+                                // section the inline thread does.
+                                "dump_chat_path": args.dump_chat.clone(),
                             });
                             // Don't discard the return value: submission failure must be known to the caller,
                             // otherwise the counter reset would happen when nothing was queued
@@ -4246,6 +4289,7 @@ where
                             let card_clone = card.clone();
                             let bg_writer = writer.clone();
                             let bg_dump = dump.clone();
+                            let bg_dump_chat = args.dump_chat.clone();
                             let handle = std::thread::spawn(move || {
                                 let mut repo = repo_clone;
                                 let pending = repo
@@ -4269,6 +4313,7 @@ where
                                     Some(&card_clone),
                                     &positions,
                                     &marks,
+                                    bg_dump_chat.as_deref().map(std::path::Path::new),
                                 );
                                 if matches!(result, Ok(Extracted::Committed { .. })) {
                                     let _ = repo.mark_consumed(&mark_ids);
@@ -4327,6 +4372,17 @@ where
                     .collect();
                 let payload =
                     state_settlement_payload(&resolved.session, &state_characters, &transcript);
+                //  The state's record, kept before `payload` is moved into the
+                // queue: this JSON is exactly the roster and transcript the
+                // state LLM is given, so a missing `state` section below means
+                // the settlement was never even submitted.
+                let state_dump_body = format!(
+                    "session: {}\nroster: {}\ntranscript turns: {}\n",
+                    resolved.session.as_str(),
+                    state_characters.len(),
+                    transcript.len()
+                );
+                let state_dump_outcome;
                 let settlement_job = queue
                     .submit(dio_bg_queue::JobKind::StateLlm, payload, None)
                     .map_err(|e| AppError::Turn(format!("cannot queue state settlement: {e}")))?;
@@ -4378,6 +4434,7 @@ where
                             changes,
                         )
                         .unwrap_or(0);
+                        state_dump_outcome = format!("StateEvaluated: applied {applied} changes");
                         if applied > 0 {
                             record_world_settlement(&repo, &resolved.session);
                             for (id, _, _, _) in &characters {
@@ -4405,6 +4462,7 @@ where
                             "…本轮世界状态结算失败（任务 {job_id} 已保留，将自动重试）：{error}"
                         )
                         .map_err(io_failed)?;
+                        state_dump_outcome = format!("StateTrouble: {error}");
                     }
                     Some(Ok(_)) => {
                         unreachable!("wait_for_job returned a non-state outcome")
@@ -4420,6 +4478,7 @@ where
                             "…本轮世界状态结算尚未完成（任务 {settlement_job} 仍在队列，将自动重试）：{e}"
                         )
                         .map_err(io_failed)?;
+                        state_dump_outcome = format!("wait ended without a verdict: {e}");
                     }
                     // Deferred before waiting: an earlier settlement is inside
                     // its backoff, so this one is queued behind it and cannot run
@@ -4432,6 +4491,25 @@ where
                             "…本轮世界状态结算已排队（任务 {settlement_job} 等待前序任务重试）"
                         )
                         .map_err(io_failed)?;
+                        state_dump_outcome =
+                            "deferred (queued behind an earlier settlement in backoff)".to_owned();
+                    }
+                }
+
+                //  The state's verdict, written once the barrier resolved.
+                // Every path through the match records something — including
+                // "deferred" and "no verdict" — so a round that reached this
+                // point always leaves a section behind, and a missing section
+                // means the settlement was never submitted at all.
+                //
+                //  A dump that cannot be written is reported and swallowed:
+                // losing an instrument must not lose a turn.
+                if let Some(dump_path) = args.dump_chat.as_deref().map(std::path::Path::new) {
+                    let body = format!(
+                        "{state_dump_body}job: {settlement_job}\noutcome: {state_dump_outcome}\n"
+                    );
+                    if let Err(err) = crate::dump_chat::append_section(dump_path, "state", &body) {
+                        let _ = writeln!(out, "!! state dump write failed: {err}");
                     }
                 }
 
