@@ -1126,6 +1126,7 @@ fn start_chat(
             let mut accumulated = String::new();
             let mut last_turn_id: Option<String> = None;
             let mut last_speaker_id: Option<String> = None;
+            let mut pending_chat: Option<ChatOutput> = None;
             for line in reader.lines() {
                 if let Ok(line) = line {
                     handle_protocol_line(
@@ -1133,6 +1134,7 @@ fn start_chat(
                         &mut accumulated,
                         &mut last_turn_id,
                         &mut last_speaker_id,
+                        &mut pending_chat,
                         &app_handle,
                         &llm_statuses,
                         &world_state,
@@ -1494,6 +1496,17 @@ async fn get_prompt_templates() -> Result<PromptTemplatesDto, String> {
 // operator rollback, which appends a version through `card_apply::rollback` —
 // the same checked path the runtime uses, never a direct table write.
 
+
+/// 把攒着的那条回复发出去（如果有的话）。
+///
+/// 一条回复由 `[name] 行开头、后面跟着若干续行组成；只有收齐了才发。
+/// 新的 `[name]` 或协议行到来时冲刷。
+fn flush_pending_chat(app_handle: &tauri::AppHandle, pending: &mut Option<ChatOutput>) {
+    if let Some(output) = pending.take() {
+        let _ = app_handle.emit("chat-output", &output);
+    }
+}
+
 /// Shared stdout protocol-line parser for both `start_chat` and
 /// `add_character_to_session` reader threads.
 ///
@@ -1510,6 +1523,7 @@ fn handle_protocol_line(
     accumulated: &mut String,
     last_turn_id: &mut Option<String>,
     last_speaker_id: &mut Option<String>,
+    pending_chat: &mut Option<ChatOutput>,
     app_handle: &tauri::AppHandle,
     llm_statuses: &Arc<Mutex<Vec<LLMStatus>>>,
     world_state: &Arc<Mutex<Option<WorldState>>>,
@@ -1634,12 +1648,30 @@ fn handle_protocol_line(
     }
 
     if line.starts_with('[') && line.contains(']') {
+        // 一条回复写完再发：`chat.rs` 是**一次** writeln 写整段回复（正文内含
+        // \n），读线程却逐行读。只吃第一行的话，其余段全部丢失 ——
+        // 于是前端只显示「（动作）」那一句，正文一个字都不出来。
+        // 所以先冲掉上一条（它已经收齐），再把这一条存起来等后续行。
+        flush_pending_chat(app_handle, pending_chat);
         let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
         let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(d, id));
         if let Some(output) = parse_chat_output_line(line, last_turn_id, last_speaker_id, &resolve_name)
         {
-            let _ = app_handle.emit("chat-output", &output);
+            *pending_chat = Some(output);
         }
+        return;
+    }
+
+    // 协议行要出现，说明上一条回复已经结束 —— 冲出去。
+    // 判据是「行首是 @」：所有协议标记（@turn/@speaker/@tools/@bg-job）都是。
+    if line.starts_with('@') {
+        flush_pending_chat(app_handle, pending_chat);
+        // 继续走下面的协议分支。
+    } else if let Some(pending) = pending_chat.as_mut() {
+        // 没有协议标记 —— 是上一条回复的续行，接上去。
+        pending.text.push('\n');
+        pending.text.push_str(line);
+        return;
     }
 }
 
@@ -3591,6 +3623,7 @@ fn add_character_to_session(
                 let mut accumulated = String::new();
                 let mut last_turn_id: Option<String> = None;
                 let mut last_speaker_id: Option<String> = None;
+            let mut pending_chat: Option<ChatOutput> = None;
                 for line in reader.lines() {
                     if let Ok(line) = line {
                         handle_protocol_line(
@@ -3598,6 +3631,7 @@ fn add_character_to_session(
                             &mut accumulated,
                             &mut last_turn_id,
                             &mut last_speaker_id,
+                            &mut pending_chat,
                             &app_handle,
                             &llm_statuses,
                             &world_state,
@@ -3824,6 +3858,7 @@ fn set_character_active(
                 let mut accumulated = String::new();
                 let mut last_turn_id: Option<String> = None;
                 let mut last_speaker_id: Option<String> = None;
+            let mut pending_chat: Option<ChatOutput> = None;
                 for line in reader.lines() {
                     if let Ok(line) = line {
                         handle_protocol_line(
@@ -3831,6 +3866,7 @@ fn set_character_active(
                             &mut accumulated,
                             &mut last_turn_id,
                             &mut last_speaker_id,
+                            &mut pending_chat,
                             &app_handle,
                             &llm_statuses,
                             &world_state,
