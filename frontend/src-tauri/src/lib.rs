@@ -750,16 +750,31 @@ impl Default for AppSettings {
 
 // --- State ---
 
+/// stderr 尾巴：`(pid, 行)` —— 每行记住是**哪个进程**写的。
+///
+/// 只看最后 N 行是不够的：重启过的会话里，上一个进程残留的行会在新进程退出
+/// 时被当成「它的最后几行」报给用户 —— 那是一条错误线索，比没有线索更糟。
+/// 所以退出时按 pid 过滤，只取自己的行。
+type StderrTail = Arc<Mutex<VecDeque<(u32, String)>>>;
+
+/// 某个进程的 stderr 尾巴，按写入顺序。纯函数。
+fn stderr_tail_for(tail: &VecDeque<(u32, String)>, pid: u32) -> Vec<String> {
+    tail.iter()
+        .filter(|(writer, _)| *writer == pid)
+        .map(|(_, line)| line.clone())
+        .collect()
+}
+
 pub struct AppState {
     pub chat_process: Arc<Mutex<Option<Child>>>,
     pub config: Arc<Mutex<Option<ChatConfig>>>,
     pub llm_statuses: Arc<Mutex<Vec<LLMStatus>>>,
     pub world_state: Arc<Mutex<Option<WorldState>>>,
-    /// 子进程 stderr 的尾巴（最近 `STDERR_TAIL_LINES` 行）。
+    /// 子进程 stderr 的尾巴（最近 `STDERR_TAIL_LINES` 行，带 pid）。
     ///
     /// 存在的理由只有一个：子进程死掉时，「为什么」只能从它的 stderr 里读，
     /// 而那时管道已经关了 —— 没有尾巴，用户看到的就是界面突然不动了。
-    pub stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    pub stderr_tail: StderrTail,
 }
 
 // --- Settings (keys.toml) ---
@@ -1843,7 +1858,7 @@ struct ChatReaders {
     world_state: Arc<Mutex<Option<WorldState>>>,
     /// 子进程的槽位。收尾时用它判断「槽里这个还是不是我」，并在退场时清空。
     chat_process: Arc<Mutex<Option<Child>>>,
-    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    stderr_tail: StderrTail,
 }
 
 impl ChatReaders {
@@ -1861,9 +1876,14 @@ impl ChatReaders {
 
     /// 接上 stdout / stderr 两条读线程。stdin 不碰 —— 它属于 `send_message`。
     ///
-    /// `pid` 是刚才那个子进程的：stdout 读到结尾时用它确认要收的是**它**，
-    /// 而不是之后重启的另一个。
+    /// `pid` 是刚才那个子进程的：stderr 的每一行都带上它，收尾时只取自己的行
+    /// （上个会话残留的行不能当成这个进程的遗言）。
     fn attach(self, stdout: Option<ChildStdout>, stderr: Option<ChildStderr>, pid: u32) {
+        // 上一个会话的尾巴在这里丢掉：它已经把「为什么停」报给用户了，留着
+        // 只会让这一次的缓冲里混着别人的行。正确性靠 per-pid 过滤（见
+        // `stderr_tail_for`），这里只是不让它无界长大。
+        self.stderr_tail.lock().unwrap().clear();
+
         if let Some(stderr) = stderr {
             let tail = self.stderr_tail.clone();
             std::thread::spawn(move || {
@@ -1875,7 +1895,7 @@ impl ChatReaders {
                     if tail.len() >= STDERR_TAIL_LINES {
                         tail.pop_front();
                     }
-                    tail.push_back(text.clone());
+                    tail.push_back((pid, text.clone()));
                     drop(tail);
                     eprintln!("[diorama] {text}");
                 }
@@ -1911,6 +1931,23 @@ impl ChatReaders {
     }
 }
 
+/// 槽里那个进程就是 `pid` 吗？是就取出来，不是就**原样不动**。
+///
+/// 抽出来单独测，是因为这是「防重启误清」的关键判定：重启过的会话（加角色 /
+/// 切换角色）槽位上是新的 child，上一个进程的读线程若无条件 `take()`，会把
+/// 新进程从槽里清掉 —— 界面从此以为没有对话，而它明明在跑。
+fn take_if_current(slot: &mut Option<Child>, pid: u32) -> Option<Child> {
+    match slot.as_ref().map(Child::id) {
+        Some(current) if current == pid => slot.take(),
+        _ => None,
+    }
+}
+
+/// 退出码；被信号杀死时 `None` —— 那是事实，不编一个 0。
+fn exit_code(status: &std::process::ExitStatus) -> Option<i32> {
+    status.code()
+}
+
 /// 子进程的 stdout 关了：把它从槽里清掉，并告诉前端它停了、为什么停。
 ///
 /// 三件事缺一不可，缺哪一件用户都会看到一件假象：
@@ -1923,7 +1960,7 @@ fn report_exit(
     pid: u32,
     app: &tauri::AppHandle,
     chat_process: &Arc<Mutex<Option<Child>>>,
-    stderr_tail: &Arc<Mutex<VecDeque<String>>>,
+    stderr_tail: &StderrTail,
 ) {
     // 只清**它自己**。重启过的会话里槽位上是新的 child：拿 pid 比一下再动，
     // 否则上一个进程的线程会把新进程从槽里清掉，界面从此以为没有对话 ——
@@ -1931,16 +1968,12 @@ fn report_exit(
     // kill + wait + 报状态）。
     let exited = {
         let mut slot = chat_process.lock().unwrap();
-        match slot.as_ref().map(Child::id) {
-            Some(current) if current == pid => slot.take(),
-            _ => None,
-        }
+        take_if_current(&mut slot, pid)
     };
     let Some(mut child) = exited else { return };
 
-    // 取出来之后独占，可以 wait：拿退出码。信号杀死时 `code()` 是 None，
-    // 那是事实，不编一个 0。
-    let code = child.wait().ok().and_then(|status| status.code());
+    // 取出来之后独占，可以 wait：拿退出码。
+    let code = child.wait().ok().as_ref().and_then(exit_code);
 
     let _ = app.emit(
         "chat-status",
@@ -1950,11 +1983,15 @@ fn report_exit(
             roster: Vec::new(),
         },
     );
-    let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
-    let _ = app.emit("chat-exit", &ChatExit {
-        code,
-        stderr_tail: tail,
-    });
+    // 只带**这个进程**写的行：上一个会话残留的行不是它的遗言。
+    let tail = stderr_tail_for(&stderr_tail.lock().unwrap(), pid);
+    let _ = app.emit(
+        "chat-exit",
+        &ChatExit {
+            code,
+            stderr_tail: tail,
+        },
+    );
 }
 
 /// 把一条 `[name] text` 台词行转成 `ChatOutput`，并消费掉待用的 speaker id。
@@ -5081,6 +5118,103 @@ mod chat_protocol_tests {
         assert_eq!(flushed.len(), 1);
         assert_eq!(flushed[0].speaker_id, None);
         assert_eq!(flushed[0].character_name.as_deref(), Some("无名"));
+    }
+}
+
+/// 子进程收尾的判定：pid 比对、退出码、stderr 尾巴按进程过滤。
+///
+/// `report_exit` 自己要 `AppHandle`（测不到），所以判定被抽成纯函数放在这里。
+/// Hark 在 #8 指出：pid 比对正是防「重启误清」的关键，不该只靠真机自测。
+#[cfg(test)]
+mod process_slot_tests {
+    use super::*;
+
+    /// 起一个真子进程当「槽里的那个进程」—— pid 逻辑必须用真的 pid 验。
+    fn spawned() -> Child {
+        Command::new("true").spawn().expect("spawn true")
+    }
+
+    #[test]
+    fn a_slot_holding_this_pid_is_taken_and_cleared() {
+        let child = spawned();
+        let pid = child.id();
+        let mut slot = Some(child);
+
+        let taken = take_if_current(&mut slot, pid);
+
+        assert!(taken.is_some(), "pid 相符就必须取出来");
+        assert!(slot.is_none(), "取出后槽要清空，界面才知道没有对话了");
+        let _ = taken.unwrap().wait();
+    }
+
+    /// 重启过的会话（加角色 / 切换角色）槽位上是**新的** child。上一个进程的
+    /// 读线程结束时若无条件 take，会把新进程清掉，界面从此以为没有对话 ——
+    /// 而它明明在跑。
+    #[test]
+    fn a_slot_holding_another_pid_is_left_untouched() {
+        let child = spawned();
+        let other_pid = child.id() + 1;
+        let mut slot = Some(child);
+
+        assert!(
+            take_if_current(&mut slot, other_pid).is_none(),
+            "pid 不符时不能取"
+        );
+        assert!(slot.is_some(), "pid 不符时槽必须原样不动");
+        if let Some(mut child) = slot.take() {
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn an_empty_slot_yields_nothing() {
+        let mut slot: Option<Child> = None;
+        assert!(take_if_current(&mut slot, 4242).is_none());
+    }
+
+    #[test]
+    fn a_normal_exit_reports_its_code() {
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("exit 3")
+            .spawn()
+            .expect("spawn sh");
+        let status = child.wait().expect("wait");
+        assert_eq!(exit_code(&status), Some(3), "非零退出码要如实报出来");
+    }
+
+    #[test]
+    fn a_killed_process_reports_no_code() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        child.kill().expect("kill");
+        let status = child.wait().expect("wait");
+        assert_eq!(
+            exit_code(&status),
+            None,
+            "被信号杀死时 code 是 None —— 不编一个 0"
+        );
+    }
+
+    #[test]
+    fn the_tail_carries_only_the_lines_this_process_wrote() {
+        let mut tail: VecDeque<(u32, String)> = VecDeque::new();
+        tail.push_back((100, "上一个会话的警告".to_string()));
+        tail.push_back((200, "这一轮的第一行".to_string()));
+        tail.push_back((100, "上一个会话的另一行".to_string()));
+        tail.push_back((200, "这一轮的第二行".to_string()));
+
+        assert_eq!(
+            stderr_tail_for(&tail, 200),
+            vec!["这一轮的第一行".to_string(), "这一轮的第二行".to_string()],
+            "只取自己写的行，顺序按写入顺序"
+        );
+        assert!(
+            stderr_tail_for(&tail, 999).is_empty(),
+            "没写过任何一行的进程没有尾巴"
+        );
     }
 }
 
