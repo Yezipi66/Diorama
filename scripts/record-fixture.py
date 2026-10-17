@@ -35,9 +35,13 @@ OUT = os.path.join(
 
 
 def load_cards(cards_dir: str) -> dict:
-    """真实角色卡：character_id -> name。"""
+    """真实角色卡：character_id -> name。
+
+    按路径排序读入：`glob` 的顺序是文件系统的顺序，同一份数据两次录制可能
+    给出两种顺序 —— 那会让 fixture 的 diff 里出现纯噪音，掩盖真实差异。
+    """
     cards = {}
-    for path in glob.glob(os.path.join(cards_dir, "*.json")):
+    for path in sorted(glob.glob(os.path.join(cards_dir, "*.json"))):
         with open(path, encoding="utf-8") as fh:
             card = json.load(fh)
         cards[card["character_id"]] = card.get("core", {}).get("name")
