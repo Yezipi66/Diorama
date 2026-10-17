@@ -66,4 +66,26 @@ describe("NarrativeMessage", () => {
     expect(screen.getByText("剑修")).toBeTruthy();
     expect(screen.queryByText("剑修 (char_001)")).toBeNull();
   });
+
+  /**
+   * Hark 阻塞项 3：角色卡查不到时 characterName 为 null 但 speakerId 有值。
+   * 这条仍是角色台词 —— 不能画成用户输入，也不能把 id 当名字显示。
+   */
+  it("名字缺失但有 speakerId 时仍是角色台词，显示「未知角色」", () => {
+    const { container } = render(
+      <NarrativeMessage text="无妨。" characterName={null} speakerId="char_00000100" />,
+    );
+    expect(screen.getByText("未知角色")).toBeTruthy();
+    // 绝不能把 id 当名字显示给用户。
+    expect(screen.queryByText("char_00000100")).toBeNull();
+    // 用户输入的 accent 左条不该出现。
+    expect(container.querySelector(".border-l-2.border-primary")).toBeNull();
+  });
+
+  it("真的用户发言（无 speakerId 无名字）仍是用户样式", () => {
+    const { container } = render(
+      <NarrativeMessage text="这雨停得急。" characterName={null} speakerId={null} />,
+    );
+    expect(container.querySelector(".border-l-2.border-primary")).toBeTruthy();
+  });
 });

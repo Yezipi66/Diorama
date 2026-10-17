@@ -1,34 +1,43 @@
 #!/usr/bin/env python3
 """把真实 store 的一段会话录成 fixture，供 mock harness 渲染。
 
-数据源是真实的 `~/.diorama/memory.db`，只读打开。产出
-`frontend/src/mock/fixtures/recorded-session.json`，形状与后端
+数据源是真实的 `~/.diorama/memory.db`，**只读打开**（`mode=ro`，不会写入）。
+产出 `frontend/src/mock/fixtures/recorded-session.json`，形状与后端
 `get_session_history` / `group_turns` / `get_chat_status` 的返回一致。
 
 用法：
-    python3 scripts/record-fixture.py [session_id] [limit]
+    python3 scripts/record-fixture.py [session_id] [limit] [--store PATH] [--cards PATH]
 
-不写死任何台词：角色名从真实角色卡查，查不到就回退成 id —— 会话里
-引用的卡可能已经不在磁盘上（历史会话），那是数据的事实，不美化。
+# 隐私
+
+fixture 里是真实对话文本，**会进版本库**。默认会话 `story_00000001` 是
+本地自用的测试故事，没有个人信息。录别的会话前先确认内容可以公开 ——
+这个脚本不做脱敏，也不会替你判断。
+
+# 关于路径
+
+默认 `~/.diorama/`，可用 `--store` / `--cards` 覆盖。只读打开，误写入
+不可能发生（SQLite 在 `mode=ro` 下对写操作直接报错）。
 """
+import argparse
 import glob
 import json
 import os
 import sqlite3
 import sys
 
-STORE = os.path.expanduser("~/.diorama/memory.db")
-CARDS_DIR = os.path.expanduser("~/.diorama/cards")
+DEFAULT_STORE = os.path.expanduser("~/.diorama/memory.db")
+DEFAULT_CARDS = os.path.expanduser("~/.diorama/cards")
 OUT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "frontend", "src", "mock", "fixtures", "recorded-session.json",
 )
 
 
-def load_cards() -> dict:
+def load_cards(cards_dir: str) -> dict:
     """真实角色卡：character_id -> name。"""
     cards = {}
-    for path in glob.glob(os.path.join(CARDS_DIR, "*.json")):
+    for path in glob.glob(os.path.join(cards_dir, "*.json")):
         with open(path, encoding="utf-8") as fh:
             card = json.load(fh)
         cards[card["character_id"]] = card.get("core", {}).get("name")
@@ -36,11 +45,18 @@ def load_cards() -> dict:
 
 
 def main() -> int:
-    session = sys.argv[1] if len(sys.argv) > 1 else "story_00000001"
-    limit = int(sys.argv[2]) if len(sys.argv) > 2 else 10
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("session", nargs="?", default="story_00000001")
+    ap.add_argument("limit", nargs="?", type=int, default=10)
+    ap.add_argument("--store", default=DEFAULT_STORE)
+    ap.add_argument("--cards", default=DEFAULT_CARDS)
+    args = ap.parse_args()
 
-    cards = load_cards()
-    conn = sqlite3.connect(f"file:{STORE}?mode=ro", uri=True)
+    session = args.session
+    limit = args.limit
+
+    cards = load_cards(args.cards)
+    conn = sqlite3.connect(f"file:{args.store}?mode=ro", uri=True)
 
     rows = list(
         conn.execute(
@@ -57,14 +73,17 @@ def main() -> int:
     if not rows:
         print(f"no turns for session {session!r}", file=sys.stderr)
         return 1
-
     history = []
     for turn_id, speaker, kind, body in rows:
         is_user = kind == "UserMessage"
+        # 与后端 get_session_history 一致：查不到角色卡时 character_name 为
+        # None，**不是**回退成 id。前端拿到 None 会走「未知角色」分支 ——
+        # 把 id 当名字显示给用户是 bug，不是数据的事实。
+        name = None if is_user else cards.get(speaker)
         history.append(
             {
                 "text": body,
-                "character_name": None if is_user else cards.get(speaker, speaker),
+                "character_name": name,
                 "turn_id": turn_id,
                 "speaker_id": None if is_user else speaker,
             }

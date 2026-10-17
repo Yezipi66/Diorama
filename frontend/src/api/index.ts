@@ -137,8 +137,31 @@ export interface ChatStatusDto {
   roster: { character_id: string; name: string }[];
 }
 
-/** 把后端的一行历史转成前端 `Message`。 */
-export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message {
+/**
+ * 后端 `ChatOutput` 里混进来的**非台词**占位符。
+ *
+ * 真实 store 里存在这类历史行（`~/.diorama/memory.db` 的 turns 表里有
+ * `[role_reply]`），它们是早期的模板/协议标记，不是任何角色说的话。
+ * 把它们当台词渲染就是把内部标记印在舞台上 —— 过滤掉，不是「数据的事实」。
+ *
+ * 判定从紧：整行恰好等于占位符才算，避免误杀角色真的说了方括号内容
+ * （例如 `[鬼差不语]` 那种是叙事，不是协议）。
+ */
+const NON_LINE_PLACEHOLDERS = new Set(["[role_reply]"]);
+
+/** 这一行是不是协议/模板占位符，而不是台词。 */
+export function isPlaceholderLine(text: string): boolean {
+  return NON_LINE_PLACEHOLDERS.has(text.trim());
+}
+
+/**
+ * 把后端的一行历史转成前端 `Message`；是占位符则返回 null（调用方过滤）。
+ *
+ * 角色名缺失（后端查不到角色卡）时 `characterName` 为 undefined，渲染层
+ * 显示「未知角色」——**绝不**把 `char_xxx` 这种 id 当名字显示给用户。
+ */
+export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message | null {
+  if (isPlaceholderLine(dto.text)) return null;
   const isUser = dto.speaker_id == null && dto.character_name == null;
   return {
     id: dto.turn_id ?? `history_${index}`,
@@ -153,7 +176,9 @@ export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message 
 
 export async function getSessionHistory(sessionId: string): Promise<Message[]> {
   const rows = await invoke<ChatOutputDto[]>("get_session_history", { sessionId });
-  return (rows ?? []).map(chatOutputToMessage);
+  return (rows ?? [])
+    .map(chatOutputToMessage)
+    .filter((m): m is Message => m !== null);
 }
 
 export async function getChatStatus(): Promise<ChatStatusDto> {

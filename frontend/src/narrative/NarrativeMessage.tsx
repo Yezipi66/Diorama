@@ -40,7 +40,10 @@ export function NarrativeMessage({
   dimmed = false,
   speaking = false,
 }: NarrativeMessageProps) {
-  const isUser = characterName === null;
+  // 用户发言的判据是「没有 speaker id」，不是「没有名字」。
+  // 角色卡查不到时 characterName 为 null 但 speakerId 有值 —— 那条仍是
+  // 角色台词。用名字判定会把它画成用户输入，正是这一轮要修的 bug。
+  const isUser = speakerId == null && characterName === null;
 
   if (isUser) {
     // 用户输入：不解析括号，用户自己写的括号就是括号。
@@ -53,7 +56,8 @@ export function NarrativeMessage({
     );
   }
 
-  const displayName = rosterName(characterName);
+  // 名字缺失时显示「未知角色」，绝不把 char_xxx 这种 id 当名字给用户看。
+  const displayName = characterName ? rosterName(characterName) : "未知角色";
   const segments = parseInnerThought(text);
 
   // 内心想法只属于说话人。切到别的角色视角时，整段不渲染。
