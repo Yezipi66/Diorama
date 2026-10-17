@@ -1142,6 +1142,8 @@ fn start_chat(
                     );
                 }
             }
+            // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
+            flush_pending_chat(&app_handle, &mut pending_chat);
         });
     }
 
@@ -3639,6 +3641,8 @@ fn add_character_to_session(
                         );
                     }
                 }
+                // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
+                flush_pending_chat(&app_handle, &mut pending_chat);
             });
         }
 
@@ -3874,6 +3878,8 @@ fn set_character_active(
                         );
                     }
                 }
+                // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
+                flush_pending_chat(&app_handle, &mut pending_chat);
             });
         }
 
