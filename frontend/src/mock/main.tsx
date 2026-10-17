@@ -15,6 +15,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "../index.css";
 import { NarrativeStream } from "../narrative/NarrativeStream";
+import { StartChatDialog } from "../narrative/StartChatDialog";
 import { Toaster } from "../components/ui/sonner";
 import recorded from "./fixtures/recorded-session.json";
 
@@ -71,6 +72,16 @@ const COMMANDS: Record<string, () => unknown> = {
   get_world_state: () => ({ scene: "", chapter: "", characters: [] }),
   get_scene_tree: () => ({ nodes: [], current_path: "" }),
   get_character_avatar: () => null,
+  get_startup_info: () => ({
+    cards_dir: "/home/surfacepro7/.diorama/cards",
+    store: "/home/surfacepro7/.diorama/memory.db",
+    user_cards: [{ character_id: "user_00000002", name: "旅人", species: "人类", active: true }],
+    characters: [
+      { character_id: "char_00000003", name: "鬼差", species: "亡魂", active: true },
+      { character_id: "char_00000004", name: "吟游诗人", species: "亡魂", active: true },
+    ],
+  }),
+  start_chat: () => "Chat started",
 };
 
 (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
@@ -115,6 +126,18 @@ function emit(event: string, payload: unknown) {
 function Mock({ running, sessionId }: { running: boolean; sessionId: string | null }) {
   return (
     <div className="h-screen flex flex-col bg-background text-foreground">
+      {/* 顶栏与真机一致 —— 截图要能看出开局入口存在。 */}
+      <header className="flex items-center justify-between border-b px-6 py-2.5">
+        <div className="flex items-baseline gap-2">
+          <span className="font-serif text-sm font-semibold">Diorama</span>
+          {running && sessionId ? (
+            <span className="text-[11px] text-muted-foreground">{sessionId}</span>
+          ) : (
+            <span className="text-[11px] text-muted-foreground">未开局</span>
+          )}
+        </div>
+        <StartChatDialog onStarted={() => {}} defaultOpen={SCENE === "5"} />
+      </header>
       <NarrativeStream
         sessionId={sessionId}
         running={running}
@@ -140,8 +163,10 @@ function mount(running: boolean, sessionId: string | null) {
 // 2 = 发送后、角色回复前（只有一个人的思考点）
 // 3 = 没有对话在跑（输入框禁用）
 // 4 = 世界注记
+// 5 = 打开开局对话框（未开局状态）
 
-const scene = new URLSearchParams(location.search).get("scene") ?? "1";
+const SCENE = new URLSearchParams(location.search).get("scene") ?? "1";
+const scene = SCENE;
 
 mount(scene !== "3", scene === "3" ? null : SESSION);
 

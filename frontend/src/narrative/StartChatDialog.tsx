@@ -28,6 +28,11 @@ import { toast } from "sonner";
 export interface StartChatDialogProps {
   /** 开局成功后调用，让外层重新拉状态。 */
   onStarted?: () => void;
+  /**
+   * 初始就打开。只给截图 harness 用 —— 产品里不传，靠用户点按钮。
+   * （headless 截图点不动 Radix 的 trigger，这个口子让对话框能被拍到。）
+   */
+  defaultOpen?: boolean;
 }
 
 /** 一个位置输入框的值，四个层级分开填。 */
@@ -53,8 +58,8 @@ export function characterSpec(id: string, position: PositionDraft): string {
   return pos === "" ? id : `${id}@${pos}`;
 }
 
-export function StartChatDialog({ onStarted }: StartChatDialogProps) {
-  const [open, setOpen] = useState(false);
+export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDialogProps) {
+  const [open, setOpen] = useState(defaultOpen);
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [info, setInfo] = useState<{
