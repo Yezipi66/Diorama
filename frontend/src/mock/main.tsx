@@ -164,6 +164,7 @@ function mount(running: boolean, sessionId: string | null) {
 // 3 = 没有对话在跑（输入框禁用）
 // 4 = 世界注记
 // 5 = 打开开局对话框（未开局状态）
+// 6 = 运行时状态行（chat-note：`…世界正在变化...`）
 
 const SCENE = new URLSearchParams(location.search).get("scene") ?? "1";
 const scene = SCENE;
@@ -191,5 +192,9 @@ setTimeout(() => {
         }),
       60,
     );
+  } else if (scene === "6") {
+    // 后端在状态结算提交后打印的那一行（见 `crates/dio_app/src/chat.rs`）。
+    // 文本与后端一字不差：它是协议行，不是可以随手改的界面文案。
+    emit("chat-note", { text: "…世界正在变化..." });
   }
 }, 200);

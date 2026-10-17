@@ -1,18 +1,21 @@
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
-import { parseNarrative, type Segment } from "../narrative/parseNarrative";
+import { parseNarrative } from "../narrative/parseNarrative";
 import { rosterName } from "../utils/roster";
 
 /**
  * 叙事流里的一条消息。按 #6 的裁决渲染：
  *
  * - **说出来的话**：正常正文（衬线、15.5px）
- * - **听不到的**：同一种小字样式，**只用颜色区分** —— 动作/环境描写一色
- *   （`--unheard-action`）、内心想法一色（`--unheard-thought`）
- * - 用户输入：sans + 左侧 accent 条，不解析括号与星号（用户自己写的标记
- *   就是标记）
+ * - **听不到的**：同一种小字样式，**只用颜色区分** —— 星号标记的一色
+ *   （`--unheard-star`）、括号标记的一色（`--unheard-paren`）
+ * - 用户输入：sans + 左侧 accent 条；**括号与星号同样解析上色**（owner 裁决）
  *
- * 内心想法只属于说话人：切到别的角色视角时整段不渲染（不是变暗）。动作和
- * 环境描写是旁人看得见的，不随视角隐藏。
+ * 颜色名是中性的：模型经常拿括号写动作，用「内心」命名等于替模型说一句它
+ * 没说的话。代码只声称标记，不声称语义。
+ *
+ * 括号标记的那一段只属于说话人：切到别的角色视角时整段不渲染（不是变暗）——
+ * 这是既有可见性约定的显示侧，与后端「内心不进别人上下文」同源。星号标记的
+ * 内容是旁人看得见的，不随视角隐藏。
  *
  * 机器信息（工具 JSON、检索归因、队列、心跳）一律不在这里出现。
  */
@@ -41,10 +44,10 @@ export interface NarrativeMessageProps {
 const UNHEARD_CLASS =
   "border-l-2 border-border pl-2.5 my-1 font-serif text-[13.5px] italic leading-relaxed";
 
-/** 段落颜色：动作/环境描写与内心想法各一色。 */
-const UNHEARD_COLOR: Record<"action" | "thought", string> = {
-  action: "text-unheard-action",
-  thought: "text-unheard-thought",
+/** 两种标记各自的颜色。 */
+const UNHEARD_COLOR: Record<"star" | "paren", string> = {
+  star: "text-unheard-star",
+  paren: "text-unheard-paren",
 };
 
 export function NarrativeMessage({
@@ -63,12 +66,24 @@ export function NarrativeMessage({
   // 角色台词。用名字判定会把它画成用户输入，正是这一轮要修的 bug。
   const isUser = speakerId == null && characterName === null;
 
+  // 两条路径共用同一套解析 —— 用户输入不留特殊分支（owner 裁决）。
+  const segments = parseNarrative(text);
+
   if (isUser) {
-    // 用户输入：不解析括号，用户自己写的括号就是括号。
     return (
       <div className="mb-4">
-        <div className="border-l-2 border-primary bg-muted/40 px-3 py-2 text-sm leading-relaxed max-w-[90%] rounded-r-md whitespace-pre-wrap break-words">
-          {text}
+        <div className="border-l-2 border-primary bg-muted/40 px-3 py-2 text-sm leading-relaxed max-w-[90%] rounded-r-md">
+          {segments.map((segment, i) =>
+            segment.kind === "spoken" ? (
+              <p key={i} className="whitespace-pre-wrap break-words">
+                {segment.text}
+              </p>
+            ) : (
+              <p key={i} className={`${UNHEARD_CLASS} ${UNHEARD_COLOR[segment.kind]}`}>
+                {segment.text}
+              </p>
+            ),
+          )}
         </div>
       </div>
     );
@@ -76,14 +91,13 @@ export function NarrativeMessage({
 
   // 名字缺失时显示「未知角色」，绝不把 char_xxx 这种 id 当名字给用户看。
   const displayName = characterName ? rosterName(characterName) : "未知角色";
-  const segments: Segment[] = parseNarrative(text);
 
-  // 内心想法只属于说话人。切到别的角色视角时，整段不渲染。
+  // 括号标记的内容只属于说话人。切到别的角色视角时，整段不渲染。
   const isOmniscient = perspectiveCharacterId == null;
   const isSelf = perspectiveCharacterId === speakerId;
-  const showThoughts = isOmniscient || isSelf;
+  const showParen = isOmniscient || isSelf;
 
-  const visible = segments.filter((s) => s.kind !== "thought" || showThoughts);
+  const visible = segments.filter((s) => s.kind !== "paren" || showParen);
 
   return (
     <div className={`${dimmed ? "opacity-30" : ""} ${showHeader ? "mb-4" : ""}`}>

@@ -1,29 +1,37 @@
 /**
- * 把一条台词切成三种**登记**：说出来的话 / 内心想法 / 动作。
+ * 把一条消息切成「说出来的话」和「听不到的」两段。
  *
- * 这是渲染层唯一的分类依据 —— 渲染只分两类（说出来的话、听不到的），
- * 后两类都是「小字」，只用颜色区分，所以分类必须在这里就做干净。
+ * 渲染只分两类：正常正文，与小字。小字的那一类**只有两种颜色**，而颜色由
+ * 标记决定 —— 星号一色、括号一色。
  *
- * # 判定规则（按 #6 执法与 owner 裁决）
+ * # 颜色名是中性的（owner 裁决 A）
+ *
+ * 这两个色叫 `--unheard-star` / `--unheard-paren`，不叫「动作」「内心」：
+ * 设计契约里括号是内心/不被察觉的观察，但模型经常拿括号写动作
+ * （`（伸手探你额上温度，指尖凉）`）。按语义命名等于把动作标成内心 ——
+ * 名字会替模型说一句它没说的话。标记是代码唯一能保证的东西，命名就只声称
+ * 标记。
+ *
+ * # 判定规则
  *
  * | 形态 | 结果 | 依据 |
  * |---|---|---|
- * | `（…）` / `(…)` | 内心想法 | 括号=不被察觉的设计契约 |
- * | `*[…] *` | 动作 | 模型自己给动作加的方括号（真实库里 268 段） |
- * | 整行 `*…*` | 动作（环境描写 / 旁白） | 真实库里 2831 段，都是整行 |
- * | 行内 `*词*` | 强调 | 只剥标记，词留在原处 |
- *
- * 之所以按星号/括号分而不是按「动作 vs 内心」分：解析结果里没有「动作」
- * 这个类别，模型两种内容都可能写进括号（`（伸手探你额上温度）`）。裁决
- * 明确说不调 prompt、不强求模型区分 —— 所以能用的信号只有它自己写的标记。
- * 核对过真实库（1779 条 turn，293 条含 `*`）：动作与环境描写在星号里，
- * 内心在括号里。
+ * | `（…）` / `(…)` | 括号段 | 括号是唯一的中文括号标记 |
+ * | `*[…] *` | 星号段 | 外层标记是星号，内容里的方括号是模型自己的引用 |
+ * | 整行 `*…*` | 星号段 | 真实库里 2831 段，都是整行 |
+ * | 行内 `*词*` | 强调 | 只剥标记，词留在原处（owner 认可，不需要再问） |
  *
  * # 关于星号（`*…*`）
  *
- * 这里的星号**不是**后端标记，是模型写进正文的语法 —— 全仓库没有星号
- * 处理代码。以前这条注释主张「原样保留更诚实」，Hark 驳回了：用户看到的
- * 是裸 `*`，那不是诚实，是没解析。
+ * 这里的星号**不是**后端标记，是模型写进正文的语法 —— 全仓库没有星号处理
+ * 代码。以前这条注释主张「原样保留更诚实」，Hark 驳回了：用户看到的是裸
+ * `*`，那不是诚实，是没解析。
+ *
+ * 统计原文（`/tmp/star_stats.py` 的逻辑，只读打开真实库）：1779 条 turn 里
+ * 293 条正文含 `*`，共 3063 个星号段（整行 2831、行内非方括号 109、行内
+ * `*[…] *` 123）。单条最多 92 段（`T-1400`，一条把每行都写成星号的回复）。
+ * 星号里偶尔也有引号台词（同一 turn 的 `*「你欠我的酒。」*`）—— 它们同样
+ * 走小字，因为裁决问的是标记，不是内容。
  *
  * # 空行
  *
@@ -32,10 +40,10 @@
  * 的换行保留 —— 那是模型写的分段，不是标记的残留。
  */
 
-export type SegmentKind = "spoken" | "thought" | "action";
+export type SegmentKind = "spoken" | "star" | "paren";
 
 export interface Segment {
-  /** 说出来的话 / 内心想法 / 动作与旁白。 */
+  /** 说出来的话 / 星号标记的 / 括号标记的。 */
   kind: SegmentKind;
   text: string;
 }
@@ -47,11 +55,11 @@ const BRACKET_OPEN = new Map([
 ]);
 
 /**
- * 把一条台词切成若干段。相邻的同类片段会合并，所以一段话最多产出交替的
+ * 把一条消息切成若干段。相邻的同类片段会合并，所以一段话最多产出交替的
  * 若干段，而不是每个字符一段。
  *
- * 只作用于角色台词。用户输入里的括号和星号是用户自己写的，调用方不要对
- * 用户消息调这个函数。
+ * **用户输入走同一套解析**（owner 裁决）：用户自己敲的括号与星号也是标记，
+ * 上同样的色。不给用户输入留一条特殊路径 —— 那会变成第二份真相。
  */
 export function parseNarrative(text: string): Segment[] {
   const segments: Segment[] = [];
@@ -73,8 +81,8 @@ export function parseNarrative(text: string): Segment[] {
     if (bracketClose !== undefined) {
       const end = text.indexOf(bracketClose, i + 1);
       if (end === -1) {
-        // 没有闭合的括号是普通文字，不是标记。吞掉它会静默丢掉用户看得见
-        // 的内容。
+        // 没有闭合的括号是普通文字，不是标记。吞掉它会静默丢掉用户看得见的
+        // 内容。
         plain += ch;
         i += 1;
         continue;
@@ -82,7 +90,7 @@ export function parseNarrative(text: string): Segment[] {
       const inner = text.slice(i + 1, end);
       if (inner.trim().length > 0) {
         flushPlain();
-        push(segments, "thought", inner);
+        push(segments, "paren", inner);
       }
       // 空括号什么都不产出，也不切断前后文 —— `说话（）继续` 仍是一句话。
       i = end + 1;
@@ -92,7 +100,7 @@ export function parseNarrative(text: string): Segment[] {
     if (ch === "*") {
       const end = text.indexOf("*", i + 1);
       if (end === -1) {
-        // 单个星号是普通文字（乘法、脚注……），不当代价把它后面的全吞掉。
+        // 单个星号是普通文字（乘法、脚注……），不当作标记把它后面的全吞掉。
         plain += ch;
         i += 1;
         continue;
@@ -101,7 +109,7 @@ export function parseNarrative(text: string): Segment[] {
       const bracketed = inner.trim().startsWith("[") && inner.trim().endsWith("]");
       if (bracketed || isWholeLine(text, i, end + 1)) {
         flushPlain();
-        push(segments, "action", bracketed ? inner.trim().slice(1, -1) : inner);
+        push(segments, "star", bracketed ? inner.trim().slice(1, -1) : inner);
       } else {
         // 强调：只剥标记，词留在原处。它在句子中间，拆成独立段落会把一句
         // 话切成三行。
@@ -124,8 +132,8 @@ export function parseNarrative(text: string): Segment[] {
 /**
  * 星号跨的区间是不是独占一行（前后只有空白）。
  *
- * 这是「整行星号 = 动作/环境」与「行内星号 = 强调」的分界：只有前者能拆成
- * 独立的小字段落而不破坏句子的连贯。
+ * 这是「整行星号」与「行内星号」的分界：只有前者能拆成独立的小字段落而不
+ * 破坏句子的连贯。
  */
 function isWholeLine(text: string, start: number, endExclusive: number): boolean {
   const before = text.slice(0, start);
@@ -139,7 +147,7 @@ function isWholeLine(text: string, start: number, endExclusive: number): boolean
   return afterLine.trim().length === 0;
 }
 
-/** 剥掉首尾换行（空格不动：它是模型写的字距，也是一个断言里的既有事实）。 */
+/** 剥掉首尾换行（空格不动：它是一个断言里的既有事实）。 */
 function stripEdgeNewlines(text: string): string {
   return text.replace(/^[\r\n]+/, "").replace(/[\r\n]+$/, "");
 }

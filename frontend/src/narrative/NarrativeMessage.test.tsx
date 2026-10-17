@@ -3,13 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { NarrativeMessage } from "./NarrativeMessage";
 
 describe("NarrativeMessage", () => {
-  it("用户消息不解析括号", () => {
-    render(<NarrativeMessage text="他说（这样）不对" characterName={null} />);
-    // 用户输入里的括号是用户自己写的，整段原样显示
-    expect(screen.getByText("他说（这样）不对")).toBeTruthy();
-  });
-
-  it("角色台词把括号渲染为内心想法", () => {
+  it("角色台词把括号内容渲染为小字（括号色）", () => {
     render(
       <NarrativeMessage
         text="无妨。（按着左臂退开半步）皮外伤。"
@@ -18,11 +12,12 @@ describe("NarrativeMessage", () => {
       />,
     );
     expect(screen.getByText("无妨。")).toBeTruthy();
-    expect(screen.getByText("按着左臂退开半步")).toBeTruthy();
+    const small = screen.getByText("按着左臂退开半步");
+    expect(small.className).toContain("text-unheard-paren");
     expect(screen.getByText("皮外伤。")).toBeTruthy();
   });
 
-  it("切到别的角色视角时，别人的内心想法不在 DOM 里", () => {
+  it("切到别的角色视角时，括号内容不在 DOM 里", () => {
     render(
       <NarrativeMessage
         text="无妨。（心里其实很痛）"
@@ -35,7 +30,7 @@ describe("NarrativeMessage", () => {
     expect(screen.queryByText("心里其实很痛")).toBeNull();
   });
 
-  it("说话人自己的视角显示内心想法", () => {
+  it("说话人自己的视角显示括号内容", () => {
     render(
       <NarrativeMessage
         text="无妨。（心里其实很痛）"
@@ -47,7 +42,7 @@ describe("NarrativeMessage", () => {
     expect(screen.getByText("心里其实很痛")).toBeTruthy();
   });
 
-  it("全知视角显示内心想法", () => {
+  it("全知视角显示括号内容", () => {
     render(
       <NarrativeMessage
         text="无妨。（心里其实很痛）"
@@ -90,10 +85,10 @@ describe("NarrativeMessage", () => {
   });
 
   /**
-   * #6 第 4 条：星号环境描写必须去标记、换样式 —— 用户看到的裸 `*` 不是
-   * 诚实，是没解析。
+   * #6 第 4 条：星号必须去标记、换样式 —— 用户看到的裸 `*` 不是诚实，是没解析。
+   * 颜色名是中性的（owner 裁决 A）：`--unheard-star`，不叫「动作」。
    */
-  it("整行星号渲染成动作色的小字，且星号不出现在 DOM 里", () => {
+  it("整行星号渲染成星号色的小字，且星号不出现在 DOM 里", () => {
     const { container } = render(
       <NarrativeMessage
         text={"*海风卷着潮气扑进来，铁门吱呀一声晃了两下。*"}
@@ -102,12 +97,11 @@ describe("NarrativeMessage", () => {
       />,
     );
     const line = screen.getByText("海风卷着潮气扑进来，铁门吱呀一声晃了两下。");
-    expect(line.className).toContain("text-unheard-action");
-    expect(screen.queryByText(/\*/)).toBeNull();
+    expect(line.className).toContain("text-unheard-star");
     expect(container.textContent).not.toContain("*");
   });
 
-  it("括号内容用另一种颜色，与动作同一种小字样式", () => {
+  it("两种标记用不同颜色，其余样式完全相同", () => {
     const { container } = render(
       <NarrativeMessage
         text={"*海风从门缝挤进来*\n（我把提灯放低了些）"}
@@ -115,18 +109,17 @@ describe("NarrativeMessage", () => {
         speakerId="char_00000001"
       />,
     );
-    const action = screen.getByText("海风从门缝挤进来");
-    const thought = screen.getByText("我把提灯放低了些");
-    expect(action.className).toContain("text-unheard-action");
-    expect(thought.className).toContain("text-unheard-thought");
-    // 同一种小字样式：除了颜色，两行的 class 完全一致。
-    expect(action.className.replace("text-unheard-action", "")).toBe(
-      thought.className.replace("text-unheard-thought", ""),
+    const star = screen.getByText("海风从门缝挤进来");
+    const paren = screen.getByText("我把提灯放低了些");
+    expect(star.className).toContain("text-unheard-star");
+    expect(paren.className).toContain("text-unheard-paren");
+    expect(star.className.replace("text-unheard-star", "")).toBe(
+      paren.className.replace("text-unheard-paren", ""),
     );
     expect(container.textContent).not.toContain("*");
   });
 
-  it("动作与旁白不随视角隐藏（旁人看得见），内心想法才隐藏", () => {
+  it("星号段不随视角隐藏（旁人看得见），括号段才隐藏", () => {
     render(
       <NarrativeMessage
         text={"*她侧耳听了听*\n（后院传来剑刃破空声）"}
@@ -150,5 +143,37 @@ describe("NarrativeMessage", () => {
     );
     expect(screen.queryByText("剑修")).toBeNull();
     expect(screen.getByText("第二句。")).toBeTruthy();
+  });
+
+  /**
+   * owner 裁决：用户输入走同一套解析 —— 用户自己敲的括号也是括号，上同样的色。
+   * 不留第二条路径，否则同一段文字在两条路径上有两种渲染。
+   */
+  it("用户输入里的括号同样上色", () => {
+    const { container } = render(
+      <NarrativeMessage
+        text="这是哪?唔...（捂住头）头好痛"
+        characterName={null}
+        speakerId={null}
+      />,
+    );
+    expect(screen.getByText("这是哪?唔...")).toBeTruthy();
+    expect(screen.getByText("捂住头").className).toContain("text-unheard-paren");
+    expect(screen.getByText("头好痛")).toBeTruthy();
+    // 用户气泡本身仍然保留。
+    expect(container.querySelector(".border-l-2.border-primary")).toBeTruthy();
+  });
+
+  it("用户输入里的星号同样上色，标记同样剥掉", () => {
+    const { container } = render(
+      <NarrativeMessage
+        text={"*推门*\n我进来了。"}
+        characterName={null}
+        speakerId={null}
+      />,
+    );
+    expect(screen.getByText("推门").className).toContain("text-unheard-star");
+    expect(screen.getByText("我进来了。")).toBeTruthy();
+    expect(container.textContent).not.toContain("*");
   });
 });
