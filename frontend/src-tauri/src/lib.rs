@@ -1491,6 +1491,21 @@ fn handle_protocol_line(
         return;
     }
 
+    // The startup banner names the session the child actually opened:
+    //   session:    story_00000025  (new story)
+    //
+    // With `--new` the child picks the id, not us — `start_chat` sends an empty
+    // `config.session` and the child mints one. Storing that empty string made
+    // `get_chat_status` report `session_id: ""`, which is falsy in the frontend,
+    // so the header read 未开局 and `reload()` bailed on `if (!sessionId)`.
+    // The banner is where the real id becomes known, so put it back into state.
+    if let Some(id) = session_id_from_banner_line(line) {
+        if let Some(cfg) = config.lock().unwrap().as_mut() {
+            cfg.session = id;
+        }
+        return;
+    }
+
     // `@speaker <id> [<thought>]` — the space-separated tail after the id is
     // the director's reason, when the backend emits one. The rest of the line
     // is taken whole rather than split on the first space only: a reason is a
@@ -1628,6 +1643,34 @@ fn parse_chat_output_line(
         turn_id: last_turn_id.clone(),
         speaker_id,
     })
+}
+
+/// 从子进程的启动横幅里取出会话 id。
+///
+/// 横幅是 `diorama chat` 自己打印的：
+///
+/// ```text
+/// session:    story_00000025  (new story)
+/// ```
+///
+/// `start_chat` 用 `--new` 时会传空 `config.session` —— id 是**子进程自己
+/// 起的**，我们这边不知道。存下空串会让 `get_chat_status` 返回
+/// `session_id: ""`，空串在前端是 falsy，于是顶栏显示「未开局」、
+/// `reload()` 因 `if (!sessionId)` 直接早退、输入框永远禁用。
+///
+/// 所以这一行是真实 id 唯一的来源，必须回填进 state。
+///
+/// 只取 id：它后面可能跟 `  (new story)` 之类的说明，那是装饰。
+/// 不是横幅行时返回 `None`，不影响其它协议行。
+fn session_id_from_banner_line(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("session:")?;
+    let id = rest.trim().split_whitespace().next()?;
+    // `(new story)` 之类的装饰不是 id。一行没有 id 就是「报不出 id」，
+    // 不是「把装饰当 id」—— 存错了比存不下更难查。
+    if id.is_empty() || id.starts_with('(') {
+        return None;
+    }
+    Some(id.to_string())
 }
 
 /// Build the hierarchy from stored placements. Pure: no I/O, no globals.
@@ -4434,6 +4477,54 @@ mod chat_output_line_tests {
         let status = chat_status(false, None);
         assert!(!status.running);
         assert_eq!(status.session_id, None);
+    }
+
+    /**
+     * `--new` 时 id 是子进程起的，我们这边只知道空串。横幅行是唯一来源。
+     * 这就是「点了开始但顶栏还显示未开局」的那个 bug。
+     */
+    #[test]
+    fn the_banner_session_line_yields_the_real_id() {
+        assert_eq!(
+            session_id_from_banner_line("session:    story_00000025  (new story)"),
+            Some("story_00000025".to_string()),
+            "装饰文字不能被当成 id 的一部分"
+        );
+        assert_eq!(
+            session_id_from_banner_line("session:    story_00000023"),
+            Some("story_00000023".to_string())
+        );
+    }
+
+    /// 空 id 不算 —— 那正是它要修掉的状态，不能原样传回去。
+    #[test]
+    fn a_blank_session_line_yields_nothing() {
+        assert_eq!(session_id_from_banner_line("session:"), None);
+        assert_eq!(session_id_from_banner_line("session:    "), None);
+        assert_eq!(
+            session_id_from_banner_line("session:   \t  (new story)"),
+            None,
+            "只有装饰没有 id 时报不出 id，而不是把 (new story) 当 id"
+        );
+    }
+
+    /// 不是横幅行的不消费 —— 其它协议行必须照常走自己的分支。
+    #[test]
+    fn non_banner_lines_are_left_alone() {
+        for line in [
+            "@turn t_1",
+            "@speaker char_001",
+            "[剑修] 无妨。",
+            "⚠ 导演 LLM 不可用",
+            // 台词里提到 session: 不是协议
+            "他说 session: 这个词很奇怪",
+            "",
+        ] {
+            assert!(
+                session_id_from_banner_line(line).is_none(),
+                "{line:?} 不该被当成横幅行"
+            );
+        }
     }
 }
 
