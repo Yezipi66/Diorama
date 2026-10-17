@@ -1040,6 +1040,15 @@ fn is_safe_image_path(name: &str) -> bool {
         .any(|segment| segment == ".." || segment == ".")
 }
 
+/// 开一个会话。
+///
+/// `config.session` 为空字符串时用 `--new`（新故事），否则用 `--session`
+/// 续上已有的。两者互斥是 CLI 的规则，这里替前端挡掉这个矛盾 ——
+/// 旧实现总是传 `--session`，于是从界面永远开不了新故事。
+///
+/// `config.characters` 的元素允许带位置后缀，形如
+/// `char_00000003@冥界:渡口:石阶:角落`；不带后缀就是裸 id，位置为空。
+/// 直接透传给 `--characters`，不在这一层重新拼字符串。
 #[tauri::command]
 fn start_chat(
     app: tauri::AppHandle,
@@ -1062,10 +1071,15 @@ fn start_chat(
         .arg("--user")
         .arg(&config.user)
         .arg("--store")
-        .arg(&config.store)
-        .arg("--session")
-        .arg(&config.session)
-        .arg("--characters")
+        .arg(&config.store);
+
+    if config.session.trim().is_empty() {
+        cmd.arg("--new");
+    } else {
+        cmd.arg("--session").arg(&config.session);
+    }
+
+    cmd.arg("--characters")
         .arg(config.characters.join(","))
         .arg("--dump-chat")
         .arg("/tmp/diorama_ui_dump.txt");
@@ -2690,6 +2704,60 @@ fn cards_dir_for(state: &AppState) -> Result<String, String> {
     Ok(config.cards_dir.clone())
 }
 
+/// 开局前就能问的东西：默认路径、可用的玩家角色、角色列表。
+///
+/// 存在的理由：`list_sessions` / `list_characters` 都要求 config 已经存在，
+/// 而 config 只有 `start_chat` 会设 —— 于是「开局前想列个角色」在旧接口下
+/// 是做不到的（鸡生蛋）。这个命令不看 config，只读磁盘，所以开局前后都能用。
+///
+/// 路径与 `diorama chat` 的默认值一致（见 crates/dio_app/src/config.rs）：
+/// `~/.diorama/cards`、`~/.diorama/memory.db`。不在这里编造第三套默认值。
+#[derive(Debug, Clone, Serialize)]
+pub struct StartupInfo {
+    pub cards_dir: String,
+    pub store: String,
+    /// 可选的玩家角色卡（`user_` 前缀）。开局要选一个。
+    pub user_cards: Vec<CharacterCardSummary>,
+    /// 可选的角色卡（非 `user_` 前缀）。
+    pub characters: Vec<CharacterCardSummary>,
+}
+
+#[tauri::command]
+fn get_startup_info() -> Result<StartupInfo, String> {
+    use dio_app::cards::CardLibrary;
+
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cards_dir = PathBuf::from(&home).join(".diorama/cards");
+    let store = PathBuf::from(&home).join(".diorama/memory.db");
+
+    let library = CardLibrary::load_dir(&cards_dir)
+        .map_err(|e| format!("Failed to load cards from {}: {}", cards_dir.display(), e))?;
+
+    let mut user_cards = Vec::new();
+    let mut characters = Vec::new();
+    for loaded in library.iter() {
+        let id = loaded.card.character_id.to_string();
+        let summary = CharacterCardSummary {
+            character_id: id.clone(),
+            name: loaded.card.core.name.clone(),
+            species: loaded.card.core.species.clone(),
+            active: true,
+        };
+        if id.starts_with("user_") {
+            user_cards.push(summary);
+        } else {
+            characters.push(summary);
+        }
+    }
+
+    Ok(StartupInfo {
+        cards_dir: cards_dir.to_string_lossy().to_string(),
+        store: store.to_string_lossy().to_string(),
+        user_cards,
+        characters,
+    })
+}
+
 /// A character's name, for a report that should say who rather than which id.
 ///
 /// A missing card is not an error here: the caller is reporting on a character
@@ -4207,6 +4275,7 @@ pub fn run() {
             get_session_history,
             list_sessions,
             get_chat_status,
+            get_startup_info,
             get_memories,
             update_memory,
             update_character_position,

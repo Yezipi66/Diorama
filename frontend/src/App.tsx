@@ -1,26 +1,27 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
+import { StartChatDialog } from "./narrative/StartChatDialog";
 import { getChatStatus } from "./api";
 
 /**
- * 应用入口。当前只装配中间叙事流这一个切片。
- *
- * 左栏、右栏、顶栏、设置页在后续切片里加。
- * 事件订阅在 NarrativeStream 里，不在这一层。
+ * 应用入口。
  *
  * 会话 id 来自后端的 get_chat_status —— 不是猜 list_sessions 的第一个。
  * 界面显示的历史和发送进入的会话必须是同一个。
  * 名册也从它来：思考点要显示名字，而名字不能从消息回溯（开局第一个
  * 发言者还没说过话）。
+ *
+ * 顶栏是这一轮加的：没有它就没有任何办法开一个对话（start_chat 前端零调用），
+ * 「有内容的叙事流」在真机上无法发生。左栏、右栏、设置页仍留待后续切片。
  */
 export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [roster, setRoster] = useState<Record<string, string>>({});
 
-  useEffect(() => {
+  const refresh = useCallback(() => {
     void getChatStatus()
       .then((status) => {
         setRunning(status.running);
@@ -39,8 +40,24 @@ export default function App() {
       });
   }, []);
 
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
   return (
     <div className="h-full flex flex-col bg-background text-foreground">
+      <header className="flex items-center justify-between border-b px-6 py-2.5">
+        <div className="flex items-baseline gap-2">
+          <span className="font-serif text-sm font-semibold">Diorama</span>
+          {running && sessionId ? (
+            <span className="text-[11px] text-muted-foreground">{sessionId}</span>
+          ) : (
+            <span className="text-[11px] text-muted-foreground">未开局</span>
+          )}
+        </div>
+        <StartChatDialog onStarted={refresh} />
+      </header>
+
       <NarrativeStream sessionId={sessionId} running={running} roster={roster} />
       <Toaster />
     </div>

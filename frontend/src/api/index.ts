@@ -185,6 +185,42 @@ export async function getChatStatus(): Promise<ChatStatusDto> {
   return invoke<ChatStatusDto>("get_chat_status", {});
 }
 
+// ─── 开局 ───
+
+/** 后端 `get_startup_info` 的返回：开局前可用的路径与角色。 */
+export interface StartupInfoDto {
+  cards_dir: string;
+  store: string;
+  /** 可选的玩家角色（`user_` 前缀）。 */
+  user_cards: CharacterSummaryDto[];
+  /** 可选的角色。 */
+  characters: CharacterSummaryDto[];
+}
+
+/**
+ * 开局前能问的东西。与 `list_characters` 的区别：后者要求 config 已存在
+ * （只有 start_chat 会设），开局前调用会报「No active chat session」。
+ */
+export async function getStartupInfo(): Promise<StartupInfoDto> {
+  return invoke<StartupInfoDto>("get_startup_info", {});
+}
+
+/** 后端 `start_chat` 的入参（Rust `ChatConfig`）。 */
+export interface StartChatParams {
+  store: string;
+  /** 空字符串 = 开新故事；否则续上这个会话。 */
+  session: string;
+  user: string;
+  /** 允许带位置后缀，形如 `char_00000003@冥界:渡口:石阶:角落`。 */
+  characters: string[];
+  cards_dir: string;
+  window?: number | null;
+}
+
+export async function startChat(params: StartChatParams): Promise<string> {
+  return invoke<string>("start_chat", { config: params });
+}
+
 // ─── 世界 ───
 
 export async function getWorldState(): Promise<unknown> {
