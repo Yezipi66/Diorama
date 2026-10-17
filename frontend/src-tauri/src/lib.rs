@@ -1097,6 +1097,20 @@ fn start_chat(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    // Publish the config BEFORE spawning.
+    //
+    // The child prints its startup banner — `session:    story_00000025` — the
+    // instant it starts, and the reader thread below is what writes that id back
+    // into config (it is the only place the id exists when `--new` is used: we
+    // sent an empty one). If config were still None by then, the banner line
+    // would find nothing to update and the app would keep reporting
+    // `session_id: ""`, so the header read 未开局 and the composer stayed
+    // disabled even though the conversation was running.
+    //
+    // The command already owns copies of these strings (`Command::arg` takes
+    // `AsRef<OsStr>` and stores an owned value), so moving config here is safe.
+    *state.config.lock().unwrap() = Some(config);
+
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start diorama: {}", e))?;
@@ -1130,9 +1144,51 @@ fn start_chat(
     }
 
     *process_guard = Some(child);
-    *state.config.lock().unwrap() = Some(config);
+    drop(process_guard);
+
+    // 等子进程自报家门，再返回。
+    //
+    // `--new` 时会话 id 是子进程起的，前端只有从 `get_chat_status` 才拿得到。
+    // 如果这里立刻返回，调用方拿到「Chat started」后马上查状态，读线程往往
+    // 还没处理完横幅 —— 于是 `session_id` 仍是空串，界面显示「未开局」、
+    // 输入框禁用，而对话其实在跑。等一下（有上限）比让调用方自己猜好。
+    //
+    // 传了 `--session` 的话 config.session 本来就非空，这个等待立刻返回。
+    wait_for_session(&state.config, SESSION_ID_WAIT);
 
     Ok("Chat started".to_string())
+}
+
+/// 开局后等子进程报出会话 id 的上限。
+///
+/// 横幅是进程启动时立刻打印的，正常情况下几十毫秒就到；这里给的是**上限**，
+/// 不是预期耗时 —— 超时就返回，宁可让界面短暂显示「未开局」，
+/// 也不能让「开始」按钮无限期挂着。
+const SESSION_ID_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 轮询 `config.session` 直到非空，或到上限。
+///
+/// `start_chat` 先把空的 config 发布出去（横幅行需要它存在），所以这里看到
+/// `Some("")` 是正常的中间态。`None` 表示根本没开局成功，没什么可等。
+fn wait_for_session(config: &Arc<Mutex<Option<ChatConfig>>>, timeout: std::time::Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        {
+            let guard = config.lock().unwrap();
+            match guard.as_ref() {
+                // id 到了。
+                Some(cfg) if !cfg.session.trim().is_empty() => return,
+                // 没开局（或已被别人停掉）。
+                None => return,
+                // Some("") —— 子进程还没报，继续等。
+                Some(_) => {}
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 #[tauri::command]
@@ -4525,6 +4581,77 @@ mod chat_output_line_tests {
                 "{line:?} 不该被当成横幅行"
             );
         }
+    }
+
+    fn config_with_session(session: &str) -> Arc<Mutex<Option<ChatConfig>>> {
+        Arc::new(Mutex::new(Some(ChatConfig {
+            store: String::new(),
+            session: session.to_string(),
+            user: String::new(),
+            characters: Vec::new(),
+            cards_dir: String::new(),
+            window: None,
+        })))
+    }
+
+    /// 已经有 id 就不该等 —— 传了 --session 的路径必须立刻返回。
+    #[test]
+    fn wait_returns_at_once_when_the_session_is_known() {
+        let config = config_with_session("story_00000001");
+        let before = std::time::Instant::now();
+        wait_for_session(&config, std::time::Duration::from_secs(5));
+        assert!(
+            before.elapsed() < std::time::Duration::from_millis(500),
+            "已经有 id 时不该等待"
+        );
+    }
+
+    /// `Some("")` 是「子进程还没报」，等它报上来。
+    ///
+    /// 这是 `--new` 的真实中间态：config 先被发布成空串（横幅行需要它存在），
+    /// id 由子进程的横幅行补上。
+    #[test]
+    fn wait_picks_up_a_session_that_arrives_later() {
+        let config = config_with_session("");
+        let writer = Arc::clone(&config);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if let Some(cfg) = writer.lock().unwrap().as_mut() {
+                cfg.session = "story_00000042".to_string();
+            }
+        });
+
+        wait_for_session(&config, std::time::Duration::from_secs(5));
+        assert_eq!(
+            config.lock().unwrap().as_ref().map(|c| c.session.as_str()),
+            Some("story_00000042"),
+            "读线程补上 id 后等待应结束并保留它"
+        );
+    }
+
+    /// 一直等不到也得返回：超时是上限，不是无限期挂住。
+    #[test]
+    fn wait_gives_up_after_the_deadline() {
+        let config = config_with_session("");
+        let before = std::time::Instant::now();
+        wait_for_session(&config, std::time::Duration::from_millis(200));
+        let took = before.elapsed();
+        assert!(took >= std::time::Duration::from_millis(200), "没到上限不该返回");
+        assert!(
+            took < std::time::Duration::from_secs(3),
+            "上限到了必须返回，不能无限期挂着"
+        );
+        assert_eq!(config.lock().unwrap().as_ref().map(|c| c.session.as_str()), Some(""));
+    }
+
+    /// 没有 config（根本没开局成功）时立刻返回，没有可等的东西。
+    #[test]
+    fn wait_returns_when_there_is_no_config_at_all() {
+        let config: Arc<Mutex<Option<ChatConfig>>> = Arc::new(Mutex::new(None));
+        let before = std::time::Instant::now();
+        wait_for_session(&config, std::time::Duration::from_secs(5));
+        assert!(before.elapsed() < std::time::Duration::from_millis(500));
+        assert!(config.lock().unwrap().is_none());
     }
 }
 
