@@ -1531,6 +1531,16 @@ fn handle_protocol_line(
     world_state: &Arc<Mutex<Option<WorldState>>>,
     config: &Arc<Mutex<Option<ChatConfig>>>,
 ) {
+    // 协议行一到，上一条回复就结束了 —— 先把它冲出去，再处理这一行。
+    //
+    // 必须在**所有分支之前**：@turn / @speaker / @tools / @bg-job 每个都提前
+    // return，放在函数末尾的判断它们永远走不到。放错了的后果是回复卡在
+    // pending 里，直到下一条 [name] 台词才被顺带冲出去 —— 表现就是
+    // 「发了消息等很久没有回复」，而数据库里回复其实已经写好了。
+    if line.starts_with('@') || (line.starts_with('[') && line.contains(']')) {
+        flush_pending_chat(app_handle, pending_chat);
+    }
+
     if let Some(rest) = line.strip_prefix("@turn ") {
         *last_turn_id = Some(rest.trim().to_string());
         return;
@@ -1664,16 +1674,10 @@ fn handle_protocol_line(
         return;
     }
 
-    // 协议行要出现，说明上一条回复已经结束 —— 冲出去。
-    // 判据是「行首是 @」：所有协议标记（@turn/@speaker/@tools/@bg-job）都是。
-    if line.starts_with('@') {
-        flush_pending_chat(app_handle, pending_chat);
-        // 继续走下面的协议分支。
-    } else if let Some(pending) = pending_chat.as_mut() {
-        // 没有协议标记 —— 是上一条回复的续行，接上去。
+    // 走到这里说明这一行不是协议行、也不是台词行 —— 它是上一条回复的续行。
+    if let Some(pending) = pending_chat.as_mut() {
         pending.text.push('\n');
         pending.text.push_str(line);
-        return;
     }
 }
 
