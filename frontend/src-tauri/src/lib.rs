@@ -742,6 +742,11 @@ pub struct AppState {
     pub config: Arc<Mutex<Option<ChatConfig>>>,
     pub llm_statuses: Arc<Mutex<Vec<LLMStatus>>>,
     pub world_state: Arc<Mutex<Option<WorldState>>>,
+    /// 子进程 stderr 的尾巴（最近 `STDERR_TAIL_LINES` 行）。
+    ///
+    /// 存在的理由只有一个：子进程死掉时，「为什么」只能从它的 stderr 里读，
+    /// 而那时管道已经关了 —— 没有尾巴，用户看到的就是界面突然不动了。
+    pub stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 // --- Settings (keys.toml) ---
@@ -1126,34 +1131,14 @@ fn start_chat(
         .spawn()
         .map_err(|e| format!("Failed to start diorama: {}", e))?;
 
-    // Spawn stdout reader thread
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        let app_handle = app.clone();
-        let llm_statuses = state.llm_statuses.clone();
-        let world_state = state.world_state.clone();
-        let config = state.config.clone();
-        std::thread::spawn(move || {
-            let mut protocol = ChatProtocol::new();
-            for line in reader.lines() {
-                if let Ok(line) = line {
-                    handle_protocol_line(
-                        &line,
-                        &mut protocol,
-                        &app_handle,
-                        &llm_statuses,
-                        &world_state,
-                        &config,
-                    );
-                }
-            }
-            // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
-            flush_pending_chat(&mut protocol, &app_handle);
-        });
-    }
-
+    // 三条管道接两条，然后 child 归 state；读线程靠 state 里的槽位做收尾
+    // （见 `ChatReaders`）。顺序是：先 take 管道，再放 child —— 反过来的话，
+    // 子进程立即退出时读线程可能追不上这一步。
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     *process_guard = Some(child);
     drop(process_guard);
+    ChatReaders::of(&app, &state).attach(stdout, stderr);
 
     // 立即返回，不等横幅。
     //
@@ -1818,6 +1803,87 @@ fn flush_pending_chat(protocol: &mut ChatProtocol, app_handle: &tauri::AppHandle
     for effect in protocol.finish() {
         if let ChatLineEffect::Reply(reply) = effect {
             let _ = app_handle.emit("chat-output", &reply);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 子进程的管道
+// ---------------------------------------------------------------------------
+
+/// stderr 尾巴保留的行数：够看出「为什么死了」，又不至于把整篇日志塞进一条事件。
+const STDERR_TAIL_LINES: usize = 20;
+
+/// 一条 `diorama chat` 子进程的接线。三个起进程的地方（开局 / 加角色 /
+/// 切换角色）共用这一份。
+///
+/// 三处都写了 `Stdio::piped()`，而 **piped 的管道必须有人读**：Linux 上管道
+/// 缓冲写满（约 64KB）之后写的一端会阻塞 —— 子进程卡在自己的 `eprintln!`
+/// 上，故事停在那里不动，界面还显示「工作中」。所以 stderr 也有一条线程在读：
+/// 尾巴留给「子进程死了」那条事件，日志留给在终端里跑 app 的人。
+#[derive(Clone)]
+struct ChatReaders {
+    app: tauri::AppHandle,
+    config: Arc<Mutex<Option<ChatConfig>>>,
+    llm_statuses: Arc<Mutex<Vec<LLMStatus>>>,
+    world_state: Arc<Mutex<Option<WorldState>>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl ChatReaders {
+    /// 从调用点手上的 `AppHandle` + `AppState` 现取一份。
+    fn of(app: &tauri::AppHandle, state: &AppState) -> Self {
+        Self {
+            app: app.clone(),
+            config: state.config.clone(),
+            llm_statuses: state.llm_statuses.clone(),
+            world_state: state.world_state.clone(),
+            stderr_tail: state.stderr_tail.clone(),
+        }
+    }
+
+    /// 接上 stdout / stderr 两条读线程。stdin 不碰 —— 它属于 `send_message`。
+    fn attach(self, stdout: Option<ChildStdout>, stderr: Option<ChildStderr>) {
+        if let Some(stderr) = stderr {
+            let tail = self.stderr_tail.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines() {
+                    // 读不动就收工：继续转只会变成死循环，而管道关闭（Ok(0)）
+                    // 与读取错误在这里都是「这条流结束了」。
+                    let Ok(text) = line else { break };
+                    let mut tail = tail.lock().unwrap();
+                    if tail.len() >= STDERR_TAIL_LINES {
+                        tail.pop_front();
+                    }
+                    tail.push_back(text.clone());
+                    drop(tail);
+                    eprintln!("[diorama] {text}");
+                }
+            });
+        }
+
+        if let Some(stdout) = stdout {
+            let app = self.app.clone();
+            let config = self.config.clone();
+            let llm_statuses = self.llm_statuses.clone();
+            let world_state = self.world_state.clone();
+            std::thread::spawn(move || {
+                let mut protocol = ChatProtocol::new();
+                for line in BufReader::new(stdout).lines() {
+                    if let Ok(line) = line {
+                        handle_protocol_line(
+                            &line,
+                            &mut protocol,
+                            &app,
+                            &llm_statuses,
+                            &world_state,
+                            &config,
+                        );
+                    }
+                }
+                // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
+                flush_pending_chat(&mut protocol, &app);
+            });
         }
     }
 }
@@ -3758,34 +3824,11 @@ fn add_character_to_session(
             .spawn()
             .map_err(|e| format!("Failed to restart diorama: {}", e))?;
 
-        // Spawn stdout reader thread
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-
-            let app_handle = app.clone();
-            let llm_statuses = state.llm_statuses.clone();
-            let world_state = state.world_state.clone();
-            let config = state.config.clone();
-            std::thread::spawn(move || {
-                let mut protocol = ChatProtocol::new();
-                for line in reader.lines() {
-                    if let Ok(line) = line {
-                        handle_protocol_line(
-                            &line,
-                            &mut protocol,
-                            &app_handle,
-                            &llm_statuses,
-                            &world_state,
-                            &config,
-                        );
-                    }
-                }
-                // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
-                flush_pending_chat(&mut protocol, &app_handle);
-            });
-        }
-
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
         *state.chat_process.lock().unwrap() = Some(child);
+        ChatReaders::of(&app, &state).attach(stdout, stderr);
+
         Ok(format!(
             "Character {} added, session restarted",
             character_id
@@ -3991,32 +4034,11 @@ fn set_character_active(
             .spawn()
             .map_err(|e| format!("Failed to restart diorama: {}", e))?;
 
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            let app_handle = app.clone();
-            let llm_statuses = state.llm_statuses.clone();
-            let world_state = state.world_state.clone();
-            let config = state.config.clone();
-            std::thread::spawn(move || {
-                let mut protocol = ChatProtocol::new();
-                for line in reader.lines() {
-                    if let Ok(line) = line {
-                        handle_protocol_line(
-                            &line,
-                            &mut protocol,
-                            &app_handle,
-                            &llm_statuses,
-                            &world_state,
-                            &config,
-                        );
-                    }
-                }
-                // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
-                flush_pending_chat(&mut protocol, &app_handle);
-            });
-        }
-
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
         *state.chat_process.lock().unwrap() = Some(child);
+        ChatReaders::of(&app, &state).attach(stdout, stderr);
+
         Ok(format!(
             "Character {} {} in session",
             character_id,
@@ -4503,6 +4525,7 @@ pub fn run() {
         config: Arc::new(Mutex::new(None)),
         llm_statuses: Arc::new(Mutex::new(initial_statuses)),
         world_state: Arc::new(Mutex::new(None)),
+        stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
     };
 
     tauri::Builder::default()
