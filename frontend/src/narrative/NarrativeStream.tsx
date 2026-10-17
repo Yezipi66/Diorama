@@ -27,6 +27,8 @@ export interface NarrativeStreamProps {
   avatars?: Record<string, string>;
   /** 角色 id → 位置字符串。 */
   positions?: Record<string, string>;
+  /** 后端说没有对话在跑时调用（send 被拒），让上层重新问一次状态。 */
+  onSessionLost?: () => void;
 }
 
 export function NarrativeStream({
@@ -35,8 +37,9 @@ export function NarrativeStream({
   roster = {},
   avatars,
   positions,
+  onSessionLost,
 }: NarrativeStreamProps) {
-  const stream = useNarrativeStream(sessionId, running, roster);
+  const stream = useNarrativeStream(sessionId, running, roster, onSessionLost);
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
   const visibility = useVisibilityMap(stream.messages);

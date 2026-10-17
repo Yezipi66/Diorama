@@ -58,3 +58,48 @@ describe("useNarrativeStream 思考点名册", () => {
     expect(result.current.typingCharacterName).toBe("云锦");
   });
 });
+
+/**
+ * 输入框禁用是 `running` 和 `sessionId` 的**派生值**，不是 state。
+ *
+ * 之前是一个 `noSession` state：挂载时 `running === false` 就置 true，
+ * 之后再没有代码把它改回 false。于是一次「没有对话」就把输入框永久锁死，
+ * 即使后来真的开了局 —— 那正是「对话已开始」但输入框仍禁用的那个 bug。
+ */
+describe("输入框禁用是派生的", () => {
+  it("开局后（running true 且有 sessionId）可用", () => {
+    const { result } = renderHook(() =>
+      useNarrativeStream("story_00000042", true, {}),
+    );
+    expect(result.current.noSession).toBe(false);
+  });
+
+  it("没在跑时禁用", () => {
+    const { result } = renderHook(() => useNarrativeStream(null, false, {}));
+    expect(result.current.noSession).toBe(true);
+  });
+
+  it("running 还没查到时禁用，但查到就解禁（不留在旧状态）", () => {
+    const { result, rerender } = renderHook(
+      ({ running, sid }: { running: boolean | null; sid: string | null }) =>
+        useNarrativeStream(sid, running, {}),
+      { initialProps: { running: null as boolean | null, sid: null as string | null } },
+    );
+    expect(result.current.noSession, "还没查到时先禁用").toBe(true);
+
+    // 后端说在跑，且给得出会话 —— 应该解禁。
+    rerender({ running: true, sid: "story_00000042" });
+    expect(result.current.noSession).toBe(false);
+  });
+
+  it("新会话读历史失败时仍可用（错误另行显示，不锁输入框）", async () => {
+    // sessionId 有值但 get_session_history / group_turns 会抛（无后端）。
+    const { result } = renderHook(() => useNarrativeStream("story_x", true, {}));
+    // 让 reload 的异步失败跑完。
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(result.current.noSession).toBe(false);
+    expect(result.current.error).toBeTruthy();
+  });
+});

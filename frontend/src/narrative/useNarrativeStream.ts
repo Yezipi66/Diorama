@@ -28,6 +28,7 @@ export function useNarrativeStream(
   sessionId: string | null,
   running: boolean | null = null,
   roster: Record<string, string> = {},
+  onSessionLost?: () => void,
 ) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [groups, setGroups] = useState<TurnGroupDto[]>([]);
@@ -35,9 +36,20 @@ export function useNarrativeStream(
   const [error, setError] = useState<string | null>(null);
   /** 正在输入的角色 id。speaker-change 设，chat-output 或换人时清。 */
   const [typingCharacterId, setTypingCharacterId] = useState<string | null>(null);
-  /** 后端没有对话在跑。 */
-  const [noSession, setNoSession] = useState(false);
   const nextIdRef = useRef(0);
+
+  /**
+   * 输入框是否禁用。**派生，不是 state。**
+   *
+   * 之前这里是一个 `noSession` state：挂载时 `running === false` 就置 true，
+   * 之后再没有任何代码把它改回 false —— 只有 `reload()` 成功才清，而
+   * `reload()` 在 `!sessionId` 时直接 return、新会话读历史报错时也不清。
+   * 于是一次「没有对话」就把输入框永久锁死，即使后来真的开了局。
+   *
+   * 现在它只是 `running` 和 `sessionId` 的函数：后端说在跑、且说得出是哪个
+   * 会话，就能发。两者任一不成立就禁用，不存第二份会过期的状态。
+   */
+  const noSession = running !== true || !sessionId;
 
   // ── 加载历史 + 分组 ──
   const reload = useCallback(async () => {
@@ -51,8 +63,9 @@ export function useNarrativeStream(
       ]);
       setMessages(history);
       setGroups(groupDtos ?? []);
-      setNoSession(false);
     } catch (e) {
+      // 读历史失败**不影响发送**：会话是真的在跑，只是还没话说。
+      // 把错误显示出来，别顺手把输入框也锁了 —— 那正是上一版的毛病。
       setError(`加载叙事失败：${String(e)}`);
     } finally {
       setLoading(false);
@@ -62,11 +75,6 @@ export function useNarrativeStream(
   useEffect(() => {
     void reload();
   }, [reload]);
-
-  // 后端明确说没在跑 —— 输入框禁用，不等 send 失败才发现。
-  useEffect(() => {
-    if (running === false) setNoSession(true);
-  }, [running]);
 
   // ── 收到新消息（chat-output 事件）──
   const appendOutput = useCallback(
@@ -102,33 +110,36 @@ export function useNarrativeStream(
   }, []);
 
   // ── 发送 ──
-  const send = useCallback(async (text: string) => {
-    setNoSession(false);
-    try {
-      await sendMessage(text);
-      nextIdRef.current += 1;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `user_${nextIdRef.current}`,
-          role: "user",
-          text,
-          character_id: null,
-          characterName: undefined,
-          timestamp: Date.now(),
-        },
-      ]);
-    } catch (e) {
-      const message = String(e);
-      // 后端没有对话在跑 —— 切禁用并说明。
-      if (message.includes("No active chat session")) {
-        setNoSession(true);
-        setError("当前没有进行中的对话，先开始一个故事再发送。");
-        return;
+  const send = useCallback(
+    async (text: string) => {
+      try {
+        await sendMessage(text);
+        nextIdRef.current += 1;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `user_${nextIdRef.current}`,
+            role: "user",
+            text,
+            character_id: null,
+            characterName: undefined,
+            timestamp: Date.now(),
+          },
+        ]);
+      } catch (e) {
+        const message = String(e);
+        // 后端说没有对话在跑 —— 这是后端的判断，比前端的派生值更权威，
+        // 让 App 去重新问一次状态，而不是在这一层再造一个会过期的标记。
+        if (message.includes("No active chat session")) {
+          setError("当前没有进行中的对话，先开始一个故事再发送。");
+          onSessionLost?.();
+          return;
+        }
+        setError(`发送失败：${message}`);
       }
-      setError(`发送失败：${message}`);
-    }
-  }, []);
+    },
+    [onSessionLost],
+  );
 
   // ── 分组 join ──
   const grouped = useMemo<TurnGroupData[]>(() => {
