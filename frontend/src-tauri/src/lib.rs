@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
@@ -93,6 +94,16 @@ pub struct SpeakerChangeEvent {
     /// The field exists so the frontend can consume the moment a source does:
     /// the format contract is one optional text after the id, space-separated.
     pub thought: Option<String>,
+}
+
+/// `@note <text>` 行：运行时状态行，不是任何角色说的话。
+///
+/// 后端把 `…世界正在变化...` 这类行以 `@note` 前缀写在 stdout 上（见
+/// `crates/dio_app/src/chat.rs`）。前端把它渲染成一行独立的小字 —— 混进
+/// 角色正文里会读成台词，而它根本不是任何人说的。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatNoteEvent {
+    pub text: String,
 }
 
 // ⭐ debt-2 phase 10: the audit surface's shapes.
@@ -1123,18 +1134,12 @@ fn start_chat(
         let world_state = state.world_state.clone();
         let config = state.config.clone();
         std::thread::spawn(move || {
-            let mut accumulated = String::new();
-            let mut last_turn_id: Option<String> = None;
-            let mut last_speaker_id: Option<String> = None;
-            let mut pending_chat: Option<ChatOutput> = None;
+            let mut protocol = ChatProtocol::new();
             for line in reader.lines() {
                 if let Ok(line) = line {
                     handle_protocol_line(
                         &line,
-                        &mut accumulated,
-                        &mut last_turn_id,
-                        &mut last_speaker_id,
-                        &mut pending_chat,
+                        &mut protocol,
                         &app_handle,
                         &llm_statuses,
                         &world_state,
@@ -1143,7 +1148,7 @@ fn start_chat(
                 }
             }
             // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
-            flush_pending_chat(&app_handle, &mut pending_chat);
+            flush_pending_chat(&mut protocol, &app_handle);
         });
     }
 
@@ -1498,186 +1503,322 @@ async fn get_prompt_templates() -> Result<PromptTemplatesDto, String> {
 // operator rollback, which appends a version through `card_apply::rollback` —
 // the same checked path the runtime uses, never a direct table write.
 
+// ---------------------------------------------------------------------------
+// stdout 协议：纯解析的一半 + 发事件的一半
+// ---------------------------------------------------------------------------
+//
+// 这两半分开，是因为这段逻辑过去三次返工（b04d988 → d9f74dd → c52ef7e）
+// 全出在**没有测试能碰到的判定**上：老 `handle_protocol_line` 要
+// `AppHandle` 才能跑，测试起不来，于是「回复只显示第一行」「回复不出现」
+// 「最后一条丢」都只能等真机上跑出来才发现。
+//
+// 现在 `ChatProtocol` 不认识 Tauri：喂它一行，它回一串「要 emit 什么」，
+// 测试直接断言这串东西是什么；`emit_effect` 才碰 `AppHandle`，而它只转发、
+// 不判定。
 
-/// 把攒着的那条回复发出去（如果有的话）。
+/// 一行 stdout 让读线程做的事。纯数据，故意不含 Tauri 类型。
 ///
-/// 一条回复由 `[name] 行开头、后面跟着若干续行组成；只有收齐了才发。
-/// 新的 `[name]` 或协议行到来时冲刷。
-fn flush_pending_chat(app_handle: &tauri::AppHandle, pending: &mut Option<ChatOutput>) {
-    if let Some(output) = pending.take() {
-        let _ = app_handle.emit("chat-output", &output);
+/// 刻意不 derive `PartialEq`：那只为了让测试写 `assert_eq!`，却要给
+/// `SpeakerChangeEvent` / `LLMStatus` / `WorldState` 三个公开类型都加上它。
+/// 测试用 `matches!` 断言，读起来更明确（断言的是哪一层、哪个字段）。
+#[derive(Debug, Clone)]
+enum ChatLineEffect {
+    /// 一条回复收齐了 —— 发 `chat-output`。
+    Reply(ChatOutput),
+    /// 导演换人了 —— 发 `speaker-change`。
+    SpeakerChange(SpeakerChangeEvent),
+    /// 子进程报出了它自己起的会话 id（启动横幅）。
+    SessionStarted(String),
+    /// 要读 store 才知道这条 turn 有没有工具调用 —— IO 交给调用方。
+    ToolCallsRequested(String),
+    /// 一个后台 job 到了终态。
+    BgJob(dio_app::bg_jobs::BgJobOutcomeDto),
+    /// LLM 状态行。
+    LlmStatus(LLMStatus),
+    /// 世界状态块。
+    WorldState(WorldState),
+    /// 运行时状态行（`@note …`）：不是任何角色说的话。
+    RuntimeNote(String),
+}
+
+/// stdout 协议行的纯解析器。
+///
+/// 攒行规则：一条回复由 `[name] ` 开头，后面是若干续行 —— `chat.rs` 一次
+/// `writeln!` 写整段回复，正文自带换行，读线程却逐行读，所以只吃第一行会
+/// 丢掉其余段。只有收齐了才发：「收齐」= 下一条 `[name]`、任意 `@` 协议行，
+/// 或者流结束（[`ChatProtocol::finish`]）。
+#[derive(Debug, Default)]
+struct ChatProtocol {
+    /// 世界状态块跨行（`=== 角色状态 ===` + 表格行），按原样累积后再解析。
+    accumulated: String,
+    last_turn_id: Option<String>,
+    /// 待用的说话人 id，由紧随其后的那一条 `[name]` 消费。
+    last_speaker_id: Option<String>,
+    /// 攒着还没发的那条回复。
+    pending: Option<ChatOutput>,
+}
+
+impl ChatProtocol {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// 喂一行，返回要发出去的东西（顺序就是前端看到的顺序）。
+    fn push_line(
+        &mut self,
+        line: &str,
+        resolve_name: &dyn Fn(&str) -> Option<String>,
+    ) -> Vec<ChatLineEffect> {
+        let mut effects = Vec::new();
+
+        // 协议行一到，上一条回复就结束了 —— 先把它冲出去，再处理这一行。
+        //
+        // 必须在**所有分支之前**：@turn / @speaker / @tools / @bg-job 每个都
+        // 提前 return，放在函数末尾的判断它们永远走不到。放错了的后果是回复
+        // 卡在 pending 里，直到下一条 [name] 台词才被顺带冲出去 —— 表现就是
+        // 「发了消息等很久没有回复」，而数据库里回复其实已经写好了。
+        //
+        // 这一条现在是**结构上**成立的：冲刷写在函数第一句，分支全在它后面。
+        if line.starts_with('@') || (line.starts_with('[') && line.contains(']')) {
+            effects.extend(self.take_pending());
+        }
+
+        if let Some(rest) = line.strip_prefix("@turn ") {
+            self.last_turn_id = Some(rest.trim().to_string());
+            return effects;
+        }
+
+        // `@note <text>` —— 运行时状态行（如 `…世界正在变化...`）。它不是任何
+        // 角色说的话：既不能当续行接到上一条回复后面（老实现就是这么把它塞进
+        // 角色正文的），也不能进 `accumulated`（那是世界状态块的缓冲区）。
+        // 前端拿它渲染成一行独立的小字。
+        if let Some(rest) = line.strip_prefix("@note ") {
+            let text = rest.trim();
+            if !text.is_empty() {
+                effects.push(ChatLineEffect::RuntimeNote(text.to_string()));
+            }
+            return effects;
+        }
+
+        // 启动横幅：`session:    story_00000025  (new story)`。
+        //
+        // `--new` 时 id 是子进程自己起的，我们这边只知道空串；横幅行是真实
+        // id 唯一的来源。id 要回填进 state 并发事件 —— 只问一次的话，前端
+        // 通常跑在横幅前面，然后永远以为没有会话。
+        if let Some(id) = session_id_from_banner_line(line) {
+            effects.push(ChatLineEffect::SessionStarted(id));
+            return effects;
+        }
+
+        // `@speaker <id> [<thought>]` — the space-separated tail after the id is
+        // the director's reason, when the backend emits one. The rest of the line
+        // is taken whole rather than split on the first space only: a reason is a
+        // sentence, and re-joining it here would drop its own spacing. Empty tail
+        // (a bare id) is `None`, never `Some("")` — "no thought" and "a blank
+        // thought" are different states and the renderer distinguishes them.
+        if let Some(rest) = line.strip_prefix("@speaker ") {
+            let rest = rest.trim();
+            let (character_id, thought) = match rest.split_once(' ') {
+                Some((id, tail)) => {
+                    let thought = tail.trim();
+                    (
+                        id.trim().to_string(),
+                        if thought.is_empty() {
+                            None
+                        } else {
+                            Some(thought.to_string())
+                        },
+                    )
+                }
+                None => (rest.to_string(), None),
+            };
+            self.last_speaker_id = Some(character_id.clone());
+            effects.push(ChatLineEffect::SpeakerChange(SpeakerChangeEvent {
+                character_id,
+                thought,
+            }));
+            return effects;
+        }
+
+        // `@tools <turn_id>` — 只是「去读一下这条 turn」的请求：解析器不碰
+        // store，读不读得出、有没有工具调用，由调用方（`emit_effect`）决定。
+        if let Some(rest) = line.strip_prefix("@tools ") {
+            effects.push(ChatLineEffect::ToolCallsRequested(rest.trim().to_string()));
+            return effects;
+        }
+
+        // `@bg-job {json}` — a background job reached a terminal state. The
+        // payload is the same redacted DTO the `get_recent_outcomes` command
+        // returns, so the frontend's types are shared by the event and the
+        // polling fallback rather than forked into two shapes.
+        //
+        // Parsed strictly and failure is silent: an unparseable line cannot be
+        // any of this backend's output, so guessing at it would only risk
+        // emitting a record that names a job that does not exist. The queue is
+        // durable — a dropped line costs a poll, not a lost outcome.
+        if let Some(rest) = line.strip_prefix("@bg-job ") {
+            if let Ok(event) =
+                serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>(rest.trim())
+            {
+                effects.push(ChatLineEffect::BgJob(event));
+            }
+            return effects;
+        }
+
+        self.accumulated.push_str(line);
+        self.accumulated.push('\n');
+
+        if let Some(status) = parse_llm_status(line) {
+            effects.push(ChatLineEffect::LlmStatus(status));
+        }
+
+        if let Some(world) = parse_world_state(&self.accumulated) {
+            effects.push(ChatLineEffect::WorldState(world));
+        }
+
+        if line.starts_with('[') && line.contains(']') {
+            // 这条台词是一条回复的开头；上一条已经在上面冲掉了。
+            if let Some(output) = parse_chat_output_line(
+                line,
+                &self.last_turn_id,
+                &mut self.last_speaker_id,
+                resolve_name,
+            ) {
+                self.pending = Some(output);
+            }
+            return effects;
+        }
+
+        // 走到这里说明这一行不是协议行、也不是台词行 —— 它是上一条回复的续行。
+        if let Some(pending) = self.pending.as_mut() {
+            pending.text.push('\n');
+            pending.text.push_str(line);
+        }
+
+        effects
+    }
+
+    /// 流结束（子进程的 stdout 关闭）：把最后攒着的那条冲出去。
+    ///
+    /// 不调它，最后一条回复永远不会出现 —— `d9f74dd` 修的正是这个。
+    fn finish(&mut self) -> Vec<ChatLineEffect> {
+        self.take_pending()
+    }
+
+    fn take_pending(&mut self) -> Vec<ChatLineEffect> {
+        self.pending
+            .take()
+            .map(ChatLineEffect::Reply)
+            .into_iter()
+            .collect()
     }
 }
 
-/// Shared stdout protocol-line parser for both `start_chat` and
-/// `add_character_to_session` reader threads.
+/// 把一个效果发给前端。
 ///
-/// Handles:
-/// - `@turn <id>` — update the current turn context
-/// - `@speaker <id>` — emit a `speaker-change` event
-/// - `@tools <id>` — emit a `tool-call` event if the turn has tool calls
-/// - `@bg-job <json>` — emit a `bg-job-outcome` event for a finished job
-/// - `[name] text` — emit a `chat-output` event
-/// - LLM status lines — update `llm_statuses` and emit `llm-status`
-/// - World-state JSON — emit `world-state`
-fn handle_protocol_line(
-    line: &str,
-    accumulated: &mut String,
-    last_turn_id: &mut Option<String>,
-    last_speaker_id: &mut Option<String>,
-    pending_chat: &mut Option<ChatOutput>,
+/// 这段逻辑里唯一碰 Tauri 的地方，也是唯一测不到的地方 —— 所以它只转发，
+/// 不做任何判定；判定全在 `ChatProtocol` 里，那边有测试。
+fn emit_effect(
+    effect: ChatLineEffect,
     app_handle: &tauri::AppHandle,
     llm_statuses: &Arc<Mutex<Vec<LLMStatus>>>,
     world_state: &Arc<Mutex<Option<WorldState>>>,
     config: &Arc<Mutex<Option<ChatConfig>>>,
 ) {
-    // 协议行一到，上一条回复就结束了 —— 先把它冲出去，再处理这一行。
-    //
-    // 必须在**所有分支之前**：@turn / @speaker / @tools / @bg-job 每个都提前
-    // return，放在函数末尾的判断它们永远走不到。放错了的后果是回复卡在
-    // pending 里，直到下一条 [name] 台词才被顺带冲出去 —— 表现就是
-    // 「发了消息等很久没有回复」，而数据库里回复其实已经写好了。
-    if line.starts_with('@') || (line.starts_with('[') && line.contains(']')) {
-        flush_pending_chat(app_handle, pending_chat);
-    }
-
-    if let Some(rest) = line.strip_prefix("@turn ") {
-        *last_turn_id = Some(rest.trim().to_string());
-        return;
-    }
-
-    // The startup banner names the session the child actually opened:
-    //   session:    story_00000025  (new story)
-    //
-    // With `--new` the child picks the id, not us — `start_chat` sends an empty
-    // `config.session` and the child mints one. Storing that empty string made
-    // `get_chat_status` report `session_id: ""`, which is falsy in the frontend,
-    // so the header read 未开局 and `reload()` bailed on `if (!sessionId)`.
-    // The banner is where the real id becomes known, so put it back into state.
-    //
-    // It also gets *pushed*: the frontend cannot poll forever waiting for an id
-    // that arrives whenever the child feels like printing it, so this event is
-    // what tells it the story has a name. Without it, the app asked once right
-    // after start_chat returned, usually beat the banner, and never asked again.
-    if let Some(id) = session_id_from_banner_line(line) {
-        let status = {
-            // 一把锁读写完：写 id 和建名册都在这一次加锁内做。
-            // 分两步各锁一次的话，第二步会卡在第一步还没释放的锁上。
-            let mut guard = config.lock().unwrap();
-            let cfg = match guard.as_mut() {
-                Some(cfg) => cfg,
-                // 没有 config 就没有可更新的东西，也不必发事件。
-                None => return,
+    match effect {
+        ChatLineEffect::Reply(reply) => {
+            let _ = app_handle.emit("chat-output", &reply);
+        }
+        ChatLineEffect::SpeakerChange(event) => {
+            let _ = app_handle.emit("speaker-change", &event);
+        }
+        ChatLineEffect::SessionStarted(id) => {
+            let status = {
+                // 一把锁读写完：写 id 和建名册都在这一次加锁内做。
+                // 分两步各锁一次的话，第二步会卡在第一步还没释放的锁上。
+                let mut guard = config.lock().unwrap();
+                let cfg = match guard.as_mut() {
+                    Some(cfg) => cfg,
+                    // 没有 config 就没有可更新的东西，也不必发事件。
+                    None => return,
+                };
+                cfg.session = id.clone();
+                ChatStatus {
+                    running: true,
+                    session_id: Some(id),
+                    roster: session_roster_from(guard.as_ref()),
+                }
             };
-            cfg.session = id.clone();
-            ChatStatus {
-                running: true,
-                session_id: Some(id),
-                roster: session_roster_from(guard.as_ref()),
-            }
-        };
-        let _ = app_handle.emit("chat-status", &status);
-        return;
-    }
-
-    // `@speaker <id> [<thought>]` — the space-separated tail after the id is
-    // the director's reason, when the backend emits one. The rest of the line
-    // is taken whole rather than split on the first space only: a reason is a
-    // sentence, and re-joining it here would drop its own spacing. Empty tail
-    // (a bare id) is `None`, never `Some("")` — "no thought" and "a blank
-    // thought" are different states and the renderer distinguishes them.
-    if let Some(rest) = line.strip_prefix("@speaker ") {
-        let rest = rest.trim();
-        let (character_id, thought) = match rest.split_once(' ') {
-            Some((id, tail)) => {
-                let thought = tail.trim();
-                (id.trim().to_string(), if thought.is_empty() { None } else { Some(thought.to_string()) })
-            }
-            None => (rest.to_string(), None),
-        };
-        let event = SpeakerChangeEvent {
-            character_id: character_id.clone(),
-            thought,
-        };
-        *last_speaker_id = Some(character_id);
-        let _ = app_handle.emit("speaker-change", &event);
-        return;
-    }
-
-    if let Some(rest) = line.strip_prefix("@tools ") {
-        use dio_core::transcript::TranscriptStore;
-        let turn_id = rest.trim().to_string();
-        let config_guard = config.lock().unwrap();
-        if let Some(cfg) = config_guard.as_ref() {
-            if let Ok(repo) = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&cfg.store) {
-                if let Ok(turn) = repo.turn(&dio_core::transcript::TurnId::new(turn_id.clone())) {
-                    if !turn.tool_calls.is_empty() {
-                        let event = ToolCallEvent {
-                            turn_id: Some(turn_id),
-                            calls: turn.tool_calls.clone(),
-                        };
-                        let _ = app_handle.emit("tool-call", &event);
+            let _ = app_handle.emit("chat-status", &status);
+        }
+        ChatLineEffect::ToolCallsRequested(turn_id) => {
+            use dio_core::transcript::TranscriptStore;
+            let config_guard = config.lock().unwrap();
+            if let Some(cfg) = config_guard.as_ref() {
+                if let Ok(repo) =
+                    dio_store::sqlite::SqliteCharacterMemoryRepository::open(&cfg.store)
+                {
+                    if let Ok(turn) = repo.turn(&dio_core::transcript::TurnId::new(turn_id.clone()))
+                    {
+                        if !turn.tool_calls.is_empty() {
+                            let event = ToolCallEvent {
+                                turn_id: Some(turn_id),
+                                calls: turn.tool_calls.clone(),
+                            };
+                            let _ = app_handle.emit("tool-call", &event);
+                        }
                     }
                 }
             }
         }
-        return;
-    }
-
-    // `@bg-job {json}` — a background job reached a terminal state. The
-    // payload is the same redacted DTO the `get_recent_outcomes` command
-    // returns, so the frontend's types are shared by the event and the
-    // polling fallback rather than forked into two shapes.
-    //
-    // Parsed strictly and failure is silent: an unparseable line cannot be
-    // any of this backend's output, so guessing at it would only risk
-    // emitting a record that names a job that does not exist. The queue is
-    // durable — a dropped line costs a poll, not a lost outcome.
-    if let Some(rest) = line.strip_prefix("@bg-job ") {
-        if let Ok(event) = serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>(rest.trim()) {
+        ChatLineEffect::BgJob(event) => {
             let _ = app_handle.emit("bg-job-outcome", &event);
         }
-        return;
-    }
-
-    accumulated.push_str(line);
-    accumulated.push('\n');
-
-    if let Some(status) = parse_llm_status(line) {
-        let mut statuses = llm_statuses.lock().unwrap();
-        if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
-            *existing = status.clone();
-        } else {
-            statuses.push(status.clone());
+        ChatLineEffect::LlmStatus(status) => {
+            let mut statuses = llm_statuses.lock().unwrap();
+            if let Some(existing) = statuses.iter_mut().find(|s| s.name == status.name) {
+                *existing = status.clone();
+            } else {
+                statuses.push(status.clone());
+            }
+            drop(statuses);
+            let _ = app_handle.emit("llm-status", &status);
         }
-        drop(statuses);
-        let _ = app_handle.emit("llm-status", &status);
-    }
-
-    if let Some(world) = parse_world_state(accumulated) {
-        *world_state.lock().unwrap() = Some(world.clone());
-        let _ = app_handle.emit("world-state", &world);
-    }
-
-    if line.starts_with('[') && line.contains(']') {
-        // 一条回复写完再发：`chat.rs` 是**一次** writeln 写整段回复（正文内含
-        // \n），读线程却逐行读。只吃第一行的话，其余段全部丢失 ——
-        // 于是前端只显示「（动作）」那一句，正文一个字都不出来。
-        // 所以先冲掉上一条（它已经收齐），再把这一条存起来等后续行。
-        flush_pending_chat(app_handle, pending_chat);
-        let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
-        let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(d, id));
-        if let Some(output) = parse_chat_output_line(line, last_turn_id, last_speaker_id, &resolve_name)
-        {
-            *pending_chat = Some(output);
+        ChatLineEffect::WorldState(world) => {
+            *world_state.lock().unwrap() = Some(world.clone());
+            let _ = app_handle.emit("world-state", &world);
         }
-        return;
+        ChatLineEffect::RuntimeNote(text) => {
+            let _ = app_handle.emit("chat-note", &ChatNoteEvent { text });
+        }
     }
+}
 
-    // 走到这里说明这一行不是协议行、也不是台词行 —— 它是上一条回复的续行。
-    if let Some(pending) = pending_chat.as_mut() {
-        pending.text.push('\n');
-        pending.text.push_str(line);
+/// 喂一行给协议解析器，并把结果发出去。三个起进程的地方共用这一条路径。
+fn handle_protocol_line(
+    line: &str,
+    protocol: &mut ChatProtocol,
+    app_handle: &tauri::AppHandle,
+    llm_statuses: &Arc<Mutex<Vec<LLMStatus>>>,
+    world_state: &Arc<Mutex<Option<WorldState>>>,
+    config: &Arc<Mutex<Option<ChatConfig>>>,
+) {
+    let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
+    let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(d, id));
+    for effect in protocol.push_line(line, &resolve_name) {
+        emit_effect(effect, app_handle, llm_statuses, world_state, config);
+    }
+}
+
+/// 流结束时把攒着的最后一条回复发出去（如果有的话）。
+///
+/// 只处理 `Reply`：`finish()` 也只会产出它 —— 别的效果都必须来自某一行，
+/// 而流结束没有行。
+fn flush_pending_chat(protocol: &mut ChatProtocol, app_handle: &tauri::AppHandle) {
+    for effect in protocol.finish() {
+        if let ChatLineEffect::Reply(reply) = effect {
+            let _ = app_handle.emit("chat-output", &reply);
+        }
     }
 }
 
@@ -3626,18 +3767,12 @@ fn add_character_to_session(
             let world_state = state.world_state.clone();
             let config = state.config.clone();
             std::thread::spawn(move || {
-                let mut accumulated = String::new();
-                let mut last_turn_id: Option<String> = None;
-                let mut last_speaker_id: Option<String> = None;
-            let mut pending_chat: Option<ChatOutput> = None;
+                let mut protocol = ChatProtocol::new();
                 for line in reader.lines() {
                     if let Ok(line) = line {
                         handle_protocol_line(
                             &line,
-                            &mut accumulated,
-                            &mut last_turn_id,
-                            &mut last_speaker_id,
-                            &mut pending_chat,
+                            &mut protocol,
                             &app_handle,
                             &llm_statuses,
                             &world_state,
@@ -3646,7 +3781,7 @@ fn add_character_to_session(
                     }
                 }
                 // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
-                flush_pending_chat(&app_handle, &mut pending_chat);
+                flush_pending_chat(&mut protocol, &app_handle);
             });
         }
 
@@ -3863,18 +3998,12 @@ fn set_character_active(
             let world_state = state.world_state.clone();
             let config = state.config.clone();
             std::thread::spawn(move || {
-                let mut accumulated = String::new();
-                let mut last_turn_id: Option<String> = None;
-                let mut last_speaker_id: Option<String> = None;
-            let mut pending_chat: Option<ChatOutput> = None;
+                let mut protocol = ChatProtocol::new();
                 for line in reader.lines() {
                     if let Ok(line) = line {
                         handle_protocol_line(
                             &line,
-                            &mut accumulated,
-                            &mut last_turn_id,
-                            &mut last_speaker_id,
-                            &mut pending_chat,
+                            &mut protocol,
                             &app_handle,
                             &llm_statuses,
                             &world_state,
@@ -3883,7 +4012,7 @@ fn set_character_active(
                     }
                 }
                 // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
-                flush_pending_chat(&app_handle, &mut pending_chat);
+                flush_pending_chat(&mut protocol, &app_handle);
             });
         }
 
@@ -4630,7 +4759,235 @@ mod chat_output_line_tests {
             );
         }
     }
+}
 
+/// 攒行与冲刷的判定：过去三次返工（b04d988 → d9f74dd → c52ef7e）全在这段
+/// 逻辑上，而它当时不可测。现在它不接受 `AppHandle`，所以这些断言是可能的。
+#[cfg(test)]
+mod chat_protocol_tests {
+    use super::*;
+
+    /// 假角色卡：char_001 叫「苏晚」，char_002 叫「鬼差」。
+    fn card_name(id: &str) -> Option<String> {
+        match id {
+            "char_001" => Some("苏晚".to_string()),
+            "char_002" => Some("鬼差".to_string()),
+            _ => None,
+        }
+    }
+
+    fn feed(protocol: &mut ChatProtocol, lines: &[&str]) -> Vec<ChatLineEffect> {
+        let mut effects = Vec::new();
+        for line in lines {
+            effects.extend(protocol.push_line(line, &card_name));
+        }
+        effects
+    }
+
+    fn replies(effects: &[ChatLineEffect]) -> Vec<&ChatOutput> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                ChatLineEffect::Reply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 一条回复是多行：`chat.rs` 一次写整段，读线程逐行读。只吃第一行的
+    /// 后果是「只显示（动作）那一句」。
+    #[test]
+    fn a_reply_is_every_line_up_to_the_next_marker() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(
+            &mut protocol,
+            &[
+                "@turn T-1778",
+                "@speaker char_001",
+                "[苏晚] *海风卷着潮气扑进来，铁门吱呀一声晃了两下。*",
+                "（我提着灯快步走过去，把罩子压低，光落在你脸上）",
+                "",
+                "灯塔镇，镇口的值班小屋。",
+                "（伸手探你额上温度，指尖凉）能起来吗？",
+                "@turn T-1779",
+            ],
+        );
+
+        // 输出里恰好一条回复（@turn 只更新上下文），且它的正文是整段。
+        let flushed = replies(&effects);
+        assert_eq!(flushed.len(), 1, "one reply, not one per line");
+        assert_eq!(
+            flushed[0].text,
+            "*海风卷着潮气扑进来，铁门吱呀一声晃了两下。*\n\
+             （我提着灯快步走过去，把罩子压低，光落在你脸上）\n\
+             \n\
+             灯塔镇，镇口的值班小屋。\n\
+             （伸手探你额上温度，指尖凉）能起来吗？",
+            "多行、空行都按原样收着，渲染层再决定怎么显示"
+        );
+        assert_eq!(flushed[0].speaker_id.as_deref(), Some("char_001"));
+        assert_eq!(flushed[0].character_name.as_deref(), Some("苏晚"));
+        assert_eq!(
+            flushed[0].turn_id.as_deref(),
+            Some("T-1778"),
+            "回复属于 `@turn` 报出的那条 turn，不是下一个"
+        );
+    }
+
+    /// 冲刷必须在**标记本身**产生的效果之前 —— 顺序就是前端看到的顺序。
+    ///
+    /// 这是 `c52ef7e` 修的那个 bug 的不变量：@speaker / @tools / @bg-job
+    /// 每个分支都提前 return，冲刷一旦写在函数末尾就永远不可达。
+    #[test]
+    fn the_marker_that_ends_a_reply_flushes_it_first() {
+        let mut protocol = ChatProtocol::new();
+        feed(&mut protocol, &["@speaker char_001", "[苏晚] 能起来吗？"]);
+        let effects = feed(&mut protocol, &["@speaker char_002"]);
+
+        assert_eq!(effects.len(), 2, "冲刷 + 换人：{effects:?}");
+        assert!(
+            matches!(&effects[0], ChatLineEffect::Reply(reply) if reply.text == "能起来吗？"),
+            "第一条效果必须是那条回复本身，实际是 {:?}",
+            effects[0]
+        );
+        assert!(
+            matches!(&effects[1], ChatLineEffect::SpeakerChange(e) if e.character_id == "char_002"),
+            "第二条才是换人，实际是 {:?}",
+            effects[1]
+        );
+    }
+
+    /// 流结束：不冲，最后一条回复永远不会出现（`d9f74dd` 修的）。
+    #[test]
+    fn the_end_of_the_stream_flushes_what_is_still_pending() {
+        let mut protocol = ChatProtocol::new();
+        // 只喂到台词那一行为止：`@speaker` 自己会产出换人事件（那是它的职责），
+        // 但**回复**一条都不该出去。
+        let during = feed(&mut protocol, &["@speaker char_001", "[苏晚] 灯下没人。"]);
+        assert!(
+            replies(&during).is_empty(),
+            "还没收齐，一条回复都不该发：{during:?}"
+        );
+        let at_end = protocol.finish();
+        assert_eq!(replies(&at_end).len(), 1);
+        assert_eq!(replies(&at_end)[0].text, "灯下没人。");
+        assert!(protocol.finish().is_empty(), "冲过一次就没有了，别重复发");
+    }
+
+    /// 首条消息：没有上一条可冲，不能凭空产生回复事件，也不能吞掉它。
+    #[test]
+    fn the_first_message_produces_no_reply_until_it_is_complete() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(
+            &mut protocol,
+            &[
+                "session:    story_00000027  (new story)",
+                "@speaker char_001",
+                "[苏晚] 醒多久了？",
+            ],
+        );
+        assert!(replies(&effects).is_empty(), "首条回复还攒着：{effects:?}");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, ChatLineEffect::SessionStarted(id) if id == "story_00000027")),
+            "横幅行要报出会话 id：{effects:?}"
+        );
+        assert_eq!(replies(&protocol.finish())[0].text, "醒多久了？");
+    }
+
+    /// 连续两条台词：前一条在后一条到来时冲出去，各自成条。
+    #[test]
+    fn a_second_reply_flushes_the_first() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(
+            &mut protocol,
+            &[
+                "@turn T-1",
+                "@speaker char_001",
+                "[苏晚] 灯塔镇，镇口的值班小屋。",
+                "@turn T-2",
+                "@speaker char_001",
+                "[苏晚] 灯塔底下，靠北的廊子。",
+            ],
+        );
+        let flushed = replies(&effects);
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].turn_id.as_deref(), Some("T-1"));
+        assert_eq!(flushed[0].text, "灯塔镇，镇口的值班小屋。");
+        // 第二条仍攒着，等它自己的结尾。
+        let at_end = protocol.finish();
+        assert_eq!(replies(&at_end)[0].text, "灯塔底下，靠北的廊子。");
+        assert_eq!(replies(&at_end)[0].turn_id.as_deref(), Some("T-2"));
+    }
+
+    /// `@note …世界正在变化...` 是运行时行：它自己的效果，且**不能**被当成
+    /// 上一条回复的续行（老实现就是这么把它塞进角色正文的）。
+    #[test]
+    fn a_note_is_its_own_effect_and_not_a_continuation() {
+        let mut protocol = ChatProtocol::new();
+        feed(&mut protocol, &["@speaker char_001", "[苏晚] 能起来吗？"]);
+        let effects = feed(&mut protocol, &["@note …世界正在变化..."]);
+
+        assert_eq!(effects.len(), 2, "{effects:?}");
+        let flushed = replies(&effects);
+        assert_eq!(flushed.len(), 1);
+        assert!(
+            !flushed[0].text.contains("世界正在变化"),
+            "状态行不能进角色正文：{:?}",
+            flushed[0].text
+        );
+        assert!(
+            matches!(&effects[1], ChatLineEffect::RuntimeNote(text) if text == "…世界正在变化..."),
+            "第二条必须是那条运行时行本身，实际是 {:?}",
+            effects[1]
+        );
+    }
+
+    /// 空白的 `@note` 什么都不产生：一行没有内容的状态行没有可显示的东西，
+    /// 而发一个空事件会让前端渲染出一个空行。
+    #[test]
+    fn a_blank_note_produces_nothing() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(&mut protocol, &["@note ", "@note    "]);
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+
+    /// 无法解析的 `@bg-job` 丢掉了事，不 panic：读线程上 panic 会死掉整条
+    /// 流，而不是一行。既有测试覆盖了 JSON 的形状，这条盯的是解析器不炸。
+    #[test]
+    fn a_malformed_bg_job_line_is_dropped_not_fatal() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(&mut protocol, &["@bg-job not json", "@bg-job {"]);
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+
+    /// 认不出的 `@` 行既不是台词也不是续行 —— 不能挂到上一条回复尾巴上。
+    #[test]
+    fn an_unknown_at_line_never_becomes_a_continuation() {
+        let mut protocol = ChatProtocol::new();
+        feed(&mut protocol, &["@speaker char_001", "[苏晚] 能起来吗？"]);
+        let effects = feed(&mut protocol, &["@whatever something"]);
+        let flushed = replies(&effects);
+        assert_eq!(flushed.len(), 1, "上一条被冲出去了");
+        assert_eq!(
+            flushed[0].text, "能起来吗？",
+            "@whatever 不该被续进去：{:?}",
+            flushed[0].text
+        );
+    }
+
+    /// 没有待用 id 的台词照样成条，只是没有归属 —— `/as` 代演那条路径。
+    #[test]
+    fn a_reply_without_a_speaker_id_is_still_a_reply() {
+        let mut protocol = ChatProtocol::new();
+        feed(&mut protocol, &["[无名] （由你代演）他的伤我来。"]);
+        let at_end = protocol.finish();
+        let flushed = replies(&at_end);
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].speaker_id, None);
+        assert_eq!(flushed[0].character_name.as_deref(), Some("无名"));
+    }
 }
 
 #[cfg(test)]
