@@ -936,9 +936,34 @@ fn apply_v22(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
 }
 
 fn apply_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
-    if !table_exists(tx, "lore_replay_flags")? {
+    // `IF NOT EXISTS` alone is not enough: a database that predates v18 has the
+    // table with only (session, armed_at), so the create is skipped and the
+    // widened columns never appear. Rebuild when the shape is wrong.
+    //
+    // A pre-v18 flag row has no character, so it cannot be carried over — the
+    // row's whole purpose is "this character has a replay armed", and there is
+    // no character to attribute it to. Such rows are dropped rather than
+    // guessed at; an armed replay that is lost is a flag the user can set
+    // again, and inventing an owner would spend it on the wrong character.
+    let needs_rebuild = match table_exists(tx, "lore_replay_flags")? {
+        false => true,
+        true => {
+            let cols: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('lore_replay_flags') \
+                     WHERE name IN ('character', 'payload')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            cols != 2
+        }
+    };
+
+    if needs_rebuild {
         tx.execute_batch(
-            "CREATE TABLE lore_replay_flags (
+            "DROP TABLE IF EXISTS lore_replay_flags;
+             CREATE TABLE lore_replay_flags (
                  session    TEXT NOT NULL,
                  character  TEXT NOT NULL,
                  armed_at   INTEGER NOT NULL,
@@ -1164,7 +1189,29 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
             |row| row.get(0),
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-    Ok(col > 0)
+    if col == 0 {
+        return Ok(false);
+    }
+
+    // `lore_replay_flags` was created before v18 with only (session, armed_at);
+    // v18 widened it to (session, character, armed_at, payload). Checking only
+    // that the *table* exists let a pre-v18 database pass as up to date: the
+    // version was already 25, so the migration short-circuited, the table kept
+    // its two columns, and every turn printed
+    //   no such column: character in DELETE FROM lore_replay_flags
+    // while world replay silently stopped working.
+    //
+    // Ask the column, not the table — the same reason `turns.superseded_by` is
+    // asked about above.
+    let lore_cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('lore_replay_flags') \
+             WHERE name IN ('character', 'payload')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(lore_cols == 2)
 }
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<bool, StoreError> {
