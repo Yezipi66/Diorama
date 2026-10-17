@@ -21,6 +21,11 @@
   --accent-foreground: hsl(240 5.9% 10%);
   --destructive: hsl(0 72.22% 50.59%);
   --destructive-foreground: hsl(0 0% 98%);
+  /* 「听不到的」两种颜色：动作/环境描写 与 内心想法。
+   * 渲染只分两类（说出来的话、听不到的），后两类共用同一种小字样式，
+   * 只有颜色不同 —— 所以它们是两个语义色，不是两条样式规则。 */
+  --unheard-action: hsl(168 40% 32%);
+  --unheard-thought: hsl(232 38% 42%);
   --border: hsl(240 5.9% 90%);
   --input: hsl(240 5.9% 90%);
   --ring: hsl(240 5% 64.9%);
@@ -44,6 +49,11 @@
   --accent-foreground: hsl(0 0% 98%);
   --destructive: hsl(0 72% 58%);
   --destructive-foreground: hsl(0 0% 9%);
+  /* 暗色下的两个「听不到的」色：对 --background(#09090b) 分别是 8.88:1 与
+   * 8.46:1，与 --muted-foreground(7.76:1) 同级 —— 比正文（19:1）明显轻，
+   * 但仍然可读。 */
+  --unheard-action: hsl(168 26% 62%);
+  --unheard-thought: hsl(232 32% 72%);
   --border: hsl(240 3.7% 15.9%);
   --input: hsl(240 3.7% 15.9%);
   --ring: hsl(240 4.9% 83.9%);
@@ -66,6 +76,8 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-unheard-action: var(--unheard-action);
+  --color-unheard-thought: var(--unheard-thought);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

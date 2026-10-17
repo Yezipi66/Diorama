@@ -88,4 +88,67 @@ describe("NarrativeMessage", () => {
     );
     expect(container.querySelector(".border-l-2.border-primary")).toBeTruthy();
   });
+
+  /**
+   * #6 第 4 条：星号环境描写必须去标记、换样式 —— 用户看到的裸 `*` 不是
+   * 诚实，是没解析。
+   */
+  it("整行星号渲染成动作色的小字，且星号不出现在 DOM 里", () => {
+    const { container } = render(
+      <NarrativeMessage
+        text={"*海风卷着潮气扑进来，铁门吱呀一声晃了两下。*"}
+        characterName="苏晚"
+        speakerId="char_00000001"
+      />,
+    );
+    const line = screen.getByText("海风卷着潮气扑进来，铁门吱呀一声晃了两下。");
+    expect(line.className).toContain("text-unheard-action");
+    expect(screen.queryByText(/\*/)).toBeNull();
+    expect(container.textContent).not.toContain("*");
+  });
+
+  it("括号内容用另一种颜色，与动作同一种小字样式", () => {
+    const { container } = render(
+      <NarrativeMessage
+        text={"*海风从门缝挤进来*\n（我把提灯放低了些）"}
+        characterName="苏晚"
+        speakerId="char_00000001"
+      />,
+    );
+    const action = screen.getByText("海风从门缝挤进来");
+    const thought = screen.getByText("我把提灯放低了些");
+    expect(action.className).toContain("text-unheard-action");
+    expect(thought.className).toContain("text-unheard-thought");
+    // 同一种小字样式：除了颜色，两行的 class 完全一致。
+    expect(action.className.replace("text-unheard-action", "")).toBe(
+      thought.className.replace("text-unheard-thought", ""),
+    );
+    expect(container.textContent).not.toContain("*");
+  });
+
+  it("动作与旁白不随视角隐藏（旁人看得见），内心想法才隐藏", () => {
+    render(
+      <NarrativeMessage
+        text={"*她侧耳听了听*\n（后院传来剑刃破空声）"}
+        characterName="剑修"
+        speakerId="char_001"
+        perspectiveCharacterId="char_002"
+      />,
+    );
+    expect(screen.getByText("她侧耳听了听")).toBeTruthy();
+    expect(screen.queryByText("后院传来剑刃破空声")).toBeNull();
+  });
+
+  it("showHeader 为 false 时不渲染名牌（合并同一角色的连续发言用）", () => {
+    render(
+      <NarrativeMessage
+        text="第二句。"
+        characterName="剑修"
+        speakerId="char_001"
+        showHeader={false}
+      />,
+    );
+    expect(screen.queryByText("剑修")).toBeNull();
+    expect(screen.getByText("第二句。")).toBeTruthy();
+  });
 });

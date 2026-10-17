@@ -1,13 +1,18 @@
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
-import { parseInnerThought } from "../narrative/parseInnerThought";
+import { parseNarrative, type Segment } from "../narrative/parseNarrative";
 import { rosterName } from "../utils/roster";
 
 /**
- * 叙事流里的一条消息。按 demo 的四种登记渲染：
+ * 叙事流里的一条消息。按 #6 的裁决渲染：
  *
- * - 用户输入：sans + 左侧 accent 条，不解析括号
- * - 角色台词：衬线正文 + 名牌（名字 + 位置），括号内容渲染为内心想法
- * - 内心想法：只属于说话人；切到别的角色视角时整段不渲染（不是变暗）
+ * - **说出来的话**：正常正文（衬线、15.5px）
+ * - **听不到的**：同一种小字样式，**只用颜色区分** —— 动作/环境描写一色
+ *   （`--unheard-action`）、内心想法一色（`--unheard-thought`）
+ * - 用户输入：sans + 左侧 accent 条，不解析括号与星号（用户自己写的标记
+ *   就是标记）
+ *
+ * 内心想法只属于说话人：切到别的角色视角时整段不渲染（不是变暗）。动作和
+ * 环境描写是旁人看得见的，不随视角隐藏。
  *
  * 机器信息（工具 JSON、检索归因、队列、心跳）一律不在这里出现。
  */
@@ -28,7 +33,19 @@ export interface NarrativeMessageProps {
   dimmed?: boolean;
   /** 当前是否轮到这个人说话（下划线标记）。 */
   speaking?: boolean;
+  /** 名牌是否显示。合并同一角色的连续发言时，只有第一个容器显示。 */
+  showHeader?: boolean;
 }
+
+/** 「听不到的」那一种小字样式：两种颜色共用它，只有颜色不同。 */
+const UNHEARD_CLASS =
+  "border-l-2 border-border pl-2.5 my-1 font-serif text-[13.5px] italic leading-relaxed";
+
+/** 段落颜色：动作/环境描写与内心想法各一色。 */
+const UNHEARD_COLOR: Record<"action" | "thought", string> = {
+  action: "text-unheard-action",
+  thought: "text-unheard-thought",
+};
 
 export function NarrativeMessage({
   text,
@@ -39,6 +56,7 @@ export function NarrativeMessage({
   speakerId,
   dimmed = false,
   speaking = false,
+  showHeader = true,
 }: NarrativeMessageProps) {
   // 用户发言的判据是「没有 speaker id」，不是「没有名字」。
   // 角色卡查不到时 characterName 为 null 但 speakerId 有值 —— 那条仍是
@@ -58,49 +76,48 @@ export function NarrativeMessage({
 
   // 名字缺失时显示「未知角色」，绝不把 char_xxx 这种 id 当名字给用户看。
   const displayName = characterName ? rosterName(characterName) : "未知角色";
-  const segments = parseInnerThought(text);
+  const segments: Segment[] = parseNarrative(text);
 
   // 内心想法只属于说话人。切到别的角色视角时，整段不渲染。
   const isOmniscient = perspectiveCharacterId == null;
   const isSelf = perspectiveCharacterId === speakerId;
   const showThoughts = isOmniscient || isSelf;
 
-  const visible = segments.filter((s) => s.kind === "spoken" || showThoughts);
+  const visible = segments.filter((s) => s.kind !== "thought" || showThoughts);
 
   return (
-    <div className={`mb-4 ${dimmed ? "opacity-30" : ""}`}>
-      <div className="flex items-baseline gap-2 mb-1">
-        <Avatar className="h-5 w-5 shrink-0">
-          {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
-          <AvatarFallback className="text-[10px]">{displayName[0]}</AvatarFallback>
-        </Avatar>
-        <span
-          className={`text-xs font-semibold relative ${
-            speaking
-              ? "after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-px after:bg-primary"
-              : ""
-          }`}
-        >
-          {displayName}
-        </span>
-        {position ? (
-          <span className="text-[10px] text-muted-foreground">{position}</span>
-        ) : null}
-      </div>
+    <div className={`${dimmed ? "opacity-30" : ""} ${showHeader ? "mb-4" : ""}`}>
+      {showHeader ? (
+        <div className="flex items-baseline gap-2 mb-1">
+          <Avatar className="h-5 w-5 shrink-0">
+            {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
+            <AvatarFallback className="text-[10px]">{displayName[0]}</AvatarFallback>
+          </Avatar>
+          <span
+            className={`text-xs font-semibold relative ${
+              speaking
+                ? "after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-px after:bg-primary"
+                : ""
+            }`}
+          >
+            {displayName}
+          </span>
+          {position ? (
+            <span className="text-[10px] text-muted-foreground">{position}</span>
+          ) : null}
+        </div>
+      ) : null}
 
       {visible.map((segment, i) =>
-        segment.kind === "thought" ? (
-          <p
-            key={i}
-            className="border-l-2 border-border pl-2.5 my-1 font-serif text-[13.5px] italic leading-relaxed text-muted-foreground"
-          >
-            {segment.text}
-          </p>
-        ) : (
+        segment.kind === "spoken" ? (
           <p
             key={i}
             className="font-serif text-[15.5px] leading-[1.85] whitespace-pre-wrap break-words"
           >
+            {segment.text}
+          </p>
+        ) : (
+          <p key={i} className={`${UNHEARD_CLASS} ${UNHEARD_COLOR[segment.kind]}`}>
             {segment.text}
           </p>
         ),
