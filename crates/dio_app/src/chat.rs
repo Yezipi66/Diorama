@@ -1351,6 +1351,21 @@ fn latest_user_turn_id(
         .map(|turn| turn.id.as_str().to_string())
 }
 
+/// 这个角色现在能不能说话（可交流）。
+///
+/// **全仓只有这一处判定。** 导演旋转名册的构建与同步、`still_able`（本回合还能
+/// 说话的人）都走它 —— 之前有两套写法（`kernel.health(id)` 与
+/// `kernel.binding(id).health`），那让「能说话的名单」在两条路径上可能不一致
+/// （Hark #10 第 2 条）。
+///
+/// 内核里查不到这个角色时按「能说话」处理（`map_or(true, …)`）：这是既有的
+/// 保守选择 —— 查不到不等于不能说话，把它当成不能说话会静默让一个角色消失。
+fn can_speak(kernel: &SessionKernel, id: &CharacterId) -> bool {
+    kernel
+        .health(id)
+        .map_or(true, dio_core::session::position::is_communicative)
+}
+
 /// Multi-character conversation loop.
 ///
 /// Runs a conversation where multiple characters share the same session.
@@ -1586,11 +1601,7 @@ where
     let mut director = MultiCharDirector::new(
         characters
             .iter()
-            .filter(|(id, _, _, _)| {
-                kernel.binding(id).ok().map_or(true, |b| {
-                    dio_core::session::position::is_communicative(b.health)
-                })
-            })
+            .filter(|(id, _, _, _)| can_speak(&kernel, id))
             .map(|(id, _, _, _)| id.clone())
             .collect(),
     )
@@ -2694,12 +2705,7 @@ where
             //  逐字重复。规则给确定性；提示词将来可以再加自然度。
             let still_able: Vec<(CharacterId, String)> = known
                 .iter()
-                .filter(|(id, _)| {
-                    !spoken_this_turn.contains(id)
-                        && kernel.health(id).map_or(true, |health| {
-                            dio_core::session::position::is_communicative(health)
-                        })
-                })
+                .filter(|(id, _)| !spoken_this_turn.contains(id) && can_speak(&kernel, id))
                 .cloned()
                 .collect();
             if still_able.is_empty() {

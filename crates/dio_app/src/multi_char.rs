@@ -353,6 +353,14 @@ impl MultiCharDirector {
     /// No mention / ceiling / decay judgement here — those belong to
     /// [`Self::decide_responder_from`]. An empty pool yields `None` (nothing to
     /// pick, the turn is over), never a panic on the modulo.
+    ///
+    /// # 关于顺序（Hark #10 第 1 条）
+    ///
+    /// `round_robin_index` 是**全局**旋转指针，而 `pool` 每轮都会缩短（说过话的
+    /// 人被拿掉），所以 `index % pool.len()` 的落点不是「上一位的下一个」—— 池子
+    /// 变短时它会跳人。这里**只保证不重复**，不保证名单顺序；要「下一个」得改成
+    /// 「按上一位说话者在名册里的位置往后找」，那是另一件事（会改既有旋转语义）。
+    /// 说清楚，比让它看起来像轮转更诚实。
     fn select_from(&self, pool: &[CharacterId]) -> Option<CharacterId> {
         if pool.is_empty() {
             return None;
