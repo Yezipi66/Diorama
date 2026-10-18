@@ -2721,11 +2721,15 @@ where
                 //  Single-char: auto-select the only character, no director needed.
                 Some(characters[0].0.clone())
             } else if !current_mentions.is_empty() {
-                // @-mention always takes precedence (hard bypass, no decay) —
-                // 但仍然受「本回合还能说话的人」约束：点名一个昏迷/离场的人
-                // 不该让那个人开口（这条与 Hark #9 阻塞 1 是同一类口子），
-                // 点名落空时就按正常选人来。
-                director.decide_responder_from(&current_mentions, &known, &able_ids, &mut rng)
+                // @-mention always takes precedence (hard bypass, no decay).
+                //
+                //  它**故意**不受健康/场景过滤约束（既有契约，测试
+                //  `mention_bypasses_health_filter` / `mention_bypasses_scene_filter`
+                //  盯着它）：点名是用户的显式指令，不是调度意见。所以这里走
+                //  `decide_responder`（池子 = 全名册）而不是带集合的那个方法 ——
+                //  一次说完不需要额外约束它：mention 只在回合第一次迭代生效，
+                //  那时还没人说过话。
+                director.decide_responder(&current_mentions, &known, &mut rng)
             } else if (!force_next_selection && !director.should_continue(&mut rng))
                 || !director.within_hard_cap()
             {

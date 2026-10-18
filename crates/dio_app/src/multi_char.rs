@@ -309,19 +309,20 @@ impl MultiCharDirector {
         rng: &mut impl rand::Rng,
     ) -> Option<CharacterId> {
         // @mention always takes precedence, but only when it names someone we
-        // can identify **and who is in the pool** — an explicit mention is the
-        // user's instruction, not a scheduling opinion, but it cannot make a
-        // passed-out character speak. A mention of someone who cannot speak now
-        // falls through to the normal selection below, exactly as an
-        // unresolvable name does.
+        // can identify. An unresolvable name is not a character, so the round
+        // below handles the turn exactly as it would without the @.
         //
-        //  (A mention is only honoured on the first iteration of a user turn,
-        //  where nobody has spoken yet — so it can never resurrect a character
-        //  who already had their turn; the pool check covers the health half.)
+        //  It deliberately bypasses `pool` **and the health/scene filters**: an
+        //  explicit mention is the user's instruction, not a scheduling opinion.
+        //  That is an existing, tested contract — `mention_bypasses_health_filter`,
+        //  `mention_bypasses_scene_filter` and
+        //  `director::tests::both_schedulers_agree_on_every_mention` pin it — so
+        //  this function must not quietly restrict it. It is also only honoured
+        //  on the first iteration of a user turn, where nobody has spoken yet,
+        //  so it can never resurrect a character who already had their turn.
         if let Some(id) = mentions
             .first()
             .and_then(|m| crate::director::resolve_mention(m, known))
-            .filter(|id| pool.contains(id))
         {
             return Some(id);
         }
