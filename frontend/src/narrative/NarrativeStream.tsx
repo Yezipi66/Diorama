@@ -96,15 +96,15 @@ export function NarrativeStream({
             <p className="text-xs text-muted-foreground italic py-2">加载叙事…</p>
           ) : null}
 
-          {!stream.loading && stream.grouped.length === 0 ? (
+          {!stream.loading && stream.sections.length === 0 ? (
             <p className="text-xs text-muted-foreground italic py-2">暂无消息</p>
           ) : null}
 
-          {stream.grouped.map((g) => (
+          {stream.sections.map((section) => (
             <TurnGroup
-              key={g.groupId}
-              sceneAtStart={g.sceneAtStart}
-              messages={g.messages}
+              key={section.key}
+              sceneAtStart={section.sceneAtStart}
+              runs={section.runs}
               perspectiveCharacterId={perspective.selected}
               visibilityMap={visibility.map}
               activeSpeakerId={stream.typingCharacterId}

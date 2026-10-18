@@ -1,21 +1,23 @@
-import type { Message } from "../types/Message";
 import { NarrativeMessage } from "./NarrativeMessage";
-import { mergeSpeakerRuns } from "./mergeSpeakerRuns";
+import type { SpeakerRun } from "./mergeSpeakerRuns";
 
 /**
- * 一组按因果聚合的叙事。demo 的结构：cue rail（左侧 2px 竖条）+ 消息序列。
+ * 一段叙事：cue rail（左侧 2px 竖条）+ 场景行 + 若干发言容器。
  *
- * 组头只显示场景路径。章节和轮次不显示 —— 后端没有数据，
+ * 场景行只显示场景路径。章节和轮次不显示 —— 后端没有数据，
  * 写了就是假的。
  *
- * 组内按**说话人**再并一层容器：同一个角色的连续发言（哪怕分属两条 turn）
- * 合成一个容器，名牌只出现一次。见 `mergeSpeakerRuns`。
+ * `runs` 是**已经按说话人并好**的容器（见 `mergeSpeakerRuns` /
+ * `buildStreamSections`）。容器可以跨数据库里的 turn 分组（同一角色连着说了
+ * 两条 turn），所以这里接的是 runs 而不是消息列表：名牌只在容器的第一段发言
+ * 上画一次。
  */
 
 export interface TurnGroupProps {
   /** 场景路径，形如「酒馆 › 大厅」；空字符串则不显示组头。 */
   sceneAtStart: string;
-  messages: Message[];
+  /** 发言容器，按顺序。 */
+  runs: SpeakerRun[];
   /** 视角选中的角色 id。 */
   perspectiveCharacterId?: string | null;
   /** 可见性：turn_id → (character_id → verdict)。 */
@@ -30,7 +32,7 @@ export interface TurnGroupProps {
 
 export function TurnGroup({
   sceneAtStart,
-  messages,
+  runs,
   perspectiveCharacterId,
   visibilityMap,
   activeSpeakerId,
@@ -47,7 +49,7 @@ export function TurnGroup({
       ) : null}
 
       <div>
-        {mergeSpeakerRuns(messages).map((run) => (
+        {runs.map((run) => (
           <div key={run.key}>
             {run.messages.map((m, index) => {
               const speakerId = m.character_id ?? null;

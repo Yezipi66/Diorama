@@ -45,3 +45,55 @@ export function mergeSpeakerRuns(messages: Message[]): SpeakerRun[] {
 
   return runs;
 }
+
+/** 一段叙事：左侧竖条（cue rail）+ 可选的场景行 + 若干发言容器。 */
+export interface StreamSection {
+  key: string;
+  /** 场景路径；空字符串则不显示组头。 */
+  sceneAtStart: string;
+  runs: SpeakerRun[];
+}
+
+/**
+ * 把按 turn 分好的节合成渲染节：一个角色的连续发言**跨节**也只画一个名牌。
+ *
+ * 为什么需要跨节合并：实时流里的分组数据可能是一份**中途快照** —— 开局时查
+ * 一次 `group_turns`，若那时第一条回复已经落库，那份快照里有它、没有后面的，
+ * 于是同一段连续发言被切成「有名分的节」和「未分组尾节」两截，界面上就出现
+ * 两个名牌（owner 实测到过：鬼差连着三条回复，窗口里出现两个「鬼差」头）。
+ * 分组是**组织**信息，不该决定「谁在连续说话」—— 那件事只看说话人。
+ *
+ * 唯一不合并的情况：下一节带**场景行**。场景变了就是真的断开了，把它的发言
+ * 搬进上一节会让场景行不知该挂在哪里。
+ */
+export function buildStreamSections(
+  groups: { groupId: string; sceneAtStart: string; messages: Message[] }[],
+): StreamSection[] {
+  const sections: StreamSection[] = [];
+
+  for (const group of groups) {
+    let runs = mergeSpeakerRuns(group.messages);
+
+    const previous = sections[sections.length - 1];
+    const carried = previous?.runs[previous.runs.length - 1];
+    const head = runs[0];
+    if (
+      carried &&
+      head &&
+      group.sceneAtStart.trim() === "" &&
+      head.speakerId !== null &&
+      head.speakerId === carried.speakerId
+    ) {
+      carried.messages.push(...head.messages);
+      runs = runs.slice(1);
+    }
+
+    sections.push({
+      key: group.groupId,
+      sceneAtStart: group.sceneAtStart,
+      runs,
+    });
+  }
+
+  return sections;
+}

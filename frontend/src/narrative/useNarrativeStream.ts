@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSessionHistory, groupTurns, sendMessage } from "../api";
+import { buildStreamSections } from "./mergeSpeakerRuns";
 import type { Message } from "../types/Message";
 
 /**
@@ -203,6 +204,13 @@ export function useNarrativeStream(
     return result;
   }, [groups, messages]);
 
+  // 渲染节：一个角色的连续发言**跨节**也只画一个名牌。
+  //
+  // 分组（`grouped`）是组织信息：实时流里它可能是一份中途快照（开局时查一次，
+  // 那时第一条回复已经落库），于是同一段连续发言被切成「有名分的节」和「未分组
+  // 尾节」—— 界面上就是两个名牌。谁在连续说话只看说话人，见 `buildStreamSections`。
+  const sections = useMemo(() => buildStreamSections(grouped), [grouped]);
+
   // 思考点要显示名字，但 speaker-change 只给 id。
   // 名字来自真实名册（get_chat_status 的 roster）—— 不是消息回溯：
   // 开局第一个发言者还没说过话，回溯不到，思考点会整个不显示。
@@ -214,6 +222,7 @@ export function useNarrativeStream(
   return {
     messages,
     grouped,
+    sections,
     loading,
     error,
     typingCharacterId,
