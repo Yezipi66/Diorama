@@ -2667,9 +2667,28 @@ where
         // following loop iteration must get one fresh selection opportunity;
         // normal probabilistic decay still controls all other turns.
         let mut force_next_selection = false;
+        //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
+        let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
         loop {
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
+
+            //  本回合还没说过话的人。一个不剩就结束这个回合，把话筒还给用户 ——
+            //  否则会在空候选上问导演（`NoCandidates`），或者让 round-robin 拿到
+            //  空名册（除零）。
+            //
+            //  为什么这条规则由运行时兜底而不是只写进提示词：导演看到的是**会话
+            //  累计**发言次数（`replies`），它没有「本回合」这个视角，因此没有依据
+            //  知道自己刚刚点过谁 —— owner 实测到鬼差连答三条、内容几乎逐字重复。
+            //  规则给确定性；提示词将来可以再加自然度。
+            let speaking_known: Vec<(CharacterId, String)> = known
+                .iter()
+                .filter(|(id, _)| !spoken_this_turn.contains(id))
+                .cloned()
+                .collect();
+            if speaking_known.is_empty() {
+                break;
+            }
 
             // Decide who responds: @-mention → director_llm → round-robin
             //
@@ -2703,9 +2722,11 @@ where
                 let candidates: Vec<_> = characters
                     .iter()
                     .filter(|(id, _, _, _)| {
-                        kernel.binding(id).ok().map_or(true, |b| {
-                            dio_core::session::position::is_communicative(b.health)
-                        })
+                        // 一次说完：本回合说过话的人不进候选。
+                        !spoken_this_turn.contains(id)
+                            && kernel.binding(id).ok().map_or(true, |b| {
+                                dio_core::session::position::is_communicative(b.health)
+                            })
                     })
                     .map(|(id, card, _, _)| {
                         let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
@@ -2733,7 +2754,20 @@ where
                 let base_delay = settings.director_retry_base_delay;
                 let mut last_err_msg = String::new();
                 for attempt in 0..max_retries {
-                    match llm.decide(&candidates, &recent_turns, said) {
+                    //  一次说完（owner 裁决）的兜底：导演只能点本回合还没说过话的
+                    //  人。真实的导演实现在解析响应时已经拿候选校验过
+                    //  （`InvalidResponse`），这一层让别的实现 —— 测试替身、将来
+                    //  换的模型 —— 也绕不过这条规则。
+                    let decision = llm.decide(&candidates, &recent_turns, said).and_then(|id| {
+                        if speaking_known.iter().any(|(sid, _)| sid == &id) {
+                            Ok(id)
+                        } else {
+                            Err(crate::director_llm::DirectorError::InvalidResponse(
+                                format!("{} has already spoken in this turn", id.as_str()),
+                            ))
+                        }
+                    });
+                    match decision {
                         Ok(id) => {
                             director_result = Some(id);
                             // Success after retry — notify user recovery
@@ -2787,6 +2821,19 @@ where
                             .collect::<Vec<_>>()
                             .join(", ")
                     ));
+                    //  一次说完：本回合已经说过话的人被排除在候选之外。这条比
+                    //  `replies=` 更重要 —— 它说明的是**本回合**，而 `replies` 是
+                    //  会话累计（导演看不出“刚刚是谁说的”）。
+                    if !spoken_this_turn.is_empty() {
+                        body.push_str(&format!(
+                            "spoken this turn (excluded): {}\n",
+                            spoken_this_turn
+                                .iter()
+                                .map(|id| id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
                     body.push_str("recent turns:\n");
                     for turn in &recent_turns {
                         body.push_str(&format!("  {turn}\n"));
@@ -2813,13 +2860,14 @@ where
                         max_retries, last_err_msg
                     )
                     .map_err(io_failed)?;
-                    // Decay was already checked; just pick the next character.
-                    let idx = director.round_robin_index() % known.len();
-                    known.get(idx).map(|(id, _)| id.clone())
+                    // Decay was already checked; just pick the next character who
+                    // has not spoken in this turn yet.
+                    let idx = director.round_robin_index() % speaking_known.len();
+                    speaking_known.get(idx).map(|(id, _)| id.clone())
                 }
             } else {
                 // No director LLM — use rule-based round-robin (includes decay)
-                director.decide_responder(&[], &known, &mut rng)
+                director.decide_responder(&[], &speaking_known, &mut rng)
             };
 
             //  BUG-1 fix: distinguish "decay stopped the loop" (a normal,
@@ -3916,6 +3964,10 @@ where
             let character_turn_id = repo
                 .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            //  一次说完（owner 裁决）：这句话已经落库，这个角色在本回合里说完了 ——
+            //  之后不再进候选。放在落库之后而不是选中之后：模型没产出台词的那条
+            //  路径不算“说过话”，不该因此把这个人从本回合里划掉。
+            spoken_this_turn.push(target_character.clone());
             // The prompt line (`> `) was written without a trailing newline by
             // PipedLines::next_line; close it so `@turn` stands alone on its
             // own line. The Tauri stdout parser matches lines with
