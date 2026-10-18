@@ -2666,6 +2666,11 @@ where
         // A `timing=now` action cancels only the current character. The
         // following loop iteration must get one fresh selection opportunity;
         // normal probabilistic decay still controls all other turns.
+        //
+        //  与「一次说完」的关系：它只绕过**衰减**，不绕过本回合的发言记录 ——
+        //  被它触发的新一轮选人仍然只在「本回合还能说话的人」里挑。所以
+        //  `timing=now` 的效果会落地，但接话的一定是还没说过话的人；如果全场
+        //  都已经说过，这一回合就到此为止（不会把话塞回刚被打断的那个人）。
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
@@ -2673,22 +2678,34 @@ where
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
 
-            //  本回合还没说过话的人。一个不剩就结束这个回合，把话筒还给用户 ——
-            //  否则会在空候选上问导演（`NoCandidates`），或者让 round-robin 拿到
-            //  空名册（除零）。
+            //  本回合还能说话的人 = **可交流 ∩ 本回合还没说过话**。
             //
-            //  为什么这条规则由运行时兜底而不是只写进提示词：导演看到的是**会话
-            //  累计**发言次数（`replies`），它没有「本回合」这个视角，因此没有依据
-            //  知道自己刚刚点过谁 —— owner 实测到鬼差连答三条、内容几乎逐字重复。
-            //  规则给确定性；提示词将来可以再加自然度。
-            let speaking_known: Vec<(CharacterId, String)> = known
+            //  一个集合，三处共用：回合收尾判定、导演候选、降级/规则选人。
+            //  各算各的会让过滤在某条路径上悄悄失效 —— Hark #9 的两条阻塞就是
+            //  这个形状：降级分支从全名册里挑，恰好挑中昏迷的人；规则路径压根
+            //  没用这份名单（`decide_responder` 的 `known` 只用于解析 @ 点名）。
+            //
+            //  一个不剩就结束这个回合，把话筒还给用户 —— 否则会在空候选上问导演
+            //  （`NoCandidates` + 白等几秒退避），或者让 round-robin 拿到空名册。
+            //
+            //  为什么「一次说完」由运行时兜底而不是只写进提示词：导演看到的是
+            //  **会话累计**发言次数（`replies`），它没有「本回合」这个视角，因此
+            //  没有依据知道自己刚刚点过谁 —— owner 实测到鬼差连答三条、内容几乎
+            //  逐字重复。规则给确定性；提示词将来可以再加自然度。
+            let still_able: Vec<(CharacterId, String)> = known
                 .iter()
-                .filter(|(id, _)| !spoken_this_turn.contains(id))
+                .filter(|(id, _)| {
+                    !spoken_this_turn.contains(id)
+                        && kernel.health(id).map_or(true, |health| {
+                            dio_core::session::position::is_communicative(health)
+                        })
+                })
                 .cloned()
                 .collect();
-            if speaking_known.is_empty() {
+            if still_able.is_empty() {
                 break;
             }
+            let able_ids: Vec<CharacterId> = still_able.iter().map(|(id, _)| id.clone()).collect();
 
             // Decide who responds: @-mention → director_llm → round-robin
             //
@@ -2704,8 +2721,11 @@ where
                 //  Single-char: auto-select the only character, no director needed.
                 Some(characters[0].0.clone())
             } else if !current_mentions.is_empty() {
-                // @-mention always takes precedence (hard bypass, no decay)
-                director.decide_responder(&current_mentions, &known, &mut rng)
+                // @-mention always takes precedence (hard bypass, no decay) —
+                // 但仍然受「本回合还能说话的人」约束：点名一个昏迷/离场的人
+                // 不该让那个人开口（这条与 Hark #9 阻塞 1 是同一类口子），
+                // 点名落空时就按正常选人来。
+                director.decide_responder_from(&current_mentions, &known, &able_ids, &mut rng)
             } else if (!force_next_selection && !director.should_continue(&mut rng))
                 || !director.within_hard_cap()
             {
@@ -2721,13 +2741,9 @@ where
                 // Decay allows another response → ask the director LLM
                 let candidates: Vec<_> = characters
                     .iter()
-                    .filter(|(id, _, _, _)| {
-                        // 一次说完：本回合说过话的人不进候选。
-                        !spoken_this_turn.contains(id)
-                            && kernel.binding(id).ok().map_or(true, |b| {
-                                dio_core::session::position::is_communicative(b.health)
-                            })
-                    })
+                    // 候选 = 「本回合还能说话的人」（可交流 ∩ 未说过），从同一个
+                    // 集合派生 —— 不在这里另算一遍过滤条件。
+                    .filter(|(id, _, _, _)| able_ids.contains(id))
                     .map(|(id, card, _, _)| {
                         let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
                         //  debt-2 phase 5: the director gets the raw reply
@@ -2754,12 +2770,12 @@ where
                 let base_delay = settings.director_retry_base_delay;
                 let mut last_err_msg = String::new();
                 for attempt in 0..max_retries {
-                    //  一次说完（owner 裁决）的兜底：导演只能点本回合还没说过话的
-                    //  人。真实的导演实现在解析响应时已经拿候选校验过
+                    //  一次说完 + 健康过滤的兜底：导演只能点「本回合还能说话的人」。
+                    //  真实的导演实现在解析响应时已经拿候选校验过
                     //  （`InvalidResponse`），这一层让别的实现 —— 测试替身、将来
                     //  换的模型 —— 也绕不过这条规则。
                     let decision = llm.decide(&candidates, &recent_turns, said).and_then(|id| {
-                        if speaking_known.iter().any(|(sid, _)| sid == &id) {
+                        if able_ids.contains(&id) {
                             Ok(id)
                         } else {
                             Err(crate::director_llm::DirectorError::InvalidResponse(
@@ -2860,14 +2876,18 @@ where
                         max_retries, last_err_msg
                     )
                     .map_err(io_failed)?;
-                    // Decay was already checked; just pick the next character who
-                    // has not spoken in this turn yet.
-                    let idx = director.round_robin_index() % speaking_known.len();
-                    speaking_known.get(idx).map(|(id, _)| id.clone())
+                    // Decay was already checked; pick from 「本回合还能说话的人」——
+                    // 昏迷/离场的人不在里面（Hark #9 阻塞 1：老代码从全名册里挑，
+                    // 恰好能挑中昏迷的人）。
+                    let idx = director.round_robin_index() % able_ids.len();
+                    able_ids.get(idx).cloned()
                 }
             } else {
-                // No director LLM — use rule-based round-robin (includes decay)
-                director.decide_responder(&[], &speaking_known, &mut rng)
+                // No director LLM — rule-based round-robin (includes decay), and
+                // it picks from the same set. `decide_responder` cannot do that:
+                // its roster argument only resolves `@` mentions, the selection
+                // reads the director's own table (Hark #9 阻塞 2).
+                director.decide_responder_from(&current_mentions, &known, &able_ids, &mut rng)
             };
 
             //  BUG-1 fix: distinguish "decay stopped the loop" (a normal,

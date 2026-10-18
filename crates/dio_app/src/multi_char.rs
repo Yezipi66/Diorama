@@ -280,18 +280,48 @@ impl MultiCharDirector {
     /// 3. Decay probability → with probability `f(n)`, allow another
     ///    character response; otherwise force user input
     /// 4. Round-robin → pick the next character after the last speaker
+    ///
+    /// The strategy picks from `self.characters` (the whole roster). A caller
+    /// that must restrict *who may speak this turn* — 一次说完 excludes whoever
+    /// already spoke, the health filter excludes whoever is unconscious — uses
+    /// [`Self::decide_responder_from`] instead: the restriction lives in the
+    /// caller's state (kernel health, this turn's replies), not in here.
     pub fn decide_responder(
         &self,
         mentions: &[crate::director::Mention],
         known: &[(CharacterId, String)],
         rng: &mut impl rand::Rng,
     ) -> Option<CharacterId> {
+        self.decide_responder_from(mentions, known, &self.characters, rng)
+    }
+
+    /// The same decision order as [`Self::decide_responder`], but the strategy
+    /// picks from `pool` instead of the whole roster.
+    ///
+    /// `known` is only ever used to *resolve an `@` mention* — passing a roster
+    /// in here does not restrict anything, because the selection below reads
+    /// `self.characters`. That is exactly why this method takes the pool.
+    pub fn decide_responder_from(
+        &self,
+        mentions: &[crate::director::Mention],
+        known: &[(CharacterId, String)],
+        pool: &[CharacterId],
+        rng: &mut impl rand::Rng,
+    ) -> Option<CharacterId> {
         // @mention always takes precedence, but only when it names someone we
-        // can identify. An unresolvable name is not a character, so the round
-        // below handles the turn exactly as it would without the @.
+        // can identify **and who is in the pool** — an explicit mention is the
+        // user's instruction, not a scheduling opinion, but it cannot make a
+        // passed-out character speak. A mention of someone who cannot speak now
+        // falls through to the normal selection below, exactly as an
+        // unresolvable name does.
+        //
+        //  (A mention is only honoured on the first iteration of a user turn,
+        //  where nobody has spoken yet — so it can never resurrect a character
+        //  who already had their turn; the pool check covers the health half.)
         if let Some(id) = mentions
             .first()
             .and_then(|m| crate::director::resolve_mention(m, known))
+            .filter(|id| pool.contains(id))
         {
             return Some(id);
         }
@@ -314,22 +344,32 @@ impl MultiCharDirector {
             }
         }
 
-        // Strategy-based selection
+        self.select_from(pool)
+    }
+
+    /// Pick from `pool` by the configured strategy, in pool order.
+    ///
+    /// No mention / ceiling / decay judgement here — those belong to
+    /// [`Self::decide_responder_from`]. An empty pool yields `None` (nothing to
+    /// pick, the turn is over), never a panic on the modulo.
+    fn select_from(&self, pool: &[CharacterId]) -> Option<CharacterId> {
+        if pool.is_empty() {
+            return None;
+        }
         match self.reply_strategy {
             ReplyStrategy::Natural => {
                 // Round-robin: pick the next character using round_robin_index
-                let idx = self.round_robin_index % self.characters.len();
-                self.characters.get(idx).cloned()
+                let idx = self.round_robin_index % pool.len();
+                pool.get(idx).cloned()
             }
             ReplyStrategy::List => {
                 // Strict list order: always pick the first character, advance index
-                let idx = self.round_robin_index % self.characters.len();
-                self.characters.get(idx).cloned()
+                let idx = self.round_robin_index % pool.len();
+                pool.get(idx).cloned()
             }
             ReplyStrategy::Auto => {
                 // Pick the character with the fewest replies
-                self.characters
-                    .iter()
+                pool.iter()
                     .min_by_key(|c| self.speech_counts.get(*c).copied().unwrap_or(0))
                     .cloned()
             }
