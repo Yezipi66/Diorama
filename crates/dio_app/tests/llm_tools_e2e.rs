@@ -347,6 +347,11 @@ type CandidateSnapshot = (String, dio_core::session::position::HealthStatus, u32
 #[derive(Default)]
 struct CapturingDirector {
     candidates: std::sync::Arc<std::sync::Mutex<Vec<Vec<CandidateSnapshot>>>>,
+    /// 每一次决策时用户说的是哪一句。
+    ///
+    /// 记它是因为「第几次提问」不能用来定位「哪个用户回合的提问」：一个回合里
+    /// 可能问好几次（回合内每个角色各一次），次数取决于衰减。按输入找才稳定。
+    inputs: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl dio_app::director_llm::DirectorLlm for CapturingDirector {
@@ -359,8 +364,12 @@ impl dio_app::director_llm::DirectorLlm for CapturingDirector {
             u32,
         )],
         _recent_turns: &[String],
-        _user_input: &str,
+        user_input: &str,
     ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
+        self.inputs
+            .lock()
+            .unwrap()
+            .push(user_input.trim().to_string());
         self.candidates.lock().unwrap().push(
             candidates
                 .iter()
@@ -399,6 +408,7 @@ fn director_candidates_refresh_health_but_keep_the_reply_tally() {
     ]);
     let director = CapturingDirector::default();
     let snapshots = director.candidates.clone();
+    let inputs = director.inputs.clone();
     say_with_director(
         &f,
         &["--session", "e2e_current_health"],
@@ -408,18 +418,27 @@ fn director_candidates_refresh_health_but_keep_the_reply_tally() {
     );
 
     let snapshots = snapshots.lock().unwrap();
-    assert!(
-        snapshots.len() >= 2,
-        "director was called again: {snapshots:?}"
+    let inputs = inputs.lock().unwrap();
+    assert_eq!(
+        inputs.len(),
+        snapshots.len(),
+        "每一次决策都要有一份候选快照：{inputs:?} vs {snapshots:?}"
     );
     assert!(snapshots[0]
         .iter()
         .any(|(_, health, _)| *health == dio_core::session::position::HealthStatus::Normal));
-    let (_, health, replies) = &snapshots[1][0];
+    // 按**用户说了哪一句**定位，不按「第几次提问」：一个用户回合里会问几次取决于
+    // 衰减，也取决于「一次说完」那条规则（回合内每个角色各一次）。位置会漂，
+    // 输入不会。
+    let second_turn = inputs
+        .iter()
+        .position(|line| line == "再看")
+        .expect("the second user line was asked about");
+    let (_, health, replies) = &snapshots[second_turn][0];
     assert_eq!(
         *health,
         dio_core::session::position::HealthStatus::Injured,
-        "second decision must use kernel health, not the stale roster tuple: {snapshots:?}"
+        "a decision after the injury must use kernel health, not the stale roster tuple: {snapshots:?}"
     );
     // The tally is re-read from the kernel on every decision, so it can only
     // have gone up. It is a count of replies, not a cached depth bucket: it
