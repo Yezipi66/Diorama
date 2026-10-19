@@ -396,13 +396,20 @@ impl BgJobRunner {
         // their own handles to the same file.
         let probe_path = queue_path.clone();
 
-        // The write lane needs a **name** beside every identity it shows the
-        // model, and the cards are the only place a name lives. The library
-        // itself is moved into the state lane below, so the cast is read out
-        // here — once — and the write lane carries the value.
-        let write_names: dio_core::placeholder::CastNames = cards
-            .as_ref()
-            .map_or_else(dio_core::placeholder::CastNames::empty, |c| c.cast_names());
+        // The write lane needs the **cards** — not a cast built from them.
+        //
+        // The cast itself is built per job, because it depends on the job's
+        // own session: the roster is that world's `character_states` and the
+        // player is that job's persona. A cast frozen at spawn time would
+        // be a cast for a session nobody knows yet, and the earlier shape —
+        // the whole card directory — was a cast for every session at once,
+        // which is the "the system prompt carries a map of the library" the
+        // owner ruled out.
+        //
+        // The library is cloned because the state lane takes the original
+        // by value; the cards are the only place a name lives, and the
+        // write lane needs names for the two lanes it is allowed to name.
+        let write_cards = cards.clone();
 
         // State lane: strict temporal order — an "injure" must never be
         // applied after a later "heal". Faster poll (soft-real-time).
@@ -507,7 +514,7 @@ impl BgJobRunner {
                     let write_repo = repo;
                     let write_tx = result_tx;
                     let write_stop = stop.clone();
-                    let write_names = write_names.clone();
+                    let write_cards = write_cards.clone();
                     handles.push(std::thread::spawn(move || {
                         while !write_stop.load(std::sync::atomic::Ordering::Relaxed) {
                             // RoleWorld is polled on this same lane and by
@@ -537,8 +544,12 @@ impl BgJobRunner {
                             if idle {
                                 match queue.fetch_next_of(JobKind::WriteLlm, false) {
                                     Ok(Some(job)) => {
-                                        let outcome =
-                                            handle_write(&job, &write_repo, &w, &write_names);
+                                        let outcome = handle_write(
+                                            &job,
+                                            &write_repo,
+                                            &w,
+                                            write_cards.as_ref(),
+                                        );
                                         finish(&mut queue, &job, outcome, &write_tx);
                                     }
                                     Ok(None) => std::thread::sleep(poll_interval),
@@ -775,13 +786,14 @@ fn card_from_payload(value: Option<&serde_json::Value>) -> Result<Option<Charact
 
 /// Process one WriteLlm job: run the extraction pass for one character.
 ///
-/// `names` is the cast, because the prompt that teaches the reference form
-/// has to write a **name** beside every identity it shows.
+/// `cards` is the card directory, and it is read **per job** rather than
+/// once at spawn time: the cast this job may name depends on the job's own
+/// session, and a session is not known until the job arrives.
 fn handle_write<X: WriteModel>(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     writer: &X,
-    names: &dio_core::placeholder::CastNames,
+    cards: Option<&crate::cards::CardLibrary>,
 ) -> Handled {
     let session = match job.payload.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s,
@@ -798,6 +810,17 @@ fn handle_write<X: WriteModel>(
         Ok(c) => c,
         Err(why) => return Err(trouble_no_retry(job, &format!("bad card: {why}"))),
     };
+    // The player, on the player's own lane. A job submitted before the
+    // payload carried it simply has no player lane — and the reference for
+    // the player's own id says so rather than inventing a name.
+    let user: Option<CharacterId> = match job.payload.get("user_id").and_then(|v| v.as_str()) {
+        Some(u) => match CharacterId::try_new(u) {
+            Ok(id) => Some(id),
+            Err(e) => return Err(trouble_no_retry(job, &format!("bad user_id: {e}"))),
+        },
+        None => None,
+    };
+
     // A fresh clone per attempt: the r2d2 pool is shared, so this is cheap
     // and safe alongside the main thread's repo.
     let mut repo = repo.clone();
@@ -814,11 +837,32 @@ fn handle_write<X: WriteModel>(
         CharacterId,
         dio_core::session::position::CharacterPosition,
     > = std::collections::HashMap::new();
+    // The **roster** comes out of the same read: the ids in this world's
+    // `character_states` are the people in this world, and the player is
+    // not among them (the player has no health, position or interior in
+    // the world — they are the narrator's voice).
+    let mut roster: Vec<CharacterId> = Vec::new();
     if let Ok(rows) = repo.all_character_states(&session) {
         for (id, _health, pos) in rows {
-            positions.insert(id, pos);
+            positions.insert(id.clone(), pos);
+            roster.push(id);
         }
     }
+
+    // The cast this job may name, on the two lanes: this world's roster and
+    // the player. The card the job carries is the fresher truth about the
+    // character it writes for, so it wins over the card on disk.
+    let names = match cards {
+        None => dio_core::placeholder::CastNames::empty(),
+        Some(library) => {
+            let known: Vec<(CharacterId, String)> = card
+                .as_ref()
+                .map(|c| (c.character_id.clone(), c.core.name.clone()))
+                .into_iter()
+                .collect();
+            library.world_names_with(&roster, user.as_ref().unwrap_or(&character), &known)
+        }
+    };
 
     // feat/llm-tools Phase 7: pre-load this scope's unconsumed chat marks.
     let pending = repo
@@ -853,7 +897,7 @@ fn handle_write<X: WriteModel>(
             writer,
             obs,
             card.as_ref(),
-            names,
+            &names,
             &positions,
             &marks,
             dump_chat_path.as_deref(),
@@ -886,7 +930,7 @@ fn handle_write<X: WriteModel>(
             writer,
             &mut (),
             card.as_ref(),
-            names,
+            &names,
             &positions,
             &marks,
             None,

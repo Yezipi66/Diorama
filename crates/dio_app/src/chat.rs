@@ -1551,12 +1551,31 @@ where
         }
     }
 
-    // The cast as a value, for the reference form. A reference is written
-    // `{{id:名字}}`, so every identity the model is shown needs a **name**,
-    // and the card directory is the only place a name lives. The library
-    // itself — not the roster — because the user's own persona is a card
-    // like any other and is not in the roster of characters on stage.
-    let reference_names = library.cast_names();
+    //  The cast the model may name, and nobody else.
+    //
+    //  Two lanes, and the second one is not optional:
+    //
+    //  * the **roster** — the ids in this world's `character_states`, which
+    //    the bind loop above has just written. That table is the world's
+    //    own record of who is in it.
+    //  * the **player** — `args.user`, the persona the human side speaks
+    //    as. The player is not in `character_states`, and must not be put
+    //    there: that table records health, position, interior and mood, and
+    //    the player has none of those. The player is the narrator's voice,
+    //    heard by everybody.
+    //
+    //  The card directory is **not** the cast. It holds every character
+    //  anybody ever wrote down, and a system prompt carrying a map of the
+    //  whole library tells the model about people who are not in this
+    //  world. That was the bug this replaces.
+    let roster: Vec<CharacterId> = repo
+        .all_character_states(&resolved.session)
+        .map(|rows| rows.into_iter().map(|(id, _, _)| id).collect())
+        .unwrap_or_else(|e| {
+            eprintln!("⚠ 无法读取本世界的角色名册（退回到在场名单）: {e}");
+            Vec::new()
+        });
+    let reference_names = library.world_names(&roster, &args.user);
 
     //  debt-2 phase 5: restore each character's own directed relationships.
     //
@@ -4281,6 +4300,18 @@ where
                             let payload = serde_json::json!({
                                 "session_id": resolved.session.as_str(),
                                 "character_id": character.as_str(),
+                                //  The player's persona id. The write lane
+                                //  needs it because the extraction prompt
+                                //  shows a **name** beside every identity it
+                                //  may name, and the player is on their own
+                                //  lane: the persona is not in
+                                //  `character_states` (the player has no
+                                //  health, position or interior in the
+                                //  world) but the player is in every
+                                //  conversation. A job submitted before
+                                //  this field existed simply has no player
+                                //  lane, and the reference says so.
+                                "user_id": args.user.as_str(),
                                 "db_path": store::resolve(args.store.as_deref()).ok(),
                                 "card": card.clone(),
                                 "dump_path": args.dump.clone(),

@@ -736,3 +736,122 @@ fn a_card_written_with_no_name_is_refused_before_it_burns_a_number() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// The cast this world may name
+// ---------------------------------------------------------------------------
+
+/// Four cards on disk: three cast members and one persona.
+fn a_library_of_four() -> (tempfile::TempDir, CardLibrary) {
+    let dir = dir_with(&[
+        ("su_wan.json", &card_json("char_00000002", "苏晚")),
+        ("lu_chi.json", &card_json("char_00000003", "陆迟")),
+        ("shen_yuan.json", &card_json("char_00000004", "沈远")),
+        ("traveller.json", &card_json("user_00000001", "旅人")),
+    ]);
+    let library = CardLibrary::load_dir(dir.path()).expect("valid cards");
+    (dir, library)
+}
+
+#[test]
+fn the_cast_holds_this_worlds_roster_and_the_player_and_nobody_else() {
+    // The bug this replaces: the cast was the whole card directory, so a
+    // system prompt carried a map of every character anybody ever wrote
+    // down. The rule is that the model only knows the people in this world
+    // — and the player, who is in every conversation without being in
+    // `character_states`.
+    let (_dir, library) = a_library_of_four();
+
+    // One character is in this world. The other two are on disk and are not
+    // in it.
+    let roster = vec![CharacterId::new("char_00000002")];
+    let user = CharacterId::new("user_00000001");
+
+    let names = library.world_names(&roster, &user);
+
+    assert_eq!(
+        names.get(&CharacterId::new("char_00000002")),
+        Some("苏晚"),
+        "the roster member is in the cast"
+    );
+    assert_eq!(
+        names.get(&CharacterId::new("user_00000001")),
+        Some("旅人"),
+        "the player is in the cast"
+    );
+    assert_eq!(
+        names.get(&CharacterId::new("char_00000003")),
+        None,
+        "a character who is not in this world is not in the cast"
+    );
+    assert_eq!(
+        names.get(&CharacterId::new("char_00000004")),
+        None,
+        "a character who is not in this world is not in the cast"
+    );
+    assert_eq!(names.len(), 2, "two lanes, two people");
+}
+
+#[test]
+fn the_cast_is_not_the_card_directory() {
+    // The same fact, stated as a count: the library holds four cards and
+    // the cast holds two of them.
+    let (_dir, library) = a_library_of_four();
+    assert_eq!(library.len(), 4);
+
+    let names = library.world_names(
+        &[CharacterId::new("char_00000002")],
+        &CharacterId::new("user_00000001"),
+    );
+    assert_eq!(names.len(), 2);
+}
+
+#[test]
+fn the_player_is_in_the_cast_even_though_the_player_has_no_state() {
+    // The player is not in `character_states` — the player has no health,
+    // position, interior or mood in the world; they are the narrator's
+    // voice. And the player is in every conversation, so the prompt has to
+    // be able to name them.
+    let (_dir, library) = a_library_of_four();
+
+    // A roster of nobody at all: the world has no characters in it.
+    let names = library.world_names(&[], &CharacterId::new("user_00000001"));
+    assert_eq!(names.get(&CharacterId::new("user_00000001")), Some("旅人"));
+    assert_eq!(names.len(), 1);
+}
+
+#[test]
+fn a_cast_member_whose_card_is_gone_has_no_name_rather_than_a_wrong_one() {
+    // The card was torn up. The character is still in this world, so the
+    // model may still refer to them — and the reference says they have no
+    // name, which is the only thing that is true.
+    let dir = dir_with(&[("traveller.json", &card_json("user_00000001", "旅人"))]);
+    let library = CardLibrary::load_dir(dir.path()).expect("valid card");
+
+    let names = library.world_names(
+        &[CharacterId::new("char_00000002")],
+        &CharacterId::new("user_00000001"),
+    );
+    assert_eq!(names.get(&CharacterId::new("char_00000002")), None);
+    assert_eq!(names.get(&CharacterId::new("user_00000001")), Some("旅人"));
+}
+
+#[test]
+fn a_name_the_caller_already_holds_wins_over_the_card_on_disk() {
+    // The background write job carries the card of the character it writes
+    // for. That card is the fresher truth about the name — the file on
+    // disk may have been torn up, or renamed, since the job was made.
+    let (_dir, library) = a_library_of_four();
+
+    let names = library.world_names_with(
+        &[CharacterId::new("char_00000002")],
+        &CharacterId::new("user_00000001"),
+        &[(
+            CharacterId::new("char_00000002"),
+            "苏晚（新名字）".to_owned(),
+        )],
+    );
+    assert_eq!(
+        names.get(&CharacterId::new("char_00000002")),
+        Some("苏晚（新名字）")
+    );
+}

@@ -400,6 +400,83 @@ impl CardLibrary {
         )
     }
 
+    /// The cast **this world may name**, and nobody else.
+    ///
+    /// # Why the card directory is not the cast
+    ///
+    /// The card directory holds every character anybody ever wrote down. The
+    /// model in this world may only name the people who are *in* it, and the
+    /// owner's rule is explicit: the system prompt must not carry a map of
+    /// the whole library, and a candidate set is "the people in this world
+    /// who this speaker could perceive this turn" — not the world, and
+    /// certainly not the library.
+    ///
+    /// So this is built from **two lanes**, and the two are different
+    /// questions:
+    ///
+    /// | lane | whose id | whose name |
+    /// |---|---|---|
+    /// | the roster | the ids in this world's `character_states` | each one's own card |
+    /// | the player | `user` — the persona the human side speaks as | the persona's own card |
+    ///
+    /// The player is **not** in `character_states`, and that is right: that
+    /// table records a character's state in the world — health, position,
+    /// interior, mood — and the player has none of those. The player is the
+    /// narrator's voice, heard by everyone, and inventing a state row for
+    /// them would be making one up.
+    ///
+    /// # What an id with no card costs
+    ///
+    /// A roster member whose card is gone has no name, and the reference
+    /// form says so rather than inventing one. The name is a display layer:
+    /// it is replaceable the moment the card comes back.
+    pub fn world_names(
+        &self,
+        roster: &[CharacterId],
+        user: &CharacterId,
+    ) -> dio_core::placeholder::CastNames {
+        self.world_names_with(roster, user, &[])
+    }
+
+    /// The same cast, plus names the caller already holds.
+    ///
+    /// `known` is for a caller that travels with a card of its own — the
+    /// background write job carries the card of the character it writes
+    /// for, and that card is the truth about that name even if the file on
+    /// disk has since been torn up. A name in `known` **wins** over the
+    /// card directory, because it is the fresher of the two.
+    pub fn world_names_with(
+        &self,
+        roster: &[CharacterId],
+        user: &CharacterId,
+        known: &[(CharacterId, String)],
+    ) -> dio_core::placeholder::CastNames {
+        let mut entries: Vec<(CharacterId, String)> = Vec::new();
+        for id in roster {
+            // A name the caller already holds wins: it is the card as it was
+            // when the job was made, and the file on disk may be gone.
+            if let Some((_, name)) = known.iter().find(|(known_id, _)| known_id == id) {
+                entries.push((id.clone(), name.clone()));
+                continue;
+            }
+            // A roster member with no card on file contributes no name. It is
+            // still *in* the world, so it is still somebody the model may
+            // refer to — and the reference will say it has no name.
+            if let Some(loaded) = self.get(id) {
+                entries.push((id.clone(), loaded.card.core.name.clone()));
+            }
+        }
+        // The player's own card, on the player's own lane. `is_user` is what
+        // makes this the player and not a cast member: the two share one
+        // counter and one card format, and only the namespace tells them
+        // apart.
+        if user.is_user() {
+            if let Some(loaded) = self.get(user) {
+                entries.push((user.clone(), loaded.card.core.name.clone()));
+            }
+        }
+        dio_core::placeholder::CastNames::of(entries)
+    }
 }
 
 /// Render a library as one line per card: id, name, and file name.
