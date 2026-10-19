@@ -1331,9 +1331,16 @@ fn stop_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result
 
 #[tauri::command]
 fn get_settings() -> Result<AppSettings, String> {
-    let keys = load_keys();
-    let env_vars = read_env_conf();
+    Ok(settings_from(load_keys(), read_env_conf()))
+}
 
+/// 把「盘上的密钥」+「env.conf 的键值对」拼成前端看到的设置。
+///
+/// 从 `get_settings` 里抽出来，是为了让"密钥不出明文"这条红线**能在干净机器上
+/// 被验证**（Hark #14 第 1 条）：测试可以在 tempdir 里造一份带假密钥的
+/// `keys.toml`，走同一条函数，断言出去的值只能是掩码 —— 而不是靠这台机器恰好
+/// 配过密钥。
+fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings {
     let get_env = |name: &str| -> String {
         env_vars
             .iter()
@@ -1364,7 +1371,7 @@ fn get_settings() -> Result<AppSettings, String> {
     let director_set = keys.director.as_deref().is_some_and(|k| !k.is_empty());
     let state_set = keys.state.as_deref().is_some_and(|k| !k.is_empty());
 
-    Ok(AppSettings {
+    AppSettings {
         chat_api_key: masked_key(keys.chat.as_deref()),
         write_api_key: masked_key(keys.write.as_deref()),
         director_api_key: masked_key(keys.director.as_deref()),
@@ -1425,7 +1432,7 @@ fn get_settings() -> Result<AppSettings, String> {
             }
         },
         world_name: get_env("DIORAMA_WORLD_NAME"),
-    })
+    }
 }
 
 #[tauri::command]
@@ -6097,10 +6104,67 @@ mod settings_secret_tests {
         );
     }
 
+    /// 在 tempdir 里造一份 `keys.toml`，四个角色都填上假密钥。
+    ///
+    /// Hark #14 第 1 条：原来那条测试读的是**这台机器**的真实 `keys.toml`，换到
+    /// 没配过密钥的机器上，循环里只剩"空串"可验 —— 等于什么都没验。这里把盘上的
+    /// 输入造出来，断言才是真的红线。
+    fn fake_keys_file(dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("keys.toml");
+        let keys = KeysToml {
+            chat: Some("sk-chat-真实的假密钥-0001".to_string()),
+            write: Some("sk-write-真实的假密钥-0002".to_string()),
+            director: Some("sk-director-真实的假密钥-0003".to_string()),
+            state: Some("sk-state-真实的假密钥-0004".to_string()),
+        };
+        save_keys_to(&path, &keys).expect("写入临时 keys.toml");
+        path
+    }
+
     #[test]
-    fn the_real_settings_command_never_returns_a_clear_key() {
-        // 真值测试（只读）：直接调用 `get_settings` 读这台机器真实的 `keys.toml`，
-        // 而不是只看纯函数。四个字段只允许两种取值：空串，或掩码。
+    fn a_configured_store_never_hands_the_ui_a_clear_key() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = fake_keys_file(dir.path());
+
+        // 先确认盘上真的是明文密钥 —— 否则下面的断言可能在验空气。
+        let on_disk = std::fs::read_to_string(&path).expect("读回 keys.toml");
+        assert!(on_disk.contains("sk-chat-真实的假密钥-0001"), "盘上应当是明文");
+
+        let settings = settings_from(load_keys_from(&path), Vec::new());
+        for (label, value, is_set) in [
+            ("chat", &settings.chat_api_key, settings.chat_key_set),
+            ("write", &settings.write_api_key, settings.write_key_set),
+            ("director", &settings.director_api_key, settings.director_key_set),
+            ("state", &settings.state_api_key, settings.state_key_set),
+        ] {
+            assert_eq!(value, MASKED_KEY, "{label} 配好了就必须回掩码");
+            assert!(is_set, "{label} 的 *_key_set 必须为真");
+            assert!(
+                !value.contains("sk-") && !value.contains("000"),
+                "{label} 的字段里不能有真值的任何片段"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unconfigured_store_hands_back_empty_strings_not_the_mask() {
+        // 干净机器：文件不存在时四个字段是空串（而不是掩码），
+        // 否则界面会把"没配"显示成"配了"。
+        let dir = tempfile::tempdir().expect("temp dir");
+        let missing = dir.path().join("nope.toml");
+        let settings = settings_from(load_keys_from(&missing), Vec::new());
+        assert_eq!(settings.chat_api_key, "");
+        assert!(!settings.chat_key_set);
+        assert_ne!(settings.chat_api_key, MASKED_KEY);
+    }
+
+
+    /// 附加冒烟：走这台机器**真实**的 `get_settings`（只读）。
+    ///
+    /// 它不当作证据 —— 干净机器上四个字段都空，循环里什么都验不到（Hark #14 第 1 条）。
+    /// 留着是因为它顺带证明"接线接对了"：真实入口确实会调到这条规则。
+    #[test]
+    fn smoke_the_real_get_settings_still_only_masks() {
         let settings = get_settings().expect("读设置不该失败");
         for (label, value, is_set) in [
             ("chat", &settings.chat_api_key, settings.chat_key_set),
@@ -6110,13 +6174,9 @@ mod settings_secret_tests {
         ] {
             assert!(
                 value.is_empty() || value == MASKED_KEY,
-                "{label} 的密钥字段只允许是空串或掩码，实际回传了别的东西"
+                "{label} 的密钥字段只允许是空串或掩码"
             );
-            assert_eq!(
-                is_set,
-                !value.is_empty(),
-                "{label} 的 *_key_set 必须与字段是否掩码一致"
-            );
+            assert_eq!(is_set, !value.is_empty(), "{label} 的 *_key_set 必须一致");
         }
     }
 
