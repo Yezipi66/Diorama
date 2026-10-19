@@ -231,7 +231,7 @@ pub struct Settlement {
 #[tauri::command]
 async fn get_story_ruler(state: tauri::State<'_, AppState>) -> Result<StoryRuler, String> {
     let session = session_for(&state)?;
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let session_id = dio_core::session::SessionId::new(session);
 
     // The one computed field. It is an error rather than a `None` because
@@ -303,7 +303,7 @@ async fn group_turns(
         Some(s) => s,
         None => session_for(&state)?,
     };
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let session_id = dio_core::session::SessionId::new(session);
     repo.turn_groups(&session_id, limit)
         .map(|groups| groups.into_iter().map(TurnGroupDto::from).collect())
@@ -326,7 +326,7 @@ async fn get_speaker_stats(
         Some(s) => s,
         None => session_for(&state)?,
     };
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let session_id = dio_core::session::SessionId::new(session);
     repo.speaker_stats(&session_id, limit)
         .map_err(|e| format!("Failed to tally speakers: {e}"))
@@ -1865,7 +1865,7 @@ fn handle_protocol_line(
     config: &Arc<Mutex<Option<ChatConfig>>>,
 ) {
     let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
-    let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(d, id));
+    let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(std::path::Path::new(d), id));
     for effect in protocol.push_line(line, &resolve_name) {
         emit_effect(effect, app_handle, llm_statuses, world_state, config);
     }
@@ -2269,7 +2269,7 @@ fn current_scene_path(
 #[tauri::command]
 async fn get_scene_tree(state: tauri::State<'_, AppState>) -> Result<SceneTree, String> {
     let session = session_for(&state)?;
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let session_id = dio_core::session::SessionId::new(session.clone());
 
     let placements = repo
@@ -2412,6 +2412,48 @@ fn store_for(state: &AppState) -> Result<dio_store::SqliteCharacterMemoryReposit
         .map_err(|e| format!("Failed to open store: {}", e))
 }
 
+/// Where a **read-only** command opens its store, and where it looks for cards.
+///
+/// ⭐ 所有者裁决（#11）：「未开局时也能 `list_sessions` / `get_session_history` /
+/// `group_turns`」。一条旧对话必须能在**还没开任何一局**的时候读到 —— 否则"会话
+/// 浏览"这一页在刚启动时打不开，只能先随便开一局再看历史。
+///
+/// 规则有两条，顺序不能反：
+///
+/// 1. **有活跃会话就用它的库**。用户正在读的是这一局，回退到默认库会读错库
+///    （`--store /tmp/x.db` 跑起来的时候尤其明显）。
+/// 2. **没有活跃会话才回退默认**：`~/.diorama/memory.db` + `~/.diorama/cards`，
+///    与 `get_startup_info` 报的、`store::resolve(None)` 算的是同一套路径 ——
+///    这里不编造第三套默认值。
+///
+/// 写入路径**故意**不跟着回退（它们仍旧要 `store_for`，仍旧要求活跃会话）：读旧
+/// 对话是"看"，落点是默认库；写是"改"，没有活跃会话时该写哪儿没有正确答案。
+fn read_store_for(
+    state: &AppState,
+) -> Result<(dio_store::SqliteCharacterMemoryRepository, PathBuf), String> {
+    let (store, cards_dir) = {
+        let config_guard = state.config.lock().unwrap();
+        read_paths(config_guard.as_ref())?
+    };
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+    Ok((repo, cards_dir))
+}
+
+/// `read_store_for` 里**只有判断**的那一半：读旧对话落在哪个库、哪套卡。
+///
+/// 抽出来是为了能被测试盯住 —— 这是所有者裁决过的一条规则（见 `read_store_for`
+/// 的文档），而它错起来是"读错了库"这种安静的错误。
+fn read_paths(config: Option<&ChatConfig>) -> Result<(PathBuf, PathBuf), String> {
+    match config {
+        Some(cfg) => Ok((PathBuf::from(&cfg.store), PathBuf::from(&cfg.cards_dir))),
+        None => Ok((
+            dio_app::store::resolve(None).map_err(|e| e.to_string())?,
+            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".diorama/cards"),
+        )),
+    }
+}
+
 /// The session id of the running chat, or an error.
 fn session_for(state: &AppState) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
@@ -2477,7 +2519,7 @@ fn session_roster(cards_dir: &str, character_ids: &[String]) -> Vec<RosterEntry>
     character_ids
         .iter()
         .filter_map(|id| {
-            character_name(cards_dir, id).map(|name| RosterEntry {
+            character_name(std::path::Path::new(cards_dir), id).map(|name| RosterEntry {
                 character_id: id.clone(),
                 name,
             })
@@ -2528,7 +2570,7 @@ fn get_divergence_counts(
     use dio_core::divergence::DivergenceStore;
 
     let session = session_for(&state)?;
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let session_id = dio_core::session::SessionId::new(session);
     let rows = repo
         .load_divergence_counts(&session_id)
@@ -2555,7 +2597,7 @@ fn get_last_tool_calls(
 ) -> Result<Vec<dio_core::transcript::ToolCallMeta>, String> {
     use dio_core::transcript::TranscriptStore;
 
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let id = dio_core::transcript::TurnId::new(turn_id);
     let turn = repo
         .turn(&id)
@@ -2910,7 +2952,7 @@ fn get_card_history(
     state: tauri::State<'_, AppState>,
     character_id: String,
 ) -> Result<Vec<CardVersionView>, String> {
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
     let history = dio_app::card_apply::history(&repo, &character)
         .map_err(|e| format!("Failed to read card history: {}", e))?;
@@ -2949,7 +2991,7 @@ fn compare_card_versions(
     from: u64,
     to: u64,
 ) -> Result<Vec<CardFieldChange>, String> {
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
     let comparison = dio_app::card_apply::compare(&repo, &character, from, to)
         .map_err(|e| format!("Failed to compare versions: {}", e))?;
@@ -3129,7 +3171,8 @@ fn export_character_char(
     let repo = store_for(&state)?;
     let cards_dir = cards_dir_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
-    let name = character_name(&cards_dir, &character_id).unwrap_or_else(|| character_id.clone());
+    let name = character_name(std::path::Path::new(&cards_dir), &character_id)
+        .unwrap_or_else(|| character_id.clone());
     let summary = dio_app::char_exchange::export_char(&cards_dir, &repo, &character, &out_path)
         .map_err(|e| format!("导出失败: {}", e))?;
     Ok(CharExchangeResult {
@@ -3262,8 +3305,8 @@ fn get_startup_info() -> Result<StartupInfo, String> {
 /// A missing card is not an error here: the caller is reporting on a character
 /// that exists in the store, and a card file that has not been written yet is a
 /// state this command already tolerates elsewhere.
-fn character_name(cards_dir: &str, character_id: &str) -> Option<String> {
-    let path = PathBuf::from(cards_dir).join(format!("{}.json", character_id));
+fn character_name(cards_dir: &std::path::Path, character_id: &str) -> Option<String> {
+    let path = cards_dir.join(format!("{}.json", character_id));
     let text = fs::read_to_string(&path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     value.get("core")?.get("name")?.as_str().map(str::to_owned)
@@ -3535,7 +3578,7 @@ fn get_character_card(
     // authored file is a complete answer for a character with no history, and
     // the view is still useful. The error is only surfaced if the head is
     // actually needed and unavailable.
-    let Ok(repo) = store_for(&state) else {
+    let Ok((repo, _cards_dir)) = read_store_for(&state) else {
         return Ok(authored);
     };
     let character = dio_core::session::CharacterId::new(character_id);
@@ -3582,7 +3625,7 @@ fn get_cold_start_status(
         .unwrap_or_else(|| "None".to_string());
 
     // Try to read the store for runtime state; fall back to card defaults
-    let Ok(repo) = store_for(&state) else {
+    let Ok((repo, _cards_dir)) = read_store_for(&state) else {
         return Ok(ColdStartStatus {
             is_active: card_enabled,
             rounds_remaining: compute_rounds_remaining(cold_start, 0, card_enabled),
@@ -4224,7 +4267,7 @@ async fn get_retrieval_attribution(
 ) -> Result<Vec<dio_retrieval::attribution::RetrievalAttributionDto>, String> {
     use dio_core::transcript::TranscriptStore;
 
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let id = dio_core::transcript::TurnId::new(turn_id);
     // Confirm the turn exists so a bad id is reported rather than silently returning empty.
     let _turn = repo
@@ -4284,7 +4327,7 @@ async fn get_visibility_map(
     state: tauri::State<'_, AppState>,
     turn_ids: Vec<String>,
 ) -> Result<Vec<VisibilityEntry>, String> {
-    let repo = store_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let session = session_for(&state)?;
     let session_id = dio_core::session::SessionId::new(session);
 
@@ -4316,12 +4359,8 @@ fn get_session_history(
 ) -> Result<Vec<ChatOutput>, String> {
     use dio_core::transcript::TranscriptStore;
 
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
-    let cards_dir = config.cards_dir.clone();
-    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
-        .map_err(|e| format!("Failed to open store: {}", e))?;
-    drop(config_guard);
+    // 没有活跃会话时回退默认库 —— 历史要能在还没开局的时候读（#11 裁决）。
+    let (repo, cards_dir) = read_store_for(&state)?;
 
     let session = dio_core::session::SessionId::new(session_id);
     let turns = repo
@@ -4394,10 +4433,8 @@ fn delete_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(),
 fn list_sessions(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<dio_app::session::SessionSummary>, String> {
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
-    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
-        .map_err(|e| format!("Failed to open store: {}", e))?;
+    // 读旧对话的入口：没有活跃会话也能列出库里的会话（`read_store_for`）。
+    let (repo, _cards_dir) = read_store_for(&state)?;
     dio_app::session::summarize_sessions(&repo)
         .map_err(|e| format!("Failed to list sessions: {}", e))
 }
@@ -4429,12 +4466,14 @@ async fn get_memories(
     use dio_core::session::CharacterId;
     use dio_core::session::SessionId;
 
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
-    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
-        .map_err(|e| format!("Failed to open store: {}", e))?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
 
-    let session = session_id.unwrap_or_else(|| config.session.clone());
+    // 库可以没有活跃会话（读旧对话），但**会话 id 必须有**：没给参数也没有在跑的
+    // 一局时，没有"哪个会话"可读，这里仍旧拒绝。
+    let session = match session_id {
+        Some(s) => s,
+        None => session_for(&state)?,
+    };
     let scope = CharacterMemoryScope::new(SessionId::new(session), CharacterId::new(character_id));
 
     let records = repo
@@ -5956,4 +5995,91 @@ mod settings_secret_tests {
         assert_eq!(resolve_submitted_key(MASKED_KEY, None), None);
     }
 
+}
+
+/// 读旧对话的落点（#11 裁决）：未开局时回退默认库，有活跃会话时读它自己那个库。
+///
+/// 第二条错了是"读错库"，安静且致命，所以单独立一个模块。
+#[cfg(test)]
+mod read_scope_tests {
+    use super::*;
+
+    fn live_config() -> ChatConfig {
+        ChatConfig {
+            store: "/tmp/some-other-store.db".to_string(),
+            session: "story_00000099".to_string(),
+            user: "user_00000002".to_string(),
+            characters: vec!["char_00000001".to_string()],
+            cards_dir: "/tmp/some-other-cards".to_string(),
+            window: None,
+        }
+    }
+
+
+    #[test]
+    fn a_live_session_wins_over_the_default_store() {
+        let cfg = live_config();
+        let (store, cards) = read_paths(Some(&cfg)).expect("有活跃会话时不该失败");
+        assert_eq!(store, PathBuf::from("/tmp/some-other-store.db"));
+        assert_eq!(cards, PathBuf::from("/tmp/some-other-cards"));
+    }
+
+    #[test]
+    fn with_no_session_reads_fall_back_to_the_default_library() {
+        if std::env::var("HOME").unwrap_or_default().is_empty() {
+            return; // 没有 HOME 就没有默认路径可言，这条规则在这里无从验证
+        }
+        let (store, cards) = read_paths(None).expect("未开局时必须能给出默认落点");
+        assert!(
+            store.ends_with(".diorama/memory.db"),
+            "默认库应当是 ~/.diorama/memory.db，实际 {}",
+            store.display()
+        );
+        assert!(
+            cards.ends_with(".diorama/cards"),
+            "默认卡库应当是 ~/.diorama/cards，实际 {}",
+            cards.display()
+        );
+        assert!(
+            store.is_absolute(),
+            "默认库必须是绝对路径，否则它随进程的工作目录漂移：{}",
+            store.display()
+        );
+    }
+
+    #[test]
+    fn the_default_library_really_lists_sessions_without_a_running_chat() {
+        // 这条不只是"路径算对了"：真的打开默认库、真的列一遍会话 —— 裁决要的是
+        // "未开局也能读旧对话"，那就得有一条路真的走通。只读，不改任何东西。
+        if std::env::var("HOME").unwrap_or_default().is_empty() {
+            return;
+        }
+        let (store, _cards) = read_paths(None).unwrap();
+        if !store.exists() {
+            return; // 新机器上还没有库，这时"没有会话"才是正确答案
+        }
+        let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store)
+            .expect("默认库应当打得开");
+        let sessions = dio_app::session::summarize_sessions(&repo).expect("默认库应当列得出会话");
+        for s in &sessions {
+            assert!(
+                s.session_id.starts_with("story_"),
+                "会话 id 的形状不对：{}",
+                s.session_id
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_library_is_the_same_one_startup_reports() {
+        // `get_startup_info` 与 `store::resolve` 必须说同一件事，否则界面显示的
+        // 路径与实际读写的库不是同一个 —— 这类不一致只在用户换机时才暴露。
+        if std::env::var("HOME").unwrap_or_default().is_empty() {
+            return;
+        }
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let (store, cards) = read_paths(None).unwrap();
+        assert_eq!(store, home.join(".diorama/memory.db"));
+        assert_eq!(cards, home.join(".diorama/cards"));
+    }
 }
