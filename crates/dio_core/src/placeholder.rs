@@ -137,20 +137,71 @@ impl CastNames {
         self.names.is_empty()
     }
 
-    /// The label one identity is written with.
+    /// The label one identity is written with, or `None` when the cast has
+    /// no name for it.
     ///
-    /// The cast's name when it has one, and **the id itself** when it does
-    /// not. The fallback is the id rather than a blank, because a placeholder
-    /// with nothing beside it is refused by this module, and a name is not
-    /// optional in the new spelling: `{{char_00000002:char_00000002}}` is
-    /// ugly, but it is legible and it never lies about who it names. On the
-    /// paths that build a prompt the cast is always loaded, so this branch is
-    /// the exception rather than the rule.
-    pub fn label_for(&self, id: &CharacterId) -> String {
+    /// **No fallback, on purpose.** The earlier shape fell back to the id
+    /// itself, and that produced `{{char_00000099:char_00000099}}` — an id
+    /// wearing a name's clothes, where the identity and the label are the
+    /// same string and the reference says nothing about who it names. A
+    /// blank is not an option either: `scan` refuses a reference with an
+    /// empty display, so "I have no name" cannot be spelled as an empty
+    /// slot.
+    ///
+    /// So the honest answer is `None`, and the **caller** decides what an
+    /// unnamed identity looks like — see [`reference`] for the shape this
+    /// crate writes when a reference has to be produced regardless.
+    ///
+    /// The same lookup as [`Self::get`], named for what the caller is about
+    /// to do with it. The difference between the two is the **contract**,
+    /// not the data: a lookup may answer "no name", and a label may not
+    /// invent one.
+    pub fn label_for(&self, id: &CharacterId) -> Option<&str> {
         self.get(id)
-            .map(str::to_owned)
-            .unwrap_or_else(|| id.as_str().to_owned())
     }
+}
+
+/// The display written beside an identity the cast has **no name for**.
+///
+/// # Why a word and not the id
+///
+/// The id is already on the left of the reference, so writing it on the
+/// right as well produced `{{char_00000099:char_00000099}}` — one string
+/// standing for two things at once, and a reference that says nothing about
+/// who it names. A blank is not available either: [`scan`] refuses a
+/// reference whose display is empty.
+///
+/// # Why this word and not a title
+///
+/// The reference is read by a **model**, and the model copies what it is
+/// shown. A noun phrase — 「一位佚名者」, 「某人」 — reads as a *title*: the
+/// model would take 「character 99 is called 一位佚名者」 for the truth and
+/// write that phrase into a body, freezing a name nobody chose into
+/// permanent memory.
+///
+/// `未具名` is a state, not a title. A model reading
+/// `{{char_00000099:未具名}}` reads "this one has no name" rather than
+/// "this one is called 未具名", and if the phrase ever does reach a body it
+/// says the thing that is actually true — the cast had no name for that
+/// identity — which is also the only thing it can honestly say.
+///
+/// And when the card comes back, the cast wins at read time and the phrase
+/// disappears: the name is a display layer, and the display layer is
+/// replaceable.
+pub const UNNAMED_DISPLAY: &str = "未具名";
+
+/// Write one identity as a reference, using `label` when the cast has a
+/// name for it and [`UNNAMED_DISPLAY`] when it does not.
+///
+/// The one place the reference is spelled, so that the two rules cannot
+/// drift: the id comes first, the display is never empty, and the display
+/// is never the id.
+pub fn reference(id: &CharacterId, label: Option<&str>) -> String {
+    let display = label
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or(UNNAMED_DISPLAY);
+    format!("{{{{{}:{}}}}}", id, display)
 }
 
 /// Where a name comes from.
@@ -972,14 +1023,60 @@ mod tests {
     }
 
     #[test]
-    fn a_cast_names_label_falls_back_to_the_id_when_the_name_is_unknown() {
-        // The fallback has to be non-empty: a placeholder with nothing beside
-        // it is refused, and a name is not optional in the new spelling.
+    fn a_cast_names_label_is_the_name_when_the_cast_has_one() {
         let cast = CastNames::of([(CharacterId::new("char_00000002"), "苏晚")]);
-        assert_eq!(cast.label_for(&CharacterId::new("char_00000002")), "苏晚");
         assert_eq!(
-            cast.label_for(&CharacterId::new("char_00000009")),
-            "char_00000009"
+            cast.label_for(&CharacterId::new("char_00000002")),
+            Some("苏晚")
         );
+    }
+
+    /// The bug this is the fix for: the fallback used to be the id itself,
+    /// and an id wearing a name's clothes says nothing about who it names.
+    #[test]
+    fn a_cast_names_label_is_none_when_the_cast_has_no_name() {
+        let cast = CastNames::of([(CharacterId::new("char_00000002"), "苏晚")]);
+        assert_eq!(cast.label_for(&CharacterId::new("char_00000009")), None);
+    }
+
+    // -----------------------------------------------------------------
+    // `reference`: the one place the shape is spelled
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn a_reference_carries_the_id_and_the_name() {
+        let id = CharacterId::new("char_00000002");
+        assert_eq!(reference(&id, Some("苏晚")), "{{char_00000002:苏晚}}");
+    }
+
+    /// The shape that must never come back: an id on both sides of the
+    /// colon, where the identity and the label are the same string.
+    #[test]
+    fn an_identity_with_no_name_is_written_as_a_state_and_not_as_the_id() {
+        let id = CharacterId::new("char_00000099");
+        let out = reference(&id, None);
+        assert_ne!(out, "{{char_00000099:char_00000099}}");
+        assert!(!out.contains("char_00000099:char_"), "{out}");
+    }
+
+    /// An empty display is the shape `scan` refuses, so a reference must
+    /// never be written with one — not even when the cast's name is blank.
+    #[test]
+    fn a_reference_never_carries_an_empty_display() {
+        let id = CharacterId::new("char_00000099");
+        for label in [None, Some(""), Some("   ")] {
+            let out = reference(&id, label);
+            assert!(scan(&out).is_ok(), "{out}");
+            let found = scan(&out).expect("the reference reads");
+            assert!(!found[0].display.is_empty(), "{out}");
+        }
+    }
+
+    /// A name the cast holds is not disturbed by the fallback: the state
+    /// word is for identities nobody can name, not for everybody.
+    #[test]
+    fn a_named_identity_does_not_become_unnamed() {
+        let id = CharacterId::new("char_00000002");
+        assert!(!reference(&id, Some("苏晚")).contains(UNNAMED_DISPLAY));
     }
 }

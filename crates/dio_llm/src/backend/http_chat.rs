@@ -427,16 +427,16 @@ impl HttpChatModel {
 /// Chinese colon `：` as separator.
 ///
 /// The name beside the id is the **cast's** name, taken from the request. An
-/// identity the cast does not know falls back to its id, so the prefix is
-/// always well-formed — it is a label the model reads, and an id there is
-/// ugly but true.
+/// identity the cast does not know is written as
+/// [`dio_core::placeholder::UNNAMED_DISPLAY`] — never as its own id, which
+/// would put the identity on both sides of the colon and name nobody.
 fn speaker_prefix(m: &ChatMessage, names: &CastNames) -> Option<String> {
     match (&m.role, &m.speaker) {
         (ChatRole::User, Some(TurnSpeaker::User { id })) => {
-            Some(format!("{{{{{}:{}}}}}：", id, names.label_for(id)))
+            Some(format!("{}：", dio_core::placeholder::reference(id, names.label_for(id))))
         }
         (ChatRole::Assistant, Some(TurnSpeaker::Character { id })) => {
-            Some(format!("{{{{{}:{}}}}}：", id, names.label_for(id)))
+            Some(format!("{}：", dio_core::placeholder::reference(id, names.label_for(id))))
         }
         _ => None,
     }
@@ -938,10 +938,13 @@ mod tests {
         );
     }
 
-    /// An identity the cast does not know falls back to its id, so the prefix
-    /// is still well-formed. Ugly, but never invalid.
+    /// An identity the cast does not know is **not** labelled by its id.
+    ///
+    /// The id is already on the left of the reference; writing it on the
+    /// right as well would make one string stand for two things at once,
+    /// and the prefix would name nobody.
     #[test]
-    fn an_unknown_speaker_falls_back_to_its_id_as_the_label() {
+    fn an_unknown_speaker_says_it_has_no_name() {
         let input = RenderedInput {
             segments: vec![seg_with_speaker(
                 "conversation.recent_context",
@@ -951,9 +954,11 @@ mod tests {
         };
         let body = a_model().payload(&ChatRequest::new(&input).with_names(&names()), true);
         let messages = body["messages"].as_array().expect("array");
-        assert_eq!(
-            messages[0]["content"],
-            json!("{{char_00000009:char_00000009}}：你好。")
+        let content = messages[0]["content"].as_str().expect("content");
+        assert_ne!(content, "{{char_00000009:char_00000009}}：你好。");
+        assert!(
+            content.contains(dio_core::placeholder::UNNAMED_DISPLAY),
+            "{content}"
         );
     }
 

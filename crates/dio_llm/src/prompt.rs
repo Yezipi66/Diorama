@@ -67,17 +67,18 @@ pub fn vocabulary_block() -> String {
 /// point of the form is that a reference reads as a person and survives the
 /// removal of that person's card.
 ///
-/// When the cast does not know the identity, the **id** is used as the label.
-/// It is ugly, and it is deliberately so: it is the only thing that is
-/// certainly true about an identity nobody has a card for, and it keeps the
-/// prompt well-formed instead of producing something the reader would refuse.
+/// When the cast does not know the identity, the reference carries
+/// [`dio_core::placeholder::UNNAMED_DISPLAY`] — a *state*, not a title, and
+/// never the id. The id is already on the left; writing it on the right as
+/// well would make one string stand for two things at once. See
+/// [`dio_core::placeholder::reference`], which is where the shape is spelled.
 ///
 /// This list exists to tell the model *which identities it may name*. The name
 /// it should write is the one the conversation itself uses, and a name invented
 /// here would be a name the model has never been shown — so the cast's name is
 /// a correct default, not an invention.
 pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
-    format!("{{{{{}:{}}}}}", id, names.label_for(id))
+    dio_core::placeholder::reference(id, names.label_for(id))
 }
 
 /// The full system instruction for the write model's **judging** call.
@@ -380,13 +381,23 @@ mod tests {
         assert_eq!(placeholder(&character(), &names), "{{char_00000002:苏晚}}");
     }
 
+    /// An identity the cast does not know is **not** labelled by its id.
+    ///
+    /// The id is already on the left of the reference; writing it on the
+    /// right as well would make one string stand for two things at once,
+    /// and the reference would say nothing about who it names. The display
+    /// says what is actually true — the cast has no name for this one.
     #[test]
-    fn a_placeholder_for_an_unknown_identity_falls_back_to_the_id() {
-        // The name is not optional — a reference with nothing beside it is
-        // refused — so an identity the cast does not know is labelled by its
-        // id, which is at least true.
+    fn a_placeholder_for_an_unknown_identity_says_it_has_no_name() {
         let names = CastNames::empty();
-        assert_eq!(placeholder(&character(), &names), "{{char_00000002:char_00000002}}");
+        let out = placeholder(&character(), &names);
+        assert_ne!(out, "{{char_00000002:char_00000002}}");
+        assert!(
+            out.contains(dio_core::placeholder::UNNAMED_DISPLAY),
+            "{out}"
+        );
+        // And the shape is still one the reader accepts.
+        assert!(dio_core::placeholder::scan(&out).is_ok(), "{out}");
     }
 
     #[test]

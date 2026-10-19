@@ -168,7 +168,9 @@ pub use memory::{
     RecipientAuthority, RecorderBatchId, RecorderBatchInput, RecorderResult, RejectionReason,
     Revision, RevisionId, RevisionLabel, SequentialMemoryIds, SourceRef, WriteAuthority,
 };
-pub use placeholder::{CastNames, NameSource, NoNames, Placeholder, PlaceholderError};
+pub use placeholder::{
+    reference, CastNames, NameSource, NoNames, Placeholder, PlaceholderError, UNNAMED_DISPLAY,
+};
 pub use projection::{
     core_summary, project_character, project_character_state_only, project_character_with_depth,
     ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState, OmitReason,
