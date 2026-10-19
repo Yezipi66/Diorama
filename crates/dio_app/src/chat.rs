@@ -5005,10 +5005,10 @@ pub fn regenerate_turn(
     Ok(())
 }
 
-/// Edit: create a new revision of a turn with new text.
+/// Edit a line **in place**: the new version reads where the old one read.
 ///
-/// The old turn is marked as superseded by the new turn. The new turn
-/// inherits the session, speaker, and kind from the old one. The revision
+/// The old turn is superseded by the new one, and the new one takes over its
+/// position, so a reader sees `1, 2′, 3` rather than `1, 3, 2′`. The version
 /// chain is preserved — the old body remains readable.
 pub fn edit_turn(
     repo: &mut SqliteCharacterMemoryRepository,
@@ -5020,7 +5020,7 @@ pub fn edit_turn(
         .turn(&id)
         .map_err(|e| format!("cannot read turn: {e}"))?;
 
-    // Create new turn with same metadata but new body
+    // Same session / speaker / kind, new body, **the old turn's position**.
     let new_turn = NewTurn::new(
         old_turn.session.clone(),
         old_turn.speaker.clone(),
@@ -5029,13 +5029,8 @@ pub fn edit_turn(
     )
     .map_err(|e| format!("cannot create new turn: {e}"))?;
 
-    let new_id = repo
-        .append_turn(new_turn)
-        .map_err(|e| format!("cannot append new turn: {e}"))?;
-
-    // Mark old turn as superseded by the new one
-    repo.supersede_turn(&id, &new_id)
-        .map_err(|e| format!("cannot supersede old turn: {e}"))?;
+    repo.replace_turn_in_place(new_turn, &id)
+        .map_err(|e| format!("cannot edit turn: {e}"))?;
 
     Ok(())
 }

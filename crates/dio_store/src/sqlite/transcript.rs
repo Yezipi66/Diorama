@@ -185,27 +185,7 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         // `seq` is the counter value the id was spelled from, not a second
         // counter, so append order and id order can never disagree.
         let (id, seq) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
-        let tool_calls_json = serde_json::to_string(&turn.tool_calls)
-            .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
-        tx.execute(
-            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                id.as_str(),
-                turn.session.as_str(),
-                turn.speaker.as_str(),
-                turn.kind.as_token(),
-                turn.body,
-                turn.attempt
-                    .as_ref()
-                    .map(|a| a.as_str().to_string())
-                    .unwrap_or_default(),
-                seq,
-                GameTime::to_storage(turn.created_at.as_ref()),
-                tool_calls_json,
-            ],
-        )
-        .map_err(bk)?;
+        Self::insert_turn(&tx, &turn, &id, seq)?;
         tx.commit().map_err(bk)?;
         Ok(id)
     }
@@ -284,4 +264,107 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         out.reverse();
         Ok(out)
     }
+}
+
+impl SqliteCharacterMemoryRepository {
+    /// Insert a turn at an **explicit** position, taking over from `replaces`.
+    ///
+    /// An edit writes a new row that must read where the row it replaces read.
+    /// `append_turn` cannot do that: its `seq` comes from the store-wide counter,
+    /// so the edited line lands at the end of the conversation.
+    ///
+    /// One `IMMEDIATE` transaction does all of it, because the intermediate state
+    /// is not a state any reader should ever see:
+    ///
+    /// 1. the superseded row's `seq` is parked on a freshly minted counter value
+    ///    (it is history, not a live position);
+    /// 2. the replacement row is written **at the vacated position**;
+    /// 3. the old row points at the new one.
+    ///
+    /// `seq` is `UNIQUE` store-wide, which is why step 1 has to exist: the old row
+    /// has to stay on disk ("旧版本全量保留"), so the replacement cannot share its
+    /// position — the key has to be handed over.
+    pub fn replace_turn_in_place(
+        &mut self,
+        turn: NewTurn,
+        replaces: &TurnId,
+    ) -> TranscriptResult<TurnId> {
+        let mut conn = self.conn().map_err(bk)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+
+        let (old_seq, old_superseded_by): (i64, String) = tx
+            .query_row(
+                "SELECT seq, superseded_by FROM turns WHERE id = ?1",
+                params![replaces.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn {
+                    turn: replaces.clone(),
+                },
+                other => bk(other),
+            })?;
+        if !old_superseded_by.is_empty() {
+            return Err(bk(format!(
+                "turn {} is already superseded by {old_superseded_by}; replace the current version instead",
+                replaces.as_str()
+            )));
+        }
+
+        // 1. Park the old row on a fresh counter value — history, not a position.
+        let (_, parked) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        tx.execute(
+            "UPDATE turns SET seq = ?2 WHERE id = ?1",
+            params![replaces.as_str(), parked],
+        )
+        .map_err(bk)?;
+
+        // 2. The replacement takes the vacated position, with a fresh id.
+        let (id, _) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        Self::insert_turn(&tx, &turn, &id, old_seq)?;
+
+        // 3. The old row points at the new one.
+        tx.execute(
+            "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
+            params![replaces.as_str(), id.as_str()],
+        )
+        .map_err(bk)?;
+
+        tx.commit().map_err(bk)?;
+        Ok(id)
+    }
+
+    /// One INSERT, shared by both append paths so they cannot drift.
+    fn insert_turn(
+        tx: &rusqlite::Transaction<'_>,
+        turn: &NewTurn,
+        id: &TurnId,
+        seq: i64,
+    ) -> TranscriptResult<()> {
+        let tool_calls_json = serde_json::to_string(&turn.tool_calls)
+            .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
+        tx.execute(
+            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id.as_str(),
+                turn.session.as_str(),
+                turn.speaker.as_str(),
+                turn.kind.as_token(),
+                turn.body,
+                turn.attempt
+                    .as_ref()
+                    .map(|a| a.as_str().to_string())
+                    .unwrap_or_default(),
+                seq,
+                GameTime::to_storage(turn.created_at.as_ref()),
+                tool_calls_json,
+            ],
+        )
+        .map_err(bk)?;
+        Ok(())
+    }
+
 }
