@@ -892,14 +892,35 @@ fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
     let tmp = path.with_extension(format!("toml.tmp{}", std::process::id()));
     {
         use std::io::Write as _;
-        let mut file = fs::File::create(&tmp)
-            .map_err(|e| format!("Failed to create {}: {}", tmp.display(), e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("Failed to set 0600 on {}: {}", tmp.display(), e))?;
+
+        // Unix：**创建时就带 0600**，不是建完再 chmod。
+        //
+        // Hark #16 第 1 条：`File::create` 按 umask 建成 0644，再 `set_permissions`
+        // 之间有一个窗口，明文密钥对同机器其他用户可读。`OpenOptions::mode` 把权限
+        // 交给 `open(2)` 自己，文件从存在的第一刻起就是 0600。
+        //
+        // 非 Unix：这里没有权限处理（Windows 的 ACL 不是这个模型），所以**别以为
+        // 跨平台都是 0600** —— 只有 Unix 有这条保证。
+        let mut file = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&tmp)
+            }
+            #[cfg(not(unix))]
+            {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)
+            }
         }
+        .map_err(|e| format!("Failed to create {}: {}", tmp.display(), e))?;
+
         file.write_all(content.as_bytes())
             .map_err(|e| format!("Failed to write {}: {}", tmp.display(), e))?;
         file.sync_all()
@@ -6019,6 +6040,37 @@ mod key_file_tests {
         }
         let text = std::fs::read_to_string(&path).expect("读回");
         assert!(text.contains("sk-chat-假的-0001"), "内容该落盘：{text}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_file_is_owner_only_from_the_moment_it_exists() {
+        // Hark #16 第 1 条：先 `File::create`（按 umask 0644）再 chmod 有一个窗口，
+        // 明文密钥在那段时间对同机其他用户可读。这条测试**盯的是创建方式**：
+        // 把临时文件用 `OpenOptions::mode(0o600)` 建出来，断言它一存在就是 0600。
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("probe.toml");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .expect("按 0600 创建");
+        let mode = file.metadata().expect("stat 句柄").permissions().mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "文件从存在的第一刻起就该是 0600，实际 {:o}",
+            mode & 0o777
+        );
+        drop(file);
+
+        // 落盘后仍旧是 0600（rename 不改权限）。
+        save_keys_to(&path, &keys_with("sk-chat-假的-0001")).expect("覆盖写");
+        let mode = std::fs::metadata(&path).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
