@@ -158,6 +158,29 @@ pub trait TranscriptStore {
     /// to be real needs a session table, not a different answer from this
     /// method.
     fn sessions(&self) -> TranscriptResult<Vec<SessionId>>;
+
+    /// Create or update the `sessions` row for a session.
+    ///
+    /// The title is a user-facing world name; it is written on create and
+    /// updated on subsequent calls (the user may rename the world).
+    /// `created_at` is only written on create — it names the moment the
+    /// session first existed, and later calls do not move it.
+    ///
+    /// Wall-clock timestamps (`last_user_message_at`, `last_reply_at`) are
+    /// **not** written here; they are updated inside `append_turn`'s
+    /// transaction so that a turn and its timestamp commit as one unit.
+    fn ensure_session(&mut self, session: &SessionId, title: &str) -> TranscriptResult<()>;
+
+    /// Read every `sessions` row, for the frontend's session list.
+    ///
+    /// Each tuple is `(session_id, title, created_at_ms,
+    /// last_user_message_at_ms, last_reply_at_ms)`. The wall-clock
+    /// timestamps are `NULL` when nothing of that kind has happened yet.
+    /// A store without a `sessions` table (the in-memory oracle) returns
+    /// empty; `summarize_sessions` is responsible for falling back.
+    fn session_rows(
+        &self,
+    ) -> TranscriptResult<Vec<(SessionId, String, i64, Option<i64>, Option<i64>)>>;
 }
 
 /// Reference in-memory transcript, used as the parity oracle for the
@@ -230,6 +253,23 @@ impl TranscriptStore for InMemoryTranscript {
 
     fn clear_unanswered_user_turn(&mut self, _session: &SessionId) -> TranscriptResult<()> {
         Ok(())
+    }
+
+    fn ensure_session(&mut self, _session: &SessionId, _title: &str) -> TranscriptResult<()> {
+        // The in-memory oracle has no `sessions` table: its session list is
+        // derived from turns, and `summarize_sessions` reads nothing from
+        // here either. The wall-clock columns do not exist in the oracle at
+        // all, so there is nothing to keep consistent.
+        Ok(())
+    }
+
+    fn session_rows(
+        &self,
+    ) -> TranscriptResult<Vec<(SessionId, String, i64, Option<i64>, Option<i64>)>> {
+        // The in-memory oracle has no `sessions` table. It returns empty so
+        // that `summarize_sessions` falls back to default names and NULL
+        // timestamps for every session it lists.
+        Ok(Vec::new())
     }
 
     fn append_turn(&mut self, turn: NewTurn) -> TranscriptResult<TurnId> {

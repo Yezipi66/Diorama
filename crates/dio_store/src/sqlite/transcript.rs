@@ -174,6 +174,32 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         Ok(names.into_iter().map(SessionId::new).collect())
     }
 
+    fn session_rows(
+        &self,
+    ) -> TranscriptResult<Vec<(SessionId, String, i64, Option<i64>, Option<i64>)>> {
+        let conn = self.conn().map_err(bk)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT session, title, created_at, last_user_message_at, last_reply_at \
+                 FROM sessions",
+            )
+            .map_err(bk)?;
+        let rows = stmt
+            .query_map(params![], |row| {
+                Ok((
+                    SessionId::new(row.get::<_, String>(0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                ))
+            })
+            .map_err(bk)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(bk)?;
+        Ok(rows)
+    }
+
     fn append_turn(&mut self, turn: NewTurn) -> TranscriptResult<TurnId> {
         let mut conn = self.conn().map_err(bk)?;
         // `IMMEDIATE`: minting the id and writing the row must be one unit, or
@@ -186,8 +212,54 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         // counter, so append order and id order can never disagree.
         let (id, seq) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
         Self::insert_turn(&tx, &turn, &id, seq)?;
+        // v26: 墙钟时间戳与 turn 落库在**同一个事务**里更新。
+        //
+        // 拆开（先 append、再 update sessions）在崩溃时会留下"有发言没时间"
+        // 的不一致——`last_reply_at` 会永远落后一拍，而窗口会把漏掉的那拍
+        // 当作"还没回复"。同一事务让 turn 和时间戳作为同一个事实落盘。
+        //
+        // 只写与这条 turn 相关的那一列。用户发言 → `last_user_message_at`，
+        // 角色回复 → `last_reply_at`。Narration 等其它 kind 两列都不动。
+        match turn.kind {
+            dio_core::memory::SourceType::UserMessage => {
+                Self::touch_session_wall_clock(
+                    &tx,
+                    &turn.session,
+                    "last_user_message_at",
+                )?;
+            }
+            dio_core::memory::SourceType::CharacterMessage => {
+                Self::touch_session_wall_clock(
+                    &tx,
+                    &turn.session,
+                    "last_reply_at",
+                )?;
+            }
+            _ => {}
+        }
         tx.commit().map_err(bk)?;
         Ok(id)
+    }
+
+    fn ensure_session(
+        &mut self,
+        session: &SessionId,
+        title: &str,
+    ) -> TranscriptResult<()> {
+        let conn = self.conn().map_err(bk)?;
+        // `created_at` 只在行不存在时写入；`title` 每次都更新（用户可能改名）。
+        // 两个墙钟时间戳在这里不动——它们只由 `append_turn` 在同一事务里推进。
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO sessions (session, title, created_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(session) DO UPDATE SET title = excluded.title",
+            params![session.as_str(), title, now_ms],
+        )
+        .map_err(bk)?;
+        Ok(())
     }
 
     fn turn(&self, id: &TurnId) -> TranscriptResult<TurnRecord> {
@@ -334,6 +406,44 @@ impl SqliteCharacterMemoryRepository {
 
         tx.commit().map_err(bk)?;
         Ok(id)
+    }
+
+    /// 在同一事务内更新 `sessions` 的某一墙钟时间戳列。
+    ///
+    /// 毫秒 epoch `i64`，与库内其它时间戳格式一致。行不存在时插入一个
+    /// 包含 `created_at`（NOT NULL 列）和时间戳的最小行——`ensure_session`
+    /// （dio_app 在会话开始时调用）应当已经建好行，但 `append_turn` 是
+    /// 公开 trait 方法，任何调用方都可以直接调用它；没有行可 UPDATE 时
+    /// 时间戳就丢了，而这正是最不该丢时间戳的场景。
+    ///
+    /// **title 兜底值**：给 session id（如 `story_00000001`）。这不是
+    /// 「占位符文字」，而是会话的真实标识符，非空且有意义。它不会漏给
+    /// 用户：正常流程中 chat.rs 在 `append_turn` 之前调用
+    /// `ensure_session` 写入真正的世界名，兜底行只在直接调用 `append_turn`
+    /// 的异常路径中出现，且下次 `ensure_session` 会用真实名字覆盖它。
+    /// `created_at` 也必须在兜底 INSERT 中出现，因为它是 NOT NULL。
+    fn touch_session_wall_clock(
+        tx: &rusqlite::Transaction<'_>,
+        session: &SessionId,
+        column: &str,
+    ) -> TranscriptResult<()> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        // `column` 是内部常量，不是用户输入——只有 "last_user_message_at"
+        // 和 "last_reply_at" 两个值会到这里。
+        let sql = format!(
+            "INSERT INTO sessions (session, title, created_at, {column}) \
+             VALUES (?1, ?2, ?3, ?3) \
+             ON CONFLICT(session) DO UPDATE SET {column} = excluded.{column}"
+        );
+        tx.execute(
+            &sql,
+            params![session.as_str(), session.as_str(), now_ms],
+        )
+        .map_err(bk)?;
+        Ok(())
     }
 
     /// One INSERT, shared by both append paths so they cannot drift.

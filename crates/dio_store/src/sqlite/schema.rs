@@ -1,6 +1,6 @@
 //! Schema definition and hand-managed `PRAGMA user_version` migration (D4).
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 
 use super::StoreError;
 
@@ -28,6 +28,9 @@ use super::StoreError;
 /// `21` = additive retrieval-attribution audit log,
 /// `22` = additive `retrieval_attributions.similarity`,
 /// `23` = additive story structure — acts, the world clock, settlement points.
+/// `24` = additive witness-visibility matrix (`turn_visibility`).
+/// `25` = rename `cold_start_turns` to `cold_start_rounds`.
+/// `26` = additive `sessions` table — world name + two wall-clock timestamps.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -39,7 +42,14 @@ use super::StoreError;
 /// act the story is in, what time it is inside the fiction, or where the last
 /// settlement fell. Those three tables are the only place that answer lives,
 /// which is why they are new tables rather than columns on `turns`.
-pub const SCHEMA_VERSION: i64 = 25;
+///
+/// v26 adds the `sessions` table: every session gets a row with a non-empty
+/// world name and two wall-clock timestamps (last user message, last reply).
+/// The name exists because a session that shows as a bare `story_00000031` in
+/// the picker is unrecognisable; the wall-clock timestamps exist because the
+/// transcript's `created_at` is in-world time and has never been recorded, so
+/// nothing in the library can currently answer "which story was I in last".
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -720,6 +730,44 @@ const SCHEMA_V25: &str = "\
 ALTER TABLE character_states RENAME COLUMN cold_start_turns TO cold_start_rounds;
 ";
 
+/// v26 — the `sessions` table: one row per session, keyed by the session id.
+///
+/// # Why a table, not a wider `turns`
+///
+/// A session is not a turn: it has properties that hold regardless of what
+/// has been said in it. The world name is one — a session that shows as a
+/// bare `story_00000031` in the picker is unrecognisable. The wall-clock
+/// timestamps are two more, and the transcript cannot answer for them either:
+/// `turns.created_at` is **in-world time** (`GameTime`), never recorded
+/// (the store refuses to invent it), so there is nothing in the library today
+/// that says "which story was I in last" in the one sense that matters to a
+/// human choosing a conversation.
+///
+/// # Why `title` is `NOT NULL` and the two timestamps are not
+///
+/// `title` is a domain invariant rather than a recorded fact: every session
+/// must display as *something* in the picker, so the migration backfills it
+/// with a default and the writer never lets it be empty. The two timestamps
+/// are the opposite — they are "the last time X happened", and *nothing
+/// happened yet* is a real state, not a missing one, so it is stored as NULL
+/// rather than 0 (1970-01-01) or a placeholder.
+///
+/// # Why the wall-clock columns exist at all (not file mtime)
+///
+/// Every world shares one library file, so the file's modification time
+/// advances when *any* session gets a turn — it cannot answer "which world
+/// was active last". The two columns are per-session facts recorded in the
+/// same transaction as the turn they name.
+const SCHEMA_V26: &str = "\
+CREATE TABLE IF NOT EXISTS sessions (
+    session              TEXT    NOT NULL PRIMARY KEY,
+    title                TEXT    NOT NULL CHECK (length(title) > 0),
+    created_at           INTEGER NOT NULL,
+    last_user_message_at INTEGER,
+    last_reply_at        INTEGER
+) STRICT;
+";
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -884,6 +932,67 @@ fn apply_v25(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         tx.execute_batch(SCHEMA_V25)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
+    Ok(())
+}
+
+/// v26 — the `sessions` table: world name + two wall-clock timestamps.
+///
+/// # What the migration backfills, and what it refuses to
+///
+/// Every session that already has turns gets a row. The name is a default in
+/// creation order — 「世界1」「世界2」…, ordered by `MIN(seq)` ascending,
+/// because `seq` is the store-wide append counter and the first turn of a
+/// session is therefore the moment it came into existence. `created_at` is
+/// the migration instant: the wall-clock birth of a session was never
+/// recorded anywhere before this table existed (`turns.created_at` is
+/// **in-world time**, and is blank by policy), so the migration moment is
+/// the closest known lower bound rather than an invented history.
+///
+/// The two wall-clock columns are left NULL, deliberately. They name "the
+/// last time X happened", and no such fact was recorded before v26 —
+/// backfilling them from anything would be writing a timestamp about a moment
+/// nobody measured. From this version on, [`super::transcript`] writes them
+/// in the same transaction as the turn they describe, so they grow forward
+/// from NULL and never backwards from a guess.
+///
+/// `INSERT OR IGNORE` keeps this idempotent: a database that already has the
+/// rows (one stamped 26 by an earlier open, then rewound) is not overwritten.
+fn apply_v26(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "sessions")? {
+        tx.execute_batch(SCHEMA_V26)
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    // Nothing to backfill without turns; the `sessions` rows for a brand-new
+    // session are written by the runtime, not here.
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    // `seq` was introduced in v5; a pre-v5 database has a `turns` table
+    // without it. The backfill's ordering relies on `MIN(seq)`, so on a
+    // database that predates the column there is no honest order to number
+    // the sessions by — the table is created (so the schema is current) but
+    // no rows are backfilled. Those sessions get their rows from the runtime
+    // the next time they are opened.
+    if !column_exists(tx, "turns", "seq")? {
+        return Ok(());
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    // `ROW_NUMBER()` needs SQLite ≥ 3.25; the bundled rusqlite (0.31) ships
+    // well above that floor. Numbering the backfill by first-appearance order
+    // is what makes 「世界N」 match the order the sessions were created in.
+    tx.execute(
+        "INSERT OR IGNORE INTO sessions \
+            (session, title, created_at, last_user_message_at, last_reply_at) \
+         SELECT session, \
+                '世界' || ROW_NUMBER() OVER (ORDER BY first_seq ASC), \
+                ?1, NULL, NULL \
+         FROM (SELECT session, MIN(seq) AS first_seq FROM turns GROUP BY session)",
+        params![now_ms],
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
     Ok(())
 }
 
@@ -1119,6 +1228,24 @@ fn v24_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     Ok(has_table > 0)
 }
 
+/// Whether the table v26 promises is in place.
+///
+/// The table alone is what v26 adds, so the check is a single name. The
+/// backfill is not guarded on anything: `INSERT OR IGNORE` makes it a no-op
+/// on rows that are already there, and a database with no turns has nothing
+/// to backfill — the runtime writes the rows for sessions it opens from now
+/// on, which is the v26 contract for new sessions.
+fn v26_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_table > 0)
+}
+
 /// Whether the three tables v23 promises are all in place.
 ///
 /// The count is checked against the three names rather than three separate
@@ -1158,6 +1285,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
         return Ok(false);
     }
     if !v24_objects_present(conn)? {
+        return Ok(false);
+    }
+    if !v26_objects_present(conn)? {
         return Ok(false);
     }
 
@@ -1380,6 +1510,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v23(&tx)?;
                     apply_v24(&tx)?;
                     apply_v25(&tx)?;
+                    apply_v26(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
