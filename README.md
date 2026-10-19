@@ -124,10 +124,6 @@ cd frontend && npm test
 - `dev`：日常开发，小步提交。`master` 落后于 `dev` 是正常状态。
 - 开发阶段不做数据迁移和兼容层，格式变了旧数据直接作废。
 
-## 致谢与对比
-
-Diorama 受 [Talemate](https://github.com/vegu-ai/talemate) 等项目启发。不同之处在于：Talemate 更接近“GM 推进剧情”，Diorama 则让每个角色拥有自己的感知边界和自我状态，由真实状态决定谁能开口。
-
 ## License
 
 [GNU AGPL-3.0](LICENSE)
