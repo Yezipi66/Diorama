@@ -213,6 +213,22 @@ pub fn run_remember(args: &RememberArgs) -> Result<String, AppError> {
     );
     let key = args.idempotency_key();
 
+    // The body is scanned **before** anything is written, and a body the
+    // reader cannot read is refused rather than stored.
+    //
+    // The reader has exactly one grammar — `{{id:名字}}` — and a body in
+    // the old spelling is refused by it, and the refusal drops the whole
+    // memory from the model's half rather than handing it over with its
+    // braces. So a body that landed unreadable would be a body that is
+    // stored and never seen: the command would report "stored", the count
+    // would go up, and the model would never learn the fact happened.
+    //
+    // This is the same scanner the reader uses, and the same one the
+    // extraction path gates on (`dio_llm::extract`), so the write gate and
+    // the read gate cannot disagree about what a legal body is.
+    crate::self_write::check_body(args.body.as_str())
+        .map_err(|e| AppError::Usage(format!("--body: {e}")))?;
+
     // Counted before and after because `force_write` reports a replay and a
     // fresh write with the same shape: both hand back a `ForceWriteResult`
     // naming a memory. The count is the only honest signal available, and

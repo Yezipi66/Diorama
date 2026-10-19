@@ -196,20 +196,30 @@ fn one_recall_gives_the_model_the_id_and_the_user_only_the_name() {
     );
 }
 
-/// A body in the **old** spelling is refused, and refused *loudly*.
+/// A body in the **old** spelling never reaches the model.
 ///
 /// The old `{{char:ID}}` form carried no name, so it could only be read by
 /// looking the id up in a cast that might no longer hold the character. The
 /// one spelling is `{{id:名字}}`, and a body in the other one is a body the
 /// reader cannot read at all.
 ///
-/// The refusal must not be silent: the body is dropped from the model's half
-/// rather than handed over with its braces, and the id never reaches the
-/// user's half as if it were a name.
+/// The refusal happens at the **door** now, not at the read: the write gate
+/// refuses a body the reader could not read, so the body never reaches the
+/// store. (The read side still drops what it cannot render — bodies that
+/// reached the store before the gate existed — and that safety net is
+/// exercised in `dio_retrieval`'s own suite.)
+///
+/// The refusal must not be silent: the id never reaches the model's half
+/// and never reaches the user's half as if it were a name.
 #[test]
-fn a_stored_legacy_placeholder_is_refused_rather_than_resolved() {
+fn a_legacy_spelling_placeholder_is_refused_rather_than_resolved() {
     let st = stage();
-    remember(&st, &format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi)).expect("remember");
+    // A readable body first, so the recall has a model half to speak of.
+    remember(&st, &format!("{{{{{}:陆迟}}}}把伞挂在了门后", st.lu_chi)).expect("remember");
+
+    let err = remember(&st, &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi))
+        .expect_err("the old spelling is not read any more");
+    assert!(matches!(err, AppError::Usage(_)), "{err:?}");
 
     let recalled = recall(&st, "伞").expect("recall");
     let model_view = recalled
@@ -222,8 +232,8 @@ fn a_stored_legacy_placeholder_is_refused_rather_than_resolved() {
         "the legacy spelling must not reach the model: {model_view}"
     );
     assert!(
-        !model_view.contains(&st.lu_chi),
-        "a body the reader cannot read must not reach the model: {model_view}"
+        !model_view.contains("借走了她的伞"),
+        "the refused body must not reach the model: {model_view}"
     );
 
     let user_view = recalled
@@ -441,3 +451,105 @@ fn the_added_commands_are_discoverable_from_help() {
     assert!(help.contains("DIORAMA_STORE"), "{help}");
 }
 
+// ---------------------------------------------------------------------------
+// The write gate scans the body
+// ---------------------------------------------------------------------------
+
+/// A body in the **old** spelling is refused at the door, and nothing
+/// lands in the store.
+///
+/// This is the silent-data-loss case: the reader refuses a body it cannot
+/// read, and the refusal drops the whole memory from the model's half
+/// rather than handing it over with its braces. A body that landed
+/// unreadable would therefore be a body that is stored and never seen —
+/// the command would report "stored", the count would go up, and the
+/// model would never learn the fact happened.
+#[test]
+fn a_legacy_spelling_body_is_refused_and_nothing_is_stored() {
+    let st = stage();
+    let body = format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi);
+
+    let err = remember(&st, &body).expect_err("the old spelling is not read any more");
+    assert!(matches!(err, AppError::Usage(_)), "{err:?}");
+
+    // The message says what to write instead, because a refusal nobody can
+    // act on is a dead end.
+    let text = err.to_string();
+    assert!(text.contains("名字"), "{text}");
+    assert!(text.contains("char:"), "{text}");
+
+    // And the store is untouched: the count is the assertion, not the
+    // error message.
+    let recalled = recall(&st, "伞").expect("recall");
+    assert!(
+        recalled.contains("lexical:    0 candidates"),
+        "a refused body must not be in the store: {recalled}"
+    );
+}
+
+/// A body in the **new** spelling is stored, as before.
+#[test]
+fn a_current_spelling_body_is_stored() {
+    let st = stage();
+    let body = format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi);
+
+    let written = remember(&st, &body).expect("the current spelling is accepted");
+    assert!(written.contains("outcome:    stored"), "{written}");
+    assert!(written.contains("in scope:   1 memory"), "{written}");
+}
+
+/// A body with **no** placeholder is stored, as before.
+///
+/// The self-write form names its actor by bare id — `char_00000102 替我挡下
+/// 一箭` — and that is prose, not a reference. There is nothing for the
+/// reader to misread, so the gate has nothing to refuse.
+#[test]
+fn a_body_with_no_placeholder_is_stored() {
+    let st = stage();
+    let body = format!("{}替我挡下了一箭", st.lu_chi);
+
+    let written = remember(&st, &body).expect("a plain body is accepted");
+    assert!(written.contains("outcome:    stored"), "{written}");
+    assert!(written.contains("in scope:   1 memory"), "{written}");
+}
+
+/// A body whose placeholder is **malformed** is refused too — a bad id, an
+/// unclosed brace, a reference with nothing beside it.
+///
+/// These are the shapes `scan` refuses, and a body carrying one of them is
+/// exactly as unreadable as one in the old spelling: the reader drops the
+/// whole memory, so the write must not let it in.
+#[test]
+fn a_malformed_placeholder_body_is_refused_and_nothing_is_stored() {
+    let st = stage();
+    for body in [
+        // A short id: seven digits where nine belong.
+        "{{char_0000002:陆迟}}借走了她的伞".to_owned(),
+        // An unclosed reference.
+        "{{char_00000002:陆迟借走了她的伞".to_owned(),
+        // A reference with no name beside it.
+        "{{char_00000002:}}借走了她的伞".to_owned(),
+    ] {
+        let err = remember(&st, &body).expect_err("a malformed body is refused");
+        assert!(matches!(err, AppError::Usage(_)), "{body}: {err:?}");
+
+        let recalled = recall(&st, "伞").expect("recall");
+        assert!(
+            recalled.contains("lexical:    0 candidates"),
+            "a refused body must not be in the store: {body} -> {recalled}"
+        );
+    }
+}
+
+/// A body that was stored **before** the gate existed is still refused on
+/// the way in — the gate does not make an old body legal, and it does not
+/// have to: what matters is that a new one cannot slip past.
+#[test]
+fn the_gate_refuses_the_old_spelling_even_though_the_body_is_otherwise_ordinary() {
+    let st = stage();
+    // A body that reads like a sentence and names nobody the reader can
+    // resolve.
+    let body = "{{char:char_00000002}}在东京住了三年。";
+    let err = remember(&st, body).expect_err("the old spelling is not read any more");
+    assert!(matches!(err, AppError::Usage(_)), "{err:?}");
+}

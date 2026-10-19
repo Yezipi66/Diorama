@@ -340,6 +340,107 @@ pub fn audit(
     AuditOutcome::Accepted(write)
 }
 
+/// Why a body cannot be stored.
+///
+/// A separate enum from [`Refusal`] rather than another variant on it:
+/// these are failures of *shape*, and which of them came back is how a
+/// caller tells the two apart — a refusal is about what the body says, this
+/// is about whether it can be read at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyRefusal {
+    /// A placeholder in the old spelling, `{{char:ID}}`.
+    ///
+    /// Its own case because the fix is known and different from every other
+    /// one: the id and the name are both still in the body, they are just
+    /// in the wrong order and the wrong shape.
+    LegacySpelling {
+        /// Byte offset of the opening `{{`.
+        at: usize,
+    },
+    /// A placeholder the reader cannot make sense of at all.
+    ///
+    /// An id that is not a legal identity, a reference with no `:` in it, an
+    /// unclosed `{{`, a second `{{` before the first closed, or a name with
+    /// nothing in it.
+    Malformed {
+        /// Byte offset of the opening `{{`.
+        at: usize,
+    },
+}
+
+impl fmt::Display for BodyRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LegacySpelling { at } => write!(
+                f,
+                "the old `{{{{char:ID}}}}` spelling at byte {at} is not read any more; \
+                 write `{{{{ID:名字}}}}` — the id first, the name beside it"
+            ),
+            Self::Malformed { at } => write!(
+                f,
+                "the placeholder at byte {at} cannot be read; write `{{{{ID:名字}}}}` — \
+                 the id first, the name beside it"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BodyRefusal {}
+
+/// The gate every body passes before it lands in the store.
+///
+/// # Why a body is scanned at all
+///
+/// A body is written once and read many times, and the reader has exactly
+/// one grammar: `{{id:名字}}`. A body in the old spelling **cannot be read
+/// at all** — the reader refuses it, and the refusal drops the whole memory
+/// from the model's half rather than handing it over with its braces.
+///
+/// So a body that lands unreadable is a body that is stored and never seen:
+/// the write reports success, the count goes up, and the model never learns
+/// the fact happened. That is silent data loss, and it is why the check
+/// belongs at the **write** gate — the author is still present to be told.
+///
+/// # Why this is the same scanner the reader uses
+///
+/// [`dio_core::placeholder::scan`] is the reader's own parser, and the
+/// extraction path already gates on it (`dio_llm::extract`). Reusing it here
+/// means the two can never disagree about what a legal body is: a shape
+/// this gate accepts is a shape the reader will read.
+///
+/// A body with **no** placeholder at all passes. The self-write names its
+/// actor by bare id — `char_00000102 替我挡下了一箭` — and that is prose,
+/// not a reference: there is nothing for the reader to misread.
+pub fn check_body(body: &str) -> Result<(), BodyRefusal> {
+    use dio_core::placeholder::{scan, PlaceholderError};
+
+    match scan(body) {
+        Ok(_) => Ok(()),
+        Err(PlaceholderError::LegacySpelling { at, .. }) => Err(BodyRefusal::LegacySpelling { at }),
+        Err(e) => Err(BodyRefusal::Malformed {
+            at: error_offset(&e),
+        }),
+    }
+}
+
+/// The byte offset an error points at, whatever its shape.
+///
+/// The wildcard arm is there because [`PlaceholderError`] is
+/// `non_exhaustive`: a new variant must not be able to break this
+/// function, and an error with no offset is still an error at byte 0.
+fn error_offset(error: &dio_core::placeholder::PlaceholderError) -> usize {
+    use dio_core::placeholder::PlaceholderError;
+    match error {
+        PlaceholderError::Unterminated { at }
+        | PlaceholderError::Nested { at }
+        | PlaceholderError::MissingNamespace { at, .. }
+        | PlaceholderError::MissingDisplay { at, .. }
+        | PlaceholderError::LegacySpelling { at, .. }
+        | PlaceholderError::BadId { at, .. } => *at,
+        _ => 0,
+    }
+}
+
 /// The body as the model spelled it, for the repair comparison in [`audit`].
 ///
 /// Deliberately assembled the same way as the accepted body so the comparison
@@ -617,6 +718,20 @@ fn close_open_brackets(line: &str) -> Option<String> {
 /// copy of the same sentence — the same contract `run_remember` relies on, and
 /// the reason a retry after a timeout cannot double a memory.
 ///
+/// # The body is scanned before it lands
+///
+/// [`check_body`] runs here, on the **whole assembled body**, and a body
+/// that cannot be read is refused rather than stored. The reason is not
+/// tidiness: the reader refuses an unreadable body, and the refusal drops
+/// the whole memory from the model's half. A body that lands unreadable is
+/// therefore a body that is stored and never seen — the write reports
+/// success and the model never learns the fact happened.
+///
+/// The scan is on the **assembled** body rather than on the fields, because
+/// the fields are the model's to write and the body is what the store keeps:
+/// `actor_id` is normalised on the way in, and the action and outcome are
+/// free prose that may carry a reference of their own.
+///
 /// Returns whether a **new** memory was filed. A replay is a success that
 /// stored nothing, and reporting it as a fresh write would be a small lie a
 /// caller could act on.
@@ -635,6 +750,11 @@ where
     };
     use dio_core::placeholder;
     use dio_core::session::OutputAttemptId;
+
+    // Before anything is counted or written: a body the reader cannot read
+    // must not reach the store, and must not leave a trace of having been
+    // considered.
+    check_body(&write.body).map_err(|e| format!("the self-write was refused: {e}"))?;
 
     let scope = CharacterMemoryScope::new(session.clone(), write.owner.clone());
     let key = idempotency_key(&scope, &write.body, turn_seq);
@@ -1151,4 +1271,101 @@ mod tests {
         }
     }
 
+    // ---- the body is scanned before it lands ------------------------------
+
+    /// The bug this is the fix for: a body in the old spelling used to be
+    /// stored, and the reader — which refuses that spelling — then dropped
+    /// the whole memory from the model's half. The write reported success
+    /// and the model never saw the fact. That is silent data loss.
+    #[test]
+    fn a_legacy_spelling_body_is_refused_and_nothing_is_stored() {
+        let mut r = repo();
+        let write = SelfWrite {
+            owner: owner(),
+            body: "{{char:char_00000102}}替我挡下了一箭".into(),
+        };
+
+        let err = commit(&mut r, &session(), &write, 7)
+            .expect_err("the old spelling is not read any more");
+        assert!(err.contains("char:"), "{err}");
+
+        // The count is the assertion, not the error message: a refused write
+        // must leave the store exactly as it found it.
+        let scope = dio_core::memory::CharacterMemoryScope::new(session(), owner());
+        assert!(
+            r.memories_for(&scope).unwrap().is_empty(),
+            "a refused body must not be in the store"
+        );
+    }
+
+    /// A body in the current spelling is stored, as before.
+    #[test]
+    fn a_current_spelling_body_is_stored() {
+        let mut r = repo();
+        let write = SelfWrite {
+            owner: owner(),
+            body: "{{char_00000102:药师}}替我挡下了一箭".into(),
+        };
+
+        assert!(commit(&mut r, &session(), &write, 7).expect("the write is legal"));
+        let scope = dio_core::memory::CharacterMemoryScope::new(session(), owner());
+        assert_eq!(r.memories_for(&scope).unwrap().len(), 1);
+    }
+
+    /// A body with no placeholder at all is stored, as before.
+    ///
+    /// The self-write names its actor by bare id, and that is prose: there
+    /// is nothing for the reader to misread.
+    #[test]
+    fn a_body_with_no_placeholder_is_stored() {
+        let mut r = repo();
+        assert!(commit(&mut r, &session(), &accepted(), 7).expect("the write is legal"));
+        let scope = dio_core::memory::CharacterMemoryScope::new(session(), owner());
+        assert_eq!(r.memories_for(&scope).unwrap().len(), 1);
+    }
+
+    /// A body whose placeholder is malformed is refused too.
+    #[test]
+    fn a_malformed_placeholder_body_is_refused() {
+        let mut r = repo();
+        for body in [
+            "{{char_0000012:药师}}替我挡下了一箭",
+            "{{char_00000102:药师替我挡下了一箭",
+            "{{char_00000102:}}替我挡下了一箭",
+        ] {
+            let write = SelfWrite {
+                owner: owner(),
+                body: body.into(),
+            };
+            commit(&mut r, &session(), &write, 7).expect_err("a malformed body is refused");
+        }
+        let scope = dio_core::memory::CharacterMemoryScope::new(session(), owner());
+        assert!(
+            r.memories_for(&scope).unwrap().is_empty(),
+            "a refused body must not be in the store"
+        );
+    }
+
+    // ---- the scanner on its own -------------------------------------------
+
+    #[test]
+    fn the_scanner_accepts_a_body_with_no_placeholder() {
+        assert!(check_body("char_00000102 替我挡下了一箭").is_ok());
+    }
+
+    #[test]
+    fn the_scanner_names_the_old_spelling_as_the_old_spelling() {
+        match check_body("{{char:char_00000102}}替我挡下了一箭") {
+            Err(BodyRefusal::LegacySpelling { at }) => assert_eq!(at, 0),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_scanner_reports_a_malformed_reference_as_malformed() {
+        assert!(matches!(
+            check_body("{{char_0000012:药师}}"),
+            Err(BodyRefusal::Malformed { .. })
+        ));
+    }
 }
