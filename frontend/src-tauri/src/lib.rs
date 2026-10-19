@@ -838,17 +838,39 @@ struct KeysToml {
 }
 
 fn load_keys() -> KeysToml {
-    let path =
-        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/keys.toml");
-    match fs::read_to_string(&path) {
+    load_keys_from(&keys_path())
+}
+
+/// 密钥文件的落点。
+///
+/// 单独一个函数，为了**能被测试指向别处**：Hark #14 第 1 条指出，拿这台机器真实
+/// `keys.toml` 当证据的测试，在干净机器上等于什么都没验（没有文件时循环只验"空串"）。
+/// 真红线要在 tempdir 里造一份带假密钥的文件再断言。
+fn keys_path() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/keys.toml")
+}
+
+fn load_keys_from(path: &std::path::Path) -> KeysToml {
+    match fs::read_to_string(path) {
         Ok(toml_str) => toml::from_str(&toml_str).unwrap_or_default(),
         Err(_) => KeysToml::default(),
     }
 }
 
 fn save_keys(keys: &KeysToml) -> Result<(), String> {
-    let path =
-        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/keys.toml");
+    save_keys_to(&keys_path(), keys)
+}
+
+/// 写密钥文件：**先写临时文件再 rename，Unix 下 0600**。
+///
+/// Hark #14 第 2 条：原来是直接 `fs::write`，没设权限、非原子。既然这一轮在做
+/// 密钥安全，这两条都是同一件事的一部分 ——
+///
+/// * **原子**：进程在写一半时死掉，留下的是一个完整可用的旧文件，而不是半截 TOML
+///   （半截文件会让下一次读解析失败，`unwrap_or_default` 把密钥全丢成"没配"）。
+/// * **0600**：文件里是明文密钥，同机器上别的用户没有理由能读它。写时创建、
+///   rename 后仍在，所以权限跟着文件走而不是跟着 umask 走。
+fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {}", e))?;
     }
@@ -865,7 +887,28 @@ fn save_keys(keys: &KeysToml) -> Result<(), String> {
     if let Some(ref state) = keys.state {
         content.push_str(&format!("state = {:?}\n", state));
     }
-    fs::write(&path, content).map_err(|e| format!("Failed to write keys.toml: {}", e))?;
+
+    // 同目录下的临时文件，rename 才是原子的（跨文件系统会退化成拷贝）。
+    let tmp = path.with_extension(format!("toml.tmp{}", std::process::id()));
+    {
+        use std::io::Write as _;
+        let mut file = fs::File::create(&tmp)
+            .map_err(|e| format!("Failed to create {}: {}", tmp.display(), e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("Failed to set 0600 on {}: {}", tmp.display(), e))?;
+        }
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to write {}: {}", tmp.display(), e))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush {}: {}", tmp.display(), e))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to replace {}: {}", path.display(), e)
+    })?;
     Ok(())
 }
 
@@ -5930,6 +5973,76 @@ mod create_character_tests {
             "male".to_string(),
         );
         assert!(result.is_ok(), "expected Ok for male gender");
+    }
+}
+
+/// 密钥文件本身：**0600、原子替换、不留临时文件**（Hark #14 第 2 条）。
+///
+/// 与"密钥不出明文"分开一个模块：那是**回传值**的规则，这是**落盘**的规则，
+/// 它们各自的失败方式不同（一个是泄露给界面，一个是泄露给同机器上的其他用户）。
+#[cfg(test)]
+mod key_file_tests {
+    use super::*;
+
+    fn keys_with(chat: &str) -> KeysToml {
+        KeysToml {
+            chat: Some(chat.to_string()),
+            write: Some("sk-write-假的-0002".to_string()),
+            director: None,
+            state: None,
+        }
+    }
+
+    #[test]
+    fn a_key_file_is_written_owner_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("keys.toml");
+        save_keys_to(&path, &keys_with("sk-chat-假的-0001")).expect("写入");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).expect("stat").permissions().mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "密钥文件必须是 0600（同机器其他用户不该读得到），实际 {:o}",
+                mode & 0o777
+            );
+        }
+        let text = std::fs::read_to_string(&path).expect("读回");
+        assert!(text.contains("sk-chat-假的-0001"), "内容该落盘：{text}");
+    }
+
+    #[test]
+    fn a_rewrite_replaces_the_file_and_leaves_no_temp_behind() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("keys.toml");
+        save_keys_to(&path, &keys_with("sk-chat-旧-0001")).expect("第一次写");
+        save_keys_to(&path, &keys_with("sk-chat-新-9999")).expect("第二次写");
+
+        let text = std::fs::read_to_string(&path).expect("读回");
+        assert!(text.contains("sk-chat-新-9999"), "{text}");
+        assert!(!text.contains("0001"), "旧值不该残留：{text}");
+
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("列目录")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "临时文件必须被 rename 走（否则密钥会留在磁盘上两份）：{leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_creates_the_config_directory_if_it_is_missing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("nested/diorama/keys.toml");
+        save_keys_to(&path, &keys_with("sk-chat-假的-0001")).expect("目录不存在时也该写得成");
+        assert!(path.exists());
     }
 }
 
