@@ -5985,6 +5985,29 @@ mod settings_secret_tests {
     }
 
     #[test]
+    fn the_real_settings_command_never_returns_a_clear_key() {
+        // 真值测试（只读）：直接调用 `get_settings` 读这台机器真实的 `keys.toml`，
+        // 而不是只看纯函数。四个字段只允许两种取值：空串，或掩码。
+        let settings = get_settings().expect("读设置不该失败");
+        for (label, value, is_set) in [
+            ("chat", &settings.chat_api_key, settings.chat_key_set),
+            ("write", &settings.write_api_key, settings.write_key_set),
+            ("director", &settings.director_api_key, settings.director_key_set),
+            ("state", &settings.state_api_key, settings.state_key_set),
+        ] {
+            assert!(
+                value.is_empty() || value == MASKED_KEY,
+                "{label} 的密钥字段只允许是空串或掩码，实际回传了别的东西"
+            );
+            assert_eq!(
+                is_set,
+                !value.is_empty(),
+                "{label} 的 *_key_set 必须与字段是否掩码一致"
+            );
+        }
+    }
+
+    #[test]
     fn a_key_can_be_written_where_there_was_none() {
         assert_eq!(
             resolve_submitted_key("sk-第一个", None),
