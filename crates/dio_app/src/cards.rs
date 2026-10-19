@@ -128,6 +128,32 @@ pub enum CardLoadError {
         /// The file that claimed it again.
         second: PathBuf,
     },
+    /// A card carries no name.
+    ///
+    /// Its own variant rather than folded into [`Self::Malformed`], because
+    /// the two call for opposite responses. A malformed file is a typo and
+    /// its author should edit it. This one is *well-formed* JSON carrying a
+    /// value that has no meaning: the file parses, the id is legal, and
+    /// `core.name` is blank or whitespace.
+    ///
+    /// Refused rather than loaded, and the refusal takes the whole directory
+    /// with it. The owner's rule is that an empty name is refused at the
+    /// point of writing, and the interface already does that — but a file
+    /// edited by hand goes around the interface, and a card with no name is
+    /// not a character anybody can be introduced to. It would render as a
+    /// blank row in the cast, and every later feature that keys off the name
+    /// — the reference form, the speaker prefix, the user's own view — would
+    /// have nothing to key off.
+    ///
+    /// A directory with one nameless card in it does not open. That is
+    /// deliberate: a cast is one thing, and a cast that is missing a name is
+    /// not the cast its author believes they wrote.
+    Nameless {
+        /// The file.
+        path: PathBuf,
+        /// The id the card claims, so the author knows *which* character.
+        id: CharacterId,
+    },
 }
 
 impl fmt::Display for CardLoadError {
@@ -153,6 +179,12 @@ impl fmt::Display for CardLoadError {
                 "character_id {id} is claimed by two cards: {} and {}",
                 first.display(),
                 second.display()
+            ),
+            Self::Nameless { path, id } => write!(
+                f,
+                "card {} names no character: {id} has an empty name, and a card \
+                 without a name cannot be introduced to anybody",
+                path.display()
             ),
         }
     }
@@ -275,6 +307,20 @@ impl CardLibrary {
         let mut cards: BTreeMap<CharacterId, LoadedCard> = BTreeMap::new();
         for path in paths {
             let card = load_card(&path)?;
+            // A card with no name is refused here, at the point where the
+            // directory is read, and not at the point where the name is
+            // needed. The interface already refuses an empty name on the
+            // way in; this closes the other way in, which is a file somebody
+            // edited by hand. The alternative — loading it and skipping it
+            // later — would leave a character that exists on disk and in
+            // nobody's cast, and the first thing anybody would notice is a
+            // reference with no name beside it.
+            if card.core.name.trim().is_empty() {
+                return Err(CardLoadError::Nameless {
+                    path,
+                    id: card.character_id,
+                });
+            }
             if let Some(existing) = cards.get(&card.character_id) {
                 return Err(CardLoadError::DuplicateId {
                     id: card.character_id.clone(),
@@ -463,11 +509,18 @@ pub enum MintError {
         /// The counter's final value.
         watermark: u64,
     },
-    /// A file already sits where the new card would go.
+    /// The card file already sits where the new card would go.
     CardExists {
         /// The occupied path.
         path: PathBuf,
     },
+    /// The card was to be written with no name.
+    ///
+    /// Refused **before** an id is issued, so a refused write does not burn
+    /// a number out of the one counter every character shares. A name is not
+    /// optional: a card without one cannot be loaded back, and
+    /// [`CardLibrary::load_dir`] refuses such a card on the way in.
+    Nameless,
     /// The new card could not be written.
     CardUnwritable {
         /// The file.
@@ -517,6 +570,11 @@ impl fmt::Display for MintError {
                 write!(f, "the character namespace is full at {watermark}")
             }
             Self::CardExists { path } => write!(f, "{} already exists", path.display()),
+            Self::Nameless => write!(
+                f,
+                "a card needs a name: an empty one cannot be loaded back, so it \
+                 would be written and then refused"
+            ),
             Self::CardUnwritable { path, cause } => {
                 write!(f, "cannot write card {}: {cause}", path.display())
             }
@@ -690,6 +748,12 @@ pub fn create_card_full(
     long_term_goals: Vec<String>,
     gender: dio_core::character_card::Gender,
 ) -> Result<LoadedCard, MintError> {
+    // Checked **before** the id is issued, so a nameless card does not burn
+    // a number out of the counter every character shares — and does not
+    // leave a file on disk that the loader would refuse to read back.
+    if name.trim().is_empty() {
+        return Err(MintError::Nameless);
+    }
     let dir = dir.as_ref();
     let id = mint_id(dir, IdNamespace::Cast)?;
     let card = CharacterCard {
@@ -740,6 +804,12 @@ pub fn create_card_in(
     species: &str,
     core_identity: &str,
 ) -> Result<LoadedCard, MintError> {
+    // Checked before the id is issued, for the reason
+    // [`create_card_full`] gives: a nameless card would be written and then
+    // refused by the loader, and it would have burned a number on the way.
+    if name.trim().is_empty() {
+        return Err(MintError::Nameless);
+    }
     let dir = dir.as_ref();
     let id = mint_id(dir, namespace)?;
     let card = CharacterCard {

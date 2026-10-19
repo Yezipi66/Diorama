@@ -636,3 +636,103 @@ fn loading_an_older_card_does_not_rewrite_the_authors_file() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// A card with no name is refused
+// ---------------------------------------------------------------------------
+
+/// A card whose `core.name` is blank — the shape a hand-edited file takes
+/// when somebody clears the field and saves.
+///
+/// Written as a full document rather than derived from [`card_json`],
+/// because the point is the *value*, not the shape of the file.
+fn nameless_card_json(id: &str) -> String {
+    format!(
+        r#"{{
+  "schema_version": "v0",
+  "character_id": "{id}",
+  "core": {{
+    "name": "  ",
+    "species": "human",
+    "core_identity": "Someone."
+  }}
+}}"#
+    )
+}
+
+#[test]
+fn a_card_with_a_blank_name_is_refused_and_the_file_is_named() {
+    // The interface already refuses an empty name on the way in. This is the
+    // other way in: a file somebody edited by hand. The refusal has to name
+    // the file, because "a card has no name" is not actionable on its own.
+    let dir = dir_with(&[("ghost.json", &nameless_card_json("char_00000009"))]);
+
+    let err = CardLibrary::load_dir(dir.path()).expect_err("a nameless card must not load");
+
+    match err {
+        CardLoadError::Nameless { path, id } => {
+            assert!(path.ends_with("ghost.json"), "{path:?}");
+            assert_eq!(id.as_str(), "char_00000009");
+        }
+        other => panic!("expected Nameless, got {other}"),
+    }
+}
+
+#[test]
+fn the_refusal_says_which_file_has_no_name() {
+    // "A card has no name" is not actionable. "This file has no name, and
+    // here is the file" is.
+    let dir = dir_with(&[("ghost.json", &nameless_card_json("char_00000009"))]);
+
+    let err = CardLibrary::load_dir(dir.path()).expect_err("a nameless card must not load");
+    let text = err.to_string();
+    assert!(text.contains("ghost.json"), "{text}");
+    assert!(text.contains("char_00000009"), "{text}");
+}
+
+#[test]
+fn one_nameless_card_stops_the_whole_directory() {
+    // The owner's choice: a cast is one thing, and a cast missing a name is
+    // not the cast its author believes they wrote. A directory that loaded
+    // with one character quietly missing would be a cast the author cannot
+    // see the shape of.
+    let dir = dir_with(&[
+        ("su_wan.json", &card_json("char_00000002", "苏晚")),
+        ("ghost.json", &nameless_card_json("char_00000009")),
+    ]);
+
+    CardLibrary::load_dir(dir.path()).expect_err("a nameless card stops the directory");
+}
+
+#[test]
+fn a_cast_of_named_cards_loads_as_before() {
+    // The refusal must not cost the normal case.
+    let dir = dir_with(&[
+        ("su_wan.json", &card_json("char_00000002", "苏晚")),
+        ("traveller.json", &card_json("user_00000001", "旅人")),
+    ]);
+
+    let library = CardLibrary::load_dir(dir.path()).expect("valid cards");
+    assert_eq!(library.len(), 2);
+}
+
+#[test]
+fn a_card_written_with_no_name_is_refused_before_it_burns_a_number() {
+    // The write side has to agree with the read side, or this crate would
+    // write a card it then refuses to read — and it would have burned a
+    // number out of the one counter the cast and the persona share.
+    let dir = dir_with(&[]);
+
+    let err = dio_app::cards::create_card(dir.path(), "   ", "human", "Someone.")
+        .expect_err("a nameless card must not be written");
+    assert!(
+        matches!(err, dio_app::cards::MintError::Nameless),
+        "{err:?}"
+    );
+    // Nothing was written.
+    assert_eq!(
+        std::fs::read_dir(dir.path()).expect("read dir").count(),
+        0,
+        "a refused card must leave no file behind"
+    );
+}
+
