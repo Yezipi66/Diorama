@@ -17,6 +17,7 @@
 use std::sync::Mutex;
 
 use dio_core::memory::CharacterMemoryScope;
+use dio_core::placeholder::CastNames;
 use dio_core::session::{CharacterId, SessionId};
 use dio_core::transcript::TurnRecord;
 
@@ -143,6 +144,20 @@ fn scope() -> CharacterMemoryScope {
     CharacterMemoryScope::new(SessionId::new("S1"), CharacterId::new("char_00000002"))
 }
 
+/// The cast the prompt shows the model.
+///
+/// A **static**, because the request borrows it: a value built per call
+/// could not be handed to a function that returns a borrow of it.
+fn names() -> &'static CastNames {
+    static NAMES: std::sync::OnceLock<CastNames> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        CastNames::of([
+            (CharacterId::new("user_00000001"), "旅人"),
+            (CharacterId::new("char_00000002"), "苏晚"),
+        ])
+    })
+}
+
 /// A hub with one role, capped at `limit` concurrent calls.
 fn hub_with(role: &Role, limit: Option<usize>) -> Hub {
     Hub::builder()
@@ -159,13 +174,14 @@ fn hub_with(role: &Role, limit: Option<usize>) -> Hub {
 /// Empty on purpose: this file is about the quota, and the probe never reads
 /// the turns. A fixture that built transcript records would make these tests
 /// fail for reasons that have nothing to do with metering.
-fn extraction(scope: &CharacterMemoryScope) -> ExtractionRequest<'_> {
+fn extraction<'a>(scope: &'a CharacterMemoryScope, names: &'a CastNames) -> ExtractionRequest<'a> {
     ExtractionRequest {
         scope,
         turns: &[],
         known: &[],
         card: None,
         marks: &[],
+        names,
     }
 }
 
@@ -233,7 +249,7 @@ fn the_extraction_call_is_metered_exactly_like_the_judging_call() {
     let model = hub.meter(&role, Probe::new(&hub, role.clone())).unwrap();
 
     let sc = scope();
-    model.extract(&extraction(&sc)).expect("probe succeeds");
+    model.extract(&extraction(&sc, names())).expect("probe succeeds");
 
     assert_eq!(model.inner().calls(), 1);
     assert_eq!(
@@ -264,7 +280,7 @@ fn a_failing_extraction_still_releases_its_slot() {
 
     let sc = scope();
     for _ in 0..3 {
-        assert!(model.extract(&extraction(&sc)).is_err());
+        assert!(model.extract(&extraction(&sc, names())).is_err());
     }
 
     assert_eq!(

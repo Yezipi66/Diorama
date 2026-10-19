@@ -97,6 +97,7 @@ use dio_core::memory::{
     RawProposal, RecorderBatchInput, RevisionProvenance, SourceRef, SubjectRef, TurnSeq, WriteMode,
 };
 use dio_core::placeholder;
+use dio_core::placeholder::CastNames;
 use dio_core::session::position::CharacterPosition;
 use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
 use dio_core::transcript::{TranscriptStore, TurnRecord};
@@ -493,6 +494,11 @@ pub fn segment_for<'a>(
 /// a store that could not be read or written, which is a different kind of
 /// trouble entirely — if the database is unusable the conversation has bigger
 /// problems than a missed memory.
+///
+/// `names` is the cast, and it travels with the request because the prompt
+/// that teaches the reference form has to write a **name** beside every
+/// identity it shows. The caller is the one holding the cast — the cards live
+/// in a directory this module does not know how to read.
 #[allow(clippy::too_many_arguments)]
 pub fn extract_if_due<S, M, O>(
     repo: &mut S,
@@ -501,6 +507,7 @@ pub fn extract_if_due<S, M, O>(
     model: &M,
     observer: &mut O,
     card: Option<&CharacterCard>,
+    names: &CastNames,
     positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
     marks: &[dio_llm::MarkedSpan],
     dump_chat_path: Option<&std::path::Path>,
@@ -542,6 +549,7 @@ where
         known: &known_refs,
         card,
         marks,
+        names,
     };
 
     let (prompt_version, vocab_version) = {
@@ -833,11 +841,11 @@ mod tests {
         let segment: Vec<&TurnRecord> = turns.iter().collect();
 
         let proposal = ProposedMemory {
-            body: "{{char:char_00000001}}与{{user:user_00000001}}结伴同行。".to_owned(),
+            body: "{{char_00000001:陆迟}}与{{user_00000001:旅人}}结伴同行。".to_owned(),
             categories: dio_core::memory::Categories::empty(),
             cites: vec![0],
             action: ProposalAction::Update,
-            target: Some("{{char:char_00000001}}与{{user:user_00000001}}成为朋友。".to_owned()),
+            target: Some("{{char_00000001:陆迟}}与{{user_00000001:旅人}}成为朋友。".to_owned()),
             reason: Some("结伴同行事件新增重要节点".to_owned()),
         };
 
@@ -856,7 +864,7 @@ mod tests {
         let segment: Vec<&TurnRecord> = turns.iter().collect();
 
         let proposal = ProposedMemory {
-            body: "{{char:char_00000001}}住在城南。".to_owned(),
+            body: "{{char_00000001:陆迟}}住在城南。".to_owned(),
             categories: dio_core::memory::Categories::empty(),
             cites: vec![0],
             action: ProposalAction::Create,

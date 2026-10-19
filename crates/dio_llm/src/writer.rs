@@ -44,6 +44,7 @@
 use std::fmt;
 
 use dio_core::memory::CharacterMemoryScope;
+use dio_core::placeholder::CastNames;
 use dio_core::session::CharacterId;
 use dio_core::transcript::TurnRecord;
 use dio_core::CharacterCard;
@@ -110,10 +111,10 @@ impl WriteJudgment {
 ///
 /// Carries an **already-written** body: this request authors nothing, and the
 /// caller supplies the sentence. The writing conventions the Owner fixed —
-/// single objective sentence, `{{char:ID}}` / `{{user:ID}}` placeholders, no
-/// bare pronouns, explicit participants, explicit causality, in-fiction time
-/// only — are the caller's to honour here. [`ExtractionRequest`] is the path
-/// where the model honours them instead.
+/// single objective sentence, `{{ID:名字}}` placeholders, no bare pronouns,
+/// explicit participants, explicit causality, in-fiction time only — are the
+/// caller's to honour here. [`ExtractionRequest`] is the path where the model
+/// honours them instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteRequest<'a> {
     /// The owning scope. Passed so the backend can be scope-aware for
@@ -179,6 +180,18 @@ pub struct ExtractionRequest<'a> {
     /// final judgement stays here. May be empty; every backend must tolerate
     /// that.
     pub marks: &'a [MarkedSpan],
+    /// The names of the cast, keyed by identity.
+    ///
+    /// **Here because the reference form needs a name.** A placeholder is
+    /// written `{{id:名字}}`, and the id alone is not a legal reference — so
+    /// the prompt that teaches the form, and the prefix that shows it, both
+    /// need a name for every identity they mention.
+    ///
+    /// The caller fills it because the caller is the one holding the cast: the
+    /// cards live in a directory that `dio_llm` does not know how to read.
+    /// An identity the cast does not know falls back to its id as the label,
+    /// so an empty cast is a degraded prompt and never an invalid one.
+    pub names: &'a CastNames,
 }
 
 /// One chat-LLM memory mark, as the write model sees it.

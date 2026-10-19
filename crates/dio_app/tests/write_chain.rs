@@ -56,7 +56,7 @@ fn judge_with_stub(body: &str, known: &[&str]) -> dio_app::judge::Judged {
 
 #[test]
 fn a_command_line_reaches_a_judgment() {
-    let judged = judge_with_stub("{{char:char_00000002}} 在东京住了三年。", &[]);
+    let judged = judge_with_stub("{{char_00000002:苏晚}} 在东京住了三年。", &[]);
     let out = dio_app::judge::render(&judged);
     assert!(out.contains("verdict:"), "{out}");
     assert!(out.contains("categories:"), "{out}");
@@ -75,7 +75,7 @@ fn a_command_line_reaches_a_judgment_offline() {
         "--character",
         WHO,
         "--body",
-        "{{char:char_00000002}} 在东京住了三年。",
+        "{{char_00000002:苏晚}} 在东京住了三年。",
     ]))
     .expect("the write gate must run end to end in the offline build");
 
@@ -96,7 +96,7 @@ fn the_offline_build_admits_it_did_not_call_anybody() {
         "--character",
         WHO,
         "--body",
-        "{{char:char_00000002}} 讨厌吃香菜。",
+        "{{char_00000002:苏晚}} 讨厌吃香菜。",
     ]))
     .unwrap();
     assert!(
@@ -114,7 +114,7 @@ fn the_library_path_and_the_command_path_agree() {
     // library seam and the command path produce identical output — checked
     // against the stub in both builds, so a missing endpoint never makes the
     // agreement unprovable.
-    let body = "{{char:char_00000002}} 在东京住了三年。";
+    let body = "{{char_00000002:苏晚}} 在东京住了三年。";
     let judged = judge_with_stub(body, &[]);
     let via_lib = dio_app::judge::render(&judged);
 
@@ -135,7 +135,7 @@ fn the_library_path_and_the_command_path_agree() {
 
 #[test]
 fn an_already_known_body_is_reported_as_such() {
-    let body = "{{char:char_00000002}} 在东京住了三年。";
+    let body = "{{char_00000002:苏晚}} 在东京住了三年。";
     let judged = judge_with_stub(body, &[body]);
     let out = dio_app::judge::render(&judged);
     assert!(out.contains("SKIP"), "{out}");
@@ -195,7 +195,7 @@ fn a_saturated_role_is_refused_at_this_layer_too() {
         &Role::write(),
         &WriteRequest {
             scope: &scope,
-            body: "{{char:char_00000002}} 在东京住了三年。",
+            body: "{{char_00000002:苏晚}} 在东京住了三年。",
             known: &[],
         },
     ) {
@@ -253,7 +253,7 @@ fn a_judgment_reports_the_versions_it_was_produced_under() {
     // A stored memory is only comparable to another if you know which prompt
     // and vocabulary produced it. Surfacing them here is what makes it
     // possible to notice, later, that a corpus spans two prompt versions.
-    let judged = judge_with_stub("{{char:char_00000002}} 讨厌吃香菜。", &[]);
+    let judged = judge_with_stub("{{char_00000002:苏晚}} 讨厌吃香菜。", &[]);
 
     // `backend` is read from the model that answered — the stub — so the
     // provenance is honest in both builds: a stub served this judgment

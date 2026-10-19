@@ -196,13 +196,20 @@ fn one_recall_gives_the_model_the_id_and_the_user_only_the_name() {
     );
 }
 
-/// A body stored before the syntax change is still readable, and comes out in
-/// the new spelling. Stores on disk are full of `{{char:ID}}`; refusing them
-/// would make a whole conversation's memory unreadable over a spelling.
+/// A body in the **old** spelling is refused, and refused *loudly*.
+///
+/// The old `{{char:ID}}` form carried no name, so it could only be read by
+/// looking the id up in a cast that might no longer hold the character. The
+/// one spelling is `{{id:名字}}`, and a body in the other one is a body the
+/// reader cannot read at all.
+///
+/// The refusal must not be silent: the body is dropped from the model's half
+/// rather than handed over with its braces, and the id never reaches the
+/// user's half as if it were a name.
 #[test]
-fn a_stored_legacy_placeholder_still_resolves_for_both_readers() {
+fn a_stored_legacy_placeholder_is_refused_rather_than_resolved() {
     let st = stage();
-    remember(&st, &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi)).expect("remember");
+    remember(&st, &format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi)).expect("remember");
 
     let recalled = recall(&st, "伞").expect("recall");
     let model_view = recalled
@@ -211,12 +218,12 @@ fn a_stored_legacy_placeholder_still_resolves_for_both_readers() {
         .and_then(|rest| rest.split(USER_VIEW).next())
         .expect("a rendered section for the model");
     assert!(
-        model_view.contains(&st.lu_chi),
-        "a legacy body must still reach the model with its id: {model_view}"
+        !model_view.contains("{{char:"),
+        "the legacy spelling must not reach the model: {model_view}"
     );
     assert!(
-        !model_view.contains("{{char:"),
-        "the legacy spelling should not survive into the model's view: {model_view}"
+        !model_view.contains(&st.lu_chi),
+        "a body the reader cannot read must not reach the model: {model_view}"
     );
 
     let user_view = recalled
@@ -276,7 +283,7 @@ fn two_characters_who_share_a_name_stay_two_memories() {
 /// The two halves of one recall, on a body that names its actor by id — the
 /// form a self-written memory actually has.
 ///
-/// This is the case the split exists for. A `{{char:id}}` placeholder is
+/// This is the case the split exists for. A `{{id:名字}}` placeholder is
 /// resolved by the renderer for everybody, so it cannot distinguish the two
 /// readers. A bare id inside a sentence is the model's half of the contract:
 /// it must survive into the retrieval text, because that is what the model
@@ -322,7 +329,7 @@ fn a_self_written_id_reaches_the_model_and_never_reaches_the_user() {
 #[test]
 fn repeating_the_identical_command_replays_instead_of_filing_a_second_copy() {
     let st = stage();
-    let body = format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi);
+    let body = format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi);
 
     let first = remember(&st, &body).expect("first");
     assert!(first.contains("outcome:    stored"), "{first}");
@@ -346,7 +353,7 @@ fn repeating_the_identical_command_replays_instead_of_filing_a_second_copy() {
 #[test]
 fn a_genuinely_new_sentence_is_a_second_memory() {
     let st = stage();
-    remember(&st, &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi)).expect("first");
+    remember(&st, &format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi)).expect("first");
     let second = remember(&st, "她把伞挂在门后晾了一夜").expect("second");
     assert!(second.contains("outcome:    stored"), "{second}");
     assert!(second.contains("in scope:   2 memories"), "{second}");
@@ -366,7 +373,7 @@ fn an_empty_store_recalls_nothing_and_says_so_rather_than_failing() {
 #[test]
 fn memory_is_scoped_to_one_story_so_another_session_cannot_see_it() {
     let st = stage();
-    remember(&st, &format!("{{{{char:{}}}}}借走了她的伞", st.lu_chi)).expect("write");
+    remember(&st, &format!("{{{{{}:陆迟}}}}借走了她的伞", st.lu_chi)).expect("write");
 
     let elsewhere = dispatch(&argv(&[
         "recall",
@@ -433,3 +440,4 @@ fn the_added_commands_are_discoverable_from_help() {
     assert!(help.contains("recall"), "{help}");
     assert!(help.contains("DIORAMA_STORE"), "{help}");
 }
+

@@ -209,7 +209,10 @@ impl WriteModel for StubWriteModel {
             // `crate::extract` for a reason that has nothing to do with the
             // code under test.
             let quoted: String = said.chars().filter(|c| *c != '{' && *c != '}').collect();
-            let body = format!("{}提到：{quoted}", prompt::placeholder(&turn.speaker));
+            let body = format!(
+                "{}提到：{quoted}",
+                prompt::placeholder(&turn.speaker, request.names)
+            );
             if request.known.iter().any(|k| k.trim() == body) {
                 continue;
             }
@@ -267,6 +270,14 @@ mod tests {
         CharacterMemoryScope::new(SessionId::new("S1"), CharacterId::new("char_00000002"))
     }
 
+    /// The cast the stub writes its placeholder from.
+    fn names() -> dio_core::placeholder::CastNames {
+        dio_core::placeholder::CastNames::of([
+            (CharacterId::new("user_00000001"), "旅人"),
+            (CharacterId::new("char_00000002"), "苏晚"),
+        ])
+    }
+
     fn judge(body: &str, known: &[&str]) -> WriteJudgment {
         StubWriteModel::new()
             .judge(&WriteRequest {
@@ -286,14 +297,14 @@ mod tests {
 
     #[test]
     fn identical_input_yields_identical_output() {
-        let b = "{{user:U-01}}的猫豆沙掉毛严重,因此{{user:U-01}}每周要吸两次地。";
+        let b = "{{U-01:旅人}}的猫豆沙掉毛严重,因此{{U-01:旅人}}每周要吸两次地。";
         assert_eq!(judge(b, &[]), judge(b, &[]));
     }
 
     #[test]
     fn categories_come_back_in_vocabulary_order() {
         // 体质(掉毛) precedes 眷属(猫) precedes 日常(每周) in the vocabulary.
-        let j = judge("{{user:U-01}}的猫豆沙掉毛严重,因此每周要吸两次地。", &[]);
+        let j = judge("{{U-01:旅人}}的猫豆沙掉毛严重,因此每周要吸两次地。", &[]);
         assert_eq!(j.categories.as_slice(), ["体质", "眷属", "日常"]);
     }
 
@@ -314,7 +325,7 @@ mod tests {
 
     #[test]
     fn duplicate_body_is_skipped_as_already_known() {
-        let b = "{{char:char_00000002}}怕打雷。";
+        let b = "{{char_00000002:苏晚}}怕打雷。";
         assert_eq!(
             judge(b, &[b]).verdict,
             WorthVerdict::Skip(SkipReason::AlreadyKnown)
@@ -368,6 +379,7 @@ mod tests {
                 known,
                 card: None,
                 marks: &[],
+                names: &names(),
             })
             .expect("stub is healthy")
     }
@@ -409,7 +421,7 @@ mod tests {
         // Whatever the human typed ends up inside a body whose grammar is made
         // of braces. If that could break, the stub would fail validation for a
         // reason unrelated to whatever is under test.
-        let a = turn(1, "user_00000001", "我怕打雷 {{char:char_00000009}} }} {");
+        let a = turn(1, "user_00000001", "我怕打雷 {{char_00000009:苏晚}} }} {");
         let e = extract_from(&[&a], &[]);
         let named = placeholder::participants(&e.proposals[0].body).expect("body is well-formed");
         assert_eq!(named, [CharacterId::new("user_00000001")]);
@@ -448,7 +460,8 @@ mod tests {
                     known: &[],
                     card: None,
                     marks: &[],
-                })
+                names: &names(),
+            })
                 .is_err());
         }
     }

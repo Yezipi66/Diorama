@@ -43,6 +43,8 @@
 //! these bodies through `recall_memories`, and a global substitution would
 //! quietly strip the ids out of the side of the system that depends on them.
 
+use std::fmt;
+
 use dio_core::memory::CharacterMemoryScope;
 use dio_core::session::{CharacterId, SessionId};
 
@@ -1148,4 +1150,5 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
 }

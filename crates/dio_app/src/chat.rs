@@ -1551,6 +1551,13 @@ where
         }
     }
 
+    // The cast as a value, for the reference form. A reference is written
+    // `{{id:名字}}`, so every identity the model is shown needs a **name**,
+    // and the card directory is the only place a name lives. The library
+    // itself — not the roster — because the user's own persona is a card
+    // like any other and is not in the roster of characters on stage.
+    let reference_names = library.cast_names();
+
     //  debt-2 phase 5: restore each character's own directed relationships.
     //
     // A **second pass, after every character is bound**: a relationship toward
@@ -3293,7 +3300,7 @@ where
                     });
             }
 
-            let request = ChatRequest::new(&render.rendered);
+            let request = ChatRequest::new(&render.rendered).with_names(&reference_names);
 
             //  feat/llm-tools Phase 8 fix: the dump must capture what the
             // model is actually asked each tool-loop iteration — the base
@@ -3478,9 +3485,11 @@ where
                     // rather than fewer.
                     let request = if forced_speech {
                         ChatRequest::new(&rendered)
+                            .with_names(&reference_names)
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     } else {
                         ChatRequest::new(&rendered)
+                            .with_names(&reference_names)
                             .with_tools(crate::chat_tools::chat_tool_definitions())
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     };
@@ -4276,8 +4285,8 @@ where
                                 "card": card.clone(),
                                 "dump_path": args.dump.clone(),
                                 //  The same file the chat prompt goes to, so
-                                // the queue path leaves the same "write"
-                                // section the inline thread does.
+                                //  the queue path leaves the same "write"
+                                //  section the inline thread does.
                                 "dump_chat_path": args.dump_chat.clone(),
                             });
                             // Don't discard the return value: submission failure must be known to the caller,
@@ -4371,6 +4380,10 @@ where
                             let character = character.clone();
                             let card_clone = card.clone();
                             let bg_writer = writer.clone();
+                            // The cast travels into the thread: the reference
+                            // form needs a name beside every identity, and a
+                            // thread cannot read the card directory.
+                            let bg_names = reference_names.clone();
                             let bg_dump = dump.clone();
                             let bg_dump_chat = args.dump_chat.clone();
                             let handle = std::thread::spawn(move || {
@@ -4394,6 +4407,7 @@ where
                                     &bg_writer,
                                     &mut observer,
                                     Some(&card_clone),
+                                    &bg_names,
                                     &positions,
                                     &marks,
                                     bg_dump_chat.as_deref().map(std::path::Path::new),

@@ -149,7 +149,7 @@ fn the_full_happy_path_runs_end_to_end() {
         &hub,
         &Role::write(),
         &model,
-        "{{user:U-01}}的猫豆沙掉毛严重,因此{{user:U-01}}每周要吸两次地。",
+        "{{U-01:旅人}}的猫豆沙掉毛严重,因此{{U-01:旅人}}每周要吸两次地。",
     )
     .expect("the stub is healthy");
 

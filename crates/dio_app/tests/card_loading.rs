@@ -10,7 +10,7 @@ use std::path::Path;
 
 use dio_app::cards::{load_card, CardLibrary, CardLoadError};
 use dio_core::character_card::CARD_SCHEMA_VERSION;
-use dio_core::placeholder::{expand, DEFAULT_TOMBSTONE_NAME};
+use dio_core::placeholder::expand;
 use dio_core::session::CharacterId;
 
 /// A minimal but complete card. Only the id and the name vary between fixtures.
@@ -471,7 +471,7 @@ fn a_stored_body_reads_as_names_through_a_loaded_cast() {
     let library = CardLibrary::load_dir(dir.path()).expect("valid cards");
 
     let stored =
-        "{{char:char_00000003}}看到{{char:char_00000002}}在{{user:user_00000001}}面前弹了一首歌。";
+        "{{char_00000003:陆迟}}看到{{char_00000002:苏晚}}在{{user_00000001:旅人}}面前弹了一首歌。";
     assert_eq!(
         expand(stored, &library).unwrap(),
         "陆迟看到苏晚在旅人面前弹了一首歌。"
@@ -483,6 +483,10 @@ fn a_torn_up_card_costs_a_name_and_not_the_memory() {
     // 苏晚's card is gone. This memory is 陆迟's, and 陆迟 is still here: the
     // sentence has to keep working, because the deletion was a decision about
     // a different character.
+    //
+    // The name 苏晚 is not lost with the card: it was written into the body
+    // beside the id, and that is exactly what the reference form is for. A
+    // body that carried only an id would have had nothing left to say.
     let dir = dir_with(&[
         ("lu_chi.json", &card_json("char_00000003", "陆迟")),
         ("traveller.json", &card_json("user_00000001", "旅人")),
@@ -490,13 +494,10 @@ fn a_torn_up_card_costs_a_name_and_not_the_memory() {
     let library = CardLibrary::load_dir(dir.path()).expect("valid cards");
 
     let stored =
-        "{{char:char_00000003}}看到{{char:char_00000002}}在{{user:user_00000001}}面前弹了一首歌。";
+        "{{char_00000003:陆迟}}看到{{char_00000002:苏晚}}在{{user_00000001:旅人}}面前弹了一首歌。";
     let out = expand(stored, &library).unwrap();
 
-    assert_eq!(
-        out,
-        format!("陆迟看到{DEFAULT_TOMBSTONE_NAME}在旅人面前弹了一首歌。")
-    );
+    assert_eq!(out, "陆迟看到苏晚在旅人面前弹了一首歌。");
     // Nothing from the machinery reached the story.
     assert!(!out.contains('{'), "{out}");
     assert!(!out.contains("char_"), "{out}");
@@ -506,7 +507,7 @@ fn a_torn_up_card_costs_a_name_and_not_the_memory() {
 fn renaming_a_character_rewrites_no_stored_byte() {
     // The whole reason bodies store identities. Same stored string, different
     // card on disk, different rendering.
-    let stored = "{{user:user_00000001}}弹了一首歌。";
+    let stored = "{{user_00000001:旅人}}弹了一首歌。";
 
     let before = dir_with(&[("u.json", &card_json("user_00000001", "旅人"))]);
     let after = dir_with(&[("u.json", &card_json("user_00000001", "阿澈"))]);
@@ -634,3 +635,4 @@ fn loading_an_older_card_does_not_rewrite_the_authors_file() {
         "loading a card must not edit it"
     );
 }
+

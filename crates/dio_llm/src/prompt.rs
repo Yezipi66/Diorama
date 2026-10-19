@@ -21,6 +21,7 @@
 //! near-synonyms, and near-synonyms are exactly what destroys the shared-key
 //! property that makes categories useful.
 
+use dio_core::placeholder::CastNames;
 use dio_core::session::CharacterId;
 use dio_core::transcript::TurnRecord;
 
@@ -43,7 +44,11 @@ use crate::writer::MAX_PROPOSALS;
 /// v8 added chat-LLM marks section (feat/llm-tools Phase 7) and removed a
 /// duplicated instruction block the v7 compression left behind.
 /// v9 moved references from `{{char:ID}}` to `{{ID:name}}`, id first.
-pub const PROMPT_VERSION: u32 = 10;
+/// v10 unified on that one spelling: the old `{{char:ID}}` is **refused**
+/// everywhere, the cast list and the transcript lines in the user prompt now
+/// carry `{{ID:name}}` too, and the chat-side speaker prefix was rewritten to
+/// the same shape.
+pub const PROMPT_VERSION: u32 = 11;
 
 /// The vocabulary block: one `word —— gloss` line per entry.
 pub fn vocabulary_block() -> String {
@@ -56,18 +61,23 @@ pub fn vocabulary_block() -> String {
 
 /// Placeholder for one identity, as the cast list shows it.
 ///
-/// No name beside the id, on purpose. This list exists to tell the model
-/// *which identities it may name*; the name it should write is the one the
-/// conversation itself uses, and a name invented here would be a name the model
-/// has never been shown. The stored body is canonicalised against the cast
-/// before it is committed, so what ends up on disk carries the real name
-/// whatever the model wrote.
-pub fn placeholder(id: &CharacterId) -> String {
-    if id.is_user() {
-        format!("{{{{user:{}}}}}", id.as_str())
-    } else {
-        format!("{{{{char:{}}}}}", id.as_str())
-    }
+/// The name beside the id is the **cast's** name, not a guess and not the id
+/// itself. A placeholder with no name is refused by
+/// [`dio_core::placeholder::scan`], so a name is not optional here: the whole
+/// point of the form is that a reference reads as a person and survives the
+/// removal of that person's card.
+///
+/// When the cast does not know the identity, the **id** is used as the label.
+/// It is ugly, and it is deliberately so: it is the only thing that is
+/// certainly true about an identity nobody has a card for, and it keeps the
+/// prompt well-formed instead of producing something the reader would refuse.
+///
+/// This list exists to tell the model *which identities it may name*. The name
+/// it should write is the one the conversation itself uses, and a name invented
+/// here would be a name the model has never been shown — so the cast's name is
+/// a correct default, not an invention.
+pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
+    format!("{{{{{}:{}}}}}", id, names.label_for(id))
 }
 
 /// The full system instruction for the write model's **judging** call.
@@ -120,8 +130,8 @@ pub fn user_prompt(body: &str, known: &[&str]) -> String {
 /// # Why the writing conventions are spelled out here
 ///
 /// They were fixed long before this prompt existed and are recorded on
-/// [`crate::writer::WriteRequest`] — single objective sentence, `{{char:ID}}` /
-/// `{{user:ID}}` placeholders, no bare pronouns, explicit participants,
+/// [`crate::writer::WriteRequest`] — single objective sentence,
+/// `{{ID:名字}}` placeholders, no bare pronouns, explicit participants,
 /// explicit causality, in-fiction time only. Until now a **human** typed the
 /// body, so the conventions only had to be written where a human would read
 /// them. The moment the model authors bodies, an unwritten convention is one
@@ -236,11 +246,17 @@ pub fn summarize_system_prompt() -> String {
 /// feat/llm-tools Phase 7: `marks` carries the chat LLM's "worth
 /// remembering" hints. They are presented as leads to weigh, never as facts
 /// to record — the write model still applies the same standard to them.
+///
+/// `names` is the cast, and it is here because both the available-placeholder
+/// list and the transcript lines are written in the one spelling the reader
+/// accepts, `{{id:名字}}`. A list of bare ids would teach the model the
+/// spelling the reader refuses.
 pub fn extraction_user_prompt(
     cast: &[CharacterId],
     turns: &[&TurnRecord],
     known: &[&str],
     marks: &[crate::writer::MarkedSpan],
+    names: &CastNames,
 ) -> String {
     let mut out = String::new();
 
@@ -249,7 +265,7 @@ pub fn extraction_user_prompt(
         out.push_str("(暂无)\n");
     } else {
         for (i, body) in known.iter().enumerate() {
-            out.push_str(&format!("[{}] {}\n", i, body));
+            out.push_str(&format!("[{i}] {body}\n"));
         }
     }
 
@@ -267,14 +283,14 @@ pub fn extraction_user_prompt(
     out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
     out.push_str("\n【可用占位符】\n");
     for id in cast {
-        out.push_str(&format!("- {}\n", placeholder(id)));
+        out.push_str(&format!("- {}\n", placeholder(id, names)));
     }
     out.push_str("\n【对话片段】\n");
     for (i, turn) in turns.iter().enumerate() {
         out.push_str(&format!(
             "[{}] {}：{}\n",
             i,
-            placeholder(&turn.speaker),
+            placeholder(&turn.speaker, names),
             turn.body.trim()
         ));
     }
@@ -294,6 +310,14 @@ mod tests {
 
     fn character() -> CharacterId {
         CharacterId::new("char_00000002")
+    }
+
+    /// The cast the prompt shows the model.
+    fn names() -> CastNames {
+        CastNames::of([
+            (CharacterId::new("user_00000001"), "旅人"),
+            (CharacterId::new("char_00000002"), "苏晚"),
+        ])
     }
 
     fn turn(seq: u64, speaker: CharacterId, body: &str) -> TurnRecord {
@@ -346,9 +370,23 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_are_namespaced_by_the_id_itself() {
-        assert_eq!(placeholder(&user()), "{{user:user_00000001}}");
-        assert_eq!(placeholder(&character()), "{{char:char_00000002}}");
+    fn a_placeholder_carries_the_id_and_the_cast_name() {
+        // The one spelling the reader accepts: id first, name beside it.
+        let names = CastNames::of([
+            (CharacterId::new("user_00000001"), "旅人"),
+            (CharacterId::new("char_00000002"), "苏晚"),
+        ]);
+        assert_eq!(placeholder(&user(), &names), "{{user_00000001:旅人}}");
+        assert_eq!(placeholder(&character(), &names), "{{char_00000002:苏晚}}");
+    }
+
+    #[test]
+    fn a_placeholder_for_an_unknown_identity_falls_back_to_the_id() {
+        // The name is not optional — a reference with nothing beside it is
+        // refused — so an identity the cast does not know is labelled by its
+        // id, which is at least true.
+        let names = CastNames::empty();
+        assert_eq!(placeholder(&character(), &names), "{{char_00000002:char_00000002}}");
     }
 
     #[test]
@@ -357,17 +395,17 @@ mod tests {
         let b = turn(2, character(), "知道了");
         let turns = [&a, &b];
         let cast = vec![character(), user()];
-        let out = extraction_user_prompt(&cast, &turns, &[], &[]);
+        let out = extraction_user_prompt(&cast, &turns, &[], &[], &names());
         let mut lines = out.lines();
         for line in lines.by_ref() {
             if line.starts_with("[0]") {
-                assert!(line.contains("{{user:user_00000001}}"));
+                assert!(line.contains("{{user_00000001:旅人}}"));
                 break;
             }
         }
         for line in lines {
             if line.starts_with("[1]") {
-                assert!(line.contains("{{char:char_00000002}}"));
+                assert!(line.contains("{{char_00000002:苏晚}}"));
                 break;
             }
         }
@@ -379,9 +417,10 @@ mod tests {
         assert!(p.contains("Placeholders"));
         assert!(p.contains("In-fiction time only"));
         // ID-first, so the assertion pins the format the prompt actually
-        // teaches. The old `{{char:` form is still *read* for old memories, but
-        // nothing writes it any more, and a prompt that only asserted its
-        // presence would pass long after the convention had changed.
+        // teaches. The old `{{char:` form is no longer read at all, so a
+        // prompt that taught it would produce bodies the reader refuses — and
+        // a prompt that only asserted its *presence* would pass long after
+        // the convention had changed.
         assert!(p.contains("{{char_00000002:名字}}"), "{p}");
         assert!(p.contains("{{user_00000001:名字}}"), "{p}");
         assert!(
@@ -395,6 +434,54 @@ mod tests {
         let p = extraction_system_prompt();
         // Vocabulary is injected via vocabulary_block(); check it contains Chinese categories
         assert!(p.contains("身份") || p.contains("目标") || p.contains("Categories"));
+    }
+
+    /// The **user** prompt teaches the same form as the system prompt.
+    ///
+    /// The system prompt already said so, and it was not enough: the cast
+    /// list and the transcript lines are what the model *copies* from, and
+    /// they used to be in the old spelling. A prompt that says one thing and
+    /// demonstrates another loses.
+    #[test]
+    fn the_extraction_user_prompt_teaches_the_same_one_spelling() {
+        let a = turn(1, user(), "我最怕打雷");
+        let b = turn(2, character(), "知道了");
+        let turns = [&a, &b];
+        let cast = vec![character(), user()];
+        let out = extraction_user_prompt(&cast, &turns, &[], &[], &names());
+
+        assert!(out.contains("{{char_00000002:苏晚}}"), "{out}");
+        assert!(out.contains("{{user_00000001:旅人}}"), "{out}");
+        assert!(
+            !out.contains("{{char:"),
+            "the old form must not be shown: {out}"
+        );
+        assert!(
+            !out.contains("{{user:"),
+            "the old form must not be shown: {out}"
+        );
+    }
+
+    /// The cast list is the part the model copies verbatim, so it has to be
+    /// in the form the reader accepts — with a **name**, not a bare id.
+    #[test]
+    fn the_cast_list_carries_a_name_beside_every_id() {
+        let a = turn(1, user(), "我最怕打雷");
+        let turns = [&a];
+        let cast = vec![character(), user()];
+        let out = extraction_user_prompt(&cast, &turns, &[], &[], &names());
+
+        let list: Vec<&str> = out
+            .lines()
+            .filter(|l| l.starts_with("- {{"))
+            .collect();
+        assert_eq!(list.len(), 2, "{out}");
+        for line in list {
+            assert!(
+                line.contains(":苏晚}") || line.contains(":旅人}"),
+                "a cast entry must carry a name: {line}"
+            );
+        }
     }
 
     #[test]

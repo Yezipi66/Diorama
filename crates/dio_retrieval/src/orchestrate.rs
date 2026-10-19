@@ -105,10 +105,10 @@ fn build_attributions(
 /// An optional backend may change *which* memories are found. It must never
 /// change what a found memory *says*. When the semantic path skipped this and
 /// handed the raw body on, installing an embedding model silently swapped the
-/// output of `recall` — legacy `{{char:ID}}` spellings reached the model
-/// unrewritten, and a renamed character's old name survived in every memory
-/// written before the rename. Both paths now go through here, so a user's
-/// retrieval quality is a performance decision and not a correctness one.
+/// output of `recall` — bodies reached the model unrewritten, and a renamed
+/// character's old name survived in every memory written before the rename.
+/// Both paths now go through here, so a user's retrieval quality is a
+/// performance decision and not a correctness one.
 pub fn render_identity<N>(text: &str, names: &N) -> Result<String, PlaceholderError>
 where
     N: NameSource + ?Sized,

@@ -56,8 +56,24 @@
 
 use std::fmt;
 
+use dio_core::placeholder::CastNames;
 use dio_core::render::{RenderedInput, RenderedSegment};
 use dio_core::scope::TurnSpeaker;
+
+/// The cast a request carries when nobody filled one in.
+///
+/// A **lazily-built static**, so that [`ChatRequest::new`] can hand out a
+/// borrow of it without every caller having to own a cast — and a static
+/// rather than a `const` because a `BTreeMap` cannot be built at compile
+/// time. It is empty on purpose: a request that names nobody is a request
+/// whose speaker prefixes carry ids instead of names, which is degraded but
+/// never invalid.
+static EMPTY_NAMES: std::sync::OnceLock<CastNames> = std::sync::OnceLock::new();
+
+/// The shared empty cast.
+fn empty_names() -> &'static CastNames {
+    EMPTY_NAMES.get_or_init(CastNames::empty)
+}
 
 /// The label the Composer gives the current user input segment.
 ///
@@ -360,17 +376,40 @@ pub struct ChatRequest<'a> {
     pub prior_tool_calls: Vec<ToolCallRequest>,
     /// Results for [`Self::prior_tool_calls`], in the same order.
     pub tool_results: Vec<ToolResultMessage>,
+    /// The names of the cast, keyed by identity.
+    ///
+    /// **Here because the speaker prefix needs a name.** A backend that
+    /// attributes a message to its speaker writes `{{id:名字}}` in front of it,
+    /// and the id alone is not a legal reference. The caller fills this in
+    /// because the caller is the one holding the cast: the cards live in a
+    /// directory that `dio_llm` does not know how to read.
+    ///
+    /// An identity the cast does not know falls back to its id as the label,
+    /// so an empty cast is a degraded prefix and never an invalid one.
+    pub names: &'a CastNames,
 }
 
 impl<'a> ChatRequest<'a> {
     /// A request over one rendered input, with no tools.
+    ///
+    /// The cast is **empty**: a request that names nobody is a request whose
+    /// speaker prefixes carry ids instead of names. Callers that hold a cast
+    /// should use [`Self::with_names`] instead.
     pub fn new(rendered: &'a RenderedInput) -> Self {
         Self {
             rendered,
             tools: Vec::new(),
             prior_tool_calls: Vec::new(),
             tool_results: Vec::new(),
+            names: empty_names(),
         }
+    }
+
+    /// The same request, with the cast it may name.
+    #[must_use]
+    pub fn with_names(mut self, names: &'a CastNames) -> Self {
+        self.names = names;
+        self
     }
 
     /// The same request, offering these tools.

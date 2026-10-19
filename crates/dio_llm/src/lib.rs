@@ -39,7 +39,7 @@
 //! out of scope, and for [`WriteModel::judge`] it still is — that call never
 //! touches the text it is given. But an extractor that reads a conversation has
 //! nothing to judge *until* something is written, so the writing conventions
-//! (single objective sentence, `{{char:ID}}` / `{{user:ID}}` placeholders, no
+//! (single objective sentence, `{{ID:名字}}` placeholders, no
 //! bare pronouns, explicit participants, in-fiction time) moved from being the
 //! caller's undocumented responsibility into
 //! [`prompt::extraction_system_prompt`]. That is where they are now stated, and

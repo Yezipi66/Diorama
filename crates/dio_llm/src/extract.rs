@@ -233,7 +233,7 @@ mod tests {
         extraction(raw, 4, &cast())
     }
 
-    const ONE: &str = r#"{"memories":[{"body":"{{user:user_00000001}}怕打雷。",
+    const ONE: &str = r#"{"memories":[{"body":"{{user_00000001:旅人}}怕打雷。",
         "categories":["恐惧"],"cites":[0]}]}"#;
 
     #[test]
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn zero_categories_is_a_normal_proposal() {
-        let raw = r#"{"memories":[{"body":"{{char:char_00000002}}住在城南。","cites":[1]}]}"#;
+        let raw = r#"{"memories":[{"body":"{{char_00000002:苏晚}}住在城南。","cites":[1]}]}"#;
         let e = parse(raw).unwrap();
         assert!(e.proposals[0].categories.is_empty());
     }
@@ -275,7 +275,7 @@ mod tests {
         // Unknown category: the bad proposal is **skipped**, not the whole reply
         // refused. This is the "skip over refuse" design — one bad entry no longer
         // sinks the other good ones.
-        let raw = r#"{"memories":[{"body":"{{user:user_00000001}}养猫。",
+        let raw = r#"{"memories":[{"body":"{{user_00000001:旅人}}养猫。",
             "categories":["宠物"],"cites":[0]}]}"#;
         let e = extraction(raw, 4, &cast()).unwrap();
         assert!(e.is_empty(), "bad proposal should be silently dropped");
@@ -285,7 +285,7 @@ mod tests {
     fn a_body_naming_somebody_who_was_not_there_is_refused() {
         // At a write boundary the rule is skip, not refuse: the other good
         // proposals in the same reply are still kept.
-        let raw = r#"{"memories":[{"body":"{{char:char_00000009}}怕打雷。",
+        let raw = r#"{"memories":[{"body":"{{char_00000009:苏晚}}怕打雷。",
             "categories":[],"cites":[0]}]}"#;
         let e = extraction(raw, 4, &cast()).unwrap();
         assert!(e.is_empty(), "bad proposal should be silently dropped");
@@ -309,8 +309,8 @@ mod tests {
     #[test]
     fn an_update_proposal_is_parsed() {
         let raw = r#"{"memories":[{"action":"Update",
-            "body":"{{user:user_00000001}}与{{char:char_00000002}}结伴同行。",
-            "target":"{{user:user_00000001}}与{{char:char_00000002}}成为朋友。",
+            "body":"{{user_00000001:旅人}}与{{char_00000002:苏晚}}结伴同行。",
+            "target":"{{user_00000001:旅人}}与{{char_00000002:苏晚}}成为朋友。",
             "categories":["关系"],"cites":[0],
             "reason":"结伴同行事件新增重要节点"}]}"#;
         let e = parse(raw).unwrap();
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(e.proposals[0].action, ProposalAction::Update);
         assert_eq!(
             e.proposals[0].target.as_deref(),
-            Some("{{user:user_00000001}}与{{char:char_00000002}}成为朋友。")
+            Some("{{user_00000001:旅人}}与{{char_00000002:苏晚}}成为朋友。")
         );
         assert_eq!(
             e.proposals[0].reason.as_deref(),
@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn citations_must_exist_and_must_be_present() {
-        let out_of_range = r#"{"memories":[{"body":"{{user:user_00000001}}怕打雷。",
+        let out_of_range = r#"{"memories":[{"body":"{{user_00000001:旅人}}怕打雷。",
             "categories":[],"cites":[9]}]}"#;
         let e = extraction(out_of_range, 4, &cast()).unwrap();
         assert!(
@@ -344,7 +344,7 @@ mod tests {
             "out-of-range citation should drop the proposal"
         );
 
-        let none = r#"{"memories":[{"body":"{{user:user_00000001}}怕打雷。",
+        let none = r#"{"memories":[{"body":"{{user_00000001:旅人}}怕打雷。",
             "categories":[],"cites":[]}]}"#;
         let e = extraction(none, 4, &cast()).unwrap();
         assert!(e.is_empty(), "empty citation should drop the proposal");
@@ -362,7 +362,7 @@ mod tests {
         // Not a case the caller should reach -- extraction runs on arrears, and
         // arrears of zero is not a pass -- but the arithmetic must not underflow
         // or accept a citation into an empty segment.
-        let raw = r#"{"memories":[{"body":"{{user:user_00000001}}怕打雷。",
+        let raw = r#"{"memories":[{"body":"{{user_00000001:旅人}}怕打雷。",
             "categories":[],"cites":[0]}]}"#;
         let e = extraction(raw, 0, &cast()).unwrap();
         assert!(
@@ -374,8 +374,8 @@ mod tests {
     #[test]
     fn the_same_fact_listed_twice_collapses() {
         let raw = r#"{"memories":[
-            {"body":"{{user:user_00000001}}怕打雷。","categories":[],"cites":[0]},
-            {"body":"{{user:user_00000001}}怕打雷。","categories":[],"cites":[1]}]}"#;
+            {"body":"{{user_00000001:旅人}}怕打雷。","categories":[],"cites":[0]},
+            {"body":"{{user_00000001:旅人}}怕打雷。","categories":[],"cites":[1]}]}"#;
         let e = extraction(raw, 4, &cast()).unwrap();
         assert_eq!(e.len(), 1);
         // The duplicate's evidence survives the collapse.
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn too_many_proposals_is_rejected_not_truncated() {
-        let one = r#"{"body":"{{user:user_00000001}}怕打雷。","categories":[],"cites":[0]}"#;
+        let one = r#"{"body":"{{user_00000001:旅人}}怕打雷。","categories":[],"cites":[0]}"#;
         let many = [one; MAX_PROPOSALS + 1];
         let raw = format!("{{\"memories\":[{}]}}", many.join(","));
         assert!(matches!(
@@ -398,17 +398,17 @@ mod tests {
         // The core guarantee of the skip design: one bad proposal is dropped,
         // the other good ones survive.
         let raw = r#"{"memories":[
-            {"body":"{{user:user_00000001}}怕打雷。","categories":[],"cites":[0]},
+            {"body":"{{user_00000001:旅人}}怕打雷。","categories":[],"cites":[0]},
             {"body":"天气很好。","categories":[],"cites":[1]},
-            {"body":"{{char:char_00000002}}住在城南。","categories":[],"cites":[2]},
-            {"body":"{{char:char_00000009}}不存在。","categories":[],"cites":[3]},
-            {"body":"{{user:user_00000001}}养猫。","categories":["宠物"],"cites":[4]}
+            {"body":"{{char_00000002:苏晚}}住在城南。","categories":[],"cites":[2]},
+            {"body":"{{char_00000009:苏晚}}不存在。","categories":[],"cites":[3]},
+            {"body":"{{user_00000001:旅人}}养猫。","categories":["宠物"],"cites":[4]}
         ]}"#;
         let e = extraction(raw, 5, &cast()).unwrap();
         // Valid: body 0 (good), body 2 (good). Rest are skipped.
         assert_eq!(e.len(), 2);
-        assert_eq!(e.proposals[0].body, "{{user:user_00000001}}怕打雷。");
-        assert_eq!(e.proposals[1].body, "{{char:char_00000002}}住在城南。");
+        assert_eq!(e.proposals[0].body, "{{user_00000001:旅人}}怕打雷。");
+        assert_eq!(e.proposals[1].body, "{{char_00000002:苏晚}}住在城南。");
     }
 
     #[test]

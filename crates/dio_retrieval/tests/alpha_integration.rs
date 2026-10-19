@@ -103,7 +103,7 @@ fn has_candidate_text(render: &TurnRender, needle: &str) -> bool {
 /// change what a found memory says.
 ///
 /// The semantic path used to inject the raw body, so installing an embedding
-/// model silently swapped recall's output: legacy `{{char:ID}}` spellings
+/// model silently swapped recall's output: legacy `{{ID:ID}}` spellings
 /// reached the model unrewritten, and a renamed character kept the old name in
 /// every memory written before the rename. Both are invisible to a test suite
 /// that does not configure a backend — which is why the bug survived as long as
@@ -120,7 +120,7 @@ fn the_semantic_path_renders_identities_the_same_way_the_lexical_one_does() {
         &mut repo,
         sc.clone(),
         "k1",
-        "{{char:char_00000002}}借走了她的伞",
+        "{{char_00000002:苏晚}}借走了她的伞",
     );
 
     let cast = Cast(BTreeMap::from([(other.clone(), "迟暮".to_string())]));

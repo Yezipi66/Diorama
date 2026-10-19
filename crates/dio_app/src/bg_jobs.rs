@@ -396,6 +396,14 @@ impl BgJobRunner {
         // their own handles to the same file.
         let probe_path = queue_path.clone();
 
+        // The write lane needs a **name** beside every identity it shows the
+        // model, and the cards are the only place a name lives. The library
+        // itself is moved into the state lane below, so the cast is read out
+        // here — once — and the write lane carries the value.
+        let write_names: dio_core::placeholder::CastNames = cards
+            .as_ref()
+            .map_or_else(dio_core::placeholder::CastNames::empty, |c| c.cast_names());
+
         // State lane: strict temporal order — an "injure" must never be
         // applied after a later "heal". Faster poll (soft-real-time).
         if let Some(state) = state_llm {
@@ -499,6 +507,7 @@ impl BgJobRunner {
                     let write_repo = repo;
                     let write_tx = result_tx;
                     let write_stop = stop.clone();
+                    let write_names = write_names.clone();
                     handles.push(std::thread::spawn(move || {
                         while !write_stop.load(std::sync::atomic::Ordering::Relaxed) {
                             // RoleWorld is polled on this same lane and by
@@ -528,7 +537,8 @@ impl BgJobRunner {
                             if idle {
                                 match queue.fetch_next_of(JobKind::WriteLlm, false) {
                                     Ok(Some(job)) => {
-                                        let outcome = handle_write(&job, &write_repo, &w);
+                                        let outcome =
+                                            handle_write(&job, &write_repo, &w, &write_names);
                                         finish(&mut queue, &job, outcome, &write_tx);
                                     }
                                     Ok(None) => std::thread::sleep(poll_interval),
@@ -764,10 +774,14 @@ fn card_from_payload(value: Option<&serde_json::Value>) -> Result<Option<Charact
 }
 
 /// Process one WriteLlm job: run the extraction pass for one character.
+///
+/// `names` is the cast, because the prompt that teaches the reference form
+/// has to write a **name** beside every identity it shows.
 fn handle_write<X: WriteModel>(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     writer: &X,
+    names: &dio_core::placeholder::CastNames,
 ) -> Handled {
     let session = match job.payload.get("session_id").and_then(|v| v.as_str()) {
         Some(s) => s,
@@ -784,7 +798,6 @@ fn handle_write<X: WriteModel>(
         Ok(c) => c,
         Err(why) => return Err(trouble_no_retry(job, &format!("bad card: {why}"))),
     };
-
     // A fresh clone per attempt: the r2d2 pool is shared, so this is cheap
     // and safe alongside the main thread's repo.
     let mut repo = repo.clone();
@@ -840,6 +853,7 @@ fn handle_write<X: WriteModel>(
             writer,
             obs,
             card.as_ref(),
+            names,
             &positions,
             &marks,
             dump_chat_path.as_deref(),
@@ -872,6 +886,7 @@ fn handle_write<X: WriteModel>(
             writer,
             &mut (),
             card.as_ref(),
+            names,
             &positions,
             &marks,
             None,

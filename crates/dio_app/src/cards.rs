@@ -329,13 +329,31 @@ impl CardLibrary {
 /// a cast happens to be a directory of JSON files.
 ///
 /// `None` is not a failure. It means the card is no longer on file, and the
-/// reader renders [`dio_core::placeholder::DEFAULT_TOMBSTONE_NAME`] instead — a memory
-/// belonging to somebody else must survive the removal of a character it
-/// happens to mention.
+/// reader falls back to the name written beside the id — a memory belonging to
+/// somebody else must survive the removal of a character it happens to
+/// mention.
 impl dio_core::placeholder::NameSource for CardLibrary {
     fn name_of(&self, id: &CharacterId) -> Option<&str> {
         self.get(id).map(|loaded| loaded.card.core.name.as_str())
     }
+}
+
+impl CardLibrary {
+    /// The cast as a value, for handing across a crate boundary.
+    ///
+    /// The prompt layer and the chat backend both need a **name** beside every
+    /// identity they write out, and the only place a name lives is here. They
+    /// cannot read a directory, so the cast travels as a value.
+    ///
+    /// A card with a blank name is skipped: a blank name is not a name, and
+    /// the reference form needs one.
+    pub fn cast_names(&self) -> dio_core::placeholder::CastNames {
+        dio_core::placeholder::CastNames::of(
+            self.entries()
+                .map(|(id, card)| (id.clone(), card.core.name.clone())),
+        )
+    }
+
 }
 
 /// Render a library as one line per card: id, name, and file name.

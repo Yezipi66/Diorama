@@ -86,6 +86,11 @@ const _: () = {
 /// The `SECRET_*` markers are the mechanism the whole file relies on: a leak is
 /// provable by grepping for one, where a "the output looks right" assertion
 /// proves nothing.
+/// The cast, as a value: the write prompt needs a name beside every id.
+fn names() -> dio_core::placeholder::CastNames {
+    dio_core::placeholder::CastNames::of([(CharacterId::new(PAINTER), "画师")])
+}
+
 fn card(character: &str, name: &str) -> CharacterCard {
     serde_json::from_value(json!({
         "schema_version": "v0",
@@ -790,6 +795,10 @@ fn a_long_term_claim_is_refused_against_a_baseline_that_has_moved() {
 /// asserting on its fields is asserting on its entire input — there is no
 /// second path by which a card could reach it, because there is no second
 /// parameter.
+///
+/// The one exception is `names`: the cast, as a value. It is not a *card* —
+/// it carries a name per identity and nothing else — and it is here because
+/// the reference form the prompt teaches needs a name beside every id.
 #[test]
 fn the_write_llm_request_carries_the_transcript_and_nothing_else() {
     use dio_llm::ExtractionRequest;
@@ -805,6 +814,7 @@ fn the_write_llm_request_carries_the_transcript_and_nothing_else() {
         // *subject's own* card. There is no field for another character's.
         card: Some(&card(PAINTER, "画师")),
         marks: &[],
+        names: &names(),
     };
 
     // The only identity-bearing inputs are the scope's own two ids and the

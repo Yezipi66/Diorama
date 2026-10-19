@@ -266,7 +266,7 @@ mod repair_tests {
     #[test]
     fn extraction_repairs_truncated_json() {
         // Simulate a model that got cut off mid-reply (cites present, rest truncated).
-        let truncated = r#"{"memories":[{"body":"{{user:user_00000001}}怕打雷。","categories":["恐惧"],"cites":[0]"#;
+        let truncated = r#"{"memories":[{"body":"{{user_00000001:旅人}}怕打雷。","categories":["恐惧"],"cites":[0]"#;
         let result = extraction(
             truncated,
             4,

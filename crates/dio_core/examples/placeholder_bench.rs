@@ -82,15 +82,35 @@ fn build_cast(size: usize) -> Cast {
 /// Memories shaped like the ones this project actually stores: short prose,
 /// several identities, no first or second person.
 fn corpus(n: usize) -> Vec<String> {
+    // Two- and three-character names, because name length is part of the
+    // output length and the output length is part of the cost. The same
+    // table `build_cast` uses, so the name in a body is the name the cast
+    // holds.
+    let surnames = ["苏", "陆", "林", "沈", "顾", "谢", "江", "温"];
+    let givens = ["晚", "迟", "遥", "岸", "知许", "长安"];
+    let name_of = |i: usize| {
+        format!(
+            "{}{}",
+            surnames[i % surnames.len()],
+            givens[i % givens.len()]
+        )
+    };
     (0..n)
         .map(|i| {
             let a = i % CAST_SIZE;
             let b = (i * 7 + 3) % CAST_SIZE;
             let c = (i * 13 + 5) % CAST_SIZE;
             let d = (i * 29 + 11) % CAST_SIZE;
+            // The one spelling: id first, the name beside it. The name is
+            // the cast's, and it is what the reader resolves by — so the
+            // benchmark measures the same shape a real body has.
             format!(
-                "{{{{char:char_{a:08}}}}}在{{{{char:char_{b:08}}}}}的院子里，\
-当着{{{{char:char_{c:08}}}}}的面，把{{{{char:char_{d:08}}}}}那年冬天说过的话又说了一遍。"
+                "{{{{char_{a:08}:{}}}}}在{{{{char_{b:08}:{}}}}}的院子里，\
+当着{{{{char_{c:08}:{}}}}}的面，把{{{{char_{d:08}:{}}}}}那年冬天说过的话又说了一遍。",
+                name_of(a),
+                name_of(b),
+                name_of(c),
+                name_of(d),
             )
         })
         .collect()

@@ -31,6 +31,14 @@ fn scope() -> CharacterMemoryScope {
     CharacterMemoryScope::new(SessionId::new("S1"), CharacterId::new(CHAR))
 }
 
+/// The cast the prompt shows the model.
+fn names() -> dio_core::placeholder::CastNames {
+    dio_core::placeholder::CastNames::of([
+        (CharacterId::new("user_00000001"), "旅人"),
+        (CharacterId::new("char_00000002"), "苏晚"),
+    ])
+}
+
 fn turn(seq: u64, speaker: &str, body: &str) -> TurnRecord {
     TurnRecord {
         id: TurnId::new(format!("T-{seq}")),
@@ -68,6 +76,7 @@ fn extract(turns: &[&TurnRecord], known: &[&str]) -> Extraction {
             known,
             card: None,
             marks: &[],
+            names: &names(),
         })
         .expect("the healthy stub extracts")
 }
@@ -124,6 +133,7 @@ fn every_body_is_well_formed_and_names_only_people_who_were_there() {
         known: &[],
         card: None,
         marks: &[],
+        names: &names(),
     };
     let cast = request.cast();
     let e = StubWriteModel::new().extract(&request).expect("healthy");
@@ -149,6 +159,7 @@ fn the_cast_includes_the_character_even_when_they_never_spoke() {
         known: &[],
         card: None,
         marks: &[],
+        names: &names(),
     };
     let cast = request.cast();
     assert!(cast.contains(&CharacterId::new(USER)));
@@ -163,6 +174,7 @@ fn the_cast_of_a_segment_with_no_turns_is_still_the_character_alone() {
         known: &[],
         card: None,
         marks: &[],
+        names: &names(),
     };
     assert_eq!(request.cast(), [CharacterId::new(CHAR)]);
 }
@@ -222,7 +234,8 @@ fn a_backend_failure_is_an_error_the_caller_can_degrade_on() {
             known: &[],
             card: None,
             marks: &[],
-        })
+        names: &names(),
+    })
         .expect_err("the faulted stub fails");
     assert!(matches!(e, WriteModelError::Transport(_)));
 }
@@ -237,7 +250,7 @@ fn the_judging_call_is_unchanged_by_the_arrival_of_the_second_one() {
     let j: WriteJudgment = StubWriteModel::new()
         .judge(&WriteRequest {
             scope: &sc,
-            body: "{{user:user_00000001}}怕打雷。",
+            body: "{{user_00000001:旅人}}怕打雷。",
             known: &[],
         })
         .expect("healthy");

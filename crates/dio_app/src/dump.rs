@@ -109,8 +109,13 @@ impl Dump {
         out.push_str(prompt::extraction_system_prompt().trim_end());
         out.push_str("\n\n---------------- 送出的提示 ----------------\n");
         let cast = request.cast();
-        let body =
-            prompt::extraction_user_prompt(&cast, request.turns, request.known, request.marks);
+        let body = prompt::extraction_user_prompt(
+            &cast,
+            request.turns,
+            request.known,
+            request.marks,
+            request.names,
+        );
         out.push_str(body.trim_end());
         out.push_str("\n\n---------------- 模型的回答 ----------------\n");
 

@@ -315,11 +315,14 @@ fn a_stored_name_loses_to_the_current_one() {
     );
 }
 
-/// An identity with no name stored beside it and no card to ask falls back to
-/// the tombstone, and keeps the id so it is still an identity. The legacy
-/// spelling is exactly this case: it carries an id and nothing else.
+/// An identity whose card is gone reaches the model with the **name written
+/// beside the id**, and keeps the id so it is still an identity.
+///
+/// The name is not lost with the card: the body carries it, and that is
+/// exactly what the reference form is for. A body that carried only an id
+/// would have had nothing left to say about a character who left the cast.
 #[test]
-fn an_identity_with_no_card_reaches_the_model_as_a_tombstone() {
+fn an_identity_with_no_card_reaches_the_model_with_the_name_it_was_written_with() {
     let ch = CharacterId::new(CHAR);
     let mem_scope = scope("s", CHAR);
     let (_dir, mut repo) = open_store();
@@ -327,7 +330,7 @@ fn an_identity_with_no_card_reaches_the_model_as_a_tombstone() {
         &mut repo,
         mem_scope.clone(),
         "k1",
-        "{{char:char_00000009}}喜欢喝茶",
+        "{{char_00000009:苏晚}}喜欢喝茶",
     );
 
     let kernel = active_kernel(&ch);
@@ -348,7 +351,7 @@ fn an_identity_with_no_card_reaches_the_model_as_a_tombstone() {
 
     assert!(has_candidate_text(
         &outcome.render,
-        "{{char_00000009:一位佚名者}}喜欢喝茶"
+        "{{char_00000009:苏晚}}喜欢喝茶"
     ));
     assert_eq!(outcome.attributions.len(), 1);
     assert!(outcome.retrieval_diagnostics.is_empty());
@@ -364,7 +367,7 @@ fn a_body_that_cannot_be_rendered_is_omitted_not_injected() {
         &mut repo,
         mem_scope.clone(),
         "k1",
-        "{{char:char_0000000}}喜欢喝茶",
+        "{{char_0000000:苏晚}}喜欢喝茶",
     );
 
     let kernel = active_kernel(&ch);
@@ -400,19 +403,19 @@ fn omitting_a_candidate_leaves_the_positions_dense() {
         &mut repo,
         mem_scope.clone(),
         "k1",
-        "{{char:char_00000002}}喜欢喝茶",
+        "{{char_00000002:苏晚}}喜欢喝茶",
     );
     seed(
         &mut repo,
         mem_scope.clone(),
         "k2",
-        "{{char:char_0000000}}也喜欢喝茶",
+        "{{char_0000000:苏晚}}也喜欢喝茶",
     );
     seed(
         &mut repo,
         mem_scope.clone(),
         "k3",
-        "{{char:char_00000003}}常常喝茶",
+        "{{char_00000003:陆迟}}常常喝茶",
     );
 
     let kernel = active_kernel(&ch);

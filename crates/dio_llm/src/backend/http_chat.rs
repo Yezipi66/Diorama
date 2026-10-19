@@ -89,6 +89,7 @@ use crate::chat::{
     ToolCallRequest, ToolDefinition, CURRENT_USER_INPUT_LABEL,
 };
 use crate::hub::{backoff_delay, chat_retry_advice, Retry, SecretKey, MAX_ATTEMPTS};
+use dio_core::placeholder::CastNames;
 use dio_core::scope::TurnSpeaker;
 
 /// Whether this backend asks the provider to skip its reasoning trace.
@@ -279,8 +280,8 @@ impl HttpChatModel {
             .messages()
             .into_iter()
             .map(|m| {
-                let content =
-                    speaker_prefix(&m).map_or(m.content.clone(), |p| format!("{p}{}", m.content));
+                let content = speaker_prefix(&m, request.names)
+                    .map_or(m.content.clone(), |p| format!("{p}{}", m.content));
                 json!({ "role": m.role.as_str(), "content": content })
             })
             .collect();
@@ -422,13 +423,20 @@ impl HttpChatModel {
 ///
 /// Only `User` and `Assistant` messages get a prefix — `System` and `Tool`
 /// messages are never attributed to a speaker. The prefix form is
-/// `{{user:user_00000001}}：` or `{{char:char_00000002}}：`, using the
+/// `{{user_00000001:旅人}}：` or `{{char_00000002:苏晚}}：`, using the
 /// Chinese colon `：` as separator.
-fn speaker_prefix(m: &ChatMessage) -> Option<String> {
+///
+/// The name beside the id is the **cast's** name, taken from the request. An
+/// identity the cast does not know falls back to its id, so the prefix is
+/// always well-formed — it is a label the model reads, and an id there is
+/// ugly but true.
+fn speaker_prefix(m: &ChatMessage, names: &CastNames) -> Option<String> {
     match (&m.role, &m.speaker) {
-        (ChatRole::User, Some(TurnSpeaker::User { id })) => Some(format!("{{{{user:{id}}}}}：")),
+        (ChatRole::User, Some(TurnSpeaker::User { id })) => {
+            Some(format!("{{{{{}:{}}}}}：", id, names.label_for(id)))
+        }
         (ChatRole::Assistant, Some(TurnSpeaker::Character { id })) => {
-            Some(format!("{{{{char:{id}}}}}："))
+            Some(format!("{{{{{}:{}}}}}：", id, names.label_for(id)))
         }
         _ => None,
     }
@@ -882,6 +890,20 @@ mod tests {
         }
     }
 
+    /// The cast the prefix draws its names from.
+    fn names() -> CastNames {
+        CastNames::of([
+            (
+                dio_core::session::ids::CharacterId::new("user_00000001"),
+                "旅人",
+            ),
+            (
+                dio_core::session::ids::CharacterId::new("char_00000002"),
+                "苏晚",
+            ),
+        ])
+    }
+
     #[test]
     fn a_user_message_with_a_speaker_gets_a_user_prefix() {
         let input = RenderedInput {
@@ -891,11 +913,11 @@ mod tests {
                 Some(user_id("user_00000001")),
             )],
         };
-        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let body = a_model().payload(&ChatRequest::new(&input).with_names(&names()), true);
         let messages = body["messages"].as_array().expect("array");
         assert_eq!(
             messages[0]["content"],
-            json!("{{user:user_00000001}}：你好")
+            json!("{{user_00000001:旅人}}：你好")
         );
     }
 
@@ -908,11 +930,30 @@ mod tests {
                 Some(char_id("char_00000002")),
             )],
         };
-        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let body = a_model().payload(&ChatRequest::new(&input).with_names(&names()), true);
         let messages = body["messages"].as_array().expect("array");
         assert_eq!(
             messages[0]["content"],
-            json!("{{char:char_00000002}}：你好，我是角色。")
+            json!("{{char_00000002:苏晚}}：你好，我是角色。")
+        );
+    }
+
+    /// An identity the cast does not know falls back to its id, so the prefix
+    /// is still well-formed. Ugly, but never invalid.
+    #[test]
+    fn an_unknown_speaker_falls_back_to_its_id_as_the_label() {
+        let input = RenderedInput {
+            segments: vec![seg_with_speaker(
+                "conversation.recent_context",
+                "你好。",
+                Some(char_id("char_00000009")),
+            )],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input).with_names(&names()), true);
+        let messages = body["messages"].as_array().expect("array");
+        assert_eq!(
+            messages[0]["content"],
+            json!("{{char_00000009:char_00000009}}：你好。")
         );
     }
 
