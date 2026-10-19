@@ -1414,6 +1414,7 @@ where
     let persona_name = persona.card.core.name.clone();
 
     let resolved = resolve_session(&repo, args)?;
+    crate::session::ensure_session_row(&mut repo, &resolved.session, &settings.world_name)?;
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new(resolved.session.as_str(), &mut ids);
     kernel
