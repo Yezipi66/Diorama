@@ -660,11 +660,23 @@ pub struct Heartbeat {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
-    // API keys
+    // API keys —— 出去的**永远不是真实值**：已设置就是掩码 `MASKED_KEY`，
+    // 没设置就是空串（`masked_key`）。`*_key_set` 让界面不必靠解析掩码来判断
+    // "这个字段有没有值"，也不必知道掩码长什么样。
     pub chat_api_key: String,
     pub write_api_key: String,
     pub director_api_key: String,
     pub state_api_key: String,
+    /// ⭐ 该角色是否已配好密钥（真实值在 `~/.config/diorama/keys.toml`）。
+    /// `serde(default)`：老的前端载荷没有这几个字段时仍然能提交。
+    #[serde(default)]
+    pub chat_key_set: bool,
+    #[serde(default)]
+    pub write_key_set: bool,
+    #[serde(default)]
+    pub director_key_set: bool,
+    #[serde(default)]
+    pub state_key_set: bool,
     // Endpoints & models
     pub chat_endpoint: String,
     pub chat_model: String,
@@ -719,6 +731,10 @@ impl Default for AppSettings {
             write_api_key: String::new(),
             director_api_key: String::new(),
             state_api_key: String::new(),
+            chat_key_set: false,
+            write_key_set: false,
+            director_key_set: false,
+            state_key_set: false,
             chat_endpoint: String::new(),
             chat_model: String::new(),
             write_endpoint: String::new(),
@@ -778,6 +794,40 @@ pub struct AppState {
 }
 
 // --- Settings (keys.toml) ---
+
+/// 密钥的掩码。
+///
+/// ⭐ 所有者裁决（#11）：「`get_settings` 不得回传明文密钥：掩码显示，留空表示不改」。
+///
+/// 八个圆点不是任何真实密钥的形态，所以它既能当"已设置"的显示值，也能在
+/// `save_settings` 里当"没改"的信号 —— 前端把表单原样交回来是安全的。
+const MASKED_KEY: &str = "••••••••";
+
+/// 交给前端的密钥值：有就掩码，没有就空串。**真实值一个字节都不出去。**
+fn masked_key(existing: Option<&str>) -> String {
+    match existing {
+        Some(k) if !k.is_empty() => MASKED_KEY.to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// 前端交回来的密钥字段该落成什么。
+///
+/// | 交回来的 | 结果 |
+/// |---|---|
+/// | 空串 | **保持原样**（"留空表示不改"） |
+/// | 掩码本身（表单没动过这个字段） | **保持原样** |
+/// | 其它任何值 | 就是新密钥 |
+///
+/// 一个已知的取舍：**这样就无法通过界面清空一个密钥**了（留空 = 不改）。要清空得
+/// 直接编辑 `keys.toml`，或者以后加一个明确的"清除"动作 —— 现在不加，因为把这个
+/// 字段变成"清空"会与"留空表示不改"直接冲突，而后者是裁决过的。
+fn resolve_submitted_key(submitted: &str, existing: Option<&str>) -> Option<String> {
+    if submitted.is_empty() || submitted == MASKED_KEY {
+        return existing.map(str::to_owned);
+    }
+    Some(submitted.to_owned())
+}
 
 #[derive(Debug, Deserialize, Default)]
 struct KeysToml {
@@ -1266,11 +1316,20 @@ fn get_settings() -> Result<AppSettings, String> {
     let director_timeout_str = get_env("DIORAMA_DIRECTOR_TIMEOUT_SECS");
     let state_timeout_str = get_env("DIORAMA_STATE_TIMEOUT_SECS");
 
+    let chat_set = keys.chat.as_deref().is_some_and(|k| !k.is_empty());
+    let write_set = keys.write.as_deref().is_some_and(|k| !k.is_empty());
+    let director_set = keys.director.as_deref().is_some_and(|k| !k.is_empty());
+    let state_set = keys.state.as_deref().is_some_and(|k| !k.is_empty());
+
     Ok(AppSettings {
-        chat_api_key: keys.chat.unwrap_or_default(),
-        write_api_key: keys.write.unwrap_or_default(),
-        director_api_key: keys.director.unwrap_or_default(),
-        state_api_key: keys.state.unwrap_or_default(),
+        chat_api_key: masked_key(keys.chat.as_deref()),
+        write_api_key: masked_key(keys.write.as_deref()),
+        director_api_key: masked_key(keys.director.as_deref()),
+        state_api_key: masked_key(keys.state.as_deref()),
+        chat_key_set: chat_set,
+        write_key_set: write_set,
+        director_key_set: director_set,
+        state_key_set: state_set,
 
         chat_endpoint: get_env("DIORAMA_CHAT_ENDPOINT"),
         chat_model: get_env("DIORAMA_CHAT_MODEL"),
@@ -1328,28 +1387,16 @@ fn get_settings() -> Result<AppSettings, String> {
 
 #[tauri::command]
 fn save_settings(settings: AppSettings) -> Result<(), String> {
-    // Save API keys to keys.toml
+    // Save API keys to keys.toml.
+    //
+    // 先读盘上的现值：表单交回来的可能是掩码（没改）或空串（不改），两者都必须
+    // 落回原值，而不是把密钥写没（`resolve_submitted_key`）。
+    let existing = load_keys();
     let keys = KeysToml {
-        chat: if settings.chat_api_key.is_empty() {
-            None
-        } else {
-            Some(settings.chat_api_key)
-        },
-        write: if settings.write_api_key.is_empty() {
-            None
-        } else {
-            Some(settings.write_api_key)
-        },
-        director: if settings.director_api_key.is_empty() {
-            None
-        } else {
-            Some(settings.director_api_key)
-        },
-        state: if settings.state_api_key.is_empty() {
-            None
-        } else {
-            Some(settings.state_api_key)
-        },
+        chat: resolve_submitted_key(&settings.chat_api_key, existing.chat.as_deref()),
+        write: resolve_submitted_key(&settings.write_api_key, existing.write.as_deref()),
+        director: resolve_submitted_key(&settings.director_api_key, existing.director.as_deref()),
+        state: resolve_submitted_key(&settings.state_api_key, existing.state.as_deref()),
     };
     save_keys(&keys)?;
 
@@ -5845,4 +5892,68 @@ mod create_character_tests {
         );
         assert!(result.is_ok(), "expected Ok for male gender");
     }
+}
+
+/// 密钥不出明文（#11 裁决）。
+///
+/// 这条规则错了也不报错：它会把真实密钥发给界面。所以用测试钉住。
+#[cfg(test)]
+mod settings_secret_tests {
+    use super::*;
+
+
+    #[test]
+    fn a_stored_key_never_leaves_in_clear() {
+        let masked = masked_key(Some("sk-真正的密钥-1234567890"));
+        assert_eq!(masked, MASKED_KEY);
+        assert!(!masked.contains("sk-"));
+        assert!(!masked.contains("1234567890"));
+    }
+
+    #[test]
+    fn no_key_masks_to_nothing_not_to_the_mask() {
+        assert_eq!(masked_key(None), "");
+        assert_eq!(masked_key(Some("")), "");
+        assert_ne!(masked_key(None), MASKED_KEY);
+    }
+
+    // ---- 交回来的值该怎么落 ----
+
+    #[test]
+    fn an_empty_submission_keeps_the_stored_key() {
+        assert_eq!(
+            resolve_submitted_key("", Some("sk-原来的")),
+            Some("sk-原来的".to_string())
+        );
+    }
+
+    #[test]
+    fn an_untouched_mask_keeps_the_stored_key() {
+        // 表单原样交回来（界面显示的就是掩码）不能把密钥改掉 —— 这是这条裁决最容易
+        // 踩坏的地方：一次"保存"就把所有人的密钥写没了。
+        assert_eq!(
+            resolve_submitted_key(MASKED_KEY, Some("sk-原来的")),
+            Some("sk-原来的".to_string())
+        );
+    }
+
+    #[test]
+    fn a_new_value_replaces_the_stored_key() {
+        assert_eq!(
+            resolve_submitted_key("sk-新来的", Some("sk-原来的")),
+            Some("sk-新来的".to_string())
+        );
+    }
+
+    #[test]
+    fn a_key_can_be_written_where_there_was_none() {
+        assert_eq!(
+            resolve_submitted_key("sk-第一个", None),
+            Some("sk-第一个".to_string())
+        );
+        // 但空提交不能凭空造出一个空密钥。
+        assert_eq!(resolve_submitted_key("", None), None);
+        assert_eq!(resolve_submitted_key(MASKED_KEY, None), None);
+    }
+
 }
