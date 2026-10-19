@@ -4029,6 +4029,34 @@ fn merge_visible_fields(
     merged
 }
 
+/// 把一个角色写进这个世界的名册（`character_states`），位置留空、健康 `Normal`。
+///
+/// 见 `add_character_to_session` 里那段注释：这个命令的语义是"让这个人进入这个世界"，
+/// 而入册与进世界必须是同一个动作。**幂等**：已经有行就不动（`save_character_state`
+/// 只补空字段，不覆盖已有值），所以重复调用不会把角色的位置抹掉。
+///
+/// 失败只打日志、不冒泡：名册行是**补**上来的（新子进程开局时运行时会再写一次），
+/// 不该因为它写不成而让"加角色"整个失败 —— 那会把一个可以自愈的小问题升级成
+/// 用户看得见的操作失败。
+fn ensure_character_is_on_the_roster(store: &str, session: &str, character_id: &str) {
+    use dio_core::session::position::HealthStatus;
+
+    let Ok(repo) = dio_store::sqlite::SqliteCharacterMemoryRepository::open(store) else {
+        eprintln!("⚠ 无法打开库以为 {character_id} 补名册行: {store}");
+        return;
+    };
+    let session = dio_core::session::SessionId::new(session);
+    let id = dio_core::session::CharacterId::new(character_id);
+    // 位置留空（`None`）、健康 `Normal`。
+    //
+    // 健康**必须给**：`save_character_state` 在 position 与 health 都为 `None` 时
+    // 直接返回（"没有要写的东西"），只传位置为空会变成什么都不写。而这里要写的就是
+    // "这个人在册"这件事本身。
+    if let Err(e) = repo.save_character_state(&session, &id, None, Some(HealthStatus::Normal)) {
+        eprintln!("⚠ 无法为 {character_id} 写入名册行: {e}");
+    }
+}
+
 #[tauri::command]
 fn add_character_to_session(
     app: tauri::AppHandle,
@@ -4053,6 +4081,21 @@ fn add_character_to_session(
             return Ok("Character already in session".to_string());
         }
         config.characters.push(character_id.clone());
+
+        // ⭐ 先入册，再重启（Hark #13 / 清单第 4 项）。
+        //
+        // 这个命令原来是"改 `config.characters` + 杀子进程重启"，**不写
+        // `character_states`**。于是从 kill 到新子进程开局之间有一个窗口：新角色不在
+        // 名册里，却已经能被点名/被选中说话 —— 而「参与角色 = 本世界
+        // `character_states` 里有的角色」是裁决过的语义（#12 第 3 条），名册在会话
+        // 浏览里也是这么读的。窗口里的发言会让名册与发言记录对不上。
+        //
+        // 所以这里补一行默认状态：位置留空、健康 `Normal`。位置**故意留空** ——
+        // "他在这个世界说过话"是事实，"他在哪"不是这个命令能知道的事，编造一个
+        // 位置比留空更糟（新子进程开局时运行时会按角色卡重新定位）。
+        //
+        // 写在重启之前：先有册，再有那个可能发言的人。
+        ensure_character_is_on_the_roster(&config.store, &config.session, &character_id);
 
         // Restart chat with updated character list
         if let Some(ref mut child) = *state.chat_process.lock().unwrap() {
@@ -6001,6 +6044,135 @@ mod create_character_tests {
             "male".to_string(),
         );
         assert!(result.is_ok(), "expected Ok for male gender");
+    }
+}
+
+/// 名册：**进世界与入册是同一个动作**（Hark #13 阻塞项 / 清单第 4 项）。
+///
+/// 规则本身很简单（加角色时先写一行 `character_states`），但它的失败方式是
+/// "名册里少一个人，而那个人已经在说话" —— 安静、且会让会话浏览显示错的名册。
+/// 所以用测试钉住：**名册里真的有这个人**，位置留空、健康 `Normal`，且**幂等**
+/// （重复调用不会把已有位置抹掉）。
+#[cfg(test)]
+mod roster_tests {
+    use super::*;
+
+    fn open(dir: &std::path::Path) -> dio_store::sqlite::SqliteCharacterMemoryRepository {
+        dio_store::sqlite::SqliteCharacterMemoryRepository::open(dir.join("memory.db"))
+            .expect("建库")
+    }
+
+    #[test]
+    fn adding_a_character_puts_them_on_the_roster() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = dir.path().join("memory.db");
+        let store_str = store.to_str().expect("路径");
+
+        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001");
+
+        let repo = open(dir.path());
+        let session = dio_core::session::SessionId::new("story_00000042");
+
+        let rows = repo.all_character_states(&session).expect("读名册");
+        assert_eq!(rows.len(), 1, "名册里应当有且只有这个人");
+        let (id, health, _) = &rows[0];
+        assert_eq!(id.as_str(), "char_00000001");
+        assert_eq!(
+            health,
+            &dio_core::session::position::HealthStatus::Normal,
+            "新入册的健康是 Normal"
+        );
+
+        // 位置的"空"要看**写进去的列**：`all_character_states` 会按它的契约把空列
+        // 替换成 `"realm"`/`"zone"`/`"scene"` 这三个占位名（那是给"需要一个可用位置"
+        // 的读者用的），所以这里走 `character_placements` —— 它保留空，专门回答
+        // "这个人到底有没有位置"。
+        let placements = repo.character_placements(&session).expect("读落位");
+        assert_eq!(placements.len(), 1);
+        let p = &placements[0];
+        assert!(
+            p.realm.is_empty() && p.zone.is_empty() && p.scene.is_empty(),
+            "位置必须留空 —— 他在这个世界存在是事实，他在哪不是这个命令知道的事，实际 {p:?}"
+        );
+    }
+
+    #[test]
+    fn adding_twice_does_not_wipe_a_position_that_is_already_known() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = dir.path().join("memory.db");
+        let store_str = store.to_str().expect("路径");
+
+        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001");
+
+        // 运行时后来把他挪到了某处（模拟新子进程开局时的定位）。
+        let repo = open(dir.path());
+        let session = dio_core::session::SessionId::new("story_00000042");
+        let id = dio_core::session::CharacterId::new("char_00000001");
+        repo.save_character_state(
+            &session,
+            &id,
+            Some(&dio_core::session::position::CharacterPosition::new(
+                "冥界", "渡口", "岸边",
+            )),
+            None,
+        )
+        .expect("定位");
+        drop(repo);
+
+        // 再加一次（例如用户重复点了"加入会话"）。
+        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001");
+
+        let repo = open(dir.path());
+        let rows = repo.all_character_states(&session).expect("读名册");
+        assert_eq!(rows.len(), 1, "不该出现第二行");
+        let (_, _, position) = &rows[0];
+        assert_eq!(
+            position.scene.as_str(), "岸边",
+            "幂等：重复入册不能把已知的位置抹成空"
+        );
+    }
+
+    #[test]
+    fn the_add_command_actually_calls_the_roster_write() {
+        // 上面三条测的是**函数本身**。这条测**接线**：`add_character_to_session`
+        // 真的在重启子进程之前调用了它 —— 函数写对了但没被调用，等于没做。
+        //
+        // 源码级断言，理由是这条命令要一个 `tauri::AppHandle` 才跑得起来，而它要证明
+        // 的事情只有一句："调用发生在 kill 之前"。
+        let source = include_str!("lib.rs");
+
+        // **先把这个函数的函数体裁出来**。文件里别处也有杀子进程的地方（停止对话、
+        // 切会话），全文搜索会把它们算进来，断言就退化成"调用点早于某个不相关的 kill"
+        // —— 顺序写反了也照样绿。所以两个位置都必须在**这一个函数体内**找。
+        let fn_start = source
+            .find("fn add_character_to_session(")
+            .expect("找得到这个命令");
+        let body = &source[fn_start..];
+        // 函数体到下一个顶层 `#[tauri::command]` 为止。
+        let body_end = body.find("\n#[tauri::command]").unwrap_or(body.len());
+        let body = &body[..body_end];
+
+        let call = body
+            .find("ensure_character_is_on_the_roster(&config.store, &config.session, &character_id)")
+            .expect("加角色时必须补名册行");
+        let kill = body
+            .find("let _ = child.kill();")
+            .expect("这个命令会杀子进程重启");
+        assert!(
+            call < kill,
+            "补名册必须发生在重启之前 —— 先有册，再有那个可能发言的人"
+        );
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_opened_is_not_a_panic() {
+        // 补名册是"补"：写不成只打日志。这里只要求它**不 panic** —— 把一个可以
+        // 自愈的小问题升级成崩溃，比名册少一行更糟。
+        ensure_character_is_on_the_roster(
+            "/nonexistent-dir-9f3a/memory.db",
+            "story_00000042",
+            "char_00000001",
+        );
     }
 }
 
