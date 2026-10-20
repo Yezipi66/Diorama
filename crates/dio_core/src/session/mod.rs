@@ -37,6 +37,7 @@ pub mod phase;
 pub mod position;
 pub use position::{CharacterPosition, HealthStatus};
 pub mod recording;
+pub mod world_name;
 
 use std::collections::BTreeMap;
 
@@ -53,6 +54,7 @@ pub use lifecycle::{LifecycleMode, ManualRuntime};
 pub use output::{AttemptRecord, FailureReason, OutputOutcome, OutputState};
 pub use phase::SessionPhase;
 pub use recording::ContinuousRecordingState;
+pub use world_name::next_world_name;
 
 /// The authoritative runtime-state kernel for a single session.
 #[derive(Debug, Clone, PartialEq, Eq)]
