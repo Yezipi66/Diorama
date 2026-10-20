@@ -721,6 +721,12 @@ pub struct AppSettings {
     pub reply_order: String,
     /// The world's name, shown in the top bar. Empty means show nothing.
     /// Written to env.conf as DIORAMA_WORLD_NAME.
+    /// The word shown to a person for somebody nobody can name.
+    ///
+    /// Written to env.conf as DIORAMA_UNRESOLVED_NAME. Blank means "the
+    /// default" — the app must never offer to print nothing where a name
+    /// should be.
+    pub unresolved_name: String,
     pub world_name: String,
 }
 
@@ -760,6 +766,7 @@ impl Default for AppSettings {
             role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             reply_order: "natural".to_string(),
             world_name: String::new(),
+            unresolved_name: dio_app::display::UNRESOLVED.to_owned(),
         }
     }
 }
@@ -1453,6 +1460,9 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             }
         },
         world_name: get_env("DIORAMA_WORLD_NAME"),
+        // Blank reads as "unset", and the app falls back to the default rather
+        // than to an empty word.
+        unresolved_name: get_env("DIORAMA_UNRESOLVED_NAME"),
     }
 }
 
@@ -1603,6 +1613,7 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // env.conf and reads back as empty rather than as `export X=""`, which
     // would make the top bar render an empty title.
     push(&mut lines, "DIORAMA_WORLD_NAME", &settings.world_name);
+    push(&mut lines, "DIORAMA_UNRESOLVED_NAME", &settings.unresolved_name);
 
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;

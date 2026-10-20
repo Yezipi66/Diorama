@@ -501,6 +501,10 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
         // half of the system that resolves people. `display::for_user` is
         // called at this boundary and nowhere else.
         let cast = resolver_for(&library);
+        // The owner's word for somebody nobody can name, read from the same
+        // `env.conf` the settings page writes. A command that prints names to
+        // a person must print the person's word, not a hard-coded one.
+        let unresolved = crate::Settings::from_env().unresolved_name;
         out.push_str("\nas the model would see it (ids are what it resolves against):\n");
         for line in text.lines() {
             out.push_str("  ");
@@ -510,7 +514,7 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
         out.push_str("\nas the user would see it (names):\n");
         for line in text.lines() {
             out.push_str("  ");
-            out.push_str(&crate::display::for_user(line, &cast));
+            out.push_str(&crate::display::for_user_with(line, &cast, &unresolved));
             out.push('\n');
         }
     }

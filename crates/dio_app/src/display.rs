@@ -104,14 +104,28 @@ const ID_BODY_MAX: usize = "char_00000101".len() - "char_".len();
 /// nobody asked for, and a number that merely looks id-shaped in prose — a
 /// number, a filename, a partially typed id — survives untouched.
 ///
-/// # The placeholder for an id with no name
+/// The placeholder for an id with no name.
 ///
 /// See the module header: `某人` / "someone", bilingual-ready. Chosen over
 /// printing the raw id so the user-visible path contains no `char_` at all,
 /// which is the property the tests assert and the reason this function exists.
+///
+/// # This is the default, not the value
+///
+/// The word a reader sees for somebody nobody can name is **a setting** — the
+/// owner may want 「一位佚名者」, 「查无此人」, or the bilingual form below. The
+/// default lives here; the configured word arrives through
+/// [`for_user_with`], and a caller that does not have one gets this.
+///
+/// It is deliberately **not** [`dio_core::placeholder::UNNAMED_DISPLAY`]: that
+/// one is what the *model* is shown for a reference with no name beside it, and
+/// this one is what a *person* is shown. Two audiences, two words — a model
+/// copies what it is given, so 「某人」 in a prompt is a name the model will
+/// write into a body.
 pub const UNRESOLVED: &str = "某人 / someone";
 
-/// Substitute ids for names, for a user-visible string.
+/// Substitute ids for names, for a user-visible string, with the default
+/// placeholder for an id nobody can name.
 ///
 /// Every user-facing path goes through here — chat output, the CLI's own
 /// memory lines, the acknowledgement beside a character turn. It is a pure
@@ -126,11 +140,30 @@ pub const UNRESOLVED: &str = "某人 / someone";
 /// pass over `{{char_00000102:苏晚}}` and it rewrites the id inside the braces,
 /// leaving `{{苏晚:苏晚}}` for the braced pass to find no reference in.
 pub fn for_user(text: &str, resolve: NameResolver<'_>) -> String {
-    rewrite_bare_ids(&strip_braced_references(text, resolve), resolve)
+    for_user_with(text, resolve, UNRESOLVED)
+}
+
+/// The same rendering, with the owner's word for somebody nobody can name.
+///
+/// The setting is a **parameter** rather than a global because a global would
+/// be a process-wide mutable that every reader has to remember to set — and a
+/// forgotten one is silently the wrong word in front of a person. Passing it
+/// means the caller that knows the setting is the one that decides.
+///
+/// An empty or whitespace word falls back to [`UNRESOLVED`]: a blank would put
+/// nothing where a person should be, which reads as a rendering bug rather
+/// than as "nobody".
+pub fn for_user_with(text: &str, resolve: NameResolver<'_>, unresolved: &str) -> String {
+    let fallback = if unresolved.trim().is_empty() {
+        UNRESOLVED
+    } else {
+        unresolved
+    };
+    rewrite_bare_ids(&strip_braced_references(text, resolve, fallback), resolve, fallback)
 }
 
 /// Replace every braced reference with the name it names.
-fn strip_braced_references(text: &str, resolve: NameResolver<'_>) -> String {
+fn strip_braced_references(text: &str, resolve: NameResolver<'_>, unresolved: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
     while let Some(rel) = text[cursor..].find("{{") {
@@ -158,7 +191,7 @@ fn strip_braced_references(text: &str, resolve: NameResolver<'_>) -> String {
                             let written = written.trim();
                             (!written.is_empty()).then(|| written.to_owned())
                         })
-                        .unwrap_or_else(|| UNRESOLVED.to_owned()),
+                        .unwrap_or_else(|| unresolved.to_owned()),
                 );
                 cursor = start + end + 2;
                 continue;
@@ -172,7 +205,7 @@ fn strip_braced_references(text: &str, resolve: NameResolver<'_>) -> String {
 }
 
 /// Replace every bare character id in `text` with the name the resolver returns.
-fn rewrite_bare_ids(text: &str, resolve: NameResolver<'_>) -> String {
+fn rewrite_bare_ids(text: &str, resolve: NameResolver<'_>, unresolved: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -189,7 +222,7 @@ fn rewrite_bare_ids(text: &str, resolve: NameResolver<'_>) -> String {
         }
         match longest_id_at(text, i) {
             Some((id, end)) => {
-                out.push_str(&resolve(id).unwrap_or_else(|| UNRESOLVED.to_owned()));
+                out.push_str(&resolve(id).unwrap_or_else(|| unresolved.to_owned()));
                 i = end;
             }
             None => {
@@ -268,6 +301,72 @@ mod tests {
             .iter()
             .map(|(id, name)| (CharacterId::new(*id), (*name).to_owned()))
             .collect()
+    }
+
+    // ---- the owner's word for somebody nobody can name -------------------
+
+    /// The configured word must reach a person.
+    ///
+    /// This is the whole point of the setting: a reader is shown the owner's
+    /// word for somebody nobody can name, not a hard-coded one.
+    #[test]
+    fn the_configured_word_reaches_the_reader() {
+        let names = cast(&[("char_00000102", "药师")]);
+        let resolve = resolver_from(names);
+
+        // A body naming someone who is not in the cast: the id cannot be
+        // resolved, so this is the path that shows the word.
+        let body = "char_00000099 来过。";
+        let shown = for_user_with(body, &resolve, "查无此人");
+        assert!(
+            shown.contains("查无此人"),
+            "the owner's word must reach the reader: {shown}"
+        );
+        assert!(!shown.contains("char_"), "an id reached the reader: {shown}");
+    }
+
+    /// The default is still the default when nobody configured a word.
+    #[test]
+    fn the_default_word_is_used_when_no_word_is_configured() {
+        let names = cast(&[("char_00000102", "药师")]);
+        let resolve = resolver_from(names);
+        let body = "char_00000099 来过。";
+        let shown = for_user(body, &resolve);
+        assert!(
+            shown.contains(UNRESOLVED),
+            "the default word must reach the reader: {shown}"
+        );
+    }
+
+    /// A blank word is "unset", not "print nothing".
+    ///
+    /// Nothing where a person should be reads as a rendering bug, so a blank
+    /// falls back to the default rather than emptying the sentence.
+    #[test]
+    fn a_blank_word_falls_back_to_the_default() {
+        let names = cast(&[("char_00000102", "药师")]);
+        let resolve = resolver_from(names);
+        let body = "char_00000099 来过。";
+        let shown = for_user_with(body, &resolve, "   ");
+        assert!(
+            shown.contains(UNRESOLVED),
+            "a blank word must fall back to the default: {shown}"
+        );
+    }
+
+    /// The word also has to reach the **braced** form, not only a bare id.
+    #[test]
+    fn the_configured_word_reaches_a_braced_reference_too() {
+        let names = cast(&[("char_00000102", "药师")]);
+        let resolve = resolver_from(names);
+        // The braced form with no name beside it: the cast cannot answer, and
+        // there is no written name either, so the word is the only answer.
+        let body = "{{char_00000099:}} 来过。";
+        let shown = for_user_with(body, &resolve, "查无此人");
+        assert!(
+            shown.contains("查无此人"),
+            "the owner's word must reach a braced reference: {shown}"
+        );
     }
 
     // ---- the two paths are different --------------------------------------

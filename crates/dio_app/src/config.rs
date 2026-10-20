@@ -170,6 +170,22 @@ pub const ENV_REPLY_STRATEGY: &str = "DIORAMA_REPLY_STRATEGY";
 /// to show, which is the honest state for a session nobody has named.
 pub const ENV_WORLD_NAME: &str = "DIORAMA_WORLD_NAME";
 
+/// Environment variable overriding [`Settings::unresolved_name`].
+///
+/// The word a **person** is shown for somebody nobody can name — a character
+/// whose card was deleted, an id in a body that never resolved. The Tauri
+/// settings page writes it into `env.conf`, so the word the owner picks in the
+/// app is the word the next process prints.
+///
+/// It is **not** the model's word for the same situation: a model reads
+/// `{{char_00000099:未具名}}` and is told that identity has no name, while a
+/// person reads 「查无此人」. Two audiences, two words — a model copies what it
+/// is shown, so a noun phrase in a prompt becomes a name in a memory.
+///
+/// An unset or blank value means "the default", not "no word": a blank would
+/// put nothing where a person should be.
+pub const ENV_UNRESOLVED_NAME: &str = "DIORAMA_UNRESOLVED_NAME";
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -331,6 +347,17 @@ pub struct Settings {
     /// with the user-tunable settings because the user names their own world
     /// once, not per turn.
     pub world_name: String,
+    /// The word shown to a **person** for somebody nobody can name.
+    ///
+    /// The owner's setting (see [`ENV_UNRESOLVED_NAME`]). It is not empty
+    /// when read: an unset or blank setting falls back to
+    /// [`crate::display::UNRESOLVED`], so a caller never has to decide what
+    /// to print when there is no name to print.
+    ///
+    /// Separate from the model's word for the same situation
+    /// (`dio_core::placeholder::UNNAMED_DISPLAY`): a model is told a *state*,
+    /// a person is shown a *word for a person*.
+    pub unresolved_name: String,
 }
 
 impl Default for Settings {
@@ -361,6 +388,7 @@ impl Default for Settings {
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
             reply_strategy: ReplyStrategy::default(),
             world_name: String::new(),
+            unresolved_name: crate::display::UNRESOLVED.to_owned(),
         }
     }
 }
@@ -470,6 +498,11 @@ impl Settings {
             // world name means "no world name", not a single space the top
             // bar would render as a title consisting of nothing.
             world_name: non_empty_var(ENV_WORLD_NAME).unwrap_or_default(),
+            // Trimmed like every other string knob, and falling back to the
+            // default rather than to empty: a blank would leave a person
+            // staring at nothing where a name should be.
+            unresolved_name: non_empty_var(ENV_UNRESOLVED_NAME)
+                .unwrap_or_else(|| crate::display::UNRESOLVED.to_owned()),
         }
     }
 
@@ -746,6 +779,44 @@ mod tests {
         assert!(
             Settings::default().world_name.is_empty(),
             "no world has been named yet, and a placeholder would be a lie"
+        );
+    }
+
+    /// The word for somebody nobody can name must read back as **the default**,
+    /// not as an empty string.
+    ///
+    /// An empty word would leave a person looking at nothing where a name
+    /// should be — a rendering bug, not a statement about the world. So the
+    /// default is what an unset setting means, and the setter never has to
+    /// decide what to do about "nobody".
+    #[test]
+    fn an_unset_unresolved_name_reads_back_as_the_default() {
+        std::env::remove_var(ENV_UNRESOLVED_NAME);
+        let s = Settings::from_env();
+        assert_eq!(s.unresolved_name, crate::display::UNRESOLVED);
+        assert!(!s.unresolved_name.trim().is_empty());
+    }
+
+    /// The owner's word must survive the round trip, exactly like every other
+    /// env-backed setting.
+    #[test]
+    fn a_named_unresolved_name_survives_the_environment_round_trip() {
+        std::env::set_var(ENV_UNRESOLVED_NAME, "查无此人");
+        let s = Settings::from_env();
+        std::env::remove_var(ENV_UNRESOLVED_NAME);
+        assert_eq!(s.unresolved_name, "查无此人");
+    }
+
+    /// A blank setting is "unset", not "an empty word".
+    #[test]
+    fn a_blank_unresolved_name_reads_back_as_the_default() {
+        std::env::set_var(ENV_UNRESOLVED_NAME, "   ");
+        let s = Settings::from_env();
+        std::env::remove_var(ENV_UNRESOLVED_NAME);
+        assert_eq!(
+            s.unresolved_name,
+            crate::display::UNRESOLVED,
+            "空白不是「没有词」，是「没设」"
         );
     }
 
