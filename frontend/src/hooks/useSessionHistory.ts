@@ -5,7 +5,6 @@ import type { Message } from "../types/Message";
 export interface SessionSummary {
   session_id: string;
   turn_count: number;
-  last_active: string | null;
 }
 
 /**
