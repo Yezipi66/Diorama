@@ -179,16 +179,21 @@ impl CastNames {
 /// write that phrase into a body, freezing a name nobody chose into
 /// permanent memory.
 ///
-/// `未具名` is a state, not a title. A model reading
-/// `{{char_00000099:未具名}}` reads "this one has no name" rather than
-/// "this one is called 未具名", and if the phrase ever does reach a body it
-/// says the thing that is actually true — the cast had no name for that
-/// identity — which is also the only thing it can honestly say.
+/// 「查无此人」 is a **finding**, not a title. A model reading
+/// `{{char_00000099:查无此人}}` reads "nobody by this id is on file" rather
+/// than "this one is called 查无此人", and if the phrase ever does reach a
+/// body it says the thing that is actually true — the cast had no such
+/// character — which is also the only thing it can honestly say.
+///
+/// The wording is the owner's to change (it is a setting, see
+/// `dio_app::config::ENV_UNRESOLVED_NAME`): a story about a world where
+/// nobody is remembered may want different words, and nobody should have to
+/// rebuild to change a word.
 ///
 /// And when the card comes back, the cast wins at read time and the phrase
 /// disappears: the name is a display layer, and the display layer is
 /// replaceable.
-pub const UNNAMED_DISPLAY: &str = "未具名";
+pub const UNNAMED_DISPLAY: &str = "查无此人";
 
 /// Write one identity as a reference, using `label` when the cast has a
 /// name for it and [`UNNAMED_DISPLAY`] when it does not.

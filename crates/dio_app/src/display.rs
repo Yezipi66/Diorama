@@ -106,23 +106,26 @@ const ID_BODY_MAX: usize = "char_00000101".len() - "char_".len();
 ///
 /// The placeholder for an id with no name.
 ///
-/// See the module header: `某人` / "someone", bilingual-ready. Chosen over
-/// printing the raw id so the user-visible path contains no `char_` at all,
-/// which is the property the tests assert and the reason this function exists.
+/// Chosen over printing the raw id so the user-visible path contains no `char_`
+/// at all, which is the property the tests assert and the reason this function
+/// exists.
 ///
 /// # This is the default, not the value
 ///
 /// The word a reader sees for somebody nobody can name is **a setting** — the
-/// owner may want 「一位佚名者」, 「查无此人」, or the bilingual form below. The
-/// default lives here; the configured word arrives through
-/// [`for_user_with`], and a caller that does not have one gets this.
+/// owner may want 「查无此人」, 「一位佚名者」, or another wording. The default
+/// lives here; the configured word arrives through [`for_user_with`], and a
+/// caller that does not have one gets this.
 ///
 /// It is deliberately **not** [`dio_core::placeholder::UNNAMED_DISPLAY`]: that
 /// one is what the *model* is shown for a reference with no name beside it, and
 /// this one is what a *person* is shown. Two audiences, two words — a model
-/// copies what it is given, so 「某人」 in a prompt is a name the model will
-/// write into a body.
-pub const UNRESOLVED: &str = "某人 / someone";
+/// copies what it is given, so a noun phrase in a prompt is a name the model
+/// will write into a body.
+///
+/// A person is owed a *word about a person*; a model is owed a *finding*. So the
+/// person gets 「佚名者」 and the model gets 「查无此人」.
+pub const UNRESOLVED: &str = "佚名者";
 
 /// Substitute ids for names, for a user-visible string, with the default
 /// placeholder for an id nobody can name.
