@@ -64,7 +64,7 @@ const COMMANDS: Record<string, () => unknown> = {
     roster: FIXTURE.roster,
   }),
   list_sessions: () => [
-    { session_id: SESSION, turn_count: FIXTURE.history.length, last_active: null },
+    { session_id: SESSION, turn_count: FIXTURE.history.length },
   ],
   get_session_history: () => FIXTURE.history,
   group_turns: () => FIXTURE.groups,
