@@ -7,5 +7,7 @@ pub mod worker;
 mod test_support;
 
 pub use queue::{Queue, QueueConfig};
-pub use types::{Job, JobKind, JobStatus, QueueError, QueueStats};
+pub use types::{
+    dependencies_of, Job, JobKind, JobStatus, QueueError, QueueStats, TURN_DEPENDENCY_FIELD,
+};
 pub use worker::{Worker, WorkerConfig};

@@ -48,17 +48,96 @@ pub enum JobStatus {
     Failed,
     /// Successfully completed.
     Done,
+    /// 作废：这条任务所依据的对话已经被取代。
+    ///
+    /// # 与 `Failed` 的区别
+    ///
+    /// `failed` 是"还没做完"：搁置的任务会在下次启动时重放，重试逻辑仍然认它。
+    /// `superseded` 是"不用再做了"：用户改了它依据的那条对话，这条任务算出来的
+    /// 结果描述的是一个**已经不存在的版本**，重试一万次也还是错的。
+    ///
+    /// 所以它是一个**终态**，但不是失败：任务本身没出错，是它的前提没了。
+    /// 它和 `done` 的区别也一样要看得见 —— `done` 说"这件事发生了"，`superseded`
+    /// 说"这件事没有发生，因为依据没了"。
+    ///
+    /// # 保留在库里
+    ///
+    /// 这一行不被删掉。一个被作废的任务是"用户改了什么、因此哪些后台工作被丢弃了"
+    /// 这件事的唯一记录；删掉它，审计面就只剩下一段沉默。
+    #[allow(clippy::doc_markdown)]
+    Superseded,
+}
+
+impl JobStatus {
+    /// The stored string for this status. One place, so [`std::str::FromStr`]
+    /// and `Display` cannot drift apart into a status that writes itself out
+    /// and cannot read itself back.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            JobStatus::Pending => "pending",
+            JobStatus::Running => "running",
+            JobStatus::Failed => "failed",
+            JobStatus::Done => "done",
+            JobStatus::Superseded => "superseded",
+        }
+    }
 }
 
 impl std::fmt::Display for JobStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            JobStatus::Pending => write!(f, "pending"),
-            JobStatus::Running => write!(f, "running"),
-            JobStatus::Failed => write!(f, "failed"),
-            JobStatus::Done => write!(f, "done"),
+        f.write_str(self.as_str())
+    }
+}
+
+/// The inverse of [`JobStatus::as_str`].
+///
+/// A real parser rather than another hand-written match inside the row reader:
+/// adding a status and forgetting to teach the reader about it would make a
+/// *persisted* job unreadable — the job is on disk, correct, and unfetchable.
+/// So there is exactly one place a status is named.
+impl std::str::FromStr for JobStatus {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "pending" => Ok(JobStatus::Pending),
+            "running" => Ok(JobStatus::Running),
+            "failed" => Ok(JobStatus::Failed),
+            "done" => Ok(JobStatus::Done),
+            "superseded" => Ok(JobStatus::Superseded),
+            other => Err(format!("unknown job status: {other}")),
         }
     }
+}
+
+/// The payload field that records which turns a job's result rests on.
+///
+/// One name for every kind that carries the dependency, because the queue has
+/// to answer "which jobs depend on this turn?" without knowing what any
+/// particular payload means. A job that reads live (the write lane) carries no
+/// such field at all, and that absence is the truthful statement: it does not
+/// depend on any frozen version of a turn.
+pub const TURN_DEPENDENCY_FIELD: &str = "depends_on_turns";
+
+/// The turn ids a job's payload depends on.
+///
+/// Empty for a payload that records no dependency — a job written before the
+/// field existed, or one that reads live. Empty is not "unknown": it means
+/// "this job does not rest on any frozen turn", which is exactly what the
+/// write lane is.
+#[must_use]
+pub fn dependencies_of(payload: &Value) -> Vec<String> {
+    payload
+        .get(TURN_DEPENDENCY_FIELD)
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The inverse of [`JobKind::as_str`].
@@ -157,6 +236,17 @@ pub struct Job {
     pub created_at: i64,
     /// When this job was last updated.
     pub updated_at: i64,
+    /// When this job's result was **applied to the world**, if it was.
+    ///
+    /// `None` for a job whose result has not been applied — which is not the
+    /// same as "failed". A settlement's result is computed by the lane and
+    /// applied by the chat loop, and this column is what tells the two apart.
+    ///
+    /// The lane that writes inside its handler marks the job consumed the
+    /// moment the write lands. The settlement lane cannot: only the chat
+    /// loop knows whether the state changes were applied.
+    #[serde(default)]
+    pub consumed_at: Option<i64>,
 }
 
 /// Configuration for the job queue.
@@ -181,12 +271,24 @@ impl Default for QueueConfig {
 }
 
 /// Queue statistics.
+///
+/// # Why `superseded` is counted on its own
+///
+/// The other four counters answer "what is the queue doing *now*": work
+/// waiting, work in flight, work owed, work finished. A superseded job is
+/// none of those — it is **history**, and folding it into `done` would make
+/// the count say "12 done" when three of those never ran at all. The whole
+/// point of the new state is to keep that difference visible, so it gets its
+/// own column rather than being hidden inside a bucket that means something
+/// else.
 #[derive(Debug, Clone)]
 pub struct QueueStats {
     pub pending: usize,
     pub running: usize,
     pub failed: usize,
     pub done: usize,
+    /// Jobs dropped because the conversation they rested on was replaced.
+    pub superseded: usize,
 }
 
 /// Errors that can occur when interacting with the queue.

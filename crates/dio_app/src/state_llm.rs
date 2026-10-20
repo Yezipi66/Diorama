@@ -458,6 +458,182 @@ pub fn apply_state_changes(
     Ok(applied)
 }
 
+/// Whether a settlement's result may still be applied to the world.
+///
+/// # The question this answers
+///
+/// A settlement is computed by the lane and applied by the chat loop, and
+/// those are two moments. Between them the user may have edited a turn the
+/// settlement read — and the settlement's state changes then describe a world
+/// that no longer exists. Applying them would write old-version facts into
+/// the new world.
+///
+/// # How it is answered
+///
+/// Two facts, each from the repository's own records rather than from a
+/// parallel bookkeeping system:
+///
+/// 1. **What the job read** — the payload's `depends_on_turns` list. That is
+///    the pointer the job carries to the turns it was frozen against.
+/// 2. **Whether those turns are still current** — the transcript's own version
+///    chain. A turn that was edited or deleted has a non-empty
+///    `superseded_by`: the row names the turn that replaced it, or the
+///    `"deleted"` marker.
+///
+/// The second fact is the repository's existing mechanism, not a new one.
+/// The store already keeps the version chain for exactly this reason — a
+/// transcript that can be rewritten is not evidence, and the window skips
+/// what it supersedes — so the queue asks the same question the window
+/// already asks instead of inventing a second answer to it.
+///
+/// A turn that is still current says nothing about the settlement; a turn
+/// that was replaced says the settlement is about a version of the
+/// conversation that is gone. One replaced turn is enough: the settlement
+/// read the whole conversation, so one false line in it makes the whole
+/// verdict suspect.
+///
+/// # Why the write lane does not come here
+///
+/// The write lane reads live — it re-reads the store when it runs — so an
+/// edit makes its answer *more* current, not less. There is no frozen
+/// premise to invalidate. That is the owner's ruling, and it is why the
+/// write lane declares no dependency at all.
+pub fn result_is_still_current(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    job: &dio_bg_queue::Job,
+) -> bool {
+    use dio_core::transcript::TranscriptStore;
+
+    for turn_id in dio_bg_queue::dependencies_of(&job.payload) {
+        // A turn that cannot be read is not evidence that it is current.
+        // Treated as "not current": the safe direction, because the cost of
+        // skipping a settlement is a round that settles late, and the cost of
+        // applying a stale one is a world that contradicts itself.
+        let Ok(record) = repo.turn(&dio_core::transcript::TurnId::new(&turn_id)) else {
+            return false;
+        };
+        if !record.superseded_by.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+/// What happened to a settlement's result when it reached the world.
+///
+/// The settlement is computed by the lane and applied here, and those are two
+/// moments. Between them the user may have edited a turn the settlement read,
+/// and the settlement's state changes then describe a world that no longer
+/// exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettlementFate {
+    /// The conversation it read is still current. Apply the changes.
+    Current,
+    /// The conversation it read was replaced. The changes are thrown away and
+    /// the queue row is marked `superseded`.
+    Discarded,
+}
+
+/// Decide whether a settlement's result may still be applied, and do the
+/// queue bookkeeping that goes with the answer.
+///
+/// # Why this is asked here and not only in the lane
+///
+/// The lane checks the job's status when it finishes, which covers the job
+/// that was superseded *while it ran*. But there is a second window: the lane
+/// finished, the result exists, and the user edits a turn before the chat
+/// loop gets around to applying it. The job's row says `done` — the work was
+/// computed — and the result is about a version of the conversation that is
+/// gone.
+///
+/// Two facts decide it, and both come from records that already exist:
+///
+/// - the job's own row (`superseded`), which the edit path writes, and
+/// - the transcript's version chain, which says whether the turns the
+///   settlement read are still current.
+///
+/// The second is the one that can answer without the queue: a turn that was
+/// edited or deleted has a non-empty `superseded_by`, and the store keeps
+/// that chain for exactly this reason.
+///
+/// # What "consumed" means
+///
+/// A result that *is* applied is marked consumed, which is what tells a later
+/// reader "this landed in the world". A result that is discarded is marked
+/// `superseded` instead, so the row stops claiming the work landed.
+///
+/// The write lane does not come here: it reads live, so an edit makes its
+/// answer more current rather than less.
+fn settlement_fate(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    queue: Option<&mut dio_bg_queue::Queue>,
+    job_id: &str,
+) -> SettlementFate {
+    // The row the edit path wrote, if it wrote one.
+    if let Some(queue) = queue.as_ref() {
+        if queue.is_superseded(job_id).unwrap_or(false) {
+            return SettlementFate::Discarded;
+        }
+    }
+
+    // The store's own version chain. Read through the job's payload, which
+    // names the turns the settlement was frozen against.
+    let Some(queue) = queue.as_ref() else {
+        // No queue handle: the job's payload cannot be read, so there is
+        // nothing to check against. The row the lane wrote is the only
+        // record, and it says `done` — so the result stands.
+        return SettlementFate::Current;
+    };
+    let Ok(Some(job)) = queue.job_by_id(job_id) else {
+        return SettlementFate::Current;
+    };
+    if crate::state_llm::result_is_still_current(repo, &job) {
+        SettlementFate::Current
+    } else {
+        SettlementFate::Discarded
+    }
+}
+
+/// Apply a settlement's state changes, if the conversation it read is still
+/// current.
+///
+/// Returns the number of changes applied, and whether the result was
+/// discarded.
+///
+/// # The three call sites
+///
+/// The chat loop applies a settlement in three places — the round barrier, the
+/// per-turn drain, and the drain on exit — and all three go through here. That
+/// is the point: a settlement that was computed against an edited
+/// conversation must be discarded at *every* place that applies one, or the
+/// exit drain would happily write last round's facts into today's world.
+pub fn apply_settlement(
+    repo: &mut dio_store::SqliteCharacterMemoryRepository,
+    kernel: &mut dio_core::session::SessionKernel,
+    session: &dio_core::session::SessionId,
+    mut queue: Option<&mut dio_bg_queue::Queue>,
+    job_id: &str,
+    changes: Vec<crate::state_llm::StateChange>,
+) -> (usize, SettlementFate) {
+    let fate = settlement_fate(repo, queue.as_deref_mut(), job_id);
+    if fate == SettlementFate::Discarded {
+        // The row stops claiming the work landed. Best-effort: a queue that
+        // cannot be written is reported by the lane that owns it.
+        if let Some(queue) = queue.as_mut() {
+            let _ = queue.mark_result_discarded(job_id);
+        }
+        return (0, fate);
+    }
+    let applied =
+        crate::state_llm::apply_state_changes(kernel, repo, session, changes).unwrap_or(0);
+    // The result landed, so the row says so. This is what distinguishes this
+    // settlement from one that was computed and then thrown away.
+    if let Some(queue) = queue.as_mut() {
+        let _ = queue.mark_consumed(job_id);
+    }
+    (applied, fate)
+}
+
 /// Message sent to the state evaluation thread.
 #[derive(Debug)]
 pub struct StateEvalRequest {

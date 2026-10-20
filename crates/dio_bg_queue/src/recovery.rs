@@ -15,6 +15,15 @@ use rusqlite::{Connection, OptionalExtension};
 ///   restart (the usual fix for a parked job is a code fix, which
 ///   requires a restart anyway). `next_retry_at` is cleared so replay is
 ///   immediate.
+///
+/// # `superseded` is NOT replayed
+///
+/// A superseded job's premise is gone: the turn it was going to read has been
+/// replaced, so the answer it would produce describes a conversation that no
+/// longer exists. Replaying it on the next start would compute a fact about a
+/// deleted world — the exact failure the `superseded` state was introduced to
+/// prevent. The predicate below names only `running` and `failed`, so a
+/// superseded row is left alone and stays visible in the audit surfaces.
 pub fn recover_on_open(conn: &Connection, now: i64) -> Result<usize, QueueError> {
     let recovered: usize = conn.execute(
         "UPDATE background_jobs

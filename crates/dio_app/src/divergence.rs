@@ -59,6 +59,25 @@ pub use dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD;
 /// Purely descriptive: a pointer, not a verdict. `observations` is the length of
 /// the streak the trigger covered — the evidence that something may be worth
 /// examining, and nothing more.
+///
+/// # Why this carries no turn dependency
+///
+/// A long-term evaluation is about a character's *state* drifting from its card
+/// baseline — not about a turn. Its evidence is the divergence counter, the
+/// card, the character's state and its history, and the dialogue window it
+/// reads when it runs. The dialogue window is read **live** (see
+/// `long_term::gather_context`), so the job does not rest on any frozen
+/// version of a turn.
+///
+/// So it declares no `depends_on_turns`, and a turn edit does not invalidate
+/// it. That is the same rule the write lane follows, for the same reason: a
+/// job that reads live has no frozen premise to invalidate.
+///
+/// The counter is the thing that *is* invalidated by an edit — a counter that
+/// counted an observation from a text the user has since replaced is counting
+/// something that did not happen — but the counter's repair is a separate
+/// question, and the owner deferred the memory-side invalidation (清单第 3 项)
+/// on purpose. Nothing here is built in anticipation of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LongTermEvaluationRequest {
     /// The session the streak was counted in.

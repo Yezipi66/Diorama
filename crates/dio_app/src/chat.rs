@@ -1240,6 +1240,23 @@ fn persist_retrieval_attributions(
 /// The transcript and the live roster are the whole input: settlement is
 /// deliberately independent of keyword matching, so "nobody said injured" can
 /// never mean "nobody changed".
+///
+/// # Why the transcript carries turn ids
+///
+/// The payload used to be a list of `"{speaker}: {body}"` strings, and the turn
+/// ids were lost on the way in. That made the dependency unanswerable: the
+/// queue could not know which turns a settlement rested on, so a user edit
+/// could not invalidate the settlements that read the edited turn.
+///
+/// So each turn is now `{turn_id, speaker, body}` — the same text the model
+/// sees, plus the identity of the row it came from. The handler still renders
+/// the same `"{speaker}: {body}"` lines for the model (see
+/// [`crate::bg_jobs`]), so the prompt is byte-for-byte what it was; the ids
+/// are carried alongside, not instead.
+///
+/// The dependency list is also written as a separate field
+/// ([`dio_bg_queue::types::TURN_DEPENDENCY_FIELD`]), because that is the one
+/// name the queue knows how to look at.
 fn state_settlement_payload(
     session: &SessionId,
     characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
@@ -1256,14 +1273,26 @@ fn state_settlement_payload(
             )
         })
         .collect::<Vec<_>>();
-    let turns = transcript
+    // The id travels with the text. A superseded turn is still on disk and is
+    // still part of what was said, so it stays in the transcript — but the
+    // queue needs to know which ids this settlement rests on, and that list
+    // is exactly the transcript's ids.
+    let turns: Vec<serde_json::Value> = transcript
         .iter()
-        .map(|turn| format!("{}: {}", turn.speaker, turn.body))
-        .collect::<Vec<_>>();
+        .map(|turn| {
+            serde_json::json!({
+                "turn_id": turn.id.as_str(),
+                "speaker": turn.speaker.as_str(),
+                "body": turn.body,
+            })
+        })
+        .collect();
+    let depends_on_turns: Vec<&str> = transcript.iter().map(|turn| turn.id.as_str()).collect();
     serde_json::json!({
         "session_id": session.as_str(),
         "characters": roster,
         "transcript": turns,
+        dio_bg_queue::types::TURN_DEPENDENCY_FIELD: depends_on_turns,
     })
 }
 
@@ -2542,15 +2571,27 @@ where
                         writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
                             .map_err(io_failed)?;
                     }
-                    crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. } => {
+                    crate::bg_jobs::BgJobOutcome::StateEvaluated { job_id, changes } => {
                         if !changes.is_empty() {
-                            let applied = crate::state_llm::apply_state_changes(
-                                &mut kernel,
+                            //  The currency check lives inside the apply, not
+                            //  beside it: a settlement whose conversation was
+                            //  edited must be discarded at *every* place that
+                            //  applies one.
+                            let (applied, fate) = crate::state_llm::apply_settlement(
                                 &mut repo,
+                                &mut kernel,
                                 &resolved.session,
+                                bg_queue.as_mut(),
+                                &job_id,
                                 changes,
-                            )
-                            .unwrap_or(0);
+                            );
+                            if fate == crate::state_llm::SettlementFate::Discarded {
+                                writeln!(
+                                    out,
+                                    "…本次结算结果已丢弃（对话已被修改，将按新版本重算）"
+                                )
+                                .map_err(io_failed)?;
+                            }
                             if applied > 0 {
                                 // The world really moved, so the story ruler's
                                 // "last settlement" has a new answer. Recorded
@@ -2577,6 +2618,15 @@ where
                     }
                     crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                         writeln!(out, "…世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
+                    }
+                    // The settlement's result was discarded: the conversation it
+                    // read was replaced while it was running, so the state
+                    // changes it produced describe a world that no longer
+                    // exists. Nothing is applied, and the queue has already
+                    // queued a replacement against the new text.
+                    crate::bg_jobs::BgJobOutcome::Superseded { .. } => {
+                        writeln!(out, "…本次结算结果已丢弃（对话已被修改，将按新版本重算）")
+                            .map_err(io_failed)?;
                     }
                     //  debt-2 phases 7 and 8: a long-term evaluation finished
                     // and its accepted candidates were applied. The chat loop
@@ -4560,15 +4610,29 @@ where
                     Some(runner.wait_for_job(&settlement_job, settings.state_settle_wait))
                 };
                 match outcome {
-                    Some(Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. })) => {
-                        let applied = crate::state_llm::apply_state_changes(
-                            &mut kernel,
+                    Some(Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { job_id, changes })) => {
+                        //  The currency check lives inside the apply, not
+                        //  beside it: a settlement whose conversation was
+                        //  edited must be discarded at *every* place that
+                        //  applies one.
+                        let (applied, fate) = crate::state_llm::apply_settlement(
                             &mut repo,
+                            &mut kernel,
                             &resolved.session,
+                            Some(&mut *queue),
+                            &job_id,
                             changes,
-                        )
-                        .unwrap_or(0);
-                        state_dump_outcome = format!("StateEvaluated: applied {applied} changes");
+                        );
+                        state_dump_outcome = if fate == crate::state_llm::SettlementFate::Discarded
+                        {
+                            "StateEvaluated: discarded (the conversation was replaced)".to_string()
+                        } else {
+                            format!("StateEvaluated: applied {applied} changes")
+                        };
+                        if fate == crate::state_llm::SettlementFate::Discarded {
+                            writeln!(out, "…本次结算结果已丢弃（对话已被修改，将按新版本重算）")
+                                .map_err(io_failed)?;
+                        }
                         if applied > 0 {
                             record_world_settlement(&repo, &resolved.session);
                             for (id, _, _, _) in &characters {
@@ -4799,13 +4863,20 @@ where
                     continue;
                 };
 
-                match crate::role_world_tool::submit_role_world(
+                match crate::role_world_tool::submit_role_world_depending_on(
                     queue,
                     resolved.session.as_str(),
                     id.as_str(),
                     &prompt,
                     dio_lorebook::roleworld::RoleWorldSource::Periodic,
                     recorded as i64,
+                    //  The turns behind the memories the prompt was
+                    //  assembled from. A reading formed from a memory that
+                    //  was extracted from an edited turn is a reading about a
+                    //  world that was never inhabited — so the job declares
+                    //  what it rests on, and an edit of that turn invalidates
+                    //  it.
+                    &crate::role_world_tool::dependency_turns_of(&repo, &resolved.session, &id),
                 ) {
                     Ok(_) => {
                         //  The only place the count is cleared, and the order
@@ -4925,15 +4996,27 @@ where
                             writeln!(out, "…{character} 记忆提取失败（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
-                        crate::bg_jobs::BgJobOutcome::StateEvaluated { changes, .. } => {
+                        crate::bg_jobs::BgJobOutcome::StateEvaluated { job_id, changes } => {
                             if !changes.is_empty() {
-                                let applied = crate::state_llm::apply_state_changes(
-                                    &mut kernel,
+                                //  The currency check lives inside the apply,
+                                //  not beside it: a settlement whose
+                                //  conversation was edited must be discarded at
+                                //  *every* place that applies one.
+                                let (applied, fate) = crate::state_llm::apply_settlement(
                                     &mut repo,
+                                    &mut kernel,
                                     &resolved.session,
+                                    bg_queue.as_mut(),
+                                    &job_id,
                                     changes.clone(),
-                                )
-                                .unwrap_or(0);
+                                );
+                                if fate == crate::state_llm::SettlementFate::Discarded {
+                                    writeln!(
+                                        out,
+                                        "…本次结算结果已丢弃（对话已被修改，将按新版本重算）（尾扫）"
+                                    )
+                                    .map_err(io_failed)?;
+                                }
                                 if applied > 0 {
                                     // Same rule as the live path: the exit
                                     // drain settles a round that was deferred
@@ -4948,6 +5031,17 @@ where
                         crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
                             writeln!(out, "…世界变化检测失败（尾扫）: {error}")
                                 .map_err(io_failed)?;
+                        }
+                        // Discarded because the conversation was replaced while
+                        // the settlement ran. Nothing is applied, and the
+                        // queue has already queued a replacement against the
+                        // new text.
+                        crate::bg_jobs::BgJobOutcome::Superseded { .. } => {
+                            writeln!(
+                                out,
+                                "…本次结算结果已丢弃（对话已被修改，将按新版本重算）（尾扫）"
+                            )
+                            .map_err(io_failed)?;
                         }
                         //  debt-2 phase 7: reported, never applied — same
                         // boundary as the per-turn drain. A long-term result
@@ -5033,13 +5127,19 @@ where
 /// The turn is NOT deleted. Its `superseded_by` is set to "regenerated",
 /// which causes the conversation window to skip it. The next time the user
 /// sends a message, the model generates a fresh reply.
+///
+/// # The queue is invalidated too
+///
+/// A turn that is replaced takes every background job that read it with it.
+/// The jobs are marked `superseded` and re-queued against the new version —
+/// see [`invalidate_jobs_depending_on`].
 pub fn regenerate_turn(
     repo: &mut SqliteCharacterMemoryRepository,
     turn_id: &str,
 ) -> Result<(), String> {
     let id = TurnId::new(turn_id);
     // Confirm the turn exists
-    let _ = repo
+    let old_turn = repo
         .turn(&id)
         .map_err(|e| format!("cannot read turn: {e}"))?;
 
@@ -5047,6 +5147,9 @@ pub fn regenerate_turn(
     let marker = TurnId::new("regenerated");
     repo.supersede_turn(&id, &marker)
         .map_err(|e| format!("cannot mark turn as regenerated: {e}"))?;
+
+    // The premise of every job that read this turn is gone.
+    invalidate_jobs_depending_on(repo, &old_turn.session, &[old_turn.id.as_str().to_string()])?;
 
     Ok(())
 }
@@ -5056,6 +5159,12 @@ pub fn regenerate_turn(
 /// The old turn is superseded by the new one, and the new one takes over its
 /// position, so a reader sees `1, 2′, 3` rather than `1, 3, 2′`. The version
 /// chain is preserved — the old body remains readable.
+///
+/// # The queue is invalidated too
+///
+/// A turn that is replaced takes every background job that read it with it.
+/// The jobs are marked `superseded` and re-queued against the new version —
+/// see [`invalidate_jobs_depending_on`].
 pub fn edit_turn(
     repo: &mut SqliteCharacterMemoryRepository,
     turn_id: &str,
@@ -5078,7 +5187,215 @@ pub fn edit_turn(
     repo.replace_turn_in_place(new_turn, &id)
         .map_err(|e| format!("cannot edit turn: {e}"))?;
 
+    // The premise of every job that read this turn is gone.
+    invalidate_jobs_depending_on(repo, &old_turn.session, &[old_turn.id.as_str().to_string()])?;
+
     Ok(())
+}
+
+/// What happened to the jobs that depended on an edited turn.
+///
+/// Returned rather than logged, so the caller can report it and a test can
+/// assert on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InvalidationOutcome {
+    /// The jobs that were marked `superseded`.
+    pub superseded: Vec<String>,
+    /// The jobs that were re-queued against the new version.
+    pub requeued: Vec<String>,
+}
+
+/// Supersede every queued job that depends on `turn_ids`, and queue a
+/// replacement for each.
+///
+/// # What this is for
+///
+/// The owner ruled that a user edit must invalidate the background work that
+/// rested on the edited text — and that the invalidated work must be
+/// re-queued against the *new* version, not merely dropped. Dropping it
+/// would lose the settlement entirely; the world would simply stop being
+/// evaluated for that round.
+///
+/// # The three states, and what happens to each
+///
+/// | state | what happens |
+/// |---|---|
+/// | pending (not yet claimed) | marked `superseded`; never runs |
+/// | frozen (payload fixed, not yet run) | marked `superseded`; never runs |
+/// | running | **not interrupted**; the lane discards the result when it returns |
+/// | executed but not consumed | marked `superseded`; the result is not applied |
+///
+/// The running case is the delicate one: the lane is mid-flight and cannot be
+/// told to stop, so it finishes its work and then finds out its premise is
+/// gone. That check happens in the lane, not here — see
+/// [`crate::bg_jobs`].
+///
+/// # Idempotence
+///
+/// The same edit must not queue two replacements. The guard is the payload
+/// itself: a replacement is only queued for a job whose payload names the
+/// edited turn, and the edited turn's id is in the *superseded* row — not in
+/// the replacement. So a second call finds no job still depending on the
+/// edited turn, and queues nothing.
+///
+/// The replacement's payload is the old payload with its dependency list
+/// rewritten to the new turns. Everything else — the roster, the character
+/// cards, the world — travels unchanged, because none of it was invalidated.
+pub fn invalidate_jobs_depending_on(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    turn_ids: &[String],
+) -> Result<InvalidationOutcome, String> {
+    let mut outcome = InvalidationOutcome::default();
+    if turn_ids.is_empty() {
+        return Ok(outcome);
+    }
+
+    // The queue lives beside the memory store, named after it. Resolved the
+    // same way the chat loop resolves it, so the edit path and the runtime
+    // are looking at the same file.
+    let queue_path = store::resolve_bg_queue_path(Some(&repo.database_path().to_string_lossy()))
+        .map_err(|e| format!("cannot locate the job queue: {e}"))?;
+    if !queue_path.exists() {
+        // No queue file means no queued work to invalidate. Not an error:
+        // a session that never queued anything has nothing to supersede.
+        return Ok(outcome);
+    }
+
+    // Opened **without** the crash-recovery replay. The replay turns running
+    // and failed rows back into pending, which would re-queue a job the
+    // running lane is executing *right now* — and that job would then run
+    // twice.
+    let mut queue = dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
+        db_path: queue_path,
+        ..Default::default()
+    })
+    .map_err(|e| format!("cannot open the job queue to invalidate: {e}"))?;
+
+    let superseded = queue
+        .supersede_jobs_depending_on(turn_ids)
+        .map_err(|e| format!("cannot supersede the jobs that read this turn: {e}"))?;
+    outcome.superseded = superseded.iter().map(|job| job.id.clone()).collect();
+
+    // One replacement per superseded job.
+    //
+    // The replacement's payload is the old one with the dependency list
+    // rewritten. The new list is the turn ids the *new* transcript carries —
+    // which is the old list with the edited turn replaced by its successor.
+    for job in &superseded {
+        let replacement = replacement_payload(repo, session, job, turn_ids)?;
+        queue
+            .submit(job.kind.clone(), replacement, job.max_retries)
+            .map_err(|e| format!("cannot re-queue the invalidated job: {e}"))?;
+        outcome.requeued.push(job.id.clone());
+    }
+
+    Ok(outcome)
+}
+
+/// The payload a replacement job carries.
+///
+/// # What changes and what does not
+///
+/// The dependency list is rewritten — that is the whole point, since the old
+/// list names turns that no longer exist. Everything else is copied: the
+/// roster, the character cards, the world description. None of it was
+/// invalidated by a turn edit, and re-deriving it would be a second opinion
+/// about the world rather than the world the job was queued for.
+///
+/// The one thing that *is* re-read is the settlement's transcript, because
+/// the transcript is exactly what the edit changed. A settlement frozen
+/// against the old text would settle the wrong world.
+fn replacement_payload(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    job: &dio_bg_queue::Job,
+    edited_turn_ids: &[String],
+) -> Result<serde_json::Value, String> {
+    let mut payload = job.payload.clone();
+
+    // The new dependency list: the turns that are still current, plus the
+    // successor of each edited turn.
+    //
+    // A turn that was *deleted* has no successor, so it simply drops out of
+    // the list. A turn that was *edited* has one — the new row that took its
+    // place — and the settlement must depend on that one instead.
+    let mut depends: Vec<String> = Vec::new();
+    for turn_id in dio_bg_queue::dependencies_of(&payload) {
+        if edited_turn_ids.contains(&turn_id) {
+            // Replaced: the successor takes its place.
+            if let Some(successor) = successor_of(repo, &turn_id) {
+                depends.push(successor);
+            }
+            continue;
+        }
+        depends.push(turn_id);
+    }
+    // The edited turn's *successor* is already in the transcript, so the list
+    // above is complete. Deduplicated because two turns can share a successor
+    // (an edit that replaces a turn which two jobs both read).
+    depends.sort();
+    depends.dedup();
+    payload[dio_bg_queue::types::TURN_DEPENDENCY_FIELD] = serde_json::json!(depends);
+
+    // A settlement's transcript is re-read, because the edit changed exactly
+    // that. Other kinds keep their frozen payload: a role-world's prompt was
+    // assembled from the character's memories, and a turn edit does not change
+    // what the character remembers.
+    if job.kind == dio_bg_queue::JobKind::StateLlm {
+        if let Some(transcript) = current_transcript(repo, session) {
+            payload["transcript"] = transcript;
+        }
+    }
+
+    Ok(payload)
+}
+
+/// The turn that replaced `turn_id`, if it was replaced rather than deleted.
+///
+/// # Why this reads the store rather than the payload
+///
+/// The successor is a fact about the transcript, not about the job. A turn
+/// that was edited has a successor that points back at it (`superseded_by`),
+/// and a turn that was deleted has a marker (`"deleted"`) rather than a
+/// successor id.
+///
+/// So the marker is what tells the two apart: `"deleted"` means the text is
+/// gone and nothing replaces it, and anything else that names a row is the
+/// successor.
+fn successor_of(repo: &SqliteCharacterMemoryRepository, turn_id: &str) -> Option<String> {
+    let record = repo.turn(&TurnId::new(turn_id)).ok()?;
+    let marker = record.superseded_by.as_str();
+    if marker.is_empty() || marker == "deleted" {
+        // Not replaced, or removed with nothing in its place.
+        return None;
+    }
+    Some(marker.to_string())
+}
+
+/// The current transcript of a session, in the payload's own shape.
+///
+/// The same shape the chat loop writes: a list of `{turn_id, speaker, body}`.
+/// A superseded turn is still part of what was said, so it stays in — but the
+/// list is what the settlement reads, and the settlement reads the world as it
+/// is now, not as it was.
+fn current_transcript(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Option<serde_json::Value> {
+    use dio_core::transcript::TranscriptStore;
+    let turns = repo.recent_turns(session, 10_000).ok()?;
+    let rendered: Vec<serde_json::Value> = turns
+        .iter()
+        .map(|turn| {
+            serde_json::json!({
+                "turn_id": turn.id.as_str(),
+                "speaker": turn.speaker.as_str(),
+                "body": turn.body,
+            })
+        })
+        .collect();
+    Some(serde_json::Value::Array(rendered))
 }
 
 /// Delete: soft-delete a turn by marking it as superseded.
@@ -5086,13 +5403,19 @@ pub fn edit_turn(
 /// The turn is NOT physically deleted. Its `superseded_by` is set to "deleted",
 /// which causes the conversation window to skip it. The revision chain is
 /// preserved.
+///
+/// # The queue is invalidated too
+///
+/// A turn that is removed takes every background job that read it with it.
+/// The jobs are marked `superseded` and re-queued against what is left —
+/// see [`invalidate_jobs_depending_on`].
 pub fn delete_turn(
     repo: &mut SqliteCharacterMemoryRepository,
     turn_id: &str,
 ) -> Result<(), String> {
     let id = TurnId::new(turn_id);
     // Confirm the turn exists
-    let _ = repo
+    let old_turn = repo
         .turn(&id)
         .map_err(|e| format!("cannot read turn: {e}"))?;
 
@@ -5100,6 +5423,9 @@ pub fn delete_turn(
     let marker = TurnId::new("deleted");
     repo.supersede_turn(&id, &marker)
         .map_err(|e| format!("cannot mark turn as deleted: {e}"))?;
+
+    // The premise of every job that read this turn is gone.
+    invalidate_jobs_depending_on(repo, &old_turn.session, &[old_turn.id.as_str().to_string()])?;
 
     Ok(())
 }

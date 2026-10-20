@@ -166,9 +166,43 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
+    /// The job's result was **discarded**: the conversation it rested on was
+    /// replaced while it ran, so the answer describes a world that no longer
+    /// exists.
+    ///
+    /// # Why this is a variant and not a `*Trouble`
+    ///
+    /// A trouble says "try again" — the queue hands the job back with a
+    /// backoff. This says "do not try again": the premise is gone. Reporting
+    /// it as a trouble would have the retry machinery pick the job up again,
+    /// which is exactly what the `superseded` state exists to prevent.
+    ///
+    /// And it is not a success either: nothing was applied to the world, so
+    /// claiming the work landed would be a lie. It is its own terminal
+    /// outcome, and the queue row goes to `superseded` beside it.
+    Superseded {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+        /// Which lane's work was dropped — `"state"`, `"role_world"`.
+        ///
+        /// Named `lane` rather than `kind` because this outcome's own label
+        /// is `"superseded"`, and a field called `kind` inside it would read
+        /// as a second, competing name for the same thing.
+        lane: &'static str,
+    },
 }
 
 /// Queue statistics snapshot for the frontend.
+///
+/// # Why this has no `superseded` column
+///
+/// The queue's own [`dio_bg_queue::QueueStats`] counts superseded jobs, and
+/// that is where the number lives. This struct is the frontend-facing mirror,
+/// and it is kept to the four counters the status bar already shows.
+///
+/// The per-job visibility does not depend on it: a superseded job reaches the
+/// frontend through `get_recent_outcomes`, which reports each job's own
+/// status — and that status is `"superseded"`.
 #[derive(Serialize)]
 pub struct QueueStats {
     pub pending: usize,
@@ -225,7 +259,8 @@ impl BgJobOutcome {
             | Self::LongTermEvaluated { job_id, .. }
             | Self::LongTermTrouble { job_id, .. }
             | Self::RoleWorldSettled { job_id, .. }
-            | Self::RoleWorldTrouble { job_id, .. } => job_id,
+            | Self::RoleWorldTrouble { job_id, .. }
+            | Self::Superseded { job_id, .. } => job_id,
         }
     }
 
@@ -240,6 +275,7 @@ impl BgJobOutcome {
             Self::LongTermTrouble { .. } => "long_term_trouble",
             Self::RoleWorldSettled { .. } => "role_world_settled",
             Self::RoleWorldTrouble { .. } => "role_world_trouble",
+            Self::Superseded { .. } => "superseded",
         }
     }
 
@@ -249,6 +285,10 @@ impl BgJobOutcome {
     /// trip and a watermark already past are all answers, and the queue marks
     /// those jobs done. Only the `*Trouble` half is work still owed, which the
     /// queue keeps retrying.
+    ///
+    /// A superseded job is finished too — but not *successfully*: nothing was
+    /// applied. It is terminal without being owed, which is why it is not in
+    /// the trouble list and not in the success list either.
     pub fn succeeded(&self) -> bool {
         !matches!(
             self,
@@ -256,6 +296,7 @@ impl BgJobOutcome {
                 | Self::StateTrouble { .. }
                 | Self::LongTermTrouble { .. }
                 | Self::RoleWorldTrouble { .. }
+                | Self::Superseded { .. }
         )
     }
 }
@@ -271,10 +312,17 @@ impl BgJobOutcomeDto {
     /// announce so neither can label a variant the other does not.
     pub fn from_outcome(outcome: &BgJobOutcome) -> Self {
         let done = outcome.succeeded();
+        // A superseded job is labelled by what happened to it, not by the
+        // lane it was in. It is not "trouble" — nothing is being retried, and
+        // a trouble label would say the opposite — and it is not "done",
+        // because nothing landed in the world.
+        let superseded = matches!(outcome, BgJobOutcome::Superseded { .. });
         Self {
             job_id: outcome.job_id().to_string(),
             kind: outcome.kind().to_string(),
-            status: if done {
+            status: if superseded {
+                "superseded".to_string()
+            } else if done {
                 "done".to_string()
             } else {
                 "trouble".to_string()
@@ -284,7 +332,11 @@ impl BgJobOutcomeDto {
             // The trouble label is the variant's own name, so a reader can tell
             // a refused write pass from a failed settlement without the queue
             // knowing about either.
-            error_redacted: (!done).then(|| outcome.kind().to_string()),
+            error_redacted: if superseded {
+                Some("superseded".to_string())
+            } else {
+                (!done).then(|| outcome.kind().to_string())
+            },
         }
     }
 }
@@ -292,6 +344,10 @@ impl BgJobOutcomeDto {
 impl From<Job> for BgJobOutcomeDto {
     fn from(job: Job) -> Self {
         let done = job.status == JobStatus::Done;
+        // A superseded job is neither done nor troubled: it was dropped, and
+        // nothing will be retried. Labelling it "trouble" would tell the
+        // reader the opposite of what is true.
+        let superseded = job.status == JobStatus::Superseded;
         let next_retry_at = match (done, job.next_retry_at) {
             (false, Some(millis)) => {
                 chrono::DateTime::from_timestamp_millis(millis).map(|dt| dt.to_rfc3339())
@@ -306,7 +362,9 @@ impl From<Job> for BgJobOutcomeDto {
         Self {
             job_id: job.id,
             kind: job.kind.to_string(),
-            status: if done {
+            status: if superseded {
+                "superseded".into()
+            } else if done {
                 "done".into()
             } else {
                 "trouble".into()
@@ -632,7 +690,8 @@ impl BgJobRunner {
                 | BgJobOutcome::LongTermEvaluated { job_id: id, .. }
                 | BgJobOutcome::LongTermTrouble { job_id: id, .. }
                 | BgJobOutcome::RoleWorldSettled { job_id: id, .. }
-                | BgJobOutcome::RoleWorldTrouble { job_id: id, .. } => id == job_id,
+                | BgJobOutcome::RoleWorldTrouble { job_id: id, .. }
+                | BgJobOutcome::Superseded { job_id: id, .. } => id == job_id,
             };
             if matches {
                 return Ok(outcome);
@@ -690,10 +749,60 @@ type Handled = Result<BgJobOutcome, (BgJobOutcome, String)>;
 /// so the announcement reports the path the queue actually took.
 ///
 /// Nothing else may be written to stdout: it is the frontend's protocol pipe.
+///
+/// # The superseded check
+///
+/// A job that was running when its premise disappeared cannot be applied: its
+/// result describes a version of the conversation that no longer exists. The
+/// job is **not interrupted** — the handler has already done its work and
+/// there is no way to un-say it — but the result is thrown away here, before
+/// it reaches the chat loop.
+///
+/// The check is here rather than in the chat loop because this is the last
+/// moment the lane still owns the job: once the outcome is sent, the chat
+/// loop has a set of state changes with no way to ask whether they are still
+/// true.
 fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutcome>) {
+    // The premise can disappear while the handler runs. If it did, the
+    // result is about a world that is gone.
+    if queue.is_superseded(&job.id).unwrap_or(false) {
+        // The row is already `superseded`; `mark_done` would leave it alone
+        // anyway (it refuses to overwrite a superseded row), but saying so
+        // explicitly keeps the two facts — "the work was dropped" and "the
+        // work finished" — from being conflated by a later reader.
+        let o = BgJobOutcome::Superseded {
+            job_id: job.id.clone(),
+            lane: lane_of(&job.kind),
+        };
+        announce(job, &o, false);
+        let _ = tx.send(o);
+        return;
+    }
+
     match outcome {
         Ok(o) => {
-            let _ = queue.mark_done(&job.id);
+            // A handler that discovered the premise was gone reports it as
+            // `Superseded`, and the row follows: the work is terminal, and
+            // the queue must not pick it up again. `mark_done` would leave
+            // the row as `done`, which claims the work landed — and it did
+            // not.
+            if matches!(o, BgJobOutcome::Superseded { .. }) {
+                let _ = queue.mark_superseded(&job.id);
+            } else {
+                let _ = queue.mark_done(&job.id);
+                // The lanes that write inside their handler have consumed the
+                // result by now: the write landed, the reading was stored, the
+                // card version was committed. Recording that is what keeps
+                // their finished rows from looking like the settlement's
+                // "computed but not applied" window.
+                //
+                // The settlement lane does **not** come here: its result is
+                // applied by the chat loop, which is the only place that
+                // knows whether it was applied.
+                if !matches!(job.kind, JobKind::StateLlm) {
+                    let _ = queue.mark_consumed(&job.id);
+                }
+            }
             announce(job, &o, false);
             let _ = tx.send(o);
         }
@@ -708,6 +817,19 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
             announce(job, &o, parked);
             let _ = tx.send(o);
         }
+    }
+}
+
+/// The lane label a job belongs to.
+///
+/// Used by the `Superseded` outcome so the reader can tell *which* work was
+/// dropped without reading the job's payload.
+fn lane_of(kind: &JobKind) -> &'static str {
+    match kind {
+        JobKind::StateLlm => "state",
+        JobKind::StateLongTerm => "long_term",
+        JobKind::RoleWorld => "role_world",
+        JobKind::WriteLlm => "write",
     }
 }
 
@@ -988,6 +1110,23 @@ fn trouble_no_retry(job: &Job, why: &str) -> (BgJobOutcome, String) {
 /// An empty answer means the character formed no view. Retrying would re-ask a
 /// question already answered, so this reports `Declined` and the queue finishes
 /// the job — the same distinction `WriteModel::extract` draws.
+///
+/// # Why the reading is discarded when a memory's source turn was replaced
+///
+/// The prompt was assembled from the character's *memories*, and every memory
+/// records the turn it was extracted from. So the reading rests on those turns
+/// — and a turn the user has since edited is a turn whose text no longer
+/// exists, which makes the memory a claim about something nobody said.
+///
+/// The scheduled path catches this before the job runs (the job declares its
+/// dependency, and the edit path supersedes it). This check is the second
+/// line: it covers the path that assembles the prompt without declaring the
+/// dependency, and it covers the window where a turn was edited *after* the
+/// job was queued but *before* it ran.
+///
+/// The reading is thrown away rather than stored. A stored reading is rendered
+/// into every later prompt, so a wrong one is not a mistake in a row — it is a
+/// mistake in the character's understanding, forever.
 fn handle_role_world<X: WriteModel>(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
@@ -1027,6 +1166,27 @@ fn handle_role_world<X: WriteModel>(
         }
     };
 
+    // The premise check, before the model is asked anything.
+    //
+    // Reading the memories is cheap and the question is exact: does the
+    // character still remember anything that was said in a turn the user has
+    // since replaced? If so, the reading would be formed from a claim about
+    // text that does not exist.
+    let session = SessionId::new(&parsed.session_id);
+    let rests_on_replaced_text =
+        crate::role_world_tool::dependency_turns_of(repo, &session, &character)
+            .iter()
+            .any(|turn_id| turn_is_replaced(repo, turn_id));
+    if rests_on_replaced_text {
+        // Terminal, and terminal *without* being owed: the premise is gone,
+        // so the queue must not retry it. The row is marked `superseded` by
+        // `finish`, which owns the queue write.
+        return Ok(BgJobOutcome::Superseded {
+            job_id: job.id.clone(),
+            lane: "role_world",
+        });
+    }
+
     let answer = match writer.role_world(&parsed.prompt) {
         Ok(a) => a,
         // Retryable: a transport failure says nothing about the question, and
@@ -1062,6 +1222,22 @@ fn handle_role_world<X: WriteModel>(
             },
             why,
         )),
+    }
+}
+
+/// Whether a turn has been replaced or removed.
+///
+/// The transcript's own version chain: a turn that was edited or deleted has
+/// a non-empty `superseded_by` — the id of the turn that took its place, or
+/// the `"deleted"` marker. A turn that cannot be read is treated as replaced:
+/// the safe direction, because the cost of dropping a reading is a position
+/// that arrives late, and the cost of keeping a wrong one is a character who
+/// holds a view nobody supports.
+fn turn_is_replaced(repo: &SqliteCharacterMemoryRepository, turn_id: &str) -> bool {
+    use dio_core::transcript::TranscriptStore;
+    match repo.turn(&dio_core::transcript::TurnId::new(turn_id)) {
+        Ok(record) => !record.superseded_by.is_empty(),
+        Err(_) => true,
     }
 }
 
@@ -1117,10 +1293,30 @@ fn handle_state(
     // A settlement payload carries the complete user round captured by the
     // chat loop. Keep a repo fallback for older jobs so persisted jobs remain
     // runnable after upgrade.
+    //
+    // Two shapes are read, because the payload changed: a job written before
+    // the turn ids existed carries plain `"{speaker}: {body}"` strings, and a
+    // job written after carries `{turn_id, speaker, body}` objects. The model
+    // sees the same `"{speaker}: {body}"` lines either way — the ids are
+    // carried alongside, so the prompt does not change.
     let visible: Vec<String> = match job.payload.get("transcript").and_then(|v| v.as_array()) {
         Some(turns) => turns
             .iter()
-            .filter_map(|turn| turn.as_str().map(str::to_owned))
+            .filter_map(|turn| match turn {
+                // The new shape: an object carrying the text and the id of the
+                // row it came from.
+                serde_json::Value::Object(_) => {
+                    let speaker = turn.get("speaker").and_then(|v| v.as_str());
+                    let body = turn.get("body").and_then(|v| v.as_str());
+                    match (speaker, body) {
+                        (Some(speaker), Some(body)) => Some(format!("{speaker}: {body}")),
+                        _ => None,
+                    }
+                }
+                // The old shape: the text alone.
+                serde_json::Value::String(text) => Some(text.clone()),
+                _ => None,
+            })
             .collect(),
         None => {
             let turns = match repo.recent_turns(&SessionId::new(session), 50) {
@@ -1757,6 +1953,8 @@ mod tests {
             next_retry_at: None,
             created_at: 0,
             updated_at: 0,
+            // Not consumed: the result has not been applied to the world.
+            consumed_at: None,
         }
     }
 

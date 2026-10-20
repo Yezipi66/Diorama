@@ -23,9 +23,9 @@
 //! `strip_tool_lines` keeps it out of the transcript. The user sees the
 //! character thinking about the world, not a queue id.
 
-use dio_bg_queue::types::JobKind;
+use dio_bg_queue::types::{JobKind, TURN_DEPENDENCY_FIELD};
 use dio_bg_queue::Queue;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::role_world_job::RoleWorldJob;
 
@@ -58,17 +58,99 @@ pub fn submit_role_world(
     trigger: dio_lorebook::roleworld::RoleWorldSource,
     now: i64,
 ) -> Result<String, String> {
+    submit_role_world_depending_on(queue, session, character, prompt, trigger, now, &[])
+}
+
+/// Submit a role-world job that declares which turns it read.
+///
+/// # Why the dependency is declared here and not in the handler
+///
+/// The prompt is frozen at submit time, and the frozen prompt was assembled
+/// from the world's rules and the character's *memories* — not from the
+/// transcript. A role-world therefore does not read turns directly, and
+/// declaring a dependency on the transcript would be a lie about what the job
+/// rests on.
+///
+/// What it *does* rest on is the character's memory: the reading is formed
+/// from what the character remembers, and a memory is a claim about something
+/// that was said. When the user edits the turn a memory was extracted from,
+/// the memory is now a claim about text that no longer exists — and the
+/// reading formed from it is a reading about a world that was never
+/// inhabited.
+///
+/// So the dependency is declared on the **memories** the prompt was assembled
+/// from, and the memory's own `source_turn` is the turn. That is the
+/// repository's existing version chain doing the work: a memory already
+/// records which turn it was extracted from, and the job simply names the
+/// turns behind the memories it read.
+pub fn submit_role_world_depending_on(
+    queue: &mut Queue,
+    session: &str,
+    character: &str,
+    prompt: &str,
+    trigger: dio_lorebook::roleworld::RoleWorldSource,
+    now: i64,
+    depends_on_turns: &[String],
+) -> Result<String, String> {
     // Refused here rather than at the queue: a job with an empty prompt is
     // valid JSON, so it would survive `submit` and fail later, in a different
     // lane, with a different message.
     let job = build_job(session, character, prompt, trigger, now)?;
+    let mut payload = serde_json::to_value(&job).map_err(|e| e.to_string())?;
+    payload[TURN_DEPENDENCY_FIELD] = json!(depends_on_turns);
     queue
-        .submit(
-            JobKind::RoleWorld,
-            serde_json::to_value(&job).map_err(|e| e.to_string())?,
-            None,
-        )
+        .submit(JobKind::RoleWorld, payload, None)
         .map_err(|e| format!("提交失败：{e}"))
+}
+
+/// The turn ids behind the memories a role-world prompt was assembled from.
+///
+/// # Why this walks the memory chain
+///
+/// The prompt is built from the character's *active memory heads*, and every
+/// revision of a memory records the turn it was extracted from
+/// (`RevisionProvenance::source_turn`). So the dependency of a role-world job
+/// is exactly the set of turns behind those memories — read from the chain
+/// rather than invented.
+///
+/// Read from the **head** revision only, not from the whole history: the head
+/// is the version that is actually in the prompt, and a superseded revision's
+/// turn is not what the character currently remembers.
+pub fn dependency_turns_of(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    session: &dio_core::session::SessionId,
+    character: &dio_core::session::CharacterId,
+) -> Vec<String> {
+    use dio_core::memory::ActiveMemoryHeadSource as _;
+    use dio_core::memory::CharacterMemoryRepository as _;
+    use dio_core::memory::CharacterMemoryScope;
+
+    let scope = CharacterMemoryScope::new(session.clone(), character.clone());
+    let heads = match repo.active_memory_heads_for(&scope) {
+        Ok(heads) => heads,
+        // No dependency is a *true* statement here: the prompt was assembled
+        // without memories, so it rests on no turn.
+        Err(_) => return Vec::new(),
+    };
+    let mut turns = Vec::new();
+    for head in heads {
+        // The head revision is named by the head record; the revision's own
+        // provenance says which turn it was extracted from. A memory with no
+        // recorded turn (a manual write, an old row) contributes nothing —
+        // there is no turn to depend on.
+        let Ok(history) = repo.revision_history(&head.memory) else {
+            continue;
+        };
+        let Some(revision) = history.iter().find(|revision| revision.id == head.head) else {
+            continue;
+        };
+        if let Some(turn) = revision.provenance.source_turn.as_ref() {
+            turns.push(turn.as_str().to_string());
+        }
+    }
+    turns.sort();
+    turns.dedup();
+    turns
 }
 
 /// What the character is told after a successful submit.
