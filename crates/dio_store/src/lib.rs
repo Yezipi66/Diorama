@@ -85,4 +85,6 @@ pub use payload::{
     DeletionOutcome, FilesystemVectorPayloadStore, PublishError, PublishOutcome, BINDING_FILE,
     CONFLICT_DIR, PAYLOAD_ROOT_SUFFIX, STAGING_DIR,
 };
-pub use sqlite::{SqliteCharacterMemoryRepository, StoreError, SCHEMA_VERSION};
+pub use sqlite::{
+    diagnose, FailureKind, SqliteCharacterMemoryRepository, StoreError, SCHEMA_VERSION,
+};
