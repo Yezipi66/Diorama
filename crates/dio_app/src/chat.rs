@@ -1257,6 +1257,21 @@ fn persist_retrieval_attributions(
 /// The dependency list is also written as a separate field
 /// ([`dio_bg_queue::types::TURN_DEPENDENCY_FIELD`]), because that is the one
 /// name the queue knows how to look at.
+///
+/// # Why only current turns are in it
+///
+/// A superseded turn is **history**, not "now this version of the
+/// conversation". The window skips it ([`kept_records`],
+/// [`dio_core::window`]), so the settlement must skip it too — otherwise the
+/// model is shown the same sentence twice, in two versions, and the
+/// settlement is about a world that no longer exists.
+///
+/// The dependency list follows from the same rule, and it has to: a
+/// settlement that depends on a superseded turn is *permanently* discarded
+/// (see [`crate::state_llm::result_is_still_current`]), so one edited turn
+/// would freeze every later settlement — the world would stop updating
+/// forever. So the caller passes a transcript that is already filtered, and
+/// this function builds both lists from the same filtered slice.
 fn state_settlement_payload(
     session: &SessionId,
     characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
@@ -1273,10 +1288,10 @@ fn state_settlement_payload(
             )
         })
         .collect::<Vec<_>>();
-    // The id travels with the text. A superseded turn is still on disk and is
-    // still part of what was said, so it stays in the transcript — but the
-    // queue needs to know which ids this settlement rests on, and that list
-    // is exactly the transcript's ids.
+    // The id travels with the text, and only for the turns that are still
+    // current: the transcript and the dependency list are the same slice, so
+    // the queue's dependency list can never name a turn the model was not
+    // shown.
     let turns: Vec<serde_json::Value> = transcript
         .iter()
         .map(|turn| {
@@ -4535,7 +4550,26 @@ where
         // transcript and current roster are the settlement input.
         if has_state_worker {
             if let (Some(ref mut queue), Some(runner)) = (bg_queue.as_mut(), bg_runner.as_ref()) {
-                let transcript = repo.recent_turns(&resolved.session, 10_000).map_err(|e| {
+                //  Only the **current** turns go into the settlement.
+                //
+                //  A superseded turn is history — the user edited it, deleted
+                //  it, or asked for it again, and the row stays on disk as the
+                //  evidence of what was said. It is not part of "now this
+                //  version of the conversation", and the conversation window
+                //  already skips it (see `kept_records`), so the settlement
+                //  must skip the same rows: a state LLM shown two versions of
+                //  one sentence is reading a conversation that never
+                //  happened.
+                //
+                //  The dependency list is built from this same slice, and that
+                //  is the part that is not merely cosmetic. A settlement that
+                //  depends on a superseded turn is *permanently* discarded by
+                //  `result_is_still_current` — the row it names is gone, so
+                //  the result describes a world that does not exist. Reading
+                //  the unfiltered transcript would therefore have made **one**
+                //  edit freeze **every** later settlement: the world would
+                //  stop updating for the rest of the session.
+                let transcript = current_turns(&repo, &resolved.session).map_err(|e| {
                     AppError::Memory(format!("cannot read state settlement transcript: {e}"))
                 })?;
                 let state_characters: Vec<_> = characters
@@ -5122,9 +5156,35 @@ where
     Ok(recorded)
 }
 
+/// The `superseded_by` marker for a turn the user **deleted**.
+///
+/// The row is not physically deleted — the revision chain is preserved — so
+/// the marker is how a reader tells "this text was removed" from "this text
+/// was replaced by another row".
+pub const DELETED_MARKER: &str = "deleted";
+
+/// The `superseded_by` marker for a turn the user asked to **regenerate**.
+///
+/// The replacement does not exist yet: a regenerated turn is re-spoken in the
+/// *next* round, so at the moment the marker is written there is no row to
+/// name. The marker therefore says "nothing replaced this — something else
+/// will" rather than naming a row that is not there.
+///
+/// # Why this marker is not a successor
+///
+/// `superseded_by` carries two kinds of value: the **id of the row** that
+/// took this one's place (an edit), and a **literal marker** saying that
+/// nothing did. A literal that reached the dependency list as if it were an
+/// id would name a row the store never minted — and
+/// [`crate::state_llm::result_is_still_current`] cannot read a row that does
+/// not exist, so it would answer "not current" and the replacement's result
+/// would be discarded **every single time**. That is not a rare edge: it is
+/// every regeneration.
+pub const REGENERATED_MARKER: &str = "regenerated";
+
 /// Regenerate: mark the current turn as superseded so the next chat round regenerates.
 ///
-/// The turn is NOT deleted. Its `superseded_by` is set to "regenerated",
+/// The turn is NOT deleted. Its `superseded_by` is set to `"regenerated"`,
 /// which causes the conversation window to skip it. The next time the user
 /// sends a message, the model generates a fresh reply.
 ///
@@ -5144,7 +5204,7 @@ pub fn regenerate_turn(
         .map_err(|e| format!("cannot read turn: {e}"))?;
 
     // Mark as superseded with a special marker
-    let marker = TurnId::new("regenerated");
+    let marker = TurnId::new(REGENERATED_MARKER);
     repo.supersede_turn(&id, &marker)
         .map_err(|e| format!("cannot mark turn as regenerated: {e}"))?;
 
@@ -5318,8 +5378,13 @@ fn replacement_payload(
     // successor of each edited turn.
     //
     // A turn that was *deleted* has no successor, so it simply drops out of
-    // the list. A turn that was *edited* has one — the new row that took its
-    // place — and the settlement must depend on that one instead.
+    // the list. A turn that was *regenerated* has none either — the row that
+    // will hold the re-spoken text does not exist yet — so it drops out the
+    // same way, rather than putting the literal marker into the list and
+    // making the replacement rest on a row that was never minted (see
+    // [`successor_of`]). A turn that was *edited* has a successor — the new
+    // row that took its place — and the settlement must depend on that one
+    // instead.
     let mut depends: Vec<String> = Vec::new();
     for turn_id in dio_bg_queue::dependencies_of(&payload) {
         if edited_turn_ids.contains(&turn_id) {
@@ -5351,40 +5416,121 @@ fn replacement_payload(
     Ok(payload)
 }
 
-/// The turn that replaced `turn_id`, if it was replaced rather than deleted.
+/// The turn that replaced `turn_id`, if it was replaced rather than removed.
 ///
 /// # Why this reads the store rather than the payload
 ///
 /// The successor is a fact about the transcript, not about the job. A turn
 /// that was edited has a successor that points back at it (`superseded_by`),
-/// and a turn that was deleted has a marker (`"deleted"`) rather than a
+/// and a turn that was deleted or regenerated has a *marker* rather than a
 /// successor id.
 ///
-/// So the marker is what tells the two apart: `"deleted"` means the text is
-/// gone and nothing replaces it, and anything else that names a row is the
-/// successor.
+/// So the marker is what tells the two apart: `"deleted"` and `"regenerated"`
+/// mean the text is gone and nothing has replaced it *yet*, and anything else
+/// that names a row is the successor.
+///
+/// # Why the markers must not be mistaken for ids
+///
+/// `superseded_by` holds two kinds of value — the id of the row that took
+/// this one's place, and a literal saying that nothing did. Treating a
+/// literal as an id is not a small mistake: the dependency list would then
+/// name a row the store never minted, and
+/// [`crate::state_llm::result_is_still_current`] cannot read a row that does
+/// not exist — it answers "not current", and the replacement's result is
+/// thrown away. Every time.
+///
+/// That is exactly what happened to the `"regenerated"` marker: the
+/// replacement of a regenerated turn depended on the literal string
+/// `"regenerated"`, so **100%** of regenerated settlements were discarded and
+/// the world stopped updating for those rounds.
 fn successor_of(repo: &SqliteCharacterMemoryRepository, turn_id: &str) -> Option<String> {
     let record = repo.turn(&TurnId::new(turn_id)).ok()?;
     let marker = record.superseded_by.as_str();
-    if marker.is_empty() || marker == "deleted" {
-        // Not replaced, or removed with nothing in its place.
+    if marker.is_empty() || is_removal_marker(marker) {
+        // Not replaced, removed with nothing in its place, or waiting for a
+        // replacement that does not exist yet.
         return None;
     }
     Some(marker.to_string())
 }
 
+/// Whether `superseded_by` holds a marker rather than the id of a row.
+///
+/// A marker says "nothing replaced this": `"deleted"` (the text was removed
+/// and will not come back) and `"regenerated"` (the text will be re-spoken,
+/// but the row that will hold it does not exist yet).
+///
+/// # Why this is a list and not a check for one marker
+///
+/// The two markers mean different things to a *reader* — one is gone for
+/// good, the other is coming back — but they mean the same thing to the
+/// dependency list: neither of them names a row, so neither of them may go
+/// into it. A check that only knew about `"deleted"` would let the other
+/// through, and the result would be silently discarded every time.
+///
+/// The list is checked here, in one place, because the writers and this
+/// reader have to agree: a marker added without being listed here would be
+/// written into the dependency list as if it were a turn id.
+fn is_removal_marker(marker: &str) -> bool {
+    matches!(marker, DELETED_MARKER | REGENERATED_MARKER)
+}
+
+/// The turns of a session that are still **current** — the ones a reader of
+/// "now this version of the conversation" would see.
+///
+/// # Why the filter lives here and not in each caller
+///
+/// A superseded turn is history: the user edited it, deleted it, or asked for
+/// it again, and the row survives as the evidence of what was said. The
+/// conversation *window* already skips those rows (see [`kept_records`] and
+/// [`dio_core::window`]), and the settlement has to skip exactly the same
+/// ones — the settlement is the state LLM reading the conversation, and a
+/// reader that shows two versions of one sentence is reading a conversation
+/// that never happened.
+///
+/// The dependency list follows from the same filter, and it is not optional:
+///
+/// - A settlement whose dependency list names a superseded turn is
+///   **permanently** discarded by
+///   [`crate::state_llm::result_is_still_current`] — the turn it names is
+///   gone, so the result describes a version of the world that does not
+///   exist. If the filter were missing, one edit would freeze *every*
+///   later settlement: the world would stop updating for the rest of the
+///   session.
+/// - A replacement job re-queued after an edit carries the transcript it
+///   was re-read from. A transcript that still held the old line would show
+///   the model two versions of the same sentence, and would rest the new
+///   job on a row that no longer exists — so its result would be thrown
+///   away too.
+///
+/// One function, both callers, so the two can never drift apart.
+///
+/// Public because it is the answer to a question a reader of this crate has
+/// a right to ask: "which lines of this conversation are still current?".
+pub fn current_turns(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Result<Vec<dio_core::transcript::TurnRecord>, dio_core::transcript::TranscriptError> {
+    use dio_core::transcript::TranscriptStore;
+    let fetched = repo.recent_turns(session, 10_000)?;
+    Ok(fetched
+        .into_iter()
+        .filter(|turn| turn.superseded_by.is_empty())
+        .collect())
+}
+
 /// The current transcript of a session, in the payload's own shape.
 ///
 /// The same shape the chat loop writes: a list of `{turn_id, speaker, body}`.
-/// A superseded turn is still part of what was said, so it stays in — but the
-/// list is what the settlement reads, and the settlement reads the world as it
-/// is now, not as it was.
+/// Only the **current** turns are in it — a superseded turn is history, not
+/// part of "now this version of the conversation", and the settlement reads
+/// the world as it is now, not as it was. See [`current_turns`] for why the
+/// filter is not optional.
 fn current_transcript(
     repo: &SqliteCharacterMemoryRepository,
     session: &SessionId,
 ) -> Option<serde_json::Value> {
-    use dio_core::transcript::TranscriptStore;
-    let turns = repo.recent_turns(session, 10_000).ok()?;
+    let turns = current_turns(repo, session).ok()?;
     let rendered: Vec<serde_json::Value> = turns
         .iter()
         .map(|turn| {
@@ -5420,7 +5566,7 @@ pub fn delete_turn(
         .map_err(|e| format!("cannot read turn: {e}"))?;
 
     // Mark as superseded with a special marker
-    let marker = TurnId::new("deleted");
+    let marker = TurnId::new(DELETED_MARKER);
     repo.supersede_turn(&id, &marker)
         .map_err(|e| format!("cannot mark turn as deleted: {e}"))?;
 

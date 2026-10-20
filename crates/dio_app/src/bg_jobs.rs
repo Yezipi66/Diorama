@@ -1319,6 +1319,20 @@ fn handle_state(
             })
             .collect(),
         None => {
+            // The fallback reads the transcript from the store, and it reads
+            // the **current** turns only — the same rule the chat loop follows
+            // when it writes the payload.
+            //
+            // A superseded turn is history, not part of "now this version of
+            // the conversation". Showing both versions to the model would
+            // have it read a conversation that never happened.
+            //
+            // (This path only runs for a job written before the transcript
+            // was in the payload at all, so it also carries no dependency
+            // list — which is why a superseded turn here cannot strand a
+            // settlement the way one in the dependency list does. The filter
+            // is still the right thing: it is the same conversation the
+            // model would be shown by any other route.)
             let turns = match repo.recent_turns(&SessionId::new(session), 50) {
                 Ok(t) => t,
                 Err(e) => {
@@ -1331,7 +1345,11 @@ fn handle_state(
                     ))
                 }
             };
-            turns.iter().map(|t| t.body.clone()).collect()
+            turns
+                .iter()
+                .filter(|turn| turn.superseded_by.is_empty())
+                .map(|t| t.body.clone())
+                .collect()
         }
     };
 
