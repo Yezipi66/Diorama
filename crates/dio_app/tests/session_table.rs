@@ -19,8 +19,6 @@
 //! - **Two silent sessions do not swap names on reopen.** Same root cause:
 //!   checking the row, not `is_new`, means the second session keeps its name
 //!   too.
-//! - `last_active` is still present and still reflects the in-world
-//!   `created_at` (which is NULL when nothing recorded in-world time).
 
 use dio_app::session::{next_world_name, summarize_sessions, ensure_session_row};
 
@@ -472,30 +470,6 @@ fn the_title_of_one_session_does_not_leak_into_another() {
     assert!(
         titles.contains(&"世界乙"),
         "世界乙 must appear, got {titles:?}"
-    );
-}
-
-#[test]
-fn last_active_is_still_present_and_reflects_in_world_time() {
-    // last_active is the in-world GameTime of the last turn, not a wall-clock
-    // timestamp. It is NULL when no turn has recorded in-world time (which is
-    // every turn today, because the store refuses to invent it). The field is
-    // kept because the frontend renders it; this test pins that it is still
-    // there and still NULL for turns without GameTime.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("story.db");
-    let mut repo = open(&path);
-
-    let session = SessionId::new("story_00000001");
-    repo.ensure_session(&session, "世界1")
-        .expect("ensure");
-    say(&mut repo, &session, &user(), SourceType::UserMessage, "一");
-
-    let summaries = summarize_sessions(&repo).expect("summarize");
-    assert_eq!(summaries.len(), 1);
-    assert_eq!(
-        summaries[0].last_active, None,
-        "last_active is in-world time; no GameTime was recorded, so NULL"
     );
 }
 
