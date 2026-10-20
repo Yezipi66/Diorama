@@ -67,30 +67,13 @@ fn next_world_name_from_count(existing_count: usize, used: &[String]) -> String 
     }
 }
 
-/// Compute the default world name that does not collide with existing names.
+/// 下一个不撞名的默认世界名「世界N」。
 ///
-/// Given the set of names already in the `sessions` table, return 「世界N」
-/// where N is the smallest integer ≥ 1 such that 「世界N」 is not in `used`.
-/// This is the **production-safe** naming function: it skips over gaps left
-/// by deleted worlds, so a freshly created world never reuses a name the user
-/// may still see in a saved story.
-///
-/// When `used` is empty, the result is 「世界1」 (count 0 + 1). When the
-/// store already has 世界1 and 世界3 (世界2 deleted), the result is 「世界2」
-/// — the first available slot, not count+1=3 which would collide.
-pub fn next_world_name(used: &[String]) -> String {
-    // 从 1 开始（不是 count+1）：count 在有空洞时会高估，但从 1 开始
-    // 线性扫描在名字数量级（几十到几百）下完全够快，且保证找到的 N
-    // 是最小的可用编号。
-    let mut n = 1usize;
-    loop {
-        let name = format!("世界{n}");
-        if !used.iter().any(|u| u == &name) {
-            return name;
-        }
-        n += 1;
-    }
-}
+/// 规则本身在 [`dio_core::session::next_world_name`]：`dio_store` 的
+/// `append_turn` 无行兜底也要用同一条规则，而 `dio_store` 不依赖本 crate，
+/// 所以规则下沉到两边都依赖的 `dio_core`，这里只是再导出，保证写入端、
+/// 迁移 backfill、读端兜底、store 兜底四处是同一个函数。
+pub use dio_core::session::next_world_name;
 
 /// Summarize every session that has at least one turn, most recently spoken
 /// first — the same order [`TranscriptStore::sessions`] returns.
