@@ -1,0 +1,228 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronDown, Copy, Minus, Settings, Square, X } from "lucide-react";
+import { Button } from "../components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
+import {
+  closeWindow,
+  isWindowMaximized,
+  minimizeWindow,
+  toggleMaximizeWindow,
+} from "./windowApi";
+
+/**
+ * 自绘标题栏。
+ *
+ * 按 Windows / Linux（Wayland）惯例：左侧世界名 + 场景路径，
+ * 右上 ⚙️ 设置 → 最小化 → 最大化/还原 → 关闭。
+ *
+ * **无系统边框**（`tauri.conf.json` 的 `decorations: false`），所以这一条
+ * 就是用户唯一的窗口控制。拖动靠 `data-tauri-drag-region` —— Tauri 的
+ * window 插件在初始化脚本里装了拖动监听：元素带这个属性时按下即拖，
+ * **双击自动最大化**（见 tauri 的 `src/window/scripts/drag.js`：
+ * `const cmd = e.detail === 2 ? 'internal_toggle_maximize' : 'start_dragging'`）。
+ *
+ * 为什么不用 React 事件自己实现拖动：双击最大化与拖动是**系统级**手势，
+ * Tauri 已经按平台惯例实现好了（macOS 上还是 mouseup 时最大化，允许取消）。
+ * 自己写一遍只会得到一个「在 Windows 上像 Windows、在 Linux 上不像 Linux」
+ * 的版本。
+ *
+ * 交互元素（按钮、链接）会**自动**让拖动失效 —— Tauri 的脚本把
+ * BUTTON / A / INPUT 等视为「可点击」，不作拖动区。所以世界名按钮
+ * 不会被误拖走。
+ */
+
+export interface TitleBarProps {
+  /** 当前世界名；null = 还没开局。 */
+  worldName: string | null;
+  /** 场景路径，形如「长安 › 酒馆 › 大厅」；空则不显示。 */
+  scenePath?: string;
+  /**
+   * 世界名下拉的内容（会话列表）。给了就是可点的世界名，没给就是纯文本。
+   */
+  worldMenu?: ReactNode;
+  /**
+   * 下拉开合是受控的吗？给 `worldMenuOpen` + `onWorldMenuOpenChange`
+   * 就是受控的（App 用它在下拉里点「开新故事」时先把下拉关上）。
+   * 只给 `onWorldMenuOpenChange` 就是半受控（只通知，不控制）。
+   */
+  worldMenuOpen?: boolean;
+  /** 下拉开合时通知外层。 */
+  onWorldMenuOpenChange?: (open: boolean) => void;
+  /**
+   * 右上 ⚙️ 设置。设置页还没做（切片 2 第三批），所以留一个口子。
+   *
+   * **不给也能点**：不给的时候按钮照样在（裁决要的是那个位置的入口），
+   * 但它会说明「设置页还没做」而不是**什么都不发生** —— 一个按了没
+   * 反应的按钮比一个说「还没做」的按钮糟糕得多。
+   */
+  onSettingsClick?: () => void;
+  /** 当前会话 id（界面上显示用，不当名字用）。 */
+  sessionId?: string | null;
+}
+
+export function TitleBar({
+  worldName,
+  scenePath,
+  worldMenu,
+  worldMenuOpen,
+  onWorldMenuOpenChange,
+  onSettingsClick,
+  sessionId,
+}: TitleBarProps) {
+  const [maximized, setMaximized] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState(false);
+
+  // 受控 / 非受控：给了 `worldMenuOpen` 就听外层的，没给就自己管。
+  const menuOpen = worldMenuOpen ?? uncontrolledOpen;
+
+  // 窗口最大化状态变化时按钮图标要跟着变。问一次不够：用户按了标题栏的
+  // 最大化按钮，或者双击了标题栏，状态就变了 —— 而那两条路都不会
+  // 重新挂载这个组件。轮询是最省事又够用的办法：桌面应用，一秒一次
+  // 的窗口状态查询不心疼。
+  useEffect(() => {
+    let cancelled = false;
+    const read = () =>
+      void isWindowMaximized().then((value) => {
+        if (!cancelled) setMaximized(value);
+      });
+
+    read();
+    const timer = window.setInterval(read, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const handleOpenChange = (open: boolean) => {
+    // 非受控时自己记一份；受控时外层是唯一真相。
+    if (worldMenuOpen === undefined) setUncontrolledOpen(open);
+    onWorldMenuOpenChange?.(open);
+  };
+
+  return (
+    <header
+      data-slot="title-bar"
+      // `deep` 而不是裸属性：裸属性（"" / "true"）只认**直接点在 header 上**
+      // 的那一下（`el === composedPath[0]`），点标题栏里的「DIORAMA」字样
+      // 就拖不动了。`deep` 让整棵子树都是拖动区。
+      //
+      // 按钮仍然会挡住拖动 —— Tauri 的脚本把 BUTTON / A / INPUT 当
+      // 「可点击」，遇到它们直接 return false。所以世界名按钮点得开、
+      // 也不会把窗口拖走。
+      data-tauri-drag-region="deep"
+      className="flex h-9 shrink-0 items-center gap-3 border-b bg-background px-3 select-none"
+    >
+      <span className="font-serif text-xs font-semibold tracking-[0.14em]">
+        DIORAMA
+      </span>
+
+      {/* 世界名：点开 = 会话列表。这是按钮而不是 div —— 按钮在 Tauri 的
+          拖动脚本里是「可点击」，所以点它不会误触发拖窗口。 */}
+      {worldMenu ? (
+        <Popover open={menuOpen} onOpenChange={handleOpenChange}>
+          <PopoverTrigger asChild>
+            <Button
+              variant="ghost"
+              size="xs"
+              className="h-6 gap-1 px-1.5 font-serif text-xs font-normal"
+              aria-label="切换世界"
+            >
+              <span className="max-w-[16rem] truncate">{worldName ?? "未开局"}</span>
+              <ChevronDown className="size-3 opacity-60" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-80 p-0">
+            {worldMenu}
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <span className="font-serif text-xs text-muted-foreground">
+          {worldName ?? "未开局"}
+        </span>
+      )}
+
+      {scenePath ? (
+        <span className="truncate text-[11px] text-muted-foreground">
+          {scenePath}
+        </span>
+      ) : null}
+
+      {sessionId ? (
+        <span className="truncate text-[10px] text-muted-foreground/60">
+          {sessionId}
+        </span>
+      ) : null}
+
+      <div className="ml-auto flex items-center gap-0.5">
+        {/*
+          ⚙️ 设置 —— **无条件渲染**。
+          之前它是 `{onSettingsClick ? (...) : null}`，而 App 根本没传这个
+          prop，所以按钮**从来没有出现过** —— 裁决要的位置上只有 — ▢ ✕。
+          入口的位置是设计的一部分，不是「有人接上了才画」。
+        */}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="设置"
+          title="设置"
+          onClick={() => {
+            if (onSettingsClick) {
+              onSettingsClick();
+              return;
+            }
+            // 设置页还没做。诚实的做法是**说出来**，不是装作没有这个
+            // 按钮：按了没反应 = 界面坏了；说了「还没做」= 界面正常。
+            setSettingsNotice((v) => !v);
+          }}
+        >
+          <Settings className="size-3.5" />
+        </Button>
+
+        {settingsNotice ? (
+          <span
+            role="status"
+            className="mr-1 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-[11px] text-muted-foreground"
+          >
+            设置页还没做（切片 2 第三批）
+          </span>
+        ) : null}
+
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="最小化"
+          title="最小化"
+          onClick={() => void minimizeWindow()}
+        >
+          <Minus className="size-3.5" />
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={maximized ? "还原" : "最大化"}
+          title={maximized ? "还原" : "最大化"}
+          onClick={() => void toggleMaximizeWindow()}
+        >
+          {maximized ? (
+            <Copy className="size-3" />
+          ) : (
+            <Square className="size-3" />
+          )}
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="关闭"
+          title="关闭"
+          onClick={() => void closeWindow()}
+        >
+          <X className="size-3.5" />
+        </Button>
+      </div>
+    </header>
+  );
+}

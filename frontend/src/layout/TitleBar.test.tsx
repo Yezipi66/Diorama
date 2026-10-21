@@ -1,0 +1,141 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+
+/**
+ * 自绘标题栏。
+ *
+ * 窗口 API 走 `layout/windowApi.ts` 那一层（里面判「是不是 Tauri」）。
+ * 这里 mock 那一层，断言的是**按钮调了哪个窗口动作** —— 那几个动作
+ * 在 Tauri 2 里确实存在（`@tauri-apps/api/window` 的 `.d.ts`：
+ * `minimize()` / `toggleMaximize()` / `close()` / `startDragging()`）。
+ */
+
+const minimizeMock = vi.fn(async () => {});
+const toggleMaximizeMock = vi.fn(async () => {});
+const closeMock = vi.fn(async () => {});
+const isMaximizedMock = vi.fn(async () => false);
+
+vi.mock("./windowApi", () => ({
+  minimizeWindow: () => minimizeMock(),
+  toggleMaximizeWindow: () => toggleMaximizeMock(),
+  closeWindow: () => closeMock(),
+  startDraggingWindow: vi.fn(async () => {}),
+  isWindowMaximized: () => isMaximizedMock(),
+}));
+
+import { TitleBar } from "./TitleBar";
+
+describe("TitleBar", () => {
+  beforeEach(() => {
+    minimizeMock.mockClear();
+    toggleMaximizeMock.mockClear();
+    closeMock.mockClear();
+    isMaximizedMock.mockClear();
+    isMaximizedMock.mockResolvedValue(false);
+  });
+
+  it("显示世界名", () => {
+    render(<TitleBar worldName="云隐剑冢" />);
+    expect(screen.getByText("云隐剑冢")).toBeTruthy();
+  });
+
+  it("没开局时显示「未开局」", () => {
+    render(<TitleBar worldName={null} />);
+    expect(screen.getByText("未开局")).toBeTruthy();
+  });
+
+  it("顶栏是拖动区（无系统边框，自绘标题栏必须能拖窗口）", () => {
+    const { container } = render(<TitleBar worldName="世界1" />);
+    const header = container.querySelector("[data-slot='title-bar']");
+    expect(header).toBeTruthy();
+    // `deep` 而不是裸属性：裸属性只认「直接点在 header 上」的那一下，
+    // 点标题栏里的「DIORAMA」字样就拖不动了。
+    expect(header?.getAttribute("data-tauri-drag-region")).toBe("deep");
+  });
+
+  it("最小化按钮调 minimize", async () => {
+    render(<TitleBar worldName="世界1" />);
+    screen.getByLabelText("最小化").click();
+    await waitFor(() => expect(minimizeMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("最大化按钮调 toggleMaximize", async () => {
+    render(<TitleBar worldName="世界1" />);
+    screen.getByLabelText("最大化").click();
+    await waitFor(() => expect(toggleMaximizeMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("已最大化时按钮的标签变成「还原」", async () => {
+    isMaximizedMock.mockResolvedValue(true);
+    render(<TitleBar worldName="世界1" />);
+    await waitFor(() => expect(screen.getByLabelText("还原")).toBeTruthy());
+  });
+
+  it("关闭按钮调 close", async () => {
+    render(<TitleBar worldName="世界1" />);
+    screen.getByLabelText("关闭").click();
+    await waitFor(() => expect(closeMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("场景路径显示在标题栏上", () => {
+    render(<TitleBar worldName="世界1" scenePath="长安 › 酒馆 › 大厅" />);
+    expect(screen.getByText("长安 › 酒馆 › 大厅")).toBeTruthy();
+  });
+
+  it("给了世界名下拉内容时，世界名是个按钮（点得开）", () => {
+    render(
+      <TitleBar
+        worldName="世界1"
+        worldMenu={<div>会话列表</div>}
+      />,
+    );
+    expect(screen.getByLabelText("切换世界")).toBeTruthy();
+  });
+
+  it("没有下拉内容时，世界名是纯文本（不是一个点了没反应的按钮）", () => {
+    render(<TitleBar worldName="世界1" />);
+    expect(screen.queryByLabelText("切换世界")).toBeNull();
+  });
+
+  /**
+   * ⭐ 裁决（#11）要顶栏右上角是「⚙️ 设置 → 最小化 → 最大化/还原 → 关闭」。
+   *
+   * 之前设置按钮是**条件渲染**的（`{onSettingsClick ? (...) : null}`），
+   * 而 App 根本没传那个 prop —— 所以按钮**从来没有出现过**，位置上只有
+   * — ▢ ✕。这条锁住「按钮永远在」。
+   */
+  it("设置按钮永远在（哪怕没有人接上它的动作）", () => {
+    render(<TitleBar worldName="世界1" />);
+    expect(screen.getByLabelText("设置")).toBeTruthy();
+  });
+
+  /** 顺序：设置 → 最小化 → 最大化 → 关闭。 */
+  it("右上角的顺序是 设置 → 最小化 → 最大化 → 关闭", () => {
+    render(<TitleBar worldName="世界1" />);
+    const labels = screen
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label"))
+      .filter((l) =>
+        ["设置", "最小化", "最大化", "还原", "关闭"].includes(l ?? ""),
+      );
+    expect(labels).toEqual(["设置", "最小化", "最大化", "关闭"]);
+  });
+
+  /** 设置页还没做 —— 按它必须**说出来**，不能什么都不发生。 */
+  it("设置页还没做时，点设置会说明它还没做", () => {
+    render(<TitleBar worldName="世界1" />);
+    fireEvent.click(screen.getByLabelText("设置"));
+    expect(screen.getByText(/设置页还没做/)).toBeTruthy();
+  });
+
+  /** 有人接上动作时，就走那条路，不显示「还没做」。 */
+  it("给了 onSettingsClick 时，点设置调它，而不是显示「还没做」", () => {
+    const onSettingsClick = vi.fn();
+    render(<TitleBar worldName="世界1" onSettingsClick={onSettingsClick} />);
+
+    fireEvent.click(screen.getByLabelText("设置"));
+
+    expect(onSettingsClick).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/设置页还没做/)).toBeNull();
+  });
+});

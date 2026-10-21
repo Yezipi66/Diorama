@@ -1,0 +1,85 @@
+import { Bell } from "lucide-react";
+import type { ReactNode } from "react";
+
+/**
+ * 右栏：上半「需要你处理」，下半「后台状态」。
+ *
+ * 这一批**只放标题 + 空态** —— 收件箱接 `get_action_inbox`，地图审批接
+ * `list_pending_changes` / `approve_map_change` / `reject_map_change`，
+ * 后台状态接 `get_recent_outcomes`，那些是第 3 批的活。
+ *
+ * 空态按裁决的规矩写：**没开局时显示「未开局，没有待处理的事」，不报错**。
+ * 后端的 `get_action_inbox` 在没有活跃会话时回 `No active chat session` ——
+ * 那是**正常状态**，不是错误，弹错误框会把「你还没开局」说成「程序坏了」。
+ */
+
+export interface RightPanelProps {
+  /** 上半：需要你处理的事。 */
+  inbox?: ReactNode;
+  /** 下半：后台状态（用人话写；原始数字进开发者抽屉）。 */
+  background?: ReactNode;
+  /** 有活跃会话吗？没有的话空态说「未开局」。 */
+  hasSession?: boolean;
+  /** 待处理条数（窄屏降级时右栏收成窄条，显示这个数）。 */
+  pendingCount?: number;
+  /**
+   * 窄屏降级时右栏收成的窄条里放什么。
+   *
+   * 裁决说「窗口变窄时右栏先收成图标 + 待处理数」—— 所以窄条里至少有
+   * 一个图标（收件箱）和一个数字。数字为 0 时仍然画图标：一条永远空的
+   * 窄栏看起来像坏了。
+   */
+  rail?: ReactNode;
+}
+
+/** 窄条里的收件箱图标 + 待处理数。 */
+export function RightRailIcon({ pendingCount = 0 }: { pendingCount?: number }) {
+  return (
+    <div className="flex flex-col items-center gap-1" title="需要你处理">
+      <Bell className="size-4 text-muted-foreground" />
+      <span className="text-[10px] tabular-nums text-muted-foreground">
+        {pendingCount}
+      </span>
+    </div>
+  );
+}
+
+export function RightPanel({
+  inbox,
+  background,
+  hasSession = false,
+}: RightPanelProps) {
+  const empty = !inbox && !background;
+
+  return (
+    <div data-slot="right-panel-content" className="flex h-full flex-col overflow-y-auto">
+      <div className="px-3 py-3">
+        <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
+          需要你处理
+        </div>
+        {empty ? (
+          hasSession ? (
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              暂时没有要你处理的事。
+            </p>
+          ) : (
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              未开局，没有待处理的事。
+            </p>
+          )
+        ) : (
+          inbox
+        )}
+      </div>
+
+      {background ? (
+        <div className="border-t px-3 py-3">
+          <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
+            后台状态
+          </div>
+          {background}
+        </div>
+      ) : null}
+    </div>
+  );
+}

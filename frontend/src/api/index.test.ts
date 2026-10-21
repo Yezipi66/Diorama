@@ -13,7 +13,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
-import { chatOutputToMessage, getSessionHistory, getChatStatus, isPlaceholderLine } from "./index";
+import {
+  chatOutputToMessage,
+  getSessionHistory,
+  getChatStatus,
+  getSessionRoster,
+  isPlaceholderLine,
+} from "./index";
 
 describe("chatOutputToMessage", () => {
   it("角色台词转成 character 角色，保留 speaker_id 和名字", () => {
@@ -147,5 +153,31 @@ describe("getChatStatus", () => {
     const status = await getChatStatus();
     expect(status.running).toBe(true);
     expect(status.session_id).toBe("s_42");
+  });
+});
+
+describe("getSessionRoster", () => {
+  beforeEach(() => invokeMock.mockReset());
+
+  it("按会话 id 读名册", async () => {
+    invokeMock.mockResolvedValueOnce([
+      { character_id: "char_00000001", name: "苏晚" },
+      { character_id: "char_00000003", name: null },
+    ]);
+    const roster = await getSessionRoster("story_00000042");
+
+    expect(invokeMock).toHaveBeenCalledWith("get_session_roster", {
+      sessionId: "story_00000042",
+    });
+    expect(roster).toHaveLength(2);
+    expect(roster[0].name).toBe("苏晚");
+    // 查不到卡的角色**在**名册里，只是没有名字 —— 不能被丢掉。
+    expect(roster[1].character_id).toBe("char_00000003");
+    expect(roster[1].name).toBeNull();
+  });
+
+  it("后端返回 null 时得到空数组，不炸", async () => {
+    invokeMock.mockResolvedValueOnce(null);
+    await expect(getSessionRoster("story_00000042")).resolves.toEqual([]);
   });
 });

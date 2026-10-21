@@ -13,6 +13,7 @@ import type { Message } from "../types/Message";
 import type { ToolCallMeta } from "../types/ToolCallMeta";
 import type { MemoryDto } from "../types/MemoryDto";
 import type { RetrievalAttributionDto } from "../types/RetrievalAttributionDto";
+import type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
 
 // ─── 角色卡 ───
 
@@ -107,8 +108,27 @@ export async function updateCharacterHealth(
 
 // ─── 会话 ───
 
-export async function listSessions(): Promise<unknown[]> {
-  return invoke("list_sessions", {});
+/**
+ * 后端 `SessionSummary` 的真实形状（crates/dio_app/src/session.rs）。
+ *
+ * `title` 是世界名（「世界1」），两个时间列是**墙钟**毫秒 epoch
+ * （不是故事内时间 —— 故事内时间在库里恒为空）。没有时间的会话排在最后，
+ * 不编一个时间给它。
+ */
+export interface SessionSummaryDto {
+  session_id: string;
+  turn_count: number;
+  /** 世界名。 */
+  title: string;
+  /** 最后一条用户发言的墙钟毫秒 epoch；null = 从来没有过用户发言。 */
+  last_user_message_at: number | null;
+  /** 最后一条角色回复的墙钟毫秒 epoch；null = 从来没有过角色回复。 */
+  last_reply_at: number | null;
+}
+
+export async function listSessions(): Promise<SessionSummaryDto[]> {
+  const rows = await invoke<SessionSummaryDto[]>("list_sessions", {});
+  return rows ?? [];
 }
 
 export async function sendMessage(message: string): Promise<string> {
@@ -272,6 +292,120 @@ export async function getRetrievalAttribution(
   turnId: string,
 ): Promise<RetrievalAttributionDto | null> {
   return invoke<RetrievalAttributionDto | null>("get_retrieval_attribution", { turnId });
+}
+
+// ─── 地图审批 ───
+
+/** 后端 `PendingMapChange` 的真实形状（src-tauri/src/lib.rs）。 */
+export interface PendingMapChangeDto {
+  id: number;
+  /** 层级（1=界 … 4=处）。 */
+  layer: number;
+  /** 动作名（新增 / 改名 …）。 */
+  action: string;
+  parent_id: string;
+  name: string;
+  reason: string;
+  proposed_at: string;
+}
+
+/**
+ * 待批准的地图改动。
+ *
+ * **要求有活跃会话** —— 没开局时后端回 `No active chat session`。
+ * 调用方（右栏）必须自己处理这个错误，不能弹错误框：没开局是正常状态。
+ */
+export async function listPendingChanges(): Promise<PendingMapChangeDto[]> {
+  const rows = await invoke<PendingMapChangeDto[]>("list_pending_changes", {});
+  return rows ?? [];
+}
+
+export async function approveMapChange(changeId: number): Promise<string> {
+  return invoke<string>("approve_map_change", { changeId });
+}
+
+export async function rejectMapChange(changeId: number): Promise<string> {
+  return invoke<string>("reject_map_change", { changeId });
+}
+
+// ─── 后台任务结算 ───
+
+/**
+ * 最近的后台任务结算（`get_recent_outcomes`）。
+ *
+ * 同样**要求有活跃会话**（它从 store 旁边的 jobs.db 读）。
+ */
+export async function getRecentOutcomes(limit: number): Promise<BgJobOutcomeDto[]> {
+  const rows = await invoke<BgJobOutcomeDto[]>("get_recent_outcomes", { limit });
+  return rows ?? [];
+}
+
+/**
+ * 发言统计：谁在这段窗口里说了多少次。
+ *
+ * 后端返回的是 `Vec<(String, u32)>` —— **tuple 不是对象**。
+ * 直接 cast 成 `{character_id, count}[]` 会让 `character_id` 永远是
+ * undefined，所以这里显式转。前端要显示名字的话用 roster 去查 id。
+ */
+export interface SpeakerStatDto {
+  /** 说话角色 id（char_xxx / user_xxx）。 */
+  character_id: string;
+  /** 窗口内的发言次数。 */
+  count: number;
+}
+
+export async function getSpeakerStats(
+  sessionId: string | null,
+  limit: number,
+): Promise<SpeakerStatDto[]> {
+  const rows = await invoke<[string, number][]>("get_speaker_stats", {
+    sessionId,
+    limit,
+  });
+  return (rows ?? []).map(([character_id, count]) => ({ character_id, count }));
+}
+
+/**
+ * 一条名册：这个世界里的一个角色。
+ *
+ * `name` 是 `null` = 角色卡不在磁盘上（角色在这个世界里，但应用报不出
+ * 他的名字）。那是数据的事实，不是错误 —— 不能编一个名字顶上。
+ */
+export interface SessionRosterEntryDto {
+  character_id: string;
+  name: string | null;
+}
+
+/**
+ * 某个会话的名册：这个世界的全部角色（`character_states` 表）。
+ *
+ * **不要用 `get_speaker_stats` 当名册。** 发言统计回答的是「最近一段窗口里
+ * 谁说过话」—— 很久没说话的角色会掉出去，那个世界就少了人。名册表
+ * 没有窗口：这个世界的谁在里面，它就答谁在里面。
+ */
+export async function getSessionRoster(
+  sessionId: string,
+): Promise<SessionRosterEntryDto[]> {
+  const rows = await invoke<SessionRosterEntryDto[]>("get_session_roster", {
+    sessionId,
+  });
+  return rows ?? [];
+}
+
+// ─── 停止对话 ───
+
+/**
+ * 杀掉正在跑的 `diorama chat` 子进程。
+ *
+ * 切会话前必须先调它：一个世界在跑的时候切到另一个世界，旧进程的输出
+ * 会继续往界面上灌，而界面已经显示的是新世界 —— 两段历史混在一起。
+ *
+ * 没有进程时后端回 `"No active chat session"`（不是错误），所以这里
+ * 把那个字符串当成功处理。
+ */
+export async function stopChat(): Promise<string> {
+  const result = await invoke<string>("stop_chat", {});
+  return result ?? "Chat stopped";
 }
 
 // ─── 设置 ───

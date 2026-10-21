@@ -1,10 +1,34 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
 import { StartChatDialog } from "./narrative/StartChatDialog";
-import { getChatStatus, type ChatStatusDto } from "./api";
+import {
+  getChatStatus,
+  listSessions,
+  type ChatStatusDto,
+  type SessionSummaryDto,
+} from "./api";
 import { useTauriEvent } from "./hooks/useTauriEvent";
+import type { ChatOutputEvent, SpeakerChangeEvent } from "./types/TauriEvents";
+import { TitleBar } from "./layout/TitleBar";
+import { ThreeColumn } from "./layout/ThreeColumn";
+import { LeftPanel, LeftRailAvatars } from "./layout/LeftPanel";
+import { RightPanel, RightRailIcon } from "./layout/RightPanel";
+import { SessionPicker } from "./sessions/SessionPicker";
+import { SessionView } from "./sessions/SessionView";
+import { enterSession } from "./sessions/enterSession";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "./components/ui/alert-dialog";
+import { toast } from "sonner";
 
 /**
  * 应用入口。
@@ -12,19 +36,30 @@ import { useTauriEvent } from "./hooks/useTauriEvent";
  * 会话 id 来自后端的 get_chat_status —— 不是猜 list_sessions 的第一个。
  * 界面显示的历史和发送进入的会话必须是同一个。
  * 名册也从它来：思考点要显示名字，而名字不能从消息回溯（开局第一个
- * 发言者还没说过话）。
+ * 发言者还没说过话，回溯不到名字）。
  *
  * 除了开局时问一次，还**订阅** `chat-status`：`--new` 的会话 id 是子进程
  * 起的，横幅行什么时候到全看它。只问一次就会错过那个瞬间，从此以为没有
  * 会话 —— 那正是「对话已开始」但顶栏仍显示「未开局」的原因。
  *
- * 顶栏是这一轮加的：没有它就没有任何办法开一个对话（start_chat 前端零调用），
- * 「有内容的叙事流」在真机上无法发生。左栏、右栏、设置页仍留待后续切片。
+ * 这一轮加上三栏（标题栏 + 左栏 + 中栏 + 右栏）与会话浏览。
+ * 切换世界 = 切会话：**先停子进程再切**，且**仅在角色正在生成回复时**
+ * 二次确认（裁决 #11 第 2 条）。
  */
 export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [roster, setRoster] = useState<Record<string, string>>({});
+  /** 当前世界名（「世界1」）。从会话列表里查；查不到就显示会话 id。 */
+  const [worldName, setWorldName] = useState<string | null>(null);
+  /** 正在预览的会话（只读）。null = 没在预览。 */
+  const [preview, setPreview] = useState<SessionSummaryDto | null>(null);
+  /** 待确认的切换（生成中才需要确认）。 */
+  const [pendingEnter, setPendingEnter] = useState<SessionSummaryDto | null>(null);
+  /** 有角色正在生成回复吗 —— 只问一次：问在收到 speaker-change 之后。 */
+  const [generating, setGenerating] = useState(false);
+  /** 世界名下拉是否开着（受控：点「开新故事」时要先把它关上）。 */
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const applyStatus = useCallback((status: ChatStatusDto) => {
     setRunning(status.running);
@@ -34,6 +69,8 @@ export default function App() {
       map[entry.character_id] = entry.name;
     }
     setRoster(map);
+    // 没在跑了 → 没人正在生成。切世界时不该再问确认。
+    if (!status.running) setGenerating(false);
   }, []);
 
   const refresh = useCallback(() => {
@@ -54,26 +91,196 @@ export default function App() {
   // 后端主动推送：子进程报出会话 id（开局）、停止对话。
   useTauriEvent<ChatStatusDto>("chat-status", applyStatus);
 
+  // 谁正在说话 —— 决定切换世界时要不要二次确认。
+  //
+  // 裁决说「仅在角色正在生成回复时」二次确认，所以这里的判据是
+  // **有人被选中发言**，不是「进程在跑」：进程在跑但正闲着的时候切世界
+  // 不该拦人 —— 那是最常见的情形。
+  useTauriEvent<SpeakerChangeEvent>("speaker-change", () => {
+    setGenerating(true);
+  });
+  useTauriEvent<ChatOutputEvent>("chat-output", () => {
+    setGenerating(false);
+  });
+
+  // 世界名：从会话列表里按 id 查。查不到就不显示 —— 不拿会话 id 冒充世界名。
+  useEffect(() => {
+    let cancelled = false;
+    void listSessions()
+      .then((rows) => {
+        if (cancelled) return;
+        const match = rows.find((r) => r.session_id === sessionId);
+        setWorldName(match ? match.title : null);
+      })
+      .catch(() => {
+        if (!cancelled) setWorldName(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId]);
+
+  /** 真正执行切换：停子进程 → 起新会话。 */
+  const doEnter = useCallback(
+    async (session: SessionSummaryDto) => {
+      const result = await enterSession(session);
+      if (result.ok) {
+        toast.success(result.message);
+        setPreview(null);
+        // 起完新会话后重新问一次状态：会话 id 是子进程报的，不是我们填的。
+        refresh();
+      } else {
+        toast.error(result.message);
+      }
+    },
+    [refresh],
+  );
+
+  /**
+   * 点「进入这个会话」：生成中要先确认，空闲时直接切。
+   *
+   * 确认框问的是「现在切过去会打断正在生成的回答」—— 让用户知道
+   * 代价是什么。答案只有一个（切），确认框的作用是让人有机会反悔。
+   */
+  const requestEnter = useCallback(
+    (session: SessionSummaryDto) => {
+      if (generating) {
+        setPendingEnter(session);
+        return;
+      }
+      void doEnter(session);
+    },
+    [generating, doEnter],
+  );
+
+  /**
+   * 「开新故事」的触发器。
+   *
+   * 复用现有的 `StartChatDialog`（不重写开局表单：开局要选玩家角色、
+   * 选出场角色、给位置，那套逻辑已经在那里了）。
+   *
+   * **触发器必须住在这个下拉外面**：Radix 的 Popover 关闭时会卸载自己的
+   * 内容，住在里面的触发器会跟着消失 —— 对话框刚要开就没了。所以这里
+   * 渲染一个挂在别处的触发器，下拉里的按钮去**点它**。
+   */
+  const newStoryHostRef = useRef<HTMLDivElement>(null);
+
+  const openNewStory = useCallback(() => {
+    setMenuOpen(false);
+    // 触发器在 Popover 之外（见上面的注释），所以它不会跟着下拉一起卸载。
+    //
+    // 找它的方式是 `data-slot="dialog-trigger"`。
+    // 不能只按「按钮文字」找 —— 界面上不止一个「开新故事」字样
+    // （下拉里的那个 + 对话框自己的触发器）。
+    //
+    // 找落空的代价是**静默**的：`trigger?.click()` 什么都不做，
+    // 「开新故事」点了没反应，没有任何报错。所以这条选择被
+    // `sessions/newStoryTrigger.test.tsx` 锁住了。
+    const trigger = newStoryHostRef.current?.querySelector<HTMLButtonElement>(
+      '[data-slot="dialog-trigger"]',
+    );
+    trigger?.click();
+  }, []);
+
+  /**
+   * 顶栏的 ⚙️ 设置。
+   *
+   * **设置页还没做**（裁决里它是切片 2 的第三批）。所以这里**不假装**
+   * 有个设置页，也不调一个还不存在的命令 —— 只**说明**它还没做。
+   *
+   * 为什么必须是「说明」而不是「什么都不做」：裁决要的是那个位置上的
+   * 入口。一个按了没反应的按钮，用户会以为是程序坏了；而说「还没做」
+   * 是实话，也让人知道这个按钮是**有意的**，不是漏了。
+   */
+  const openSettings = useCallback(() => {
+    toast.info("设置页还没做 —— 它是前端切片 2 的第三批。");
+  }, []);
+
   return (
     <div className="h-full flex flex-col bg-background text-foreground">
-      <header className="flex items-center justify-between border-b px-6 py-2.5">
-        <div className="flex items-baseline gap-2">
-          <span className="font-serif text-sm font-semibold">Diorama</span>
-          {running && sessionId ? (
-            <span className="text-[11px] text-muted-foreground">{sessionId}</span>
-          ) : (
-            <span className="text-[11px] text-muted-foreground">未开局</span>
-          )}
-        </div>
-        <StartChatDialog onStarted={refresh} />
-      </header>
-
-      <NarrativeStream
+      <TitleBar
+        worldName={worldName}
         sessionId={sessionId}
-        running={running}
-        roster={roster}
-        onSessionLost={refresh}
+        worldMenu={
+          <SessionPicker
+            onSelect={(session) => {
+              setPreview(session);
+              setMenuOpen(false);
+            }}
+            currentSessionId={sessionId}
+            onNewStory={openNewStory}
+          />
+        }
+        worldMenuOpen={menuOpen}
+        onWorldMenuOpenChange={setMenuOpen}
+        onSettingsClick={openSettings}
       />
+
+      {/*
+        开局对话框的触发器住在下拉**外面**（见 openNewStory 的注释），
+        所以它不会被 Popover 卸载。它自己不在界面上显示 —— 位置由
+        会话列表里的「开新故事」按钮点它。
+      */}
+      <div ref={newStoryHostRef} className="hidden">
+        <StartChatDialog onStarted={refresh} />
+      </div>
+
+      <ThreeColumn
+        left={<LeftPanel />}
+        leftRail={
+          <LeftRailAvatars
+            characters={Object.entries(roster).map(([id, name]) => ({ id, name }))}
+          />
+        }
+        right={<RightPanel hasSession={running === true} />}
+        rightRail={<RightRailIcon pendingCount={0} />}
+        center={
+          preview ? (
+            <SessionView
+              session={preview}
+              onBack={() => setPreview(null)}
+              onEnter={requestEnter}
+            />
+          ) : (
+            <NarrativeStream
+              sessionId={sessionId}
+              running={running}
+              roster={roster}
+              onSessionLost={refresh}
+            />
+          )
+        }
+      />
+
+      <AlertDialog
+        open={pendingEnter !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingEnter(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>现在切过去会打断正在生成的回答</AlertDialogTitle>
+            <AlertDialogDescription>
+              角色正在说话。切到「{pendingEnter?.title ?? ""}」会先停掉当前对话，
+              这一句之后的内容就丢了。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>先说完</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const target = pendingEnter;
+                setPendingEnter(null);
+                if (target) void doEnter(target);
+              }}
+            >
+              切过去
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <Toaster />
     </div>
   );
