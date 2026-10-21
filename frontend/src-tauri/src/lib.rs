@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 // --- Types ---
 
@@ -2123,6 +2123,35 @@ fn flush_pending_chat(protocol: &mut ChatProtocol, app_handle: &tauri::AppHandle
 /// stderr 尾巴保留的行数：够看出「为什么死了」，又不至于把整篇日志塞进一条事件。
 const STDERR_TAIL_LINES: usize = 20;
 
+/// 窗口的**最小**逻辑尺寸（与 `tauri.conf.json` 的 `minWidth`/`minHeight` 一致）。
+///
+/// 用来在按屏幕钳制窗口时兜底：小屏的窗口也不能小于这个 —— 小于它三栏就没法看了。
+const MIN_WINDOW_W: u32 = 1024;
+const MIN_WINDOW_H: u32 = 640;
+
+/// 按**显示器工作区**钳制窗口尺寸（逻辑像素）。
+///
+/// 配置里写的是 1600×960（裁决给的默认）。但小屏笔记本（1366×768）的工作区
+/// 比它小 —— 窗口会**开出一半在屏幕外**，用户拖不回来。
+///
+/// 规则：取「想要的大小」与「工作区」的较小者，**下限是最小尺寸**。
+///
+/// **为什么下限不能松**：工作区比最小尺寸还小（极小屏）时，窗口宁可超出屏幕
+/// 也不能小于三栏能看懂的尺寸 —— 一个 800×400 的窗口什么都看不见。
+///
+/// 纯函数：显示器是查不到的时候（无头、远程），调用方保持原值 —— 猜一个比不猜好。
+fn clamp_window_size(
+    want_w: u32,
+    want_h: u32,
+    work_w: u32,
+    work_h: u32,
+) -> (u32, u32) {
+    (
+        want_w.min(work_w).max(MIN_WINDOW_W),
+        want_h.min(work_h).max(MIN_WINDOW_H),
+    )
+}
+
 /// 一条 `diorama chat` 子进程的接线。三个起进程的地方（开局 / 加角色 /
 /// 切换角色）共用这一份。
 ///
@@ -2616,6 +2645,28 @@ fn session_roster_from_placements(
 #[cfg(test)]
 mod session_roster_tests {
     use super::*;
+
+    /// 窗口不超出屏幕。
+    ///
+    /// 配置写的是 1600×960，但小屏笔记本（1366×768）的工作区比它小 ——
+    /// 窗口会开出一半在屏幕外，用户拖不回来。
+    #[test]
+    fn a_window_never_opens_wider_than_the_screen() {
+        // 屏幕够大 → 用配置的值。
+        assert_eq!(clamp_window_size(1600, 960, 1920, 1080), (1600, 960));
+        // 屏幕比窗口小 → 缩到屏幕。
+        assert_eq!(clamp_window_size(1600, 960, 1366, 768), (1366, 768));
+        // 屏幕比窗口还小 → 缩到屏幕。
+        assert_eq!(clamp_window_size(1600, 960, 1200, 700), (1200, 700));
+    }
+
+    #[test]
+    fn a_window_never_shrinks_below_what_three_columns_need() {
+        // 极小屏：宁可超出屏幕，也不能小到三栏没法看。
+        assert_eq!(clamp_window_size(1600, 960, 800, 600), (1024, 640));
+        // 已经在最小尺寸 → 不动。
+        assert_eq!(clamp_window_size(1024, 640, 800, 600), (1024, 640));
+    }
 
     fn open(dir: &std::path::Path) -> dio_store::sqlite::SqliteCharacterMemoryRepository {
         dio_store::sqlite::SqliteCharacterMemoryRepository::open(dir.join("memory.db"))
@@ -5462,6 +5513,42 @@ pub fn run() {
         .manage(state)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // 窗口开多大：**不超过屏幕**。
+            //
+            // 配置里写的是 1600×960（裁决给的默认）。但小屏笔记本（1366×768）
+            // 的工作区比它小 —— 窗口会**开出一半在屏幕外**，用户拖不回来。
+            //
+            // 所以这里按**当前显示器的工作区**钳一次（逻辑像素 = 物理 ÷ 缩放）：
+            // 取「配置值」与「工作区」的较小者，**下限是配置的 min**（1024×640）。
+            //
+            // 钳不动的显示器（查不到工作区）就**保持配置值** —— 猜一个比不猜好。
+            if let Some(window) = app.get_webview_window("main") {
+                if let Ok(Some(monitor)) = window.current_monitor() {
+                    let scale = monitor.scale_factor().max(0.01);
+                    let work = monitor.work_area().size;
+                    let (work_w, work_h) = (
+                        (work.width as f64 / scale) as u32,
+                        (work.height as f64 / scale) as u32,
+                    );
+                    if let Ok(current) = window.inner_size() {
+                        let (cur_w, cur_h) = (
+                            (current.width as f64 / scale) as u32,
+                            (current.height as f64 / scale) as u32,
+                        );
+                        let (want_w, want_h) =
+                            clamp_window_size(cur_w, cur_h, work_w, work_h);
+                        if want_w != cur_w || want_h != cur_h {
+                            let _ = window.set_size(tauri::LogicalSize::new(
+                                want_w as f64,
+                                want_h as f64,
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             start_chat,
             send_message,

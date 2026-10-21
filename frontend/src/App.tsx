@@ -5,6 +5,7 @@ import { NarrativeStream } from "./narrative/NarrativeStream";
 import { StartChatDialog } from "./narrative/StartChatDialog";
 import {
   getChatStatus,
+  getSessionRoster,
   listSessions,
   type ChatStatusDto,
   type SessionSummaryDto,
@@ -54,6 +55,20 @@ export default function App() {
   const [worldName, setWorldName] = useState<string | null>(null);
   /** 正在预览的会话（只读）。null = 没在预览。 */
   const [preview, setPreview] = useState<SessionSummaryDto | null>(null);
+  /**
+   * 左栏显示的名册（角色 id → 名字）。
+   *
+   * 正在跑的那一局的名册来自 `get_chat_status`（`roster`）。但**只读预览**的
+   * 那一局没在跑 —— 状态里没有它。左栏要显示「这个世界里有哪些人」，
+   * 就得自己问那一个世界（`get_session_roster` 读的是 `character_states`，
+   * 也就是**名册**本身）。
+   *
+   * 空 = 那个世界还没有名册（或者还没读出来）。左栏据此说「还不知道有哪些人」，
+   * 而不是空着。
+   */
+  const [worldRoster, setWorldRoster] = useState<Record<string, string>>({});
+  /** 名册读到了吗（区分「空名册」与「还没读」）。 */
+  const [rosterLoaded, setRosterLoaded] = useState(false);
   /** 待确认的切换（生成中才需要确认）。 */
   const [pendingEnter, setPendingEnter] = useState<SessionSummaryDto | null>(null);
   /** 有角色正在生成回复吗 —— 只问一次：问在收到 speaker-change 之后。 */
@@ -206,6 +221,24 @@ export default function App() {
             onSelect={(session) => {
               setPreview(session);
               setMenuOpen(false);
+              // 左栏要显示**那个世界**的名册 —— 那一局没在跑，状态里没有它。
+              // 读的是 `character_states`（名册本身），不是「谁最近说过话」。
+              setRosterLoaded(false);
+              void getSessionRoster(session.session_id)
+                .then((rows) => {
+                  const map: Record<string, string> = {};
+                  for (const row of rows) {
+                    // 没有卡的角色（卡被删了）在名册上但报不出名字 —— 不编一个。
+                    if (row.name) map[row.character_id] = row.name;
+                  }
+                  setWorldRoster(map);
+                })
+                .catch(() => {
+                  // 读不到名册不是致命错误：左栏说「还不知道有哪些人」，
+                  // 页面其余部分照常用。
+                  setWorldRoster({});
+                })
+                .finally(() => setRosterLoaded(true));
             }}
             currentSessionId={sessionId}
             onNewStory={openNewStory}
@@ -226,7 +259,18 @@ export default function App() {
       </div>
 
       <ThreeColumn
-        left={<LeftPanel />}
+        left={
+          <LeftPanel
+            // 正在跑的那一局：名册来自 `get_chat_status`。
+            // 只读预览的那一局：`App` 自己去问（`getSessionRoster`）。
+            cast={
+              preview
+                ? Object.entries(worldRoster).map(([id, name]) => ({ id, name }))
+                : Object.entries(roster).map(([id, name]) => ({ id, name }))
+            }
+            castLoaded={preview ? rosterLoaded : true}
+          />
+        }
         leftRail={
           <LeftRailAvatars
             characters={Object.entries(roster).map(([id, name]) => ({ id, name }))}

@@ -19,6 +19,23 @@ export interface LeftPanelProps {
   present?: ReactNode;
   /** 角色库。 */
   roster?: ReactNode;
+  /**
+   * **这个世界里的人**（名册）。
+   *
+   * 正在跑的那一局，名字来自 `get_chat_status` 的 `roster`；**只读预览**的
+   * 那一局没在跑，状态里没有它 —— 所以左栏自己问那一个世界
+   * （`get_session_roster` 读的是 `character_states`，也就是**名册**本身）。
+   *
+   * 没有卡的角色（卡被删了）在名册上但报不出名字 —— **不编一个**，不列。
+   */
+  cast?: { id: string; name: string }[];
+  /**
+   * 名册读到了吗。
+   *
+   * `false` = 还在读；`true` = 读到了（**可能是一个空名册**）。
+   * 两者要分开 ——「还没读」与「这个世界真的没有人」不是一回事。
+   */
+  castLoaded?: boolean;
 }
 
 /**
@@ -56,8 +73,15 @@ export function LeftRailAvatars({
   );
 }
 
-export function LeftPanel({ sceneTree, present, roster }: LeftPanelProps) {
+export function LeftPanel({
+  sceneTree,
+  present,
+  roster,
+  cast,
+  castLoaded,
+}: LeftPanelProps) {
   const empty = !sceneTree && !present && !roster;
+  const castList = cast ?? [];
 
   return (
     <div data-slot="left-panel-content" className="flex h-full flex-col overflow-y-auto">
@@ -90,6 +114,47 @@ export function LeftPanel({ sceneTree, present, roster }: LeftPanelProps) {
           ) : null}
         </>
       )}
+
+      {/*
+        这个世界里的**人**（名册）。
+
+        放在最下面，且**独立于上面的空态** —— 「场景树还没接」与「这个
+        世界有谁」是两件事：后者现在就能答（`get_session_roster` 读的是
+        `character_states`），不该等场景树。
+
+        正在跑的那一局走的是 `get_chat_status` 的 `roster`；只读预览的
+        那一局没在跑，状态里没有它 —— 所以 `App` 自己去问那一个世界。
+
+        **没卡的角色不列**（卡被删了 → 报不出名字 → 不编一个）。
+      */}
+      <div className="px-3 pb-4 pt-3">
+        <SectionLabel>这个世界里的人</SectionLabel>
+        {castLoaded ? (
+          castList.length > 0 ? (
+            <ul className="flex flex-col gap-1">
+              {castList.map((c) => (
+                <li
+                  key={c.id}
+                  className="flex items-center gap-2 text-[12px] text-foreground/90"
+                >
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] text-muted-foreground">
+                    {c.name.slice(0, 1)}
+                  </span>
+                  <span className="truncate">{c.name}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              这个世界里还没有人。
+            </p>
+          )
+        ) : (
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            正在读这个世界的人…
+          </p>
+        )}
+      </div>
     </div>
   );
 }
