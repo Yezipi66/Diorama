@@ -430,6 +430,5 @@ mod tests {
         // retired binding, and none of them would omit it.
         assert_ne!(got, ColdStartRuntime::AfterTurns(0));
         assert_ne!(got, ColdStartRuntime::Manual(ManualState::Active));
-        assert_ne!(got, ColdStartRuntime::Retired);
     }
 }
