@@ -2766,10 +2766,42 @@ mod session_roster_tests {
     #[test]
     fn the_command_is_registered_with_the_frontend() {
         // 命令写对了但没注册 = 前端调不到 = 功能不存在。
+        //
+        // **只看 `generate_handler!` 块内部** —— 整个文件里搜 `get_session_roster`
+        // 会命中命令的**定义**（`async fn get_session_roster(`）与本测试自己的
+        // 字符串，注释里写一句也会过。Hark 指出过这一点。
+        //
+        // 所以这里取 `generate_handler![` 到它配对的 `])` 之间那一段，只在
+        // 里面找。`generate_handler!` 的块是**一整个宏调用**（`tauri::generate_handler![`
+        // 开头、`])` 结尾），所以按这两个标记切。
         let source = include_str!("lib.rs");
+        //
+        // 两个坑，这段代码就是为了躲开它们：
+        //
+        // 1. **整个文件里搜命令名**会命中命令的**定义**
+        //    （`async fn get_session_roster(`）与本测试自己的字符串 ——
+        //    注释里写一句也算「注册了」。
+        // 2. **搜 `generate_handler![` 也会命中注释** —— 本测试的注释里就写着
+        //    这几个字（第一版就栽在这上面：`.find` 找到的是注释，不是调用）。
+        //
+        // 所以：取**最后**一个 `generate_handler![`（真正的调用在文件的
+        // `main` 里，注释在前部），再**逐行**找命令名，**跳过以 `//` 开头的行**。
+        let start = source
+            .rfind("tauri::generate_handler![")
+            .expect("源码里必须有 generate_handler!");
+        let end = source[start..]
+            .find("])")
+            .expect("generate_handler! 的块必须闭合")
+            + start;
+        let block = &source[start..end];
+        let registered = block
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//"))
+            .any(|line| line == "get_session_roster,");
         assert!(
-            source.contains("get_session_roster,"),
-            "get_session_roster 必须注册进 generate_handler!"
+            registered,
+            "get_session_roster 必须作为 generate_handler! 的一个条目注册（不能只是注释里提到）：\n{block}"
         );
     }
 
