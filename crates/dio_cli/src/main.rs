@@ -50,6 +50,15 @@ fn chat(args: &[String]) -> ExitCode {
     };
 
     let settings = dio_app::Settings::from_env();
+
+    // The owner's prompt rewrites, read once for this conversation. A rewrite
+    // saved while a conversation runs takes effect at the next one; the
+    // settings page says so. Only the issues that make a prompt silently stop
+    // doing its job are announced here — see `install_from_default_dir`.
+    for note in dio_app::prompt_templates::install_from_default_dir() {
+        println!("@note {note}");
+    }
+
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
 
