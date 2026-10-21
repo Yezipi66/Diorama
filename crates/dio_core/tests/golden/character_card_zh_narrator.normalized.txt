@@ -9,7 +9,7 @@ core.role_anchors: 2
 core.long_term_goals: 0
 cold_start.present: true
 cold_start.enabled: true
-cold_start.expiry_policy: Custom(on_scene_change)
+cold_start.expiry_policy: Manual
 adaptive.dynamic_field_declarations: 1
 adaptive.default_relationship_state: absent
 adaptive.default_emotional_state: absent
