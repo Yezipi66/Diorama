@@ -280,8 +280,36 @@ export async function getSettings(): Promise<Record<string, unknown>> {
   return invoke("get_settings", {});
 }
 
-export async function getPromptTemplates(): Promise<Record<string, string>> {
-  return invoke("get_prompt_templates", {});
+export interface PromptIssue {
+  /** `high`：提示词会静默地不再做它的事；`medium`：值得看，但不会静默出错。 */
+  severity: "high" | "medium";
+  message: string;
+}
+
+export interface PromptTemplate {
+  id: string;
+  title: string;
+  /** 下次打开对话时生效的文本：有改写就是改写，否则是默认。 */
+  active: string;
+  /** `builtin` 或 `override:<指纹>`。 */
+  source: string;
+  /** 本版本自带的默认文本，「查看默认」里显示。 */
+  builtin: string;
+  issues: PromptIssue[];
+}
+
+export async function listPromptTemplates(): Promise<PromptTemplate[]> {
+  return invoke<PromptTemplate[]>("list_prompt_templates", {});
+}
+
+/** 保存改写，下次打开对话时生效。不拦截任何改写，返回的 issues 就是警告。 */
+export async function savePromptTemplate(id: string, text: string): Promise<PromptIssue[]> {
+  return invoke<PromptIssue[]>("save_prompt_template", { id, text });
+}
+
+/** 只恢复这一个提示词的默认，其他提示词的改写不动。 */
+export async function resetPromptTemplate(id: string): Promise<void> {
+  return invoke<void>("reset_prompt_template", { id });
 }
 
 // ─── 工具调用 ───
