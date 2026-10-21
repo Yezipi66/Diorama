@@ -287,8 +287,18 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         // Newest-first with a LIMIT so SQLite can walk `idx_turns_session`
         // backwards and stop; reversed in memory afterwards because the
         // contract hands turns back in speaking order.
-        let sql =
-            format!("SELECT {TURN_COLS} FROM turns WHERE session = ?1 ORDER BY seq DESC LIMIT ?2");
+        //
+        // `superseded_by = ''`：`recent_turns` 是「**现在这一版**对话」的
+        // 读法 —— 界面时间线与对话窗口读的都是它。`/retry`、`/edit`、
+        // `/delete` 留下的旧版本行仍留在库里（那是证据，不是垃圾），
+        // 但它们不属于「现在」：不过滤，撤回的旧版本就照样显示在界面上
+        //（问题 4，真机验收 2026-10-21）。过滤要滤在**决定「现在这一版」
+        // 的地方**，不能滤在判定现势的地方 —— 否则「冻结任务保留旧文本」
+        // 那条规矩会被顺手破坏。
+        let sql = format!(
+            "SELECT {TURN_COLS} FROM turns WHERE session = ?1 AND superseded_by = '' \
+             ORDER BY seq DESC LIMIT ?2"
+        );
         let mut stmt = conn.prepare(&sql).map_err(bk)?;
         let raws = stmt
             .query_map(params![session.as_str(), limit as i64], row_to_turn_raw)
