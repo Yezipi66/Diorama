@@ -25,6 +25,7 @@ use dio_core::placeholder::CastNames;
 use dio_core::session::CharacterId;
 use dio_core::transcript::TurnRecord;
 
+use crate::template::{Slot, TemplateSpec};
 use crate::vocab;
 use crate::writer::MAX_PROPOSALS;
 
@@ -91,7 +92,7 @@ pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
 /// The JSON shape in the last paragraph is what [`crate::parse`] reads; a
 /// rewrite that changes it is allowed and will make every judgment fail to
 /// parse. See [`crate::template`].
-pub const WRITE_JUDGE: crate::template::TemplateSpec = crate::template::TemplateSpec {
+pub const WRITE_JUDGE: TemplateSpec = TemplateSpec {
     id: "write_judge",
     title: "记忆写入判定",
     builtin: "你是记忆写入判定器。你会收到一条候选记忆，只做两件判断，不做任何改写。
@@ -113,8 +114,28 @@ pub const WRITE_JUDGE: crate::template::TemplateSpec = crate::template::Template
          record 为 false 时，skip_reason 从 
          \"no_durable_fact\" / \"already_known\" / \"transient\" 里选一个，
          categories 留空数组。",
-    slots: &["max", "vocab"],
+    slots: &[
+        Slot {
+            name: "max",
+            carries: "最多可挑几个类目",
+            if_missing: "模型不知道上限；挑多了程序整条拒收（不截断），这条候选记忆被丢弃，界面上没有提示。",
+        },
+        Slot {
+            name: "vocab",
+            carries: "封闭类目表",
+            if_missing: "模型看不到可选的类目，会自己编词；程序拒收表外的词，带类目的候选记忆整条被丢弃。\
+                         结果是记忆大多写不进去，界面上没有提示。",
+        },
+    ],
 };
+
+/// Every prompt in this crate the owner can rewrite.
+///
+/// A prompt joins this list when its wording moves out of a `format!` call
+/// and into a [`TemplateSpec`]. The full list the settings page shows is
+/// assembled downstream (`dio_app::prompt_templates`), because some prompts
+/// live in crates this one cannot see.
+pub const TEMPLATES: &[&TemplateSpec] = &[&WRITE_JUDGE];
 
 /// The full system instruction for the write model's **judging** call.
 pub fn system_prompt() -> String {
@@ -332,6 +353,19 @@ mod tests {
     /// owner can rewrite. The model must see the same bytes it saw before, or
     /// [`PROMPT_VERSION`] would have to move. The old expression is kept here
     /// verbatim as the reference.
+    #[test]
+    fn every_builtin_has_exactly_its_slots() {
+        // A built-in that drops or misspells its own slot would ship a prompt
+        // missing a value, and nothing else would notice.
+        for spec in TEMPLATES {
+            assert!(
+                crate::template::check(spec, spec.builtin).is_empty(),
+                "{}",
+                spec.id
+            );
+        }
+    }
+
     #[test]
     fn write_judge_builtin_is_the_wording_it_replaced() {
         let before = format!(
