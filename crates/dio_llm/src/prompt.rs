@@ -118,13 +118,9 @@ pub const WRITE_JUDGE: crate::template::TemplateSpec = crate::template::Template
 
 /// The full system instruction for the write model's **judging** call.
 pub fn system_prompt() -> String {
-    crate::template::render(
-        &WRITE_JUDGE,
-        &[
-            ("max", &vocab::MAX_CATEGORIES.to_string()),
-            ("vocab", &vocabulary_block()),
-        ],
-    )
+    let max = vocab::MAX_CATEGORIES.to_string();
+    let vocab = vocabulary_block();
+    crate::template::render(&WRITE_JUDGE, &[("max", max.as_str()), ("vocab", vocab.as_str())])
 }
 
 /// The per-candidate user message for the **judging** call.
