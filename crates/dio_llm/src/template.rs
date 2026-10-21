@@ -172,7 +172,7 @@ pub fn check(spec: &TemplateSpec, text: &str) -> Vec<TemplateIssue> {
         }
     }
     for p in &present {
-        if !spec.slots.contains(&p.as_str())
+        if !spec.slots.iter().any(|s| *s == p.as_str())
             && !issues.contains(&TemplateIssue::UnknownSlot(p.clone()))
         {
             issues.push(TemplateIssue::UnknownSlot(p.clone()));
