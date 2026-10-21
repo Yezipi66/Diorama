@@ -2449,6 +2449,301 @@ async fn get_scene_tree(state: tauri::State<'_, AppState>) -> Result<SceneTree, 
     ))
 }
 
+/// ⭐ The roster of one session: who is in that world.
+///
+/// ⭐ **Why this command exists at all.**
+///
+/// The frontend needed "the cast of session X" to restart a session with the
+/// right people, and the only thing that read it was
+/// [`get_scene_tree`] — which is bound to the **running** session
+/// (`session_for(&state)?` → `No active chat session` when nothing is
+/// running). But the one place that needs the roster is exactly the place
+/// where **no session is running**: browsing old worlds and switching into
+/// one. So the capability existed and was unreachable.
+///
+/// The underlying capability is [`SqliteCharacterMemoryRepository::character_placements`],
+/// which reads the `character_states` table — the world's own record of who
+/// is in it. That is the **same** table the runtime writes when a session
+/// starts (`chat.rs` binds the cast into it), so it is the one source of
+/// truth, not an approximation derived from the transcript.
+///
+/// **Why not `get_speaker_stats`.** Speaker stats answer "who spoke lately in
+/// a window of recent turns". That is a different question: a character who
+/// has been silent for a long time falls out of it, and a character who spoke
+/// long ago but is still in the world is not in the window. Using it as the
+/// cast silently drops people from the world. The roster table has no such
+/// window.
+///
+/// Like `get_scene_tree`, this reads through [`read_store_for`], so it works
+/// with no running session (falling back to the default library) and reads
+/// the running session's store when there is one.
+#[tauri::command]
+async fn get_session_roster(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<SessionRosterEntry>, String> {
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+
+    let placements = repo
+        .character_placements(&session)
+        .map_err(|e| format!("Failed to read character placements: {}", e))?;
+
+    Ok(session_roster_from_placements(&cards_dir, &placements))
+}
+
+/// One member of a session's roster.
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionRosterEntry {
+    /// Character id (`char_xxx`).
+    pub character_id: String,
+    /// The character's name, when the card is on disk.
+    ///
+    /// `None` means the card file is missing — the character is in the world
+    /// (the store says so) but the app cannot name them. That is reported as
+    /// "unknown" rather than inventing a name.
+    pub name: Option<String>,
+}
+
+/// The roster for one session, from stored placements.
+///
+/// `character_placements` is ordered by character id, so the result is a
+/// function of the table alone: two reads of unchanged data return the same
+/// rows in the same order.
+///
+/// Names come from the card directory, the same path `character_name` reads
+/// everywhere else. A missing card is **not** an error: the roster says who
+/// is in the world, and a card that has not been written yet is a state this
+/// command already tolerates elsewhere. It is reported as `None`.
+fn session_roster_from_placements(
+    cards_dir: &std::path::Path,
+    placements: &[dio_store::sqlite::CharacterPlacement],
+) -> Vec<SessionRosterEntry> {
+    placements
+        .iter()
+        .map(|p| SessionRosterEntry {
+            character_id: p.character.as_str().to_string(),
+            name: character_name(cards_dir, p.character.as_str()),
+        })
+        .collect()
+}
+
+/// ⭐ The session roster command: who is in a world, read from the store.
+///
+/// These tests pin the two things the command promises: the roster comes from
+/// the store's `character_states` table (the world's own record), and a
+/// character who never spoke is still in it.
+#[cfg(test)]
+mod session_roster_tests {
+    use super::*;
+
+    fn open(dir: &std::path::Path) -> dio_store::sqlite::SqliteCharacterMemoryRepository {
+        dio_store::sqlite::SqliteCharacterMemoryRepository::open(dir.join("memory.db"))
+            .expect("建库")
+    }
+
+    fn put_on_roster(
+        repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
+        session: &str,
+        character: &str,
+    ) {
+        repo.save_character_state(
+            &dio_core::session::SessionId::new(session),
+            &dio_core::session::CharacterId::new(character),
+            None,
+            Some(dio_core::session::position::HealthStatus::Normal),
+        )
+        .expect("入册");
+    }
+
+    /// 一张角色卡：只有 `core.name` 是读名册时真正用到的那部分。
+    fn write_card(dir: &std::path::Path, id: &str, name: &str) {
+        let body = serde_json::json!({
+            "schema_version": 1,
+            "character_id": id,
+            "core": { "name": name, "species": "人" },
+        });
+        fs::write(
+            dir.join(format!("{}.json", id)),
+            serde_json::to_string_pretty(&body).expect("序列化卡"),
+        )
+        .expect("写卡");
+    }
+
+    #[test]
+    fn the_roster_is_everyone_in_the_world_not_only_the_ones_who_spoke() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo = open(dir.path());
+
+        put_on_roster(&repo, "story_00000042", "char_00000001");
+        put_on_roster(&repo, "story_00000042", "char_00000003");
+
+        let session = dio_core::session::SessionId::new("story_00000042");
+        let placements = repo.character_placements(&session).expect("读落位");
+
+        let roster = session_roster_from_placements(dir.path(), &placements);
+
+        assert_eq!(roster.len(), 2, "名册里是这个世界的全部两个人");
+        let ids: Vec<&str> = roster.iter().map(|e| e.character_id.as_str()).collect();
+        assert_eq!(ids, vec!["char_00000001", "char_00000003"]);
+    }
+
+    #[test]
+    fn the_roster_carries_the_names_from_the_cards() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        write_card(dir.path(), "char_00000001", "苏晚");
+        write_card(dir.path(), "char_00000003", "鬼差");
+
+        let repo = open(dir.path());
+        put_on_roster(&repo, "story_00000042", "char_00000001");
+        put_on_roster(&repo, "story_00000042", "char_00000003");
+
+        let session = dio_core::session::SessionId::new("story_00000042");
+        let placements = repo.character_placements(&session).expect("读落位");
+        let roster = session_roster_from_placements(dir.path(), &placements);
+
+        assert_eq!(roster[0].name.as_deref(), Some("苏晚"));
+        assert_eq!(roster[1].name.as_deref(), Some("鬼差"));
+    }
+
+    #[test]
+    fn a_character_without_a_card_is_still_on_the_roster_but_has_no_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // 只有一张卡：char_00000003 没有卡文件。
+        write_card(dir.path(), "char_00000001", "苏晚");
+
+        let repo = open(dir.path());
+        put_on_roster(&repo, "story_00000042", "char_00000001");
+        put_on_roster(&repo, "story_00000042", "char_00000003");
+
+        let session = dio_core::session::SessionId::new("story_00000042");
+        let placements = repo.character_placements(&session).expect("读落位");
+        let roster = session_roster_from_placements(dir.path(), &placements);
+
+        assert_eq!(roster.len(), 2, "没有卡不等于不在这个世界里");
+        assert_eq!(roster[1].character_id, "char_00000003");
+        assert_eq!(
+            roster[1].name, None,
+            "查不到卡就报「不知道名字」，不能编一个"
+        );
+    }
+
+    #[test]
+    fn one_worlds_roster_does_not_leak_into_another() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo = open(dir.path());
+
+        put_on_roster(&repo, "story_00000042", "char_00000001");
+        put_on_roster(&repo, "story_00000043", "char_00000003");
+
+        let session = dio_core::session::SessionId::new("story_00000042");
+        let placements = repo.character_placements(&session).expect("读落位");
+        let roster = session_roster_from_placements(dir.path(), &placements);
+
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].character_id, "char_00000001");
+    }
+
+    #[test]
+    fn the_same_store_always_yields_the_same_roster_in_the_same_order() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo = open(dir.path());
+        put_on_roster(&repo, "story_00000042", "char_00000004");
+        put_on_roster(&repo, "story_00000042", "char_00000001");
+        put_on_roster(&repo, "story_00000042", "char_00000003");
+
+        let session = dio_core::session::SessionId::new("story_00000042");
+        let first = session_roster_from_placements(
+            dir.path(),
+            &repo.character_placements(&session).expect("读落位"),
+        );
+        let second = session_roster_from_placements(
+            dir.path(),
+            &repo.character_placements(&session).expect("读落位"),
+        );
+
+        let ids: Vec<&str> = first.iter().map(|e| e.character_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["char_00000001", "char_00000003", "char_00000004"],
+            "名册按角色 id 排序 —— 两次读一样的数据要给一样的顺序"
+        );
+        assert_eq!(first.len(), second.len());
+    }
+
+    #[test]
+    fn a_world_with_nobody_on_its_roster_reads_as_an_empty_list() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo = open(dir.path());
+
+        let session = dio_core::session::SessionId::new("story_00000042");
+        let placements = repo.character_placements(&session).expect("读落位");
+        let roster = session_roster_from_placements(dir.path(), &placements);
+
+        assert!(roster.is_empty(), "没人不是错误，是一个空答案");
+    }
+
+    #[test]
+    fn the_command_is_registered_with_the_frontend() {
+        // 命令写对了但没注册 = 前端调不到 = 功能不存在。
+        let source = include_str!("lib.rs");
+        assert!(
+            source.contains("get_session_roster,"),
+            "get_session_roster 必须注册进 generate_handler!"
+        );
+    }
+
+    /// ⭐ 真机真库：这条命令读的那个库，名册里真的有内容。
+    ///
+    /// 前面几条测的是**逻辑**（函数对不对）。这条测**接线**：
+    /// 走 `read_paths` → 打开库 → `character_placements` → 读名字，
+    /// 跟命令在运行时走的路**一模一样**，只是把 `tauri::State` 换成了
+    /// 「默认库」（没开局时的落点）。
+    ///
+    /// 库是只读的，不改任何东西。没有库或没有会话时安静跳过 —— 那不是
+    /// 「名册坏了」，是「这台机器上还没有那些数据」。
+    #[test]
+    fn the_real_library_really_answers_with_a_roster() {
+        if std::env::var("HOME").unwrap_or_default().is_empty() {
+            return;
+        }
+        let (store, cards) = read_paths(None).expect("默认库路径");
+        if !store.exists() {
+            return; // 新机器上还没有库，这时「没有名册」才是正确答案
+        }
+        let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store)
+            .expect("默认库应当打得开");
+        let sessions = dio_app::session::summarize_sessions(&repo).expect("列会话");
+        if sessions.is_empty() {
+            return; // 没有会话就没有名册
+        }
+
+        for summary in &sessions {
+            let session = dio_core::session::SessionId::new(summary.session_id.clone());
+            let placements = repo
+                .character_placements(&session)
+                .expect("读这个会话的名册");
+            let roster = session_roster_from_placements(&cards, &placements);
+
+            // 名册里的每个 id 都得是合法的角色 id —— 不能把玩家
+            // （user_ 前缀）当成一个可发言的角色塞进去。
+            for entry in &roster {
+                assert!(
+                    !entry.character_id.starts_with("user_"),
+                    "玩家不是名册里的角色：{}",
+                    entry.character_id
+                );
+            }
+            // 两次读同样的数据要给同样的结果。
+            let again = session_roster_from_placements(
+                &cards,
+                &repo.character_placements(&session).expect("再读一次"),
+            );
+            assert_eq!(roster.len(), again.len());
+        }
+    }
+}
+
 /// The characters with a long-term evaluation that has not concluded.
 ///
 /// Best-effort by design: the tree is still worth rendering without badges, so
@@ -5114,6 +5409,7 @@ pub fn run() {
             reset_prompt_template,
             get_character_avatar,
             get_scene_tree,
+            get_session_roster,
             get_story_ruler,
             group_turns,
             get_speaker_stats,

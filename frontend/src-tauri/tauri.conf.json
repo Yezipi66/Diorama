@@ -13,8 +13,11 @@
     "windows": [
       {
         "title": "diorama-ui",
-        "width": 800,
-        "height": 600
+        "width": 1600,
+        "height": 960,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "decorations": false
       }
     ],
     "security": {
