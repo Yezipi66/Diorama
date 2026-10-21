@@ -121,7 +121,7 @@ use std::io::{BufRead, Write};
 use dio_core::axes::Annotated;
 use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
-use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
+use dio_core::scope::{CharacterState, ConversationScope, ConversationTurn, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore, TurnId};
 use dio_core::window::{older_turns_for_summary, ConversationWindow, WindowedHistory};
@@ -812,6 +812,139 @@ fn turn_inputs(
         }),
     });
     Ok(inputs)
+}
+
+/// ❶ 身份段的段名 —— 与 Composer 给 slot 60 用的路径同名，所以它插在
+/// `character.cold_start`(65) / `character.character_state`(70) 之前时，
+/// 排出来的位置正是 slot 60。
+const IDENTITY_SEGMENT_LABEL: &str = "character.character_core";
+
+/// ❷ 工具清单末尾那句：说清角色卡**不在**提示里，要用 `get_own_card` 读。
+///
+/// 原先这里是按轮次分的两句，前 5 轮那句「你的角色卡已注入提示」是**假话**
+/// —— 什么都没注入，与另一处「不会自动出现在提示里」直接矛盾，而 OOC
+/// 恰好发生在前几轮：模型听的正是这句假的，于是永远不知道自己叫什么。
+/// 所有者 2026-10-22：说清缺席，比装作有更诚实。不再按轮次分两句 ——
+/// 轮次只该决定工具解锁，不该决定「提示里有什么」，那是能在同一轮里
+/// 自相矛盾的东西。
+const CARD_ABSENCE_NOTE: &str =
+    "你的角色卡里有你的性格、原则与关系基线；上面只给了你的名字与身份，其余需要时用 get_own_card 读。";
+
+/// 问题 3：世界状态结算进行中的运行时行（`@note` 通道）。
+///
+/// 结算**落地**时后端再写一条带 [`WORLD_CHANGING_DONE_SUFFIX`] 的结束信号，
+/// 前端收到就把这条记录删掉 —— 所有者原话：「变化完这条消息就应该完全不存在」。
+const WORLD_CHANGING_NOTE: &str = "…世界正在变化...";
+
+/// 问题 3：结算落地的「结束」信号后缀。
+///
+/// 用后缀而不是第二句中文：后缀是**结构**，前端按它删掉正文相同的那条
+/// 进行中记录、自己不显示；正文仍是同一句，所以 CLI 用户看到的是一句
+/// 完整的「…世界正在变化...（已结算）」，不是协议噪音。
+const WORLD_CHANGING_DONE_SUFFIX: &str = "（已结算）";
+
+/// ❶ 身份段的正文：名字 / 种族 / 身份三句，逐字段来自**角色状态**。
+///
+/// 为什么不是从卡拿：所有者 2026-10-22 的更正 ——「不应该从卡里拿，从
+/// 角色状态里面拿姓名」。角色状态（kernel 的 [`CharacterState`]，即
+/// `get_own_state` 读到的那份）才是模型与工具共享的同一来源；提示写一套、
+/// 工具给另一套，两者就可能互相矛盾。
+///
+/// 三个字段都是 `Option`：哪一项缺席（`None`，或空白 —— 卡上的空字段被
+/// `apply_card_identity` 投影成 `Some("")`，空白与没写过在这里是同一件事）
+/// 就**不写**那一句，不编一个。三项全空则整个段不给（返回 `None`）——
+/// 「不知道自己是谁」必须能表达成缺席，而不是一段空文字。
+fn identity_summary(state: &CharacterState) -> Option<String> {
+    // 嵌套 fn 而不是闭包：闭包的签名表达不了「返回值借自参数」，
+    // 借用检查会拒绝。
+    fn clean(s: &Option<String>) -> Option<&str> {
+        s.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    }
+    let mut head = String::new();
+    if let Some(name) = clean(&state.name) {
+        head.push_str(&format!("你叫{name}。"));
+    }
+    if let Some(species) = clean(&state.species) {
+        head.push_str(&format!("你是{species}。"));
+    }
+    match (clean(&state.core_identity), head.is_empty()) {
+        (Some(identity), false) => Some(format!("{head}\n\n{identity}")),
+        (Some(identity), true) => Some(identity.to_owned()),
+        (None, false) => Some(head),
+        (None, true) => None,
+    }
+}
+
+/// ❹ 当前用户输入带上说话人。
+///
+/// 历史用户句都以 `{{user_XXXXXXXX:名字}}：` 开头，只有**当前**这句不带
+/// —— 形状不统一，模型会读成「不带前缀的话不重要」或「这是系统的输入」，
+/// 而「把 `{{}}` 当前缀」正是后续一系列占位符误用的来源。
+///
+/// 为什么补在这里：Composer 给 `user.current_user_input` 这个段的
+/// `speaker` 是 `None`（它按 label 判 role），而后端只在 speaker 在场时
+/// 才写前缀（`http_chat::speaker_prefix`）。名字不在此处拼 —— 前缀由
+/// 后端按 `CastNames` 统一渲染，这里只补「谁在说」这个事实。
+fn apply_user_speaker_to_current_input(
+    rendered: &mut dio_core::render::RenderedInput,
+    user: &CharacterId,
+) {
+    for segment in &mut rendered.segments {
+        if segment.label == dio_llm::chat::CURRENT_USER_INPUT_LABEL {
+            segment.speaker = Some(TurnSpeaker::User { id: user.clone() });
+        }
+    }
+}
+
+/// ❶+❷ 把「你是谁」补进模型这一轮真正看到的渲染结果。
+///
+/// 为什么在渲染之后而不是在 `scaffold_inputs` 里填 `character_core`：
+/// `TurnInputs::from_runtime_input`（`dio_core::turn_render`）**丢弃**
+/// character 槽 —— scaffold 里填什么都不会到达提示，B5b 投影用的是 kernel
+/// 的 `character_state`，而对话投影（`project_character_state_only`）刻意
+/// 不把卡写进 `character_core`。所以身份段只能在这里、按段插入；`state`
+/// 的来源是 `kernel.character_state_with_identity`，即角色状态本身。
+///
+/// 两件事读同一份角色状态、发生在同一个位置：
+/// - ❶ 身份段插在 `character.cold_start`(65) / `character.character_state`(70)
+///   之前 —— slot 60 的位置。名字/种族/身份哪一项缺席就不写哪一句。
+/// - ❷ handshake「你就是那个人」→「你就是<角色名>」。名字缺席时保持原文：
+///   编一个名字比说「那个人」更坏。
+fn inject_role_identity(
+    rendered: &mut dio_core::render::RenderedInput,
+    state: Option<&CharacterState>,
+) {
+    let Some(state) = state else { return };
+    if let Some(name) = state
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        for segment in &mut rendered.segments {
+            if segment.label == "system.handshake_protocol" {
+                segment.text = segment.text.replace("你就是那个人", &format!("你就是{name}"));
+            }
+        }
+    }
+    let Some(summary) = identity_summary(state) else {
+        return;
+    };
+    let at = rendered
+        .segments
+        .iter()
+        .position(|s| {
+            s.label == "character.cold_start" || s.label == "character.character_state"
+        })
+        .unwrap_or(rendered.segments.len());
+    rendered.segments.insert(
+        at,
+        dio_core::render::RenderedSegment {
+            label: IDENTITY_SEGMENT_LABEL.into(),
+            text: summary,
+            speaker: None,
+        },
+    );
 }
 
 /// Run the conversation loop.
@@ -3441,6 +3574,18 @@ where
                 }
             };
 
+            // ❶+❷+❹ 把「你是谁」与「谁在说」补进模型这一轮看到的渲染结果。
+            //
+            // 身份三字段（名字/种族/身份）从**角色状态**拿 ——
+            // `character_state_with_identity` 建的状态正是 `get_own_state`
+            // 读到的同一份（卡只灌它那四个身份字段）。读不到（角色未绑定）
+            // 就整个跳过：不编一个身份。
+            let speaking_state = kernel
+                .character_state_with_identity(&target_character, &card)
+                .ok();
+            apply_user_speaker_to_current_input(&mut render.rendered, &args.user);
+            inject_role_identity(&mut render.rendered, speaking_state.as_ref());
+
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
             //  **S2: the pre-speech self-check.**
@@ -3547,23 +3692,25 @@ where
                 ),
             ));
 
-            //  Guide the character to prefer get_own_state over get_own_card.
-            let state_guidance = if user_turns_so_far > 5 {
-                "\n\n注意：你的角色卡不会自动出现在提示里。用 get_own_state 读当前状态，用 get_own_card 读长期设定。\n"
-            } else {
-                "\n\n注意：你的角色卡已注入提示，不需要调用 get_own_card。用 get_own_state 读当前状态。\n"
-            };
-            let tools_section = tools_section.map(|s| format!("{}{}", s, state_guidance));
-
-            //  「指代他人」这一节。
+            //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
             //
-            //  紧跟在工具清单后面，因为它讲的就是**工具给的写法** ——
-            //  角色模型能拿到的合法 id 只有 `perceive_nearby` 返回的那些，
-            //  所以这一节必须与那份清单同处一段，不能散到别处。
+            //  ❸ 「指代他人」并进工具清单（Goose 的做法：讲工具用法的文字
+            //  跟工具在一起）。它讲的写法来自 `perceive_nearby` 的返回 ——
+            //  角色模型能拿到的合法 id 只有那些，这一节必须与那份清单同处
+            //  一段。原来的独立段 `system.reference_others` 取消：它不在
+            //  Composer 的槽位表里，吊在清单后面既不伦不类，又把
+            //  `user.current_user_input` 挤到了两段系统文字中间。
             //
-            //  它是一段**系统**文字（没有 speaker），所以会被并进系统消息；
-            //  用户文本永远不会被并进去。
-            let reference_section = dio_llm::prompt::reference_others_section();
+            //  自己的 id 与名字运行时才知道 —— 名字取名册给这个角色用的
+            //  那个（与历史台词前缀同源），不硬编码。
+            let reference_section = dio_llm::prompt::reference_others_section(
+                &target_character,
+                reference_names.label_for(&target_character),
+            );
+            //  ❷ 末尾那句说清卡不在提示里（原先后半句是「已注入」的假话，
+            //  按轮次分两句还会在同一轮里自相矛盾）。
+            let tools_section = tools_section
+                .map(|s| format!("{s}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n"));
 
             //  Self-owned state actions. The chat LLM may change its own
             // health; `set_own_state` returns a validated internal marker
@@ -3632,31 +3779,12 @@ where
                     let rendered = if tools_section.is_some() {
                         let mut segments = render.rendered.segments.clone();
                         segments.append(&mut tool_segments);
-                        //  「指代他人」这一节插在**当前用户输入之前**。
-                        //
-                        //  它讲的是工具给出的写法（模型能拿到的合法 id 只有
-                        //  `perceive_nearby` 返回的那些），所以它必须与工具清
-                        //  单同处一段 —— 但**不能排在工具清单之后**：那一段是
-                        //  提示的**最后一段**，而 `user.current_user_input` 必须
-                        //  紧挨在它前面（`current_user_input` 是 Tail 优先级的
-                        //  最后一句用户话）。这一节插在中间，`current_user_input`
-                        //  才仍在工具清单之前。
-                        //
-                        //  插在 `current_user_input` **之前**而不是之后：插在
-                        //  之后会让它成为倒数第二段，把工具清单挤到最后 ——
-                        //  而工具清单是模型看到的**最后一份说明**。
-                        let reference_segment = dio_core::render::RenderedSegment {
-                            label: "system.reference_others".into(),
-                            text: reference_section.clone(),
-                            speaker: None,
-                        };
-                        match segments
-                            .iter()
-                            .position(|s| s.label == "user.current_user_input")
-                        {
-                            Some(at) => segments.insert(at, reference_segment),
-                            None => segments.push(reference_segment),
-                        }
+                        //  工具清单是提示的**最后一段**说明：它现在自带
+                        //  「### 指代他人」小节（见上面 reference_section 的
+                        //  拼装），不再需要一个独立的
+                        //  `system.reference_others` 段。`current_user_input`
+                        //  因此回到了紧挨末尾的位置 —— 它是 Tail 优先级的
+                        //  最后一句用户话，工具清单压轴。
                         if let Some(section) = &tools_section {
                             segments.push(dio_core::render::RenderedSegment {
                                 label: "tools.available".into(),
@@ -4764,7 +4892,7 @@ where
                 //  回复的续行，接进角色的正文里（截图里它就挤在苏晚的话下面）。
                 //  前端按 `@note` 把它渲染成一行独立的小字；CLI 用户本来就看得
                 //  到 `@turn`/`@speaker` 这些协议行，所以这不新增机器味。
-                writeln!(out, "@note …世界正在变化...").map_err(io_failed)?;
+                writeln!(out, "@note {WORLD_CHANGING_NOTE}").map_err(io_failed)?;
 
                 // Critical state is a round barrier: wait for this exact queue
                 // identity and apply it before the next Director decision. Write
@@ -4841,6 +4969,20 @@ where
                             writeln!(out, "（世界变化了：{applied} 项状态已更新）")
                                 .map_err(io_failed)?;
                         }
+                        //  问题 3：结算**已经落地** —— applied 或 discarded
+                        //  都算落地（判定本身完成了：要么世界变了，要么判定
+                        //  不需要变）。开头那行「世界正在变化」此刻必须
+                        //  **完全消失**：结束信号走同一条 `@note` 通道，
+                        //  前端按后缀删掉那条记录、信号自己不显示。
+                        //
+                        //  失败/超时/排队三条路**不**发：变化还没完成，那行
+                        //  仍然为真（任务还在队列里将自动重试），删掉它才是
+                        //  假话。
+                        writeln!(
+                            out,
+                            "@note {WORLD_CHANGING_NOTE}{WORLD_CHANGING_DONE_SUFFIX}"
+                        )
+                        .map_err(io_failed)?;
                     }
                     //  A failed settlement is a delayed round, not a dead
                     // story. `mark_failed` already kept the job with a backoff
@@ -7130,6 +7272,162 @@ mod tests {
             "--user",
             "user_00000001",
         ])
+    }
+
+    // -----------------------------------------------------------------------
+    // ❶ 身份段：三个字段全部来自角色状态，缺席就一个字都不写
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn the_identity_section_writes_only_the_fields_the_state_actually_has() {
+        let mut state = CharacterState::default();
+        state.name = Some("吟游诗人".to_owned());
+        state.species = Some("亡魂".to_owned());
+        // core_identity 缺席 —— 那一段不写，也不编。
+        assert_eq!(
+            identity_summary(&state).as_deref(),
+            Some("你叫吟游诗人。你是亡魂。")
+        );
+    }
+
+    #[test]
+    fn the_identity_section_is_absent_when_every_field_is_absent_or_blank() {
+        let mut state = CharacterState::default();
+        assert_eq!(identity_summary(&state), None, "三个都 None → 不给这个段");
+        // 卡上的空字段被 `apply_card_identity` 投影成 `Some("")` ——
+        // 空白与「没写过」在这里是同一件事，同样不编。
+        state.name = Some("  ".to_owned());
+        state.species = Some(String::new());
+        state.core_identity = Some("\n".to_owned());
+        assert_eq!(identity_summary(&state), None, "全空白 → 不给这个段");
+    }
+
+    #[test]
+    fn the_identity_section_can_carry_the_identity_text_alone() {
+        let mut state = CharacterState::default();
+        state.core_identity = Some("在冥界渡口弹琴的亡魂。".to_owned());
+        assert_eq!(
+            identity_summary(&state).as_deref(),
+            Some("在冥界渡口弹琴的亡魂。")
+        );
+    }
+
+    /// 一个最小的渲染结果：handshake、状态段、当前用户输入 —— 与
+    /// Composer 实际给出的段名一致。
+    fn rendered_prompt_fixture() -> dio_core::render::RenderedInput {
+        dio_core::render::RenderedInput {
+            segments: vec![
+                dio_core::render::RenderedSegment {
+                    label: "system.handshake_protocol".into(),
+                    text: "Diorama：这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。"
+                        .to_owned(),
+                    speaker: None,
+                },
+                dio_core::render::RenderedSegment {
+                    label: "character.character_state".into(),
+                    text: "Health: 正常".to_owned(),
+                    speaker: None,
+                },
+                dio_core::render::RenderedSegment {
+                    label: dio_llm::chat::CURRENT_USER_INPUT_LABEL.into(),
+                    text: "你好".to_owned(),
+                    speaker: None,
+                },
+            ],
+        }
+    }
+
+    /// ❶+❷：身份段插在状态段之前（slot 60 的位置），handshake 被真名替换。
+    #[test]
+    fn inject_role_identity_puts_the_section_before_the_state_and_names_the_speaker() {
+        let mut rendered = rendered_prompt_fixture();
+        let mut state = CharacterState::default();
+        state.name = Some("吟游诗人".to_owned());
+        state.species = Some("亡魂".to_owned());
+        state.core_identity = Some("在冥界渡口弹琴。".to_owned());
+
+        inject_role_identity(&mut rendered, Some(&state));
+
+        let labels: Vec<&str> = rendered
+            .segments
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect();
+        let core_at = labels
+            .iter()
+            .position(|l| *l == IDENTITY_SEGMENT_LABEL)
+            .expect("身份段在提示里");
+        let state_at = labels
+            .iter()
+            .position(|l| *l == "character.character_state")
+            .expect("状态段在提示里");
+        assert!(core_at < state_at, "身份段排在状态段之前：{labels:?}");
+        assert_eq!(
+            rendered.segments[core_at].text,
+            "你叫吟游诗人。你是亡魂。\n\n在冥界渡口弹琴。"
+        );
+        let handshake = rendered
+            .segments
+            .iter()
+            .find(|s| s.label == "system.handshake_protocol")
+            .expect("handshake 在提示里");
+        assert!(
+            handshake.text.contains("你就是吟游诗人")
+                && !handshake.text.contains("你就是那个人"),
+            "「你就是那个人」被真名替换：{}",
+            handshake.text
+        );
+    }
+
+    /// 状态读不到（角色未绑定）就整个跳过 —— 不编一个身份。
+    #[test]
+    fn inject_role_identity_writes_nothing_when_the_state_is_unreadable() {
+        let mut rendered = rendered_prompt_fixture();
+
+        inject_role_identity(&mut rendered, None);
+
+        let labels: Vec<&str> = rendered
+            .segments
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect();
+        assert!(
+            !labels.contains(&IDENTITY_SEGMENT_LABEL),
+            "读不到状态就不给身份段：{labels:?}"
+        );
+        let handshake = rendered
+            .segments
+            .iter()
+            .find(|s| s.label == "system.handshake_protocol")
+            .expect("handshake 在提示里");
+        assert!(
+            handshake.text.contains("你就是那个人"),
+            "名字缺席时保持原文，不编一个：{}",
+            handshake.text
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // ❹ 当前用户输入带着说话人 —— 前缀形状与历史用户句统一
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn the_current_user_input_carries_the_speaker_that_writes_its_prefix() {
+        let mut rendered = rendered_prompt_fixture();
+        let user = CharacterId::new("user_00000002");
+
+        apply_user_speaker_to_current_input(&mut rendered, &user);
+
+        let input = rendered
+            .segments
+            .iter()
+            .find(|s| s.label == dio_llm::chat::CURRENT_USER_INPUT_LABEL)
+            .expect("当前用户输入在提示里");
+        assert_eq!(
+            input.speaker,
+            Some(TurnSpeaker::User { id: user }),
+            "说话人在场，后端才会渲染 {{id:名字}}： 前缀"
+        );
     }
 
     #[test]

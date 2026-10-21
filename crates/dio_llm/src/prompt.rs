@@ -54,6 +54,16 @@ use crate::writer::MAX_PROPOSALS;
 /// spelling comes from, that a bare name is not enough, and — the one the
 /// measurement forced — that a reference must not be put at the head of a line
 /// as a form of address.
+///
+/// This number is the **write** model's version and nothing else: it is stored
+/// in every memory's provenance (`WriteModelMetadata::prompt_version`), so a
+/// bump here claims "these memories were written under prompt N". The chat
+/// side has no version by design — `ChatModelMetadata` deliberately owns
+/// neither `prompt_version` nor `vocab_version` — so wording changes to
+/// [`reference_others_section`] (2026-10-22: merged into the tools list,
+/// taught the speaker its own `{{id:名字}}`) live in code comments and the
+/// delivery report, **not** here. Bumping this for a chat-side edit would make
+/// stored provenance lie.
 pub const PROMPT_VERSION: u32 = 12;
 
 /// The vocabulary block: one `word —— gloss` line per entry.
@@ -87,13 +97,29 @@ pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
     dio_core::placeholder::reference(id, names.label_for(id))
 }
 
-/// 「指代他人」这一节：聊天的角色模型怎么称呼**别人**。
+/// 「指代他人」这一节：聊天的角色模型怎么称呼**别人**，以及怎么称呼**自己**。
 ///
-/// # 为什么单独一节
+/// # 为什么它现在并进工具清单
 ///
-/// 角色模型（chat LLM）不看记忆提示，它看的是**当前这一轮**。它要想
-/// 提到别人，唯一的合法来源是**感知工具的返回** —— `perceive_nearby` 给
-/// 的 `{{id:名字}}`。这一节说的就是那件事。
+/// 它讲的就是**感知工具给的写法** —— 角色模型能拿到的合法 id 只有
+/// `perceive_nearby` 返回的那些。工具的说明跟工具在一起（Goose 的做法）：
+/// 调用方把它作为 `### 指代他人` 小节拼进 `tools.available`，不再单独成段。
+/// 单独成段时它吊在清单后面、不在 Composer 的槽位表里，还挤占了
+/// `user.current_user_input` 的位置。
+///
+/// # 为什么开头要说「你自己就是 …」
+///
+/// 原文写的是「要提到**在场的另一个人**（不是你、也不是用户）时」—— 它把
+/// 「你自己」排除在这个写法之外，而模型当时**并不知道自己是谁**：看到历史
+/// 台词的 `{{id:名字}}：` 前缀，就以为那是「可以指代的某个人」，于是出现了
+/// 说话人看自己的 OOC（实测：「我抬眼看了看 {{char_00000004:吟游诗人}}」）。
+/// 现在身份段（`character.character_core`）已经把名字与身份给了模型，这一句
+/// 要**正面**说清：那个占位符写法指的是**别人**，`{{当前角色的 id:名字}}`
+/// 指的就是你自己 —— 但你自己用「我」指代，提到自己时不要写这个占位符。
+/// 双大括号 `{{id:名字}}` 是项目规范（所有者 2026-10-22 的更正）。
+///
+/// id 与名字由调用方在运行时传入 —— 当前角色是谁只有会话知道，这里不许
+/// 硬编码任何 id。
 ///
 /// # 为什么必须写明「不要放在行首当前缀」
 ///
@@ -110,21 +136,24 @@ pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
 /// 光给名字，模型就会只写名字 —— 裸名字没有身份，改名不跟着改，重名也
 /// 分不开。落库前系统会兜底转录（见 `dio_app::chat::audit_placeholders`），
 /// 但那是**补救**，不是设计：模型自己写对了才是设计。
-pub fn reference_others_section() -> String {
-    concat!(
-        "【指代他人】\n",
-        "要提到**在场的另一个人**（不是你、也不是用户）时，用感知工具给你的写法：\n",
-        "`{{char_XXXXXXXX:名字}}` —— id 在前，名字在后，原样照抄，别改写、别自己编 id。\n",
-        "这个写法来自 perceive_nearby 的返回；没在那儿出现过的人，你**看不见**，不要提。\n",
-        "⛔ 不要只写名字：只写「药师」会丢掉身份，改名之后也不会跟着改。\n",
-        "⛔ 不要把占位符放在**行首**当前缀（不要写成「{{char_XXXXXXXX:名字}}：」开头）。\n",
-        "   它是句子里指人的那一部分，不是称呼的开头；称呼照常说（「药师，」这种直接叫名字是可以的）。\n",
-        "⛔ **不需要给自己加名字前缀**：谁在说话系统已经标出来了；开头只写动作或话本身。\n",
-        "⛔ 占位符里只能是感知工具给的那个 id 和那个名字，不要换成别的名字、不要只留 id。\n",
-        "⛔ 一次回复里同一个人的占位符写法保持一致。\n",
-        "例：`（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。`"
+pub fn reference_others_section(self_id: &CharacterId, self_name: Option<&str>) -> String {
+    // 与历史台词前缀同源的写法（双大括号、id 在前）——模型认得出
+    // 「这指的就是我」，因为历史里它的每句话都这样开头。
+    let me = dio_core::placeholder::reference(self_id, self_name);
+    format!(
+        "### 指代他人\n\
+         \n\
+         要提到**另一个人**（不是你自己）时，用感知工具给你的写法：\n\
+         `{{{{char_XXXXXXXX:名字}}}}` —— id 在前，名字在后，原样照抄，别改写、别自己编 id。\n\
+         这个写法来自 perceive_nearby 的返回；没在那儿出现过的人，你**看不见**，不要提。\n\
+         **你自己就是 `{me}`**，但你自己用「我」指代 —— 提到自己时不要写这个占位符。\n\
+         ⛔ 不要只写名字：只写「药师」会丢掉身份，改名之后也不会跟着改。\n\
+         ⛔ 不要把占位符放在**行首**当前缀（不要写成「{{{{char_XXXXXXXX:名字}}}}：」开头）。\n\
+         它是句子里指人的那一部分，不是称呼的开头；称呼照常说（「药师，」这种直接叫名字是可以的）。\n\
+         ⛔ 占位符里只能是感知工具给的那个 id 和那个名字，不要换成别的名字、不要只留 id。\n\
+         ⛔ 一次回复里同一个人的占位符写法保持一致。\n\
+         例：`（合上簿子）{{{{char_00000002:药师}}}}抬眼看了你一眼。`"
     )
-    .to_owned()
 }
 
 /// The write model's **judging** prompt, as a template the owner can rewrite.
@@ -631,7 +660,7 @@ mod tests {
     /// 但这几件事少一条，模型就会犯那一条对应的错。
     #[test]
     fn the_reference_section_teaches_the_one_spelling() {
-        let p = reference_others_section();
+        let p = reference_others_section(&character(), Some("苏晚"));
         // 写法本身：id 在前，名字在后。
         assert!(p.contains("{{char_"), "{p}");
         assert!(
@@ -651,7 +680,7 @@ mod tests {
     /// 照抄了历史台词的行首形状。
     #[test]
     fn the_reference_section_forbids_a_reference_at_the_head_of_a_line() {
-        let p = reference_others_section();
+        let p = reference_others_section(&character(), Some("苏晚"));
         assert!(
             p.contains("行首"),
             "the section must forbid a line-leading reference: {p}"
@@ -661,7 +690,7 @@ mod tests {
     /// 「别只写名字」—— 裸名字丢身份。
     #[test]
     fn the_reference_section_forbids_a_bare_name() {
-        let p = reference_others_section();
+        let p = reference_others_section(&character(), Some("苏晚"));
         assert!(
             p.contains("只写名字"),
             "the section must forbid a bare name: {p}"
@@ -671,10 +700,84 @@ mod tests {
     /// 只有一个来源：感知工具。提示里不附角色库映射。
     #[test]
     fn the_reference_section_names_the_perception_tool_as_the_only_source() {
-        let p = reference_others_section();
+        let p = reference_others_section(&character(), Some("苏晚"));
         assert!(
             p.contains("perceive_nearby"),
             "the section must say where the spelling comes from: {p}"
+        );
+    }
+
+    /// 正面告诉模型「你自己就是那个占位符指的人」—— 双大括号、运行时
+    /// 的真实 id 与名字，且不许硬编码。
+    ///
+    /// OOC 的直接解药：模型看到历史台词的 `{{id:名字}}：` 前缀曾以为那是
+    /// 「可以指代的某个人」，于是说话人看自己。这一句把那个 id 钉死为
+    /// **它自己**。
+    #[test]
+    fn the_reference_section_names_the_speaker_as_its_own_placeholder() {
+        let p = reference_others_section(&character(), Some("苏晚"));
+        assert!(
+            p.contains("你自己就是 `{{char_00000002:苏晚}}`"),
+            "the section must say which placeholder is the speaker: {p}"
+        );
+        assert!(
+            p.contains("用「我」指代"),
+            "the section must say how the speaker refers to itself: {p}"
+        );
+        assert!(
+            p.contains("提到自己时不要写这个占位符"),
+            "the section must forbid writing the placeholder for oneself: {p}"
+        );
+    }
+
+    /// 开头把「不是你自己」说清 —— 原文「（不是你、也不是用户）」把说话人
+    /// 排除在这个写法之外，模型不知道自己是谁，那半句就落成了漏洞。
+    #[test]
+    fn the_reference_section_says_the_form_is_for_someone_other_than_the_speaker() {
+        let p = reference_others_section(&character(), Some("苏晚"));
+        assert!(
+            p.contains("（不是你自己）"),
+            "the section must scope the form to someone other than the speaker: {p}"
+        );
+        assert!(
+            !p.contains("（不是你、也不是用户）"),
+            "the old exclusion is what made the speaker a hole in the rule: {p}"
+        );
+    }
+
+    /// 那条含糊的「⛔ 不需要给自己加名字前缀」已删 —— 它是「不要放在行首」
+    /// 的重复，而且措辞会被读成「不要用占位符指自己」。
+    #[test]
+    fn the_reference_section_no_longer_tells_the_speaker_not_to_prefix_itself() {
+        let p = reference_others_section(&character(), Some("苏晚"));
+        assert!(
+            !p.contains("不需要给自己加名字前缀"),
+            "the ambiguous line must stay deleted: {p}"
+        );
+    }
+
+    /// 段名是 `### 指代他人` —— 它并进工具清单当小节，不再是独立的
+    /// 【指代他人】段。
+    #[test]
+    fn the_reference_section_is_a_subsection_heading_for_the_tools_list() {
+        let p = reference_others_section(&character(), Some("苏晚"));
+        assert!(
+            p.starts_with("### 指代他人"),
+            "it rides inside the tools list as a subsection: {p}"
+        );
+    }
+
+    /// 名字缺席时占位符退回未命名状态 —— 不编一个名字。
+    #[test]
+    fn the_reference_section_never_invents_a_name_for_the_speaker() {
+        let p = reference_others_section(&character(), None);
+        assert!(
+            !p.contains("你自己就是 `{{char_00000002:苏晚}}`"),
+            "an absent name must not be replaced by an invented one: {p}"
+        );
+        assert!(
+            p.contains("你自己就是 `{{char_00000002"),
+            "the id still identifies the speaker: {p}"
         );
     }
 
