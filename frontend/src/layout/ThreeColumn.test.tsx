@@ -72,6 +72,9 @@ describe("ThreeColumn", () => {
     installMatchMedia();
     setMatch(RIGHT_RAIL_QUERY, false);
     setMatch(LEFT_RAIL_QUERY, false);
+    // 拖出来的宽度存在 localStorage 里 —— 不清掉，上一个用例拖的宽度会
+    // 漏进下一个用例（它们断言的是默认宽度）。
+    window.localStorage.clear();
   });
 
   afterEach(() => {
@@ -182,8 +185,9 @@ describe("ThreeColumn", () => {
     const { container } = render(<ThreeColumn {...parts()} />);
     const left = container.querySelector("[data-slot='left-panel']") as HTMLElement;
     const right = container.querySelector("[data-slot='right-panel']") as HTMLElement;
-    // 宽度来自设计（v2 的 268 / 288），不是内容。
-    expect(left.style.width).toBe("268px");
+    // 默认宽度来自设计（左栏 300 / 右栏 288），不是内容；两者都落在各自
+    // 的可拖范围内（左 280–360、右 240–420），否则一上手拖就会跳。
+    expect(left.style.width).toBe("300px");
     expect(right.style.width).toBe("288px");
   });
 

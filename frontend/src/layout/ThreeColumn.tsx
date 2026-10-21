@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useMediaQuery } from "./useMediaQuery";
+import { useResizable } from "./useResizable";
 
 /**
  * 三栏容器：左栏（角色）/ 中栏（叙事流）/ 右栏（审批 + LLM 状态）。
@@ -40,7 +41,7 @@ const RIGHT_RAIL_WIDTH = 44;
 /** 左栏收成头像列时的宽度。 */
 const LEFT_RAIL_WIDTH = 56;
 /**
- * 展开时两条栏各多宽（逻辑像素）。
+ * 展开时两条栏的**默认**宽度（逻辑像素）。
  *
  * 数字来自 v2 原型的布局（`form1-mockup-v2.html` 的
  * `grid-template-columns: 268px 1fr 288px`）—— 只借**布局结构**，不借它的
@@ -50,9 +51,82 @@ const LEFT_RAIL_WIDTH = 56;
  * 尺寸。右栏的内容是「需要你处理」这五个字，于是整条栏只有 65px 宽 ——
  * 文字挤成竖条，看着像布局坏了。侧栏的宽度是设计的一部分，不是内容
  * 决定的。
+ *
+ * 左栏从 v2 的 268 提到 300：调研（`cast-panel-design-2026-10.md:191`）
+ * 定的可拖范围是 **280–360**，268 落在范围**外面** —— 默认值必须在可拖
+ * 范围内，否则用户一上手拖动宽度就跳一下。300 是 280–360 的中段。
+ * 右栏的 288 落在自己范围（240–420）内，不动。
  */
-const LEFT_WIDTH = 268;
+const LEFT_WIDTH = 300;
 const RIGHT_WIDTH = 288;
+
+/**
+ * 可拖范围。
+ *
+ * - **左栏 280–360**：调研给的数（角色列表里一行要放得下「名字 + 状态」，
+ *   窄于 280 名字就被截；宽于 360 中栏正文开始不够放）。
+ * - **右栏 240–420**：调研没给右栏的数，这里自己定：
+ *   下限 240 —— 右栏里最小的可读单元是一张审批卡片（标题 + 两个按钮），
+ *   240 是它不换行的宽度；上限 420 —— 再宽，「需要你处理」那块就开始把
+ *   中栏正文挤到 680px 以下（中栏正文最宽 680，窗口最小 1024，左栏
+ *   最宽 360：1024 - 360 - 680 = -16，本来就得挤，右栏再抢就真读不了
+ *   了；420 时 1280 的窗口刚好放得下三条栏）。
+ */
+const LEFT_MIN_WIDTH = 280;
+const LEFT_MAX_WIDTH = 360;
+const RIGHT_MIN_WIDTH = 240;
+const RIGHT_MAX_WIDTH = 420;
+
+/**
+ * 拖出来的宽度存在哪：`localStorage` 的键名（`useResizable` 用）。
+ *
+ * 前缀 `diorama.layout.` 是为了别跟别的应用 / 别的页面撞键名。
+ */
+const LEFT_WIDTH_STORAGE_KEY = "diorama.layout.leftWidth";
+const RIGHT_WIDTH_STORAGE_KEY = "diorama.layout.rightWidth";
+
+/**
+ * 拖动把手。4px 宽，贴在面板**边缘**上（`absolute` + `inset-y-0`，
+ * 盖住整条边），光标 `col-resize`。
+ *
+ * `relative` 的参照物是面板自己：把手跟着面板走，窗口缩放、面板折叠
+ * 都不用重算坐标。
+ *
+ * 为什么只有 4px：它是**边缘的手感**，不是一条栏。宽了会跟面板里的
+ * 内容抢点击（左栏底部那个「收起」按钮就在边上）。
+ *
+ * `role="separator"` + `aria-label`：屏幕阅读器要读得出这是个可以调
+ * 宽度的东西（键盘可操作本轮不做，裁决没要求）。
+ */
+function ResizeHandle({
+  panel,
+  edge,
+  label,
+  onPointerDown,
+}: {
+  /** 哪条栏的把手（只用来命名 `data-slot`，测试按它找）。 */
+  panel: "left" | "right";
+  /**
+   * 把手贴在面板的哪条边上 —— 左栏的把手在**右**边（跟中栏相邻，
+   * 拖的是它与中栏之间的那条缝），右栏的在**左**边。
+   */
+  edge: "left" | "right";
+  label: string;
+  onPointerDown: (e: React.PointerEvent<HTMLElement>) => void;
+}) {
+  return (
+    <div
+      data-slot={`${panel}-resize-handle`}
+      role="separator"
+      aria-label={label}
+      aria-orientation="vertical"
+      className={`absolute inset-y-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-border/70 ${
+        edge === "left" ? "left-0" : "right-0"
+      }`}
+      onPointerDown={onPointerDown}
+    />
+  );
+}
 
 /** 窗口窄于这个宽度：右栏收成窄条。 */
 const RIGHT_RAIL_BREAKPOINT = 1280;
@@ -118,6 +192,26 @@ export function ThreeColumn({
   const rightVisible = !(collapsedRight || narrow);
   const leftVisible = !(collapsedLeft || veryNarrow);
 
+  // 可拖宽：`enabled` 跟「看得见吗」是同一件事 —— 折叠态（窄条）宽度固定
+  // 没得拖，窄屏降级也不读用户拖出来的宽度（跟降级不给「展开」按钮同一条
+  // 规矩）。宽度持久化在 localStorage（键名见上面的常量注释）。
+  const leftResizable = useResizable({
+    min: LEFT_MIN_WIDTH,
+    max: LEFT_MAX_WIDTH,
+    initial: LEFT_WIDTH,
+    storageKey: LEFT_WIDTH_STORAGE_KEY,
+    edge: "right",
+    enabled: leftVisible,
+  });
+  const rightResizable = useResizable({
+    min: RIGHT_MIN_WIDTH,
+    max: RIGHT_MAX_WIDTH,
+    initial: RIGHT_WIDTH,
+    storageKey: RIGHT_WIDTH_STORAGE_KEY,
+    edge: "left",
+    enabled: rightVisible,
+  });
+
   useEffect(() => {
     onVisibilityChange?.({ leftVisible, rightVisible });
   }, [leftVisible, rightVisible, onVisibilityChange]);
@@ -128,8 +222,9 @@ export function ThreeColumn({
       {leftVisible ? (
         <aside
           data-slot="left-panel"
-          className="flex shrink-0 flex-col overflow-hidden border-r bg-muted/30"
-          style={{ width: LEFT_WIDTH }}
+          ref={leftResizable.panelRef}
+          className="relative flex shrink-0 flex-col overflow-hidden border-r bg-muted/30"
+          style={{ width: leftResizable.width }}
         >
           <div className="min-h-0 flex-1 overflow-hidden">{left}</div>
           {/*
@@ -151,6 +246,13 @@ export function ThreeColumn({
               <PanelLeftClose className="size-3.5" />
             </Button>
           </div>
+          {/* 拖动把手：盖在面板右边缘上（`w-1` = 4px），在滚动区外面 */}
+          <ResizeHandle
+            panel="left"
+            edge="right"
+            label="调整左栏宽度"
+            onPointerDown={leftResizable.handleProps.onPointerDown}
+          />
         </aside>
       ) : (
         <aside
@@ -199,8 +301,9 @@ export function ThreeColumn({
       {rightVisible ? (
         <aside
           data-slot="right-panel"
-          className="flex shrink-0 flex-col overflow-hidden border-l bg-muted/30"
-          style={{ width: RIGHT_WIDTH }}
+          ref={rightResizable.panelRef}
+          className="relative flex shrink-0 flex-col overflow-hidden border-l bg-muted/30"
+          style={{ width: rightResizable.width }}
         >
           <div className="min-h-0 flex-1 overflow-hidden">{right}</div>
           {/* 与左栏同一套做法：固定高度、在滚动区外面，所以不会被裁。 */}
@@ -218,6 +321,13 @@ export function ThreeColumn({
               <PanelRightClose className="size-3.5" />
             </Button>
           </div>
+          {/* 拖动把手：盖在面板左边缘上（`w-1` = 4px），在滚动区外面 */}
+          <ResizeHandle
+            panel="right"
+            edge="left"
+            label="调整右栏宽度"
+            onPointerDown={rightResizable.handleProps.onPointerDown}
+          />
         </aside>
       ) : (
         <aside
