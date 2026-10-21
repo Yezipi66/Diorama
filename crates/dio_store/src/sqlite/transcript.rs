@@ -365,7 +365,26 @@ impl SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(bk)?;
+        let id = Self::replace_turn_in_place_in_tx(&tx, &self.prefix, &turn, replaces)?;
+        tx.commit().map_err(bk)?;
+        Ok(id)
+    }
 
+    /// The body of [`Self::replace_turn_in_place`], for a caller that already
+    /// holds the transaction.
+    ///
+    /// It exists so that a caller which needs **more than one** change to be
+    /// atomic — [`Self::redo_round_atomically`] — can put them in the same
+    /// transaction without the two implementations drifting apart. One
+    /// implementation, two callers: the position handover (park the old row,
+    /// write the replacement at the vacated position, point the old row at
+    /// the new one) is the same fact every time.
+    fn replace_turn_in_place_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        prefix: &str,
+        turn: &NewTurn,
+        replaces: &TurnId,
+    ) -> TranscriptResult<TurnId> {
         let (old_seq, old_superseded_by): (i64, String) = tx
             .query_row(
                 "SELECT seq, superseded_by FROM turns WHERE id = ?1",
@@ -386,7 +405,7 @@ impl SqliteCharacterMemoryRepository {
         }
 
         // 1. Park the old row on a fresh counter value — history, not a position.
-        let (_, parked) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        let (_, parked) = ids::next_turn(tx, prefix).map_err(bk)?;
         tx.execute(
             "UPDATE turns SET seq = ?2 WHERE id = ?1",
             params![replaces.as_str(), parked],
@@ -394,8 +413,8 @@ impl SqliteCharacterMemoryRepository {
         .map_err(bk)?;
 
         // 2. The replacement takes the vacated position, with a fresh id.
-        let (id, _) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
-        Self::insert_turn(&tx, &turn, &id, old_seq)?;
+        let (id, _) = ids::next_turn(tx, prefix).map_err(bk)?;
+        Self::insert_turn(tx, turn, &id, old_seq)?;
 
         // 3. The old row points at the new one.
         tx.execute(
@@ -404,8 +423,90 @@ impl SqliteCharacterMemoryRepository {
         )
         .map_err(bk)?;
 
-        tx.commit().map_err(bk)?;
         Ok(id)
+    }
+
+    /// ⭐ Redo a whole round, in **one** transaction.
+    ///
+    /// A redo is three facts about the conversation, and they are one fact:
+    ///
+    /// 1. the round's replies are withdrawn (`superseded_by` = `reply_marker`);
+    /// 2. the user's line is rewritten **where it stands**;
+    /// 3. the rewritten line is the line nobody has answered (the
+    ///    `unanswered_user_turns` marker names it).
+    ///
+    /// Written separately, a failure between them leaves a state no reader
+    /// could make sense of — most of all the one the old code's comment
+    /// warned about: the answers are gone and the question was never
+    /// rewritten, so the round is a question with no answer and no new
+    /// question either.
+    ///
+    /// # Why the withdrawal is written first
+    ///
+    /// The withdrawal is the step that *can* be undone by the rollback, and
+    /// the replacement is the step that *can* fail (a line that has already
+    /// been rewritten cannot be rewritten again). Writing the withdrawal
+    /// first means the failing case is a case where something has already
+    /// been written and the transaction has to take it back — which is the
+    /// only way to know that it does.
+    ///
+    /// # The queue is not here
+    ///
+    /// The background job queue is a **different database**, so it cannot
+    /// share this transaction. The caller tells the queue afterwards, and a
+    /// failure there does not undo the rewrite: the conversation has
+    /// changed, and what is stranded is the queued work that rested on the
+    /// old text.
+    pub fn redo_round_atomically(
+        &mut self,
+        replacement: NewTurn,
+        replaces: &TurnId,
+        reply_ids: &[TurnId],
+        reply_marker: &str,
+    ) -> TranscriptResult<TurnId> {
+        let mut conn = self.conn().map_err(bk)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+
+        //  1. Withdraw the round's replies.
+        //
+        //  The same two statements [`TranscriptStore::supersede_turn`] writes,
+        //  for the same reason: a turn marked as replaced while still being
+        //  the unanswered one would leave `/edit` able to supersede it
+        //  again, and the window would then drop two lines for one edit.
+        for reply in reply_ids {
+            tx.execute(
+                "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
+                params![reply.as_str(), reply_marker],
+            )
+            .map_err(bk)?;
+            tx.execute(
+                "DELETE FROM unanswered_user_turns WHERE turn_id = ?1",
+                params![reply.as_str()],
+            )
+            .map_err(bk)?;
+        }
+
+        //  2. Rewrite the user's line where it stands.
+        let new_id = Self::replace_turn_in_place_in_tx(&tx, &self.prefix, &replacement, replaces)?;
+
+        //  3. The rewritten line is the line nobody has answered.
+        //
+        //  The round's replies were just withdrawn, so nobody has answered
+        //  it — and the marker has to say so, or a second `/retry` would
+        //  not find this round. Written here rather than after the
+        //  transaction because it is part of the same fact: a marker naming
+        //  a line the conversation does not have is worse than no marker.
+        tx.execute(
+            "INSERT INTO unanswered_user_turns (session, turn_id) VALUES (?1, ?2)
+             ON CONFLICT(session) DO UPDATE SET turn_id = excluded.turn_id",
+            params![replacement.session.as_str(), new_id.as_str()],
+        )
+        .map_err(bk)?;
+
+        tx.commit().map_err(bk)?;
+        Ok(new_id)
     }
 
     /// 在同一事务内更新 `sessions` 的某一墙钟时间戳列。

@@ -2290,6 +2290,19 @@ where
         // does. A manual turn that reaches the store but not the counters reads
         // perfectly and times nothing — that character would never form a
         // reading, and nothing would throw.
+
+        //  The round a `/retry` or `/edit` redid, and the text it now holds.
+        //
+        //  Both commands end in the **same** place: the round is rewritten and
+        //  then spoken again, right away — the characters answer the
+        //  rewritten line without the user having to say anything else.
+        //
+        //  The rewritten line is already on disk (that is what the atomic
+        //  redo wrote), so the turn that follows does not write it again; it
+        //  only drives the round. `None` means "an ordinary turn": the user's
+        //  line is written and answered as usual.
+        let mut redone: Option<(String, TurnId)> = None;
+
         //  /edit <text> — rewrite the last round.
         //
         //  A **round** is the user's line plus every character reply the
@@ -2310,26 +2323,40 @@ where
             let rest = said.strip_prefix("/edit").unwrap_or_default().trim();
             if rest.is_empty() {
                 writeln!(out, "用法: /edit <改写后的内容>").map_err(io_failed)?;
-                writeln!(out, "改写的是最近一轮：你那句话，加上这一轮角色的回答。").map_err(io_failed)?;
+                writeln!(out, "改写的是最近一轮：你那句话，加上这一轮角色的回答。")
+                    .map_err(io_failed)?;
                 continue;
             }
-            let Some(round) = latest_round(&repo, &resolved.session)
+            let round = match latest_round(&repo, &resolved.session)
                 .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
-            else {
-                writeln!(out, "没有可改写的一轮 —— 还没有说过话。").map_err(io_failed)?;
-                continue;
+            {
+                RoundLookup::Found(round) => round,
+                RoundLookup::Empty => {
+                    writeln!(out, "没有可改写的一轮 —— 还没有说过话。").map_err(io_failed)?;
+                    continue;
+                }
+                RoundLookup::Refused(why) => {
+                    writeln!(out, "{why}").map_err(io_failed)?;
+                    continue;
+                }
             };
             match redo_round(&mut repo, &resolved.session, &round, rest) {
                 Ok(outcome) => {
                     recorded += 1;
                     writeln!(out, "已改写这一轮。").map_err(io_failed)?;
-                    report_invalidation(out, &outcome)?;
+                    report_invalidation(out, &outcome.invalidation)?;
+                    report_stranded(out, &outcome.stranded)?;
+                    //  The rewritten line is this turn's input. No `continue`:
+                    //  the round is spoken again below, because a rewrite the
+                    //  user has to ask a second time to be answered is a
+                    //  rewrite that did not do its job.
+                    redone = Some((rest.to_owned(), TurnId::new(outcome.user_turn_id)));
                 }
                 Err(e) => {
                     writeln!(out, "改写失败：{e}").map_err(io_failed)?;
+                    continue;
                 }
             }
-            continue;
         }
 
         //  /retry — say the last round again.
@@ -2348,11 +2375,18 @@ where
                 writeln!(out, "要改内容请用：/edit <新内容>").map_err(io_failed)?;
                 continue;
             }
-            let Some(round) = latest_round(&repo, &resolved.session)
+            let round = match latest_round(&repo, &resolved.session)
                 .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
-            else {
-                writeln!(out, "没有可重发的一轮 —— 还没有说过话。").map_err(io_failed)?;
-                continue;
+            {
+                RoundLookup::Found(round) => round,
+                RoundLookup::Empty => {
+                    writeln!(out, "没有可重发的一轮 —— 还没有说过话。").map_err(io_failed)?;
+                    continue;
+                }
+                RoundLookup::Refused(why) => {
+                    writeln!(out, "{why}").map_err(io_failed)?;
+                    continue;
+                }
             };
             //  The text as it reads now: the user's line, unchanged. Read
             //  before the round is rewritten, because afterwards the id names
@@ -2369,13 +2403,16 @@ where
                 Ok(outcome) => {
                     recorded += 1;
                     writeln!(out, "已重发这一轮。").map_err(io_failed)?;
-                    report_invalidation(out, &outcome)?;
+                    report_invalidation(out, &outcome.invalidation)?;
+                    report_stranded(out, &outcome.stranded)?;
+                    //  Same as `/edit`: the round is spoken again right away.
+                    redone = Some((body, TurnId::new(outcome.user_turn_id)));
                 }
                 Err(e) => {
                     writeln!(out, "重发失败：{e}").map_err(io_failed)?;
+                    continue;
                 }
             }
-            continue;
         }
 
         //  /lore <character-id> [@file | text] — put one character back on
@@ -2550,6 +2587,17 @@ where
             writeln!(out, "（由你代演）[{}] {}", card.core.name, line).map_err(io_failed)?;
             continue;
         }
+
+        //  The text this turn is about.
+        //
+        //  A redo already rewrote the user's line on disk, and the round is
+        //  spoken again with what that line now says — not with the command
+        //  that rewrote it. Without this the characters would answer
+        //  "/retry".
+        let said = match &redone {
+            Some((text, _)) => text.as_str(),
+            None => said,
+        };
 
         if said.is_empty() {
             continue;
@@ -2733,46 +2781,74 @@ where
 
         // BUGFIX-StateLLM: commit after the inner loop ends
 
-        let mut user_turn = Some(
-            NewTurn::new(
-                resolved.session.clone(),
-                args.user.clone(),
-                SourceType::UserMessage,
-                said,
-            )
-            .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?,
-        );
+        //  The user's line, written **unless** a redo already wrote it.
+        //
+        //  A redo rewrote the line in place, on disk, in its own transaction:
+        //  the row is there and it carries the new words. Writing it a second
+        //  time here would append a *second* user line — the round would have
+        //  two questions in it, and the one the model answers would be the
+        //  wrong one.
+        //
+        //  So the redo path skips the write and reuses the row's id, and the
+        //  marker is already on it (the redo wrote that too, in the same
+        //  transaction). The marker is what makes the second `/retry` find
+        //  this round instead of walking back to the one before it.
+        match &redone {
+            Some((_, turn_id)) => {
+                //  The line is on disk already; make sure the marker still
+                //  names it, in case something cleared it in between.
+                //
+                //  The row that carries the words the model is about to answer
+                //  is the one the redo wrote — the old row is history, and it
+                //  is not what this turn is about.
+                crate::unanswered::mark(&mut repo, &resolved.session, turn_id).map_err(|e| {
+                    AppError::Memory(format!("cannot mark the line unanswered: {e}"))
+                })?;
+            }
+            None => {
+                let mut user_turn = Some(
+                    NewTurn::new(
+                        resolved.session.clone(),
+                        args.user.clone(),
+                        SourceType::UserMessage,
+                        said,
+                    )
+                    .map_err(|e| AppError::Turn(format!("cannot record what you said: {e}")))?,
+                );
 
-        //  The user's line is written here, before the model is called, not
-        // after it answers.
-        //
-        // It used to be written after, so a turn the model answered with
-        // nothing — HTTP 200, no text, which a refusal or an empty completion
-        // both look like — dropped the line as well. The Goose cross-process run
-        // lost two of seventy-five rounds exactly that way: the input was in the
-        // dump, so the product had it, and no UserMessage row existed, so it was
-        // gone before the store.
-        //
-        // Writing first does not charge a round. Rounds are counted below, from
-        // the characters who actually produced output; a stored line with no
-        // answer beside it is a fact about what was said, not an exchange.
-        //
-        //  `recorded` counts rows, not exchanges — it is what the user is
-        // told on exit ("2 turns recorded"), so it moves with the write. Whether
-        // the turn *counts* as a round is decided elsewhere, from the characters
-        // who produced output; conflating the two would report a failed round as
-        // a successful one.
-        let said_turn_id = repo
-            .append_turn(user_turn.take().expect("just built"))
-            .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
-        recorded += 1;
-        //  Named as the unanswered line until a character answers. `/retry`
-        // and `/edit` act on this, which is why it is recorded here rather than
-        // derived: the user looking at a failed turn is looking at *this* one,
-        // and a rule that guessed which line they meant would guess wrong the
-        // moment they said something else.
-        crate::unanswered::mark(&mut repo, &resolved.session, &said_turn_id)
-            .map_err(|e| AppError::Memory(format!("cannot mark the line unanswered: {e}")))?;
+                //  The user's line is written here, before the model is called, not
+                //  after it answers.
+                //
+                // It used to be written after, so a turn the model answered with
+                // nothing — HTTP 200, no text, which a refusal or an empty completion
+                // both look like — dropped the line as well. The Goose cross-process run
+                // lost two of seventy-five rounds exactly that way: the input was in the
+                // dump, so the product had it, and no UserMessage row existed, so it was
+                // gone before the store.
+                //
+                // Writing first does not charge a round. Rounds are counted below, from
+                // the characters who actually produced output; a stored line with no
+                // answer beside it is a fact about what was said, not an exchange.
+                //
+                //  `recorded` counts rows, not exchanges — it is what the user is
+                //  told on exit ("2 turns recorded"), so it moves with the write. Whether
+                //  the turn *counts* as a round is decided elsewhere, from the characters
+                //  who produced output; conflating the two would report a failed round as
+                //  a successful one.
+                let turn_id = repo
+                    .append_turn(user_turn.take().expect("just built"))
+                    .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+                recorded += 1;
+                //  Named as the unanswered line until a character answers. `/retry`
+                //  and `/edit` act on this, which is why it is recorded here rather than
+                //  derived: the user looking at a failed turn is looking at *this* one,
+                //  and a rule that guessed which line they meant would guess wrong the
+                //  moment they said something else.
+                crate::unanswered::mark(&mut repo, &resolved.session, &turn_id).map_err(|e| {
+                    AppError::Memory(format!("cannot mark the line unanswered: {e}"))
+                })?;
+            }
+        }
 
         //  Mentions that name nobody on stage are dropped here, so an
         // unresolvable `@` cannot force a bypass that leads nowhere.
@@ -5342,92 +5418,257 @@ impl Round {
     }
 }
 
+/// What `/retry` and `/edit` found.
+///
+/// Three answers, not two: the third one is a **refusal**, and a refusal is
+/// a different kind of thing from "there is nothing to redo".
+///
+/// # Why the refusal exists
+///
+/// A redo always targets the **newest** user line. If the newest line has
+/// not been answered yet and the marker does not name it, then the newest
+/// line *is* the round — and there is nothing wrong with it. The refusal
+/// exists for the case where the newest line was answered but the marker
+/// has been cleared (which is what happens when the answer came in) — see
+/// [`latest_round`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoundLookup {
+    /// The round the commands act on.
+    Found(Round),
+    /// There is no round at all: the user has not spoken yet.
+    Empty,
+    /// There is a round, but it may not be redone — and the text says why.
+    Refused(String),
+}
+
 /// The round `/retry` and `/edit` act on: the most recent one.
 ///
 /// # Which round this is
 ///
-/// Two cases, and the order matters:
+/// **The newest user line, always.** A redo is about the line the user is
+/// looking at, and the user is looking at the last thing they said. There is
+/// no "walk back to an earlier round" case: a rewrite that lands *behind*
+/// the conversation leaves the newer line in front of it, and the story
+/// reads backwards.
 ///
-/// **A — the last user line nobody answered.** The user spoke, the model
-/// failed, nothing came back. There is no round yet in the grouping sense —
-/// no reply ever landed — so the round is that user line and nothing else.
-/// The `unanswered_user_turns` marker names it, and it is consulted
-/// **first** because it is the only record that says "the user is looking at
-/// this line because nothing answered".
+/// That makes the answer one of three:
 ///
-/// **B — the last round that was answered.** The user spoke and got replies,
-/// and is unhappy with them. The round is the last group with at least one
-/// reply: the user's line plus every reply the director drove out of it.
+/// - **The newest user line was answered** and the user is unhappy with the
+///   answer. The round is that line plus every reply the director drove
+///   out of it.
+/// - **The newest user line was not answered.** The `unanswered_user_turns`
+///   marker names it, and it is consulted **first** because it is the only
+///   record that says "the user is looking at this line because nothing
+///   answered".
+/// - **The newest user line was not answered and the marker does not name
+///   it.** Then the marker is gone (it is cleared the moment a character
+///   answers), and the line really has no answer. Refusing is the honest
+///   answer here — see below.
 ///
-/// # Why B is "the last group with a reply" and not "the last group"
+/// # Why the third case refuses instead of reaching back
 ///
-/// A group can have no replies: the user spoke and the round was cut short.
-/// That case is A, and it is found through the marker. A group with no
-/// replies that is *not* the marked one is a cold start, and it is not
-/// something to redo.
+/// The old rule was "the last group **with replies**", which meant the
+/// search walked *backwards* past a group that had no reply in it. That is
+/// wrong the moment the newest line has no answer and the marker is not on
+/// it — the director selected nobody, or everybody on stage was unconscious,
+/// so the marker was never cleared and the newest line was never answered.
+/// The old rule then found an **earlier** round and rewrote it, while the
+/// newer line stayed where it was: the story's order was broken, and
+/// nothing said so.
 ///
-/// # Why not "the last group, period"
-///
-/// Because a group that was redone still exists in the grouping, and the
-/// redone round is the one after it. Reading "the last group" would find the
-/// redone round — correct — but it would also find a *cold-start* group, and
-/// a cold-start group has no user line to rewrite. The reply count is what
-/// distinguishes "a round the user participated in" from "the opening".
+/// So the search looks at the last group that has a user line, whether or
+/// not it was answered. If that group is not the marked one and has no
+/// replies, the redo is refused with the reason — the newest line has to
+/// be answered before it can be redone.
 pub fn latest_round(
     repo: &SqliteCharacterMemoryRepository,
     session: &SessionId,
-) -> Result<Option<Round>, String> {
+) -> Result<RoundLookup, String> {
     let groups = repo
         .turn_groups(session, 200)
         .map_err(|e| format!("cannot read the conversation's rounds: {e}"))?;
 
-    //  A first: the line nobody answered.
+    //  The newest group that has a user line — answered or not.
     //
-    //  It wins over B because it is *later* in the story. The user spoke
-    //  after the last answered round, nobody replied, and that is the line
-    //  they are looking at now — even if the round before it was complete.
-    if let Some(pending) = crate::unanswered::current(repo, session) {
-        //  Read it back: the marker may name a row that has since been
-        //  replaced. `unanswered::current` already drops those, so this read
-        //  only confirms the row is a user line.
-        if let Ok(record) = repo.turn(&pending) {
-            if record.kind == SourceType::UserMessage {
-                //  The round this line opens, if the grouping knows it. The
-                //  marker normally names a line with **no** replies — that is
-                //  what "nobody answered" means — but the grouping is asked
-                //  anyway, so a round that was cut short after some answers
-                //  still has them withdrawn with it.
-                if let Some(group) = groups
-                    .iter()
-                    .find(|group| group.user_turn_id.as_deref() == Some(pending.as_str()))
-                {
-                    return Ok(Some(Round {
-                        user_turn_id: group.user_turn_id.clone(),
-                        reply_turn_ids: group.turn_ids.clone(),
-                    }));
-                }
-                //  No group: the line opens no round of its own. It is the
-                //  round by itself — the user spoke and nothing came back.
-                return Ok(Some(Round {
-                    user_turn_id: Some(pending.as_str().to_string()),
-                    reply_turn_ids: Vec::new(),
-                }));
-            }
+    //  Not "the last group with a reply": that walked backwards past a
+    //  group whose line nobody answered, and rewrote the wrong round.
+    let newest = groups
+        .iter()
+        .rev()
+        .find(|group| group.user_turn_id.is_some());
+
+    //  The marked line: the one nobody answered.
+    //
+    //  Read it back: the marker may name a row that has since been
+    //  replaced. `unanswered::current` already drops those, so this read
+    //  only confirms the row is a user line.
+    let marked = crate::unanswered::current(repo, session).and_then(|pending| {
+        let record = repo.turn(&pending).ok()?;
+        (record.kind == SourceType::UserMessage).then_some(pending)
+    });
+
+    //  A: the newest line, and nobody answered it.
+    //
+    //  The marker names it, which is the only record that says "the user
+    //  is looking at this line because nothing came back". The round is
+    //  that line and whatever replies the director drove out of it — a
+    //  round that was cut short after some answers still has them
+    //  withdrawn with it.
+    if let (Some(group), Some(pending)) = (newest, &marked) {
+        if group.user_turn_id.as_deref() == Some(pending.as_str()) {
+            return Ok(RoundLookup::Found(Round {
+                user_turn_id: group.user_turn_id.clone(),
+                reply_turn_ids: group.turn_ids.clone(),
+            }));
         }
     }
 
-    //  B: the last round that was answered.
-    let last = groups
-        .iter()
-        .rev()
-        .find(|group| group.reply_count > 0 && group.user_turn_id.is_some());
-    let Some(group) = last else {
-        return Ok(None);
+    //  A': the marked line opens no round of its own — it is the round by
+    //  itself. The user spoke and nothing came back.
+    //
+    //  Only when there is **no** newer round: a redo targets the newest
+    //  line, and a marked line that is older than the story's last round
+    //  does not get to pull the redo backwards.
+    if let (None, Some(pending)) = (newest, &marked) {
+        return Ok(RoundLookup::Found(Round {
+            user_turn_id: Some(pending.as_str().to_string()),
+            reply_turn_ids: Vec::new(),
+        }));
+    }
+
+    //  B: the newest round the user took part in.
+    //
+    //  It has to be the newest one, not "the newest one that was
+    //  answered" — see the note on this function.
+    let Some(group) = newest else {
+        return Ok(RoundLookup::Empty);
     };
-    Ok(Some(Round {
+
+    //  The newest line has no answer, and the marker does not name it.
+    //
+    //  The marker is cleared the moment a character answers, so a missing
+    //  marker means either "it was answered" or "nobody was ever picked".
+    //  When the group has no reply in it, the second is what happened: the
+    //  director chose nobody, or everybody on stage was unconscious.
+    //
+    //  There is nothing to redo in that case — the line has no answer to
+    //  take back, and the round before it is not the round the user is
+    //  looking at. Rewriting it would put the rewritten text *behind* the
+    //  newer line, and the story would read backwards. So: refuse, and
+    //  say why.
+    if group.reply_count == 0 {
+        return Ok(RoundLookup::Refused(
+            "最新一句话还没有被回答，没有回答可以撤回；改写更早的一轮会把顺序弄乱，\
+             所以没有改写任何东西。"
+                .to_owned(),
+        ));
+    }
+
+    Ok(RoundLookup::Found(Round {
         user_turn_id: group.user_turn_id.clone(),
         reply_turn_ids: group.turn_ids.clone(),
     }))
+}
+
+/// What a redo did, and what happened to the queued work that rested on it.
+///
+/// Two things, because they can fail independently: the conversation is
+/// rewritten in one database, and the queued work is invalidated in
+/// another. A failure in the second does **not** undo the first — the
+/// conversation really was rewritten — so the outcome has to be able to say
+/// "the rewrite landed, and N jobs could not be invalidated".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RedoOutcome {
+    /// The id of the rewritten user line — the **new** row, not the one it
+    /// replaced.
+    pub user_turn_id: String,
+    /// What the queue did about the work that rested on the round.
+    pub invalidation: InvalidationOutcome,
+    /// What the queue could not do.
+    ///
+    /// `None` means the queue was told and had nothing to say.
+    /// `Some(failure)` means the conversation was rewritten and the queued
+    /// work that rested on it is stranded. It is **not** a failure of the
+    /// rewrite — the conversation really was rewritten.
+    pub stranded: Option<QueueFailure>,
+}
+
+/// How many queued jobs are still resting on text that no longer exists.
+///
+/// A count, and the count can be **unknown**: the queue is a separate
+/// database, and if it cannot be opened at all then nobody knows how many
+/// jobs it holds. An unknown count is not zero — saying "0" would claim a
+/// thing nobody checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrandedJobs {
+    /// Exactly this many jobs could not be invalidated.
+    Count(usize),
+    /// The queue could not be read, so the number is unknown.
+    Unknown,
+}
+
+/// What the queue could not do.
+///
+/// # Why this is not an error of the rewrite
+///
+/// The rewrite happens in the conversation's database; the queue is
+/// **another** file. So the queue cannot be part of the rewrite's
+/// transaction, and a queue failure happens *after* the conversation has
+/// already been rewritten.
+///
+/// Reporting that as a failed rewrite would be a lie about the
+/// conversation: the user's line **is** rewritten, and the round **is**
+/// about to be spoken again. What is broken is the background work that
+/// rested on the old text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueFailure {
+    /// The jobs that read the round could not be invalidated at all — they
+    /// are still queued against text that no longer exists.
+    NotInvalidated {
+        /// How many of them there are.
+        count: StrandedJobs,
+        /// Why it failed.
+        why: String,
+    },
+    /// The jobs were invalidated, but their replacements could not be
+    /// queued — so the work is not lost, but it is not re-queued either.
+    NotRequeued {
+        /// How many replacements are missing.
+        count: usize,
+        /// Why it failed.
+        why: String,
+    },
+}
+
+impl std::fmt::Display for QueueFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInvalidated { count, why } => {
+                write!(f, "cannot invalidate the jobs that read this turn ({why})")?;
+                match count {
+                    StrandedJobs::Count(n) => write!(f, ": {n} jobs"),
+                    StrandedJobs::Unknown => write!(f, ": an unknown number of jobs"),
+                }
+            }
+            Self::NotRequeued { count, why } => {
+                write!(f, "cannot re-queue the invalidated job ({why})")?;
+                write!(f, ": {count} jobs")
+            }
+        }
+    }
+}
+
+impl From<QueueFailure> for String {
+    /// The queue failure as a plain message.
+    ///
+    /// The three single-turn commands (`/edit` on a line, `/regenerate`,
+    /// `/delete`) have no conversation to protect: their write has already
+    /// landed by the time the queue is told, so they can only report the
+    /// failure as text. The redo path keeps the structure and says both
+    /// halves.
+    fn from(failure: QueueFailure) -> Self {
+        failure.to_string()
+    }
 }
 
 /// Redo a whole round: withdraw the round's replies, and put the user's line
@@ -5448,6 +5689,17 @@ pub fn latest_round(
 ///    on a premise that no longer exists, so it is superseded and re-queued
 ///    against the new version.
 ///
+/// # Why the first two steps are one transaction
+///
+/// Steps 1 and 2 used to be two separate writes, with a check in between to
+/// make sure step 2 would not fail. **The check cannot prevent a failure
+/// halfway through**: if the replacement failed after the withdrawal, the
+/// round lost its answers and kept its old question — a state no reader
+/// could make sense of. So the two steps now happen in **one** `IMMEDIATE`
+/// transaction on the store (see
+/// [`SqliteCharacterMemoryRepository::redo_round_atomically`]): either both
+/// land or neither does.
+///
 /// # What it deliberately does not do
 ///
 /// It does not withdraw the world's state, and it does not un-write a memory.
@@ -5461,7 +5713,7 @@ pub fn redo_round(
     session: &SessionId,
     round: &Round,
     new_user_text: &str,
-) -> Result<InvalidationOutcome, String> {
+) -> Result<RedoOutcome, String> {
     let Some(user_turn_id) = round.user_turn_id.as_ref() else {
         return Err("this round has no line of yours to rewrite".to_owned());
     };
@@ -5474,26 +5726,23 @@ pub fn redo_round(
 
     //  The line must still be the current version of itself.
     //
-    //  Checked **before** anything is withdrawn, because the withdrawal is
-    //  not undoable: if the rewrite then failed, the round would have lost
-    //  its answers without the question being rewritten — a state no reader
-    //  could make sense of.
+    //  Checked **before** anything is written, because the check is about
+    //  what the user asked for, not about protecting the writes: the
+    //  withdrawal and the rewrite now share one transaction, so a write
+    //  that fails takes both back. What this check refuses is a redo of a
+    //  line that is already history — there is no round left to redo.
     if !old_user.superseded_by.is_empty() {
         return Err("this line has already been rewritten — nothing to redo".to_owned());
     }
 
-    //  1. Withdraw the round's replies.
+    //  1 + 2, in one transaction on the store: withdraw the round's replies,
+    //  rewrite the user's line where it stands, and mark the rewritten line
+    //  as the line nobody has answered.
     //
-    //  Before the user's line is rewritten, because the queue is invalidated
-    //  once, below, with the full list of ids that no longer exist. Doing it
-    //  in this order also means the marker is on the rows before anything
-    //  reads them.
-    for reply_id in &round.reply_turn_ids {
-        repo.supersede_turn(&TurnId::new(reply_id), &TurnId::new(RETRACTED_MARKER))
-            .map_err(|e| format!("cannot withdraw the round's reply: {e}"))?;
-    }
-
-    //  2. Rewrite the user's line where it stands.
+    //  The marker's job: the round's replies were just withdrawn, so nobody
+    //  has answered the rewritten line — and without the marker a second
+    //  `/retry` would not find this round. The marker names the **new** row;
+    //  the old row is history now.
     let replacement = NewTurn::new(
         old_user.session.clone(),
         old_user.speaker.clone(),
@@ -5501,21 +5750,19 @@ pub fn redo_round(
         new_user_text,
     )
     .map_err(|e| format!("cannot record what you said: {e}"))?;
+    let reply_ids: Vec<TurnId> = round
+        .reply_turn_ids
+        .iter()
+        .map(|id| TurnId::new(id.clone()))
+        .collect();
     let new_user_id = repo
-        .replace_turn_in_place(replacement, &TurnId::new(user_turn_id))
-        .map_err(|e| format!("cannot rewrite what you said: {e}"))?;
-
-    //  The rewritten line is the line nobody has answered.
-    //
-    //  It is the new current version of the user's line, and the round's
-    //  replies were just withdrawn — so nobody has answered it yet, and the
-    //  marker must say so. Without this, a second `/retry` would not find
-    //  this round: `latest_round` looks for the last round *with replies*,
-    //  and this one has none until the characters speak again.
-    //
-    //  The marker names the **new** row. The old row is history now.
-    crate::unanswered::mark(repo, session, &new_user_id)
-        .map_err(|e| format!("cannot mark the line unanswered: {e}"))?;
+        .redo_round_atomically(
+            replacement,
+            &TurnId::new(user_turn_id),
+            &reply_ids,
+            RETRACTED_MARKER,
+        )
+        .map_err(|e| format!("cannot rewrite the round: {e}"))?;
 
     //  3. Tell the queue.
     //
@@ -5523,10 +5770,30 @@ pub fn redo_round(
     //  the replies rested on them too, and its premise is gone whether it
     //  named them or not. The list is what `invalidate_jobs_depending_on`
     //  matches the queue's dependency lists against.
+    //
+    //  The queue is **another database**, so it cannot share the transaction
+    //  above. A failure here does not undo the rewrite — the conversation has
+    //  changed — so it is reported as stranded work rather than as a failed
+    //  redo.
     let invalidated: Vec<String> = round.turn_ids();
-    let outcome = invalidate_jobs_depending_on(repo, session, &invalidated)?;
+    let (invalidation, stranded) = match invalidate_jobs_depending_on(repo, session, &invalidated) {
+        Ok(outcome) => (outcome, None),
+        Err(failure) => {
+            //  The queue is another database, so this failure cannot be rolled
+            //  back into the rewrite — and it must not be reported as a failed
+            //  rewrite, because the conversation **was** rewritten. The
+            //  conversation changed; what is stranded is the queued work that
+            //  rested on the old text.
+            eprintln!("⚠ 队列作废失败：{failure}");
+            (InvalidationOutcome::default(), Some(failure))
+        }
+    };
 
-    Ok(outcome)
+    Ok(RedoOutcome {
+        user_turn_id: new_user_id.as_str().to_string(),
+        invalidation,
+        stranded,
+    })
 }
 
 /// Tell the user what happened to the queued work that rested on the round.
@@ -5551,6 +5818,48 @@ fn report_invalidation<W: Write>(
         outcome.superseded.len()
     )
     .map_err(io_failed)?;
+    Ok(())
+}
+
+/// Tell the user that the conversation was rewritten but some queued work
+/// could not be invalidated.
+///
+/// # Why this is not "the rewrite failed"
+///
+/// The rewrite and the queue are two databases. The rewrite landed; the
+/// queue could not be told. Reporting that as a failed rewrite would be a
+/// lie about the conversation — the user's line **is** rewritten, and the
+/// round **is** about to be spoken again.
+///
+/// So the message says both halves: the conversation was rewritten, and N
+/// background tasks could not be invalidated. The user can then decide what
+/// to do about the stranded work — and nobody is left believing the
+/// conversation is still the old one.
+fn report_stranded<W: Write>(out: &mut W, stranded: &Option<QueueFailure>) -> Result<(), AppError> {
+    let Some(stranded) = stranded else {
+        return Ok(());
+    };
+    match stranded {
+        QueueFailure::NotInvalidated {
+            count: StrandedJobs::Count(n),
+            ..
+        } => writeln!(out, "⚠ 对话已改写，但有 {n} 个后台任务没能作废。").map_err(io_failed)?,
+        QueueFailure::NotInvalidated {
+            count: StrandedJobs::Unknown,
+            ..
+        } => writeln!(
+            out,
+            "⚠ 对话已改写，但有若干后台任务没能作废（队列读不到，不知道具体几个）。",
+        )
+        .map_err(io_failed)?,
+        //  These were invalidated — so they will not run. What is missing is
+        //  their replacement, which means the work is not lost but not
+        //  re-queued either. Saying "not invalidated" here would be wrong.
+        QueueFailure::NotRequeued { count, .. } => {
+            writeln!(out, "⚠ 对话已改写，但有 {count} 个后台任务没能重新排队。")
+                .map_err(io_failed)?
+        }
+    }
     Ok(())
 }
 
@@ -5601,11 +5910,20 @@ pub struct InvalidationOutcome {
 /// The replacement's payload is the old payload with its dependency list
 /// rewritten to the new turns. Everything else — the roster, the character
 /// cards, the world — travels unchanged, because none of it was invalidated.
+///
+/// # What a failure means
+///
+/// The queue is **another database**, so a failure here cannot undo a write
+/// that already landed in the conversation's database. The failure is
+/// therefore reported as [`QueueFailure`], which says what the queue could
+/// not do — and the caller decides what to tell the user, because "the
+/// conversation was rewritten and the queue was not told" and "nothing
+/// happened" are different sentences.
 pub fn invalidate_jobs_depending_on(
     repo: &SqliteCharacterMemoryRepository,
     session: &SessionId,
     turn_ids: &[String],
-) -> Result<InvalidationOutcome, String> {
+) -> Result<InvalidationOutcome, QueueFailure> {
     let mut outcome = InvalidationOutcome::default();
     if turn_ids.is_empty() {
         return Ok(outcome);
@@ -5615,7 +5933,10 @@ pub fn invalidate_jobs_depending_on(
     // same way the chat loop resolves it, so the edit path and the runtime
     // are looking at the same file.
     let queue_path = store::resolve_bg_queue_path(Some(&repo.database_path().to_string_lossy()))
-        .map_err(|e| format!("cannot locate the job queue: {e}"))?;
+        .map_err(|e| QueueFailure::NotInvalidated {
+            count: StrandedJobs::Unknown,
+            why: format!("cannot locate the job queue: {e}"),
+        })?;
     if !queue_path.exists() {
         // No queue file means no queued work to invalidate. Not an error:
         // a session that never queued anything has nothing to supersede.
@@ -5630,11 +5951,18 @@ pub fn invalidate_jobs_depending_on(
         db_path: queue_path,
         ..Default::default()
     })
-    .map_err(|e| format!("cannot open the job queue to invalidate: {e}"))?;
+    .map_err(|e| QueueFailure::NotInvalidated {
+        count: StrandedJobs::Unknown,
+        why: format!("cannot open the job queue to invalidate: {e}"),
+    })?;
 
-    let superseded = queue
-        .supersede_jobs_depending_on(turn_ids)
-        .map_err(|e| format!("cannot supersede the jobs that read this turn: {e}"))?;
+    let superseded =
+        queue
+            .supersede_jobs_depending_on(turn_ids)
+            .map_err(|e| QueueFailure::NotInvalidated {
+                count: StrandedJobs::Unknown,
+                why: format!("cannot supersede the jobs that read this turn: {e}"),
+            })?;
     outcome.superseded = superseded.iter().map(|job| job.id.clone()).collect();
 
     // One replacement per superseded job.
@@ -5643,10 +5971,18 @@ pub fn invalidate_jobs_depending_on(
     // rewritten. The new list is the turn ids the *new* transcript carries —
     // which is the old list with the edited turn replaced by its successor.
     for job in &superseded {
-        let replacement = replacement_payload(repo, session, job, turn_ids)?;
+        let replacement = replacement_payload(repo, session, job, turn_ids).map_err(|e| {
+            QueueFailure::NotRequeued {
+                count: superseded.len(),
+                why: e,
+            }
+        })?;
         queue
             .submit(job.kind.clone(), replacement, job.max_retries)
-            .map_err(|e| format!("cannot re-queue the invalidated job: {e}"))?;
+            .map_err(|e| QueueFailure::NotRequeued {
+                count: superseded.len() - outcome.requeued.len(),
+                why: format!("cannot re-queue the invalidated job: {e}"),
+            })?;
         outcome.requeued.push(job.id.clone());
     }
 
