@@ -1021,8 +1021,32 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
         }
         // No observer position → nobody is perceived, not everybody.
         let Some(sp) = self_pos.as_ref() else { break };
-        if let Some(line) = observe(sp, pos, *health, Some(card.core.species.as_str())) {
-            lines.push(line);
+        //  看得清脸的人，给出**世界名册里的写法**：id + 名字。
+        //
+        //  这是「认得出的人」与「认不出的人」的分界：同一场景里你看得见脸，
+        //  叫得出名字；隔一道墙只看得见一个身影，叫不出。
+        //
+        //  给的是**名字**，不是**卡**：目标的性格、原则、关系、内心一概不给。
+        //  名字是这个世界名册里的一行字（id + 显示名），不是目标的设定。
+        //
+        //  为什么只有「扫四周」给、`observe_target` 不给：前者问的是「屋里都
+        //  有谁」，后者问的是「这个人现在什么样」。同一个动词问两遍，不该一个
+        //  说得出名字、一个说不出 —— 那等于给了一个更松的可见性规则。
+        let reference = Some(dio_core::placeholder::reference(
+            id,
+            Some(card.core.name.as_str()),
+        ));
+        if let Some(seen) = observe(
+            sp,
+            pos,
+            *health,
+            Some(card.core.species.as_str()),
+            reference,
+        ) {
+            lines.push(match seen.reference {
+                Some(reference) => format!("{reference} | {}", seen.line),
+                None => seen.line,
+            });
         }
         // Different zone or unknown position: not perceived at all.
     }
@@ -1033,16 +1057,55 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
     }
 }
 
+/// One character's externally observable state, as the observer sees it.
+///
+/// Two things travel together: the **description** (what the body looks like
+/// from here) and the **reference** (how this person is written when the
+/// observer can recognise them).
+///
+/// The reference is present only for the clear range — the same scene, where
+/// a face is visible and the person can be named. One scene away the observer
+/// sees a silhouette: the body is still a fact, the identity is not, so the
+/// line stays nameless and the reference is absent.
+///
+/// # Why the description is identical in both tools
+///
+/// `perceive_nearby` and `observe_target` share this function so the same
+/// character seen through the room scan and through a direct question is
+/// described in the same words. Two tools that disagreed about what a stranger
+/// looks like would be a way to smuggle a second, looser visibility rule
+/// back in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Observation {
+    /// The external description — species, health, position, range.
+    line: String,
+    /// `{{id:名字}}` when the observer can recognise this person; `None`
+    /// when they cannot (a silhouette in another room).
+    reference: Option<String>,
+}
+
 /// One character's externally observable state, as the observer sees it, or
 /// `None` when the observer cannot perceive them at all.
 ///
 /// This is the *only* way one character learns anything about another, and it
 /// reads exactly the three fields whose
 /// [`StateReadPolicy`](dio_core::scope::StateReadPolicy) is `Observable`:
-/// `species`, `health` and `position`. It has no path to the target's `name`,
+/// `species`, `health` and `position`. It has no path to the target's
 /// `core_identity`, personality, principles, goals, relationships, emotional
-/// state, or cold start — a name is not a physical fact, and the rest is the
-/// target's own business.
+/// state, or cold start — and the rest is the target's own business.
+///
+/// # The name is a separate question from the body
+///
+/// The old rule here was "a name is not a physical fact", and that rule still
+/// holds: **nothing but the name** is read out of the target's card, and no
+/// interior ever is.
+///
+/// What changed is that a name is not only what an *acquaintance* knows.
+/// The observer can see a face in the same room. A person whose face you can
+/// see is a person you can call by name — the name comes from the world's
+/// roster (the id plus the display name), not from the target's card. So the
+/// same-scene range carries a reference, and the one-scene-away range does
+/// not: there you see a silhouette, and a silhouette has no name.
 ///
 /// Species is the one field phase 2 added here, and it is D0 in the same sense
 /// health is: you can see what someone is. A tool that reports an injury across
@@ -1064,23 +1127,42 @@ fn observe(
     target: &CharacterPosition,
     health: HealthStatus,
     species: Option<&str>,
-) -> Option<String> {
+    reference: Option<String>,
+) -> Option<Observation> {
     // An empty species is "not known", not "no species": rendering `种族：` with
     // nothing after it would be a blank fact.
     let species = species.map(str::trim).filter(|s| !s.is_empty());
-    let line = if observer.shares_scene(target) {
+    let (line, reference) = if observer.shares_scene(target) {
         let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
-        format!("{species}状态：{health} | 位置：{target} | 就在你面前，看得清",)
+        (
+            format!("{species}状态：{health} | 位置：{target} | 就在你面前，看得清"),
+            // 看得清脸 ⇒ 认得出人 ⇒ 给 id + 名字。
+            reference,
+        )
     } else if observer.shares_zone(target) {
         let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
-        format!(
-            "{species}状态：{health} | 位置：{}（同区域，不同场景，具体位置看不清） | 一个身影",
-            target.zone
+        (
+            format!(
+                "{species}状态：{health} | 位置：{}（同区域，不同场景，具体位置看不清） | 一个身影",
+                target.zone
+            ),
+            //  看不见脸 ⇒ 认不出人 ⇒ **不给 id**。
+            //
+            //  规格说「认得出的人给占位符，认不出的人不给 id」。这一档就是
+            //  「认不出」：一个身影没有名字，给了 id 就等于凭空给了身份，
+            //  而且模型会拿它去调 `observe_target` —— 那一档同样不会给名字，
+            //  于是模型拿到一个 id 却永远对不上脸。
+            //
+            //  代价是明确的：同区域不同场景的人，模型**连 id 都拿不到**，
+            //  也就没法单独观察他。这是「不凭空造身份」与「可以逐个观察」
+            //  之间的取舍，这里选前者 —— 因为规格把「不给 id」写成了硬规则，
+            //  而把观察做窄只是少一个功能。
+            None,
         )
     } else {
         return None;
     };
-    Some(line)
+    Some(Observation { line, reference })
 }
 
 /// Observe one other character, by id.
@@ -1109,8 +1191,22 @@ fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
     // Only the species is read out of the target's card, and only because it
     // is observable. Nothing else on that card is reachable from here, which is
     // the structural half of the rule the prose above states.
-    match observe(&self_pos, pos, *health, Some(card.core.species.as_str())) {
-        Some(line) => (true, line),
+    //  `observe_target` **不给名字**：它问的是「这个人现在什么样」，不是
+    //  「这是谁」。一个角色被点名观察时，模型已经知道 id 了（它是自己传的
+    //  参数），再回一个名字只会变成第二份真相。
+    //
+    //  代价要说清：模型如果**只**调 `observe_target`（没调
+    //  `perceive_nearby`），它拿到的仍然是没有名字的描述，无法在台词里
+    //  用占位符指代这个人。规格定的路径是「扫四周 → 拿到 id+名字 →
+    //  再逐个观察」，这条路是通的。
+    match observe(
+        &self_pos,
+        pos,
+        *health,
+        Some(card.core.species.as_str()),
+        None,
+    ) {
+        Some(seen) => (true, seen.line),
         None => (false, format!("{target} 不在你的感知范围内")),
     }
 }
