@@ -7,7 +7,7 @@
 
 use dio_core::memory::SourceType;
 use dio_core::session::{CharacterId, SessionId};
-use dio_core::transcript::{NewTurn, TranscriptStore};
+use dio_core::transcript::{NewTurn, TranscriptStore, TurnId};
 use dio_store::SqliteCharacterMemoryRepository;
 use tempfile::tempdir;
 
@@ -160,4 +160,64 @@ fn limit_keeps_the_most_recent_groups() {
     // past. `limit` should keep the tail.
     assert_eq!(groups.len(), 2);
     assert_eq!(groups.last().map(|g| g.round_index), Some(5));
+}
+
+#[test]
+fn a_replaced_user_line_does_not_open_a_group() {
+    // The doc on `turn_groups` says "a `UserMessage` that is not superseded
+    // opens a group", and the code did not say it: a replaced user line
+    // opened one too.
+    //
+    // It matters because `/retry` and `/edit` rewrite the user's line **in
+    // place**. The old row stays on disk as history, and the new row takes
+    // its position — so with the old row counted, the redone round appeared
+    // twice: once as the round that was just redone, and once as a second,
+    // empty round for a line that is history.
+    let (mut repo, _dir) = repo();
+    let session = SessionId::new(SESSION);
+
+    user_turn(&mut repo, "第一句");
+    char_turn(&mut repo, CHAR_A, "回一");
+    let second = user_turn(&mut repo, "第二句");
+    let answer = char_turn(&mut repo, CHAR_B, "回二");
+
+    // The rewrite: the replacement takes the old row's position, and the old
+    // row points at it.
+    let replacement = repo
+        .replace_turn_in_place(
+            NewTurn::new(
+                SessionId::new(SESSION),
+                CharacterId::new(USER),
+                SourceType::UserMessage,
+                "第二句",
+            )
+            .expect("a valid turn"),
+            &TurnId::new(&second),
+        )
+        .expect("replaced in place");
+
+    // And the round's answer goes back with it — the marker the CLI writes.
+    // Spelled out rather than imported: `dio_store` cannot depend on
+    // `dio_app`, and the literal is the contract — a non-empty
+    // `superseded_by` means "not current", whatever it says.
+    repo.supersede_turn(&TurnId::new(&answer), &TurnId::new("retracted"))
+        .expect("the answer is withdrawn with the round");
+
+    let groups = repo.turn_groups(&session, 50).expect("groups");
+    assert_eq!(
+        groups.len(),
+        2,
+        "two rounds were spoken and the rewrite did not add a third: {groups:?}"
+    );
+    let last = groups.last().expect("the last group");
+    assert_eq!(
+        last.user_turn_id.as_deref(),
+        Some(replacement.as_str()),
+        "the last group is the rewritten line, in its own position: {groups:?}"
+    );
+    assert_eq!(last.round_index, 2, "the redone round keeps its number");
+    assert_eq!(
+        last.reply_count, 0,
+        "the answer to the redone round was withdrawn with it: {groups:?}"
+    );
 }

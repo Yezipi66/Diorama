@@ -1,0 +1,732 @@
+//! `/retry` and `/edit` act on a **round** — the user's line plus every
+//! character reply the director drove out of it.
+//!
+//! # What the owner ruled
+//!
+//! ```text
+//! # user_turn = 10; CharacterA_turn = 8; CharacterB_turn = 8
+//! User ： 你怎么样了？
+//! 苏晚：我没事...（捂住伤口，强忍着疼痛）
+//! 角色B：哼！还逞强呢，看你那眉头皱成什么样了？
+//!
+//! # User_turn = 11; Character_turn = 9; CharacterB_turn = 8
+//! # 用户觉得不满意这个回答，于是用 /retry
+//!
+//! User：/retry
+//! # 于是 User_turn = 10; CharacterA_turn = 8; CharacterB_turn = 8
+//! User ： 你怎么样了？ # 此句是自动发送
+//! 苏晚：好疼...不过已经没事了。
+//! # User_turn = 11; Character_turn = 9; CharacterB_turn = 8，因为角色B没说话
+//! ```
+//!
+//! Four things follow from it, and each is pinned here:
+//!
+//! 1. **The whole round is undone**, not just the user's sentence. The
+//!    character's answers go with it.
+//! 2. **The user's line stays where it was.** It is rewritten in place, not
+//!    appended to the end of the transcript.
+//! 3. **The story does not gain a round.** The redone round is the same
+//!    round, at the same number.
+//! 4. **The queue is told.** The work that rested on that round is
+//!    superseded and re-queued against the new version.
+//!
+//! # What is *not* here, and why
+//!
+//! - **Whether the second character speaks.** That is the director's decay
+//!   mechanism, not a rule: every round's first character is always picked,
+//!   and each further one is picked with a decaying probability. A test that
+//!   asserted "B does not speak" would be a test of a coin flip.
+//! - **The world's state and the memories.** The owner ruled that facts
+//!   which already happened are not automatically taken back — the cost of
+//!   un-writing a memory (a character forgetting something that happened) is
+//!   higher than the cost of leaving it. Only the queued work that has not
+//!   happened yet is cheap to remove, and that is what is removed.
+//!
+//! # How the round is found
+//!
+//! Two cases, and the file has one test for each:
+//!
+//! - **A**: the user's last line was never answered. The
+//!   `unanswered_user_turns` marker names it, and the round is that line
+//!   alone.
+//! - **B**: the last round *was* answered, and the user is unhappy with it.
+//!   The round is the last group with a reply in it.
+
+use std::path::PathBuf;
+
+use dio_app::cards::{create_card_in, IdNamespace};
+use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
+use dio_core::memory::SourceType;
+use dio_core::transcript::{NewTurn, TranscriptStore};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    cards: PathBuf,
+    db: PathBuf,
+    hero: String,
+    me: String,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cards = dir.path().join("cast");
+    std::fs::create_dir_all(&cards).expect("cards dir");
+    let db = dir.path().join("memory.db");
+
+    let hero = create_card_in(
+        &cards,
+        IdNamespace::Cast,
+        "Ling",
+        "human",
+        "keeps a lighthouse nobody has visited in years",
+    )
+    .expect("cast card");
+    let me = create_card_in(
+        &cards,
+        IdNamespace::User,
+        "Traveller",
+        "human",
+        "the person at the keyboard",
+    )
+    .expect("persona card");
+
+    Fixture {
+        _dir: dir,
+        cards,
+        db,
+        hero: hero.card.character_id.to_string(),
+        me: me.card.character_id.to_string(),
+    }
+}
+
+fn parsed(f: &Fixture) -> ChatArgs {
+    let v = vec![
+        "--cards".to_owned(),
+        f.cards.display().to_string(),
+        "--character".to_owned(),
+        f.hero.clone(),
+        "--user".to_owned(),
+        f.me.clone(),
+        "--store".to_owned(),
+        f.db.display().to_string(),
+    ];
+    ChatArgs::parse(&v).expect("arguments parse")
+}
+
+/// Play `script` through a whole session; returns the output.
+fn play(f: &Fixture, script: &str) -> String {
+    play_with(f, script, dio_llm::StubChatMode::Healthy)
+}
+
+/// Play `script` against a model in `mode`; returns the output.
+///
+/// The mode is what makes the *unanswered* case reachable: a healthy stub
+/// always answers, and a line that was answered is no longer the line
+/// nobody is waiting for.
+fn play_with(f: &Fixture, script: &str, mode: dio_llm::StubChatMode) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    run_chat_extracting(
+        &parsed(f),
+        &dio_app::config::Settings::default(),
+        &mut PipedLines::new(script.as_bytes()),
+        &mut out,
+        &dio_llm::StubChatModel::with_mode(mode),
+        "stub://offline",
+        None::<dio_llm::StubWriteModel>,
+    )
+    .expect("the conversation runs");
+    String::from_utf8(out).expect("output is utf-8")
+}
+
+fn reopen(f: &Fixture) -> dio_store::SqliteCharacterMemoryRepository {
+    dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("the store reopens")
+}
+
+/// Every row of the session, oldest first, with what superseded it.
+fn rows(f: &Fixture) -> Vec<(String, String, String, String)> {
+    let store = reopen(f);
+    let sessions = store.sessions().expect("sessions read");
+    let Some(session) = sessions.first() else {
+        return Vec::new();
+    };
+    store
+        .recent_turns(session, 100)
+        .expect("turns read")
+        .iter()
+        .map(|t| {
+            (
+                t.id.as_str().to_string(),
+                t.kind.as_token().to_string(),
+                t.superseded_by.clone(),
+                t.body.clone(),
+            )
+        })
+        .collect()
+}
+
+/// What the window would show: the turns that are still current.
+fn visible(f: &Fixture) -> Vec<String> {
+    rows(f)
+        .into_iter()
+        .filter(|(_, _, superseded, _)| superseded.is_empty())
+        .map(|(_, _, _, body)| body)
+        .collect()
+}
+
+fn round_index(f: &Fixture) -> u32 {
+    let store = reopen(f);
+    let sessions = store.sessions().expect("sessions read");
+    let session = sessions.first().expect("a session");
+    store
+        .current_round_index(session)
+        .expect("the round index reads")
+}
+
+/// How many rounds the story is folded into.
+fn group_count(f: &Fixture) -> usize {
+    let store = reopen(f);
+    let sessions = store.sessions().expect("sessions read");
+    let session = sessions.first().expect("a session");
+    store.turn_groups(session, 50).expect("groups").len()
+}
+
+/// The round number of the last group.
+fn last_group_round(f: &Fixture) -> u32 {
+    let store = reopen(f);
+    let sessions = store.sessions().expect("sessions read");
+    let session = sessions.first().expect("a session");
+    store
+        .turn_groups(session, 50)
+        .expect("groups")
+        .last()
+        .map(|g| g.round_index)
+        .expect("a group")
+}
+
+// ---------------------------------------------------------------------------
+// Case B: the round was answered, and the user is unhappy with it.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_retry_withdraws_the_whole_round_it_acts_on() {
+    // The character's answer goes with the round. The owner's example: the
+    // user re-asks, and the old answer is not what the world holds any more.
+    let f = fixture();
+    play(&f, "你怎么样了？\n/retry\n/quit\n");
+
+    let visible = visible(&f);
+    assert_eq!(
+        visible.len(),
+        1,
+        "only the user's line is left in the conversation: {visible:?}"
+    );
+    assert!(
+        visible[0].starts_with("你怎么样了？"),
+        "the user's line is what is left: {visible:?}"
+    );
+}
+
+#[test]
+fn a_withdrawn_reply_is_kept_on_disk_and_marked_as_retracted() {
+    // The row stays: a memory's `source_excerpt` quotes it, and the
+    // transcript is the evidence of what was said. The marker says *why* it
+    // is not current — and it is a marker, not a turn id, so it must never
+    // reach a dependency list.
+    let f = fixture();
+    play(&f, "你怎么样了？\n/retry\n/quit\n");
+
+    let rows = rows(&f);
+    let replies: Vec<_> = rows
+        .iter()
+        .filter(|(_, kind, _, _)| kind == "CharacterMessage")
+        .collect();
+    assert_eq!(replies.len(), 1, "the answer is still on disk: {rows:?}");
+    assert_eq!(
+        replies[0].2,
+        dio_app::chat::RETRACTED_MARKER,
+        "the answer is marked as withdrawn with the round: {rows:?}"
+    );
+}
+
+#[test]
+fn a_retry_keeps_the_users_line_where_it_was() {
+    // Not appended to the end. A line that jumps to the end of the
+    // transcript is a different line, and the round it belonged to would then
+    // have two user lines.
+    let f = fixture();
+    play(&f, "第一句\n第二句\n/retry\n/quit\n");
+
+    let rows = rows(&f);
+    let user_lines: Vec<_> = rows
+        .iter()
+        .filter(|(_, kind, _, _)| kind == "UserMessage")
+        .collect();
+
+    //  Three user rows: the first line, the **replacement** (which took the
+    //  position the second line held), and the original — parked at the end
+    //  as history, because a superseded row is not a live position any more.
+    assert_eq!(
+        user_lines.len(),
+        3,
+        "the first line, the replacement, and the original: {rows:?}"
+    );
+    assert_eq!(
+        user_lines[1].2, "",
+        "the replacement is the current line: {rows:?}"
+    );
+    assert_eq!(
+        user_lines[2].2, user_lines[1].0,
+        "the original points at its replacement: {rows:?}"
+    );
+    assert_eq!(
+        user_lines[1].3, user_lines[2].3,
+        "the replacement says what the original said — a retry changes the \
+         answer, not the question: {rows:?}"
+    );
+}
+
+#[test]
+fn a_retry_does_not_add_a_round_to_the_story() {
+    // The redone round is the *same* round. The story does not grow a round
+    // because the user asked again, and the round it is on is the one it was
+    // on before the round was answered.
+    let f = fixture();
+    play(&f, "第一句\n第二句\n/retry\n/quit\n");
+
+    let groups = group_count(&f);
+    assert_eq!(
+        groups, 2,
+        "two rounds were spoken and the redo did not add a third"
+    );
+    assert_eq!(
+        last_group_round(&f),
+        2,
+        "the redone round keeps the number it had"
+    );
+}
+
+#[test]
+fn a_retry_leaves_the_round_count_where_it_was() {
+    // The store counts the rounds by the user's lines that are still
+    // current, so a round that was redone — one line replaced by its new
+    // version — is still one round. The count must not move: a story where
+    // the user re-asked has not gained a round.
+    let f = fixture();
+    play(&f, "第一句\n第二句\n/quit\n");
+    let before = round_index(&f);
+
+    play(&f, "/retry\n/quit\n");
+    let after = round_index(&f);
+
+    assert_eq!(
+        before, after,
+        "the redo did not move the round count: {before} -> {after}"
+    );
+}
+
+#[test]
+fn an_edit_rewrites_the_users_line_in_place() {
+    // Same move as a retry, with different words. The line stays in its
+    // position — the round it belongs to keeps its place in the story.
+    let f = fixture();
+    play(&f, "第一句\n第二句\n/edit 苏晚，你怎么样了，可别强撑着。\n/quit\n");
+
+    let rows = rows(&f);
+    let visible = visible(&f);
+    //  The script spoke two lines, so the story holds the first round (the
+    //  first line and its answer) and the redone second round — whose answer
+    //  was withdrawn, leaving only the rewritten line.
+    assert_eq!(
+        visible.len(),
+        3,
+        "the first round and the rewritten line: {visible:?}"
+    );
+    assert_eq!(
+        visible[2], "苏晚，你怎么样了，可别强撑着。",
+        "the new words are what the story holds: {visible:?}"
+    );
+    assert!(
+        !visible.iter().any(|body| body == "第二句"),
+        "the old words are not the conversation any more: {visible:?}"
+    );
+
+    // And the rewritten line is where the old one was: the row that carries
+    // the new words sits at the position the old one held, and the old one
+    // is parked as history.
+    let rewritten = rows
+        .iter()
+        .find(|(_, _, _, body)| body == "苏晚，你怎么样了，可别强撑着。")
+        .expect("the rewritten line");
+    let original = rows
+        .iter()
+        .find(|(_, _, _, body)| body == "第二句")
+        .expect("the original line");
+    assert_eq!(
+        rewritten.2, "",
+        "the rewritten line is current: {rows:?}"
+    );
+    assert_eq!(
+        original.2, rewritten.0,
+        "the original points at its replacement: {rows:?}"
+    );
+}
+
+#[test]
+fn an_edit_withdraws_the_whole_round_it_acts_on() {
+    // The character's answer goes with the round, exactly as in a retry.
+    let f = fixture();
+    play(&f, "第一句\n第二句\n/edit 换个说法\n/quit\n");
+
+    let visible = visible(&f);
+    //  The first round is untouched; the second round's answer went with the
+    //  round, leaving the rewritten line alone.
+    assert_eq!(
+        visible.len(),
+        3,
+        "the first round and the rewritten line — the answer went with the \
+         round: {visible:?}"
+    );
+    assert_eq!(
+        visible[2], "换个说法",
+        "the rewritten line is what is left of that round: {visible:?}"
+    );
+}
+
+#[test]
+fn an_edit_does_not_add_a_round_to_the_story() {
+    let f = fixture();
+    play(&f, "第一句\n第二句\n/edit 换个说法\n/quit\n");
+
+    assert_eq!(group_count(&f), 2, "the redo did not add a third round");
+    assert_eq!(last_group_round(&f), 2, "the redone round keeps its number");
+}
+
+// ---------------------------------------------------------------------------
+// The two commands are the same move.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_retry_and_an_edit_leave_the_same_story_behind() {
+    // The owner's ruling: the two scenarios come out the same, and only the
+    // user's words differ. So: same rounds, same shape, and the only
+    // difference is the text of the user's line.
+    let retry = fixture();
+    play(&retry, "第一句\n第二句\n/retry\n/quit\n");
+
+    let edit = fixture();
+    play(&edit, "第一句\n第二句\n/edit 第二句\n/quit\n");
+
+    let retry_rows = rows(&retry);
+    let edit_rows = rows(&edit);
+    assert_eq!(
+        retry_rows.len(),
+        edit_rows.len(),
+        "the same number of rows: {retry_rows:?} against {edit_rows:?}"
+    );
+    assert_eq!(
+        group_count(&retry),
+        group_count(&edit),
+        "the same number of rounds"
+    );
+    assert_eq!(
+        round_index(&retry),
+        round_index(&edit),
+        "the same round count"
+    );
+    for (a, b) in retry_rows.iter().zip(edit_rows.iter()) {
+        assert_eq!(a.1, b.1, "the same kinds: {retry_rows:?} against {edit_rows:?}");
+        assert_eq!(
+            a.2.is_empty(),
+            b.2.is_empty(),
+            "the same rows are current: {retry_rows:?} against {edit_rows:?}"
+        );
+    }
+}
+
+#[test]
+fn a_retry_with_an_argument_is_refused_and_points_at_edit() {
+    // `/retry <text>` used to duplicate `/edit <text>` exactly. Two commands
+    // for one action is one command too many, and the argument form was the
+    // confusing one: it looked like a third way to say something, when it was
+    // a way to *change* something.
+    let f = fixture();
+    let out = play(&f, "你怎么样了？\n/retry 换个说法\n/quit\n");
+
+    assert!(
+        out.contains("/edit"),
+        "the refusal did not say what to use instead: {out}"
+    );
+    let visible = visible(&f);
+    assert_eq!(
+        visible.len(),
+        2,
+        "nothing was rewritten: {visible:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Case A: the round was never answered.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_retry_after_a_failure_acts_on_the_line_nobody_answered() {
+    // The model refused, so the user's line was never answered. That line is
+    // the round — there is no answer to withdraw — and the retry puts it
+    // back in place.
+    let f = fixture();
+    play(&f, "hello?\n/retry\n/quit\n");
+
+    let visible = visible(&f);
+    assert_eq!(
+        visible.len(),
+        1,
+        "one line, not two: {visible:?}"
+    );
+    assert!(
+        visible[0].starts_with("hello?"),
+        "the line that was asked is the line that is there: {visible:?}"
+    );
+}
+
+#[test]
+fn a_second_retry_acts_on_the_round_the_first_one_redid() {
+    // The round was redone, so it has no answers any more. The marker names
+    // the rewritten line, and that is the round the second `/retry` must
+    // find — not the round before it.
+    //
+    // Without the marker being set on the rewritten line, the second retry
+    // would walk back to the previous round and undo *that* one instead.
+    let f = fixture();
+    play(&f, "第一句\n第二句\n/retry\n/quit\n");
+
+    let rows_before = rows(&f);
+    let visible_before = visible(&f);
+    //  The first round (line + answer) and the redone second round, whose
+    //  answer was withdrawn with it.
+    assert_eq!(
+        visible_before.len(),
+        3,
+        "the first round and the redone one: {visible_before:?}"
+    );
+
+    play(&f, "/retry\n/quit\n");
+
+    let rows_after = rows(&f);
+    let visible_after = visible(&f);
+    assert_eq!(
+        visible_after.len(),
+        3,
+        "the second retry redid the same round: {visible_after:?}"
+    );
+    // The first round was never touched by either retry.
+    assert!(
+        visible_after[0].starts_with("第一句"),
+        "the first round is untouched: {visible_after:?}"
+    );
+    assert!(
+        rows_after.len() > rows_before.len(),
+        "the second retry rewrote the line again: {rows_after:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The queue.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_retry_supersedes_the_queued_work_that_rested_on_the_round() {
+    // The owner's ruling: the work that has not happened yet is the part
+    // that can cheaply be removed, and it is removed *and re-queued* against
+    // the new version — not merely dropped.
+    let f = fixture();
+    play(&f, "你怎么样了？\n/quit\n");
+
+    // The queue the runtime uses: beside the store, named after it.
+    let queue_path = f.db.with_extension("jobs.db");
+    let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: queue_path.clone(),
+        ..Default::default()
+    })
+    .expect("the queue opens");
+
+    // A settlement that read this round.
+    let round_turn_ids: Vec<String> = rows(&f)
+        .iter()
+        .filter(|(_, _, superseded, _)| superseded.is_empty())
+        .map(|(id, _, _, _)| id.clone())
+        .collect();
+    assert_eq!(round_turn_ids.len(), 2, "the user's line and the answer");
+    let payload = serde_json::json!({
+        "session_id": "story_00000001",
+        "characters": [],
+        "transcript": [],
+        dio_bg_queue::TURN_DEPENDENCY_FIELD: round_turn_ids,
+    });
+    let job = queue
+        .submit(dio_bg_queue::JobKind::StateLlm, payload, None)
+        .expect("the job is queued");
+
+    // The user redoes the round.
+    play(&f, "/retry\n/quit\n");
+
+    let queue = dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
+        db_path: queue_path,
+        ..Default::default()
+    })
+    .expect("the queue opens");
+    let status = queue
+        .job_by_id(&job)
+        .expect("the row reads")
+        .expect("the row is there")
+        .status;
+    assert_eq!(
+        status,
+        dio_bg_queue::JobStatus::Superseded,
+        "the work that rested on the redone round must not run"
+    );
+}
+
+#[test]
+fn a_retry_never_puts_the_retracted_marker_into_a_dependency_list() {
+    // The marker is not a turn id. If it reached the dependency list, the
+    // replacement would rest on a row the store never minted — and every
+    // result computed against it would be discarded. This is the defect that
+    // was fixed once already for the "regenerated" marker.
+    let f = fixture();
+    play(&f, "你怎么样了？\n/quit\n");
+
+    let queue_path = f.db.with_extension("jobs.db");
+    let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+        db_path: queue_path.clone(),
+        ..Default::default()
+    })
+    .expect("the queue opens");
+
+    let round_turn_ids: Vec<String> = rows(&f)
+        .iter()
+        .filter(|(_, _, superseded, _)| superseded.is_empty())
+        .map(|(id, _, _, _)| id.clone())
+        .collect();
+    let payload = serde_json::json!({
+        "session_id": "story_00000001",
+        "characters": [],
+        "transcript": [],
+        dio_bg_queue::TURN_DEPENDENCY_FIELD: round_turn_ids,
+    });
+    queue
+        .submit(dio_bg_queue::JobKind::StateLlm, payload, None)
+        .expect("the job is queued");
+
+    play(&f, "/retry\n/quit\n");
+
+    let queue = dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
+        db_path: queue_path,
+        ..Default::default()
+    })
+    .expect("the queue opens");
+    let jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLlm, 10)
+        .expect("the jobs read");
+    let replacement = jobs
+        .iter()
+        .find(|job| job.status == dio_bg_queue::JobStatus::Pending)
+        .expect("the replacement is queued");
+    let depends = dio_bg_queue::dependencies_of(&replacement.payload);
+    assert!(
+        !depends.contains(&dio_app::chat::RETRACTED_MARKER.to_string()),
+        "the marker reached the dependency list: {depends:?}"
+    );
+    for id in &depends {
+        assert!(
+            !id.starts_with("retracted") && !id.starts_with("deleted") && !id.starts_with("regenerated"),
+            "a marker reached the dependency list: {depends:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Finding the round.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_round_is_the_users_line_plus_the_answers_it_drove() {
+    // The grouping the store already folds the transcript into is the round.
+    let f = fixture();
+    play(&f, "你怎么样了？\n/quit\n");
+
+    let store = reopen(&f);
+    let sessions = store.sessions().expect("sessions read");
+    let session = sessions.first().expect("a session");
+    let groups = store.turn_groups(session, 50).expect("groups");
+    assert_eq!(groups.len(), 1, "one round: {groups:?}");
+    assert_eq!(groups[0].reply_count, 1, "one answer in it");
+    assert!(
+        groups[0].user_turn_id.is_some(),
+        "the round has the user's line in it"
+    );
+}
+
+#[test]
+fn a_round_that_was_never_answered_is_found_by_the_marker() {
+    // The `unanswered_user_turns` marker names the line nobody answered.
+    // It is the only record that says "the user is looking at this line
+    // because nothing came back".
+    //  The model refuses, so nothing came back and the marker survived.
+    let f = fixture();
+    play_with(&f, "hello?\n/quit\n", dio_llm::StubChatMode::Transport);
+
+    let store = reopen(&f);
+    let sessions = store.sessions().expect("sessions read");
+    let session = sessions.first().expect("a session");
+    let marked = store
+        .unanswered_user_turn(session)
+        .expect("the marker reads")
+        .expect("there is a marker");
+    let record = store.turn(&marked).expect("the marked turn reads");
+    assert_eq!(
+        record.kind,
+        SourceType::UserMessage,
+        "the marker names the user's line"
+    );
+}
+
+#[test]
+fn a_marker_that_names_a_superseded_line_is_not_a_marker() {
+    // The marker is a pointer, and a pointer can outlive what it points at.
+    // A marker naming a row the conversation no longer consists of would
+    // send `/edit` to rewrite a line that is already history.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut repo = dio_store::SqliteCharacterMemoryRepository::open(dir.path().join("memory.db"))
+        .expect("the store opens");
+    let session = dio_core::session::SessionId::new("story_00000001");
+    let user = dio_core::session::CharacterId::new("user_00000001");
+
+    let turn = repo
+        .append_turn(
+            NewTurn::new(
+                session.clone(),
+                user.clone(),
+                SourceType::UserMessage,
+                "第一句",
+            )
+            .expect("a valid turn"),
+        )
+        .expect("appended");
+    repo.remember_unanswered_user_turn(&session, &turn)
+        .expect("the marker is written");
+    assert!(
+        dio_app::unanswered::current(&repo, &session).is_some(),
+        "the marker names a current line, so it is a marker"
+    );
+
+    // The line is replaced. The marker now names a row that is history.
+    let replacement = NewTurn::new(session.clone(), user, SourceType::UserMessage, "第一句（改写）")
+        .expect("a valid turn");
+    repo.replace_turn_in_place(replacement, &turn)
+        .expect("replaced");
+
+    assert!(
+        dio_app::unanswered::current(&repo, &session).is_none(),
+        "a marker that names a superseded row is not a marker"
+    );
+}

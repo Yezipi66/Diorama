@@ -1167,6 +1167,14 @@ impl SqliteCharacterMemoryRepository {
     /// narrative facts — `/retry` and `/edit` leave the replaced row in place as
     /// evidence, and a group that counted one would show a reply nobody saw.
     ///
+    /// A **replaced user line** is skipped the same way, and this is what makes
+    /// a rewritten round stay one round. `/retry` and `/edit` rewrite the
+    /// user's line where it stands: the old row stays on disk as evidence and
+    /// the new row takes its position. The old row must not open a group — it
+    /// is not a round, it is the history of one — and it must not close the
+    /// group before it either, because the *replacement* is the line that
+    /// opens that round.
+    ///
     /// No new column and no `group_id` on `turns`: the transcript is
     /// append-only by contract, and a row is already unambiguously placed by
     /// its own `seq` and the user line that precedes it. The id returned here
@@ -1206,6 +1214,29 @@ impl SqliteCharacterMemoryRepository {
             let is_user = kind == "UserMessage";
 
             if is_user {
+                //  A user line that was **replaced** does not open a group.
+                //
+                //  The doc above says "a `UserMessage` that is not superseded
+                //  opens a group", and the code did not say it: a replaced
+                //  user line opened one too, so an in-place rewrite left an
+                //  empty group behind at the end of the story — the round
+                //  that was just redone, and then a second round for a line
+                //  that is history.
+                //
+                //  It matters because the redone round has to *stay* the last
+                //  round. `/retry` and `/edit` rewrite the user's line where
+                //  it stands and withdraw that round's replies, and the
+                //  reader has to see one round at the end of the story, not
+                //  two.
+                //
+                //  A replaced line does not close the open group either: the
+                //  round it belonged to is still the round that follows the
+                //  previous one, and the *replacement* is the line that opens
+                //  it. So the group is closed when the replacement arrives,
+                //  not when the original is parked.
+                if !superseded_by.is_empty() {
+                    continue;
+                }
                 // Close the group being built, then open a new one. The seq of
                 // the user line is the group's key, so the same transcript
                 // always produces the same ids.

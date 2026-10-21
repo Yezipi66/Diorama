@@ -1,23 +1,24 @@
 //! Which line `/retry` and `/edit` act on.
 //!
-//! # The three cases, and why two of them are the same case
+//! # What the marker is
 //!
-//! ```text
-//! ① the user retries               → the window holds one line (the retry)
-//! ② the user says something else   → the window holds two lines
-//! ③ the user edits what they said  → the window holds one line (the edit)
-//! ```
+//! One row per session: the user's line that nobody has answered yet. The
+//! chat loop writes it when the user speaks and clears it the moment a
+//! character answers — so it is the record of "the line the user is looking
+//! at because nothing came back".
 //!
-//! ① is ③ with the same text typed again. Both *name the unanswered line and
-//! replace it*; the difference is only whether the replacement happens to equal
-//! the original. ② is what happens when the user does not name it.
+//! # Why it is not enough on its own
 //!
-//! So one marker serves all three, and the two commands differ only in what
-//! they put in front of it.
+//! The marker is cleared by the **answer** path, so a user who was answered
+//! and is unhappy with the answer has no marker to point at. `/retry` and
+//! `/edit` act on a whole *round* — the user's line plus every reply the
+//! director drove out of it — and the round is found from the transcript's
+//! own grouping. See `dio_app::chat::latest_round`.
 //!
-//! Not `retry the last turn`, and not `edit turn N`. Both would reach back
-//! past a reply that already landed, and the sentence a user wants to change is
-//! rarely the one they typed most recently — it is the one nothing answered.
+//! What the marker still decides is the one case the grouping cannot: a line
+//! that **nobody answered**. A round with no answer in it is a different
+//! thing from a round the user is unhappy with, and only one of them is
+//! "still waiting".
 
 use dio_core::session::SessionId;
 use dio_core::transcript::{TranscriptResult, TranscriptStore, TurnId};
@@ -35,13 +36,30 @@ pub fn mark(
     repo.remember_unanswered_user_turn(session, turn_id)
 }
 
-/// The line nothing answered, if there is one.
+/// The line nothing answered, if there is one — and if it is still the line.
 ///
-/// `None` rather than an error when there is nothing to act on: a user who
-/// types `/edit` when nothing failed is not hitting a fault, they are using the
-/// command early.
+/// # Why the row is read back
+///
+/// The marker is a **pointer**, and a pointer can outlive what it points at.
+/// `/retry` and `/edit` rewrite the user's line *in place*: the old row stays
+/// on disk as the evidence of what was typed, and the new row takes its
+/// position. A marker that still names the old row therefore names a row the
+/// conversation no longer consists of — and acting on it would rewrite a line
+/// that is already history.
+///
+/// So the row is read back, and a marker that names a superseded row is
+/// treated as no marker at all. That is the same rule the window applies
+/// when it decides what to show: a superseded row is not part of the
+/// conversation any more.
 pub fn current(repo: &impl TranscriptStore, session: &SessionId) -> Option<TurnId> {
-    repo.unanswered_user_turn(session).ok().flatten()
+    let id = repo.unanswered_user_turn(session).ok().flatten()?;
+    match repo.turn(&id) {
+        // Current: still the line the user is looking at.
+        Ok(record) if record.superseded_by.is_empty() => Some(id),
+        // Superseded, or unreadable: the marker says nothing about the
+        // conversation as it is now.
+        _ => None,
+    }
 }
 
 /// Forget the marker.

@@ -1037,11 +1037,17 @@ fn an_edit_replaces_the_line_nobody_answered() {
 #[test]
 fn an_edit_with_nothing_to_edit_says_so_and_stores_nothing() {
     // Using the command early is not a fault.
+    //
+    // The wording changed with the command's meaning. `/edit` used to act on
+    // the line *nobody answered* ("没有待改写的话 —— 上一次发言已经收到回复"),
+    // and it now acts on the last *round* — the user's line plus that round's
+    // replies. So the refusal names a round, not a line. The claim the test
+    // makes is unchanged: the command explains itself and stores nothing.
     let f = fixture();
     let (recorded, out) = say_to(&f, &[], "/edit something\n/quit\n", StubChatMode::Healthy);
 
     assert!(
-        out.contains("没有待改写"),
+        out.contains("没有可改写"),
         "the refusal was not explained: {out}"
     );
     let store = reopen(&f);
