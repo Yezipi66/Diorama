@@ -443,12 +443,13 @@ impl SqliteCharacterMemoryRepository {
     ///
     /// # Why the withdrawal is written first
     ///
-    /// The withdrawal is the step that *can* be undone by the rollback, and
-    /// the replacement is the step that *can* fail (a line that has already
-    /// been rewritten cannot be rewritten again). Writing the withdrawal
-    /// first means the failing case is a case where something has already
-    /// been written and the transaction has to take it back — which is the
-    /// only way to know that it does.
+    /// The order of the writes does not matter for the rollback — a rollback
+    /// undoes them all. The order matters for the **test**: writing the
+    /// withdrawal first means the failing case is a case where something has
+    /// already been written and the transaction has to take it back, which is
+    /// the only way to know that it does. A different order would let the
+    /// failure land before anything was written, and the test would prove
+    /// nothing.
     ///
     /// # The queue is not here
     ///

@@ -271,6 +271,58 @@ fn a_retry_is_answered_right_away() {
     );
 }
 
+/// The answer is to the **line**, not to the command.
+///
+/// This is the core of the redo: `/retry` re-sends the user's line, and the
+/// character answers *that line*. The stub echoes the last user input it
+/// heard, so the echo is the proof — if the code answered the command, the
+/// echo would say 「/retry」; if it answered the old line, the echo would say
+/// the old words.
+///
+/// Without this, "a character spoke after the retry" is satisfied by a
+/// character answering anything at all.
+#[test]
+fn a_retry_is_answered_with_the_line_and_not_with_the_command() {
+    let f = fixture();
+    let out = play(&f, "你怎么样了？\n/retry\n/quit\n");
+
+    let after_retry = out.split("已重发这一轮。").nth(1).expect("the retry ran");
+
+    assert!(
+        after_retry.contains("最后一句用户输入是「你怎么样了？」"),
+        "the character answered the re-sent line, not the command: {after_retry}"
+    );
+    assert!(
+        !after_retry.contains("最后一句用户输入是「/retry」"),
+        "the command itself is never what gets answered: {after_retry}"
+    );
+}
+
+/// The same proof for the other command: `/edit` answers the **new** words.
+///
+/// The rewritten line is what the story holds, so the answer has to be about
+/// the new words. Answering the old ones would leave the story holding one
+/// question and answering another.
+#[test]
+fn an_edit_is_answered_with_the_rewritten_line() {
+    let f = fixture();
+    let out = play(
+        &f,
+        "你怎么样了？\n/edit 苏晚，你怎么样了，可别强撑着。\n/quit\n",
+    );
+
+    let after_edit = out.split("已改写这一轮。").nth(1).expect("the edit ran");
+
+    assert!(
+        after_edit.contains("最后一句用户输入是「苏晚，你怎么样了，可别强撑着。」"),
+        "the character answered the rewritten line: {after_edit}"
+    );
+    assert!(
+        !after_edit.contains("最后一句用户输入是「你怎么样了？」"),
+        "the old words are not what got answered: {after_edit}"
+    );
+}
+
 #[test]
 fn a_withdrawn_reply_is_kept_on_disk_and_marked_as_retracted() {
     // The row stays: a memory's `source_excerpt` quotes it, and the
@@ -570,6 +622,48 @@ fn a_retry_after_a_failure_acts_on_the_line_nobody_answered() {
     );
 }
 
+/// The real path to the "nobody answered" round: the model **failed**.
+///
+/// The refusal branch in `latest_round` is a guard against the marker and
+/// the record disagreeing — it is *not* the "the director chose nobody" case.
+/// This test walks the path that actually produces an unanswered line: the
+/// transport fails, so nothing comes back and the marker stays. The `/retry`
+/// must then find that round (the marker branch) and redo it — not refuse.
+///
+/// The refusal branch is reached only by an inconsistent state, which
+/// `a_retry_refuses_when_the_newest_line_was_never_answered` builds on
+/// purpose (it clears the marker by hand).
+#[test]
+fn a_retry_after_a_transport_failure_finds_the_unanswered_line() {
+    let f = fixture();
+    let out = play_with(
+        &f,
+        "hello?\n/retry\n/quit\n",
+        dio_llm::StubChatMode::Transport,
+    );
+
+    assert!(
+        !out.contains("没有回答可以撤回"),
+        "the round was found, not refused: {out}"
+    );
+    assert!(
+        out.contains("已重发这一轮。"),
+        "the retry acted on the line nobody answered: {out}"
+    );
+
+    //  The line is still there, still the user's, and still the only one.
+    let visible = visible(&f);
+    assert_eq!(
+        visible.len(),
+        1,
+        "the line was rewritten in place, not appended: {visible:?}"
+    );
+    assert!(
+        visible[0].starts_with("hello?"),
+        "the line that was asked is the line that is there: {visible:?}"
+    );
+}
+
 #[test]
 fn a_second_retry_acts_on_the_round_the_first_one_redid() {
     // The round was redone and spoken again, so it has an answer now. The
@@ -614,8 +708,14 @@ fn a_second_retry_acts_on_the_round_the_first_one_redid() {
 
 #[test]
 fn a_retry_refuses_when_the_newest_line_was_never_answered() {
-    // The newest user line has no answer, and the marker does not name it —
-    // the director picked nobody, or everybody on stage was unconscious.
+    // The newest user line has no answer, and the marker does not name it.
+    //
+    //  This is an **inconsistent state**, built here on purpose: the marker
+    //  is written when the line is recorded and cleared when a character
+    //  answers it, so "no answer and no marker" does not happen on its own.
+    //  The real "nobody answered" path is the model failing — see
+    //  `a_retry_after_a_transport_failure_finds_the_unanswered_line`, which
+    //  walks it and finds the round through the marker.
     //
     //  The old rule was "the last group **with replies**", which walked
     //  backwards past that line and rewrote an **earlier** round — leaving the

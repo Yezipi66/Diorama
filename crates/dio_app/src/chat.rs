@@ -5428,9 +5428,13 @@ impl Round {
 /// A redo always targets the **newest** user line. If the newest line has
 /// not been answered yet and the marker does not name it, then the newest
 /// line *is* the round — and there is nothing wrong with it. The refusal
-/// exists for the case where the newest line was answered but the marker
-/// has been cleared (which is what happens when the answer came in) — see
-/// [`latest_round`].
+/// exists for the case where the newest line and the **marker disagree**
+/// about whether it was answered — see [`latest_round`].
+///
+/// Note what the refusal is *not* for: it is not the "the director chose
+/// nobody" case. That case leaves the marker in place, and the marker branch
+/// above already handles it (the line is the round by itself). The refusal is
+/// for an inconsistent state, and the test that reaches it says so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoundLookup {
     /// The round the commands act on.
@@ -5546,16 +5550,20 @@ pub fn latest_round(
 
     //  The newest line has no answer, and the marker does not name it.
     //
-    //  The marker is cleared the moment a character answers, so a missing
-    //  marker means either "it was answered" or "nobody was ever picked".
-    //  When the group has no reply in it, the second is what happened: the
-    //  director chose nobody, or everybody on stage was unconscious.
+    //  This is a guard against the marker and the record **disagreeing**. The
+    //  marker is written when the user's line is recorded and cleared when a
+    // character answers it, so "no answer and no marker" is a state the
+    // ordinary flow does not produce: if the director chose nobody, or
+    // everybody on stage was unconscious, the marker is still there and the
+    // case above (A') already handled it.
     //
-    //  There is nothing to redo in that case — the line has no answer to
-    //  take back, and the round before it is not the round the user is
-    //  looking at. Rewriting it would put the rewritten text *behind* the
-    //  newer line, and the story would read backwards. So: refuse, and
-    //  say why.
+    //  So the disagreement is the thing worth refusing: the record says the
+    //  line was answered and the marker says it was not (or the marker was
+    //  cleared while no answer landed). There is nothing to take back — the
+    //  line has no answer to withdraw — and the round before it is not the
+    //  round the user is looking at. Rewriting it would put the rewritten
+    //  text *behind* the newer line, and the story would read backwards. So:
+    //  refuse, and say why.
     if group.reply_count == 0 {
         return Ok(RoundLookup::Refused(
             "最新一句话还没有被回答，没有回答可以撤回；改写更早的一轮会把顺序弄乱，\
@@ -5634,7 +5642,21 @@ pub enum QueueFailure {
     /// queued — so the work is not lost, but it is not re-queued either.
     NotRequeued {
         /// How many replacements are missing.
+        ///
+        /// This counts the jobs that are **still missing a replacement** — not
+        /// the jobs that were invalidated. The two differ once some
+        /// replacements have already been queued: a failure on the third job
+        /// of five leaves two replacements in the queue and one missing, so
+        /// the honest count is one, not five. The user is told how much work
+        /// is not running; telling them "five" when two are running would
+        /// overstate the damage.
         count: usize,
+        /// The jobs whose replacement **did** make it into the queue.
+        ///
+        /// Kept so the caller can report the partial success instead of
+        /// throwing it away: a failure halfway through the loop must not make
+        /// the outcome say that nothing was re-queued.
+        requeued: Vec<String>,
         /// Why it failed.
         why: String,
     },
@@ -5650,9 +5672,21 @@ impl std::fmt::Display for QueueFailure {
                     StrandedJobs::Unknown => write!(f, ": an unknown number of jobs"),
                 }
             }
-            Self::NotRequeued { count, why } => {
+            Self::NotRequeued {
+                count,
+                requeued,
+                why,
+            } => {
                 write!(f, "cannot re-queue the invalidated job ({why})")?;
-                write!(f, ": {count} jobs")
+                if requeued.is_empty() {
+                    write!(f, ": {count} jobs")
+                } else {
+                    write!(
+                        f,
+                        ": {count} jobs ({} were re-queued before it failed)",
+                        requeued.len()
+                    )
+                }
             }
         }
     }
@@ -5785,7 +5819,11 @@ pub fn redo_round(
             //  conversation changed; what is stranded is the queued work that
             //  rested on the old text.
             eprintln!("⚠ 队列作废失败：{failure}");
-            (InvalidationOutcome::default(), Some(failure))
+            //  Keep whatever the failure carries. A failure halfway through the
+            //  re-queue loop means some replacements **did** make it into the
+            //  queue; throwing the outcome away would make the report say
+            //  "nothing was re-queued" when some of it was.
+            (InvalidationOutcome::from_failure(&failure), Some(failure))
         }
     };
 
@@ -5855,9 +5893,24 @@ fn report_stranded<W: Write>(out: &mut W, stranded: &Option<QueueFailure>) -> Re
         //  These were invalidated — so they will not run. What is missing is
         //  their replacement, which means the work is not lost but not
         //  re-queued either. Saying "not invalidated" here would be wrong.
-        QueueFailure::NotRequeued { count, .. } => {
-            writeln!(out, "⚠ 对话已改写，但有 {count} 个后台任务没能重新排队。")
+        //
+        //  The count says how many are **missing** a replacement, so when
+        //  some of them did make it into the queue, the message says so
+        //  instead of implying that none did.
+        QueueFailure::NotRequeued {
+            count, requeued, ..
+        } => {
+            if requeued.is_empty() {
+                writeln!(out, "⚠ 对话已改写，但有 {count} 个后台任务没能重新排队。")
+                    .map_err(io_failed)?
+            } else {
+                writeln!(
+                    out,
+                    "⚠ 对话已改写，但有 {count} 个后台任务没能重新排队（另有 {} 个已经排上）。",
+                    requeued.len(),
+                )
                 .map_err(io_failed)?
+            }
         }
     }
     Ok(())
@@ -5872,6 +5925,31 @@ pub struct InvalidationOutcome {
     pub superseded: Vec<String>,
     /// The jobs that were re-queued against the new version.
     pub requeued: Vec<String>,
+}
+
+impl InvalidationOutcome {
+    /// The outcome a **failed** invalidation can still report.
+    ///
+    /// The queue is a separate database, so a failure there cannot be rolled
+    /// back into the rewrite — and the rewrite is not undone by it either.
+    /// What the failure carries is what the queue managed to do before it
+    /// failed: some replacements may already be queued, and throwing that
+    /// away would make the report claim that nothing was re-queued when some
+    /// of it was.
+    ///
+    /// The superseded list is empty here on purpose: the failure does not say
+    /// which jobs it had already marked, and a list that guesses would be
+    /// worse than no list.
+    fn from_failure(failure: &QueueFailure) -> Self {
+        let requeued = match failure {
+            QueueFailure::NotRequeued { requeued, .. } => requeued.clone(),
+            QueueFailure::NotInvalidated { .. } => Vec::new(),
+        };
+        Self {
+            superseded: Vec::new(),
+            requeued,
+        }
+    }
 }
 
 /// Supersede every queued job that depends on `turn_ids`, and queue a
@@ -5971,9 +6049,14 @@ pub fn invalidate_jobs_depending_on(
     // rewritten. The new list is the turn ids the *new* transcript carries —
     // which is the old list with the edited turn replaced by its successor.
     for job in &superseded {
+        //  The count is the same on both failure paths: how many jobs are
+        //  **still missing** a replacement, not how many were invalidated.
+        //  They differ once some replacements are already queued, and the
+        //  user is told about the work that is *not running*.
         let replacement = replacement_payload(repo, session, job, turn_ids).map_err(|e| {
             QueueFailure::NotRequeued {
-                count: superseded.len(),
+                count: superseded.len() - outcome.requeued.len(),
+                requeued: outcome.requeued.clone(),
                 why: e,
             }
         })?;
@@ -5981,6 +6064,7 @@ pub fn invalidate_jobs_depending_on(
             .submit(job.kind.clone(), replacement, job.max_retries)
             .map_err(|e| QueueFailure::NotRequeued {
                 count: superseded.len() - outcome.requeued.len(),
+                requeued: outcome.requeued.clone(),
                 why: format!("cannot re-queue the invalidated job: {e}"),
             })?;
         outcome.requeued.push(job.id.clone());
