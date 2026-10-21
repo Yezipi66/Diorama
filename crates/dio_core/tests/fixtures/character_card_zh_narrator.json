@@ -25,9 +25,7 @@
     "initial_scene_hint": "黄昏,城门口的灯刚点上。",
     "initial_user_assumption": null,
     "opening_behavior_guidance": "只描写环境,不描写任何人的内心。",
-    "expiry_policy": {
-      "Manual": {}
-    }
+    "expiry_policy": "Manual"
   },
   "adaptive_interface": {
     "dynamic_field_declarations": [
