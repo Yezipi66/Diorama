@@ -257,6 +257,91 @@ fn a_plural_mention_is_not_transcribed() {
     assert_eq!(audit.transcribed, 0);
 }
 
+/// 同区域**不同场景**的人：裸名唯一匹配时**必须**转成占位符。
+///
+/// # 为什么这条路径非钉不可
+///
+/// 两处规则各判各的：
+///
+/// * **感知工具给不给 id**（`chat_tools.rs` 的 `observe()`）：同场景给
+///   `{{id:名字}}`，**同区域不同场景只回「一个身影」，不给 id**；
+/// * **候选集算不算够得着**（`chat.rs` 的 `referable_cast()`）：按
+///   `shares_zone` 判，同区域就**在**候选集里。
+///
+/// 两者的交界处站着一个「隔一道墙」的人：模型**写不出**他的占位符
+/// （工具没给 id），却又**可以提到他**（他在候选集里）—— 中间只剩裸名
+/// 兜底这一条缝，**这是他进故事的唯一方式**。这条缝没有测试钉着，两处
+/// 规则哪天各改一边就会悄悄分叉：他要么从故事里消失（兜底不再转他），
+/// 要么凭空多出一个谁都没给过的 id。
+///
+/// # 这条测试钉的是哪一半
+///
+/// 工具那一侧的「不给 id」是**另一条规则**，住在 `chat_tools.rs`（私有函数，
+/// 这个文件够不着），本测试不去冒充它；本测试钉的是它留下的**后果**——
+/// 这个人在候选集里、裸名唯一匹配时，落库前必须转成 `{{id:名字}}`。
+///
+/// 「同区域不同场景」这个前提在测试里是**断言出来的**，不是口头约定：
+/// 下面先验 `shares_zone` 真、`shares_scene` 假，位置语义哪天被改了，
+/// 这个用例会在第一行就失败，而不是悄悄降级成一个同场景的普通用例。
+#[test]
+fn a_bare_name_referring_to_someone_in_the_same_zone_but_a_different_scene_is_transcribed() {
+    let hall = CharacterPosition::new("长安", "酒馆", "大厅");
+    let yard = CharacterPosition::new("长安", "酒馆", "后院");
+
+    // 这两个位置必须真的构成「同区域不同场景」：
+    // 同区域 ⇒ 候选集算他够得着；不同场景 ⇒ 感知工具只给「一个身影」、不给 id。
+    // 少了这两条断言，测的就不是这条缝了。
+    assert!(
+        hall.shares_zone(&yard),
+        "the two must share a zone, or the candidate set would never contain them"
+    );
+    assert!(
+        !hall.shares_scene(&yard),
+        "the two must be in different scenes, or this is just the ordinary same-scene case"
+    );
+
+    let roster = vec![
+        (
+            CharacterId::new(PAINTER),
+            card(PAINTER, "画师"),
+            hall.clone(),
+            HealthStatus::Normal,
+        ),
+        (
+            CharacterId::new(HEALER),
+            card(HEALER, "药师"),
+            yard.clone(),
+            HealthStatus::Normal,
+        ),
+    ];
+    let cast = referable_cast_for_test(
+        &roster,
+        Some(&hall),
+        &CharacterId::new(PAINTER),
+        &CharacterId::new(USER),
+        "旅人",
+    );
+
+    // 候选集那一侧：同区域不同场景的人**在**里面（够得着）。
+    assert!(
+        cast.contains(&CharacterId::new(HEALER)),
+        "someone one room away is perceived and may be referred to"
+    );
+
+    // 兜底那一侧：模型只能写裸名（工具没给他 id），落库前必须转成占位符。
+    // 断言看**转录后的正文** —— 「转了」和「没转」必须能区分开。
+    let (body, audit) = audit_placeholders("药师隔着墙应了一声。", &cast);
+    assert_eq!(
+        body, "{{char_00000002:药师}}隔着墙应了一声。",
+        "the bare name is the only way in for someone the tool gives no id for"
+    );
+    assert_eq!(audit.transcribed, 1);
+    assert_eq!(
+        audit.kept, 0,
+        "the model could not have written the id itself"
+    );
+}
+
 // -----------------------------------------------------------------------
 // 五、三档计数
 // -----------------------------------------------------------------------
