@@ -2,6 +2,12 @@
 **/*.rs.bk
 Cargo.lock.orig
 
+# The Tauri sidecar is a **build product**: `build-sidecar.cjs` compiles the
+# `diorama` CLI and copies it here for the bundler to pick up. Committing a
+# 17MB binary per platform would make the repo carry the artifact instead of
+# the recipe that builds it.
+frontend/src-tauri/binaries/
+
 # Review correspondence and gate evidence are one-shot snapshots of a single
 # run; they are deliberately kept out of version control.
 # NOTE: `docs/Hermes/*` (trailing `/*`) is intentional. Writing it as

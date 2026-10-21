@@ -58,6 +58,59 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
+      # 守门：装出来的包里必须有 `diorama` CLI。
+      #
+      # 这个缺陷上过一次真机：`externalBin` 一直是空的，包里没有 CLI，于是
+      # 任何用户的机器上「开新对话」都报「没有那个文件或目录」—— 而构建全绿，
+      # 因为没有任何一步检查包里有什么。这条检查就是补上那一步。
+      #
+      # 只查 deb / AppImage（Linux 的两种产物）：它们都能用 `ar` / `tar` 就地
+      # 展开，不需要装包管理器。msi / dmg 的展开要额外工具，本轮不在 CI 里做
+      # （Windows / macOS 的 sidecar 文件名也还没准备，见交接说明）。
+      - name: Verify the bundled app ships the diorama CLI
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob globstar
+          fail=0
+
+          for deb in src-tauri/target/**/bundle/**/*.deb; do
+            tmp=$(mktemp -d)
+            (cd "$tmp" && ar x "$OLDPWD/$deb" && tar -xf data.tar.*) \
+              || { echo "::error::cannot unpack $deb"; fail=1; continue; }
+            if [ -x "$tmp/usr/bin/diorama" ]; then
+              echo "OK  $deb -> usr/bin/diorama"
+            else
+              echo "::error::$deb has no usr/bin/diorama — the app would fail to start a chat"
+              fail=1
+            fi
+            rm -rf "$tmp"
+          done
+
+          for appimage in src-tauri/target/**/bundle/**/*.AppImage; do
+            # AppImage 是 squashfs，**压缩过** —— `strings` 在包体里找不到明文
+            # ELF，那样查等于查了个寂寞（只会假失败）。用它自带的
+            # `--appimage-extract` 解开：这一步不需要 FUSE，也不需要 root。
+            tmp=$(mktemp -d)
+            chmod +x "$appimage"
+            if (cd "$tmp" && "$OLDPWD/$appimage" --appimage-extract >/dev/null 2>&1); then
+              if [ -x "$tmp/squashfs-root/usr/bin/diorama" ]; then
+                echo "OK  $appimage -> usr/bin/diorama"
+              else
+                echo "::error::$appimage has no usr/bin/diorama — the app would fail to start a chat"
+                fail=1
+              fi
+            else
+              echo "::error::cannot extract $appimage (--appimage-extract failed)"
+              fail=1
+            fi
+            rm -rf "$tmp"
+          done
+
+          exit $fail
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:

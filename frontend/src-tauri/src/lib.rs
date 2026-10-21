@@ -1091,6 +1091,86 @@ fn build_env() -> Vec<(String, String)> {
     envs
 }
 
+/// 构造 `diorama` CLI 子进程的命令。**四处开局/重启都走这一个函数。**
+///
+/// # 为什么要有它（修「开局失败，没有那个文件或目录」）
+///
+/// 这四处原来各自写 `Command::new("diorama")` —— 从 **PATH** 里找可执行
+/// 文件。而打包配置里根本没有这个二进制（`externalBin` 是空的），装出来的
+/// AppImage / deb / msi 里没有 `diorama`：任何普通用户机器上「开新对话」
+/// 都会失败。所有者本机能跑通是巧合 —— `~/.local/bin/diorama` 那条手工建
+/// 的软链，它今天断过一次，于是这个一直存在的缺陷立刻暴露了。
+///
+/// 现在 `tauri.conf.json > bundle.externalBin: ["binaries/diorama"]` 让应用
+/// 自带 CLI（见下面「找的顺序」第 1 条），并且只有这一处决定「CLI 在哪」。
+///
+/// # 找的顺序
+///
+/// 1. **应用自己带的 CLI（sidecar）**：与当前可执行文件同一个目录。
+///
+///    `externalBin` 的路径带 target triple（`binaries/diorama-<triple>`），
+///    Tauri 在两个时刻把它放下来，并且**去掉 triple 后缀**（读的是
+///    `tauri-build-2.6.3` 的 `copy_binaries` 与 `tauri-bundler-2.9.4` 的
+///    `settings::copy_binaries`）：
+///    - **编译期**（`tauri-build` 的 build script）：复制到
+///      `target/{debug,release}/`，跟主程序同目录 —— dev 走的就是这条，
+///      所以 `npm run tauri dev` 时旁边那个 `diorama` 是 `beforeDevCommand`
+///      编出来的 **release CLI**（dev 二进制是 debug，CLI 是 release）。
+///    - **打包时**（bundler）：deb → `/usr/bin/`，AppImage → `usr/bin/`
+///      （主程序也在 `usr/bin`），macOS `.app` → `Contents/MacOS/`，
+///      msi/nsis → 安装目录。都是主程序旁边。
+///
+///    所以「当前可执行文件旁边有没有 `diorama`」这一条，dev 和装好的包
+///    用的是同一个判据。Linux 用 `std::env::current_exe()` 而不是
+///    `tauri::process::current_binary`：后者在 AppImage 里返回的是
+///    `.AppImage` 那个文件本身，而 sidecar 在挂载点里。
+///
+/// 2. **PATH**：留作后路 —— 所有者本机那条手工软链、以及直接在终端里跑
+///    `diorama-ui` 且 CLI 恰好在 PATH 上的情况仍然可用。
+///
+/// # 关于 `Command::new_sidecar`
+///
+/// 任务书提到运行时用 `Command::new_sidecar("diorama")`。**Tauri 2.11.6 的
+/// 核心 crate 里没有这个 API**（`tauri-2.11.6/src/` 全文搜不到 `sidecar`；
+/// 那是 v1 的 `tauri::api::process`）。v2 把它挪进了 `tauri-plugin-shell`
+/// （`app.shell().sidecar(...)`），而本 crate 没有这个依赖 —— 加依赖要改
+/// `Cargo.toml`，不在本轮的文件范围里。所以这里按 bundler 实际的落盘
+/// 约定（上面读过源码的那两条）自己解析路径，语义与 sidecar 一致。
+fn diorama_command() -> Command {
+    if let Some(sidecar) = sidecar_cli_path() {
+        return Command::new(sidecar);
+    }
+    Command::new("diorama")
+}
+
+/// 主程序旁边的 `diorama`（Windows 上 `diorama.exe`）；不在就 `None`。
+fn sidecar_cli_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let name = if cfg!(target_os = "windows") {
+        "diorama.exe"
+    } else {
+        "diorama"
+    };
+    let candidate = dir.join(name);
+    candidate.is_file().then_some(candidate)
+}
+
+/// 起子进程失败时的错误文本。**带上用的是哪个可执行文件。**
+///
+/// 之前只有 `"Failed to start diorama: 没有那个文件或目录"` —— 看不出是
+/// 「PATH 上没有」还是「sidecar 坏了」，也没法知道它到底找了哪。现在把
+/// `cmd` 里那个程序名原样带出来（sidecar 路径就是全路径），下一次出问题
+/// 一眼能看出它找的是哪。
+fn spawn_error(action: &str, cmd: &Command, e: std::io::Error) -> String {
+    format!(
+        "Failed to {} diorama ({}): {}",
+        action,
+        cmd.get_program().to_string_lossy(),
+        e
+    )
+}
+
 // --- Output Parser ---
 
 fn parse_llm_status(line: &str) -> Option<LLMStatus> {
@@ -1242,7 +1322,7 @@ fn start_chat(
     }
 
     // Build command
-    let mut cmd = Command::new("diorama");
+    let mut cmd = diorama_command();
     cmd.arg("chat")
         .arg("--cards")
         .arg(&config.cards_dir)
@@ -1291,7 +1371,7 @@ fn start_chat(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to start diorama: {}", e))?;
+        .map_err(|e| spawn_error("start", &cmd, e))?;
 
     // 三条管道接两条，然后 child 归 state；读线程靠 state 里的槽位做收尾
     // （见 `ChatReaders`）。顺序是：先 take 管道，再放 child —— 反过来的话，
@@ -4480,7 +4560,7 @@ fn add_character_to_session(
             let _ = child.wait();
         }
 
-        let mut cmd = Command::new("diorama");
+        let mut cmd = diorama_command();
         cmd.arg("chat")
             .arg("--cards")
             .arg(&config.cards_dir)
@@ -4509,7 +4589,7 @@ fn add_character_to_session(
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to restart diorama: {}", e))?;
+            .map_err(|e| spawn_error("restart", &cmd, e))?;
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -4742,7 +4822,7 @@ fn restart_chat(
     state: &AppState,
     config: &ChatConfig,
 ) -> Result<(), String> {
-    let mut cmd = Command::new("diorama");
+    let mut cmd = diorama_command();
     cmd.arg("chat")
         .arg("--cards")
         .arg(&config.cards_dir)
@@ -4768,7 +4848,7 @@ fn restart_chat(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to restart diorama: {}", e))?;
+        .map_err(|e| spawn_error("restart", &cmd, e))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let pid = child.id();
@@ -4824,7 +4904,7 @@ fn set_character_active(
             let _ = child.wait();
         }
 
-        let mut cmd = Command::new("diorama");
+        let mut cmd = diorama_command();
         cmd.arg("chat")
             .arg("--cards")
             .arg(&config.cards_dir)
@@ -4853,7 +4933,7 @@ fn set_character_active(
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to restart diorama: {}", e))?;
+            .map_err(|e| spawn_error("restart", &cmd, e))?;
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
