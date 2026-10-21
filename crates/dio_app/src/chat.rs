@@ -1762,6 +1762,11 @@ where
     }
 
     let mut recorded = 0usize;
+    //  占位符的三档计数（模型直接写对 / 兜底转录 / 保留纯文本）。
+    //
+    //  只走 stderr，**不进台词** —— 台词是角色说的话，统计不是。
+    //  报告在退出时打一次，因为逐句打印会淹掉对话本身。
+    let mut placeholder_tally = PlaceholderTally::default();
     let mut user_turn_count: usize = 0;
     //  M2: per-character silence counters for the self-write backstop. This
     // *replaces* the old global five-round / twenty-interaction rule rather than
@@ -3550,6 +3555,16 @@ where
             };
             let tools_section = tools_section.map(|s| format!("{}{}", s, state_guidance));
 
+            //  「指代他人」这一节。
+            //
+            //  紧跟在工具清单后面，因为它讲的就是**工具给的写法** ——
+            //  角色模型能拿到的合法 id 只有 `perceive_nearby` 返回的那些，
+            //  所以这一节必须与那份清单同处一段，不能散到别处。
+            //
+            //  它是一段**系统**文字（没有 speaker），所以会被并进系统消息；
+            //  用户文本永远不会被并进去。
+            let reference_section = dio_llm::prompt::reference_others_section();
+
             //  Self-owned state actions. The chat LLM may change its own
             // health; `set_own_state` returns a validated internal marker
             // rather than touching the kernel, so `ChatToolContext` stays
@@ -3624,6 +3639,14 @@ where
                                 speaker: None,
                             });
                         }
+                        //  「指代他人」紧跟着工具清单 —— 它解释的是那些工具
+                        //  给出的写法。放在工具清单**之后**是为了让模型先
+                        //  看见工具，再看见「工具的结果怎么用」。
+                        segments.push(dio_core::render::RenderedSegment {
+                            label: "system.reference_others".into(),
+                            text: reference_section.clone(),
+                            speaker: None,
+                        });
                         dio_core::render::RenderedInput { segments }
                     } else {
                         render.rendered.clone()
@@ -4166,11 +4189,32 @@ where
             } else {
                 None
             };
+            //  落库前的占位符校验。
+            //
+            //  台词正文里的 `{{id:名字}}` 是身份标记：id 是身份，名字是快照。
+            //  模型可能写出它这一回合**够不着**的人（越界的知识），也可能写出
+            //  坏语法的残片（用户会看到半截 `{{`）—— 两者都在落库前处理掉。
+            //
+            //  校验顺序是规格定的：**合并换行 → 扫描 → 降级/转录 → 剥残片 →
+            //  计数**（见 [`audit_placeholders`]）。
+            //
+            //  候选集是**本回合说话人够得着的人**（见 [`referable_cast`]），
+            //  不是整个世界，更不是角色库。
+            let referable = referable_cast(
+                &characters,
+                kernel.position(&target_character).ok().as_ref(),
+                &target_character,
+                &args.user,
+                &persona_name,
+            );
+            let (checked_body, audit) = audit_placeholders(&reply.text, &referable);
+            placeholder_tally.record(&audit);
+
             let character_turn = NewTurn::new(
                 resolved.session.clone(),
                 target_character.clone(),
                 SourceType::CharacterMessage,
-                reply.text.as_str(),
+                checked_body.as_str(),
             )
             .map_err(|e| AppError::Turn(format!("cannot record the reply: {e}")))?
             .with_tool_calls(tool_calls_meta);
@@ -4194,10 +4238,20 @@ where
             if tool_calls_json.is_some() {
                 writeln!(out, "@tools {}", character_turn_id.as_str()).map_err(io_failed)?;
             }
+            //  显示的是**渲染过的**正文：用户看到的是**名字**，不是
+            //  `{{char_00000002:药师}}`。
+            //
+            //  落库存的是占位符**原文**（id 是身份，名字是快照），而读的那
+            //  一侧负责把 id 换成此刻的名字。CLI 的 stdout 就是读的那一侧
+            //  —— 它把这一行直接打在用户眼前，所以它必须渲染。
+            //
+            //  `display::for_user` 是那**唯一**的一处人侧渲染（见该模块的
+            //  头注释：模型侧的渲染走 `expand_for_model`，两边不能混）。
+            let shown_body = crate::display::for_user(&checked_body, &name_resolver);
             if characters.len() == 1 {
-                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+                writeln!(out, "[{}] {}", card.core.name, shown_body).map_err(io_failed)?;
             } else {
-                writeln!(out, "[{}] {}", card.core.name, reply.text).map_err(io_failed)?;
+                writeln!(out, "[{}] {}", card.core.name, shown_body).map_err(io_failed)?;
             }
             //  Phase 5.1: the recall that fed this reply now has a turn to be
             // filed under, so write its provenance — before anything below can
@@ -5240,6 +5294,22 @@ where
             )
             .map_err(io_failed)?;
         }
+    }
+
+    //  占位符的三档计数：走 stderr，不进台词。
+    //
+    //  规格要求「计数报告走 stderr 或 --dump，不进台词」。逐句打会淹掉
+    //  对话本身，所以只在退出时打一次。
+    if placeholder_tally.lines > 0 {
+        eprintln!(
+            "占位符统计：台词 {} 条 | 模型直接写对 {} 条 | 兜底转录 {} 条 | 保留纯文本 {} 条 | 降级 {} 处 | 剥掉行首前缀 {} 处",
+            placeholder_tally.lines,
+            placeholder_tally.direct,
+            placeholder_tally.transcribed,
+            placeholder_tally.plain,
+            placeholder_tally.degraded,
+            placeholder_tally.prefixes_stripped,
+        );
     }
 
     Ok(recorded)
@@ -6299,6 +6369,731 @@ pub fn delete_turn(
     invalidate_jobs_depending_on(repo, &old_turn.session, &[old_turn.id.as_str().to_string()])?;
 
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 落库前的占位符校验
+//
+//  台词正文里的 `{{id:名字}}` 是**身份标记**：id 是身份，名字是快照。
+//  落库前必须校验一遍，因为：
+//
+//  * 存储层原样存占位符原文（改名之后由读时的 cast 纠正）；
+//  * 但模型可能写出**它这一回合没有感知到**的人 —— 那是越界的知识，
+//    而越界的知识一旦落库，后面的检索、结算、关系更新都会当真；
+//  * 也可能写出坏语法（跨行残片、旧写法）—— 那会让用户看到半截 `{{`。
+//
+//  规格定的顺序是：**合并换行 → 扫描 → 降级/转录 → 剥残片 → 计数**。
+//  先合并再扫描，是因为 `{{char_0000\n0003:鬼差}}` 这种跨行残片，
+//  先扫就会看见一个不闭合的 `{{`，用户会看到半截。
+// ---------------------------------------------------------------------------
+
+/// 本回合说话人**能指代**的人。
+///
+/// # 为什么是一份数据而不是三个集合
+///
+/// 「能保留占位符」和「能被裸名字兜底转录」是两个判断，但问的是同一个
+/// 问题的两个面：这个人是不是说话人这一回合够得着的人。拆成两个结构体
+/// 只会在两处各写一遍名字表，然后有一天它们不一致。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReferableCast {
+    entries: Vec<ReferableEntry>,
+}
+
+/// 一个人，以及他能不能被裸名字转录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReferableEntry {
+    /// 他的身份。
+    id: CharacterId,
+    /// 他的显示名（快照）。
+    name: String,
+    /// 裸名字能不能被转录成 `{{id:名字}}`。
+    transcribable: bool,
+}
+
+impl ReferableCast {
+    /// 一个空的候选集：没有谁能被指代。
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// 把一个人加进候选集。
+    ///
+    /// `transcribable` 为假的人仍然可以保留模型**已经写好的**占位符
+    /// （那是模型明确指代，不是猜的），只是不参与裸名字的兜底转录。
+    ///
+    /// 没有名字的人不加进来：空名字写不成 `{{id:名字}}`，而
+    /// [`dio_core::placeholder::scan`] 会拒绝空名字的引用。
+    pub fn add(&mut self, id: CharacterId, name: impl Into<String>, transcribable: bool) {
+        let name = name.into();
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.entries.push(ReferableEntry {
+            id,
+            name: name.to_owned(),
+            transcribable,
+        });
+    }
+
+    /// 这个人能不能被指代。
+    pub fn contains(&self, id: &CharacterId) -> bool {
+        self.entries.iter().any(|e| &e.id == id)
+    }
+
+    /// 这个人的显示名（如果有）。
+    pub fn name_of(&self, id: &CharacterId) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|e| &e.id == id)
+            .map(|e| e.name.as_str())
+    }
+
+    /// 可以被裸名字转录的（名字，身份）。
+    ///
+    /// 三道过滤，各有各的理由：
+    ///
+    /// * **重名不转** —— 同一个名字对应两个人，就无法确定说的是谁；
+    ///   转错比不转坏得多（不转只是少一个 id，转错是把一句话安到
+    ///   别人头上）。
+    /// * **名字是另一个人的名字的一部分不转** —— 候选里有「苏晚」和
+    ///   「苏晚娘」时，「苏晚」这两个字说的是谁是不确定的。
+    /// * **玩家不转** —— 「旅人」「鬼差」这类词本身就是泛称，模型写
+    ///   一个「旅人」多半指的不是玩家本人。模型真要指代玩家，可以直接
+    ///   写占位符 —— 那个形式是明确的，裸名字不是。
+    fn transcribable_names(&self) -> Vec<(String, CharacterId)> {
+        let mut out = Vec::new();
+        for entry in self.entries.iter().filter(|e| e.transcribable) {
+            let same = self.entries.iter().filter(|o| o.name == entry.name).count();
+            if same > 1 {
+                continue;
+            }
+            if self
+                .entries
+                .iter()
+                .any(|o| o.name != entry.name && o.name.contains(&entry.name))
+            {
+                continue;
+            }
+            out.push((entry.name.clone(), entry.id.clone()));
+        }
+        out
+    }
+}
+
+/// 一句台词的占位符校验结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlaceholderAudit {
+    /// 模型自己写对、**原样保留**的占位符。
+    pub kept: usize,
+    /// 兜底转录成功的裸名字（写成了 `{{id:名字}}`）。
+    pub transcribed: usize,
+    /// 降级成纯文本（或整段丢弃）的引用。
+    pub degraded: usize,
+    /// 剥掉的**行首称呼前缀**（`{{id:名字}}：`）。
+    ///
+    /// 单独一档，因为它不是「写错了」而是「多写了」：模型把占位符当成了
+    /// 称呼的开头。混进别的档会让统计说不清模型到底错在哪。
+    pub prefixes_stripped: usize,
+}
+
+impl PlaceholderAudit {
+    /// 这句台词落在三档里的哪一档。
+    ///
+    /// 三档是给报告看的：模型直接写对 / 兜底转录成功 / 保留纯文本。
+    /// 优先级是「写对 > 转录 > 纯文本」—— 一句里既写对了又被转录的，
+    /// 算「写对」，因为那说明模型本来就会写。
+    pub fn tier(&self) -> PlaceholderTier {
+        if self.kept > 0 {
+            PlaceholderTier::Direct
+        } else if self.transcribed > 0 {
+            PlaceholderTier::Transcribed
+        } else {
+            PlaceholderTier::Plain
+        }
+    }
+}
+
+/// 一句台词在三档里的位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceholderTier {
+    /// 模型直接写对了占位符。
+    Direct,
+    /// 模型写了裸名字，系统兜底转录成了占位符。
+    Transcribed,
+    /// 整句保留纯文本。
+    Plain,
+}
+
+/// 一场对话的占位符统计。
+///
+/// 三档的**条数**，不是引用数 —— 一句里可以有五个占位符，但那还是一句。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlaceholderTally {
+    /// 校验过的台词条数。
+    pub lines: usize,
+    /// 模型直接写对占位符的条数。
+    pub direct: usize,
+    /// 兜底转录成功的条数。
+    pub transcribed: usize,
+    /// 保留纯文本的条数。
+    pub plain: usize,
+    /// 降级（越界 id / 坏语法）的引用处数。
+    pub degraded: usize,
+    /// 剥掉的行首称呼前缀处数。
+    pub prefixes_stripped: usize,
+}
+
+impl PlaceholderTally {
+    /// 记一句台词。
+    pub fn record(&mut self, audit: &PlaceholderAudit) {
+        self.lines += 1;
+        self.degraded += audit.degraded;
+        self.prefixes_stripped += audit.prefixes_stripped;
+        match audit.tier() {
+            PlaceholderTier::Direct => self.direct += 1,
+            PlaceholderTier::Transcribed => self.transcribed += 1,
+            PlaceholderTier::Plain => self.plain += 1,
+        }
+    }
+}
+
+/// 校验一句台词里的占位符，返回**可以落库的正文**和计数。
+///
+/// # 顺序
+///
+/// 1. **合并换行** —— 跨行的残片先拼起来（`{{char_0000\n0003:鬼差}}`）；
+/// 2. **剥残片** —— 坏语法的整段剥掉（有名字的留名字，没有的整段丢）；
+/// 3. **扫描** —— [`dio_core::placeholder::scan`] 认得唯一一种写法；
+/// 4. **降级/转录** —— 越界的 id 降成纯文本，候选集里唯一的裸名字补成
+///    占位符。
+///
+/// 为什么剥残片排在扫描前面：残片不是「引用」，它没有可校验的 id，
+/// 只能丢掉；而一个**合法**的引用才有 id 可校验。
+///
+/// # 存什么
+///
+/// 返回的正文里，占位符是**原文**（`{{id:名字}}`）。id 是身份，名字是
+/// 快照，改名之后由读时的 cast 纠正；人看到名字是在渲染的那一步。
+pub fn audit_placeholders(body: &str, cast: &ReferableCast) -> (String, PlaceholderAudit) {
+    let merged = merge_placeholder_newlines(body);
+    let (repaired, repairs, degraded_fragments) = repair_malformed_spans(&merged, cast);
+
+    //  剥掉**行首的称呼前缀**。
+    //
+    //  模型把占位符当成了称呼的开头：`{{char_00000003:鬼差}}：我把琴往
+    //  膝上搁稳……`。上一轮实测里 28 条台词有 12 条这样写，而其中 8 条的
+    //  前缀**不是说话人自己** —— 读者会以为那是别人在说话。
+    //
+    //  为什么在这里剥而不在提示里解决：提示里已经写了「不要放在行首」，模型
+    //  照样 100% 犯。**光靠提示不够**，所以这一层兜住。
+    //
+    //  为什么剥掉的是**称呼**而不是修好它：前缀是称呼，不是内容 —— 说话人
+    //  框架已经说明了谁在说，前缀没有信息量。而它指的多半是「我」，所以
+    //  它还常常是**错的**。
+    let (stripped, prefixes_stripped) = strip_leading_vocative_prefix(&repaired);
+
+    //  剥过一遍之后一定是能扫出来的；扫不出来说明残片处理没走完，
+    //  那时正文已经被剥干净了（`strip_all_reference_shaped`）。
+    let found = dio_core::placeholder::scan(&stripped).unwrap_or_default();
+
+    let mut out = String::with_capacity(stripped.len());
+    let mut cursor = 0usize;
+    let mut audit = PlaceholderAudit {
+        degraded: degraded_fragments,
+        prefixes_stripped,
+        ..Default::default()
+    };
+    for p in &found {
+        out.push_str(&transcribe_prose(
+            &stripped[cursor..p.start],
+            cast,
+            &mut audit,
+        ));
+        if cast.contains(&p.id) {
+            // 够得着的人：原样落库。
+            out.push_str(&stripped[p.start..p.end]);
+            audit.kept += 1;
+        } else {
+            // 够不着的人：**降级为纯文本**。用户看到的是模型写的那个名字，
+            // 不是 id —— 一个用户看不懂的 `char_00000099` 不该出现在故事里。
+            //
+            // 降级出来的名字**不参与兜底转录**：它是「已经降级过的东西」，
+            // 再转成占位符就把「降级」这一档抹掉了，统计会说谎。
+            out.push_str(&p.display);
+            audit.degraded += 1;
+        }
+        cursor = p.end;
+    }
+    out.push_str(&transcribe_prose(&stripped[cursor..], cast, &mut audit));
+    (restore_repairs(&out, &repairs), audit)
+}
+
+/// 剥掉正文**行首**的「占位符 + 冒号」称呼前缀。
+///
+/// 返回剥过之后的正文，和剥掉了几处。
+///
+/// # 只剥行首
+///
+/// 行首的那一处在语法上是**称呼**（「鬼差：把琴搁稳」），不是内容。
+/// 句子中间出现的同一个引用是**指代**（「我看见鬼差在弹琴」），剥掉它就
+/// 把一句话挖空了 —— 所以只动行首。
+///
+/// # 只剥「占位符 + 冒号」
+///
+/// 必须是**占位符**：裸名字的「鬼差：」是模型自己写的对白引子（角色说话
+/// 时的称呼），那属于内容，剥掉会改变句子。而占位符 + 冒号**只**可能是
+/// 那个错误的称呼前缀 —— 正文里没有别的东西会长这样。
+///
+/// # 前缀是谁的都一样剥
+///
+/// 指的多半是「我」，但也常常是别人（实测 12 条里 8 条指错了人）。既然它
+/// 常常是错的，而它又没有信息量（说话人框架已经说了谁在说），那就没有
+/// 理由留着它 —— 留着它，读者会以为那是另一个人说的。
+fn strip_leading_vocative_prefix(text: &str) -> (String, usize) {
+    let mut out = text.to_owned();
+    let mut stripped = 0usize;
+    loop {
+        // 行首（允许前面有空白，因为模型有时会先空一行）。
+        let trimmed = out.trim_start();
+        let lead_len = out.len() - trimmed.len();
+        if !trimmed.starts_with("{{") {
+            break;
+        }
+        let Some(close) = trimmed.find("}}") else {
+            break;
+        };
+        // 前缀后面必须紧跟一个冒号（中文或英文），中间可以有空格。
+        let after = &trimmed[close + 2..];
+        let after_trimmed = after.trim_start();
+        let ws_len = after.len() - after_trimmed.len();
+        let Some(colon) = after_trimmed.chars().next().filter(|c| matches!(c, '：' | ':'))
+        else {
+            break;
+        };
+        // 冒号后面必须还有内容 —— `{{x:y}}：` 后面什么都没有的话，那是一个
+        // 空的称呼，不该被当成前缀剥掉（剥掉之后正文就空了）。
+        if after_trimmed[colon.len_utf8()..].trim().is_empty() {
+            break;
+        }
+        // 剥掉：行首的空白 + 占位符 + 冒号。
+        //
+        //  每一个偏移都在**字符边界**上：中文冒号是三个字节，按字节数 +1
+        //  会切进它中间，Rust 会在那一刻 panic。
+        let cut = lead_len + close + 2 + ws_len + colon.len_utf8();
+        out = out[cut..].trim_start().to_owned();
+        stripped += 1;
+    }
+    (out, stripped)
+}
+
+/// 把跨行的引用残片拼起来。
+///
+/// `{{char_0000\n0003:鬼差}}` 里的换行是模型排版时断开的，**不是**内容。
+/// 拼回来之后它就是一个正常的引用，可以走正常的校验；不拼的话用户会
+/// 看到半截 `{{`。
+///
+/// 只在**引用内部**合并：正文里的换行是模型的分段，前端和 CLI 都靠它，
+/// 全局合并会把一句台词压成一行。
+fn merge_placeholder_newlines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = text[cursor..].find("{{") {
+        let start = cursor + rel;
+        out.push_str(&text[cursor..start]);
+        let after_open = &text[start + 2..];
+        let Some(rel_close) = after_open.find("}}") else {
+            // 没有闭合的 `}}`：剩下的一切照抄，交给残片处理收拾。
+            out.push_str(&text[start..]);
+            return out;
+        };
+        let body_end = 2 + rel_close;
+        let inner = &after_open[..rel_close];
+        out.push_str("{{");
+        if inner.contains('\n') {
+            out.push_str(&collapse_newline_runs(inner));
+        } else {
+            out.push_str(inner);
+        }
+        out.push_str("}}");
+        cursor = start + 2 + body_end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// 把**含换行**的空白段压掉，普通空格留着。
+///
+/// `char_0000\n0003` 要拼成 `char_00000003`，而 `苏 晚`（作者自己打的
+/// 空格）不该被改动 —— 只压掉含换行的那一段。
+fn collapse_newline_runs(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut rest = inner;
+    while let Some(idx) = rest.find('\n') {
+        let head = &rest[..idx];
+        let trimmed = head.trim_end_matches([' ', '\t', '\r']);
+        out.push_str(trimmed);
+        let after = &rest[trimmed.len()..];
+        let ws_len = after.len() - after.trim_start_matches([' ', '\t', '\r', '\n']).len();
+        rest = &after[ws_len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 把正文里所有不合法的引用残片收拾干净。
+///
+/// 返回三样东西：修好的正文、每个被修掉的片段留下的**替代文本**、
+/// 以及修掉了几个片段。
+///
+/// # 为什么替代文本要先藏起来
+///
+/// 修掉一个片段，替代文本是一段**普通散文**（一个名字，或者空）。如果
+/// 直接把它放进正文，后面的兜底转录会把它当成模型写的裸名字再转一次 ——
+/// 于是「模型用了旧写法」这件事在落库后就看不出来了，统计会说谎。
+///
+/// 所以替代文本先放进一个**占位记号**，等转录做完再换回去：转录看不见
+/// 它，它也就不再是一次转录。
+///
+/// 记号用 Unicode 私用区的两个字符夹一个序号：正文里不会出现这种字符，
+/// 而它又不是 `{{`，所以扫描器与转录器都当它是普通文字。
+fn repair_malformed_spans(text: &str, cast: &ReferableCast) -> (String, Vec<String>, usize) {
+    let mut current = text.to_owned();
+    let mut repairs: Vec<String> = Vec::new();
+    let mut degraded = 0usize;
+    // 上限是残片数量级的防 runaway：每一轮至少吃掉两个字符。
+    for _ in 0..32 {
+        match dio_core::placeholder::scan(&current) {
+            Ok(_) => break,
+            Err(err) => {
+                let at = placeholder_error_at(&err);
+                let Some((replacement, consumed)) = repair_span_at(&current, at, cast) else {
+                    break;
+                };
+                if consumed == 0 {
+                    break;
+                }
+                let marker = repair_marker(repairs.len());
+                repairs.push(replacement);
+                degraded += 1;
+                current.replace_range(at..at + consumed, &marker);
+            }
+        }
+    }
+    // 剥过一轮还是扫不出来：剩下的、看起来像引用的东西整段剥掉。
+    if dio_core::placeholder::scan(&current).is_err() {
+        current = strip_all_reference_shaped(&current);
+        degraded += 1;
+    }
+    (current, repairs, degraded)
+}
+
+/// 替代文本的占位记号。
+fn repair_marker(index: usize) -> String {
+    format!("\u{e000}{index}\u{e001}")
+}
+
+/// 把替代文本换回正文。
+fn restore_repairs(text: &str, repairs: &[String]) -> String {
+    let mut out = text.to_owned();
+    for (index, replacement) in repairs.iter().enumerate() {
+        out = out.replace(&repair_marker(index), replacement);
+    }
+    out
+}
+
+/// 错误落在正文里的哪个字节。
+///
+/// [`dio_core::placeholder::PlaceholderError`] 是 `#[non_exhaustive]`，
+/// 所以这里必须留一个兜底分支 —— 将来多一种错误时，这里不会编译失败，
+/// 但它会**从 at = 0 开始重扫**，慢一点，不会错。
+fn placeholder_error_at(err: &dio_core::placeholder::PlaceholderError) -> usize {
+    use dio_core::placeholder::PlaceholderError as E;
+    match err {
+        E::Unterminated { at }
+        | E::Nested { at }
+        | E::MissingNamespace { at, .. }
+        | E::MissingDisplay { at, .. }
+        | E::LegacySpelling { at, .. }
+        | E::BadId { at, .. } => *at,
+        _ => 0,
+    }
+}
+
+/// 一个坏掉的引用残片能给出的名字，以及它吃掉多少字符。
+///
+/// 三种坏法，三种结果：
+///
+/// * **旧写法** `{{char:char_00000002}}` —— 里面是一个合法的 id。降级成
+///   **纯文本名字**（cast 里有就用 cast 的名字，没有就整段丢）；
+/// * **非法 id** `{{char_0000:苏晚}}` —— 名字那一半是好的，留名字；
+/// * **什么都没有** `{{` —— 整段丢。
+///
+/// 名字那一半是 id 片段（`char_00000002`）时**整段丢**：留着它等于把
+/// `char_00000002` 露给用户，而那正是这个模块要挡住的东西。
+fn repair_span_at(text: &str, at: usize, cast: &ReferableCast) -> Option<(String, usize)> {
+    let rest = text.get(at..)?;
+    if !rest.starts_with("{{") {
+        return None;
+    }
+    let after_open = &rest[2..];
+    if let Some(rel_close) = after_open.find("}}") {
+        let inner = &after_open[..rel_close];
+        let consumed = 2 + rel_close + 2;
+        return Some((replacement_for(inner, cast), consumed));
+    }
+    // 没有闭合的 `}}`：残片一路写下去了。
+    let word_end = after_open
+        .find(|c: char| c.is_whitespace() || "，。！？；、,.!?;".contains(c))
+        .unwrap_or(after_open.len());
+    let word = &after_open[..word_end];
+    let name = word.rsplit_once(':').map(|(_, n)| n).unwrap_or(word);
+    let name = name.trim();
+    let replacement = if name.is_empty() || looks_like_character_id(name) {
+        String::new()
+    } else {
+        name.to_owned()
+    };
+    Some((replacement, 2 + word_end))
+}
+
+/// 一个引用残片降级之后剩下的纯文本。
+fn replacement_for(inner: &str, cast: &ReferableCast) -> String {
+    let Some((left, right)) = inner.split_once(':') else {
+        // 没有 `:`：这不是引用的形状。
+        let trimmed = inner.trim();
+        return if trimmed.is_empty() || looks_like_character_id(trimmed) {
+            String::new()
+        } else {
+            trimmed.to_owned()
+        };
+    };
+    let left = left.trim();
+    let right = right.trim();
+
+    // 新写法 `{{char_00000002:苏晚}}` 的左边是一个 id。
+    if let Ok(id) = CharacterId::try_new(left) {
+        if right.is_empty() {
+            // 空名字：cast 知道这个人叫什么就用 cast 的，否则整段丢。
+            return cast.name_of(&id).unwrap_or_default().to_owned();
+        }
+        return right.to_owned();
+    }
+
+    // 旧写法 `{{char:char_00000002}}`：左边是标签，右边才是 id。
+    if (left == "char" || left == "user") && looks_like_character_id(right) {
+        let Ok(id) = CharacterId::try_new(right) else {
+            return String::new();
+        };
+        // 只有够得着的人才能留名字：越界的人连名字都不该出现在这句话里。
+        return cast.name_of(&id).unwrap_or_default().to_owned();
+    }
+
+    // 其余情况：左边不是 id也不是标签，右边当名字用。
+    if right.is_empty() || looks_like_character_id(right) {
+        String::new()
+    } else {
+        right.to_owned()
+    }
+}
+
+/// 这串字是不是一个角色 id。
+fn looks_like_character_id(text: &str) -> bool {
+    let text = text.trim();
+    (text.starts_with("char_") || text.starts_with("user_")) && CharacterId::try_new(text).is_ok()
+}
+
+/// 把剩下的、看起来像引用的东西整段剥掉。
+///
+/// 走到这里说明正文里有扫不出来的 `{{`。它要么是作者自己的标点，要么是
+/// 一个坏到没法救的残片 —— 两种情况都不该让用户看到 `{{`。
+fn strip_all_reference_shaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = text[cursor..].find("{{") {
+        let start = cursor + rel;
+        out.push_str(&text[cursor..start]);
+        let after_open = &text[start + 2..];
+        let consumed = match after_open.find("}}") {
+            Some(rel_close) => 2 + rel_close + 2,
+            // 没闭合：后面剩下的全部算这个残片。
+            None => text.len() - start,
+        };
+        cursor = start + consumed;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// 把散文里的裸名字补成占位符。
+///
+/// 规格（#12 补充条）：模型没写占位符、写了裸名字时，系统在落库前
+/// **兜底转录**。候选集里**恰好**匹配一个 → 转成 `{{char_id:名字}}`；
+/// 匹配多个（重名）或零个 → 保留纯文本，不转。
+///
+/// 三道额外的拦门，都是「宁可少转，不可转错」：
+///
+/// * **泛称前缀**（「一个旅人」「那些鬼差」）不转 —— 那是一类人，不是某个人；
+/// * **复数/敬称后缀**（「苏晚们」）不转；
+/// * 名字前面已经有占位符的地方不重复处理 —— 散文区之间被占位符隔开，
+///   所以这里根本看不到它们。
+fn transcribe_prose(prose: &str, cast: &ReferableCast, audit: &mut PlaceholderAudit) -> String {
+    let names = cast.transcribable_names();
+    if names.is_empty() {
+        return prose.to_owned();
+    }
+    let mut out = String::with_capacity(prose.len());
+    let mut rest = prose;
+    loop {
+        // 最早出现的那个名字。
+        let mut hit: Option<(usize, &str, &CharacterId)> = None;
+        for (name, id) in &names {
+            if let Some(idx) = rest.find(name.as_str()) {
+                if hit.map_or(true, |(i, _, _)| idx < i) {
+                    hit = Some((idx, name.as_str(), id));
+                }
+            }
+        }
+        let Some((idx, name, id)) = hit else {
+            out.push_str(rest);
+            return out;
+        };
+        let before = &rest[..idx];
+        let after = &rest[idx + name.len()..];
+        out.push_str(before);
+        if is_generic_mention(before) || is_plural_suffix(after) || is_vocative(after) {
+            //  「药师：」是**称呼**，不是指代 —— 不转。
+            //
+            //  这一条挡住的是一个反馈回路：裸名字被转成占位符之后，正文里
+            //  就会出现 `{{id:名字}}：` —— 那个形状与「模型把占位符当称呼
+            //  前缀」的坏写法一模一样，于是模型从历史里学到了它。
+            out.push_str(name);
+        } else {
+            out.push_str(&dio_core::placeholder::reference(id, Some(name)));
+            audit.transcribed += 1;
+        }
+        rest = after;
+    }
+}
+
+/// 泛称前缀：这些词说明说的是「一类人」。
+const GENERIC_PREFIXES: [&str; 16] = [
+    "一个",
+    "一位",
+    "一名",
+    "一只",
+    "一匹",
+    "那位",
+    "这个",
+    "这位",
+    "这些",
+    "那些",
+    "某位",
+    "某个",
+    "每名",
+    "每位",
+    "几名",
+    "好几位",
+];
+
+/// 前一个字是不是泛称前缀。
+fn is_generic_mention(before: &str) -> bool {
+    GENERIC_PREFIXES
+        .iter()
+        .any(|prefix| before.ends_with(prefix))
+}
+
+/// 名字后面紧跟一个冒号：那是**称呼**，不是指代。
+///
+/// 「药师：把伞递过来」是在叫某个人，不是在提到某个人。
+///
+/// 不转的另一个理由是**反馈**：转出来的 `{{id:名字}}：` 与「模型把占位符
+/// 当称呼前缀」的坏写法形状一模一样，模型从历史里看到它就会照抄。
+fn is_vocative(after: &str) -> bool {
+    after.starts_with('：') || after.starts_with(':')
+}
+
+/// 复数与敬称后缀：这些字说明说的不是那一个人。
+fn is_plural_suffix(after: &str) -> bool {
+    after
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '们' | '等' | '氏' | '君' | '俩'))
+}
+
+/// 本回合说话人**能指代**的人。
+///
+/// # 候选集是怎么判定的
+///
+/// 规格说得很死：**本回合该角色确实感知到的人** —— 不是整个世界，
+/// 更不是角色库。
+///
+/// 「感知到」在这里就是 [`crate::chat_tools`] 判定的那两档：同场景看得清，
+/// 同区域隔一道墙见身影，更远感知不到。所以候选集 =
+/// 与说话人**同区域**的其他人，加上说话人自己，再加上玩家。
+///
+/// 为什么用「同区域」而不是「同场景」：同区域那一档也确实是感知到了
+/// （看得见一个身影），而且那正是 `perceive_nearby` 会报出来的人。
+/// 候选集比工具报出来的**更宽**是危险的（越宽越容易放过越界引用），
+/// 比它**更窄**同样是危险的（模型明明刚被告知有这么个人，却因为系统的
+/// 位置判断把同一个人的引用降级了）。
+///
+/// 位置取自 **roster**（与 `perceive_nearby` 读的是同一份），而不是
+/// kernel：工具报给模型的是 roster 里的位置，候选集必须和它一致，
+/// 否则模型刚被告知「有这么个人」，系统却把同一个人的引用降级了。
+///
+/// 说话人自己的位置取自 kernel —— 工具也是这么取的（自己站在哪儿是
+/// 此刻的事，不是开局时的事）。
+///
+/// # 玩家为什么在候选集里、却不参与转录
+///
+/// 玩家不在 `character_states`（那张表记的是角色的状态，玩家没有），
+/// 但玩家是每个人都在说话的那一方，模型当然可以指代他。
+/// 只是**裸名字**不转：「旅人」「鬼差」这类词本身就是泛称，转过去等于
+/// 把一句泛指安到一个具体的人身上。
+fn referable_cast(
+    roster: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+    speaker_pos: Option<&CharacterPosition>,
+    speaker: &CharacterId,
+    user: &CharacterId,
+    persona_name: &str,
+) -> ReferableCast {
+    let mut cast = ReferableCast::empty();
+    for (id, card, pos, _) in roster {
+        if id == speaker {
+            continue;
+        }
+        let perceived = match speaker_pos {
+            Some(sp) => sp.shares_zone(pos),
+            None => false,
+        };
+        if perceived {
+            cast.add(id.clone(), card.core.name.clone(), true);
+        }
+    }
+    // 说话人自己：当然可以指代自己。
+    if let Some((_, card, ..)) = roster.iter().find(|(id, ..)| id == speaker) {
+        cast.add(speaker.clone(), card.core.name.clone(), true);
+    }
+    // 玩家：占位符可以留，裸名字不转录。
+    cast.add(user.clone(), persona_name, false);
+    cast
+}
+
+/// 本回合说话人能指代的人 —— 给测试用的公开入口。
+///
+/// 生产代码里这个函数由 [`run_chat_multi_char`] 直接调用；测试需要一个
+/// 不必跑整场对话就能拿到候选集的入口，所以这里把它暴露出来。名字带
+/// `_for_test` 后缀，是因为它是**给外部调用者**的入口，而不是一个
+/// 「顺便公开」的内部函数。
+pub fn referable_cast_for_test(
+    roster: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+    speaker_pos: Option<&CharacterPosition>,
+    speaker: &CharacterId,
+    user: &CharacterId,
+    persona_name: &str,
+) -> ReferableCast {
+    referable_cast(roster, speaker_pos, speaker, user, persona_name)
 }
 
 #[cfg(test)]
