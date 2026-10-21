@@ -387,9 +387,14 @@ fn someone_on_file_but_out_of_reach_cannot_be_referenced() {
 ///
 /// 提示里不附角色库映射 —— 模型能拿到的合法 id 只有感知工具返回的那些，
 /// 所以这一节必须与那份清单同处一段，否则模型永远学不会那个写法。
+///
+/// 2026-10-22 起它并进 `tools.available` 当 `### 指代他人` 小节，且带上了
+/// 说话人自己的 `{{id:名字}}`（OOC 的解药：模型得知道那个历史前缀指的
+/// 就是它自己）。所以这里连「自己是谁」一起断言。
 #[test]
 fn the_prompt_carries_the_section_about_referring_to_others() {
-    let section = dio_llm::prompt::reference_others_section();
+    let section =
+        dio_llm::prompt::reference_others_section(&CharacterId::new(PAINTER), Some("画师"));
     assert!(
         section.contains("perceive_nearby"),
         "the section must name the tool that hands out the ids: {section}"
@@ -397,6 +402,10 @@ fn the_prompt_carries_the_section_about_referring_to_others() {
     assert!(
         section.contains("行首"),
         "the section must forbid a line-leading reference: {section}"
+    );
+    assert!(
+        section.contains("你自己就是 `{{char_00000001:画师}}`"),
+        "the section must name the speaker's own placeholder: {section}"
     );
 }
 

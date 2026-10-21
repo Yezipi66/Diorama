@@ -76,8 +76,12 @@ fn visible_order(repo: &SqliteCharacterMemoryRepository) -> Vec<String> {
 }
 
 /// Every row, superseded included, in stored order.
+///
+/// `recent_turns` 自 2026-10-22 起只回「现在这一版」（过滤被取代的行，
+/// 问题 4）；而这里要的是**全量旧版本** —— `turns_before` 是不按版本过滤
+/// 的读法，LIMIT 用 i64 上界而不是 `u64::MAX`（绑定参数会溢出 i64）。
 fn stored_order(repo: &SqliteCharacterMemoryRepository) -> Vec<(String, String)> {
-    repo.recent_turns(&session(), usize::MAX)
+    repo.turns_before(&session(), i64::MAX as u64, 100)
         .expect("reads")
         .iter()
         .map(|t| (t.id.as_str().to_string(), t.body.clone()))

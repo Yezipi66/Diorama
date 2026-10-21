@@ -557,47 +557,42 @@ fn a_turn_that_recalled_nothing_files_no_attribution() {
 // only chat model used, and it has no network dependency.
 
 // ---------------------------------------------------------------------------
-// 10. The reference section does not push the user's input out of the tail
+// 10. 段秩序与「你是谁」：身份段、并进工具节的【指代他人】、说话人前缀
 // ---------------------------------------------------------------------------
 
-/// The 「指代他人」 section is a **system** segment, and system segments do
-/// not have a slot in the composer's priority table — so where it is put
-/// decides what ends up last.
+/// 2026-10-22 重构之后的契约（原来只测「指代他人段在输入之前」）：
 ///
-/// The user's current input must stay the last thing before the tool list:
-/// it is the Tail-priority segment, and the tool list is the last set of
-/// instructions the model reads. A section pushed **after** the tool list
-/// would push the user's own words one segment further from the end — and
-/// the test that caught it is the one above.
-///
-/// This test is here so that the placement is a decision, not an accident:
-/// the section goes **before** the current input, and the tool list stays
-/// last.
+/// - **❸**「指代他人」并进 `tools.available`（独立的
+///   `system.reference_others` 段取消），工具清单仍是最后一段、
+///   `user.current_user_input` 仍在它之前；
+/// - **❷** 工具清单末尾说清卡不在提示里 ——「已注入」那句假话必须绝迹；
+/// - **❶** 身份段 `character.character_core` 在 `character.character_state`
+///   之前（slot 60 < 70 的位置），正文的名字/种族来自**角色状态**；
+/// - **❷** handshake 里「你就是那个人」被替换成真名；
+/// - **❹** 当前用户输入带着 `TurnSpeaker::User`（后端据此渲染
+///   `{{user_XXXXXXXX:名字}}：` 前缀，与历史用户句同形）。
 #[test]
-fn the_reference_section_sits_before_the_current_input_and_the_tools_stay_last() {
+fn the_prompt_carries_the_identity_and_the_reference_section_inside_the_tools_list() {
     let f = fixture();
     let (captured, _, _) = say_with_spy(&f, &[], "木桥很危险\n/quit\n");
 
     let request = captured.lock().unwrap().clone().unwrap();
     let labels: Vec<&str> = request.segments.iter().map(|s| s.label.as_str()).collect();
 
-    let reference_at = labels
-        .iter()
-        .position(|l| *l == "system.reference_others")
-        .expect("the reference section is in the prompt");
-    let input_at = labels
-        .iter()
-        .position(|l| *l == "user.current_user_input")
-        .expect("the current input is in the prompt");
+    // ❸ 独立的「指代他人」段已取消 —— 它并进了工具清单。
+    assert!(
+        !labels.contains(&"system.reference_others"),
+        "the standalone section is gone: {labels:?}"
+    );
+
     let tools_at = labels
         .iter()
         .position(|l| *l == "tools.available")
         .expect("the tool list is in the prompt");
-
-    assert!(
-        reference_at < input_at,
-        "the reference section comes before the user's own words: {labels:?}"
-    );
+    let input_at = labels
+        .iter()
+        .position(|l| *l == "user.current_user_input")
+        .expect("the current input is in the prompt");
     assert!(
         input_at < tools_at,
         "the user's words come before the tool list: {labels:?}"
@@ -606,5 +601,62 @@ fn the_reference_section_sits_before_the_current_input_and_the_tools_stay_last()
         tools_at,
         labels.len() - 1,
         "the tool list is the last thing the model reads: {labels:?}"
+    );
+
+    // ❸+❷ 工具清单的内容：并进来的小节 + 末尾那句真话。
+    let tools = &request.segments[tools_at].text;
+    assert!(
+        tools.contains("### 指代他人") && tools.contains("perceive_nearby"),
+        "the reference subsection rides inside the tools list: {tools}"
+    );
+    assert!(
+        tools.contains("你自己就是 `{{char_"),
+        "the speaker is told which placeholder is itself: {tools}"
+    );
+    assert!(
+        !tools.contains("已注入"),
+        "the old lie must be gone from the prompt: {tools}"
+    );
+    assert!(
+        tools.contains("其余需要时用 get_own_card 读"),
+        "the card-absence note is the tools list's tail: {tools}"
+    );
+
+    // ❶ 身份段在 state 之前（slot 60 的位置），三句话从角色状态来。
+    let core_at = labels
+        .iter()
+        .position(|l| *l == "character.character_core")
+        .expect("the identity section is in the prompt");
+    let state_at = labels
+        .iter()
+        .position(|l| *l == "character.character_state")
+        .expect("the state section is in the prompt");
+    assert!(core_at < state_at, "identity before state: {labels:?}");
+    let core = &request.segments[core_at].text;
+    assert!(
+        core.contains("你叫A。") && core.contains("你是human。"),
+        "name and species reach the prompt through the character state: {core}"
+    );
+    assert!(core.contains("character A"), "identity text: {core}");
+
+    // ❷ handshake 里的「你就是那个人」已被真名替换。
+    let handshake = request
+        .segments
+        .iter()
+        .find(|s| s.label == "system.handshake_protocol")
+        .expect("the handshake is in the prompt");
+    assert!(
+        handshake.text.contains("你就是A") && !handshake.text.contains("你就是那个人"),
+        "the handshake names the character: {}",
+        handshake.text
+    );
+
+    // ❹ 当前用户输入带着说话人 —— 后端据此渲染 `{{user_…:名字}}：` 前缀。
+    assert_eq!(
+        request.segments[input_at].speaker,
+        Some(dio_core::scope::TurnSpeaker::User {
+            id: CharacterId::new(&f.user),
+        }),
+        "the current input carries its speaker"
     );
 }

@@ -389,6 +389,15 @@ fn a_settlement_that_applied_nothing_records_no_settlement() {
         "the runtime note must be a protocol line: {out}"
     );
 
+    // 问题 3：这条结算**落地**了（StateEvaluated —— applied 0 也算落地：
+    // 判定本身完成了），所以开头那行必须跟着一条结束信号 —— 前端收到就
+    // 把「世界正在变化」那条记录删掉，信号自己不显示。
+    assert!(
+        out.lines()
+            .any(|line| line.trim() == "@note …世界正在变化...（已结算）"),
+        "a landing settlement must emit the end signal that removes the note: {out}"
+    );
+
     let ruler = ruler(&f, "e2e_settlement_nochange");
     assert_eq!(
         ruler.last_settlement, None,

@@ -143,6 +143,11 @@ fn reopen(f: &Fixture) -> dio_store::SqliteCharacterMemoryRepository {
 }
 
 /// Every row of the session, oldest first, with what superseded it.
+///
+/// `recent_turns` 自 2026-10-22 起只回「现在这一版」（过滤被取代的行，
+/// 问题 4）；这组测试要**全量**（旧行的 `superseded_by` 正是断言对象），
+/// 所以走 `turns_before` —— 不按版本过滤的读法。LIMIT 用 i64 上界而不是
+/// `u64::MAX`（绑定参数会溢出 i64）。
 fn rows(f: &Fixture) -> Vec<(String, String, String, String)> {
     let store = reopen(f);
     let sessions = store.sessions().expect("sessions read");
@@ -150,7 +155,7 @@ fn rows(f: &Fixture) -> Vec<(String, String, String, String)> {
         return Vec::new();
     };
     store
-        .recent_turns(session, 100)
+        .turns_before(session, i64::MAX as u64, 100)
         .expect("turns read")
         .iter()
         .map(|t| {

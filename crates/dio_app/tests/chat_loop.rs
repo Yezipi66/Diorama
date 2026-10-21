@@ -990,12 +990,18 @@ fn a_retry_keeps_the_original_line_in_the_store() {
     // The other half of the same move, and the reason it is not a delete: a
     // memory's `source_excerpt` quotes these bodies, so the record of what was
     // typed outlives the conversation that stopped using it.
+    //
+    // `turns_before`（不按版本过滤的读法）而不是 `recent_turns` —— 后者自
+    // 2026-10-22 起只回「现在这一版」，而这条测试要断言的正是**被取代的
+    // 旧行仍在库里**。
     let f = fixture();
     let (_, out) = against(&f, &[], "hello?\n/retry\n/quit\n", &RefusesFirstCall::new());
 
     let store = reopen(&f);
     let sessions = store.sessions().expect("sessions read");
-    let turns = store.recent_turns(&sessions[0], 10).expect("turns read");
+    let turns = store
+        .turns_before(&sessions[0], i64::MAX as u64, 10)
+        .expect("turns read");
     let helloes = turns.iter().filter(|t| t.body.as_str() == "hello?").count();
     assert_eq!(
         helloes, 2,
@@ -1016,7 +1022,11 @@ fn an_edit_replaces_the_line_nobody_answered() {
 
     let store = reopen(&f);
     let sessions = store.sessions().expect("sessions read");
-    let turns = store.recent_turns(&sessions[0], 10).expect("turns read");
+    // `turns_before`：全量读法 —— 「旧版本仍在库里」这条契约断言的是被取代
+    // 的行，而 `recent_turns`（2026-10-22 起）只回「现在这一版」。
+    let turns = store
+        .turns_before(&sessions[0], i64::MAX as u64, 10)
+        .expect("turns read");
     let bodies: Vec<_> = turns.iter().map(|t| t.body.as_str()).collect();
     assert!(
         bodies.contains(&"hello?") && bodies.contains(&"这灯塔怎么了？"),
