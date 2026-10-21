@@ -90,7 +90,10 @@ export function NarrativeStream({
         </div>
       ) : null}
 
-      <ScrollArea className="flex-1">
+      {/* min-h-0：flex 子项默认 min-height: auto，滚动区不肯收缩 ——
+          内容一高就把中栏撑开，Composer 被顶出屏幕（真机验收 2026-10-21
+          查出的「中栏不能滚、输入框消失」是同一个根因）。 */}
+      <ScrollArea className="flex-1 min-h-0">
         <div className="flex flex-col items-center gap-6 px-6 py-4">
           {stream.loading ? (
             <p className="text-xs text-muted-foreground italic py-2">加载叙事…</p>
