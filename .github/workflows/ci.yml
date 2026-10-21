@@ -1,16 +1,28 @@
-# 每个 PR 必须绿才进 dev（#36）。
+# 每个 PR 跑一遍测试（#36）。
 #
 # 三个 job 互不依赖、并行跑：哪一块红一眼就能看出来。
 # 只跑测试和类型检查；clippy 等这三块先全绿了再加，免得一次堆出一屏红。
+#
+# **它拦不住合并** —— 仓库是私有的、账号在免费计划上，branch protection 和
+# rulesets 都是 Pro 功能（GitHub 返回 403："Upgrade to GitHub Pro or make this
+# repository public to enable this feature."）。所以这道关是**看得见的红**，
+# 不是**过不去的门**：合并前得有人看这块。
 name: CI
 
 on:
   pull_request:
     branches: [dev, master]
-  push:
-    branches: [dev]
   workflow_dispatch:
 
+#  The private repository is on the free plan, where Actions is capped at
+#  2000 minutes a month and one full run costs about 21 minutes (the
+#  `cargo test --workspace` job alone is 21m33s). Running on every push to
+#  `dev` spends that budget on commits that were already tested by the pull
+#  request they came from — the same code, the same tests, a second time.
+#
+#  So the push trigger is gone: CI runs for **pull requests** only, and
+#  `workflow_dispatch` stays for the times a run is wanted by hand. A direct
+#  push to `dev` is not tested here — the pull request that carried it was.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
