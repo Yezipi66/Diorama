@@ -612,22 +612,35 @@ pub struct SceneTree {
 /// printed by `/status` are the same string.
 pub const SCENE_PATH_SEPARATOR: char = '/';
 
-/// The four prompt templates the runtime ships with, for the settings page.
+/// One rewritable prompt, for the settings page.
 ///
-/// Each field is the *source file* as a string, read at compile time via
-/// `include_str!`. The frontend displays them read-only so a user can see
-/// exactly what prompt each LLM receives — not a paraphrase, not a version
-/// number, but the template text itself.
+/// `active` is what the **next** conversation will load: the owner's rewrite
+/// when there is one, otherwise the built-in. `builtin` is always sent: the
+/// page shows it behind 「查看默认」, next to the one-prompt 「恢复默认」 button,
+/// so the owner can read a newer default before deciding to take it.
 #[derive(Debug, Clone, Serialize)]
-pub struct PromptTemplatesDto {
-    /// `crates/dio_llm/src/prompt.rs` — the Chat LLM system prompt.
-    pub chat: String,
-    /// `crates/dio_llm/src/writer.rs` — the Write LLM system prompt.
-    pub write: String,
-    /// `crates/dio_app/src/director_llm.rs` — the Director LLM system prompt.
-    pub director: String,
-    /// `crates/dio_app/src/state_llm.rs` — the State LLM system prompt.
-    pub state: String,
+pub struct PromptTemplateDto {
+    /// Stable id; also the rewrite's file name.
+    pub id: String,
+    /// What the prompt is for.
+    pub title: String,
+    /// The text the next conversation will load.
+    pub active: String,
+    /// `builtin`, or `override:<fingerprint>`.
+    pub source: String,
+    /// The text this release ships with.
+    pub builtin: String,
+    /// What the owner should know about the rewrite.
+    pub issues: Vec<PromptIssueDto>,
+}
+
+/// One [`dio_app::prompt_templates::TemplateIssue`], in the page's words.
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptIssueDto {
+    /// `high` or `medium`.
+    pub severity: String,
+    /// What it means for the story.
+    pub message: String,
 }
 
 // --- Heartbeat ---
@@ -1621,21 +1634,79 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     Ok(())
 }
 
-/// Return the four prompt template source files as strings.
+fn prompt_issue_dtos(
+    spec: &dio_app::prompt_templates::TemplateSpec,
+    issues: &[dio_app::prompt_templates::TemplateIssue],
+) -> Vec<PromptIssueDto> {
+    use dio_app::prompt_templates::Severity;
+    issues
+        .iter()
+        .map(|issue| PromptIssueDto {
+            severity: match issue.severity() {
+                Severity::High => "high",
+                Severity::Medium => "medium",
+            }
+            .to_string(),
+            message: issue.describe(spec),
+        })
+        .collect()
+}
+
+fn prompt_dir() -> Result<PathBuf, String> {
+    dio_app::prompt_templates::template::default_dir()
+        .ok_or_else(|| "找不到提示词目录（HOME 未设置）".to_string())
+}
+
+fn find_prompt(id: &str) -> Result<&'static dio_app::prompt_templates::TemplateSpec, String> {
+    dio_app::prompt_templates::find(id).ok_or_else(|| format!("没有这个提示词：{id}"))
+}
+
+/// Every rewritable prompt, as the next conversation will load it.
 ///
-/// The paths are relative to the `lib.rs` file's location at compile time
-/// (`include_str!` resolves relative to the source file). This is a
-/// read-only view for the settings page — the templates are baked into the
-/// binary at build time, so what the user sees is exactly what the runtime
-/// ships with.
+/// Read from disk on every call rather than from what the running chat
+/// installed: the page shows what saving did, and a rewrite takes effect at
+/// the next conversation, not this one.
 #[tauri::command]
-async fn get_prompt_templates() -> Result<PromptTemplatesDto, String> {
-    Ok(PromptTemplatesDto {
-        chat: include_str!("../../../crates/dio_llm/src/prompt.rs").to_string(),
-        write: include_str!("../../../crates/dio_llm/src/writer.rs").to_string(),
-        director: include_str!("../../../crates/dio_app/src/director_llm.rs").to_string(),
-        state: include_str!("../../../crates/dio_app/src/state_llm.rs").to_string(),
-    })
+fn list_prompt_templates() -> Result<Vec<PromptTemplateDto>, String> {
+    let dir = prompt_dir()?;
+    Ok(dio_app::prompt_templates::all()
+        .into_iter()
+        .map(|spec| {
+            let loaded = dio_app::prompt_templates::template::load_from(&dir, spec);
+            PromptTemplateDto {
+                id: spec.id.to_string(),
+                title: spec.title.to_string(),
+                active: loaded.text,
+                source: loaded.source.label(),
+                builtin: spec.builtin.to_string(),
+                issues: prompt_issue_dtos(spec, &loaded.issues),
+            }
+        })
+        .collect())
+}
+
+/// Save the owner's rewrite of one prompt. Returns what it will do.
+///
+/// Nothing is refused (owner's ruling, 2026-10-21: the output-format parts
+/// are open too). The issues are the warning; the page shows them before the
+/// owner leaves. Takes effect at the next conversation.
+#[tauri::command]
+fn save_prompt_template(id: String, text: String) -> Result<Vec<PromptIssueDto>, String> {
+    let spec = find_prompt(&id)?;
+    let issues = dio_app::prompt_templates::template::save_override(&prompt_dir()?, spec, &text)
+        .map_err(|e| format!("保存提示词失败：{e}"))?;
+    Ok(prompt_issue_dtos(spec, &issues))
+}
+
+/// Throw away the rewrite of **this one** prompt; the next conversation uses
+/// the built-in. Other prompts keep their rewrites — prompts for different
+/// models are written differently, and resetting one is not a reason to
+/// reset another (owner's ruling, 2026-10-21).
+#[tauri::command]
+fn reset_prompt_template(id: String) -> Result<(), String> {
+    let spec = find_prompt(&id)?;
+    dio_app::prompt_templates::template::reset_override(&prompt_dir()?, spec)
+        .map_err(|e| format!("恢复默认失败：{e}"))
 }
 
 // --- Audit Commands (debt-2 phase 10) ---
@@ -4905,7 +4976,9 @@ pub fn run() {
             list_characters,
             delete_character,
             set_character_active,
-            get_prompt_templates,
+            list_prompt_templates,
+            save_prompt_template,
+            reset_prompt_template,
             get_character_avatar,
             get_scene_tree,
             get_story_ruler,
