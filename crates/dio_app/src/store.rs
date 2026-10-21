@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dio_store::SqliteCharacterMemoryRepository;
+use dio_store::{diagnose, FailureKind, SqliteCharacterMemoryRepository, StoreError};
 
 use crate::AppError;
 
@@ -96,6 +96,157 @@ pub fn resolve_bg_queue_path(explicit: Option<&str>) -> Result<PathBuf, AppError
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Usage("store must name a database file".to_owned()))?;
     Ok(parent.join(format!("{stem}.jobs.db")))
+}
+
+/// 开局读不到本世界的角色名册时，给用户的那条错误。
+///
+/// 读名册失败不能退回空名单继续跑：名单一空，每个角色在提示词里都成了
+/// 「查无此人」，模型可能把它写进记忆（Hark 验收 #21）。所以中止开局，
+/// 并尽量说出**原因和办法**。
+///
+/// 输出是**一行**：前端的退出提示只显示 stderr 最后几行。开头是稳定标签
+/// `[E_STORE_*]`，前端以后可以按它做弹窗；后面是中文说明，括号里是原始
+/// 错误，给反馈问题时用。
+pub fn roster_unreadable(path: &Path, err: &StoreError) -> AppError {
+    let kind = refine(path, err.kind().unwrap_or(FailureKind::Other));
+    AppError::Memory(format!(
+        "[{}] 无法读取这个世界的角色名册：{}（{err}）",
+        kind.tag(),
+        advice(kind, path)
+    ))
+}
+
+/// 错误码说不清时，对库文件做一次只读体检。
+fn refine(path: &Path, kind: FailureKind) -> FailureKind {
+    if kind.worth_diagnosing() {
+        diagnose(path).unwrap_or(kind)
+    } else {
+        kind
+    }
+}
+
+/// 每一类失败，用户能做什么。
+fn advice(kind: FailureKind, path: &Path) -> String {
+    let p = path.display();
+    match kind {
+        FailureKind::Busy => "数据库正被占用。请关闭其他 Diorama 窗口或正在运行的清库脚本；\
+             如果库在网盘同步目录里，先暂停同步，再重新打开这个世界。"
+            .to_owned(),
+        FailureKind::PermissionDenied => {
+            format!("没有读写权限。请检查 {p} 及其所在目录的权限，不要把它放在只读位置。")
+        }
+        FailureKind::CannotOpen | FailureKind::Missing => {
+            format!("找不到数据库文件 {p}。如果你移动或删除了它，请放回原处后重新打开这个世界。")
+        }
+        FailureKind::Replaced => format!(
+            "{p} 是一个空库，原来的库可能被删除或替换了。{}",
+            backup_hint(path)
+        ),
+        FailureKind::NewerSchema => "这个库由更新版本的 Diorama 写入，当前程序较旧\
+             （例如切换到了旧分支）。请换回较新的版本再打开。"
+            .to_owned(),
+        FailureKind::SchemaMismatch => format!(
+            "库的表结构与当前程序不一致，请确认运行的是最新版本。{}",
+            backup_hint(path)
+        ),
+        FailureKind::Corrupt => format!("数据库文件已损坏。{}", backup_hint(path)),
+        FailureKind::DiskFull => "磁盘空间不足。清理磁盘后重新打开这个世界。".to_owned(),
+        FailureKind::Io => "读写磁盘出错。请检查磁盘或存储设备后重新打开这个世界。".to_owned(),
+        FailureKind::Pool | FailureKind::Other => {
+            "没能确定原因。请重启 Diorama；如果反复出现，请把这条信息反馈给开发者。".to_owned()
+        }
+    }
+}
+
+/// 与库同目录、以 `<库文件名>.bak` 开头的最新备份（清库脚本等留下的）。
+fn backup_hint(path: &Path) -> String {
+    match newest_backup(path) {
+        Some(b) => format!(
+            "找到备份 {}：关闭 Diorama 后用它替换 {} 即可恢复。",
+            b.display(),
+            path.display()
+        ),
+        None => "没有找到同目录下的备份文件。".to_owned(),
+    }
+}
+
+fn newest_backup(path: &Path) -> Option<PathBuf> {
+    let dir = path.parent()?;
+    let prefix = format!("{}.bak", path.file_name()?.to_string_lossy());
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|e| {
+            let modified = e.metadata().ok()?.modified().ok()?;
+            Some((modified, e.path()))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, p)| p)
+}
+
+#[cfg(test)]
+mod roster_failure_tests {
+    use super::*;
+
+    const ALL: [FailureKind; 12] = [
+        FailureKind::Busy,
+        FailureKind::PermissionDenied,
+        FailureKind::CannotOpen,
+        FailureKind::Missing,
+        FailureKind::Replaced,
+        FailureKind::NewerSchema,
+        FailureKind::SchemaMismatch,
+        FailureKind::Corrupt,
+        FailureKind::DiskFull,
+        FailureKind::Io,
+        FailureKind::Pool,
+        FailureKind::Other,
+    ];
+
+    #[test]
+    fn every_kind_has_one_line_of_advice() {
+        let path = Path::new("/nowhere/memory.db");
+        for kind in ALL {
+            let text = advice(kind, path);
+            assert!(!text.trim().is_empty(), "{kind:?} has no advice");
+            assert!(!text.contains('\n'), "{kind:?} advice spans lines: {text}");
+        }
+    }
+
+    #[test]
+    fn a_missing_store_is_diagnosed_and_tagged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("memory.db");
+        let err = StoreError::Pool("timed out waiting for connection".to_owned());
+
+        let msg = roster_unreadable(&path, &err).to_string();
+
+        assert!(msg.contains("[E_STORE_MISSING]"), "got: {msg}");
+        assert!(msg.contains("角色名册"), "got: {msg}");
+        assert!(!msg.contains('\n'), "must be one line: {msg}");
+    }
+
+    #[test]
+    fn a_kind_the_code_already_knows_is_not_second_guessed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("memory.db"); // does not exist
+        assert_eq!(refine(&path, FailureKind::Busy), FailureKind::Busy);
+    }
+
+    #[test]
+    fn the_newest_backup_beside_the_store_is_offered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("memory.db");
+        let old = dir.path().join("memory.db.bak-old");
+        let new = dir.path().join("memory.db.bak-new");
+        std::fs::write(&old, b"x").expect("old");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&new, b"x").expect("new");
+        std::fs::write(dir.path().join("other.db.bak"), b"x").expect("unrelated");
+
+        assert_eq!(newest_backup(&path), Some(new));
+    }
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 
 mod card_revisions;
 mod codec;
+mod failure;
 mod ids;
 mod lorebook;
 /// Slice 2B: SQLite implementation of the frozen `SemanticMappingStore`.
@@ -62,6 +63,7 @@ use crate::payload::{
 };
 
 pub use schema::SCHEMA_VERSION;
+pub use failure::{diagnose, FailureKind};
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
 // contract; re-exported so callers (Tauri command, integration tests) do not
 // have to go through the private `repo` module. Bilingual-ready.
@@ -89,6 +91,38 @@ pub enum StoreError {
     /// wrong guess would attribute one database's vectors to another. Nothing is
     /// merged, overwritten, or deleted; the open simply refuses.
     PayloadBinding(String),
+    /// A SQLite failure whose category was kept rather than flattened into a
+    /// string (see [`FailureKind`]). Read paths a user-facing caller has to
+    /// explain use this; the rest still use [`StoreError::Sqlite`].
+    Failure {
+        /// What kind of failure, as far as the error code tells.
+        kind: FailureKind,
+        /// The original message, for logs.
+        detail: String,
+    },
+}
+
+impl StoreError {
+    /// Keep the SQLite error code's category instead of only its text.
+    pub(crate) fn from_sqlite(e: rusqlite::Error) -> Self {
+        StoreError::Failure {
+            kind: FailureKind::of(&e),
+            detail: e.to_string(),
+        }
+    }
+
+    /// The failure's category, when this error still knows it.
+    ///
+    /// `None` for errors that were flattened into a string before this
+    /// existed ([`StoreError::Sqlite`], [`StoreError::Migration`],
+    /// [`StoreError::PayloadBinding`]).
+    pub fn kind(&self) -> Option<FailureKind> {
+        match self {
+            StoreError::Failure { kind, .. } => Some(*kind),
+            StoreError::Pool(_) => Some(FailureKind::Pool),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for StoreError {
@@ -98,6 +132,9 @@ impl fmt::Display for StoreError {
             StoreError::Sqlite(d) => write!(f, "sqlite error: {d}"),
             StoreError::Migration(d) => write!(f, "migration error: {d}"),
             StoreError::PayloadBinding(d) => write!(f, "payload binding error: {d}"),
+            StoreError::Failure { kind, detail } => {
+                write!(f, "sqlite error [{}]: {detail}", kind.tag())
+            }
         }
     }
 }
@@ -849,12 +886,17 @@ impl SqliteCharacterMemoryRepository {
         )>,
         StoreError,
     > {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        // 这条读路径的失败要能向用户解释（开局读名册，Hark 验收 #21），
+        // 所以保留错误类别而不是压成字符串。
+        let conn = self.conn().map_err(|e| StoreError::Failure {
+            kind: FailureKind::Pool,
+            detail: e.to_string(),
+        })?;
         let mut stmt = conn
             .prepare(
                 "SELECT character, health, realm, zone, scene, detail FROM character_states WHERE session = ?1",
             )
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            .map_err(StoreError::from_sqlite)?;
         let rows = stmt
             .query_map(params![session.as_str()], |r| {
                 Ok((
@@ -866,12 +908,12 @@ impl SqliteCharacterMemoryRepository {
                     r.get::<_, String>(5)?,
                 ))
             })
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            .map_err(StoreError::from_sqlite)?;
 
         let mut out = Vec::new();
         for row in rows {
             let (character, health_str, realm, zone, scene, detail) =
-                row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                row.map_err(StoreError::from_sqlite)?;
             let health = match health_str.as_str() {
                 "Normal" => dio_core::session::position::HealthStatus::Normal,
                 "Injured" => dio_core::session::position::HealthStatus::Injured,

@@ -1612,13 +1612,16 @@ where
     //  anybody ever wrote down, and a system prompt carrying a map of the
     //  whole library tells the model about people who are not in this
     //  world. That was the bug this replaces.
-    let roster: Vec<CharacterId> = repo
-        .all_character_states(&resolved.session)
-        .map(|rows| rows.into_iter().map(|(id, _, _)| id).collect())
-        .unwrap_or_else(|e| {
-            eprintln!("⚠ 无法读取本世界的角色名册（退回到在场名单）: {e}");
-            Vec::new()
-        });
+    //
+    //  A roster that cannot be read **stops the run**. Carrying on with an
+    //  empty list would render every character as 「查无此人」 for the whole
+    //  session, and the model would copy that into memory (Hark #21). The
+    //  error names the cause and what the user can do about it; see
+    //  `store::roster_unreadable`.
+    let roster: Vec<CharacterId> = match repo.all_character_states(&resolved.session) {
+        Ok(rows) => rows.into_iter().map(|(id, _, _)| id).collect(),
+        Err(e) => return Err(store::roster_unreadable(&path, &e)),
+    };
     let reference_names = library.world_names(&roster, &args.user);
 
     //  debt-2 phase 5: restore each character's own directed relationships.
