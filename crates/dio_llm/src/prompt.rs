@@ -81,10 +81,20 @@ pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
     dio_core::placeholder::reference(id, names.label_for(id))
 }
 
-/// The full system instruction for the write model's **judging** call.
-pub fn system_prompt() -> String {
-    format!(
-        "你是记忆写入判定器。你会收到一条候选记忆，只做两件判断，不做任何改写。
+/// The write model's **judging** prompt, as a template the owner can rewrite.
+///
+/// The wording is byte-for-byte the `format!` string it replaced (pinned by
+/// `write_judge_builtin_is_the_wording_it_replaced`), so moving it here
+/// changes nothing the model sees and [`PROMPT_VERSION`] does not move.
+///
+/// Slots: `max` — [`vocab::MAX_CATEGORIES`]; `vocab` — [`vocabulary_block`].
+/// The JSON shape in the last paragraph is what [`crate::parse`] reads; a
+/// rewrite that changes it is allowed and will make every judgment fail to
+/// parse. See [`crate::template`].
+pub const WRITE_JUDGE: crate::template::TemplateSpec = crate::template::TemplateSpec {
+    id: "write_judge",
+    title: "记忆写入判定",
+    builtin: "你是记忆写入判定器。你会收到一条候选记忆，只做两件判断，不做任何改写。
          
          【一、值不值得记】
          值得记：会在往后多轮里仍然成立的事实——身份、关系、长期偏好、硬性禁忌、
@@ -92,19 +102,28 @@ pub fn system_prompt() -> String {
          不值得记：寒暄与语气词；当轮就会失效的临时状态；已经记过的同一件事。
          
          【二、属于哪些类目】
-         只能从下面这张封闭表里挑，最多 {max} 个，**允许挑 0 个**。
+         只能从下面这张封闭表里挑，最多 {%max%} 个，**允许挑 0 个**。
          ⛔ 拿不准就挑 0 个：挑错类目比不挑更糟。不要为了凑数而挑。
          ⛔ 不要发明表以外的词，不要改写表里的词。
          
-         {vocab}
+         {%vocab%}
          【输出格式】
          只输出一个 JSON 对象，不要代码块，不要解释：
-         {{\"record\": true, \"skip_reason\": null, \"categories\": [\"体质\"]}}
+         {\"record\": true, \"skip_reason\": null, \"categories\": [\"体质\"]}
          record 为 false 时，skip_reason 从 
          \"no_durable_fact\" / \"already_known\" / \"transient\" 里选一个，
          categories 留空数组。",
-        max = vocab::MAX_CATEGORIES,
-        vocab = vocabulary_block(),
+    slots: &["max", "vocab"],
+};
+
+/// The full system instruction for the write model's **judging** call.
+pub fn system_prompt() -> String {
+    crate::template::render(
+        &WRITE_JUDGE,
+        &[
+            ("max", &vocab::MAX_CATEGORIES.to_string()),
+            ("vocab", &vocabulary_block()),
+        ],
     )
 }
 
@@ -311,6 +330,38 @@ mod tests {
 
     fn character() -> CharacterId {
         CharacterId::new("char_00000002")
+    }
+
+    /// The judging prompt moved from a `format!` string into a template the
+    /// owner can rewrite. The model must see the same bytes it saw before, or
+    /// [`PROMPT_VERSION`] would have to move. The old expression is kept here
+    /// verbatim as the reference.
+    #[test]
+    fn write_judge_builtin_is_the_wording_it_replaced() {
+        let before = format!(
+            "你是记忆写入判定器。你会收到一条候选记忆，只做两件判断，不做任何改写。
+         
+         【一、值不值得记】
+         值得记：会在往后多轮里仍然成立的事实——身份、关系、长期偏好、硬性禁忌、
+         重要经历、约定与目标。
+         不值得记：寒暄与语气词；当轮就会失效的临时状态；已经记过的同一件事。
+         
+         【二、属于哪些类目】
+         只能从下面这张封闭表里挑，最多 {max} 个，**允许挑 0 个**。
+         ⛔ 拿不准就挑 0 个：挑错类目比不挑更糟。不要为了凑数而挑。
+         ⛔ 不要发明表以外的词，不要改写表里的词。
+         
+         {vocab}
+         【输出格式】
+         只输出一个 JSON 对象，不要代码块，不要解释：
+         {{\"record\": true, \"skip_reason\": null, \"categories\": [\"体质\"]}}
+         record 为 false 时，skip_reason 从 
+         \"no_durable_fact\" / \"already_known\" / \"transient\" 里选一个，
+         categories 留空数组。",
+            max = vocab::MAX_CATEGORIES,
+            vocab = vocabulary_block(),
+        );
+        assert_eq!(system_prompt(), before);
     }
 
     /// The cast the prompt shows the model.
