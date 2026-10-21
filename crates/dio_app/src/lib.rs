@@ -89,6 +89,7 @@ pub mod multi_char;
 /// — the default is the backend's own view — but the question is now answerable,
 /// which is what a second reader needs and what this process could not do.
 pub mod perspective;
+pub mod prompt_templates;
 /// Terminal line editing. Present only in a `rich-input` build; a build without
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]
