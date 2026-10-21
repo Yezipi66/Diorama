@@ -1,6 +1,7 @@
 # 每个 PR 跑一遍测试（#36）。
 #
-# 三个 job 互不依赖、并行跑：哪一块红一眼就能看出来。
+# 三个检查 job 互不依赖、并行跑；最后的 report job 把三块的红汇总，覆盖写进
+# issue #38 的正文 —— Hark 的连接器读不到 Actions 日志，只读得到 issue 正文。
 # 只跑测试和类型检查；clippy 等这三块先全绿了再加，免得一次堆出一屏红。
 #
 # **它拦不住合并** —— 仓库是私有的、账号在免费计划上，branch protection 和
@@ -28,8 +29,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
+  REPORT_ISSUE: 38
 
 jobs:
   workspace:
@@ -40,14 +42,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # --no-fail-fast：一个 crate 红了也把其余跑完，一次看到全部的红。
-      - run: cargo test --workspace --no-fail-fast
+      - name: test
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee ../out.log
+      - name: summarize
+        if: always()
+        run: bash .github/ci-summarize.sh workspace "${{ job.status }}" ../out.log > summary-workspace.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: summary-workspace
+          path: summary-workspace.md
 
   frontend:
     name: frontend tsc + vitest
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,9 +70,23 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      - run: npx tsc --noEmit
-      - run: npm test
+      - name: test
+        working-directory: frontend
+        run: |
+          set -o pipefail
+          npm ci 2>&1 | tail -n 20 | tee ../../out.log
+          rc=0
+          npx tsc --noEmit 2>&1 | tee -a ../../out.log || rc=1
+          npm test 2>&1 | tee -a ../../out.log || rc=1
+          exit $rc
+      - name: summarize
+        if: always()
+        run: bash .github/ci-summarize.sh frontend "${{ job.status }}" ../out.log > summary-frontend.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: summary-frontend
+          path: summary-frontend.md
 
   tauri:
     name: cargo test (src-tauri)
@@ -83,12 +107,53 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      # src-tauri 是独立的 cargo workspace，编译时要嵌入前端产物，所以先 build 前端。
-      - run: npm ci && npm run build
-        working-directory: frontend
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: frontend/src-tauri
-      - run: cargo test --no-fail-fast
-        working-directory: frontend/src-tauri
+      # src-tauri 是独立的 cargo workspace，编译时要嵌入前端产物，所以先 build 前端。
+      - name: test
+        run: |
+          set -o pipefail
+          (cd frontend && npm ci && npm run build) 2>&1 | tee ../out.log
+          (cd frontend/src-tauri && cargo test --no-fail-fast) 2>&1 | tee -a ../out.log
+      - name: summarize
+        if: always()
+        run: bash .github/ci-summarize.sh tauri "${{ job.status }}" ../out.log > summary-tauri.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: summary-tauri
+          path: summary-tauri.md
+
+  report:
+    name: report to issue
+    needs: [workspace, frontend, tauri]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: summary-*
+          merge-multiple: true
+      - name: write issue body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "## CI #${{ github.run_number }} · \`${{ github.head_ref || github.ref_name }}\` @ \`${GITHUB_SHA::7}\`"
+            echo
+            echo "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo "| job | 结果 |"
+            echo "|---|---|"
+            echo "| workspace | ${{ needs.workspace.result }} |"
+            echo "| tauri | ${{ needs.tauri.result }} |"
+            echo "| frontend | ${{ needs.frontend.result }} |"
+            echo
+            cat summary-workspace.md summary-tauri.md summary-frontend.md 2>/dev/null
+          } | head -c 60000 > body.md
+          gh issue edit "$REPORT_ISSUE" --body-file body.md
