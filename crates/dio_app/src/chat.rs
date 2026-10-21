@@ -3632,6 +3632,31 @@ where
                     let rendered = if tools_section.is_some() {
                         let mut segments = render.rendered.segments.clone();
                         segments.append(&mut tool_segments);
+                        //  「指代他人」这一节插在**当前用户输入之前**。
+                        //
+                        //  它讲的是工具给出的写法（模型能拿到的合法 id 只有
+                        //  `perceive_nearby` 返回的那些），所以它必须与工具清
+                        //  单同处一段 —— 但**不能排在工具清单之后**：那一段是
+                        //  提示的**最后一段**，而 `user.current_user_input` 必须
+                        //  紧挨在它前面（`current_user_input` 是 Tail 优先级的
+                        //  最后一句用户话）。这一节插在中间，`current_user_input`
+                        //  才仍在工具清单之前。
+                        //
+                        //  插在 `current_user_input` **之前**而不是之后：插在
+                        //  之后会让它成为倒数第二段，把工具清单挤到最后 ——
+                        //  而工具清单是模型看到的**最后一份说明**。
+                        let reference_segment = dio_core::render::RenderedSegment {
+                            label: "system.reference_others".into(),
+                            text: reference_section.clone(),
+                            speaker: None,
+                        };
+                        match segments
+                            .iter()
+                            .position(|s| s.label == "user.current_user_input")
+                        {
+                            Some(at) => segments.insert(at, reference_segment),
+                            None => segments.push(reference_segment),
+                        }
                         if let Some(section) = &tools_section {
                             segments.push(dio_core::render::RenderedSegment {
                                 label: "tools.available".into(),
@@ -3639,14 +3664,6 @@ where
                                 speaker: None,
                             });
                         }
-                        //  「指代他人」紧跟着工具清单 —— 它解释的是那些工具
-                        //  给出的写法。放在工具清单**之后**是为了让模型先
-                        //  看见工具，再看见「工具的结果怎么用」。
-                        segments.push(dio_core::render::RenderedSegment {
-                            label: "system.reference_others".into(),
-                            text: reference_section.clone(),
-                            speaker: None,
-                        });
                         dio_core::render::RenderedInput { segments }
                     } else {
                         render.rendered.clone()

@@ -555,3 +555,56 @@ fn a_turn_that_recalled_nothing_files_no_attribution() {
 // StubWriteModel (when used) is in-process. `cargo test -p dio_app` and
 // `cargo test -p dio_app --features llm-http` both stay green — the spy is the
 // only chat model used, and it has no network dependency.
+
+// ---------------------------------------------------------------------------
+// 10. The reference section does not push the user's input out of the tail
+// ---------------------------------------------------------------------------
+
+/// The 「指代他人」 section is a **system** segment, and system segments do
+/// not have a slot in the composer's priority table — so where it is put
+/// decides what ends up last.
+///
+/// The user's current input must stay the last thing before the tool list:
+/// it is the Tail-priority segment, and the tool list is the last set of
+/// instructions the model reads. A section pushed **after** the tool list
+/// would push the user's own words one segment further from the end — and
+/// the test that caught it is the one above.
+///
+/// This test is here so that the placement is a decision, not an accident:
+/// the section goes **before** the current input, and the tool list stays
+/// last.
+#[test]
+fn the_reference_section_sits_before_the_current_input_and_the_tools_stay_last() {
+    let f = fixture();
+    let (captured, _, _) = say_with_spy(&f, &[], "木桥很危险\n/quit\n");
+
+    let request = captured.lock().unwrap().clone().unwrap();
+    let labels: Vec<&str> = request.segments.iter().map(|s| s.label.as_str()).collect();
+
+    let reference_at = labels
+        .iter()
+        .position(|l| *l == "system.reference_others")
+        .expect("the reference section is in the prompt");
+    let input_at = labels
+        .iter()
+        .position(|l| *l == "user.current_user_input")
+        .expect("the current input is in the prompt");
+    let tools_at = labels
+        .iter()
+        .position(|l| *l == "tools.available")
+        .expect("the tool list is in the prompt");
+
+    assert!(
+        reference_at < input_at,
+        "the reference section comes before the user's own words: {labels:?}"
+    );
+    assert!(
+        input_at < tools_at,
+        "the user's words come before the tool list: {labels:?}"
+    );
+    assert_eq!(
+        tools_at,
+        labels.len() - 1,
+        "the tool list is the last thing the model reads: {labels:?}"
+    );
+}
