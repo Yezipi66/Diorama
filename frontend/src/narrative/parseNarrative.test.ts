@@ -153,3 +153,64 @@ describe("parseNarrative · 真实数据形状", () => {
     ]);
   });
 });
+
+/**
+ * 占位符（`{{id:名字}}`）—— 清单第 7 项。
+ *
+ * 后端落库前存的是占位符**原文**，人看到名字是在渲染那一步做的。所以正常
+ * 路径下前端看到的是**已经渲染好的名字**；这一层是**兜底**：旧数据或
+ * 漏渲染时，不把 `{{` 露给用户。
+ */
+describe("parseNarrative · 占位符", () => {
+  it("占位符在括号内心想法里：渲染出名字，且仍是内心想法样式", () => {
+    expect(parseNarrative("（{{char_00000001:苏晚}}在说谎）")).toEqual([
+      { kind: "paren", text: "苏晚在说谎" },
+    ]);
+  });
+
+  it("占位符紧贴星号：环境描写样式，名字正确", () => {
+    expect(parseNarrative("*{{char_00000003:鬼差}}从雾里走出来*")).toEqual([
+      { kind: "star", text: "鬼差从雾里走出来" },
+    ]);
+  });
+
+  it("正文里的占位符剥成名字，不切段", () => {
+    expect(parseNarrative("（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。")).toEqual([
+      { kind: "paren", text: "合上簿子" },
+      { kind: "spoken", text: "药师抬眼看了你一眼。" },
+    ]);
+  });
+
+  it("用户的占位符也剥成名字", () => {
+    expect(parseNarrative("{{char_00000001:苏晚}}，你说呢？")).toEqual([
+      { kind: "spoken", text: "苏晚，你说呢？" },
+    ]);
+  });
+
+  it("旧写法的残片整段丢掉，不露出半个 char_", () => {
+    const segments = parseNarrative("他来过。{{char:char_00000002}}");
+    expect(segments).toEqual([{ kind: "spoken", text: "他来过。" }]);
+    expect(segments[0].text).not.toContain("char_");
+  });
+
+  it("没有闭合的占位符：残片丢掉，后面的正文留着", () => {
+    //  用户不能看见的是 `{{` 与那个 id 片段，不是后面那半句话。
+    expect(parseNarrative("他说：{{char_00000001 走了。")).toEqual([
+      { kind: "spoken", text: "他说： 走了。" },
+    ]);
+  });
+
+  it("作者自己的双花括号不是引用：整段丢掉，不露 `{{`", () => {
+    //  `{{不是引用}}` 里没有 id：不是引用的形状。它不是引用，所以没有名字
+    //  可留 —— 整段丢掉，`{{` 绝不露给用户。
+    expect(parseNarrative("他说 {{不是引用}} 而已")).toEqual([
+      { kind: "spoken", text: "他说  而已" },
+    ]);
+  });
+
+  it("占位符的名字里可以有括号，剥出来之后不再被当成标记", () => {
+    expect(parseNarrative("{{char_00000001:苏晚（小姐）}}来了")).toEqual([
+      { kind: "spoken", text: "苏晚（小姐）来了" },
+    ]);
+  });
+});

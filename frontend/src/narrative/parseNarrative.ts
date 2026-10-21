@@ -16,6 +16,7 @@
  *
  * | 形态 | 结果 | 依据 |
  * |---|---|---|
+ * | `{{id:名字}}` | **先**剥成名字 | 身份标记，边界是正文里不会自然出现的 `{{`/`}}` |
  * | `（…）` / `(…)` | 括号段 | 括号是唯一的中文括号标记 |
  * | `*[…] *` | 星号段 | 外层标记是星号，内容里的方括号是模型自己的引用 |
  * | 整行 `*…*` | 星号段 | 真实库里 2831 段，都是整行 |
@@ -32,6 +33,41 @@
  * `*[…] *` 123）。单条最多 92 段（`T-1400`，一条把每行都写成星号的回复）。
  * 星号里偶尔也有引号台词（同一 turn 的 `*「你欠我的酒。」*`）—— 它们同样
  * 走小字，因为裁决问的是标记，不是内容。
+ *
+ * # 关于占位符（`{{id:名字}}`）
+ *
+ * ## 为什么先剥占位符、再解析排版
+ *
+ * 占位符是**身份标记**，它的边界是 `{{` / `}}` —— 正文里不会自然出现的
+ * 字符。括号与星号是**排版**，它们的边界是作者随手打的符号。
+ *
+ * 顺序反了就会把占位符切碎：`（{{char_00000001:苏晚}}看着你）` 里，
+ * 括号规则先走，整段（包括占位符）会被当成一个括号段 —— 而占位符一旦
+ * 落在排版规则的**外面**，它的 `{{` 与 `}}` 就成了正文里两个孤零零的
+ * 花括号，用户会看到它们。
+ *
+ * 所以实现是**两趟**：第一趟把占位符换成名字（或者丢掉坏残片），第二趟
+ * 才按括号与星号切段。
+ *
+ * ## 这一层到底做什么（后端已经渲染过一遍的情况下）
+ *
+ * 后端落库前存的是占位符**原文**，人看到名字是在渲染那一步做的，所以
+ * **后端已经渲染好的正文里没有 `{{`** —— 正常路径下这个函数对占位符是
+ * 无操作的。
+ *
+ * 但它**不能是个空壳**，因为有两条路会漏：
+ *
+ * 1. **旧数据**：清单 2 之前的库里躺着 `{{char:char_00000002}}` 这种旧写法，
+ *    后端的新渲染读不懂它（`scan` 直接报错），原文会原样到前端；
+ * 2. **后端漏渲染**：某个路径（第三方工具、导入的旧会话）绕过了渲染。
+ *
+ * 这两种情况下用户看到的是裸 `{{` —— 那正是这个模块存在的理由（它自己
+ * 的注释写着「以前这条注释主张原样保留更诚实，Hark 驳回了」）。
+ *
+ * 所以这一层做的是**兜底降级**：把还剩下的、看起来像引用的东西剥成**名字**
+ * （`{{char_00000001:苏晚}}` → `苏晚`），剥不出来的整段丢掉，绝不把
+ * `{{` 露给用户。渲染是**单向**的（渲染过的东西不会再被解析），所以这里
+ * 剥完就是剥完，不需要把 id 存起来。
  *
  * # 空行
  *
@@ -62,6 +98,12 @@ const BRACKET_OPEN = new Map([
  * 上同样的色。不给用户输入留一条特殊路径 —— 那会变成第二份真相。
  */
 export function parseNarrative(text: string): Segment[] {
+  //  第一趟：占位符 → 名字。**在排版之前**（规格定的顺序）。
+  //
+  //  名字先放进一个占位记号而不是直接进正文：名字里可能有括号或星号
+  //  （「苏晚（小姐）」），直接放进去会被第二趟的排版规则切开。
+  const { text: withoutReferences, names } = resolveReferences(text);
+
   const segments: Segment[] = [];
   /** 攒着的普通文字：正文，以及从强调里剥下来的词。 */
   let plain = "";
@@ -74,12 +116,12 @@ export function parseNarrative(text: string): Segment[] {
     }
   };
 
-  while (i < text.length) {
-    const ch = text[i];
+  while (i < withoutReferences.length) {
+    const ch = withoutReferences[i];
 
     const bracketClose = BRACKET_OPEN.get(ch);
     if (bracketClose !== undefined) {
-      const end = text.indexOf(bracketClose, i + 1);
+      const end = withoutReferences.indexOf(bracketClose, i + 1);
       if (end === -1) {
         // 没有闭合的括号是普通文字，不是标记。吞掉它会静默丢掉用户看得见的
         // 内容。
@@ -87,7 +129,7 @@ export function parseNarrative(text: string): Segment[] {
         i += 1;
         continue;
       }
-      const inner = text.slice(i + 1, end);
+      const inner = withoutReferences.slice(i + 1, end);
       if (inner.trim().length > 0) {
         flushPlain();
         push(segments, "paren", inner);
@@ -98,16 +140,16 @@ export function parseNarrative(text: string): Segment[] {
     }
 
     if (ch === "*") {
-      const end = text.indexOf("*", i + 1);
+      const end = withoutReferences.indexOf("*", i + 1);
       if (end === -1) {
         // 单个星号是普通文字（乘法、脚注……），不当作标记把它后面的全吞掉。
         plain += ch;
         i += 1;
         continue;
       }
-      const inner = text.slice(i + 1, end);
+      const inner = withoutReferences.slice(i + 1, end);
       const bracketed = inner.trim().startsWith("[") && inner.trim().endsWith("]");
-      if (bracketed || isWholeLine(text, i, end + 1)) {
+      if (bracketed || isWholeLine(withoutReferences, i, end + 1)) {
         flushPlain();
         push(segments, "star", bracketed ? inner.trim().slice(1, -1) : inner);
       } else {
@@ -125,8 +167,87 @@ export function parseNarrative(text: string): Segment[] {
 
   flushPlain();
   return segments
-    .map((segment) => ({ ...segment, text: stripEdgeNewlines(segment.text) }))
+    .map((segment) => ({
+      ...segment,
+      text: restoreNames(stripEdgeNewlines(segment.text), names),
+    }))
     .filter((segment) => segment.text.length > 0);
+}
+
+/**
+ * 第一趟：把占位符换成名字。
+ *
+ * 返回替换后的正文，和**按出现顺序**的名字表。名字在正文里先写成
+ * `\uE000<序号>\uE001` 这样的记号，等排版切完段再换回去 —— 否则一个
+ * 名字里带括号的角色会在第二趟被切开。
+ *
+ * 坏残片（不闭合的 `{{`、旧写法、id 不合法）**整段丢掉**：用户永远不该
+ * 看到 `{{`。这与后端落库前的处置一致。
+ */
+function resolveReferences(text: string): { text: string; names: string[] } {
+  const names: string[] = [];
+  let out = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const open = text.indexOf("{{", cursor);
+    if (open === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    out += text.slice(cursor, open);
+    const close = text.indexOf("}}", open + 2);
+    if (close === -1) {
+      //  不闭合的残片：**只**吃掉残片本身（`{{` 后面那一段 id 形状的字），
+      //  后面的正文留着。
+      //
+      //  整段丢掉会吞掉用户看得见的话（「走了。」），而用户真正不能看的是
+      //  `{{` 本身 —— 残片里的 id 片段对读者也没有意义。后端落库前的处置
+      //  是同一套规则（见 `repair_span_at`）。
+      const afterOpen = text.slice(open + 2);
+      const wordEnd = afterOpen.search(/[\s，。！？；、,.!?;]/);
+      const eaten = wordEnd === -1 ? afterOpen.length : wordEnd;
+      cursor = open + 2 + eaten;
+      continue;
+    }
+    const inner = text.slice(open + 2, close);
+    const name = referenceName(inner);
+    if (name !== null) {
+      out += `\uE000${names.length}\uE001`;
+      names.push(name);
+    }
+    // name 为 null（坏残片）：整段丢掉，不留任何 `{{`。
+    cursor = close + 2;
+  }
+  return { text: out, names };
+}
+
+/**
+ * 一个引用残片能给出的名字；给不出就是 `null`（整段丢掉）。
+ *
+ * 只认新写法 `{{id:名字}}` —— id 在前，名字在后。名字是**快照**，后端
+ * 的 cast 已经用它纠正过了，所以这里直接用写下来的名字。
+ *
+ * 旧写法 `{{char:ID}}` 里没有名字，而它的 id 片段对用户没有意义 —— 所以
+ * 旧写法**整段丢掉**，不露出半个 `char_`。
+ */
+function referenceName(inner: string): string | null {
+  const colon = inner.indexOf(":");
+  if (colon === -1) return null;
+  const id = inner.slice(0, colon).trim();
+  const name = inner.slice(colon + 1).trim();
+  if (!id || !name) return null;
+  // id 长得像角色 id 才算引用：`{{不是引用}}` 是作者自己的括号。
+  if (!/^(char|user)_[0-9A-HJKMNP-TV-Z]{8}$/.test(id)) return null;
+  return name;
+}
+
+/** 把名字记号换回名字。 */
+function restoreNames(text: string, names: string[]): string {
+  let out = text;
+  for (let i = 0; i < names.length; i++) {
+    out = out.replace(`\uE000${i}\uE001`, names[i]);
+  }
+  return out;
 }
 
 /**
