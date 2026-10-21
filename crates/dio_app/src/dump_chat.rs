@@ -31,14 +31,50 @@ impl ChatDump {
     }
 
     /// Append one turn's full prompt.
+    ///
+    /// **This is the wire body, not a sketch of it.** The segments are
+    /// rendered through the same message mapping the HTTP backend uses, and
+    /// the **speaker prefix** is applied the same way — so a reader of this
+    /// file sees exactly what the model received, prefixes included.
+    ///
+    /// Why the prefixes matter: a dump that shows bare segments is *not*
+    /// what the model saw. The prefixes (`{{char_00000004:吟游诗人}}：`) are
+    /// half of how the model learns who is speaking, and a dump without them
+    /// would let a reader conclude the model had no speaker attribution at
+    /// all — the very mistake that made the OOC bug hard to see.
     pub fn write(&self, request: &ChatRequest<'_>) -> Result<(), AppError> {
         let mut out = String::new();
 
         out.push_str("================ 第 N 轮 ================\n");
 
-        for seg in &request.rendered.segments {
-            out.push_str(&format!("--- {} ---\n", seg.label));
-            out.push_str(seg.text.trim_end());
+        for (i, m) in request.messages().iter().enumerate() {
+            let role = match m.role {
+                dio_llm::ChatRole::System => "system",
+                dio_llm::ChatRole::User => "user",
+                dio_llm::ChatRole::Assistant => "assistant",
+            };
+            //  复刻 `http_chat::speaker_prefix` —— 那是私有函数，所以这里
+            //  按它的形状重写一遍。前缀是模型的一半上下文，不是装饰。
+            let content = match (&m.role, &m.speaker) {
+                (dio_llm::ChatRole::User, Some(dio_core::scope::TurnSpeaker::User { id })) => {
+                    format!(
+                        "{}：{}",
+                        dio_core::placeholder::reference(id, request.names.label_for(id)),
+                        m.content
+                    )
+                }
+                (
+                    dio_llm::ChatRole::Assistant,
+                    Some(dio_core::scope::TurnSpeaker::Character { id }),
+                ) => format!(
+                    "{}：{}",
+                    dio_core::placeholder::reference(id, request.names.label_for(id)),
+                    m.content
+                ),
+                _ => m.content.clone(),
+            };
+            out.push_str(&format!("--- [{i}] {role} ---\n"));
+            out.push_str(content.trim_end());
             out.push_str("\n\n");
         }
 
@@ -136,6 +172,66 @@ mod tests {
         assert!(
             matches!(err, AppError::Io(_)),
             "expected an Io error, got {err:?}"
+        );
+    }
+
+    /// The dump is the **wire body**, prefixes included.
+    ///
+    /// A dump of bare segments is not what the model received: the backend
+    /// writes `{{char_00000004:吟游诗人}}：` in front of every attributed
+    /// line, and that prefix is how the model learns who is speaking. A
+    /// reader of a prefix-less dump would conclude the model had no speaker
+    /// attribution at all — which is exactly the conclusion that made the
+    /// OOC bug hard to see.
+    #[test]
+    fn the_dump_carries_the_speaker_prefix_the_model_receives() {
+        use dio_core::render::{RenderedInput, RenderedSegment};
+        use dio_core::scope::TurnSpeaker;
+        use dio_core::session::CharacterId;
+        use std::collections::BTreeMap;
+
+        let path =
+            std::env::temp_dir().join(format!("dio_dump_chat_prefix_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let bard = CharacterId::new("char_00000004");
+        let traveller = CharacterId::new("user_00000002");
+        let mut names_map: BTreeMap<CharacterId, String> = BTreeMap::new();
+        names_map.insert(bard.clone(), "吟游诗人".to_owned());
+        names_map.insert(traveller.clone(), "旅人".to_owned());
+        let names = dio_core::placeholder::CastNames::of(names_map);
+
+        let rendered = RenderedInput {
+            segments: vec![
+                RenderedSegment {
+                    label: "conversation.recent_context[0]".to_owned(),
+                    text: "你好，我迷路了。".to_owned(),
+                    speaker: Some(TurnSpeaker::User {
+                        id: traveller.clone(),
+                    }),
+                },
+                RenderedSegment {
+                    label: "conversation.recent_context[1]".to_owned(),
+                    text: "迷路？说说，怎么个迷法？".to_owned(),
+                    speaker: Some(TurnSpeaker::Character { id: bard.clone() }),
+                },
+            ],
+        };
+
+        ChatDump::new(&path)
+            .write(&ChatRequest::new(&rendered).with_names(&names))
+            .unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(
+            text.contains("{{user_00000002:旅人}}：你好，我迷路了。"),
+            "the user's line must carry its prefix:\n{text}"
+        );
+        assert!(
+            text.contains("{{char_00000004:吟游诗人}}：迷路？说说，怎么个迷法？"),
+            "the character's line must carry its prefix:\n{text}"
         );
     }
 }
