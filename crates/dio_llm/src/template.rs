@@ -324,7 +324,7 @@ pub fn render(spec: &TemplateSpec, values: &[(&str, &str)]) -> String {
 ///
 /// A prompt joins this list when its wording moves out of a `format!` call
 /// and into a [`TemplateSpec`]. The settings page lists exactly these.
-pub const ALL: &[&TemplateSpec] = &[];
+pub const ALL: &[&TemplateSpec] = &[&crate::prompt::WRITE_JUDGE];
 
 #[cfg(test)]
 mod tests {
