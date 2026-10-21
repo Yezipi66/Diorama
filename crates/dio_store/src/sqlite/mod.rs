@@ -2,6 +2,8 @@
 //! `SemanticMappingStore` (B6c2-beta Persistence Slice 2B).
 
 mod card_revisions;
+/// 清单第 9 项：删卡时把角色从所有世界撤下。
+mod cast_removal;
 mod codec;
 mod failure;
 mod ids;
@@ -63,6 +65,7 @@ use crate::payload::{
 };
 
 pub use schema::SCHEMA_VERSION;
+pub use cast_removal::CastRemoval;
 pub use failure::{diagnose, FailureKind};
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
 // contract; re-exported so callers (Tauri command, integration tests) do not

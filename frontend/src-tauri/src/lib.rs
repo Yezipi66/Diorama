@@ -4338,14 +4338,147 @@ fn list_characters(
         .collect())
 }
 
-/// Delete a character card from the directory.
+/// ⭐ 删卡 = 从所有世界撤下 + 删卡文件（清单第 9 项）。
+///
+/// 裁决：「删卡后从所有世界移除，`char_id` 留墓碑不复用」。原实现只删 json，
+/// 于是他仍在每个世界的 `character_states` 名册里：下次开局照样被绑进世界、
+/// 照样能被导演选中发言，只是名字变成了墓碑名。
+///
+/// 顺序就是理由，不能换：
+///
+/// 1. **先停掉正在跑的对话**（如果他在这一局里）。对话进程每轮都会
+///    `save_character_state`（upsert），撤册后它还活着就会把他写回来。
+/// 2. **再撤册**：一个事务里删掉他在所有世界里的运行时行
+///    （`remove_character_from_all_worlds`）。台词、审计记录不删，他说过的话
+///    渲染成墓碑名。
+/// 3. **最后删卡文件**。反过来的话，删文件成功、撤册失败，就会留下一个没有卡
+///    却仍在册的人 —— 正是这个命令原来的 bug。撤册成功、删文件失败则无害：
+///    卡还在，可以重新加回来，或者再删一次。
+/// 4. 原来在跑就**不带他重启**同一局。
+///
+/// id 不复用不需要这里做：`dio_app::cards::mint_id` 的水位只升不降，删卡
+/// 不碰水位文件。`dio_app/tests/card_loading.rs` 的
+/// `deleting_the_newest_character_does_not_free_their_number` 早已钉住这一点。
+///
+/// 库的选择与只读命令相同（`read_paths`）：有活跃会话用它的库，否则默认库。
+/// 删卡是角色库的操作，不属于某一个世界，所以未开局时也必须能删。
 #[tauri::command]
-fn delete_character(cards_dir: String, character_id: String) -> Result<(), String> {
+fn delete_character(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    character_id: String,
+) -> Result<String, String> {
     let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
     if !path.exists() {
-        return Err(format!("Card file not found: {}", path.display()));
+        return Err(format!("找不到角色卡文件：{}", path.display()));
     }
-    fs::remove_file(&path).map_err(|e| format!("Failed to delete card: {}", e))?;
+
+    let mut config_guard = state.config.lock().unwrap();
+    let (store, _) = read_paths(config_guard.as_ref())?;
+
+    // 1. 他在当前这一局里就先停掉对话。`characters` 的元素可能带位置后缀
+    //    （`char_00000003@冥界:渡口:石阶:角落`），按 `@` 前的 id 比较。
+    let in_running_cast = config_guard.as_ref().is_some_and(|c| {
+        c.characters
+            .iter()
+            .any(|entry| bare_character_id(entry) == character_id)
+    });
+    let was_running = if in_running_cast {
+        let mut process = state.chat_process.lock().unwrap();
+        match process.take() {
+            Some(mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                true
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+
+    // 2. 撤册。失败就停在这里：卡文件还在，对话也不重启（重启会把他绑回来）。
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store)
+        .map_err(|e| format!("打不开库 {}：{}", store.display(), e))?;
+    let removed = repo
+        .remove_character_from_all_worlds(&dio_core::session::CharacterId::new(&character_id))
+        .map_err(|e| format!("没能把 {character_id} 从世界里撤下，角色卡未删：{e}"))?;
+
+    // 3. 删卡文件。
+    fs::remove_file(&path).map_err(|e| {
+        format!(
+            "{character_id} 已从 {} 个世界撤下，但角色卡文件没删掉：{e}",
+            removed.worlds
+        )
+    })?;
+
+    // 4. 不带他重启同一局。
+    if let Some(ref mut config) = *config_guard {
+        if in_running_cast {
+            config
+                .characters
+                .retain(|entry| bare_character_id(entry) != character_id);
+        }
+        if was_running {
+            restart_chat(&app, &state, config)
+                .map_err(|e| format!("角色卡已删，但对话没能重启：{e}"))?;
+        }
+    }
+
+    Ok(format!(
+        "已删除 {character_id}：从 {} 个世界撤下（关系 {} 条，其他 {} 行），台词保留",
+        removed.worlds, removed.relationships, removed.other_rows
+    ))
+}
+
+/// `config.characters` 的一项去掉位置后缀后的 id。
+fn bare_character_id(entry: &str) -> &str {
+    entry.split('@').next().unwrap_or(entry)
+}
+
+/// 按 `config` 重新拉起同一局的对话进程。
+///
+/// 与 `set_character_active` / `add_character_to_session` 里的那段一致（同样的
+/// 参数、同样把 child 放回 state 再接读线程）。那两处还各自抄着一份，没在这个
+/// PR 里一起收：一个 PR 只做一件事。
+fn restart_chat(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    config: &ChatConfig,
+) -> Result<(), String> {
+    let mut cmd = Command::new("diorama");
+    cmd.arg("chat")
+        .arg("--cards")
+        .arg(&config.cards_dir)
+        .arg("--user")
+        .arg(&config.user)
+        .arg("--store")
+        .arg(&config.store)
+        .arg("--session")
+        .arg(&config.session)
+        .arg("--characters")
+        .arg(config.characters.join(","))
+        .arg("--dump-chat")
+        .arg("/tmp/diorama_ui_dump.txt");
+    if let Some(w) = config.window {
+        cmd.arg("--window").arg(w.to_string());
+    }
+    for (key, value) in build_env() {
+        cmd.env(key, value);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to restart diorama: {}", e))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let pid = child.id();
+    *state.chat_process.lock().unwrap() = Some(child);
+    ChatReaders::of(app, state).attach(stdout, stderr, pid);
     Ok(())
 }
 
