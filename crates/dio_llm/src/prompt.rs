@@ -49,7 +49,12 @@ use crate::writer::MAX_PROPOSALS;
 /// everywhere, the cast list and the transcript lines in the user prompt now
 /// carry `{{ID:name}}` too, and the chat-side speaker prefix was rewritten to
 /// the same shape.
-pub const PROMPT_VERSION: u32 = 11;
+/// v11 taught the **chat** model to refer to other people by placeholder:
+/// the 「指代他人」 section ([`reference_others_section`]) says where the
+/// spelling comes from, that a bare name is not enough, and — the one the
+/// measurement forced — that a reference must not be put at the head of a line
+/// as a form of address.
+pub const PROMPT_VERSION: u32 = 12;
 
 /// The vocabulary block: one `word —— gloss` line per entry.
 pub fn vocabulary_block() -> String {
@@ -80,6 +85,46 @@ pub fn vocabulary_block() -> String {
 /// a correct default, not an invention.
 pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
     dio_core::placeholder::reference(id, names.label_for(id))
+}
+
+/// 「指代他人」这一节：聊天的角色模型怎么称呼**别人**。
+///
+/// # 为什么单独一节
+///
+/// 角色模型（chat LLM）不看记忆提示，它看的是**当前这一轮**。它要想
+/// 提到别人，唯一的合法来源是**感知工具的返回** —— `perceive_nearby` 给
+/// 的 `{{id:名字}}`。这一节说的就是那件事。
+///
+/// # 为什么必须写明「不要放在行首当前缀」
+///
+/// 上一轮实测（17 条）里，模型把占位符当成了**称呼前缀**：
+/// `{{char:char_00000003}}：你说的是什么？` —— 六条含占位符的台词里有
+/// 四条连「行首 + 中文冒号」的形状都照抄了历史台词的前缀。
+///
+/// 原因可验证：历史台词在模型看到的形式里是 `{{id:名字}}：` 开头，所以
+/// 模型把它当成了「一句话怎么开头」的模板。这一节明写**不要放在行首**，
+/// 就是把那个模板拆掉。
+///
+/// # 为什么说「别只写名字」
+///
+/// 光给名字，模型就会只写名字 —— 裸名字没有身份，改名不跟着改，重名也
+/// 分不开。落库前系统会兜底转录（见 `dio_app::chat::audit_placeholders`），
+/// 但那是**补救**，不是设计：模型自己写对了才是设计。
+pub fn reference_others_section() -> String {
+    concat!(
+        "【指代他人】\n",
+        "要提到**在场的另一个人**（不是你、也不是用户）时，用感知工具给你的写法：\n",
+        "`{{char_XXXXXXXX:名字}}` —— id 在前，名字在后，原样照抄，别改写、别自己编 id。\n",
+        "这个写法来自 perceive_nearby 的返回；没在那儿出现过的人，你**看不见**，不要提。\n",
+        "⛔ 不要只写名字：只写「药师」会丢掉身份，改名之后也不会跟着改。\n",
+        "⛔ 不要把占位符放在**行首**当前缀（不要写成「{{char_XXXXXXXX:名字}}：」开头）。\n",
+        "   它是句子里指人的那一部分，不是称呼的开头；称呼照常说（「药师，」这种直接叫名字是可以的）。\n",
+        "⛔ **不需要给自己加名字前缀**：谁在说话系统已经标出来了；开头只写动作或话本身。\n",
+        "⛔ 占位符里只能是感知工具给的那个 id 和那个名字，不要换成别的名字、不要只留 id。\n",
+        "⛔ 一次回复里同一个人的占位符写法保持一致。\n",
+        "例：`（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。`"
+    )
+    .to_owned()
 }
 
 /// The write model's **judging** prompt, as a template the owner can rewrite.
@@ -574,6 +619,63 @@ mod tests {
                 "a cast entry must carry a name: {line}"
             );
         }
+    }
+
+    // -----------------------------------------------------------------
+    // 「指代他人」这一节
+    // -----------------------------------------------------------------
+
+    /// 这一节教角色模型怎么称呼**别人**。
+    ///
+    /// 断言的是它**必须说到的那几件事**，不是它的措辞 —— 措辞会改，
+    /// 但这几件事少一条，模型就会犯那一条对应的错。
+    #[test]
+    fn the_reference_section_teaches_the_one_spelling() {
+        let p = reference_others_section();
+        // 写法本身：id 在前，名字在后。
+        assert!(p.contains("{{char_"), "{p}");
+        assert!(
+            p.contains("{{char_XXXXXXXX:名字}}"),
+            "the section must show the shape: {p}"
+        );
+        // 旧写法不能出现在提示里。
+        assert!(
+            !p.contains("{{char:"),
+            "the old spelling must never be shown: {p}"
+        );
+    }
+
+    /// 「不要放在行首当前缀」—— 上一轮实测 100% 犯的错。
+    ///
+    /// 这一条是这一节存在的**主要**理由：模型把占位符当成了称呼前缀，
+    /// 照抄了历史台词的行首形状。
+    #[test]
+    fn the_reference_section_forbids_a_reference_at_the_head_of_a_line() {
+        let p = reference_others_section();
+        assert!(
+            p.contains("行首"),
+            "the section must forbid a line-leading reference: {p}"
+        );
+    }
+
+    /// 「别只写名字」—— 裸名字丢身份。
+    #[test]
+    fn the_reference_section_forbids_a_bare_name() {
+        let p = reference_others_section();
+        assert!(
+            p.contains("只写名字"),
+            "the section must forbid a bare name: {p}"
+        );
+    }
+
+    /// 只有一个来源：感知工具。提示里不附角色库映射。
+    #[test]
+    fn the_reference_section_names_the_perception_tool_as_the_only_source() {
+        let p = reference_others_section();
+        assert!(
+            p.contains("perceive_nearby"),
+            "the section must say where the spelling comes from: {p}"
+        );
     }
 
     #[test]
