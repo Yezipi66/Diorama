@@ -15,16 +15,6 @@ pub const SESSION_PREFIX: &str = "story_";
 pub struct SessionSummary {
     pub session_id: String,
     pub turn_count: usize,
-    /// The in-world time of the last turn, if one was recorded.
-    ///
-    /// **This is story-internal time, not a wall-clock timestamp.** The
-    /// transcript's `created_at` is `GameTime`, which is never populated from
-    /// the wall clock (the store refuses to invent in-world time). In practice
-    /// this is always `None` today — it is kept because the frontend renders
-    /// it, and it is documented here so no caller mistakes it for a
-    /// "last active" wall-clock time. For that, use `last_user_message_at`
-    /// and `last_reply_at`.
-    pub last_active: Option<String>,
     /// The world name displayed in the session picker.
     pub title: String,
     /// Millisecond epoch of the last user message in this session, if any.
@@ -36,61 +26,13 @@ pub struct SessionSummary {
     pub last_reply_at: Option<i64>,
 }
 
-/// Compute the default world name for a newly created session.
+/// 下一个不撞名的默认世界名「世界N」。
 ///
-/// The name is 「世界N」 where N is `existing_count + 1`, so the first world
-/// in a store is 「世界1」, the second 「世界2」, and so on. The caller passes
-/// the number of sessions already in the store (i.e. `sessions` table rows,
-/// or the distinct session ids in `turns` for a pre-v26 store), which
-/// guarantees the new name does not collide with any existing one.
-///
-/// The name is never empty and never a placeholder: it is the actual value
-/// written to `sessions.title` and shown to the user.
-///
-/// **注意**：此函数仅适用于连续创建、从不删除的场景。删除会话后 `count`
-/// 可能回落导致重名——生产代码应使用 [`next_world_name`]。
-pub fn default_world_name(existing_count: usize) -> String {
-    next_world_name_from_count(existing_count, &[])
-}
-
-/// 从 `existing_count` 开始找下一个不重名的「世界N」。
-///
-/// 内部辅助：`next_world_name` 和 `default_world_name` 共用。
-fn next_world_name_from_count(existing_count: usize, used: &[String]) -> String {
-    let mut n = existing_count + 1;
-    loop {
-        let name = format!("世界{n}");
-        if !used.iter().any(|u| u == &name) {
-            return name;
-        }
-        n += 1;
-    }
-}
-
-/// Compute the default world name that does not collide with existing names.
-///
-/// Given the set of names already in the `sessions` table, return 「世界N」
-/// where N is the smallest integer ≥ 1 such that 「世界N」 is not in `used`.
-/// This is the **production-safe** naming function: it skips over gaps left
-/// by deleted worlds, so a freshly created world never reuses a name the user
-/// may still see in a saved story.
-///
-/// When `used` is empty, the result is 「世界1」 (count 0 + 1). When the
-/// store already has 世界1 and 世界3 (世界2 deleted), the result is 「世界2」
-/// — the first available slot, not count+1=3 which would collide.
-pub fn next_world_name(used: &[String]) -> String {
-    // 从 1 开始（不是 count+1）：count 在有空洞时会高估，但从 1 开始
-    // 线性扫描在名字数量级（几十到几百）下完全够快，且保证找到的 N
-    // 是最小的可用编号。
-    let mut n = 1usize;
-    loop {
-        let name = format!("世界{n}");
-        if !used.iter().any(|u| u == &name) {
-            return name;
-        }
-        n += 1;
-    }
-}
+/// 规则本身在 [`dio_core::session::next_world_name`]：`dio_store` 的
+/// `append_turn` 无行兜底也要用同一条规则，而 `dio_store` 不依赖本 crate，
+/// 所以规则下沉到两边都依赖的 `dio_core`，这里只是再导出，保证写入端、
+/// 迁移 backfill、读端兜底、store 兜底四处是同一个函数。
+pub use dio_core::session::next_world_name;
 
 /// Summarize every session that has at least one turn, most recently spoken
 /// first — the same order [`TranscriptStore::sessions`] returns.
@@ -115,14 +57,9 @@ where
             (sid, (title, created_at, user_at, reply_at))
         })
         .collect();
-    // Collect the set of names already stored so the no-row fallback can use
-    // the same naming rule as the writer (chat.rs) and the migration
-    // (schema.rs): `next_world_name` over the used-name set. Using
-    // `default_world_name(index)` here would produce a different result from
-    // the writer — the migration backfills by MIN(seq) order, the runtime by
-    // next_world_name over existing rows — and the two rules would collide.
-    // Keeping all three on `next_world_name` means a fallback name can never
-    // duplicate a stored name.
+    // 无行兜底与写入端（`ensure_session_row`）、store 兜底、迁移 backfill
+    // 用同一条规则 `next_world_name`（已用名字集合上取最小空位），所以兜底
+    // 显示的名字不可能和任何已存的名字撞车。
     let used_names: Vec<String> = by_session
         .values()
         .map(|(title, _, _, _)| title.clone())
@@ -133,10 +70,6 @@ where
             .recent_turns(&session, usize::MAX)
             .map_err(|e| AppError::Memory(format!("cannot read the transcript: {e}")))?;
         let turn_count = turns.len();
-        let last_active = turns
-            .last()
-            .and_then(|t| t.created_at.as_ref())
-            .map(|t| t.as_str().to_string());
         let (title, last_user_message_at, last_reply_at) = match by_session.get(&session) {
             Some((title, _, user_at, reply_at)) => (title.clone(), *user_at, *reply_at),
             // No row: use the same `next_world_name` rule as the writer.
@@ -148,7 +81,6 @@ where
         summaries.push(SessionSummary {
             session_id: session.as_str().to_string(),
             turn_count,
-            last_active,
             title,
             last_user_message_at,
             last_reply_at,
@@ -314,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_with_turns_reports_its_count_and_last_active() {
+    fn a_session_with_turns_reports_its_count() {
         let mut store = InMemoryTranscript::new();
         say(&mut store, "story_00000001", "一");
         say(&mut store, "story_00000001", "二");
@@ -324,8 +256,6 @@ mod tests {
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].session_id, "story_00000001");
         assert_eq!(summaries[0].turn_count, 3);
-        // No created_at was set on these turns, so last_active is None.
-        assert_eq!(summaries[0].last_active, None);
     }
 
     #[test]
@@ -341,29 +271,5 @@ mod tests {
         assert_eq!(summaries[0].turn_count, 1);
         assert_eq!(summaries[1].session_id, "story_00000001");
         assert_eq!(summaries[1].turn_count, 1);
-    }
-
-    #[test]
-    fn last_active_reflects_the_most_recent_turn() {
-        use dio_core::memory::GameTime;
-        use dio_core::transcript::turn::NewTurn;
-
-        let mut store = InMemoryTranscript::new();
-        let turn = NewTurn::new(
-            SessionId::new("story_00000001"),
-            user(),
-            SourceType::UserMessage,
-            "with time",
-        )
-        .unwrap()
-        .with_created_at(GameTime::new("2026-01-01T00:00:00Z").unwrap());
-        store.append_turn(turn).unwrap();
-
-        let summaries = summarize_sessions(&store).unwrap();
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(
-            summaries[0].last_active.as_deref(),
-            Some("2026-01-01T00:00:00Z")
-        );
     }
 }

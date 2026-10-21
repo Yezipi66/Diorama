@@ -410,18 +410,21 @@ impl SqliteCharacterMemoryRepository {
 
     /// 在同一事务内更新 `sessions` 的某一墙钟时间戳列。
     ///
-    /// 毫秒 epoch `i64`，与库内其它时间戳格式一致。行不存在时插入一个
-    /// 包含 `created_at`（NOT NULL 列）和时间戳的最小行——`ensure_session`
-    /// （dio_app 在会话开始时调用）应当已经建好行，但 `append_turn` 是
-    /// 公开 trait 方法，任何调用方都可以直接调用它；没有行可 UPDATE 时
-    /// 时间戳就丢了，而这正是最不该丢时间戳的场景。
+    /// 毫秒 epoch `i64`，与库内其它时间戳格式一致。
     ///
-    /// **title 兜底值**：给 session id（如 `story_00000001`）。这不是
-    /// 「占位符文字」，而是会话的真实标识符，非空且有意义。它不会漏给
-    /// 用户：正常流程中 chat.rs 在 `append_turn` 之前调用
-    /// `ensure_session` 写入真正的世界名，兜底行只在直接调用 `append_turn`
-    /// 的异常路径中出现，且下次 `ensure_session` 会用真实名字覆盖它。
-    /// `created_at` 也必须在兜底 INSERT 中出现，因为它是 NOT NULL。
+    /// 正常流程里 dio_app 在会话开始时已经用 `ensure_session_row` 建好行，
+    /// 这里只是 UPDATE。但 `append_turn` 是公开 trait 方法，任何调用方都
+    /// 可以不建行直接写；那时没有行可 UPDATE，时间戳会丢，所以要补一行。
+    ///
+    /// **补出来的行必须有一个真正的世界名**（「世界必须有名」）：用和
+    /// `ensure_session_row` 同一条规则 [`next_world_name`]，在同一个
+    /// `IMMEDIATE` 事务里读已用名字再插入，不会和并发写入撞名。
+    ///
+    /// 不能用 session id 当名字：`ensure_session_row` 判据是「行存不存在」，
+    /// 行已存在就不碰 title（用户可能改过名），所以兜底写进去的名字之后
+    /// **永远不会被纠正**，用户会一直在列表里看到 `story_00000031`。
+    ///
+    /// [`next_world_name`]: dio_core::session::next_world_name
     fn touch_session_wall_clock(
         tx: &rusqlite::Transaction<'_>,
         session: &SessionId,
@@ -433,14 +436,34 @@ impl SqliteCharacterMemoryRepository {
             .as_millis() as i64;
         // `column` 是内部常量，不是用户输入——只有 "last_user_message_at"
         // 和 "last_reply_at" 两个值会到这里。
-        let sql = format!(
-            "INSERT INTO sessions (session, title, created_at, {column}) \
-             VALUES (?1, ?2, ?3, ?3) \
-             ON CONFLICT(session) DO UPDATE SET {column} = excluded.{column}"
-        );
+        let updated = tx
+            .execute(
+                &format!("UPDATE sessions SET {column} = ?2 WHERE session = ?1"),
+                params![session.as_str(), now_ms],
+            )
+            .map_err(bk)?;
+        if updated > 0 {
+            return Ok(());
+        }
+        // 先收集再出块：`MappedRows` 借着 `stmt`，作为块尾表达式会活得比
+        // `stmt` 久（edition 2021 的临时值规则）。
+        #[allow(clippy::let_and_return)]
+        let used: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT title FROM sessions").map_err(bk)?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(bk)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(bk)?;
+            rows
+        };
+        let title = dio_core::session::next_world_name(&used);
         tx.execute(
-            &sql,
-            params![session.as_str(), session.as_str(), now_ms],
+            &format!(
+                "INSERT INTO sessions (session, title, created_at, {column}) \
+                 VALUES (?1, ?2, ?3, ?3)"
+            ),
+            params![session.as_str(), title, now_ms],
         )
         .map_err(bk)?;
         Ok(())
