@@ -61,7 +61,33 @@ pub struct TemplateSpec {
     pub builtin: &'static str,
     /// The slots the program fills in. A rewrite that drops one still loads,
     /// but the value it carried no longer reaches the model.
-    pub slots: &'static [&'static str],
+    pub slots: &'static [Slot],
+}
+
+/// One value the program fills into a template, and what losing it costs.
+///
+/// The two sentences are what the settings page shows when a rewrite drops
+/// the slot. "The value will not reach the model" is true of every slot and
+/// tells the owner nothing; what they need is what the model will do
+/// *instead*, because that is what will go wrong in the story, silently.
+#[derive(Debug)]
+pub struct Slot {
+    /// The name inside `{%…%}`.
+    pub name: &'static str,
+    /// What the value is, in a few words (「封闭类目表」).
+    pub carries: &'static str,
+    /// What happens when a rewrite drops it, in one or two sentences.
+    pub if_missing: &'static str,
+}
+
+/// How much a [`TemplateIssue`] puts at risk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// The prompt will do something other than its job, and nothing else in
+    /// the program will notice.
+    High,
+    /// Worth reading before the next conversation; nothing breaks silently.
+    Medium,
 }
 
 /// Where the text a render used came from.
@@ -111,6 +137,42 @@ pub enum TemplateIssue {
     Empty,
     /// The rewrite file exists and could not be read.
     Unreadable(String),
+}
+
+impl TemplateIssue {
+    /// How much this puts at risk.
+    pub fn severity(&self) -> Severity {
+        match self {
+            TemplateIssue::MissingSlot(_) | TemplateIssue::Unreadable(_) => Severity::High,
+            TemplateIssue::UnknownSlot(_) | TemplateIssue::BuiltinChanged | TemplateIssue::Empty => {
+                Severity::Medium
+            }
+        }
+    }
+
+    /// What this means for the story, in the words the settings page shows.
+    pub fn describe(&self, spec: &TemplateSpec) -> String {
+        match self {
+            TemplateIssue::MissingSlot(name) => {
+                match spec.slots.iter().find(|s| s.name == name.as_str()) {
+                    Some(slot) => format!(
+                        "删掉了 {{%{name}%}}（{}）。{}",
+                        slot.carries, slot.if_missing
+                    ),
+                    None => format!("删掉了 {{%{name}%}}。"),
+                }
+            }
+            TemplateIssue::UnknownSlot(name) => format!(
+                "{{%{name}%}} 不是这个提示词的变量，多半是拼错了。它会原样发给模型，\
+                 模型很可能把它照抄进输出。"
+            ),
+            TemplateIssue::BuiltinChanged => "默认版本已更新。你的改写照常生效；\
+                 可以在「查看默认」里看新默认，需要时恢复默认。"
+                .to_owned(),
+            TemplateIssue::Empty => "改写文件是空的，已退回默认。".to_owned(),
+            TemplateIssue::Unreadable(err) => format!("改写文件读不了（{err}），已退回默认。"),
+        }
+    }
 }
 
 /// The text a template renders from, and where it came from.
@@ -167,12 +229,12 @@ pub fn check(spec: &TemplateSpec, text: &str) -> Vec<TemplateIssue> {
     let present = slots_in(text);
     let mut issues = Vec::new();
     for slot in spec.slots {
-        if !present.iter().any(|p| p == slot) {
-            issues.push(TemplateIssue::MissingSlot((*slot).to_owned()));
+        if !present.iter().any(|p| p == slot.name) {
+            issues.push(TemplateIssue::MissingSlot(slot.name.to_owned()));
         }
     }
     for p in &present {
-        if !spec.slots.iter().any(|s| *s == p.as_str())
+        if !spec.slots.iter().any(|s| s.name == p.as_str())
             && !issues.contains(&TemplateIssue::UnknownSlot(p.clone()))
         {
             issues.push(TemplateIssue::UnknownSlot(p.clone()));
@@ -291,13 +353,16 @@ static ACTIVE: OnceLock<HashMap<&'static str, Loaded>> = OnceLock::new();
 /// a running conversation is using do not change under it. A rewrite takes
 /// effect from the next start, which is when the chat process is restarted
 /// anyway.
-pub fn install(dir: &Path) -> Vec<(&'static str, Vec<TemplateIssue>)> {
+pub fn install(
+    dir: &Path,
+    specs: &[&'static TemplateSpec],
+) -> Vec<(&'static TemplateSpec, Vec<TemplateIssue>)> {
     let mut report = Vec::new();
     let mut active = HashMap::new();
-    for spec in ALL {
+    for spec in specs {
         let loaded = load_from(dir, spec);
         if !loaded.issues.is_empty() {
-            report.push((spec.id, loaded.issues.clone()));
+            report.push((*spec, loaded.issues.clone()));
         }
         active.insert(spec.id, loaded);
     }
@@ -320,11 +385,23 @@ pub fn render(spec: &TemplateSpec, values: &[(&str, &str)]) -> String {
     fill(&active(spec).0, values)
 }
 
-/// Every template the owner can rewrite.
+/// Where the owner's rewrites live: `~/.config/diorama/prompts/`.
 ///
-/// A prompt joins this list when its wording moves out of a `format!` call
-/// and into a [`TemplateSpec`]. The settings page lists exactly these.
-pub const ALL: &[&TemplateSpec] = &[&crate::prompt::WRITE_JUDGE];
+/// Beside `env.conf` and `keys.toml`, and derived from `HOME` the same way
+/// the settings page derives those, so the page that saves a rewrite and the
+/// chat that reads it cannot disagree about where it is. There is no
+/// `env.conf` key for it for the same reason.
+///
+/// `DIORAMA_PROMPT_DIR` overrides it, for tests only; the settings page does
+/// not offer it. `None` when neither is set: no directory, no rewrites, the
+/// built-ins.
+pub fn default_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("DIORAMA_PROMPT_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join(".config/diorama/prompts"))
+}
 
 #[cfg(test)]
 mod tests {
@@ -334,7 +411,18 @@ mod tests {
         id: "t",
         title: "测试",
         builtin: "A {%x%} B {%y%}",
-        slots: &["x", "y"],
+        slots: &[
+            Slot {
+                name: "x",
+                carries: "甲",
+                if_missing: "模型看不到甲。",
+            },
+            Slot {
+                name: "y",
+                carries: "乙",
+                if_missing: "模型看不到乙。",
+            },
+        ],
     };
 
     #[test]
@@ -438,19 +526,16 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_has_exactly_its_slots() {
-        // A built-in that drops or misspells its own slot would ship a prompt
-        // missing a value, and nothing else would notice.
-        for spec in ALL {
-            assert!(check(spec, spec.builtin).is_empty(), "{}", spec.id);
-        }
+    fn a_dropped_slot_says_what_the_model_will_do_instead() {
+        let text = TemplateIssue::MissingSlot("y".into()).describe(&SPEC);
+        assert_eq!(text, "删掉了 {%y%}（乙）。模型看不到乙。");
+        assert_eq!(TemplateIssue::MissingSlot("y".into()).severity(), Severity::High);
     }
 
     #[test]
-    fn ids_are_unique() {
-        let mut ids: Vec<_> = ALL.iter().map(|s| s.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), ALL.len());
+    fn a_misspelled_slot_says_it_will_be_copied() {
+        let text = TemplateIssue::UnknownSlot("yy".into()).describe(&SPEC);
+        assert!(text.starts_with("{%yy%} 不是这个提示词的变量"), "{text}");
+        assert!(text.contains("照抄"), "{text}");
     }
 }
