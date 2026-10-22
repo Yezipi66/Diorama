@@ -843,6 +843,37 @@ const WORLD_CHANGING_NOTE: &str = "…世界正在变化...";
 /// 完整的「…世界正在变化...（已结算）」，不是协议噪音。
 const WORLD_CHANGING_DONE_SUFFIX: &str = "（已结算）";
 
+/// 「对话历史变了」—— 撤回 / 重发 / 改写之后发的那条协议行。
+///
+/// # 为什么要有它
+///
+/// `/retry` 与 `/edit` 会**撤回**上一轮（后端把旧行标成 `superseded_by`
+/// 非空，它还在库里，但不再是「现在这一版」）。前端的对话窗口读的是
+/// `recent_turns`，而 `recent_turns` 过滤作废行 —— 所以**重新读一次历史，
+/// 旧的那一轮自然就不见了**。
+///
+/// 但界面**没有重拉的路径**：`reload()` 只在 `sessionId` 变化时跑。
+/// 于是屏幕上的旧行一直挂着，新回答接在它下面 —— 所有者原话：
+/// 「`/retry` 完你的前端还是显示了上一轮，OOC 就是 OOC 了，不能把问题藏起来」。
+///
+/// 这条协议行就是那个「该重拉了」的信号。
+///
+/// # 为什么是 `@note` 而不是新的一种协议行
+///
+/// `@note` 已经是「这不是任何角色说的话」这条通道，语义正好。而**新造一种
+/// 协议行**要改三个地方（CLI 写、Tauri 解析、前端处理），而 `@note` 只改两个
+/// —— 少一个地方就少一处能忘。
+///
+/// # 为什么不带被撤回的行 id
+///
+/// 前端**不需要知道**哪些行作废了：重拉历史时后端已经把作废的过滤掉了。
+/// 带 id 只会让前端多一份「哪些行该删」的真相 —— 而那份真相会跟后端的
+/// 过滤规则分叉（这正是清单第 3 项踩过的坑）。
+///
+/// 所以正文是一个**结构化标记**（`history-changed`），不是一句人话：
+/// 人话是给 CLI 用户看的，标记是给机器看的。
+const HISTORY_CHANGED_NOTE: &str = "history-changed";
+
 /// ❶ 身份段的正文：名字 / 种族 / 身份三句，逐字段来自**角色状态**。
 ///
 /// 为什么不是从卡拿：所有者 2026-10-22 的更正 ——「不应该从卡里拿，从
@@ -2481,6 +2512,20 @@ where
             match redo_round(&mut repo, &resolved.session, &round, rest) {
                 Ok(outcome) => {
                     recorded += 1;
+                    //  「对话变了」信号 —— 前端据此重拉历史，旧的那一轮才消失。
+                    //
+                    //  两件事的顺序都不能错：
+                    //
+                    //  ① 先补一个换行 —— 提示符 `> ` 是 `next_line` 写的、**没有
+                    //     换行**，所以命令输出接在它后面（`> 已改写这一轮。`）。
+                    //     Tauri 的协议解析靠 `line.starts_with('@')` 认协议行，
+                    //     带着 `> ` 就认不出来了 —— 跟 `@turn` 前面那个
+                    //     `writeln!(out)` 是同一件事。
+                    //  ② 再写协议行，且在**这句人话之前** —— 协议行必须先把上一条
+                    //     回复冲出去（解析器靠 `@` 前缀判断「上一条到此为止」），
+                    //     否则「已改写这一轮。」会被当成续行粘进角色的台词里。
+                    writeln!(out).map_err(io_failed)?;
+                    writeln!(out, "@note {HISTORY_CHANGED_NOTE}").map_err(io_failed)?;
                     writeln!(out, "已改写这一轮。").map_err(io_failed)?;
                     report_invalidation(out, &outcome.invalidation)?;
                     report_stranded(out, &outcome.stranded)?;
@@ -2540,6 +2585,13 @@ where
             match redo_round(&mut repo, &resolved.session, &round, &body) {
                 Ok(outcome) => {
                     recorded += 1;
+                    //  「对话变了」信号 —— 前端据此重拉历史，旧的那一轮才消失。
+                    //
+                    //  换行与顺序的理由同 `/edit` 那处：提示符 `> ` 没有换行，
+                    //  协议行带着它就认不出来；而协议行必须在那句人话**之前**，
+                    //  否则人话会被当成续行粘进角色的台词里。
+                    writeln!(out).map_err(io_failed)?;
+                    writeln!(out, "@note {HISTORY_CHANGED_NOTE}").map_err(io_failed)?;
                     writeln!(out, "已重发这一轮。").map_err(io_failed)?;
                     report_invalidation(out, &outcome.invalidation)?;
                     report_stranded(out, &outcome.stranded)?;

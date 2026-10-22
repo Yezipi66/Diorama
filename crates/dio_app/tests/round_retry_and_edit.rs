@@ -1135,3 +1135,98 @@ fn a_marker_that_names_a_superseded_line_is_not_a_marker() {
         "a marker that names a superseded row is not a marker"
     );
 }
+
+
+// ---------------------------------------------------------------------------
+// The "the conversation changed" signal
+// ---------------------------------------------------------------------------
+
+/// The frontend re-reads the history when the backend says so.
+///
+/// The owner's words: 「`/retry` 完你的前端还是显示了上一轮，OOC 就是 OOC 了，
+/// 不能把问题藏起来」. The old round is withdrawn in the store (it is marked
+/// superseded, and `recent_turns` filters those out) — but the screen keeps
+/// whatever it already drew, and nothing was telling it to re-read.
+///
+/// So the backend says it, on a protocol line. The frontend recognises it and
+/// re-reads; the withdrawn round is then gone because **the backend** filters
+/// it, not because the frontend decided which lines to delete.
+#[test]
+fn a_retry_announces_that_the_conversation_changed() {
+    let f = fixture();
+    let out = play(&f, "你怎么样了？\n/retry\n/quit\n");
+
+    assert!(
+        out.lines().any(|line| line.trim() == "@note history-changed"),
+        "the retry must announce the change: {out}"
+    );
+}
+
+#[test]
+fn an_edit_announces_that_the_conversation_changed() {
+    // The same path, the other command.
+    let f = fixture();
+    let out = play(&f, "你怎么样了？\n/edit 你别管了。\n/quit\n");
+
+    assert!(
+        out.lines().any(|line| line.trim() == "@note history-changed"),
+        "the edit must announce the change: {out}"
+    );
+}
+
+/// The signal has to come **before** the human-readable line.
+///
+/// The Tauri protocol parser decides "the previous reply ends here" by the
+/// `@` prefix — a plain line is a **continuation** of the previous reply and
+/// gets appended to the character's text. So "已重发这一轮。" written as a
+/// plain line lands **inside the character's line** on screen.
+///
+/// This is the same defect the 「…世界正在变化…」 line had before it grew the
+/// `@note` prefix.
+#[test]
+fn the_signal_comes_before_the_line_that_explains_it() {
+    let f = fixture();
+    let out = play(&f, "你怎么样了？\n/retry\n/quit\n");
+
+    let lines: Vec<&str> = out.lines().collect();
+    let signal = lines
+        .iter()
+        .position(|line| line.trim() == "@note history-changed")
+        .expect("the signal is there");
+    let explanation = lines
+        .iter()
+        .position(|line| line.trim() == "已重发这一轮。")
+        .expect("the explanation is there");
+
+    assert!(
+        signal < explanation,
+        "the signal must flush the previous reply first: {lines:?}"
+    );
+}
+
+/// The signal has to be **at the start of its line**.
+///
+/// The Tauri protocol parser decides "this is a protocol line" by
+/// `line.starts_with('@')`. The prompt `> ` is written by `next_line` with **no
+/// trailing newline**, so a command's output lands right after it
+/// (`> @note history-changed`) — and the parser would not recognise it, and
+/// the line would be appended to the previous reply's text instead.
+///
+/// This is the same trap `@turn` fell into; the fix there was a `writeln!(out)`
+/// before the marker, and this one needs the same.
+#[test]
+fn the_signal_stands_alone_on_its_line() {
+    let f = fixture();
+    let out = play(&f, "你怎么样了？\n/retry\n/quit\n");
+
+    let lines: Vec<&str> = out.lines().collect();
+    let signal_line = lines
+        .iter()
+        .position(|line| line.contains("history-changed"))
+        .expect("the signal is there");
+    assert_eq!(
+        lines[signal_line].trim(),
+        "@note history-changed",
+        "the signal must not share its line with the prompt: {lines:?}"
+    );
+}
