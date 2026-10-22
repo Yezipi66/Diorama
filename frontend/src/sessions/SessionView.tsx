@@ -4,6 +4,7 @@ import { Button } from "../components/ui/button";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { getSessionHistory, groupTurns, type SessionSummaryDto } from "../api";
 import { buildStreamSections } from "../narrative/mergeSpeakerRuns";
+import { joinTurnGroups, type TurnGroupDto } from "../narrative/joinTurnGroups";
 import { TurnGroup } from "../narrative/TurnGroup";
 import type { Message } from "../types/Message";
 
@@ -29,15 +30,6 @@ export interface SessionViewProps {
   onBack?: () => void;
   /** 「进入这个会话」—— 走 App 层的停进程 + 二次确认流程。 */
   onEnter?: (session: SessionSummaryDto) => void;
-}
-
-interface TurnGroupDto {
-  group_id: string;
-  user_turn_id: string | null;
-  turn_ids: string[];
-  scene_at_start: string;
-  reply_count: number;
-  round_index: number;
 }
 
 export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
@@ -74,57 +66,11 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
     };
   }, [session.session_id]);
 
-  // 与实时流同一套 join：分组为准，join 不上的进「未分组」尾组。
-  const sections = useMemo(() => {
-    if (messages.length === 0) return [];
-    if (groups.length === 0) {
-      return buildStreamSections([
-        { groupId: "__ungrouped__", sceneAtStart: "", messages },
-      ]);
-    }
-
-    const byTurnId = new Map<string, Message[]>();
-    for (const m of messages) {
-      const key = m.turn_id ?? "__no_turn__";
-      const list = byTurnId.get(key);
-      if (list) list.push(m);
-      else byTurnId.set(key, [m]);
-    }
-
-    const consumed = new Set<string>();
-    const grouped = groups.map((g) => {
-      const ids = [g.user_turn_id, ...g.turn_ids].filter(
-        (id): id is string => typeof id === "string" && id.length > 0,
-      );
-      const msgs: Message[] = [];
-      for (const id of ids) {
-        const found = byTurnId.get(id);
-        if (found) {
-          msgs.push(...found);
-          consumed.add(id);
-        }
-      }
-      return {
-        groupId: g.group_id,
-        sceneAtStart: g.scene_at_start ?? "",
-        messages: msgs,
-      };
-    });
-
-    const leftovers: Message[] = [];
-    for (const [key, list] of byTurnId) {
-      if (!consumed.has(key)) leftovers.push(...list);
-    }
-    if (leftovers.length > 0) {
-      grouped.push({
-        groupId: "__ungrouped__",
-        sceneAtStart: "",
-        messages: leftovers,
-      });
-    }
-
-    return buildStreamSections(grouped);
-  }, [groups, messages]);
+  // 与实时流同一套 join（joinTurnGroups）：分组为准，join 不上的按原顺序进尾组。
+  const sections = useMemo(
+    () => buildStreamSections(joinTurnGroups(messages, groups)),
+    [groups, messages],
+  );
 
   return (
     <div data-slot="session-view" className="flex min-h-0 flex-1 flex-col">
