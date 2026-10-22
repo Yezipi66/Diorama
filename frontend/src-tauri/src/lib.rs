@@ -2163,33 +2163,145 @@ fn flush_pending_chat(protocol: &mut ChatProtocol, app_handle: &tauri::AppHandle
 /// stderr 尾巴保留的行数：够看出「为什么死了」，又不至于把整篇日志塞进一条事件。
 const STDERR_TAIL_LINES: usize = 20;
 
-/// 窗口的**最小**逻辑尺寸（与 `tauri.conf.json` 的 `minWidth`/`minHeight` 一致）。
+/// 窗口的**最小**逻辑尺寸，**从配置读**（`tauri.conf.json` 的 `minWidth`/`minHeight`）。
 ///
-/// 用来在按屏幕钳制窗口时兜底：小屏的窗口也不能小于这个 —— 小于它三栏就没法看了。
-const MIN_WINDOW_W: u32 = 1024;
-const MIN_WINDOW_H: u32 = 640;
+/// # 为什么不在代码里再写一遍
+///
+/// 2026-10-23 之前这里有两个常量 `MIN_WINDOW_W` / `MIN_WINDOW_H`（1024 / 640），
+/// 与 `tauri.conf.json` 的 `minWidth` / `minHeight` 是**同一个数抄了两遍**。
+/// 抄两遍的代价不是「不好看」，是**它们会分叉**：#50 里左栏自动收起的断点
+/// 正好也是 1024，和 `minWidth` 撞在一起，那条规则**一次都没触发过**，
+/// 而测试是绿的 —— 因为没有任何东西把这两个数绑在一起。
+///
+/// 所以这里只留**一份**：配置。代码读它。
+///
+/// 配置里没写 min（`Option` 是 `None`）或写了非正数时，用 1024×640 兜底 ——
+/// 与 `tauri.conf.json` 现在的值一致，但**只有这一处**兜底。
+fn window_min_size(app: &tauri::AppHandle) -> (u32, u32) {
+    /// 三栏能看懂的最小尺寸。只在配置没写 min 时用。
+    const FALLBACK: (u32, u32) = (1024, 640);
+
+    let from_config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .or_else(|| app.config().app.windows.first());
+
+    let pick = |v: Option<f64>, fallback: u32| -> u32 {
+        match v {
+            Some(n) if n.is_finite() && n > 0.0 => n.round() as u32,
+            _ => fallback,
+        }
+    };
+
+    match from_config {
+        Some(cfg) => (
+            pick(cfg.min_width, FALLBACK.0),
+            pick(cfg.min_height, FALLBACK.1),
+        ),
+        None => FALLBACK,
+    }
+}
+
+/// 一块显示器的**工作区**，换算成逻辑像素的 `(x, y, w, h)`。
+///
+/// 物理 → 逻辑要除以缩放：同一块屏在 150% 缩放下报告的物理尺寸比逻辑大一倍半，
+/// 直接拿物理值去 `set_size` 会把窗口开得过大。
+fn logical_work_area(monitor: &tauri::Monitor) -> (i32, i32, u32, u32) {
+    let scale = monitor.scale_factor().max(0.01);
+    let area = monitor.work_area();
+    (
+        (area.position.x as f64 / scale) as i32,
+        (area.position.y as f64 / scale) as i32,
+        (area.size.width as f64 / scale) as u32,
+        (area.size.height as f64 / scale) as u32,
+    )
+}
 
 /// 按**显示器工作区**钳制窗口尺寸（逻辑像素）。
 ///
 /// 配置里写的是 1600×960（裁决给的默认）。但小屏笔记本（1366×768）的工作区
 /// 比它小 —— 窗口会**开出一半在屏幕外**，用户拖不回来。
 ///
-/// 规则：取「想要的大小」与「工作区」的较小者，**下限是最小尺寸**。
+/// 规则：取「想要的大小」与「工作区」的较小者，**下限是 `min_w`/`min_h`**
+/// （由 [`window_min_size`] 从配置读出来，不由这个函数自己规定）。
 ///
 /// **为什么下限不能松**：工作区比最小尺寸还小（极小屏）时，窗口宁可超出屏幕
 /// 也不能小于三栏能看懂的尺寸 —— 一个 800×400 的窗口什么都看不见。
 ///
-/// 纯函数：显示器是查不到的时候（无头、远程），调用方保持原值 —— 猜一个比不猜好。
+/// 纯函数：显示器查不到的时候（无头、远程），调用方保持原值 —— 猜一个比不猜好。
 fn clamp_window_size(
     want_w: u32,
     want_h: u32,
     work_w: u32,
     work_h: u32,
+    min_w: u32,
+    min_h: u32,
 ) -> (u32, u32) {
     (
-        want_w.min(work_w).max(MIN_WINDOW_W),
-        want_h.min(work_h).max(MIN_WINDOW_H),
+        want_w.min(work_w).max(min_w),
+        want_h.min(work_h).max(min_h),
     )
+}
+
+/// 把窗口的**左上角**挪回某块屏幕里（逻辑像素）。
+///
+/// # 为什么光钳尺寸不够
+///
+/// `tauri-plugin-window-state` 会忠实恢复上次的位置 —— **它不校验那块屏幕还在不在**。
+/// 用户把窗口拖到副屏、关掉应用、拔掉副屏再打开，插件会把窗口放回副屏的坐标，
+/// 而那块屏幕已经不存在了：**窗口开在屏幕外，鼠标拖不回来，只能删配置文件**。
+///
+/// 规则：
+/// 1. 窗口与某块屏有交集 → 挪到「整块都在那块屏里」的最近位置（不改变大小）；
+/// 2. 与所有屏都**没有**交集（屏幕被拔了）→ 放到**第一块屏**（调用方保证
+///    第一块是主屏）的左上角；
+/// 3. 一块屏都没有（无头/远程）→ **原样返回**，不猜。
+///
+/// `monitors` 是每块屏的**工作区** `(x, y, w, h)`。纯函数，好测。
+fn clamp_window_position(
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    monitors: &[(i32, i32, u32, u32)],
+) -> (i32, i32) {
+    if monitors.is_empty() {
+        return (x, y);
+    }
+
+    // 窗口矩形（右/下开区间）。
+    let (wx2, wy2) = (x as i64 + w as i64, y as i64 + h as i64);
+
+    // 找交集面积最大的那块屏；全都没交集时 best 是 None。
+    let mut best: Option<(i64, i32, i32, u32, u32)> = None;
+    for &(mx, my, mw, mh) in monitors {
+        let (mx2, my2) = (mx as i64 + mw as i64, my as i64 + mh as i64);
+        let overlap_w = (wx2.min(mx2) - (x as i64).max(mx as i64)).max(0);
+        let overlap_h = (wy2.min(my2) - (y as i64).max(my as i64)).max(0);
+        let area = overlap_w * overlap_h;
+        if area > 0 && best.map_or(true, |(a, ..)| area > a) {
+            best = Some((area, mx, my, mw, mh));
+        }
+    }
+
+    match best {
+        // 有交集：挪进那块屏。窗口比屏还大时只能贴左上角（钳不进去，至少不更糟）。
+        Some((_, mx, my, mw, mh)) => {
+            let max_x = mx as i64 + mw as i64 - w as i64;
+            let max_y = my as i64 + mh as i64 - h as i64;
+            let nx = (x as i64).clamp(mx as i64, max_x.max(mx as i64));
+            let ny = (y as i64).clamp(my as i64, max_y.max(my as i64));
+            (nx as i32, ny as i32)
+        }
+        // 一块都碰不到（屏幕被拔了）：放到第一块屏（主屏）左上角。
+        None => {
+            let (mx, my, _, _) = monitors[0];
+            (mx, my)
+        }
+    }
 }
 
 /// 一条 `diorama chat` 子进程的接线。三个起进程的地方（开局 / 加角色 /
@@ -2750,19 +2862,19 @@ mod session_roster_tests {
     #[test]
     fn a_window_never_opens_wider_than_the_screen() {
         // 屏幕够大 → 用配置的值。
-        assert_eq!(clamp_window_size(1600, 960, 1920, 1080), (1600, 960));
+        assert_eq!(clamp_window_size(1600, 960, 1920, 1080, 1024, 640), (1600, 960));
         // 屏幕比窗口小 → 缩到屏幕。
-        assert_eq!(clamp_window_size(1600, 960, 1366, 768), (1366, 768));
+        assert_eq!(clamp_window_size(1600, 960, 1366, 768, 1024, 640), (1366, 768));
         // 屏幕比窗口还小 → 缩到屏幕。
-        assert_eq!(clamp_window_size(1600, 960, 1200, 700), (1200, 700));
+        assert_eq!(clamp_window_size(1600, 960, 1200, 700, 1024, 640), (1200, 700));
     }
 
     #[test]
     fn a_window_never_shrinks_below_what_three_columns_need() {
         // 极小屏：宁可超出屏幕，也不能小到三栏没法看。
-        assert_eq!(clamp_window_size(1600, 960, 800, 600), (1024, 640));
+        assert_eq!(clamp_window_size(1600, 960, 800, 600, 1024, 640), (1024, 640));
         // 已经在最小尺寸 → 不动。
-        assert_eq!(clamp_window_size(1024, 640, 800, 600), (1024, 640));
+        assert_eq!(clamp_window_size(1024, 640, 800, 600, 1024, 640), (1024, 640));
     }
 
     fn open(dir: &std::path::Path) -> dio_store::sqlite::SqliteCharacterMemoryRepository {
@@ -2796,6 +2908,87 @@ mod session_roster_tests {
             serde_json::to_string_pretty(&body).expect("序列化卡"),
         )
         .expect("写卡");
+    }
+
+
+    /// 最小尺寸**由调用方给**（配置读出来的），不是函数自己写死的。
+    ///
+    /// 这一条钉的是 #57 的要求：「最小尺寸只保留一份」。如果哪天又有人在
+    /// `clamp_window_size` 里写回常量，传进来的 900 就会被忽略 —— 这里会红。
+    #[test]
+    fn the_minimum_size_comes_from_the_caller_not_from_a_constant() {
+        // 配置说最小 900×500，工作区只有 800×400（比最小值还小）：
+        // 窗口停在 900×500，**不是**旧常量 1024×640。
+        assert_eq!(clamp_window_size(1600, 960, 800, 400, 900, 500), (900, 500));
+        // 反过来：配置说最小 1400×900，工作区 1920×1080 —— 窗口不能小于 1400×900。
+        assert_eq!(
+            clamp_window_size(800, 600, 1920, 1080, 1400, 900),
+            (1400, 900)
+        );
+    }
+
+    /// 窗口整个在一块屏里时，位置**不动**。
+    #[test]
+    fn a_window_that_is_already_on_screen_is_not_moved() {
+        let screens = [(0, 0, 1920, 1080)];
+        assert_eq!(
+            clamp_window_position(100, 80, 1600, 960, &screens),
+            (100, 80)
+        );
+    }
+
+    /// 窗口右半边伸出屏幕时，往左挪到「刚好整块在里面」。
+    #[test]
+    fn a_window_hanging_off_the_right_edge_is_pulled_back_inside() {
+        let screens = [(0, 0, 1920, 1080)];
+        // 窗口 1600 宽，x=800 → 右边缘 2400，超出 480。
+        assert_eq!(
+            clamp_window_position(800, 80, 1600, 960, &screens),
+            (320, 80)
+        );
+    }
+
+    /// **副屏被拔掉**：两块屏时的坐标，现在只剩主屏 —— 窗口不能留在屏幕外。
+    ///
+    /// 这是 #57 验收第 3 条：放在副屏关掉、拔掉副屏再开，窗口要出现在主屏且
+    /// 完整可见。`tauri-plugin-window-state` 会把它恢复到副屏的坐标，
+    /// **插件不校验屏幕还在不在** —— 这个函数负责校验。
+    #[test]
+    fn a_window_saved_on_a_removed_second_screen_lands_on_the_primary() {
+        // 副屏的坐标区间是 x 1920..3840，窗口在 2000 —— 现在这块屏没了。
+        let primary_only = [(0, 0, 1920, 1080)];
+        assert_eq!(
+            clamp_window_position(2000, 120, 1200, 800, &primary_only),
+            (0, 0),
+            "整个窗口都在已不存在的副屏上时，必须落到主屏里"
+        );
+    }
+
+    /// 只有一部分在屏幕外（另一部分还在副屏上）→ 挪进**有交集**的那块屏，不丢弃位置。
+    #[test]
+    fn a_window_straddling_two_screens_is_pulled_into_the_one_it_is_mostly_on() {
+        let screens = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        // 左边缘 1800：跟主屏有 120px 交集、跟副屏有 1120px 交集 → 进副屏。
+        assert_eq!(
+            clamp_window_position(1800, 100, 1200, 800, &screens),
+            (1920, 100)
+        );
+    }
+
+    /// 一块屏都查不到（无头 / 远程）→ **原样返回**，不猜。
+    #[test]
+    fn with_no_monitors_the_position_is_left_alone() {
+        assert_eq!(clamp_window_position(500, 300, 1200, 800, &[]), (500, 300));
+    }
+
+    /// 窗口比屏幕还大：钳不进去，至少贴到左上角，不能越钳越糟。
+    #[test]
+    fn a_window_larger_than_the_screen_sticks_to_its_corner() {
+        let screens = [(0, 0, 1024, 640)];
+        assert_eq!(
+            clamp_window_position(-300, -200, 1600, 960, &screens),
+            (0, 0)
+        );
     }
 
     #[test]
@@ -5582,37 +5775,75 @@ pub fn run() {
         .manage(state)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // 窗口记住上次的大小 / 位置 / 是否最大化（#57）。
+        //
+        // 插件的 `.build()` 会在窗口创建时**恢复**上次的状态 —— 也就是在
+        // `.setup()` 之前。所以下面那段钳制跑在「恢复之后」，钳的是恢复出来的值。
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
-            // 窗口开多大：**不超过屏幕**。
+            // 窗口开多大、开在哪：**都在屏幕里**。
             //
-            // 配置里写的是 1600×960（裁决给的默认）。但小屏笔记本（1366×768）
-            // 的工作区比它小 —— 窗口会**开出一半在屏幕外**，用户拖不回来。
+            // 两件事：
+            // 1. **尺寸**：配置写的是 1600×960，小屏笔记本（1366×768）的工作区
+            //    比它小 —— 窗口会开出一半在屏幕外。按工作区钳一次。
+            // 2. **位置**：`tauri-plugin-window-state` 会忠实恢复上次的位置，
+            //    但**不校验那块屏幕还在不在**。副屏拔掉之后再打开，窗口就开在
+            //    一个不存在的坐标上，鼠标拖不回来。所以位置也要钳。
             //
-            // 所以这里按**当前显示器的工作区**钳一次（逻辑像素 = 物理 ÷ 缩放）：
-            // 取「配置值」与「工作区」的较小者，**下限是配置的 min**（1024×640）。
+            // 最小尺寸从配置读（`window_min_size`），代码里不再抄第二份。
             //
-            // 钳不动的显示器（查不到工作区）就**保持配置值** —— 猜一个比不猜好。
+            // 显示器查不到（无头、远程）时**保持原值** —— 猜一个比不猜好。
             if let Some(window) = app.get_webview_window("main") {
-                if let Ok(Some(monitor)) = window.current_monitor() {
-                    let scale = monitor.scale_factor().max(0.01);
-                    let work = monitor.work_area().size;
-                    let (work_w, work_h) = (
-                        (work.width as f64 / scale) as u32,
-                        (work.height as f64 / scale) as u32,
-                    );
-                    if let Ok(current) = window.inner_size() {
-                        let (cur_w, cur_h) = (
-                            (current.width as f64 / scale) as u32,
-                            (current.height as f64 / scale) as u32,
-                        );
-                        let (want_w, want_h) =
-                            clamp_window_size(cur_w, cur_h, work_w, work_h);
-                        if want_w != cur_w || want_h != cur_h {
-                            let _ = window.set_size(tauri::LogicalSize::new(
-                                want_w as f64,
-                                want_h as f64,
-                            ));
+                let (min_w, min_h) = window_min_size(app.handle());
+
+                // 每块屏的工作区（逻辑像素）。
+                let mut work_areas: Vec<(i32, i32, u32, u32)> = Vec::new();
+                // 主屏排第一 —— `clamp_window_position` 在「哪块屏都碰不到」时用第一块。
+                if let Ok(Some(primary)) = window.primary_monitor() {
+                    work_areas.push(logical_work_area(&primary));
+                }
+                if let Ok(all) = window.available_monitors() {
+                    for m in &all {
+                        let rect = logical_work_area(m);
+                        if !work_areas.contains(&rect) {
+                            work_areas.push(rect);
                         }
+                    }
+                }
+
+                // ── 尺寸 ──
+                let scale = window.scale_factor().unwrap_or(1.0).max(0.01);
+                if let (Ok(current), Some(&(_, _, work_w, work_h))) =
+                    (window.inner_size(), work_areas.first())
+                {
+                    let (cur_w, cur_h) = (
+                        (current.width as f64 / scale) as u32,
+                        (current.height as f64 / scale) as u32,
+                    );
+                    let (want_w, want_h) =
+                        clamp_window_size(cur_w, cur_h, work_w, work_h, min_w, min_h);
+                    if want_w != cur_w || want_h != cur_h {
+                        let _ = window
+                            .set_size(tauri::LogicalSize::new(want_w as f64, want_h as f64));
+                    }
+                }
+
+                // ── 位置 ──
+                if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+                    let (px, py) = (
+                        (pos.x as f64 / scale) as i32,
+                        (pos.y as f64 / scale) as i32,
+                    );
+                    let (pw, ph) = (
+                        (size.width as f64 / scale) as u32,
+                        (size.height as f64 / scale) as u32,
+                    );
+                    let (nx, ny) = clamp_window_position(px, py, pw, ph, &work_areas);
+                    if nx != px || ny != py {
+                        let _ = window.set_position(tauri::LogicalPosition::new(
+                            nx as f64,
+                            ny as f64,
+                        ));
                     }
                 }
             }

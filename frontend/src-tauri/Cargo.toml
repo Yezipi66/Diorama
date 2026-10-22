@@ -42,6 +42,8 @@ dio_lorebook = { path = "../../crates/dio_lorebook" }
 dio_bg_queue = { path = "../../crates/dio_bg_queue" }
 dio_retrieval = { path = "../../crates/dio_retrieval" }
 tauri-plugin-dialog = "2"
+# 窗口记住上次的大小/位置/是否最大化（#57）。官方插件，不自造。
+tauri-plugin-window-state = "2"
 chrono = "0.4"
 image = "0.25"
 
