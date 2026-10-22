@@ -410,8 +410,84 @@ export async function stopChat(): Promise<string> {
 
 // ─── 设置 ───
 
-export async function getSettings(): Promise<Record<string, unknown>> {
-  return invoke("get_settings", {});
+/**
+ * 后端 `AppSettings`（src-tauri/src/lib.rs）的真实形状。
+ *
+ * **字段一个都不能少**：Rust 那边只有四个 `*_key_set` 带 `#[serde(default)]`，
+ * 其余字段缺一个，`save_settings` 的反序列化就整体失败 —— 界面上表现为
+ * 「保存设置失败：missing field `xxx`」，而且是在盘上什么都没写的前提下。
+ * 所以这里的约定是：`getSettings()` 拿到什么就原样交回去，只改要改的那几个字段。
+ */
+export interface AppSettingsDto {
+  // API 密钥 —— 出去的永远不是明文：已设置是掩码，没设置是空串。
+  chat_api_key: string;
+  write_api_key: string;
+  director_api_key: string;
+  state_api_key: string;
+  /** 这一路是否已配好密钥（界面据此显示「已设置 / 未设置」，不必解析掩码）。 */
+  chat_key_set: boolean;
+  write_key_set: boolean;
+  director_key_set: boolean;
+  state_key_set: boolean;
+  // 端点与模型
+  chat_endpoint: string;
+  chat_model: string;
+  write_endpoint: string;
+  write_model: string;
+  director_endpoint: string;
+  director_model: string;
+  state_endpoint: string;
+  state_model: string;
+  // 超时（秒；null = 后端默认）
+  chat_timeout_secs: number | null;
+  write_timeout_secs: number | null;
+  director_timeout_secs: number | null;
+  state_timeout_secs: number | null;
+  // 重试
+  director_max_retries: number;
+  state_max_retries: number;
+  director_retry_delay_ms: number;
+  state_retry_delay_ms: number;
+  chat_thinking: boolean;
+  // 工具预算
+  max_tool_iterations: number;
+  max_tool_calls_per_iteration: number;
+  hard_cap: number;
+  decay_factor: number;
+  divergence_threshold: number;
+  role_anchor_unlock_turn: number;
+  reply_order: string;
+  unresolved_name: string;
+  world_name: string;
+}
+
+export async function getSettings(): Promise<AppSettingsDto> {
+  return invoke<AppSettingsDto>("get_settings", {});
+}
+
+/**
+ * 保存设置（含四路密钥）。
+ *
+ * **密钥的规则在后端，不在这里**：空串与掩码都表示「保持原值」
+ * （`resolve_submitted_key`）。所以界面上把表单原样交回来是安全的，
+ * 而想**清空**一个密钥必须走 `clearApiKey` —— 没有任何一个输入值能表达
+ * 「这次就是要删掉它」。
+ */
+export async function saveSettings(settings: AppSettingsDto): Promise<void> {
+  await invoke<void>("save_settings", { settings });
+}
+
+/** 密钥的四路名字，与后端 `clear_api_key` 的 `role` 一致。 */
+export type ApiKeyRole = "chat" | "write" | "director" | "state";
+
+/**
+ * 清掉某一路密钥（`keys.toml` 里那一行整个删掉）。
+ *
+ * 与「留空保存」是**两件不同的事**：留空 = 不改，这个 = 删掉。
+ * 删掉的密钥找不回来，所以界面上必须先确认。
+ */
+export async function clearApiKey(role: ApiKeyRole): Promise<void> {
+  await invoke<void>("clear_api_key", { role });
 }
 
 export interface PromptIssue {

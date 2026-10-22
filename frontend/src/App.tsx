@@ -19,6 +19,7 @@ import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
 import { enterSession } from "./sessions/enterSession";
+import { SettingsDialog } from "./settings/SettingsDialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -75,6 +76,8 @@ export default function App() {
   const [generating, setGenerating] = useState(false);
   /** 世界名下拉是否开着（受控：点「开新故事」时要先把它关上）。 */
   const [menuOpen, setMenuOpen] = useState(false);
+  /** 设置页开着吗（清单第 11 项）。顶栏 ⚙️ 打开它。 */
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const applyStatus = useCallback((status: ChatStatusDto) => {
     setRunning(status.running);
@@ -198,17 +201,17 @@ export default function App() {
   }, []);
 
   /**
-   * 顶栏的 ⚙️ 设置。
+   * 顶栏 ⚙️ 设置。
    *
-   * **设置页还没做**（裁决里它是切片 2 的第三批）。所以这里**不假装**
-   * 有个设置页，也不调一个还不存在的命令 —— 只**说明**它还没做。
+   * 打开设置页（清单第 11 项）：密钥「留空 ≠ 清空」的说明 + Prompt 模板可编辑。
+   * 顶栏那个按钮一直在这个位置，之前按下去只有一句「还没做」—— 现在它开的是
+   * 真正的设置页。
    *
-   * 为什么必须是「说明」而不是「什么都不做」：裁决要的是那个位置上的
-   * 入口。一个按了没反应的按钮，用户会以为是程序坏了；而说「还没做」
-   * 是实话，也让人知道这个按钮是**有意的**，不是漏了。
+   * 为什么是对话框而不是一整页：窗口是无边框自绘标题栏的单窗口应用，
+   * 设置只有两节，用不着一条会丢掉背后世界状态的路由。
    */
   const openSettings = useCallback(() => {
-    toast.info("设置页还没做 —— 它是前端切片 2 的第三批。");
+    setSettingsOpen(true);
   }, []);
 
   return (
@@ -324,6 +327,11 @@ export default function App() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+      />
 
       <Toaster />
     </div>
