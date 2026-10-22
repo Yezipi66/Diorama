@@ -95,7 +95,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     } catch (error) {
       // 读不到就把话说出来：一个空的设置页看起来像「什么都没配」，
       // 而真相可能是命令失败了。
-      toast.error(`读设置失败：${String(error)}`);
+      toast.error(`读取设置失败：${String(error)}`);
     } finally {
       setLoading(false);
     }
@@ -118,7 +118,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
         director_api_key: drafts.director,
         state_api_key: drafts.state,
       });
-      toast.success("密钥已保存。下一次开新故事 / 切换会话时生效。");
+      toast.success("密钥已保存，从下一次开始新故事或切换会话起生效。");
       await reload();
     } catch (error) {
       // 原样显示后端的话 —— 「missing field `chat_model`」比「保存失败」有用得多。
@@ -135,7 +135,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     setKeyError(null);
     try {
       await clearApiKey(role);
-      toast.success(`「${role}」的密钥已清除。下一次开新故事 / 切换会话时生效。`);
+      toast.success(`「${KEY_ROLES.find((entry) => entry.role === role)?.label ?? role}」密钥已清除，从下一次开始新故事或切换会话起生效。`);
       await reload();
     } catch (error) {
       setKeyError(String(error));
@@ -151,7 +151,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
           <DialogHeader>
             <DialogTitle>设置</DialogTitle>
             <DialogDescription>
-              密钥与 Prompt 模板。两样都存在 <code>~/.config/diorama/</code> 下面。
+              API 密钥与提示词模板，均保存在本机 <code>~/.config/diorama/</code>。
             </DialogDescription>
           </DialogHeader>
 
@@ -183,16 +183,14 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>清除「{clearingLabel}」这一路的密钥？</AlertDialogTitle>
+            <AlertDialogTitle>清除「{clearingLabel}」密钥？</AlertDialogTitle>
             <AlertDialogDescription>
-              密钥会从 <code>~/.config/diorama/keys.toml</code> 里删掉，找不回来 ——
-              下一次开新故事 / 切换会话时这一路就没有密钥了，模型调用会失败，
-              直到你重新填一把。想「不改」的话按「留着」，
-              留空保存本来就不会动它。
+              此密钥将从本机删除，无法恢复。从下一次开始新故事或切换会话起，
+              「{clearingLabel}」相关的模型调用会失败，直到重新填写。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>留着</AlertDialogCancel>
+            <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction onClick={() => void handleClear()}>清除</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
