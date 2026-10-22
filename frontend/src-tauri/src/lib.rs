@@ -2678,39 +2678,24 @@ fn session_roster_from_placements(
 ///
 /// # 为什么要这么绕
 ///
-/// 「这个命令注册了吗」这个问题，用「源码里有没有这几个字」来回答是**错的** ——
-/// 三个坑，一个比一个隐蔽：
+/// # 这只是 lint，不是证明
 ///
-/// 1. 整个文件里搜命令名 → 命中命令的**定义**
-///    （`async fn get_session_roster(`）与测试自己的字符串。
-/// 2. `.find("tauri::generate_handler![")` → 命中**注释**里写的那几个字
-///    （本文件里就有好几处注释提到它）。
-/// 3. `.rfind(...)` 以为躲开第 2 条了 → **躲不开**：测试模块在文件末尾，
-///    比 `main` 里真正的调用**更靠后**，于是 `rfind` 找到的又是注释。
+/// **它证明不了「命令可调用」** —— 它证明的是「`generate_handler!` 的清单里
+/// 有一行写着这个命令名」。前者需要真的把命令调起来（tauri 的 mock runtime
+/// 能做，但那要求把 `wry` 换成 mock runtime —— 动的是整个应用的依赖拓扑，
+/// 为一条 lint 不值得）。
 ///
-/// 唯一可靠的判据是**逐行**看：真的调用那一行以 `tauri::generate_handler![`
-/// 开头（缩进），而注释里的那些字**前面有 `//`**。
+/// 所以它**只当 lint 用**：命令写完了忘了注册，这里会红。名字里也有 `lint`
+/// —— 让读测试名的人一眼知道它能证明什么、不能证明什么。
 ///
-/// 所以这里：从头逐行找**第一行**「去掉缩进后正好是
-/// `tauri::generate_handler![`」—— 它既不是注释（注释有 `//` 前缀），
-/// 也不是定义（定义是 `fn` / `async fn`）。
+/// # 判据
+///
+/// 找**去掉缩进后正好等于** `.invoke_handler(tauri::generate_handler![` 的
+/// 那一行（真的调用是链式调用，这一行以 `.` 开头），再逐行找命令名、跳过
+/// 注释行、要求整行就是 `命令名,`。
 #[cfg(test)]
 fn generate_handler_block() -> &'static str {
     let source = include_str!("lib.rs");
-    //  找的是**去掉缩进后正好等于** `.invoke_handler(tauri::generate_handler![`
-    //  的那一行 —— 真的调用长这样（它是个链式调用，这一行以 `.` 开头）。
-    //
-    //  为什么不能只判「含有」：判据代码自己那行就含有它
-    //  （`trimmed.contains(...)`），于是判据找到了**自己** ——
-    //  这是同一个坑的第三个变体：
-    //    ① 搜命令名 → 命中命令的**定义**
-    //    ② `.find("tauri::generate_handler![")` → 命中**注释**
-    //    ③ `.rfind(...)` → 又命中注释（测试模块在文件末尾）
-    //    ④ 「这一行含有它」→ 命中**判据自己**
-    //
-    //  「整行等于」把四种都排除掉了：注释行以 `//` 开头（不相等），
-    //  判据自己那行是 `let trimmed = ...`（不相等），真的调用是唯一解。
-    //  断言**恰好一行** —— 两行就说明有人复制了一份调用，那时要人来看。
     let hit: Vec<usize> = source
         .lines()
         .enumerate()
@@ -2734,11 +2719,9 @@ fn generate_handler_block() -> &'static str {
     &rest[..end]
 }
 
-/// 一个命令是不是**真的**注册进了 `generate_handler!`。
+/// lint：命令名出现在 `generate_handler!` 的清单里。
 ///
-/// 逐行找、跳过注释行、要求整行就是 `命令名,` —— 三个条件缺一不可：
-/// 「整行」排除 `// get_session_roster,` 这种注释；
-/// 「跳过注释」排除上面那条；「有逗号」对齐宏里的写法。
+/// **它不证明命令可调用**（见 [`generate_handler_block`] 的说明）。
 #[cfg(test)]
 fn is_registered(command: &str) -> bool {
     generate_handler_block()
@@ -2925,12 +2908,13 @@ mod session_roster_tests {
         assert!(roster.is_empty(), "没人不是错误，是一个空答案");
     }
 
+    /// lint：命令名在 `generate_handler!` 的清单里。
+    ///
+    /// 命令写对了但没注册 = 前端调不到 = 功能不存在 —— 这个 lint 抓得住。
+    /// **但它不证明命令真的能调起来**（那要 mock runtime），见
+    /// [`generate_handler_block`] 的说明。
     #[test]
-    fn the_command_is_registered_with_the_frontend() {
-        // 命令写对了但没注册 = 前端调不到 = 功能不存在。
-        //
-        // 判据在 `is_registered` 里 —— 它躲开了三个坑（命中定义 / 命中注释 /
-        // `rfind` 又命中注释），说明写在那儿。
+    fn lint_the_command_is_listed_in_the_handler() {
         assert!(
             is_registered("get_session_roster"),
             "get_session_roster 必须作为 generate_handler! 的一个条目注册（不能只是注释里提到）：\n{}",
@@ -7260,12 +7244,118 @@ mod settings_secret_tests {
         assert!(err.contains("chta"), "{err}");
     }
 
-    /// 命令写对了但没注册 = 前端调不到 = 清除按钮永远报「命令不存在」。
+    /// ⭐ 真实路径：读盘 → 清除 → 写盘 → 再读 → 设置说「没设置」。
     ///
-    /// 判据在 crate 级的 `is_registered` 里（它躲开了三个坑：命中定义 / 命中注释 /
-    /// `rfind` 又命中注释），说明写在那儿。
+    /// 上面那条（`clearing_one_role_leaves_the_other_three_alone`）测的是**纯
+    /// 函数** `cleared_key_in` —— 它不碰盘。
+    ///
+    /// 这一条走**整条真实路径**：
+    /// `load_keys_from` → `cleared_key_in` → `save_keys_to` → `load_keys_from`
+    /// → `settings_from`。
+    ///
+    /// **为什么要有这一条**：纯函数对了不等于盘上对了 —— 落盘那一步
+    /// （临时文件 + rename）如果写坏了格式，`load_keys_from` 会
+    /// `unwrap_or_default` 把四路密钥**全丢成「没配」**（而且不报错）。
+    /// 那正是「密钥不见了」的样子，而纯函数的测试完全看不到它。
     #[test]
-    fn clearing_a_key_is_registered_with_the_frontend() {
+    fn clearing_a_key_survives_the_real_read_write_path() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = fake_keys_file(dir.path());
+
+        // 起点：四路都在。
+        let before = settings_from(load_keys_from(&path), Vec::new());
+        assert!(before.chat_key_set && before.write_key_set);
+        assert!(before.director_key_set && before.state_key_set);
+
+        // 走真实路径：读 → 清除 write → 写 → 读 → 设置。
+        let cleared = cleared_key_in(load_keys_from(&path), "write").expect("write 是已知角色");
+        save_keys_to(&path, &cleared).expect("落盘");
+        let after = settings_from(load_keys_from(&path), Vec::new());
+
+        // 被清的那一路：没设置，且**出去的不是明文**。
+        assert!(!after.write_key_set, "write 必须变成未设置");
+        assert_eq!(after.write_api_key, "", "未设置就没有值（不是掩码）");
+
+        // 没被清的三路：还在。
+        assert!(after.chat_key_set, "chat 必须还在");
+        assert!(after.director_key_set, "director 必须还在");
+        assert!(after.state_key_set, "state 必须还在");
+        assert_eq!(after.chat_api_key, MASKED_KEY, "还在的密钥出去仍然是掩码");
+    }
+
+    /// ⭐ 落盘之后**读回来的密钥与写进去的一样** —— 格式不能坏。
+    ///
+    /// 上一条钉的是「设置说没设置」。这一条钉的是**另一半**：
+    /// `load_keys_from` 遇到解析不了的 TOML 会 `unwrap_or_default`，
+    /// 于是**四路一起变空**。所以「清一路」如果把文件写坏了，
+    /// 界面上看是「四路都没了」而不是「清掉了一路」——
+    /// 而 `cleared_key_in` 那条纯函数测试**完全看不到**。
+    #[test]
+    fn the_keys_file_survives_a_clearing_intact() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = fake_keys_file(dir.path());
+
+        let cleared = cleared_key_in(load_keys_from(&path), "write").expect("write 是已知角色");
+        save_keys_to(&path, &cleared).expect("落盘");
+
+        // 读回来的**明文**必须与写进去的一致。
+        let back = load_keys_from(&path);
+        assert_eq!(back.chat.as_deref(), Some("sk-chat-真实的假密钥-0001"));
+        assert_eq!(back.director.as_deref(), Some("sk-director-真实的假密钥-0003"));
+        assert_eq!(back.state.as_deref(), Some("sk-state-真实的假密钥-0004"));
+        assert_eq!(back.write, None, "write 那一行真的没了");
+    }
+
+    /// ⭐ 表单**原样回传**其余字段，不会因为设置页没展示就改写它们。
+    ///
+    /// `save_settings` 是按**整份表单**重写 `env.conf` 的。设置页目前只露出
+    /// 密钥与提示词 —— 所以前端 `getSettings()` 拿到的那些没展示的字段
+    /// （端点、模型、超时、重试、工具预算…）**必须原样交回去**，
+    /// 否则一次「保存密钥」会把它们全写成默认值。
+    ///
+    /// 测的是**纯函数那一层**：`settings_from` 把 env.conf 的键值对读成
+    /// `AppSettings`，再走一遍「原样回传」的比较。
+    #[test]
+    fn the_settings_the_ui_never_shows_come_back_unchanged() {
+        // 一份 env.conf 形状的键值对，覆盖几类不同类型的字段。
+        let env_vars: Vec<(String, String)> = vec![
+            ("DIORAMA_CHAT_ENDPOINT".into(), "https://chat.example.invalid/v1".into()),
+            ("DIORAMA_CHAT_MODEL".into(), "chat-model-x".into()),
+            ("DIORAMA_WRITE_MODEL".into(), "write-model-y".into()),
+            ("DIORAMA_STATE_ENDPOINT".into(), "https://state.example.invalid/v1".into()),
+            ("DIORAMA_CHAT_TIMEOUT_SECS".into(), "77".into()),
+            ("DIORAMA_MAX_TOOL_ITERATIONS".into(), "9".into()),
+            ("DIORAMA_HARD_CAP".into(), "13".into()),
+            ("DIORAMA_DECAY_FACTOR".into(), "0.25".into()),
+            ("DIORAMA_DIVERGENCE_THRESHOLD".into(), "6".into()),
+            ("DIORAMA_ROLE_ANCHOR_UNLOCK_TURN".into(), "11".into()),
+            ("DIORAMA_REPLY_STRATEGY".into(), "natural".into()),
+            ("DIORAMA_WORLD_NAME".into(), "云隐剑冢".into()),
+        ];
+
+        let settings = settings_from(KeysToml::default(), env_vars);
+
+        // 每一类都原样回来。
+        assert_eq!(settings.chat_endpoint, "https://chat.example.invalid/v1");
+        assert_eq!(settings.chat_model, "chat-model-x");
+        assert_eq!(settings.write_model, "write-model-y");
+        assert_eq!(settings.state_endpoint, "https://state.example.invalid/v1");
+        assert_eq!(settings.chat_timeout_secs, Some(77));
+        assert_eq!(settings.max_tool_iterations, 9);
+        assert_eq!(settings.hard_cap, 13);
+        assert_eq!(settings.decay_factor, 0.25);
+        assert_eq!(settings.divergence_threshold, 6);
+        assert_eq!(settings.role_anchor_unlock_turn, 11);
+        assert_eq!(settings.reply_order, "natural");
+        assert_eq!(settings.world_name, "云隐剑冢");
+    }
+
+    /// lint：命令名在 `generate_handler!` 的清单里。
+    ///
+    /// 没注册 = 清除按钮永远报「命令不存在」—— 这个 lint 抓得住。
+    /// **但它不证明命令真的能调起来**（那要 mock runtime）。
+    #[test]
+    fn lint_the_clearing_command_is_listed_in_the_handler() {
         assert!(
             is_registered("clear_api_key"),
             "clear_api_key 必须作为 generate_handler! 的一个条目注册：\n{}",
