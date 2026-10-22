@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 
 /**
@@ -14,6 +14,7 @@ const minimizeMock = vi.fn(async () => {});
 const toggleMaximizeMock = vi.fn(async () => {});
 const closeMock = vi.fn(async () => {});
 const isMaximizedMock = vi.fn(async () => false);
+const showSnapLayoutMock = vi.fn(async () => {});
 
 vi.mock("./windowApi", () => ({
   minimizeWindow: () => minimizeMock(),
@@ -21,9 +22,10 @@ vi.mock("./windowApi", () => ({
   closeWindow: () => closeMock(),
   startDraggingWindow: vi.fn(async () => {}),
   isWindowMaximized: () => isMaximizedMock(),
+  showSnapLayout: () => showSnapLayoutMock(),
 }));
 
-import { TitleBar } from "./TitleBar";
+import { SNAP_LAYOUT_HOVER_MS, TitleBar } from "./TitleBar";
 
 describe("TitleBar", () => {
   beforeEach(() => {
@@ -137,5 +139,53 @@ describe("TitleBar", () => {
 
     expect(onSettingsClick).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/设置页还没做/)).toBeNull();
+  });
+
+  describe("Win11 贴靠布局（悬停最大化按钮）", () => {
+    beforeEach(() => {
+      showSnapLayoutMock.mockClear();
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("悬停够久才弹", () => {
+      render(<TitleBar worldName="世界1" />);
+      const btn = screen.getByLabelText("最大化");
+      fireEvent.pointerEnter(btn);
+      vi.advanceTimersByTime(SNAP_LAYOUT_HOVER_MS - 1);
+      expect(showSnapLayoutMock).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(showSnapLayoutMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("鼠标只是划过（提前离开）不弹", () => {
+      render(<TitleBar worldName="世界1" />);
+      const btn = screen.getByLabelText("最大化");
+      fireEvent.pointerEnter(btn);
+      vi.advanceTimersByTime(SNAP_LAYOUT_HOVER_MS / 2);
+      fireEvent.pointerLeave(btn);
+      vi.advanceTimersByTime(SNAP_LAYOUT_HOVER_MS * 2);
+      expect(showSnapLayoutMock).not.toHaveBeenCalled();
+    });
+
+    it("悬停中点了最大化就不再弹（点击优先）", () => {
+      render(<TitleBar worldName="世界1" />);
+      const btn = screen.getByLabelText("最大化");
+      fireEvent.pointerEnter(btn);
+      fireEvent.click(btn);
+      vi.advanceTimersByTime(SNAP_LAYOUT_HOVER_MS * 2);
+      expect(showSnapLayoutMock).not.toHaveBeenCalled();
+      expect(toggleMaximizeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("其他按钮悬停不弹", () => {
+      render(<TitleBar worldName="世界1" />);
+      fireEvent.pointerEnter(screen.getByLabelText("最小化"));
+      fireEvent.pointerEnter(screen.getByLabelText("关闭"));
+      vi.advanceTimersByTime(SNAP_LAYOUT_HOVER_MS * 2);
+      expect(showSnapLayoutMock).not.toHaveBeenCalled();
+    });
   });
 });
