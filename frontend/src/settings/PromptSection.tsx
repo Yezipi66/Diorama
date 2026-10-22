@@ -64,24 +64,22 @@ export function PromptSection({ templates, loading, onReload }: PromptSectionPro
   return (
     <section aria-labelledby="prompts-heading" className="grid gap-3">
       <h3 id="prompts-heading" className="font-serif text-sm font-semibold">
-        Prompt 模板
+        提示词模板
       </h3>
 
       <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed">
         <AlertTriangle className="mr-1 inline size-3.5 text-amber-600" />
-        <strong className="text-foreground">高风险改动。</strong>
-        这里的每一段提示词直接决定模型怎么判断、怎么说话 —— 改动会改变模型行为，
-        而且改坏了<strong className="text-foreground">不会报错</strong>，只会在故事里
-        慢慢地不对劲。改写不拦截（提示词是你的），但改写里少了 {"{%变量%}"} 时，
-        下面会立刻告诉你少了什么。保存后
-        <strong className="text-foreground">下一次开新故事 / 切换会话时生效</strong>
-        —— 正在跑的那局对话用的还是它开局时读到的文本。
+        <strong className="text-foreground">请谨慎修改。</strong>
+        提示词直接决定模型如何判断、如何说话。改错了<strong className="text-foreground">不会报错</strong>，
+        只会让故事逐渐偏离。保存不会被拦截；如果修改后缺少 {"{%变量%}"}，下方会立即提示。保存后
+        <strong className="text-foreground">从下一次开始新故事或切换会话起生效</strong>
+        ，当前对话仍使用开局时的版本。
       </p>
 
       {loading ? (
-        <p className="text-xs text-muted-foreground">正在读盘上的模板…</p>
+        <p className="text-xs text-muted-foreground">正在读取模板…</p>
       ) : templates.length === 0 ? (
-        <p className="text-xs text-muted-foreground">后端没有列出任何可改写的提示词。</p>
+        <p className="text-xs text-muted-foreground">没有可编辑的提示词。</p>
       ) : (
         <ul className="grid gap-4">
           {templates.map((template) => (
@@ -122,7 +120,7 @@ function PromptEditor({
       // 后端不拦任何改写，返回的 issues 就是「它会做什么」的权威结论。
       const returned = await savePromptTemplate(template.id, draft);
       setIssues(returned);
-      toast.success(`「${template.title}」的改写已保存，下一次开新故事 / 切换会话时生效。`);
+      toast.success(`「${template.title}」已保存，从下一次开始新故事或切换会话起生效。`);
       await onReload();
     } catch (error) {
       toast.error(`保存「${template.title}」失败：${String(error)}`);
@@ -135,10 +133,10 @@ function PromptEditor({
     setConfirmReset(false);
     try {
       await resetPromptTemplate(template.id);
-      toast.success(`「${template.title}」已恢复默认，下一次开新故事 / 切换会话时生效。`);
+      toast.success(`「${template.title}」已恢复默认，从下一次开始新故事或切换会话起生效。`);
       await onReload();
     } catch (error) {
-      toast.error(`恢复「${template.title}」默认失败：${String(error)}`);
+      toast.error(`「${template.title}」恢复默认失败：${String(error)}`);
     }
   }
 
@@ -153,7 +151,7 @@ function PromptEditor({
               : "rounded border border-dashed px-1.5 py-0.5 text-[10px] text-muted-foreground"
           }
         >
-          {overridden ? "已改写" : "默认（未改写）"}
+          {overridden ? "已修改" : "默认"}
         </span>
         {overridden ? (
           // 指纹 = 改写文本的短 SHA-256。两段记忆是在哪一版改写下写出来的，
@@ -204,8 +202,7 @@ function PromptEditor({
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
           <span>
-            改写是空的。空的提示词不会被使用 —— 保存后这一条会退回默认
-            （后端把它当成误删文件，而不是一个决定）。
+            内容为空。保存后将使用默认提示词。
           </span>
         </p>
       ) : null}
@@ -217,8 +214,8 @@ function PromptEditor({
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
           <span>
-            这段改写里少了 {dropped.map((name) => `{%${name}%}`).join("、")}
-            ：程序本来要填进去的值不会再发给模型。保存不拦你，但保存后请读一眼下面列出的后果。
+            缺少 {dropped.map((name) => `{%${name}%}`).join("、")}
+            ，对应的内容将不会发送给模型。仍可保存，请先查看下方列出的影响。
           </span>
         </p>
       ) : null}
@@ -230,8 +227,8 @@ function PromptEditor({
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
           <span>
-            {misspelled.map((name) => `{%${name}%}`).join("、")} 不是这个提示词的变量，
-            多半是拼错了 —— 它会原样发给模型，模型很可能照抄进输出。
+            {misspelled.map((name) => `{%${name}%}`).join("、")} 不是此提示词可用的变量，
+            可能拼写有误。它会按原文发送给模型，可能出现在输出中。
           </span>
         </p>
       ) : null}
@@ -247,7 +244,7 @@ function PromptEditor({
                   : "text-[11px] text-amber-600"
               }
             >
-              {issue.severity === "high" ? "高风险：" : "值得看一眼："}
+              {issue.severity === "high" ? "高风险：" : "提示："}
               {issue.message}
             </li>
           ))}
@@ -256,10 +253,10 @@ function PromptEditor({
 
       <div className="flex items-center gap-2">
         <Button type="button" size="sm" onClick={handleSave} disabled={saving || !dirty}>
-          {saving ? "保存中…" : "保存改写"}
+          {saving ? "保存中…" : "保存"}
         </Button>
         {dirty ? (
-          <span className="text-[11px] text-muted-foreground">有未保存的改动</span>
+          <span className="text-[11px] text-muted-foreground">有未保存的修改</span>
         ) : null}
       </div>
 
@@ -268,13 +265,13 @@ function PromptEditor({
           <AlertDialogHeader>
             <AlertDialogTitle>恢复「{template.title}」的默认提示词？</AlertDialogTitle>
             <AlertDialogDescription>
-              你会丢掉自己写的这一版改写（删掉
+              你的修改将被删除，无法恢复（
               <code>~/.config/diorama/prompts/{template.id}.txt</code>
-              ），它找不回来。其他提示词的改写不受影响。下一次开新故事 / 切换会话时用默认文本。
+              ）。其他提示词不受影响。从下一次开始新故事或切换会话起使用默认版本。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>先留着</AlertDialogCancel>
+            <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction onClick={handleReset}>恢复默认</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

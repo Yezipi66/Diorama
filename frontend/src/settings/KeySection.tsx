@@ -95,16 +95,14 @@ export function KeySection({
       </h3>
 
       <p className="text-xs leading-relaxed text-muted-foreground">
-        <strong className="text-foreground">留空 ≠ 清空。</strong>
-        下面的框留空再保存，表示<strong className="text-foreground">保持原来的密钥不变</strong>
-        —— 不会写入任何东西，也不会删掉任何东西。框里显示的八个点是掩码，不是真实密钥；
-        原样交回去同样表示「没改」。想删掉一个密钥，用它右边的「清除」按钮：
-        那是一个明确的删除动作，需要确认，删掉之后要重新填才会有密钥。
+        <strong className="text-foreground">输入框留空不会清除原有密钥。</strong>
+        留空后保存，原来的密钥保持不变。框里的圆点只是遮挡显示，不是真实密钥，不改动也不会影响原密钥。
+        要删除密钥，请点右侧的「清除」，确认后才会删除，删除后需要重新填写。
       </p>
       <p className="text-xs text-muted-foreground">
-        密钥存在 <code>~/.config/diorama/keys.toml</code>（权限 0600）。保存或清除之后，
-        <strong className="text-foreground">下一次开新故事 / 切换会话时生效</strong>
-        （密钥是开局时交给子进程的），正在跑的对话不受影响。
+        密钥保存在本机 <code>~/.config/diorama/keys.toml</code>，仅当前用户可读。保存或清除后，
+        <strong className="text-foreground">从下一次开始新故事或切换会话起生效</strong>
+        ，当前对话不受影响。
       </p>
 
       <ul className="grid gap-4">
@@ -134,7 +132,7 @@ export function KeySection({
                   type="password"
                   autoComplete="off"
                   value={drafts[role]}
-                  placeholder={isSet ? "••••••••" : "留空 = 保持未设置"}
+                  placeholder={isSet ? "••••••••" : "输入密钥"}
                   onChange={(event) => onDraft(role, event.target.value)}
                   aria-describedby={`key-hint-${role}`}
                 />
@@ -150,8 +148,8 @@ export function KeySection({
               </div>
               <p id={`key-hint-${role}`} className="text-[11px] text-muted-foreground">
                 {isSet
-                  ? "已设置：留空保存 = 保持这把密钥不变。"
-                  : "未设置：留空保存也不会写入任何值。"}
+                  ? "已设置。输入框留空时，保存后仍使用此密钥。"
+                  : "未设置。填写后点「保存密钥」。"}
               </p>
             </li>
           );

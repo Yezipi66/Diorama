@@ -112,7 +112,7 @@ describe("Prompt 模板一节", () => {
 
     const editor = screen.getByLabelText("编辑「记忆写入判定」的提示词");
     fireEvent.change(editor, { target: { value: "我的改写" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存改写" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => {
       expect(saveMock).toHaveBeenCalledWith("write_judge", "我的改写");
@@ -152,7 +152,7 @@ describe("Prompt 模板一节", () => {
 
     // 先弹确认 —— 恢复默认会**删掉用户自己写的那一版**，找不回来。
     const dialog = await screen.findByRole("alertdialog");
-    expect(dialog.textContent ?? "").toContain("找不回来");
+    expect(dialog.textContent ?? "").toContain("无法恢复");
     expect(resetMock).not.toHaveBeenCalled();
   });
 
@@ -184,7 +184,7 @@ describe("Prompt 模板一节", () => {
       />,
     );
     const text = document.body.textContent ?? "";
-    expect(text).toContain("高风险");
+    expect(text).toContain("请谨慎修改");
     expect(text).toContain("生效");
   });
 });
