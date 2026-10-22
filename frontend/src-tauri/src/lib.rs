@@ -7,6 +7,9 @@ use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
+/// Win11 贴靠布局（自绘标题栏的最大化按钮悬停）。
+mod snap_layout;
+
 // --- Types ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5697,6 +5700,7 @@ pub fn run() {
             get_speaker_stats,
             get_action_inbox,
             resolve_action,
+            snap_layout::show_snap_layout,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
