@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSessionHistory, groupTurns, sendMessage } from "../api";
 import { buildStreamSections } from "./mergeSpeakerRuns";
+import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
 import type { Message } from "../types/Message";
 
 /**
@@ -42,24 +43,11 @@ export const HISTORY_CHANGED_NOTE = "history-changed";
 /**
  * 叙事流的数据层：历史、分组、实时消息、正在输入。
  *
- * 窗口不一致的处理：group_turns 的分组结构为准，用 turn_id join 历史。
- * join 不上的消息进「未分组」尾组，组头留空 —— 不丢也不编。
+ * 窗口不一致的处理见 `joinTurnGroups`：分组为准，用 turn_id join 历史，
+ * join 不上的消息按到达顺序进「未分组」尾组。
  */
 
-export interface TurnGroupData {
-  groupId: string;
-  sceneAtStart: string;
-  messages: Message[];
-}
-
-interface TurnGroupDto {
-  group_id: string;
-  user_turn_id: string | null;
-  turn_ids: string[];
-  scene_at_start: string;
-  reply_count: number;
-  round_index: number;
-}
+export type { TurnGroupData };
 
 export function useNarrativeStream(
   sessionId: string | null,
@@ -225,50 +213,11 @@ export function useNarrativeStream(
     [onSessionLost],
   );
 
-  // ── 分组 join ──
-  const grouped = useMemo<TurnGroupData[]>(() => {
-    if (groups.length === 0) {
-      // 没有分组数据时，整段作为一组渲染（组头留空）。
-      return messages.length > 0
-        ? [{ groupId: "__ungrouped__", sceneAtStart: "", messages }]
-        : [];
-    }
-
-    const byTurnId = new Map<string, Message[]>();
-    for (const m of messages) {
-      const key = m.turn_id ?? "__no_turn__";
-      const list = byTurnId.get(key);
-      if (list) list.push(m);
-      else byTurnId.set(key, [m]);
-    }
-
-    const consumed = new Set<string>();
-    const result: TurnGroupData[] = groups.map((g) => {
-      const ids = [g.user_turn_id, ...g.turn_ids].filter(
-        (id): id is string => typeof id === "string" && id.length > 0,
-      );
-      const msgs: Message[] = [];
-      for (const id of ids) {
-        const found = byTurnId.get(id);
-        if (found) {
-          msgs.push(...found);
-          consumed.add(id);
-        }
-      }
-      return { groupId: g.group_id, sceneAtStart: g.scene_at_start ?? "", messages: msgs };
-    });
-
-    // join 不上的消息进未分组尾组，不丢也不编组头。
-    const leftovers: Message[] = [];
-    for (const [key, list] of byTurnId) {
-      if (!consumed.has(key)) leftovers.push(...list);
-    }
-    if (leftovers.length > 0) {
-      result.push({ groupId: "__ungrouped__", sceneAtStart: "", messages: leftovers });
-    }
-
-    return result;
-  }, [groups, messages]);
+  // ── 分组 join ──（尾组按到达顺序，见 joinTurnGroups / #46）
+  const grouped = useMemo<TurnGroupData[]>(
+    () => joinTurnGroups(messages, groups),
+    [groups, messages],
+  );
 
   // 渲染节：一个角色的连续发言**跨节**也只画一个名牌。
   //
