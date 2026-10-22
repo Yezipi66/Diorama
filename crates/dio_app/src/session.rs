@@ -45,9 +45,19 @@ pub fn summarize_sessions<S>(store: &S) -> Result<Vec<SessionSummary>, AppError>
 where
     S: TranscriptStore + ?Sized,
 {
-    let sessions = store
-        .sessions()
-        .map_err(|e| AppError::Memory(format!("cannot read the transcript: {e}")))?;
+    //  **以 `session_rows()` 为主**，不是 `sessions()`。
+    //
+    //  `sessions()` 只列**有发言**的会话（它是从 `turns` 推出来的），
+    //  而 `session_rows()` 读的是 `sessions` 表 —— **沉默世界也在里面**。
+    //
+    //  # 为什么这条重要（Hark 在 #27 验收时提的）
+    //
+    //  「开了世界没说话就关掉」的那个世界，`sessions` 表里有它这一行，
+    //  但 `sessions()` 不列它 —— 于是**下次打开列表它就不见了**。
+    //  用户明明开过局，世界却凭空消失。
+    //
+    //  判据的差别就是「这张表里有没有它的行」与「它说过话没有」的差别 ——
+    // 跟清单第 3 项踩过的坑是同一族（那边是 `sessions().len()` 只数有 turn 的会话）。
     let rows = store
         .session_rows()
         .map_err(|e| AppError::Memory(format!("cannot read session rows: {e}")))?;
@@ -57,6 +67,18 @@ where
             (sid, (title, created_at, user_at, reply_at))
         })
         .collect();
+    //  `sessions()` 仍然要看 —— 它带来的是**有发言但没有 `sessions` 行**的孤儿
+    //  （内存 oracle、v26 之前的旧库）。那些会话在列表里也该出现。
+    let spoken = store
+        .sessions()
+        .map_err(|e| AppError::Memory(format!("cannot read the transcript: {e}")))?;
+    //  列表的每一项：表里的行（有沉默的）∪ 有发言的孤儿。
+    let mut all: Vec<dio_core::session::SessionId> = by_session.keys().cloned().collect();
+    for session in spoken.into_iter() {
+        if !by_session.contains_key(&session) {
+            all.push(session);
+        }
+    }
     // 无行兜底与写入端（`ensure_session_row`）、store 兜底、迁移 backfill
     // 用同一条规则 `next_world_name`（已用名字集合上取最小空位），所以兜底
     // 显示的名字不可能和任何已存的名字撞车。
@@ -75,8 +97,8 @@ where
         .values()
         .map(|(title, _, _, _)| title.clone())
         .collect();
-    let mut summaries = Vec::with_capacity(sessions.len());
-    for session in sessions.into_iter() {
+    let mut summaries = Vec::with_capacity(all.len());
+    for session in all.into_iter() {
         let turns = store
             .recent_turns(&session, usize::MAX)
             .map_err(|e| AppError::Memory(format!("cannot read the transcript: {e}")))?;

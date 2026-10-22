@@ -545,3 +545,99 @@ fn turn_count_is_still_reported() {
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].turn_count, 3);
 }
+
+// ---------------------------------------------------------------------------
+// A silent world is still in the list
+// ---------------------------------------------------------------------------
+
+/// 「开了世界没说话就关掉」的那个世界，**下次打开列表它必须还在**。
+///
+/// Hark 在 #27 验收时提的：`summarize_sessions` 遍历的是 `store.sessions()`，
+/// 而它**只含有发言的会话**（从 `turns` 推出来的）—— 于是沉默的世界
+/// 从列表里消失，用户明明开过局，世界却凭空不见了。
+///
+/// 判据：`session_rows()` 读的是 `sessions` 表，**沉默世界也在里面**。
+#[test]
+fn a_silent_world_is_still_in_the_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("story.db");
+
+    {
+        let mut repo = open(&path);
+        // 开一个世界，但**一句话不说**。
+        let silent = SessionId::new("story_00000001");
+        ensure_session_row(&mut repo, &silent, "").expect("ensure");
+        // 另一个世界说了话，用来对照。
+        let spoken = SessionId::new("story_00000002");
+        ensure_session_row(&mut repo, &spoken, "").expect("ensure");
+        say(&mut repo, &spoken, &user(), SourceType::UserMessage, "一");
+    }
+
+    let repo = open(&path);
+    let summaries = summarize_sessions(&repo).expect("summarize");
+
+    let ids: Vec<&str> = summaries.iter().map(|s| s.session_id.as_str()).collect();
+    assert!(
+        ids.contains(&"story_00000001"),
+        "沉默的世界必须在列表里：{ids:?}"
+    );
+    assert!(
+        ids.contains(&"story_00000002"),
+        "说过话的世界当然也在：{ids:?}"
+    );
+
+    // 沉默的那个：0 轮，但有名字、有行。
+    let silent = summaries
+        .iter()
+        .find(|s| s.session_id == "story_00000001")
+        .expect("沉默的世界");
+    assert_eq!(silent.turn_count, 0, "它没说过话");
+    assert!(!silent.title.is_empty(), "但它有名字：{:?}", silent);
+}
+
+/// 沉默的世界**不能跟说话的世界重名**。
+///
+/// 兜底名分配要把表里的名字都算成「已用」—— 而沉默的世界**在表里**，
+/// 它的名字同样是已占的。
+#[test]
+fn a_silent_world_does_not_take_a_name_that_is_taken() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("story.db");
+
+    {
+        let mut repo = open(&path);
+        let silent = SessionId::new("story_00000001");
+        ensure_session_row(&mut repo, &silent, "").expect("ensure");
+        // 一个**没有 sessions 行**的孤儿会话（有发言但没行）。
+        let conn = rusqlite::Connection::open(&path).expect("raw conn");
+        let seq: i64 = conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM turns", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        conn.execute(
+            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls) \
+             VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, '', '[]')",
+            rusqlite::params![
+                format!("turn_manual_{seq}"),
+                "story_00000002",
+                "user_00000001",
+                "UserMessage",
+                "孤儿会话",
+                seq,
+            ],
+        )
+        .unwrap();
+    }
+
+    let repo = open(&path);
+    let summaries = summarize_sessions(&repo).expect("summarize");
+    let mut titles: Vec<&str> = summaries.iter().map(|s| s.title.as_str()).collect();
+    titles.sort_unstable();
+    titles.dedup();
+    assert_eq!(
+        titles.len(),
+        summaries.len(),
+        "两个世界不能同名：{titles:?}"
+    );
+}
