@@ -282,6 +282,61 @@ fn summarize_sessions_fallback_does_not_collide_with_stored_names() {
 }
 
 // ---------------------------------------------------------------------------
+// Two sessions with no stored row must not share a fallback name either
+// ---------------------------------------------------------------------------
+
+#[test]
+fn two_sessions_without_a_stored_row_get_different_fallback_names() {
+    // The same defect, one level further down: `used_names` starts out holding
+    // only the names **already in the table**. Two sessions that have turns
+    // but no `sessions` row therefore each computed 「世界1」 — the list showed
+    // two worlds with the same name, and there was no way to tell them apart.
+    //
+    // The fix: the name handed out by the fallback goes back into the set, so
+    // the next one looks for the next free slot.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("story.db");
+
+    {
+        let repo = open(&path);
+        // Two sessions, both with turns, neither with a `sessions` row.
+        let conn = rusqlite::Connection::open(&path).expect("raw conn");
+        for (n, session) in ["story_00000001", "story_00000002"].iter().enumerate() {
+            let seq: i64 = conn
+                .query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM turns", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            conn.execute(
+                "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, '', '[]')",
+                rusqlite::params![
+                    format!("turn_manual_{seq}"),
+                    session,
+                    "user_00000001",
+                    "UserMessage",
+                    format!("第{}句", n + 1),
+                    seq,
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    let repo = open(&path);
+    let summaries = summarize_sessions(&repo).expect("summarize");
+    assert_eq!(summaries.len(), 2, "two sessions with turns");
+
+    let mut titles: Vec<&str> = summaries.iter().map(|s| s.title.as_str()).collect();
+    titles.sort_unstable();
+    assert_eq!(
+        titles,
+        vec!["世界1", "世界2"],
+        "two fallback names must not collide"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // ensure_session_row: existing behavior
 // ---------------------------------------------------------------------------
 

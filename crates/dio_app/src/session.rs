@@ -60,7 +60,18 @@ where
     // 无行兜底与写入端（`ensure_session_row`）、store 兜底、迁移 backfill
     // 用同一条规则 `next_world_name`（已用名字集合上取最小空位），所以兜底
     // 显示的名字不可能和任何已存的名字撞车。
-    let used_names: Vec<String> = by_session
+    //
+    // 但「已用」必须包括**这一轮刚分配出去的兜底名**。
+    //
+    // # 为什么：两个都没有 `sessions` 行的会话
+    //
+    // `used_names` 一开始只装着**表里已有的**名字，于是两个兜底会话会
+    // 各自算出同一个「世界1」—— 列表里两个世界同名，用户分不出哪个是哪个。
+    // 第一次分配完必须把名字放回集合，第二次才会去找「世界2」。
+    //
+    // 这跟清单第 3 项踩过的坑是同一族：**判据得是「这个名字已经被占了」**，
+    // 不是「表里有没有它」或「分到第几个」。
+    let mut used_names: Vec<String> = by_session
         .values()
         .map(|(title, _, _, _)| title.clone())
         .collect();
@@ -76,7 +87,12 @@ where
             // This is a read-only path — we do not write the name back to
             // the store, we only pick a display name that cannot collide
             // with any stored name. `next_world_name` guarantees that.
-            None => (next_world_name(&used_names), None, None),
+            None => {
+                let name = next_world_name(&used_names);
+                //  记下这一轮分配的：下一个兜底会话必须避开它。
+                used_names.push(name.clone());
+                (name, None, None)
+            }
         };
         summaries.push(SessionSummary {
             session_id: session.as_str().to_string(),
