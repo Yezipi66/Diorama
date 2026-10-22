@@ -14,6 +14,32 @@ import type { Message } from "../types/Message";
 export const WORLD_CHANGING_DONE_SUFFIX = "（已结算）";
 
 /**
+ * 「对话历史变了」的标记 —— 撤回 / 重发 / 改写之后后端发的那条 note。
+ *
+ * 与后端 `dio_app::chat::HISTORY_CHANGED_NOTE` **同一字面值**（两边各自
+ * 钉测试）：后端写 `@note history-changed`，前端认出它就**重新读一次历史**。
+ *
+ * # 为什么重读一次历史，而不是「删掉指定的那几行」
+ *
+ * 因为后端已经知道哪些行作废了：`recent_turns` 过滤 `superseded_by` 非空的
+ * 行（`crates/dio_store/src/sqlite/transcript.rs`）。重读一次，作废的旧行
+ * 自然就不在结果里。
+ *
+ * **前端不再自己算「哪些行该删」** —— 那份清单会跟后端的过滤规则分叉，
+ * 分叉的后果是「界面说删了、库里还在」或者反过来。真相只有一份。
+ *
+ * # 为什么必须有这个信号
+ *
+ * 所有者原话：「`/retry` 完你的前端还是显示了上一轮，OOC 就是 OOC 了，
+ * 不能把问题藏起来」。
+ *
+ * 界面是「只往后加」的（`appendOutput` 只 append），而 `reload()` 只在
+ * `sessionId` 变化时跑 —— 所以撤回之后没有任何路径会重读历史，旧行就一直
+ * 挂在屏幕上。
+ */
+export const HISTORY_CHANGED_NOTE = "history-changed";
+
+/**
  * 叙事流的数据层：历史、分组、实时消息、正在输入。
  *
  * 窗口不一致的处理：group_turns 的分组结构为准，用 turn_id join 历史。
@@ -139,24 +165,33 @@ export function useNarrativeStream(
   // 开始信号按正文进 Map（同正文只占一条）；正文以
   // `WORLD_CHANGING_DONE_SUFFIX` 结尾 = 结算落地的**结束信号**：删掉同正文
   // 的那条进行中记录，信号自己不显示 —— 「变化完这条消息就应该完全不存在」。
-  const appendNote = useCallback((text: string) => {
-    if (text.length === 0) return;
-    if (text.endsWith(WORLD_CHANGING_DONE_SUFFIX)) {
-      const base = text.slice(0, -WORLD_CHANGING_DONE_SUFFIX.length);
+  const appendNote = useCallback(
+    (text: string) => {
+      if (text.length === 0) return;
+      //  「对话变了」：重读一次历史。作废的旧行由后端过滤掉，前端不自己算
+      //  「哪些行该删」—— 那份清单会跟后端的过滤规则分叉。
+      if (text === HISTORY_CHANGED_NOTE) {
+        void reload();
+        return;
+      }
+      if (text.endsWith(WORLD_CHANGING_DONE_SUFFIX)) {
+        const base = text.slice(0, -WORLD_CHANGING_DONE_SUFFIX.length);
+        setRuntimeNoteMap((prev) => {
+          if (!prev.has(base)) return prev;
+          const next = new Map(prev);
+          next.delete(base);
+          return next;
+        });
+        return;
+      }
       setRuntimeNoteMap((prev) => {
-        if (!prev.has(base)) return prev;
         const next = new Map(prev);
-        next.delete(base);
+        next.set(text, text);
         return next;
       });
-      return;
-    }
-    setRuntimeNoteMap((prev) => {
-      const next = new Map(prev);
-      next.set(text, text);
-      return next;
-    });
-  }, []);
+    },
+    [reload],
+  );
 
   // ── 发送 ──
   const send = useCallback(
