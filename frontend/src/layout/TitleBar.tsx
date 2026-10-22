@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Copy, Minus, Settings, Square, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
@@ -6,8 +6,15 @@ import {
   closeWindow,
   isWindowMaximized,
   minimizeWindow,
+  showSnapLayout,
   toggleMaximizeWindow,
 } from "./windowApi";
+
+/**
+ * 悬停多久弹 Win11 贴靠布局。系统按钮大约是半秒多；与 tauri-plugin-decorum
+ * 取同一个值，太短会在鼠标划过时误弹。
+ */
+export const SNAP_LAYOUT_HOVER_MS = 620;
 
 /**
  * 自绘标题栏。
@@ -72,6 +79,15 @@ export function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState(false);
+  // 最大化按钮的悬停计时器（Win11 贴靠布局）。离开、点击、卸载都要清。
+  const snapTimer = useRef<number | null>(null);
+  const cancelSnap = () => {
+    if (snapTimer.current !== null) {
+      window.clearTimeout(snapTimer.current);
+      snapTimer.current = null;
+    }
+  };
+  useEffect(() => cancelSnap, []);
 
   // 受控 / 非受控：给了 `worldMenuOpen` 就听外层的，没给就自己管。
   const menuOpen = worldMenuOpen ?? uncontrolledOpen;
@@ -204,7 +220,19 @@ export function TitleBar({
           size="icon-xs"
           aria-label={maximized ? "还原" : "最大化"}
           title={maximized ? "还原" : "最大化"}
-          onClick={() => void toggleMaximizeWindow()}
+          // Win11：悬停一会儿弹贴靠布局（非 Windows 时 showSnapLayout 是空操作）。
+          onPointerEnter={() => {
+            cancelSnap();
+            snapTimer.current = window.setTimeout(() => {
+              snapTimer.current = null;
+              void showSnapLayout();
+            }, SNAP_LAYOUT_HOVER_MS);
+          }}
+          onPointerLeave={cancelSnap}
+          onClick={() => {
+            cancelSnap();
+            void toggleMaximizeWindow();
+          }}
         >
           {maximized ? (
             <Copy className="size-3" />

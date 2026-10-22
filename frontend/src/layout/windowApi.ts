@@ -1,4 +1,4 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow, type Window } from "@tauri-apps/api/window";
 
 /**
@@ -55,5 +55,29 @@ export async function isWindowMaximized(): Promise<boolean> {
     return (await currentWindow()?.isMaximized()) ?? false;
   } catch {
     return false;
+  }
+}
+
+/**
+ * 是不是 Windows。贴靠布局是 Win11 独有的；macOS / Linux 上不做任何事。
+ * 读 userAgent 而不是引 `@tauri-apps/plugin-os`：只为这一个判断不值得多一个插件。
+ */
+export function isWindowsPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+}
+
+/**
+ * 打开 Win11 贴靠布局（后端模拟 Win+Z，见 `src-tauri/src/snap_layout.rs`）。
+ *
+ * 无边框窗口里最大化按钮是网页画的，系统认不出来，悬停时不会自己弹。
+ * 不在 Tauri 里、或者不是 Windows 时什么都不做；失败也只吞掉 ——
+ * 弹不出贴靠布局不该让标题栏报错。
+ */
+export async function showSnapLayout(): Promise<void> {
+  if (!isTauri() || !isWindowsPlatform()) return;
+  try {
+    await invoke("show_snap_layout");
+  } catch {
+    // 典型原因：前台是更高权限的窗口，系统拦了模拟按键。
   }
 }
