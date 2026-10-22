@@ -45,6 +45,11 @@ tauri-plugin-dialog = "2"
 chrono = "0.4"
 image = "0.25"
 
+# Win11 贴靠布局：自绘标题栏悬停最大化时模拟 Win+Z（见 src/snap_layout.rs）。
+# 0.59 是锁文件里已有的那一份，不引新版本。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
 
 [dev-dependencies]
 tempfile = "3"
