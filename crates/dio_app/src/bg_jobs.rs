@@ -932,15 +932,32 @@ fn handle_write<X: WriteModel>(
         Ok(c) => c,
         Err(why) => return Err(trouble_no_retry(job, &format!("bad card: {why}"))),
     };
-    // The player, on the player's own lane. A job submitted before the
-    // payload carried it simply has no player lane — and the reference for
-    // the player's own id says so rather than inventing a name.
-    let user: Option<CharacterId> = match job.payload.get("user_id").and_then(|v| v.as_str()) {
+    // The player, on the player's own lane.
+    //
+    // **缺 `user_id` 是拒绝，不是「当作没有玩家」。**
+    //
+    // 所有者开发期原则：不做兼容层，旧数据直接删。那么一个**没有** `user_id`
+    // 的旧任务只有两种可能：它是**旧的**（该丢），或者它是**坏的**（该报错）。
+    // 两种都不该是「静默当成没有玩家」—— 那会让它跑完，产出一份**没有主人
+    // 的**记忆，而界面上看不出任何异常。
+    //
+    // 同一 lane 上 `session_id` 与 `character_id` 缺失都是
+    // `trouble_no_retry`（明确拒绝并留记录）。`user_id` 现在**一样** ——
+    // 三者的判据是同一条：**载荷缺了什么，就说什么，不猜。**
+    //
+    // 至于「玩家的 id 该是什么」—— 那是 `args.user`，由入队时写进载荷
+    // （`chat.rs` 的 `"user_id": args.user.as_str()`）。这里不编。
+    let user: CharacterId = match job.payload.get("user_id").and_then(|v| v.as_str()) {
         Some(u) => match CharacterId::try_new(u) {
-            Ok(id) => Some(id),
+            Ok(id) => id,
             Err(e) => return Err(trouble_no_retry(job, &format!("bad user_id: {e}"))),
         },
-        None => None,
+        None => {
+            return Err(trouble_no_retry(
+                job,
+                "missing user_id in job payload — 旧任务（没有玩家）直接丢弃，不静默当成没有玩家",
+            ))
+        }
     };
 
     // A fresh clone per attempt: the r2d2 pool is shared, so this is cheap
@@ -982,7 +999,9 @@ fn handle_write<X: WriteModel>(
                 .map(|c| (c.character_id.clone(), c.core.name.clone()))
                 .into_iter()
                 .collect();
-            library.world_names_with(&roster, user.as_ref().unwrap_or(&character), &known)
+            //  `user` 现在**一定存在**（缺它的任务已经被拒了），
+            //  所以不再需要「没有玩家就退回角色自己」那个兜底。
+            library.world_names_with(&roster, &user, &known)
         }
     };
 
@@ -2180,6 +2199,60 @@ mod tests {
         assert!(card_from_payload(None)
             .expect("no card is not an error")
             .is_none());
+    }
+
+    /// ⭐ 缺 `user_id` 的任务被**明确拒绝**，不是「当作没有玩家」。
+    ///
+    /// Hark 在 #28 验收时提的：「旧任务缺 `user_id` 时应当明确拒绝或丢弃并留记录，
+    /// 不要静默套默认值」。
+    ///
+    /// 所有者开发期原则：不做兼容层，旧数据直接删。那么一个没有 `user_id` 的
+    /// 旧任务只有两种可能：它是**旧的**（该丢）或者它是**坏的**（该报错）。
+    /// 两种都不该是「静默当成没有玩家」—— 那会让它跑完，产出一份**没有主人
+    /// 的**记忆，而界面上看不出任何异常。
+    ///
+    /// 同一 lane 上 `session_id` 与 `character_id` 缺失都是 `trouble_no_retry`
+    /// （拒绝 + 留记录）。`user_id` 现在**一样**。
+    #[test]
+    fn a_job_without_a_user_id_is_refused_rather_than_treated_as_playerless() {
+        let job = Job {
+            id: "job-no-user".to_string(),
+            kind: JobKind::WriteLlm,
+            payload: serde_json::json!({
+                "session_id": "story_00000001",
+                "character_id": "char_00000001",
+                // 故意**不**给 user_id
+            }),
+            status: JobStatus::Pending,
+            retry_count: 0,
+            max_retries: None,
+            next_retry_at: None,
+            created_at: 0,
+            updated_at: 0,
+            consumed_at: None,
+        };
+
+        // 走**真路径**：`handle_write` 真的会拒绝它。
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db"))
+            .expect("a store");
+        let handled = handle_write(
+            &job,
+            &repo,
+            &dio_llm::StubWriteModel::default(),
+            None,
+        );
+
+        // 拒绝 + 留记录（不是静默成功，也不是静默丢弃）。
+        let (outcome, why) = handled.expect_err("缺 user_id 的任务必须被拒绝");
+        assert!(
+            why.contains("user_id"),
+            "拒绝的理由要说出缺的是什么：{why}"
+        );
+        assert!(
+            matches!(outcome, BgJobOutcome::WriteTrouble { .. }),
+            "必须是留了记录的 trouble，不是静默丢弃"
+        );
     }
 
     #[test]
