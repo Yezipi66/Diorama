@@ -71,7 +71,10 @@ export function NarrativeMessage({
 
   if (isUser) {
     return (
-      <div className="mb-4">
+      //  间距**不在这里** —— 间距由容器（`TurnGroup` 的 runs 之间）给。
+      //  消息自己带边距的话，间距就成了「谁紧跟谁，谁就没有上边距」：
+      //  第一个气泡有下边距、第二个没有上边距，看起来就是挤在一起。
+      <div>
         <div className="border-l-2 border-primary bg-muted/40 px-3 py-2 text-sm leading-relaxed max-w-[90%] rounded-r-md">
           {segments.map((segment, i) =>
             segment.kind === "spoken" ? (
@@ -100,7 +103,9 @@ export function NarrativeMessage({
   const visible = segments.filter((s) => s.kind !== "paren" || showParen);
 
   return (
-    <div className={`${dimmed ? "opacity-30" : ""} ${showHeader ? "mb-4" : ""}`}>
+    //  间距同样由容器给（见上面用户消息那条的说明）。`showHeader` 只管
+    //  名牌画不画，不该顺带管间距 —— 那是两件事。
+    <div className={`${dimmed ? "opacity-30" : ""}`}>
       {showHeader ? (
         <div className="flex items-baseline gap-2 mb-1">
           <Avatar className="h-5 w-5 shrink-0">

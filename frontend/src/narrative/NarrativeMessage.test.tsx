@@ -177,3 +177,39 @@ describe("NarrativeMessage", () => {
     expect(container.textContent).not.toContain("*");
   });
 });
+
+
+/**
+ * 间距由**容器**给，不在每条消息自己身上。
+ *
+ * 所有者 2026-10-22 真机验收：「两个用户的发言还是挤在一起了，没有修好」。
+ *
+ * 消息自己带边距的话，间距就成了「谁紧跟谁，谁就没有上边距」：
+ * 第一个气泡有下边距、第二个没有上边距 —— 看着就是挤在一起。
+ * 而同一个角色的连续发言**一点间距都没有**（`mb-4` 只挂在有名牌的那条上）。
+ */
+describe("间距", () => {
+  it("消息自己不带下边距 —— 那是容器的事", () => {
+    const { container } = render(
+      <NarrativeMessage
+        text="你好"
+        characterName={null}
+        speakerId={null}
+      />,
+    );
+    const outer = container.firstElementChild as HTMLElement;
+    expect(outer.className).not.toContain("mb-4");
+  });
+
+  it("角色消息也不带下边距", () => {
+    const { container } = render(
+      <NarrativeMessage
+        text="（抬眼看你）"
+        characterName="苏晚"
+        speakerId="char_00000001"
+      />,
+    );
+    const outer = container.firstElementChild as HTMLElement;
+    expect(outer.className).not.toContain("mb-4");
+  });
+});

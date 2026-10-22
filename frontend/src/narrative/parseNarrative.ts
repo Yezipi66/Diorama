@@ -149,7 +149,28 @@ export function parseNarrative(text: string): Segment[] {
       }
       const inner = withoutReferences.slice(i + 1, end);
       const bracketed = inner.trim().startsWith("[") && inner.trim().endsWith("]");
-      if (bracketed || isWholeLine(withoutReferences, i, end + 1)) {
+      //  三种星号形态，三种去处：
+      //
+      //  ① `*[…]*`（星号包着方括号）—— 一律是独立段。
+      //  ② **独占一行** —— 独立段（环境描写的常规写法）。
+      //  ③ **行首**（星号前面只有行首/空白）—— 独立段。
+      //
+      //  ③ 是 2026-10-22 所有者验收时补的：`*看了看周围*坐哪？` 这种
+      //  「环境描写 + 提问」—— 星号后面**还有字**，所以不是「独占一行」，
+      //  但它显然是环境描写，不是强调。按老规则它会走「强调」分支：星号被
+      //  剥掉、词混进正文，用户看到的是一整句白字，**那个青绿小字段没有
+      //  出现** —— 也就是说模型写的环境描写**根本没被渲染出来**。
+      //
+      //  ④ 句**中**的 `*词*` —— 强调：只剥标记，词留在原处。
+      //
+      //  为什么 ③ 与 ④ 要分开：句中的星号是**修饰**（「一个*愿意*的鬼魂」），
+      //  拆开会把一句话切成三行；行首的星号是**另起一段叙述**
+      //  （环境描写），那是作者要读者单独看的一行。
+      if (
+        bracketed ||
+        isWholeLine(withoutReferences, i, end + 1) ||
+        isAtLineStart(withoutReferences, i)
+      ) {
         flushPlain();
         push(segments, "star", bracketed ? inner.trim().slice(1, -1) : inner);
       } else {
@@ -256,6 +277,19 @@ function restoreNames(text: string, names: string[]): string {
  * 这是「整行星号」与「行内星号」的分界：只有前者能拆成独立的小字段落而不
  * 破坏句子的连贯。
  */
+/// 星号是不是在**行首**（它前面只有空白）。
+///
+/// 行首的星号是「另起一段叙述」——环境描写的常规写法；句中的星号是强调。
+/// 两者要分开：拆开会切碎一句话，不拆会丢掉一整段环境描写。
+///
+/// 判据是**这一行**在星号之前有没有别的字 —— 不是「整行」：`Env*描述*后面还有字`
+/// 里的星号既不独占一行，但它在行首。
+function isAtLineStart(text: string, start: number): boolean {
+  const before = text.slice(0, start);
+  const beforeBreak = before.lastIndexOf("\n");
+  return before.slice(beforeBreak + 1).trim().length === 0;
+}
+
 function isWholeLine(text: string, start: number, endExclusive: number): boolean {
   const before = text.slice(0, start);
   const beforeBreak = before.lastIndexOf("\n");

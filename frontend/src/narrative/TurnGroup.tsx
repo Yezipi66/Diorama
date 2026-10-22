@@ -48,7 +48,18 @@ export function TurnGroup({
         <div className="text-[10px] text-muted-foreground mb-2">{sceneAtStart}</div>
       ) : null}
 
-      <div>
+      {/*
+        间距在**容器之间**，不在每条消息自己身上。
+
+        消息自己带边距的话，间距就成了「谁紧跟谁，谁就没有上边距」：
+        两个用户气泡之间只剩第一个的下边距（16px），而同一个角色的连续
+        发言**一点间距都没有** —— 那是「挤在一起」的直接原因。
+
+        所以这里给每个容器 `space-y-3`（容器之间 12px），消息自己不再带
+        `mb-4`。容器**内部**的连续发言仍然紧挨着 —— 那是同一个人的一段
+        连续的话，本来就该连着读。
+      */}
+      <div className="space-y-3">
         {runs.map((run) => (
           <div key={run.key}>
             {run.messages.map((m, index) => {
