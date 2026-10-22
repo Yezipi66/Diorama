@@ -1714,6 +1714,43 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     Ok(())
 }
 
+/// 清掉某一路密钥 —— 「留空 ≠ 清空」的**另一条路**。
+///
+/// # 为什么不能靠 `save_settings` 做到
+///
+/// `save_settings` 的规则（`resolve_submitted_key`）是所有者裁决过的，且有两条
+/// 测试钉住：**空串 = 保持原值，掩码 = 保持原值**。这两条同时堵死了「用界面
+/// 清空一个密钥」的路 —— 一个空输入框到底是「这次不改」还是「删掉它」，正是
+/// 清单第 11 项要消除的那个歧义，所以它必须**由另一个动作来表达**，而不是让
+/// 空输入框兼任。
+///
+/// 于是有了这个命令：界面上的「清除」按钮调它，走的是**明确的删除语义**，
+/// 与 `save_settings` 的「保持原值」互不干扰。
+///
+/// # 参数
+///
+/// `role` 是 `chat` / `write` / `director` / `state` 之一（界面上那四个密钥的
+/// 名字）。别的值一律报错而不是静默什么都不做 —— 一个打错字的清除调用如果
+/// 静默成功，界面上会显示「已清除」而盘上什么都没变。
+#[tauri::command]
+fn clear_api_key(role: String) -> Result<(), String> {
+    let keys = cleared_key_in(load_keys(), &role)?;
+    save_keys(&keys)
+}
+
+/// 把 `role` 那一路的密钥置成「没有」。**纯函数**：落盘留在调用方，为了能在
+/// tempdir 里造一份假 `keys.toml` 再断言（Hark #14 第 1 条那条红线的同一理由）。
+fn cleared_key_in(mut keys: KeysToml, role: &str) -> Result<KeysToml, String> {
+    match role {
+        "chat" => keys.chat = None,
+        "write" => keys.write = None,
+        "director" => keys.director = None,
+        "state" => keys.state = None,
+        other => return Err(format!("没有这一路密钥：{other}")),
+    }
+    Ok(keys)
+}
+
 fn prompt_issue_dtos(
     spec: &dio_app::prompt_templates::TemplateSpec,
     issues: &[dio_app::prompt_templates::TemplateIssue],
@@ -2637,6 +2674,80 @@ fn session_roster_from_placements(
         .collect()
 }
 
+/// ⭐ 读出 `generate_handler!` 那个块的**真实**内容。
+///
+/// # 为什么要这么绕
+///
+/// 「这个命令注册了吗」这个问题，用「源码里有没有这几个字」来回答是**错的** ——
+/// 三个坑，一个比一个隐蔽：
+///
+/// 1. 整个文件里搜命令名 → 命中命令的**定义**
+///    （`async fn get_session_roster(`）与测试自己的字符串。
+/// 2. `.find("tauri::generate_handler![")` → 命中**注释**里写的那几个字
+///    （本文件里就有好几处注释提到它）。
+/// 3. `.rfind(...)` 以为躲开第 2 条了 → **躲不开**：测试模块在文件末尾，
+///    比 `main` 里真正的调用**更靠后**，于是 `rfind` 找到的又是注释。
+///
+/// 唯一可靠的判据是**逐行**看：真的调用那一行以 `tauri::generate_handler![`
+/// 开头（缩进），而注释里的那些字**前面有 `//`**。
+///
+/// 所以这里：从头逐行找**第一行**「去掉缩进后正好是
+/// `tauri::generate_handler![`」—— 它既不是注释（注释有 `//` 前缀），
+/// 也不是定义（定义是 `fn` / `async fn`）。
+#[cfg(test)]
+fn generate_handler_block() -> &'static str {
+    let source = include_str!("lib.rs");
+    //  找的是**去掉缩进后正好等于** `.invoke_handler(tauri::generate_handler![`
+    //  的那一行 —— 真的调用长这样（它是个链式调用，这一行以 `.` 开头）。
+    //
+    //  为什么不能只判「含有」：判据代码自己那行就含有它
+    //  （`trimmed.contains(...)`），于是判据找到了**自己** ——
+    //  这是同一个坑的第三个变体：
+    //    ① 搜命令名 → 命中命令的**定义**
+    //    ② `.find("tauri::generate_handler![")` → 命中**注释**
+    //    ③ `.rfind(...)` → 又命中注释（测试模块在文件末尾）
+    //    ④ 「这一行含有它」→ 命中**判据自己**
+    //
+    //  「整行等于」把四种都排除掉了：注释行以 `//` 开头（不相等），
+    //  判据自己那行是 `let trimmed = ...`（不相等），真的调用是唯一解。
+    //  断言**恰好一行** —— 两行就说明有人复制了一份调用，那时要人来看。
+    let hit: Vec<usize> = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == ".invoke_handler(tauri::generate_handler![")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        hit.len(),
+        1,
+        "源码里应当恰好有一行 `.invoke_handler(tauri::generate_handler![`（找到了 {} 行）",
+        hit.len()
+    );
+    let start = source
+        .lines()
+        .take(hit[0])
+        .map(|l| l.len() + 1)
+        .sum::<usize>();
+    //  块从这一行之后开始，到配对的 `])` 为止。
+    let rest = &source[start..];
+    let end = rest.find("])").expect("generate_handler! 的块必须闭合");
+    &rest[..end]
+}
+
+/// 一个命令是不是**真的**注册进了 `generate_handler!`。
+///
+/// 逐行找、跳过注释行、要求整行就是 `命令名,` —— 三个条件缺一不可：
+/// 「整行」排除 `// get_session_roster,` 这种注释；
+/// 「跳过注释」排除上面那条；「有逗号」对齐宏里的写法。
+#[cfg(test)]
+fn is_registered(command: &str) -> bool {
+    generate_handler_block()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .any(|line| line == format!("{command},"))
+}
+
 /// ⭐ The session roster command: who is in a world, read from the store.
 ///
 /// These tests pin the two things the command promises: the roster comes from
@@ -2818,41 +2929,12 @@ mod session_roster_tests {
     fn the_command_is_registered_with_the_frontend() {
         // 命令写对了但没注册 = 前端调不到 = 功能不存在。
         //
-        // **只看 `generate_handler!` 块内部** —— 整个文件里搜 `get_session_roster`
-        // 会命中命令的**定义**（`async fn get_session_roster(`）与本测试自己的
-        // 字符串，注释里写一句也会过。Hark 指出过这一点。
-        //
-        // 所以这里取 `generate_handler![` 到它配对的 `])` 之间那一段，只在
-        // 里面找。`generate_handler!` 的块是**一整个宏调用**（`tauri::generate_handler![`
-        // 开头、`])` 结尾），所以按这两个标记切。
-        let source = include_str!("lib.rs");
-        //
-        // 两个坑，这段代码就是为了躲开它们：
-        //
-        // 1. **整个文件里搜命令名**会命中命令的**定义**
-        //    （`async fn get_session_roster(`）与本测试自己的字符串 ——
-        //    注释里写一句也算「注册了」。
-        // 2. **搜 `generate_handler![` 也会命中注释** —— 本测试的注释里就写着
-        //    这几个字（第一版就栽在这上面：`.find` 找到的是注释，不是调用）。
-        //
-        // 所以：取**最后**一个 `generate_handler![`（真正的调用在文件的
-        // `main` 里，注释在前部），再**逐行**找命令名，**跳过以 `//` 开头的行**。
-        let start = source
-            .rfind("tauri::generate_handler![")
-            .expect("源码里必须有 generate_handler!");
-        let end = source[start..]
-            .find("])")
-            .expect("generate_handler! 的块必须闭合")
-            + start;
-        let block = &source[start..end];
-        let registered = block
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.starts_with("//"))
-            .any(|line| line == "get_session_roster,");
+        // 判据在 `is_registered` 里 —— 它躲开了三个坑（命中定义 / 命中注释 /
+        // `rfind` 又命中注释），说明写在那儿。
         assert!(
-            registered,
-            "get_session_roster 必须作为 generate_handler! 的一个条目注册（不能只是注释里提到）：\n{block}"
+            is_registered("get_session_roster"),
+            "get_session_roster 必须作为 generate_handler! 的一个条目注册（不能只是注释里提到）：\n{}",
+            generate_handler_block()
         );
     }
 
@@ -5562,6 +5644,7 @@ pub fn run() {
             stop_chat,
             get_settings,
             save_settings,
+            clear_api_key,
             list_pending_changes,
             approve_map_change,
             reject_map_change,
@@ -7125,6 +7208,69 @@ mod settings_secret_tests {
         // 但空提交不能凭空造出一个空密钥。
         assert_eq!(resolve_submitted_key("", None), None);
         assert_eq!(resolve_submitted_key(MASKED_KEY, None), None);
+    }
+
+    // ---- 「清除」这条独立的路（清单第 11 项）----
+
+    /// `save_settings` 里没有任何一个值能表达「这次就是要删掉它」（空串 = 不改、
+    /// 掩码 = 不改），所以清除走**另一个命令**。这条钉住它删的是对的那一路，
+    /// 且**不碰其它三路** —— 清除如果顺手把别的密钥一起写没了，界面上完全看不出来。
+    #[test]
+    fn clearing_one_role_leaves_the_other_three_alone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = fake_keys_file(dir.path());
+
+        let cleared = cleared_key_in(load_keys_from(&path), "write").expect("write 是已知角色");
+        save_keys_to(&path, &cleared).expect("落盘");
+
+        let after = load_keys_from(&path);
+        assert_eq!(after.write, None, "write 必须被清掉");
+        assert_eq!(
+            after.chat.as_deref(),
+            Some("sk-chat-真实的假密钥-0001"),
+            "清 write 不能动 chat"
+        );
+        assert_eq!(
+            after.director.as_deref(),
+            Some("sk-director-真实的假密钥-0003"),
+            "清 write 不能动 director"
+        );
+        assert_eq!(
+            after.state.as_deref(),
+            Some("sk-state-真实的假密钥-0004"),
+            "清 write 不能动 state"
+        );
+
+        // 清完之后界面看到的是「未设置」，而不是「已设置但值是空的」。
+        let settings = settings_from(after, Vec::new());
+        assert!(!settings.write_key_set);
+        assert_eq!(settings.write_api_key, "");
+        assert!(settings.chat_key_set);
+    }
+
+    /// 打错的角色名必须**报错**，不能静默什么都不做 —— 否则界面显示「已清除」
+    /// 而盘上原封不动，下次开局用的还是那把旧密钥。
+    #[test]
+    fn an_unknown_role_is_refused_not_silently_ignored() {
+        let keys = KeysToml {
+            chat: Some("sk-chat-假的-0001".to_string()),
+            ..KeysToml::default()
+        };
+        let err = cleared_key_in(keys, "chta").expect_err("打错的名字必须报错");
+        assert!(err.contains("chta"), "{err}");
+    }
+
+    /// 命令写对了但没注册 = 前端调不到 = 清除按钮永远报「命令不存在」。
+    ///
+    /// 判据在 crate 级的 `is_registered` 里（它躲开了三个坑：命中定义 / 命中注释 /
+    /// `rfind` 又命中注释），说明写在那儿。
+    #[test]
+    fn clearing_a_key_is_registered_with_the_frontend() {
+        assert!(
+            is_registered("clear_api_key"),
+            "clear_api_key 必须作为 generate_handler! 的一个条目注册：\n{}",
+            generate_handler_block()
+        );
     }
 
 }
