@@ -64,7 +64,7 @@ function installMatchMedia() {
 
 /** 组件用的两条查询。 */
 const RIGHT_RAIL_QUERY = "(max-width: 1279px)";
-const LEFT_RAIL_QUERY = "(max-width: 1023px)";
+const LEFT_RAIL_QUERY = "(max-width: 1199px)";
 
 describe("ThreeColumn", () => {
   beforeEach(() => {
