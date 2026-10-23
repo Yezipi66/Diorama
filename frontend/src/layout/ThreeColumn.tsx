@@ -1,13 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
-} from "lucide-react";
-import { Button } from "../components/ui/button";
 import { useMediaQuery } from "./useMediaQuery";
 import { useResizable } from "./useResizable";
+import {
+  CollapseButton,
+  ExpandButton,
+  PanelFooter,
+  panelShellClass,
+  railShellClass,
+} from "./panelChrome";
+import {
+  RailHoverPanel,
+  RAIL_HOVER_CLOSE_MS,
+  RAIL_HOVER_OPEN_MS,
+} from "./RailHoverPanel";
 
 /**
  * 三栏容器：左栏（角色）/ 中栏（叙事流）/ 右栏（审批 + LLM 状态）。
@@ -140,6 +145,14 @@ export const RIGHT_RAIL_BREAKPOINT = 1280;
 export const LEFT_RAIL_BREAKPOINT = 1200;
 
 /**
+ * 窄窗口下悬停展开左右栏的延迟（毫秒）。
+ *
+ * 数字与理由在 `RailHoverPanel.tsx`。这里再导出一次是因为 `ThreeColumn`
+ * 的调用方（测试）要从同一个地方拿 —— 两处各写一个数，迟早对不上。
+ */
+export { RAIL_HOVER_OPEN_MS, RAIL_HOVER_CLOSE_MS };
+
+/**
  * 侧栏底部那条按钮区（折叠 / 展开按钮）的高度。
  *
  * **为什么它要有自己的高度，而不是靠内容撑着。**
@@ -161,8 +174,10 @@ export const LEFT_RAIL_BREAKPOINT = 1200;
  *
  * 为什么是 36px（`h-9`）：标题栏也是 `h-9`。窗口上下两条横条一样高，
  * 界面才是「有边框的窗」而不是「上面一条下面一条」的散架子。
+ *
+ * 常量本身住在 `panelChrome.tsx`：悬停浮层要用同一个高度，所以两边
+ * import 同一份（浮层和常驻必须是同一个样子，见那里的注释）。
  */
-const PANEL_FOOTER_HEIGHT = "h-9";
 
 export interface ThreeColumnProps {
   /** 左栏（角色：场景树 / 在场 / 角色库）。 */
@@ -177,6 +192,17 @@ export interface ThreeColumnProps {
   rightRail?: ReactNode;
   /** 侧栏可见性变化时通知外层（让标题栏的徽标跟着变）。 */
   onVisibilityChange?: (state: { leftVisible: boolean; rightVisible: boolean }) => void;
+  /**
+   * 窄窗口悬停展开的延迟（毫秒），可注入。
+   *
+   * 产品代码用默认值（`RailHoverPanel.RAIL_HOVER_OPEN_MS` /
+   * `CLOSE_MS`）；测试把它压到 1ms，再用 fake timers 精确推进 ——
+   * 否则测试要么真睡几百毫秒，要么改产品代码去迁就测试环境。
+   *
+   * 只影响**窄窗口下的悬停浮层**；宽窗口下根本不渲染浮层，传什么都不会
+   * 让宽窗口的行为变一丝一毫。
+   */
+  hoverDelays?: { open: number; close: number };
 }
 
 export function ThreeColumn({
@@ -186,6 +212,7 @@ export function ThreeColumn({
   right,
   rightRail,
   onVisibilityChange,
+  hoverDelays,
 }: ThreeColumnProps) {
   const [collapsedLeft, setCollapsedLeft] = useState(false);
   const [collapsedRight, setCollapsedRight] = useState(false);
@@ -222,6 +249,104 @@ export function ThreeColumn({
     onVisibilityChange?.({ leftVisible, rightVisible });
   }, [leftVisible, rightVisible, onVisibilityChange]);
 
+  const openDelay = hoverDelays?.open ?? RAIL_HOVER_OPEN_MS;
+  const closeDelay = hoverDelays?.close ?? RAIL_HOVER_CLOSE_MS;
+
+  /**
+   * 左栏收起态的那条窄条 —— 窄屏降级 与 用户手动收起 **共用**同一份。
+   *
+   * 拆成变量是因为下面要分三种情况渲染（常驻 / 降级+悬停 / 用户收起），
+   * 窄条本身长什么样只该写一次。
+   */
+  const leftRailElement = (
+    <aside
+      data-slot="left-rail"
+      className={railShellClass("left")}
+      style={{ width: LEFT_RAIL_WIDTH }}
+    >
+      {/*
+        窄条：内容**自己滚**，按钮固定在底部。
+        之前内容区和按钮在同一个 `overflow-y-auto` 的流里，头像一多
+        按钮就被顶出窗口（实测 40 个头像时按钮 y=1188 > 窗口底 960）。
+        现在分成两段：上面那段滚，下面这条固定。
+      */}
+      <div className="min-h-0 flex-1 overflow-y-auto py-2">
+        <div className="flex flex-col items-center gap-2">{leftRail}</div>
+      </div>
+      <PanelFooter side="left" slot="left-rail-footer">
+        {/* 窄屏降级导致的收起不给展开按钮：按了也展不开。 */}
+        <ExpandButton
+          side="left"
+          degraded={veryNarrow}
+          slot="left-expand-button"
+          onClick={() => setCollapsedLeft(false)}
+        />
+      </PanelFooter>
+    </aside>
+  );
+
+  /**
+   * 左栏浮层里放的东西：**同一个 `left`**（常驻时那个 `<LeftPanel>`）
+   * + 同一个按钮区。不是第二套 DOM —— 见 `RailHoverPanel` 顶部
+   * 「为什么内容不复制一份」。
+   */
+  const leftHoverContent = (
+    <>
+      {left}
+      {/*
+        浮层里的按钮区：常驻侧栏有的，浮层也要有 —— 否则用户在浮层里
+        想收起左栏，找不到按钮（浮层开着的时候窄条被它盖住了）。
+
+        用**同一个** `PanelFooter` + `CollapseButton` 组件，不是抄一份
+        JSX；只有 `data-slot` 换成带 `-hover` 的后缀，测试才能区分
+        「这是浮层里的按钮区，不是常驻那份」。
+      */}
+      <PanelFooter side="left" slot="left-hover-panel-footer">
+        <CollapseButton
+          side="left"
+          slot="left-hover-collapse-button"
+          onClick={() => setCollapsedLeft(true)}
+        />
+      </PanelFooter>
+    </>
+  );
+
+  /** 右栏窄条：与左栏同一套做法。 */
+  const rightRailElement = (
+    <aside
+      data-slot="right-rail"
+      className={railShellClass("right")}
+      style={{ width: RIGHT_RAIL_WIDTH }}
+    >
+      {/* 内容自己滚；展开按钮固定在底部，不被内容顶出窗口。 */}
+      <div className="min-h-0 flex-1 overflow-y-auto py-2">
+        <div className="flex flex-col items-center gap-2">{rightRail}</div>
+      </div>
+      <PanelFooter side="right" slot="right-rail-footer">
+        <ExpandButton
+          side="right"
+          degraded={narrow}
+          slot="right-expand-button"
+          onClick={() => setCollapsedRight(false)}
+        />
+      </PanelFooter>
+    </aside>
+  );
+
+  /** 右栏浮层内容：同一个 `right` + 同一个按钮区。 */
+  const rightHoverContent = (
+    <>
+      {right}
+      <PanelFooter side="right" slot="right-hover-panel-footer">
+        <CollapseButton
+          side="right"
+          slot="right-hover-collapse-button"
+          onClick={() => setCollapsedRight(true)}
+        />
+      </PanelFooter>
+    </>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* 左栏 */}
@@ -229,7 +354,7 @@ export function ThreeColumn({
         <aside
           data-slot="left-panel"
           ref={leftResizable.panelRef}
-          className="relative flex shrink-0 flex-col overflow-hidden border-r bg-muted/30"
+          className={panelShellClass("left")}
           style={{ width: leftResizable.width }}
         >
           <div className="min-h-0 flex-1 overflow-hidden">{left}</div>
@@ -238,20 +363,9 @@ export function ThreeColumn({
             `shrink-0` + 固定高度 = 无论上面的内容多高（或者窗口多矮），
             这一条都在，且不被裁。内容区 `min-h-0 flex-1` 自己让出空间。
           */}
-          <div
-            data-slot="left-panel-footer"
-            className={`flex ${PANEL_FOOTER_HEIGHT} shrink-0 items-center justify-start border-t px-2`}
-          >
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="收起左栏"
-              title="收起左栏"
-              onClick={() => setCollapsedLeft(true)}
-            >
-              <PanelLeftClose className="size-3.5" />
-            </Button>
-          </div>
+          <PanelFooter side="left" slot="left-panel-footer">
+            <CollapseButton side="left" slot="left-collapse-button" onClick={() => setCollapsedLeft(true)} />
+          </PanelFooter>
           {/* 拖动把手：盖在面板右边缘上（`w-1` = 4px），在滚动区外面 */}
           <ResizeHandle
             panel="left"
@@ -260,39 +374,33 @@ export function ThreeColumn({
             onPointerDown={leftResizable.handleProps.onPointerDown}
           />
         </aside>
+      ) : veryNarrow ? (
+        /*
+          **窄屏降级**（`veryNarrow`）：左栏是头像列，并且整条窄条是悬停
+          展开浮层的触发器（#57 追加）。
+
+          浮层由 `HoverCardPortal` 挂到 `document.body`：它**不在**这个
+          flex 容器里，所以不可能挤压中间的故事（裁决红线第 2 条）。
+        */
+        <RailHoverPanel
+          side="left"
+          trigger={leftRailElement}
+          content={leftHoverContent}
+          openDelay={openDelay}
+          closeDelay={closeDelay}
+          panelWidth={leftResizable.width}
+        />
       ) : (
-        <aside
-          data-slot="left-rail"
-          className="flex shrink-0 flex-col overflow-hidden border-r bg-muted/30"
-          style={{ width: LEFT_RAIL_WIDTH }}
-        >
-          {/*
-            窄条：内容**自己滚**，按钮固定在底部。
-            之前内容区和按钮在同一个 `overflow-y-auto` 的流里，头像一多
-            按钮就被顶出窗口（实测 40 个头像时按钮 y=1188 > 窗口底 960）。
-            现在分成两段：上面那段滚，下面这条固定。
-          */}
-          <div className="min-h-0 flex-1 overflow-y-auto py-2">
-            <div className="flex flex-col items-center gap-2">{leftRail}</div>
-          </div>
-          <div
-            data-slot="left-rail-footer"
-            className={`flex ${PANEL_FOOTER_HEIGHT} shrink-0 items-center justify-center border-t`}
-          >
-            {/* 窄屏降级导致的收起不给展开按钮：按了也展不开。 */}
-            {veryNarrow ? null : (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="展开左栏"
-                title="展开左栏"
-                onClick={() => setCollapsedLeft(false)}
-              >
-                <PanelLeftOpen className="size-3.5" />
-              </Button>
-            )}
-          </div>
-        </aside>
+        /*
+          **用户在宽窗口里手动收起**：就是一条窄条，没有悬停浮层。
+
+          为什么这里刻意不给悬停：折叠是用户的**持久选择**（见本文件顶部
+          「折叠与降级是两件事」）—— 他合上左栏是想让它一直合着。宽窗口下
+          再给悬停浮层，等于每次鼠标划过窄条都把他的选择掀一次，而且这是
+          宽窗口行为的变化（裁决要求宽窗口一帧不变）。
+          想再看一眼，按「展开左栏」就是（`ExpandButton` 的入口）。
+        */
+        leftRailElement
       )}
 
       {/* 中栏 */}
@@ -308,25 +416,14 @@ export function ThreeColumn({
         <aside
           data-slot="right-panel"
           ref={rightResizable.panelRef}
-          className="relative flex shrink-0 flex-col overflow-hidden border-l bg-muted/30"
+          className={panelShellClass("right")}
           style={{ width: rightResizable.width }}
         >
           <div className="min-h-0 flex-1 overflow-hidden">{right}</div>
           {/* 与左栏同一套做法：固定高度、在滚动区外面，所以不会被裁。 */}
-          <div
-            data-slot="right-panel-footer"
-            className={`flex ${PANEL_FOOTER_HEIGHT} shrink-0 items-center justify-end border-t px-2`}
-          >
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="收起右栏"
-              title="收起右栏"
-              onClick={() => setCollapsedRight(true)}
-            >
-              <PanelRightClose className="size-3.5" />
-            </Button>
-          </div>
+          <PanelFooter side="right" slot="right-panel-footer">
+            <CollapseButton side="right" slot="right-collapse-button" onClick={() => setCollapsedRight(true)} />
+          </PanelFooter>
           {/* 拖动把手：盖在面板左边缘上（`w-1` = 4px），在滚动区外面 */}
           <ResizeHandle
             panel="right"
@@ -335,33 +432,19 @@ export function ThreeColumn({
             onPointerDown={rightResizable.handleProps.onPointerDown}
           />
         </aside>
+      ) : narrow ? (
+        // 与左栏同一套：窄屏降级 → 窄条即触发器，浮层里是同一个 `right`。
+        <RailHoverPanel
+          side="right"
+          trigger={rightRailElement}
+          content={rightHoverContent}
+          openDelay={openDelay}
+          closeDelay={closeDelay}
+          panelWidth={rightResizable.width}
+        />
       ) : (
-        <aside
-          data-slot="right-rail"
-          className="flex shrink-0 flex-col overflow-hidden border-l bg-muted/30"
-          style={{ width: RIGHT_RAIL_WIDTH }}
-        >
-          {/* 内容自己滚；展开按钮固定在底部，不被内容顶出窗口。 */}
-          <div className="min-h-0 flex-1 overflow-y-auto py-2">
-            <div className="flex flex-col items-center gap-2">{rightRail}</div>
-          </div>
-          <div
-            data-slot="right-rail-footer"
-            className={`flex ${PANEL_FOOTER_HEIGHT} shrink-0 items-center justify-center border-t`}
-          >
-            {narrow ? null : (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="展开右栏"
-                title="展开右栏"
-                onClick={() => setCollapsedRight(false)}
-              >
-                <PanelRightOpen className="size-3.5" />
-              </Button>
-            )}
-          </div>
-        </aside>
+        // 用户在宽窗口里手动收起右栏：同样只给窄条，不给悬停（理由见左栏）。
+        rightRailElement
       )}
     </div>
   );
