@@ -459,6 +459,30 @@ export interface AppSettingsDto {
   reply_order: string;
   unresolved_name: string;
   world_name: string;
+  /**
+   * 删对话时是否连该世界的记忆一起删（issue #54）。默认开。
+   *
+   * 后端以 `DIORAMA_DELETE_MEMORIES_WITH_SESSION` 持久化；缺这个键的旧配置
+   * 读回来是 `true`（默认），不是 `false`。
+   */
+  delete_memories_with_session: boolean;
+}
+
+/**
+ * 删掉一个世界（issue #54）。
+ *
+ * `deleteMemories` 对应设置页的开关：true = 连这个世界的记忆一起删，
+ * false = 只删掉这个世界的名字，记忆和台词留着。
+ *
+ * 后端会先停掉这一局的对话进程（如果删的正是当前世界），再在一个事务里删库，
+ * 最后删这个世界的队列文件。返回一句给用户看的结果说明 —— 里面是**实际删掉**
+ * 的行数，不是估算。
+ */
+export async function deleteSession(
+  sessionId: string,
+  deleteMemories: boolean,
+): Promise<string> {
+  return invoke<string>("delete_session", { sessionId, deleteMemories });
 }
 
 export async function getSettings(): Promise<AppSettingsDto> {

@@ -28,6 +28,7 @@ import {
 } from "../api";
 import { KeySection, KEY_ROLES } from "./KeySection";
 import { PromptSection } from "./PromptSection";
+import { SessionSection } from "./SessionSection";
 
 /**
  * 设置页（清单第 11 项）：密钥「留空 ≠ 清空」+ Prompt 模板可编辑。
@@ -78,6 +79,8 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [loading, setLoading] = useState(false);
   const [savingKeys, setSavingKeys] = useState(false);
+  const [savingSession, setSavingSession] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   /** 待确认的清除（点「清除」之后、真正调后端之前）。 */
   const [pendingClear, setPendingClear] = useState<ApiKeyRole | null>(null);
@@ -144,6 +147,28 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
 
   const clearingLabel = KEY_ROLES.find((entry) => entry.role === pendingClear)?.label ?? "";
 
+  /**
+   * 保存「删对话时是否连记忆一起删」这个开关。
+   *
+   * 走的是 `saveSettings` 的整包回传 —— 后端反序列化缺一个字段就整体失败，
+   * 所以必须把读到的 `settings` 原样交回，只覆盖这一个字段。
+   */
+  const saveDeleteMemories = useCallback(
+    (next: boolean) => {
+      if (!settings) return;
+      setSavingSession(true);
+      setSessionError(null);
+      void saveSettings({ ...settings, delete_memories_with_session: next })
+        .then(() => {
+          setSettings({ ...settings, delete_memories_with_session: next });
+          toast.success(next ? "已打开：删对话时一并删除记忆" : "已关闭：删对话时只删名字");
+        })
+        .catch((e) => setSessionError(String(e)))
+        .finally(() => setSavingSession(false));
+    },
+    [settings],
+  );
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -163,6 +188,13 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
             onSave={() => void handleSaveKeys()}
             saving={savingKeys}
             error={keyError}
+          />
+
+          <SessionSection
+            value={settings ? settings.delete_memories_with_session : null}
+            onSave={saveDeleteMemories}
+            saving={savingSession}
+            error={sessionError}
           />
 
           <PromptSection templates={templates} loading={loading} onReload={reload} />

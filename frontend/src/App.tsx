@@ -245,6 +245,20 @@ export default function App() {
             }}
             currentSessionId={sessionId}
             onNewStory={openNewStory}
+            /*
+              一个世界被删掉之后（issue #54）。
+
+              删的如果**正是当前这一局**，后端已经把对话进程停了、配置清空了
+              —— 界面必须跟着退出来，否则输入框还连着一个不存在的世界。
+              删的是别的世界时什么都不用做：当前这一局没被碰过。
+            */
+            onDeleted={(deleted) => {
+              if (deleted !== sessionId) return;
+              setSessionId(null);
+              setPreview(null);
+              setWorldRoster({});
+              setRosterLoaded(false);
+            }}
           />
         }
         worldMenuOpen={menuOpen}

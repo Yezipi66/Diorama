@@ -744,6 +744,23 @@ pub struct AppSettings {
     /// should be.
     pub unresolved_name: String,
     pub world_name: String,
+    /// ⭐ 删对话时是否连该世界的记忆一起删（issue #54）。
+    ///
+    /// 默认开：删对话的语义是「这个世界不要了」，只删名字留下记忆会让人下次
+    /// 看到一堆没有世界归属的东西。关掉它是给「我只是想清掉这次对话，记忆
+    /// 留着」的人用的 —— 那种情况下 `delete_session(false)` 只摘掉
+    /// `sessions` 行。
+    ///
+    /// `serde(default = "default_true")`：老的前端载荷没有这个字段时按「开」
+    /// 处理，和界面默认一致。用裸 `serde(default)`（false）会让一次没带该字段
+    /// 的保存把用户的选择悄悄改成「不删记忆」——那是不该发生的破坏。
+    #[serde(default = "default_true")]
+    pub delete_memories_with_session: bool,
+}
+
+/// `serde` 的默认值函数：见 `AppSettings::delete_memories_with_session`。
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -783,6 +800,8 @@ impl Default for AppSettings {
             reply_order: "natural".to_string(),
             world_name: String::new(),
             unresolved_name: dio_app::display::UNRESOLVED.to_owned(),
+            // 默认开（issue #54）：删对话 = 这个世界不要了。
+            delete_memories_with_session: true,
         }
     }
 }
@@ -1556,6 +1575,10 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             }
         },
         world_name: get_env("DIORAMA_WORLD_NAME"),
+        // Absent key = the default (on). `!= "false"` rather than `== "true"`
+        // so an env.conf written before this field existed keeps the default
+        // instead of silently turning the switch off.
+        delete_memories_with_session: get_env("DIORAMA_DELETE_MEMORIES_WITH_SESSION") != "false",
         // Blank reads as "unset", and the app falls back to the default rather
         // than to an empty word.
         unresolved_name: get_env("DIORAMA_UNRESOLVED_NAME"),
@@ -1710,6 +1733,19 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // would make the top bar render an empty title.
     push(&mut lines, "DIORAMA_WORLD_NAME", &settings.world_name);
     push(&mut lines, "DIORAMA_UNRESOLVED_NAME", &settings.unresolved_name);
+
+    // Delete-memories switch (issue #54). Written on every save, both ways:
+    // unlike the world name this has a meaningful `false`, and a value that is
+    // only written when true could never be turned off again.
+    push(
+        &mut lines,
+        "DIORAMA_DELETE_MEMORIES_WITH_SESSION",
+        if settings.delete_memories_with_session {
+            "true"
+        } else {
+            "false"
+        },
+    );
 
     fs::write(&env_path, lines.join("\n") + "\n")
         .map_err(|e| format!("Failed to write env.conf: {}", e))?;
@@ -5152,6 +5188,123 @@ fn delete_character(
     ))
 }
 
+/// 删一个世界（issue #54）。
+///
+/// # 顺序：停 → 删 → 需要时重启
+///
+/// 照 `delete_character` 的形状。停下这一局是必须的，不是保险：说话中的进程
+/// 会 `save_character_state`（upsert）把刚删的行写回来，删完等于没删。
+///
+/// 只有当被删的世界**正是当前这一局**时才停。删别的世界不碰正在跑的对话 ——
+/// 那会把用户在看的这一局无故打断。
+///
+/// # 删什么
+///
+/// 1. 事务删这个 session 在库里的一切（`dio_store` 的 `delete_session`，
+///    按外键依赖排序，见那个函数的文档）；
+/// 2. 删这个世界的队列文件 `<store stem>.jobs/<session>.db`（#53 之后每个世界
+///    一个文件，所以这一步是「删该世界的后台任务」的全部）；
+/// 3. 需要时重启同一局（只在被删的是当前世界时）。
+///
+/// `delete_memories = false` 时只摘掉 `sessions` 行 + 删队列文件，记忆和台词
+/// 留着 —— 那是设置页开关关掉时的行为。
+///
+/// # 不碰的东西
+///
+/// 角色卡（跨世界共享）、lorebook（同上）、`force_keys`（幂等缓存）、地图两张
+/// 表（未接线，#60 处理）。见 `session_removal.rs` 的模块文档。
+///
+/// # 队列文件删不掉时
+///
+/// 事务已经提交了，世界已经没了，所以这里**不回滚、也不假装失败**：返回一个
+/// 说明残留文件的字符串，让界面告诉用户「世界已删除，但这个文件没删掉」。这与
+/// `delete_character` 第 3 步同一个取向 —— 已经发生的删除不回滚，残留部分如实
+/// 上报。
+#[tauri::command]
+fn delete_session(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    delete_memories: bool,
+) -> Result<String, String> {
+    if session_id.trim().is_empty() {
+        return Err("删世界需要 session id".to_string());
+    }
+
+    // 1. 这个世界的队列文件路径（删它之前先算好：删除本身不需要它）。
+    let (store, cards_dir) = {
+        let config_guard = state.config.lock().unwrap();
+        read_paths(config_guard.as_ref())?
+    };
+    let queue_path = dio_app::store::resolve_bg_queue_path_for(
+        Some(&store.to_string_lossy()),
+        &session_id,
+    )
+    .map_err(|e| format!("算不出这个世界的队列文件路径：{e}"))?;
+
+    // 2. 它是不是当前这一局？是就先停下。
+    let was_running = {
+        let config_guard = state.config.lock().unwrap();
+        config_guard
+            .as_ref()
+            .is_some_and(|c| c.session == session_id)
+    };
+    if was_running {
+        let mut process = state.chat_process.lock().unwrap();
+        if let Some(mut child) = process.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    // 3. 事务删库。
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store)
+        .map_err(|e| format!("打不开库 {}：{e}", store.display()))?;
+    let removed = repo
+        .delete_session(&session_id, delete_memories)
+        .map_err(|e| format!("删世界失败（事务已回滚，什么都没删）：{e}"))?;
+
+    // 4. 删队列文件。失败不算删除失败 —— 世界已经从库里没了。
+    let mut leftovers = Vec::new();
+    if queue_path.exists() {
+        if let Err(e) = std::fs::remove_file(&queue_path) {
+            leftovers.push(format!("{}（{e}）", queue_path.display()));
+        }
+    }
+
+    // 5. 是当前这一局就重启（它已经不存在了，所以只能开一个新的）。
+    //
+    // 这里**不**调用 `restart_chat`：那个函数按原 config 原 session 重启，
+    // 而那个 session 刚被删掉。重启一个已删除的世界会让它立刻以「有名字没
+    // 台词」的状态回到列表里 —— 正是这次删除要避免的。调用方（前端）负责
+    // 决定删完之后进哪个世界。
+    let _ = (&app, &cards_dir);
+    if was_running {
+        let mut config_guard = state.config.lock().unwrap();
+        *config_guard = None;
+    }
+
+    // 消息里的数字全部来自 `removed` —— 那是事务**实际删掉**的行数，不是
+    // 「本来应该删多少」的估算。开关关掉时它们都是 0，于是那句「记忆 N 条保留」
+    // 里的 N 不能从 `removed` 取；这里不猜，只说「记忆保留」。
+    let mut msg = if delete_memories {
+        format!(
+            "已删除世界 {session_id}：台词 {} 条、记忆 {} 条、修订 {} 条、其余 {} 行",
+            removed.turns, removed.memories, removed.revisions, removed.other_rows
+        )
+    } else {
+        format!("已删除世界 {session_id} 的名字，记忆和台词保留")
+    };
+    if !leftovers.is_empty() {
+        msg.push_str(&format!(
+            "；但 {} 个文件没删掉，可以手动删除：{}",
+            leftovers.len(),
+            leftovers.join("、")
+        ));
+    }
+    Ok(msg)
+}
+
 /// `config.characters` 的一项去掉位置后缀后的 id。
 fn bare_character_id(entry: &str) -> &str {
     entry.split('@').next().unwrap_or(entry)
@@ -5903,6 +6056,7 @@ pub fn run() {
             create_character,
             list_characters,
             delete_character,
+            delete_session,
             set_character_active,
             list_prompt_templates,
             save_prompt_template,
@@ -7598,6 +7752,56 @@ mod settings_secret_tests {
         );
     }
 
+    /// lint：删世界的命令注册了吗。
+    ///
+    /// 没注册时前端点「删除」会报「命令不存在」，而用户看到的是一个世界
+    /// 删不掉 —— 这个 lint 抓得住。它不证明命令能跑（那要真库真进程）。
+    #[test]
+    fn lint_the_delete_session_command_is_listed_in_the_handler() {
+        assert!(
+            is_registered("delete_session"),
+            "delete_session 必须作为 generate_handler! 的一个条目注册：\n{}",
+            generate_handler_block()
+        );
+    }
+
+    /// 「删对话时一并删记忆」这个开关默认开。
+    ///
+    /// 默认关会让删对话变成「只删名字」—— 而用户按下删除时以为是全删。
+    /// 这条断言的是 `Default`，也就是新建配置时的值；缺键的旧配置走
+    /// `settings_from` 的 `!= "false"`，同一取向。
+    #[test]
+    fn the_delete_memories_switch_defaults_on() {
+        assert!(
+            AppSettings::default().delete_memories_with_session,
+            "删对话默认应当连记忆一起删（issue #54）"
+        );
+    }
+
+    /// 缺这个键的旧 env.conf 读回来是「开」，不是「关」。
+    ///
+    /// 这一条是**安静的反向破坏**：`get_env` 对缺键返回空串，如果判断写成
+    /// `== "true"`，那么所有升级前就存在的配置会在用户毫不知情的情况下把
+    /// 开关变成「关」—— 下一次删对话只删掉名字，记忆全留着，而界面上
+    /// 看不出任何异常。
+    #[test]
+    fn a_missing_switch_key_reads_as_on() {
+        let settings = settings_from(KeysToml::default(), Vec::new());
+        assert!(
+            settings.delete_memories_with_session,
+            "env.conf 里没有这个键时必须读成开，否则升级一次就改掉了用户的设置"
+        );
+
+        // 显式关掉才关。
+        let off = settings_from(
+            KeysToml::default(),
+            vec![(
+                "DIORAMA_DELETE_MEMORIES_WITH_SESSION".to_string(),
+                "false".to_string(),
+            )],
+        );
+        assert!(!off.delete_memories_with_session, "显式 false 要读成关");
+    }
 }
 
 /// 读旧对话的落点（#11 裁决）：未开局时回退默认库，有活跃会话时读它自己那个库。

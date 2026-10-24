@@ -54,6 +54,8 @@ function settings(overrides: Partial<AppSettingsDto> = {}): AppSettingsDto {
     reply_order: "round-robin",
     unresolved_name: "佚名者",
     world_name: "",
+    // issue #54：删对话时是否连记忆一起删。默认开 —— 弹窗会显示它。
+    delete_memories_with_session: true,
     ...overrides,
   };
 }
