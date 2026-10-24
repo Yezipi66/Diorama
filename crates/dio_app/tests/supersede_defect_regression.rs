@@ -712,6 +712,9 @@ fn a_settlement_with_no_transcript_in_its_payload_reads_only_the_current_turns()
         None,
         std::time::Duration::from_millis(20),
         dio_app::bg_jobs::QueueBackoff::default(),
+        // No delegation: these fixtures drive one world explicitly and
+        // the runner's own store is a temp file with no sibling queues.
+        "s1".to_owned(),
     );
 
     // Wait for the job to be answered.

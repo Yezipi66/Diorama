@@ -227,6 +227,9 @@ fn run_long_term_raw(f: &Fixture, llm: ScriptedStateLlm) -> BgJobOutcome {
         Some(f.library()),
         Duration::from_millis(20),
         dio_app::bg_jobs::QueueBackoff::default(),
+        // No delegation: these fixtures drive one world explicitly and
+        // the runner's own store is a temp file with no sibling queues.
+        "s1".to_owned(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),
@@ -441,6 +444,9 @@ fn the_model_is_asked_once_per_evaluation_and_the_rest_is_mechanical() {
         Some(f.library()),
         Duration::from_millis(20),
         dio_app::bg_jobs::QueueBackoff::default(),
+        // No delegation: these fixtures drive one world explicitly and
+        // the runner's own store is a temp file with no sibling queues.
+        "s1".to_owned(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),

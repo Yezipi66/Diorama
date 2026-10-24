@@ -71,6 +71,7 @@ pub mod director;
 pub mod director_llm;
 pub mod display;
 pub mod divergence;
+pub mod drain;
 pub mod dump;
 pub mod dump_chat;
 pub mod extract;

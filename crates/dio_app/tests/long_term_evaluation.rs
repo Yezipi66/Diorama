@@ -777,6 +777,9 @@ fn a_persisted_trigger_job_is_consumed_and_leaves_the_card_untouched() {
         Some(f.library()),
         Duration::from_millis(20),
         dio_app::bg_jobs::QueueBackoff::default(),
+        // No delegation: these fixtures drive one world explicitly and
+        // the runner's own store is a temp file with no sibling queues.
+        "s1".to_owned(),
     );
 
     let mut queue = Queue::open(QueueConfig {
@@ -831,6 +834,9 @@ fn a_consumer_that_cannot_answer_keeps_the_job_for_retry() {
         Some(f.library()),
         Duration::from_millis(20),
         dio_app::bg_jobs::QueueBackoff::default(),
+        // No delegation: these fixtures drive one world explicitly and
+        // the runner's own store is a temp file with no sibling queues.
+        "s1".to_owned(),
     );
 
     let mut queue = Queue::open(QueueConfig {
@@ -913,6 +919,9 @@ fn a_job_for_a_character_with_no_card_is_trouble_not_a_silent_success() {
         Some(f.library()),
         Duration::from_millis(20),
         dio_app::bg_jobs::QueueBackoff::default(),
+        // No delegation: these fixtures drive one world explicitly and
+        // the runner's own store is a temp file with no sibling queues.
+        "s1".to_owned(),
     );
     let mut queue = Queue::open(QueueConfig {
         db_path: f.queue.clone(),

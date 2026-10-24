@@ -385,6 +385,13 @@ pub struct BgJobRunner {
     handles: Vec<JoinHandle<()>>,
     /// Where the jobs live, so the chat loop can *ask* the state lane a question
     /// without joining it. `None` when the queue could not be opened at all.
+    ///
+    /// Since #53 this is one world's file, so the probe below answers about
+    /// this world's lane without being told which world this is. It used to
+    /// be paired with an `active_session` field, which narrowed the probe to
+    /// the worlds this process would actually take work from; with a file per
+    /// world, which world "this process" means is already answered by the
+    /// path, and the second field had nothing left to say.
     queue_path: Option<std::path::PathBuf>,
 }
 
@@ -441,6 +448,14 @@ impl BgJobRunner {
         // the five-minute one, and nothing failed. The override looked applied
         // and was not, in every lane that actually does the retrying.
         queue_backoff: QueueBackoff,
+        // The world this process is talking to (#53 step 3).
+        //
+        // The delegation thread must never drain *this* world — its work is
+        // the lanes' job, and it is the world whose quiet the drain measures.
+        // It also has to skip it when listing worlds, so the session is passed
+        // in rather than derived from the queue path: the path is a filename
+        // and parsing one back out would be a second opinion about identity.
+        main_session: String,
     ) -> Self
     where
         X: WriteModel + Send + Sync + Clone + 'static,
@@ -469,16 +484,22 @@ impl BgJobRunner {
         // write lane needs names for the two lanes it is allowed to name.
         let write_cards = cards.clone();
 
+        // Shared before any lane takes it: the state lane, the long-term lane
+        // and the delegation thread all talk to the same endpoint, and the
+        // delegation thread needs the handle even when the state lane failed
+        // to open its queue. One `Arc` for all three (#53 step 3).
+        let state_arc_for_drain: Option<Arc<dyn StateLlm>> = state_llm.map(Arc::from);
+
         // State lane: strict temporal order — an "injure" must never be
         // applied after a later "heal". Faster poll (soft-real-time).
-        if let Some(state) = state_llm {
+        if let Some(state) = state_arc_for_drain.clone() {
             match Queue::open(QueueConfig {
                 db_path: queue_path.clone(),
                 base_delay: queue_backoff.base_delay,
                 max_backoff: queue_backoff.max_backoff,
             }) {
                 Ok(mut queue) => {
-                    let state_arc: Arc<dyn StateLlm> = Arc::from(state);
+                    let state_arc: Arc<dyn StateLlm> = state;
                     // Cloned before either lane takes it: the state lane and
                     // the long-term lane share one model handle rather than
                     // each owning a second one over the same endpoint.
@@ -562,6 +583,19 @@ impl BgJobRunner {
         // Write lane: no strict order — the extraction watermark naturally
         // serializes passes (a later pass covers an earlier un-extracted
         // segment; the earlier job then returns Stale).
+        // Cloned before the write lane takes the originals: the delegation
+        // thread needs its own handle on both. `WriteModel: Clone` is already
+        // a bound on this function, and a clone of a model handle is a second
+        // client over the same endpoint — not a second lease.
+        let writer_for_drain: Option<X> = writer.clone();
+        let drain_repo = repo.clone();
+        let write_cards_for_drain = write_cards.clone();
+        // The store's own path, asked of the store. Deriving it from the queue
+        // path would mean stripping a known suffix and re-joining a guessed
+        // filename — a second opinion about which file this repository is,
+        // which is the class of bug this codebase keeps deleting.
+        let drain_store_path = drain_repo.database_path().to_path_buf();
+
         if let Some(w) = writer {
             match Queue::open(QueueConfig {
                 db_path: queue_path,
@@ -624,6 +658,34 @@ impl BgJobRunner {
             }
         }
 
+        // Delegation (#53 step 3): when this world goes quiet for five
+        // minutes, spend the idle time on another world's backlog.
+        //
+        // Spawned after the lanes so its context can borrow their handles
+        // (`write_cards`, the state model) instead of cloning a second set.
+        // The stop flag is shared: dropping the runner stops the drain too.
+        //
+        // The store path is derived from the queue path's parent's parent —
+        // no: it is passed in below as `store_path`, because deriving a store
+        // from a queue path is exactly the kind of "second opinion about
+        // identity" this codebase keeps deleting.
+        let _drain_handle = if state_arc_for_drain.is_some() || writer_for_drain.is_some() {
+            crate::drain::spawn(
+                crate::drain::DrainContext {
+                    main_session: main_session.clone(),
+                    repo: drain_repo,
+                    writer: writer_for_drain,
+                    state_llm: state_arc_for_drain.clone(),
+                    cards: write_cards_for_drain,
+                    queue_backoff,
+                    store_path: drain_store_path,
+                },
+                stop.clone(),
+            )
+        } else {
+            None
+        };
+
         if !any_lane {
             return Self::broken();
         }
@@ -659,8 +721,16 @@ impl BgJobRunner {
         let Some(path) = self.queue_path.as_deref() else {
             return false;
         };
-        dio_bg_queue::recovery::probe_lane_head_in_backoff(path, dio_bg_queue::JobKind::StateLlm)
-            .unwrap_or(false)
+        // The probe reads this process's own queue file, which since #53 holds
+        // one world's jobs — so the question it answers is about this world's
+        // lane by construction. It used to be handed an `ActiveWorld` to skip
+        // switched-away worlds in the shared file; with one file per world
+        // that argument had nothing left to say and was removed.
+        dio_bg_queue::recovery::probe_lane_head_in_backoff(
+            path,
+            dio_bg_queue::JobKind::StateLlm,
+        )
+        .unwrap_or(false)
     }
 
     /// Blocking recv with timeout. Returns `Err(Timeout)` if nothing arrives
@@ -911,7 +981,7 @@ fn card_from_payload(value: Option<&serde_json::Value>) -> Result<Option<Charact
 /// `cards` is the card directory, and it is read **per job** rather than
 /// once at spawn time: the cast this job may name depends on the job's own
 /// session, and a session is not known until the job arrives.
-fn handle_write<X: WriteModel>(
+pub(crate) fn handle_write<X: WriteModel>(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     writer: &X,
@@ -1473,7 +1543,7 @@ fn handle_state(
 ///   the counter that scheduled this job has already been cleared, so a
 ///   dropped evaluation would leave a drifted character with no record that
 ///   anything was due.
-fn handle_long_term(
+pub(crate) fn handle_long_term(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     state_llm: &Arc<dyn StateLlm>,

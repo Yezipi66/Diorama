@@ -2065,6 +2065,10 @@ where
                         .queue_retry_max_backoff
                         .unwrap_or(dio_bg_queue::QueueConfig::default().max_backoff),
                 },
+                //  #53 step 3: which world this process is talking to. The
+                //  delegation thread must never drain it (its work is the
+                //  lanes'), and it is the world whose quiet the drain measures.
+                resolved.session.as_str().to_owned(),
             ));
         }
     }
