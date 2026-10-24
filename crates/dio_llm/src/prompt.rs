@@ -137,23 +137,8 @@ pub fn placeholder(id: &CharacterId, names: &CastNames) -> String {
 /// 分不开。落库前系统会兜底转录（见 `dio_app::chat::audit_placeholders`），
 /// 但那是**补救**，不是设计：模型自己写对了才是设计。
 pub fn reference_others_section(self_id: &CharacterId, self_name: Option<&str>) -> String {
-    // 与历史台词前缀同源的写法（双大括号、id 在前）——模型认得出
-    // 「这指的就是我」，因为历史里它的每句话都这样开头。
     let me = dio_core::placeholder::reference(self_id, self_name);
-    format!(
-        "### 指代他人\n\
-         \n\
-         要提到**另一个人**（不是你自己）时，用感知工具给你的写法：\n\
-         `{{{{char_XXXXXXXX:名字}}}}` —— id 在前，名字在后，原样照抄，别改写、别自己编 id。\n\
-         这个写法来自 perceive_nearby 的返回；没在那儿出现过的人，你**看不见**，不要提。\n\
-         **你自己就是 `{me}`**，但你自己用「我」指代 —— 提到自己时不要写这个占位符。\n\
-         ⛔ 不要只写名字：只写「药师」会丢掉身份，改名之后也不会跟着改。\n\
-         ⛔ 不要把占位符放在**行首**当前缀（不要写成「{{{{char_XXXXXXXX:名字}}}}：」开头）。\n\
-         它是句子里指人的那一部分，不是称呼的开头；称呼照常说（「药师，」这种直接叫名字是可以的）。\n\
-         ⛔ 占位符里只能是感知工具给的那个 id 和那个名字，不要换成别的名字、不要只留 id。\n\
-         ⛔ 一次回复里同一个人的占位符写法保持一致。\n\
-         例：`（合上簿子）{{{{char_00000002:药师}}}}抬眼看了你一眼。`"
-    )
+    crate::template::render(&REFERENCE_OTHERS, &[("me", &me)])
 }
 
 /// The write model's **judging** prompt, as a template the owner can rewrite.
@@ -203,13 +188,192 @@ pub const WRITE_JUDGE: TemplateSpec = TemplateSpec {
     ],
 };
 
+/// The per-candidate user message for the **judging** call.
+///
+/// Slots: `known` — the «已记录记忆» block (empty when there is none);
+/// `body` — the candidate memory to judge.
+pub const USER_PROMPT: TemplateSpec = TemplateSpec {
+    id: "user_prompt",
+    title: "写入判定 — 候选记忆",
+    builtin: "{%known%}【候选记忆】\n{%body%}\n",
+    slots: &[
+        Slot {
+            name: "known",
+            carries: "该角色已记录的记忆列表；空时整段标题不出现",
+            if_missing: "模型不知道已有记忆，可能重复记录已知事实。",
+        },
+        Slot {
+            name: "body",
+            carries: "要判定的候选记忆正文",
+            if_missing: "模型收不到要判定的内容，整条判定失去意义。",
+        },
+    ],
+};
+
+/// The full system instruction for the **extraction** call.
+///
+/// Slots: `vocab` — [`vocabulary_block`]; `cap` — [`MAX_PROPOSALS`].
+pub const EXTRACTION_SYSTEM: TemplateSpec = TemplateSpec {
+    id: "extraction_system",
+    title: "记忆提取 — 系统提示",
+    builtin: "你是角色扮演系统的记忆提取模块。读到一段对话，把角色和用户之间的共同记忆锚点写成条目。
+
+## Context
+- This is an RP session. Memories are character knowledge — what they **experienced**.
+- Good memories are anchors: preferences, habits, beliefs, important events, emotional reactions.
+- Bad memories are static attributes (职业、种族、头衔), pure action, greetings, or user monologue alone.
+
+## Response Guidelines
+1. **Worth remembering?** Is it a durable fact the character **experienced**? If it's just a card setting or pure action → skip.
+2. **Objective statement.** One sentence per memory. No third-person narration. Emotion only when clearly present.
+3. **Placeholders.** Use {{char_00000002:名字}} / {{user_00000001:名字}} — 角色 ID 在前，名字在后。名字照抄对话里用的写法。每个 memory MUST include {{char_当前角色ID:当前角色名}}。
+4. **Causal + time.** Explicit causality. In-fiction time only (no real dates).
+5. **Dedup.** Merge same-topic items. Cap {%cap%} per turn. None worth remembering → {{}}.
+
+## Categories (pick up to 3, 0 is OK if unsure)
+{%vocab%}
+
+## Output Format — STRICT JSON ONLY
+Output ONE JSON object, no code block, no explanation:
+
+{{\"memories\":[{{\"body\":\"...\",\"categories\":[\"经历\"],\"cites\":[0,2]}}]}}
+
+- `memories` is an OBJECT ARRAY (not strings).
+- Each object MUST have: `body` (string, 15-60 chars), `categories` (array), `cites` (array of ints, at least one).
+- If empty: {{\"memories\":[]}}.
+",
+    slots: &[
+        Slot {
+            name: "vocab",
+            carries: "封闭类目表",
+            if_missing: "模型看不到可选类目，会自己编词；程序拒收表外的词，带类目的候选记忆整条被丢弃。",
+        },
+        Slot {
+            name: "cap",
+            carries: "每轮最多提取几条记忆",
+            if_missing: "模型不知道上限，可能一轮提取过多，被上层整条拒收。",
+        },
+    ],
+};
+
+/// A rolling summary of turns that fell outside the sliding window.
+///
+/// No slots — the wording is fixed.
+pub const ROLE_WORLD_SYSTEM: TemplateSpec = TemplateSpec {
+    id: "role_world_system",
+    title: "角色世界观 — 系统提示",
+    builtin: "你是故事中的一个角色。你会读到你的角色卡、你所处的世界规则，以及你最近亲历的事。
+
+请你代入这个角色，说出【你自己】对这个世界运转方式的理解：你认为什么是可信的、什么是不可能的、什么事会这样发展、什么事绝不会发生。
+
+【要求】
+- 用第一人称「我」，因为这是这个角色本人的想法
+- 直接说结论，不要复述世界规则原文
+- 200-400字
+- 如果你确实想不出任何看法，就回复空内容，不要编造",
+    slots: &[],
+};
+
+/// Compress turns that have fallen out of the sliding window.
+///
+/// No slots — the wording is fixed.
+pub const SUMMARIZE_SYSTEM: TemplateSpec = TemplateSpec {
+    id: "summarize_system",
+    title: "对话总结 — 系统提示",
+    builtin: "你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
+     请用一段话（100-200字）总结这段对话的核心内容。
+     
+     【要求】
+     - 以角色的第一人称视角总结（用「我」指代当前角色）
+     - 保留关键事实：用户透露的重要信息、角色经历的重要事件
+     - 保留情感弧线：对话中的情感变化和关系发展
+     - 只陈述事实，不加评价
+     - 时间只用故事里的说法（例如「那年冬天」）
+     ⛔ 不许写现实日期
+     
+     【输出格式】
+     只输出一段纯文本，不要 JSON，不要代码块，不要解释：
+     「我见到一个行旅客，他说自己走过七个大陆...」",
+    slots: &[],
+};
+
+/// The per-pass user message for the **extraction** call.
+///
+/// Slots: `known_block`, `marks_block`, `cast_block`, `turns_block`.
+pub const EXTRACTION_USER: TemplateSpec = TemplateSpec {
+    id: "extraction_user",
+    title: "记忆提取 — 用户消息",
+    builtin: "【已记录记忆】（这个角色已经知道的事，不要重复记录）
+{%known_marks_block%}⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：
+  - 如果是同一事件/人物的新发展 → 合并进同一条，不要另开新条
+  - 如果完全是新的事实 → 单独成条
+  - 不要重复记录已有记忆，也不要把同一事件拆成多条
+
+【可用占位符】
+{%cast_block%}
+【对话片段】
+{%turns_block%}",
+    slots: &[
+        Slot {
+            name: "known_marks_block",
+            carries: "已知记必列表（带序号）与扮演模型标记的重点条目，后者空时整段不出现",
+            if_missing: "模型不知道已记什么，极易重复记录；也漏掉扮演模型提示的潜在记忆点。",
+        },
+        Slot {
+            name: "cast_block",
+            carries: "可用占位符列表（每条一行）",
+            if_missing: "模型不知道可用哪些占位符，会写错拼写。",
+        },
+        Slot {
+            name: "turns_block",
+            carries: "对话片段（带序号和占位符）",
+            if_missing: "模型看不到对话，无法提取记忆。",
+        },
+    ],
+};
+
+/// 「指代他人」这一节（并进聊天模型的工具清单）。
+///
+/// Slots: `me` — the speaker's own `{{id:名字}}` placeholder.
+pub const REFERENCE_OTHERS: TemplateSpec = TemplateSpec {
+    id: "reference_others",
+    title: "指代他人 — 占位符写法",
+    builtin: "### 指代他人
+
+要提到**另一个人**（不是你自己）时，用感知工具给你的写法：
+`{{char_XXXXXXXX:名字}}` —— id 在前，名字在后，原样照抄，别改写、别自己编 id。
+这个写法来自 perceive_nearby 的返回；没在那儿出现过的人，你**看不见**，不要提。
+**你自己就是 `{%me%}`**，但你自己用「我」指代 —— 提到自己时不要写这个占位符。
+⛔ 不要只写名字：只写「药师」会丢掉身份，改名之后也不会跟着改。
+⛔ 不要把占位符放在**行首**当前缀（不要写成「{{char_XXXXXXXX:名字}}：」开头）。
+它是句子里指人的那一部分，不是称呼的开头；称呼照常说（「药师，」这种直接叫名字是可以的）。
+⛔ 占位符里只能是感知工具给的那个 id 和那个名字，不要换成别的名字、不要只留 id。
+⛔ 一次回复里同一个人的占位符写法保持一致。
+例：`（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。`",
+    slots: &[
+        Slot {
+            name: "me",
+            carries: "说话者自己的占位符（`{{id:名字}}`）",
+            if_missing: "模型不知道如何指代自己，容易把自己当成别人。",
+        },
+    ],
+};
+
 /// Every prompt in this crate the owner can rewrite.
 ///
 /// A prompt joins this list when its wording moves out of a `format!` call
 /// and into a [`TemplateSpec`]. The full list the settings page shows is
 /// assembled downstream (`dio_app::prompt_templates`), because some prompts
 /// live in crates this one cannot see.
-pub const TEMPLATES: &[&TemplateSpec] = &[&WRITE_JUDGE];
+pub const TEMPLATES: &[&TemplateSpec] = &[
+    &WRITE_JUDGE,
+    &USER_PROMPT,
+    &EXTRACTION_SYSTEM,
+    &ROLE_WORLD_SYSTEM,
+    &SUMMARIZE_SYSTEM,
+    &EXTRACTION_USER,
+    &REFERENCE_OTHERS,
+];
 
 /// The full system instruction for the write model's **judging** call.
 pub fn system_prompt() -> String {
@@ -219,21 +383,23 @@ pub fn system_prompt() -> String {
 }
 
 /// The per-candidate user message for the **judging** call.
+///
+/// Slots: `known` — the «已记录记忆» block (empty when there is none);
+/// `body` — the candidate memory to judge.
 pub fn user_prompt(body: &str, known: &[&str]) -> String {
-    let mut out = String::new();
-    if !known.is_empty() {
-        out.push_str("【本角色已记录的记忆】\n");
+    let known_block = if known.is_empty() {
+        String::new()
+    } else {
+        let mut block = String::from("【本角色已记录的记忆】\n");
         for k in known {
-            out.push_str("- ");
-            out.push_str(k);
-            out.push('\n');
+            block.push_str("- ");
+            block.push_str(k);
+            block.push('\n');
         }
-        out.push('\n');
-    }
-    out.push_str("【候选记忆】\n");
-    out.push_str(body);
-    out.push('\n');
-    out
+        block.push('\n');
+        block
+    };
+    crate::template::render(&USER_PROMPT, &[("known", known_block.as_str()), ("body", body)])
 }
 
 /// The full system instruction for the **extraction** call.
@@ -252,36 +418,12 @@ pub fn user_prompt(body: &str, known: &[&str]) -> String {
 /// [`crate::extract`]). The rest live here and nowhere else, which is why this
 /// wording is load-bearing and why changing it bumps [`PROMPT_VERSION`].
 pub fn extraction_system_prompt() -> String {
-    format!(
-        "你是角色扮演系统的记忆提取模块。读到一段对话，把角色和用户之间的共同记忆锚点写成条目。
-
-## Context
-- This is an RP session. Memories are character knowledge — what they **experienced**.
-- Good memories are anchors: preferences, habits, beliefs, important events, emotional reactions.
-- Bad memories are static attributes (职业、种族、头衔), pure action, greetings, or user monologue alone.
-
-## Response Guidelines
-1. **Worth remembering?** Is it a durable fact the character **experienced**? If it's just a card setting or pure action → skip.
-2. **Objective statement.** One sentence per memory. No third-person narration. Emotion only when clearly present.
-3. **Placeholders.** Use {{{{char_00000002:名字}}}} / {{{{user_00000001:名字}}}} — 角色 ID 在前，名字在后。\
-   名字照抄对话里用的写法。每个 memory MUST include {{{{char_当前角色ID:当前角色名}}}}。
-4. **Causal + time.** Explicit causality. In-fiction time only (no real dates).
-5. **Dedup.** Merge same-topic items. Cap {cap} per turn. None worth remembering → {{{{}}}}.
-
-## Categories (pick up to 3, 0 is OK if unsure)
-{vocab}
-
-## Output Format — STRICT JSON ONLY
-Output ONE JSON object, no code block, no explanation:
-
-{{{{\"memories\":[{{{{\"body\":\"...\",\"categories\":[\"经历\"],\"cites\":[0,2]}}}}]}}}}
-
-- `memories` is an OBJECT ARRAY (not strings).
-- Each object MUST have: `body` (string, 15-60 chars), `categories` (array), `cites` (array of ints, at least one).
-- If empty: {{{{\"memories\":[]}}}}.
-",
-        vocab = vocabulary_block(),
-        cap = MAX_PROPOSALS,
+    crate::template::render(
+        &EXTRACTION_SYSTEM,
+        &[
+            ("vocab", vocabulary_block().as_str()),
+            ("cap", MAX_PROPOSALS.to_string().as_str()),
+        ],
     )
 }
 
@@ -311,18 +453,45 @@ Output ONE JSON object, no code block, no explanation:
 /// Restate the world's rules. They are already in the prompt, verbatim, from
 /// the lorebook. This output is the character's *reading* of them — which may
 /// be wrong, may be partial, and may disagree with another character's.
+const ROLE_WORLD_BUILTIN: &str = "你是故事中的一个角色。你会读到你的角色卡、你所处的世界规则，以及你最近亲历的事。
+
+请你代入这个角色，说出【你自己】对这个世界运转方式的理解：你认为什么是可信的、什么是不可能的、什么事会这样发展、什么事绝不会发生。
+
+【要求】
+- 用第一人称「我」，因为这是这个角色本人的想法
+- 直接说结论，不要复述世界规则原文
+- 200-400字
+- 如果你确实想不出任何看法，就回复空内容，不要编造";
+
+/// A rolling summary of turns that fell outside the sliding window.
+///
+/// Written from the character's perspective so the roleplay
+/// model can see the shape of the conversation it is walking into.
+/// v10: ask the writing model to sit as a character inside a world and say
+/// what that character has worked out about how it runs.
+///
+/// # Why this is a separate prompt rather than a variant of another
+///
+/// The other two ask *about* text: judge a sentence, read a conversation, or
+/// compress turns that left the window. This one asks a model to **hold a
+/// position** and speak it. Those are different acts, and a template that tried
+/// to be both would compromise the closed vocabulary the other two depend on
+/// (see the module docs) and produce a reading phrased as a memory.
+///
+/// # Why the character speaks rather than the narrator
+///
+/// The output is rendered into the roleplay model's prompt as the character's
+/// own account, and read back to the user in-character. A third-person summary
+/// written here would be attributed to a character who would never phrase it
+/// that way, and the point of a role-world is that it is *theirs*.
+///
+/// # What it must not do
+///
+/// Restate the world's rules. They are already in the prompt, verbatim, from
+/// the lorebook. This output is the character's *reading* of them — which may
+/// be wrong, may be partial, and may disagree with another character's.
 pub fn role_world_system_prompt() -> String {
-    "你是故事中的一个角色。你会读到你的角色卡、你所处的世界规则，以及你最近亲历的事。\n\
-     \n\
-     请你代入这个角色，说出【你自己】对这个世界运转方式的理解：你认为什么是可信的、\
-     什么是不可能的、什么事会这样发展、什么事绝不会发生。\n\
-     \n\
-     【要求】\n\
-     - 用第一人称「我」，因为这是这个角色本人的想法\n\
-     - 直接说结论，不要复述世界规则原文\n\
-     - 200-400字\n\
-     - 如果你确实想不出任何看法，就回复空内容，不要编造"
-        .to_owned()
+    ROLE_WORLD_BUILTIN.to_owned()
 }
 
 /// Compress turns that have fallen out of the sliding window.
@@ -333,8 +502,7 @@ pub fn role_world_system_prompt() -> String {
 /// fire: the lint checks the item, and an undocumented `pub fn` is a warning
 /// regardless of position — the new function simply made the existing gap
 /// visible by shifting what the lint reported first.
-pub fn summarize_system_prompt() -> String {
-    "你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
+const SUMMARIZE_BUILTIN: &str = "你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
      请用一段话（100-200字）总结这段对话的核心内容。
      
      【要求】
@@ -348,8 +516,18 @@ pub fn summarize_system_prompt() -> String {
      【输出格式】
      只输出一段纯文本，不要 JSON，不要代码块，不要解释：
      「我见到一个行旅客，他说自己走过七个大陆...」
-     "
-    .to_string()
+     ";
+
+/// Compress turns that have fallen out of the sliding window.
+///
+/// A doc comment of its own, added with the v10 role-world prompt. This
+/// function was previously the one directly after `role_world_system_prompt`
+/// and carried no doc comment, which is why `#![warn(missing_docs)]` did not
+/// fire: the lint checks the item, and an undocumented `pub fn` is a warning
+/// regardless of position — the new function simply made the existing gap
+/// visible by shifting what the lint reported first.
+pub fn summarize_system_prompt() -> String {
+    SUMMARIZE_BUILTIN.to_owned()
 }
 
 /// The per-pass user message for the **extraction** call.
@@ -369,48 +547,59 @@ pub fn extraction_user_prompt(
     marks: &[crate::writer::MarkedSpan],
     names: &CastNames,
 ) -> String {
-    let mut out = String::new();
-
-    out.push_str("【已记录记忆】（这个角色已经知道的事，不要重复记录）\n");
+    let mut known_block = String::new();
     if known.is_empty() {
-        out.push_str("(暂无)\n");
+        known_block.push_str("(暂无)\n");
     } else {
         for (i, body) in known.iter().enumerate() {
-            out.push_str(&format!("[{i}] {body}\n"));
+            known_block.push_str(&format!("[{i}] {body}\n"));
         }
     }
 
-    // feat/llm-tools Phase 7: the chat LLM's marks, as leads.
+    // feat/llm-tools Phase 7: the chat LLM's marks, as leads. The blank line
+    // that used to separate the marks from the ⛔ paragraph lives here, next to
+    // the text it separates, so the two cases (marks present / absent) render
+    // the same blank line the old `push_str` chain did.
+    let mut marks_block = String::new();
     if !marks.is_empty() {
-        out.push_str("\n【角色扮演时标记的重点】（扮演模型认为值得记，仍由你按判断标准评估）\n");
+        marks_block.push_str("\n【角色扮演时标记的重点】（扮演模型认为值得记，仍由你按判断标准评估）\n");
         for m in marks {
-            out.push_str(&format!("- {}（理由：{}）\n", m.text, m.reason));
+            marks_block.push_str(&format!("- {}（理由：{}）\n", m.text, m.reason));
         }
     }
+    // The ⛔ paragraph is always preceded by exactly one blank line, which is
+    // the newline added here — the same `\n⛔` the old `push_str` chain wrote.
+    let known_marks_block = format!("{known_block}{marks_block}\n");
 
-    out.push_str("\n⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：\n");
-    out.push_str("  - 如果是同一事件/人物的新发展 → 合并进同一条，不要另开新条\n");
-    out.push_str("  - 如果完全是新的事实 → 单独成条\n");
-    out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
-    out.push_str("\n【可用占位符】\n");
+    let mut cast_block = String::new();
     for id in cast {
-        out.push_str(&format!("- {}\n", placeholder(id, names)));
+        cast_block.push_str(&format!("- {}\n", placeholder(id, names)));
     }
-    out.push_str("\n【对话片段】\n");
+
+    let mut turns_block = String::new();
     for (i, turn) in turns.iter().enumerate() {
-        out.push_str(&format!(
+        turns_block.push_str(&format!(
             "[{}] {}：{}\n",
             i,
             placeholder(&turn.speaker, names),
             turn.body.trim()
         ));
     }
-    out
+
+    crate::template::render(
+        &EXTRACTION_USER,
+        &[
+            ("known_marks_block", known_marks_block.as_str()),
+            ("cast_block", cast_block.as_str()),
+            ("turns_block", turns_block.as_str()),
+        ],
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MarkedSpan;
     use dio_core::memory::SourceType;
     use dio_core::session::SessionId;
     use dio_core::transcript::TurnId;
@@ -816,5 +1005,101 @@ mod tests {
                 w
             );
         }
+    }
+
+    // -----------------------------------------------------------------
+    // 字节不变（byte-for-byte）：迁移前后，模型看到的每条提示
+    // 必须一字不差。期望值取自迁移前 5d32a7e 的真实渲染输出，
+    // 非手抄，见 crates/dio_llm/tests/fixtures/pre_migration_*.txt。
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn reference_others_named_bytes_unchanged() {
+        let p = reference_others_section(&character(), Some("苏晚"));
+        let before = include_str!("../tests/fixtures/pre_migration_reference_others_named.txt");
+        assert_eq!(p, before, "reference_others_section named changed");
+    }
+
+    #[test]
+    fn reference_others_unnamed_bytes_unchanged() {
+        let p = reference_others_section(&character(), None);
+        let before = include_str!("../tests/fixtures/pre_migration_reference_others_unnamed.txt");
+        assert_eq!(p, before, "reference_others_section unnamed changed");
+    }
+
+    #[test]
+    fn extraction_system_prompt_bytes_unchanged() {
+        let p = extraction_system_prompt();
+        let before = include_str!("../tests/fixtures/pre_migration_extraction_system_prompt.txt");
+        assert_eq!(p, before, "extraction_system_prompt changed");
+    }
+
+    #[test]
+    fn role_world_system_prompt_bytes_unchanged() {
+        let p = role_world_system_prompt();
+        let before = include_str!("../tests/fixtures/pre_migration_role_world_system_prompt.txt");
+        assert_eq!(p, before, "role_world_system_prompt changed");
+    }
+
+    #[test]
+    fn summarize_system_prompt_bytes_unchanged() {
+        let p = summarize_system_prompt();
+        let before = include_str!("../tests/fixtures/pre_migration_summarize_system_prompt.txt");
+        assert_eq!(p, before, "summarize_system_prompt changed");
+    }
+
+    #[test]
+    fn user_prompt_empty_known_bytes_unchanged() {
+        let p = user_prompt("{{user_00000001:旅人}}的猫掉毛严重。", &[]);
+        let before = include_str!("../tests/fixtures/pre_migration_user_prompt_empty_known.txt");
+        assert_eq!(p, before, "user_prompt (no known) changed");
+    }
+
+    #[test]
+    fn user_prompt_known_bytes_unchanged() {
+        let p = user_prompt(
+            "{{user_00000001:旅人}}的猫掉毛严重。",
+            &["旅人养了一只猫。", "猫叫豆沙。"],
+        );
+        let before = include_str!("../tests/fixtures/pre_migration_user_prompt_known.txt");
+        assert_eq!(p, before, "user_prompt (with known) changed");
+    }
+
+    #[test]
+    fn extraction_user_prompt_bare_bytes_unchanged() {
+        let a = turn(1, user(), "我最怕打雷");
+        let b = turn(2, character(), "知道了");
+        let turns = [&a, &b];
+        let cast = vec![character(), user()];
+        let p = extraction_user_prompt(&cast, &turns, &[], &[], &names());
+        let before = include_str!("../tests/fixtures/pre_migration_extraction_user_prompt_bare.txt");
+        assert_eq!(p, before, "extraction_user_prompt bare changed");
+    }
+
+    #[test]
+    fn extraction_user_prompt_full_bytes_unchanged() {
+        let a = turn(1, user(), "我最怕打雷");
+        let b = turn(2, character(), "知道了");
+        let turns = [&a, &b];
+        let cast = vec![character(), user()];
+        let marks = [
+            MarkedSpan {
+                text: "我最怕打雷".to_owned(),
+                reason: "长期恐惧".to_owned(),
+            },
+            MarkedSpan {
+                text: "知道了".to_owned(),
+                reason: "承诺".to_owned(),
+            },
+        ];
+        let p = extraction_user_prompt(
+            &cast,
+            &turns,
+            &["旅人养了一只猫。", "猫叫豆沙。"],
+            &marks,
+            &names(),
+        );
+        let before = include_str!("../tests/fixtures/pre_migration_extraction_user_prompt_full.txt");
+        assert_eq!(p, before, "extraction_user_prompt full changed");
     }
 }
