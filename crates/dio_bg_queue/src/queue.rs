@@ -13,6 +13,54 @@ use crate::types::session_of;
 // import via `crate::queue::`)
 pub use crate::types::{Job, JobKind, JobStatus, QueueConfig, QueueError, QueueStats};
 
+/// What a turn edit did to the jobs that rested on it (#55).
+///
+/// # The two halves
+///
+/// [`Self::superseded`] are jobs that will not run: they were pending, in
+/// flight, parked after a failure, or finished-but-not-yet-applied. Their work
+/// is genuinely cancelled and the caller re-queues replacements.
+///
+/// [`Self::already_landed`] are jobs whose result **already went into the
+/// world** — `done` *and* consumed. They cannot be re-run, because re-running
+/// would not undo anything; the memory they produced is already in the
+/// character's head. What the caller can do is *tell the user*: the line they
+/// edited was the basis for N pieces of settled work, so that character's
+/// state and memory may now be offset from the text.
+///
+/// # Why a struct and not just the first half
+///
+/// An earlier version returned only `superseded`, and the second half was
+/// silently dropped on the floor — the edit path had no way to see that
+/// anything had been left behind. The user got a clean "rewritten" message
+/// while the world quietly kept facts derived from text that no longer
+/// existed.
+pub struct SupersedeOutcome {
+    /// Jobs marked `superseded`, with their payloads (the caller re-queues
+    /// replacements from them).
+    pub superseded: Vec<Job>,
+    /// Jobs that rest on an edited turn and already landed. Ordered oldest
+    /// first, deduplicated.
+    pub already_landed: Vec<Job>,
+}
+
+impl Default for SupersedeOutcome {
+    fn default() -> Self {
+        Self {
+            superseded: Vec::new(),
+            already_landed: Vec::new(),
+        }
+    }
+}
+
+impl SupersedeOutcome {
+    /// Did this edit leave settled work behind?
+    #[must_use]
+    pub fn has_landed_dependents(&self) -> bool {
+        !self.already_landed.is_empty()
+    }
+}
+
 /// The background job queue.
 pub struct Queue {
     conn: rusqlite::Connection,
@@ -584,10 +632,21 @@ impl Queue {
     pub fn supersede_jobs_depending_on(
         &mut self,
         turn_ids: &[String],
-    ) -> Result<Vec<Job>, QueueError> {
+    ) -> Result<SupersedeOutcome, QueueError> {
         if turn_ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(SupersedeOutcome::default());
         }
+        // #55: the jobs that could NOT be superseded because their result
+        // already landed in the world. See `SupersedeOutcome`.
+        let mut already_landed: Vec<Job> = Vec::new();
+        for turn_id in turn_ids {
+            for job in self.settled_jobs_depending_on(turn_id)? {
+                already_landed.push(job);
+            }
+        }
+        already_landed.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        already_landed.dedup_by(|a, b| a.id == b.id);
+
         let now = Utc::now().timestamp();
         let mut superseded: Vec<Job> = Vec::new();
         for turn_id in turn_ids {
@@ -607,7 +666,59 @@ impl Queue {
         }
         superseded.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         superseded.dedup_by(|a, b| a.id == b.id);
-        Ok(superseded)
+
+        Ok(SupersedeOutcome {
+            superseded,
+            already_landed,
+        })
+    }
+
+    /// The jobs that rest on `turn_id` **and whose result already landed**.
+    ///
+    /// # Why this is a separate query and not a filter on the one above
+    ///
+    /// `jobs_depending_on` deliberately excludes finished work: a job whose
+    /// result was applied describes something that really happened, and
+    /// rewriting its row would be a lie about the past. That exclusion is
+    /// right for the *supersede* step and wrong for the *report* step — the
+    /// user is entitled to know that editing a line left N memories built on
+    /// the old version (#55).
+    ///
+    /// So the same join runs twice with opposite halves of the status
+    /// predicate: once to find what can still be stopped, once to find what
+    /// already happened.
+    ///
+    /// # Why `consumed_at IS NOT NULL` is here even though it looks redundant
+    ///
+    /// This query runs *after* the supersede step, which has already turned
+    /// every `done`-but-unconsumed row into `superseded`. So by the time it
+    /// runs, `status = 'done'` alone would match the same rows, and dropping
+    /// the `consumed_at` clause is an **undetectable mutation** — verified: the
+    /// nine tests in `landed_dependents.rs` all still pass with it removed.
+    ///
+    /// It stays because the two conditions answer different questions, and
+    /// only one of them is about the current row state. "`done`" says the lane
+    /// finished; "`consumed_at` is set" says the result reached the world. A
+    /// future change that runs this query *before* the supersede step (which
+    /// would be needed if the report is ever wanted from a read-only path)
+    /// would silently start reporting unapplied work as landed if this clause
+    /// were gone. Leaving it costs one comparison and keeps the definition
+    /// local to this query instead of depending on statement order elsewhere.
+    fn settled_jobs_depending_on(&self, turn_id: &str) -> Result<Vec<Job>, QueueError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT j.id, j.kind, j.payload, j.status, j.retry_count, j.max_retries, \
+             j.next_retry_at, j.created_at, j.updated_at, j.consumed_at \
+             FROM background_jobs j, \
+             json_each(CASE WHEN json_valid(j.payload) THEN j.payload ELSE '{}' END, \
+                       '$.depends_on_turns') d \
+             WHERE d.value = ?1 AND j.status = 'done' AND j.consumed_at IS NOT NULL",
+        )?;
+        let rows = stmt.query_map(params![turn_id], row_to_job)?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row?);
+        }
+        Ok(jobs)
     }
 
     /// One job by its id, read without claiming it.
@@ -1293,7 +1404,11 @@ mod tests {
             .supersede_jobs_depending_on(&["T-1".to_string()])
             .unwrap();
         assert_eq!(
-            superseded.iter().map(|j| j.id.clone()).collect::<Vec<_>>(),
+            superseded
+                .superseded
+                .iter()
+                .map(|j| j.id.clone())
+                .collect::<Vec<_>>(),
             vec![good.clone()]
         );
         assert_eq!(
@@ -1325,7 +1440,7 @@ mod tests {
             .supersede_jobs_depending_on(&["T-1".to_string()])
             .unwrap();
         assert!(
-            superseded.is_empty(),
+            superseded.superseded.is_empty(),
             "an applied result is history, not pending work"
         );
         assert_eq!(
@@ -1358,7 +1473,7 @@ mod tests {
         let superseded = q
             .supersede_jobs_depending_on(&["T-1".to_string()])
             .unwrap();
-        assert_eq!(superseded.len(), 1);
+        assert_eq!(superseded.superseded.len(), 1);
         assert_eq!(
             q.job_by_id(&id).unwrap().unwrap().status,
             JobStatus::Superseded

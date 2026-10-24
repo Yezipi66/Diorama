@@ -6148,6 +6148,28 @@ fn report_invalidation<W: Write>(
     out: &mut W,
     outcome: &InvalidationOutcome,
 ) -> Result<(), AppError> {
+    // #55: settled work first, because it is the part the user cannot undo.
+    //
+    // Order is deliberate. The superseded line says "N tasks were cancelled
+    // and re-queued" — good news. If that printed first, a reader would take
+    // it as the whole answer and stop; the notice that some memories already
+    // landed would read as an afterthought. Printing the irreversible half
+    // first means the reader cannot miss it.
+    if outcome.has_landed_dependents() {
+        writeln!(
+            out,
+            "⚠ 这一轮改动之前，有 {} 条后台工作已经写进了世界（{}）。",
+            outcome.already_landed.len(),
+            landed_kinds_summary(&outcome.already_landed_kinds)
+        )
+        .map_err(io_failed)?;
+        writeln!(
+            out,
+            "  它们是按**改动前**的台词算出来的，无法撤销；相关角色的状态或记忆可能和现在的台词有出入，留意后续表现。"
+        )
+        .map_err(io_failed)?;
+    }
+
     if outcome.superseded.is_empty() {
         return Ok(());
     }
@@ -6158,6 +6180,33 @@ fn report_invalidation<W: Write>(
     )
     .map_err(io_failed)?;
     Ok(())
+}
+
+/// Name the landed work in the user's words, not in `snake_case` kinds.
+///
+/// The kinds come from the queue (`state_llm`, `write_llm`,
+/// `state_long_term`, …). A user reading a warning about their world should
+/// not have to know what a lane is, so each kind becomes a short Chinese
+/// phrase; an unknown kind falls back to the raw name rather than being
+/// hidden — better an odd word than a silent omission.
+fn landed_kinds_summary(kinds: &[String]) -> String {
+    use std::collections::BTreeMap;
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for kind in kinds {
+        let label = match kind.as_str() {
+            "state_llm" => "角色状态结算",
+            "state_long_term" => "长期性格评估",
+            "write_llm" => "记忆提取",
+            "role_world" => "角色对世界的认知",
+            other => other,
+        };
+        *counts.entry(label).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(label, n)| format!("{label} {n} 条"))
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 /// Tell the user that the conversation was rewritten but some queued work
@@ -6226,6 +6275,19 @@ pub struct InvalidationOutcome {
     pub superseded: Vec<String>,
     /// The jobs that were re-queued against the new version.
     pub requeued: Vec<String>,
+    /// Jobs that rest on the edited turn and **already went into the world**
+    /// (#55). Their ids, so the caller can report how many and which.
+    ///
+    /// These were not cancelled even though they depended on a turn that just
+    /// changed, and that is deliberate: a result that was applied describes
+    /// something that really happened, and un-applying it would be a lie about
+    /// the past. What the user gets instead is a notice that the character's
+    /// state or memory may now be offset from the edited text.
+    pub already_landed: Vec<String>,
+    /// The kinds of those landed jobs (`state_llm`, `write_llm`, …), kept
+    /// alongside the ids so the notice can name what was affected rather than
+    /// saying "something".
+    pub already_landed_kinds: Vec<String>,
 }
 
 impl InvalidationOutcome {
@@ -6249,7 +6311,18 @@ impl InvalidationOutcome {
         Self {
             superseded: Vec::new(),
             requeued,
+            // Nothing was read about landed work before the failure, and a
+            // guess would tell the user "nothing was left behind" when
+            // something may have been. Empty means "not established".
+            already_landed: Vec::new(),
+            already_landed_kinds: Vec::new(),
         }
+    }
+
+    /// Did this edit leave settled work behind? (#55)
+    #[must_use]
+    pub fn has_landed_dependents(&self) -> bool {
+        !self.already_landed.is_empty()
     }
 }
 
@@ -6339,14 +6412,31 @@ pub fn invalidate_jobs_depending_on(
         why: format!("cannot open the job queue to invalidate: {e}"),
     })?;
 
-    let superseded =
+    let landed_outcome =
         queue
             .supersede_jobs_depending_on(turn_ids)
             .map_err(|e| QueueFailure::NotInvalidated {
                 count: StrandedJobs::Unknown,
                 why: format!("cannot supersede the jobs that read this turn: {e}"),
             })?;
+    let superseded = landed_outcome.superseded;
     outcome.superseded = superseded.iter().map(|job| job.id.clone()).collect();
+    // #55: the jobs that rest on this turn and already went into the world.
+    //
+    // These cannot be re-run and are not an error — they are a fact the user
+    // is entitled to know: editing this line left N pieces of settled work
+    // built on the old version, so that character's state or memory may be
+    // offset from the text from here on.
+    outcome.already_landed = landed_outcome
+        .already_landed
+        .iter()
+        .map(|job| job.id.clone())
+        .collect();
+    outcome.already_landed_kinds = landed_outcome
+        .already_landed
+        .iter()
+        .map(|job| job.kind.to_string())
+        .collect();
 
     // One replacement per superseded job.
     //
@@ -7334,6 +7424,120 @@ pub fn referable_cast_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #55: the notice about settled work.
+    ///
+    /// The owner's requirement has two halves and only one of them is an
+    /// action. This is the half that is a *sentence*: when an edited line
+    /// already produced applied work, the user must be told that the
+    /// character's state or memory may now be offset from the text.
+    ///
+    /// # Why the wording is asserted, not just the fact that something printed
+    ///
+    /// A message that says "something happened" is indistinguishable from no
+    /// message when the user is skimming. The three things that make it
+    /// actionable are: how many, what kind, and that it cannot be undone. All
+    /// three are asserted below.
+    #[test]
+    fn settled_work_is_reported_as_permanent() {
+        let outcome = InvalidationOutcome {
+            superseded: vec!["job_a".to_string()],
+            requeued: vec!["job_a".to_string()],
+            already_landed: vec!["job_landed".to_string()],
+            already_landed_kinds: vec!["state_llm".to_string()],
+        };
+        let mut out = Vec::new();
+        report_invalidation(&mut out, &outcome).expect("write");
+        let text = String::from_utf8(out).expect("utf8");
+
+        assert!(
+            text.contains("1 条后台工作已经写进了世界"),
+            "the count must be there, got: {text}"
+        );
+        assert!(
+            text.contains("角色状态结算"),
+            "the kind must be named in the user's words, not as a lane id: {text}"
+        );
+        assert!(
+            text.contains("无法撤销"),
+            "the user must be told this is not undoable: {text}"
+        );
+        assert!(
+            text.contains("改动前"),
+            "the point is that it was computed from the OLD text: {text}"
+        );
+    }
+
+    /// The notice comes **before** the good news.
+    ///
+    /// The superseded line ("N tasks cancelled and re-queued") reads like a
+    /// complete answer. If it printed first, a reader would stop there and
+    /// never see that some work is permanent. Ordering is the whole
+    /// safety property here, so it is asserted rather than left to comments.
+    #[test]
+    fn the_permanent_half_is_printed_before_the_recoverable_half() {
+        let outcome = InvalidationOutcome {
+            superseded: vec!["job_a".to_string()],
+            requeued: vec!["job_a".to_string()],
+            already_landed: vec!["job_landed".to_string()],
+            already_landed_kinds: vec!["write_llm".to_string()],
+        };
+        let mut out = Vec::new();
+        report_invalidation(&mut out, &outcome).expect("write");
+        let text = String::from_utf8(out).expect("utf8");
+
+        let permanent = text.find("无法撤销").expect("permanent notice present");
+        let recoverable = text.find("已作废").expect("recoverable notice present");
+        assert!(
+            permanent < recoverable,
+            "the irreversible half must come first, got: {text}"
+        );
+    }
+
+    /// Nothing landed → no notice, and the ordinary line still prints.
+    ///
+    /// A warning that fires when nothing is wrong teaches people to ignore
+    /// warnings.
+    #[test]
+    fn no_landed_work_means_no_notice() {
+        let outcome = InvalidationOutcome {
+            superseded: vec!["job_a".to_string()],
+            requeued: vec!["job_a".to_string()],
+            already_landed: Vec::new(),
+            already_landed_kinds: Vec::new(),
+        };
+        let mut out = Vec::new();
+        report_invalidation(&mut out, &outcome).expect("write");
+        let text = String::from_utf8(out).expect("utf8");
+
+        assert!(!text.contains("写进了世界"), "no false alarm: {text}");
+        assert!(text.contains("已作废"), "the normal line still prints");
+    }
+
+    /// Each kind gets its own Chinese phrase, and the counts are per kind.
+    #[test]
+    fn landed_kinds_are_summarised_by_kind_and_count() {
+        let summary = landed_kinds_summary(&[
+            "state_llm".to_string(),
+            "write_llm".to_string(),
+            "state_llm".to_string(),
+        ]);
+        assert!(summary.contains("角色状态结算 2 条"), "got: {summary}");
+        assert!(summary.contains("记忆提取 1 条"), "got: {summary}");
+    }
+
+    /// An unknown kind is shown as itself rather than dropped.
+    ///
+    /// A future lane must not become invisible in a warning about data that
+    /// cannot be undone — an odd word is better than a silent omission.
+    #[test]
+    fn an_unknown_kind_is_shown_not_swallowed() {
+        let summary = landed_kinds_summary(&["some_future_lane".to_string()]);
+        assert!(
+            summary.contains("some_future_lane"),
+            "unknown kinds must surface, got: {summary}"
+        );
+    }
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

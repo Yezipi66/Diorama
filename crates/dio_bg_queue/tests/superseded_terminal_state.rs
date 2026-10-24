@@ -232,8 +232,8 @@ fn only_the_jobs_that_depend_on_the_edited_turn_are_superseded() {
         .submit(JobKind::StateLlm, depending_on(&["T-9"]), None)
         .unwrap();
 
-    let superseded = q.supersede_jobs_depending_on(&["T-2".to_string()]).unwrap();
-    assert_eq!(ids_of(&superseded), vec![dependent.clone()]);
+    let outcome = q.supersede_jobs_depending_on(&["T-2".to_string()]).unwrap();
+    assert_eq!(ids_of(&outcome.superseded), vec![dependent.clone()]);
     assert_eq!(status_of(&q, &dependent), JobStatus::Superseded);
     assert_eq!(
         status_of(&q, &other),
@@ -257,8 +257,8 @@ fn a_turn_id_is_matched_exactly_and_not_as_a_prefix() {
         .submit(JobKind::StateLlm, depending_on(&["T-30"]), None)
         .unwrap();
 
-    let superseded = q.supersede_jobs_depending_on(&["T-3".to_string()]).unwrap();
-    assert_eq!(ids_of(&superseded), vec![three.clone()]);
+    let outcome = q.supersede_jobs_depending_on(&["T-3".to_string()]).unwrap();
+    assert_eq!(ids_of(&outcome.superseded), vec![three.clone()]);
     assert_eq!(status_of(&q, &thirty), JobStatus::Pending);
 }
 
@@ -277,8 +277,8 @@ fn a_job_with_no_declared_dependency_is_never_superseded() {
         )
         .unwrap();
 
-    let superseded = q.supersede_jobs_depending_on(&["T-1".to_string()]).unwrap();
-    assert!(superseded.is_empty());
+    let outcome = q.supersede_jobs_depending_on(&["T-1".to_string()]).unwrap();
+    assert!(outcome.superseded.is_empty());
     assert_eq!(status_of(&q, &live), JobStatus::Pending);
 }
 
@@ -290,7 +290,7 @@ fn superseding_by_an_empty_list_does_nothing() {
         .submit(JobKind::StateLlm, depending_on(&["T-1"]), None)
         .unwrap();
 
-    assert!(q.supersede_jobs_depending_on(&[]).unwrap().is_empty());
+    assert!(q.supersede_jobs_depending_on(&[]).unwrap().superseded.is_empty());
     assert_eq!(status_of(&q, &id), JobStatus::Pending);
 }
 
