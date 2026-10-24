@@ -612,6 +612,31 @@ mod tests {
         CharacterId::new("char_00000002")
     }
 
+    /// Every prompt this crate exposes for rewriting is listed, and nothing is
+    /// listed twice. A prompt that silently dropped out of the list would stop
+    /// being rewritable and the settings page would just show one row fewer.
+    #[test]
+    fn templates_lists_every_rewritable_prompt() {
+        let ids: Vec<&str> = TEMPLATES.iter().map(|s| s.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "write_judge",
+                "user_prompt",
+                "extraction_system",
+                "role_world_system",
+                "summarize_system",
+                "extraction_user",
+                "reference_others",
+            ],
+            "TEMPLATES contents changed — is a prompt missing, or did one stop being a template?"
+        );
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "duplicate id in TEMPLATES");
+    }
+
     /// The judging prompt moved from a `format!` string into a template the
     /// owner can rewrite. The model must see the same bytes it saw before, or
     /// [`PROMPT_VERSION`] would have to move. The old expression is kept here
