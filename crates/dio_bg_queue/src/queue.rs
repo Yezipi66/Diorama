@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use crate::recovery::calculate_backoff;
+use crate::types::session_of;
 
 // Re-export types for backward compatibility (worker.rs + external crates
 // import via `crate::queue::`)
@@ -98,7 +99,27 @@ impl Queue {
         //  Each statement is therefore executed alone and its "duplicate
         //  column" error swallowed — the expected outcome on every open after
         //  the first.
-        for column in ["last_error TEXT", "consumed_at INTEGER"] {
+        for column in [
+            "last_error TEXT",
+            "consumed_at INTEGER",
+            // The world this job belongs to, copied out of the payload at
+            // submit time.
+            //
+            // Since #53 this column is **a record, not a rule**. Each world
+            // has its own queue file, so which world a row belongs to is
+            // already answered by which file it is in — nothing filters on
+            // this column any more. It is kept because it is free (copied
+            // from the payload at submit, never read back) and because a
+            // human looking at a queue file can then see at a glance that it
+            // holds one world's work rather than having to trust the path.
+            //
+            // Empty for a job submitted before this column existed, and for
+            // a payload that never carried a session. Nothing depends on the
+            // distinction; it used to mean "unrecorded, so never paused",
+            // which was a rule the pause table needed and the file layout
+            // does not.
+            "session TEXT NOT NULL DEFAULT ''",
+        ] {
             let altered = self
                 .conn
                 .execute(&format!("ALTER TABLE background_jobs ADD COLUMN {column}"), []);
@@ -130,11 +151,12 @@ impl Queue {
         let now = Utc::now().timestamp();
         let kind_str = kind.to_string();
         let status_str = JobStatus::Pending.to_string();
+        let session = session_of(&payload);
 
         self.conn.execute(
             "INSERT INTO background_jobs
-             (id, kind, payload, status, retry_count, max_retries, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?6)",
+             (id, kind, payload, status, retry_count, max_retries, created_at, updated_at, session)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?6, ?7)",
             params![
                 &id,
                 &kind_str,
@@ -142,12 +164,23 @@ impl Queue {
                 &status_str,
                 max_retries,
                 now,
+                &session,
             ],
         )?;
 
         // Kick: pull the oldest in-backoff pending job of this kind to
         // "ready now" (next_retry_at = NULL). Failed/parked jobs are NOT
         // kicked — they wait for the startup replay.
+        //
+        // # This kick can only reach this world's jobs
+        //
+        // The kick's purpose is "my own work is waiting behind a stuck head,
+        // pull that head forward". It needs no scope condition of its own any
+        // more: since #53 the file this `Queue` was opened on holds one
+        // world's rows, so the oldest in-backoff job of this kind *is* this
+        // world's. An earlier revision passed `AND (session = '' OR session =
+        // ?)` here, which was the same guarantee expressed by hand — and a
+        // guarantee expressed by hand is one a future edit can drop.
         self.conn.execute(
             "UPDATE background_jobs SET next_retry_at = NULL, updated_at = ?1
              WHERE id = (
@@ -183,6 +216,14 @@ impl Queue {
     ///
     /// A parked (`failed`) head does NOT block the lane — it is out of the
     /// pending set entirely, waiting for the startup replay.
+    ///
+    /// # This one only ever sees one world's work
+    ///
+    /// Since #53 each world has its own queue file
+    /// (`dio_app::store::resolve_bg_queue_path_for`), so a `Queue` opened by a
+    /// process working on world A holds world A's jobs and nothing else. The
+    /// isolation is in the file, not in a filter here — which is why there is
+    /// no pause check to forget. See [`crate::pause`].
     pub fn fetch_next_of(
         &mut self,
         kind: JobKind,
@@ -204,6 +245,9 @@ impl Queue {
     /// tell the user the round is deferred instead of sitting silent, and to
     /// keep the story moving: the job is already durable, and the strict lane
     /// will still apply it in order once the head clears.
+    ///
+    /// Unscoped: it answers for the whole file this `Queue` was opened on —
+    /// which, since #53, is one world's file. See [`crate::pause`].
     pub fn lane_head_in_backoff(&self, kind: JobKind) -> Result<bool, QueueError> {
         crate::recovery::head_in_backoff(&self.conn, kind)
     }
@@ -213,6 +257,12 @@ impl Queue {
 
         // Head-of-line guard: if the oldest job of this lane is pending but
         // NOT ready (in backoff), the lane waits for it — return None.
+        //
+        // One world's file, so the oldest job of this lane is this world's.
+        // Before #53 the file was shared and this guard had to be told which
+        // worlds the caller could work on, or another world's backoff would
+        // freeze this one's lane; that question is now answered by which
+        // file was opened.
         if let Some((kind, true)) = lane.as_ref().filter(|(_, strict)| *strict)
             && self.lane_head_in_backoff(kind.clone())?
         {
@@ -223,16 +273,16 @@ impl Queue {
 
         // Find the oldest pending job that's ready for retry
         let mut sql = String::from(
-            "SELECT id, kind, payload, status, retry_count, max_retries,
-                    next_retry_at, created_at, updated_at, consumed_at
-             FROM background_jobs
-             WHERE status = 'pending'
-               AND (next_retry_at IS NULL OR next_retry_at <= ?1)",
+            "SELECT j.id, j.kind, j.payload, j.status, j.retry_count, j.max_retries,
+                    j.next_retry_at, j.created_at, j.updated_at, j.consumed_at
+             FROM background_jobs j
+             WHERE j.status = 'pending'
+               AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?1)",
         );
         if let Some(ref k) = kind_filter {
-            sql.push_str(&format!(" AND kind = '{k}'"));
+            sql.push_str(&format!(" AND j.kind = '{k}'"));
         }
-        sql.push_str(" ORDER BY created_at ASC LIMIT 1");
+        sql.push_str(" ORDER BY j.created_at ASC LIMIT 1");
 
         let job: Option<Job> = self
             .conn

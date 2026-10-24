@@ -711,8 +711,21 @@ fn a_failed_settlement_stays_on_the_queue_for_replay() {
     )
     .unwrap_or_else(|e| panic!("a rate limit ended the conversation: {e}"));
 
-    // The jobs database sits beside the memory store, named after it.
-    let jobs = f.db.with_extension("jobs.db");
+    // Since #53 the queue is one file per world, in a directory beside the
+    // memory store: `<store>.jobs/<session>.db`. Before that it was one shared
+    // `memory.jobs.db`, and this test looked for that name — which after the
+    // redesign simply does not exist, so the assertion failed for a reason
+    // that had nothing to do with the behaviour it guards.
+    let jobs = f
+        .db
+        .parent()
+        .expect("store has a parent")
+        .join("memory.jobs")
+        .join(format!(
+            "{}.db",
+            // The session this test drives, from the `--session` it passes.
+            "e2e_state_trouble_kept"
+        ));
     assert!(
         jobs.exists(),
         "no jobs database at {} — the settlement was never queued",

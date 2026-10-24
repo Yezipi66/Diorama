@@ -59,6 +59,19 @@ use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
 use dio_core::memory::SourceType;
 use dio_core::transcript::{NewTurn, TranscriptStore};
 
+/// The queue file this world's own process would open (#53).
+///
+/// One file per world under `<store stem>.jobs/`. Before #53 it was one shared
+/// `<store stem>.jobs.db`, and these tests built that name directly — which
+/// after the redesign pointed at a file the runtime never touches, so the
+/// supersede assertions failed for a reason unrelated to what they guard.
+fn jobs_path(f: &Fixture) -> std::path::PathBuf {
+    f.db.parent()
+        .expect("store has a parent")
+        .join("memory.jobs")
+        .join("story_00000001.db")
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     cards: PathBuf,
@@ -906,7 +919,7 @@ fn a_retry_says_the_conversation_was_rewritten_when_the_queue_cannot_be_told() {
 
     //  The queue path the redo will look for: the store's path with its
     //  extension swapped, beside the store.
-    let queue_path = f.db.with_extension("jobs.db");
+    let queue_path = jobs_path(&f);
     std::fs::create_dir_all(&queue_path).expect("the queue path is a directory");
 
     let out = play(&f, "/retry\n/quit\n");
@@ -947,7 +960,7 @@ fn a_retry_supersedes_the_queued_work_that_rested_on_the_round() {
     play(&f, "你怎么样了？\n/quit\n");
 
     // The queue the runtime uses: beside the store, named after it.
-    let queue_path = f.db.with_extension("jobs.db");
+    let queue_path = jobs_path(&f);
     let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
         db_path: queue_path.clone(),
         ..Default::default()
@@ -1000,7 +1013,7 @@ fn a_retry_never_puts_the_retracted_marker_into_a_dependency_list() {
     let f = fixture();
     play(&f, "你怎么样了？\n/quit\n");
 
-    let queue_path = f.db.with_extension("jobs.db");
+    let queue_path = jobs_path(&f);
     let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
         db_path: queue_path.clone(),
         ..Default::default()

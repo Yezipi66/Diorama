@@ -120,6 +120,29 @@ impl std::str::FromStr for JobStatus {
 /// depend on any frozen version of a turn.
 pub const TURN_DEPENDENCY_FIELD: &str = "depends_on_turns";
 
+/// The payload field that names the world a job belongs to.
+///
+/// Every handler already reads it to find the session whose data it is about
+/// (`bg_jobs.rs` handlers, `from_payload`). Naming it here means the queue's
+/// own session column and the handler's lookup cannot drift apart into two
+/// spellings of the same idea.
+pub const SESSION_FIELD: &str = "session_id";
+
+/// The world this payload belongs to, or `""` if it does not say.
+///
+/// Empty is not "no world": it is "unrecorded". A job written before the
+/// session column existed, or a payload that never carried a session, reads
+/// back as empty — and an unrecorded job is never paused, because there is
+/// nothing to say it belongs to.
+#[must_use]
+pub fn session_of(payload: &Value) -> String {
+    payload
+        .get(SESSION_FIELD)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
 /// The turn ids a job's payload depends on.
 ///
 /// Empty for a payload that records no dependency — a job written before the

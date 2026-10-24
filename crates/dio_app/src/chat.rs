@@ -2018,7 +2018,13 @@ where
     // below and cannot be read twice.
     let mut role_world_speakers: Vec<CharacterId> = Vec::new();
     if writer.is_some() || state_llm.is_some() {
-        let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
+        //  One queue file per session (#53): this process works on
+        //  `resolved.session`, so it opens that world's file. Other worlds'
+        //  jobs are not filtered out of the results, they are not in this
+        //  file at all.
+        let queue_path =
+            store::resolve_bg_queue_path_for(args.store.as_deref(), resolved.session.as_str())
+                .ok();
         if let Some(path) = queue_path {
             //  The backoff is overridable so a test can exercise the retry
             // path without waiting out the real five minutes. `None` everywhere
@@ -6291,11 +6297,14 @@ pub fn invalidate_jobs_depending_on(
     // The queue lives beside the memory store, named after it. Resolved the
     // same way the chat loop resolves it, so the edit path and the runtime
     // are looking at the same file.
-    let queue_path = store::resolve_bg_queue_path(Some(&repo.database_path().to_string_lossy()))
-        .map_err(|e| QueueFailure::NotInvalidated {
-            count: StrandedJobs::Unknown,
-            why: format!("cannot locate the job queue: {e}"),
-        })?;
+    let queue_path = store::resolve_bg_queue_path_for(
+        Some(&repo.database_path().to_string_lossy()),
+        session.as_str(),
+    )
+    .map_err(|e| QueueFailure::NotInvalidated {
+        count: StrandedJobs::Unknown,
+        why: format!("cannot locate the job queue: {e}"),
+    })?;
     if !queue_path.exists() {
         // No queue file means no queued work to invalidate. Not an error:
         // a session that never queued anything has nothing to supersede.

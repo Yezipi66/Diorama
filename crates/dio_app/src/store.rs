@@ -70,32 +70,73 @@ pub fn open(path: &Path) -> Result<SqliteCharacterMemoryRepository, AppError> {
     })
 }
 
-/// Resolve the background job queue database path: `--store`'s directory + `background_jobs.db`.
+/// Resolve the background job queue database path for **one session**:
+/// `--store`'s directory + `<stem>.jobs/<session>.db`.
 ///
 /// This is a completely separate file from the memory database to avoid mixing
 /// transient job state with memory data.
-pub fn resolve_bg_queue_path(explicit: Option<&str>) -> Result<PathBuf, AppError> {
-    if let Some(p) = explicit {
-        if p.trim().is_empty() {
-            return Err(AppError::Usage("--store must not be blank".to_owned()));
+///
+/// # One file per session (#53)
+///
+/// The queue file used to be a single `memory.jobs.db` shared by every world.
+/// That made "switching away pauses this world's work" a filtering problem:
+/// every world's jobs sat in one file, so any process that opened it could
+/// fetch any world's work, and the code had to remember, on every read, which
+/// worlds were switched away. A filter that has to be re-applied everywhere is
+/// a filter that will be missed somewhere.
+///
+/// One file per session makes the isolation structural instead: a process
+/// opens the file of the world it is working on, and the other worlds' work is
+/// not merely filtered out of its results, it is absent. Switching away is
+/// then simply nobody having that world's file open — the pending rows sit
+/// there, in their own database, and the next process for that world picks
+/// them up. No pause flag to persist, because nothing needs to be told.
+///
+/// It also makes "delete a world" cheap: the world's jobs *are* the world's
+/// file, so removing the file removes exactly its own jobs and no other
+/// world's (#54).
+///
+/// A subdirectory rather than a filename suffix (`memory.jobs.<session>.db`)
+/// because a store directory holding one file per world should look like a
+/// directory of worlds, not like a flat list of jobs.
+///
+/// `session` is expected to be already sanitised by the caller (see
+/// [`dio_bg_queue::session_of`]); it is used verbatim as a filename here.
+pub fn resolve_bg_queue_path_for(
+    explicit: Option<&str>,
+    session: &str,
+) -> Result<PathBuf, AppError> {
+    let stem = store_stem(explicit)?;
+    let parent = store_parent(explicit)?;
+    Ok(parent.join(format!("{stem}.jobs")).join(format!("{session}.db")))
+}
+
+/// The stem of the store file `--store` names, or the default store's.
+fn store_stem(explicit: Option<&str>) -> Result<String, AppError> {
+    let store = match explicit {
+        Some(p) => {
+            if p.trim().is_empty() {
+                return Err(AppError::Usage("--store must not be blank".to_owned()));
+            }
+            PathBuf::from(p)
         }
-        let store_path = PathBuf::from(p);
-        let parent = store_path.parent().unwrap_or(Path::new(""));
-        let stem = store_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| AppError::Usage("--store must name a database file".to_owned()))?;
-        return Ok(parent.join(format!("{stem}.jobs.db")));
-    }
-    let store = resolve(None)?;
-    let parent = store.parent().unwrap_or(Path::new(""));
-    let stem = store
+        None => resolve(None)?,
+    };
+    store
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| AppError::Usage("store must name a database file".to_owned()))?;
-    Ok(parent.join(format!("{stem}.jobs.db")))
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Usage("store must name a database file".to_owned()))
+}
+
+/// The directory the queue subdirectory goes in.
+fn store_parent(explicit: Option<&str>) -> Result<PathBuf, AppError> {
+    let store = match explicit {
+        Some(p) => PathBuf::from(p),
+        None => resolve(None)?,
+    };
+    Ok(store.parent().unwrap_or(Path::new("")).to_path_buf())
 }
 
 /// 开局读不到本世界的角色名册时，给用户的那条错误。
@@ -266,13 +307,38 @@ mod tests {
 
     #[test]
     fn bg_queue_path_same_dir_as_store() {
-        let p = resolve_bg_queue_path(Some("/tmp/x.db")).expect("ok");
-        assert_eq!(p, PathBuf::from("/tmp/x.jobs.db"));
+        let p = resolve_bg_queue_path_for(Some("/tmp/x.db"), "session_00000001").expect("ok");
+        assert_eq!(
+            p,
+            PathBuf::from("/tmp/x.jobs/session_00000001.db"),
+            "one queue file per session (#53): the session names the file, so \
+             a process that opens it gets exactly one world's work"
+        );
     }
 
     #[test]
     fn bg_queue_path_default() {
-        let p = resolve_bg_queue_path(None).expect("ok");
-        assert!(p.ends_with("memory.jobs.db"), "got {:?}", p);
+        let p = resolve_bg_queue_path_for(None, "session_00000001").expect("ok");
+        assert!(
+            p.ends_with("memory.jobs/session_00000001.db"),
+            "got {:?}",
+            p
+        );
+    }
+
+    #[test]
+    fn two_sessions_never_share_a_queue_file() {
+        let a = resolve_bg_queue_path_for(Some("/tmp/x.db"), "session_A").expect("ok");
+        let b = resolve_bg_queue_path_for(Some("/tmp/x.db"), "session_B").expect("ok");
+        assert_ne!(
+            a, b,
+            "the whole point of the per-session file is that two worlds \
+             cannot reach each other's jobs by opening one database"
+        );
+        assert_eq!(
+            a.parent(),
+            b.parent(),
+            "they are neighbours in the store's jobs directory, not scattered"
+        );
     }
 }
