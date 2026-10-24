@@ -1417,6 +1417,10 @@ fn handle_state(
         })
         .collect();
 
+    //  #53 activity stamp — the State lane. Stamped once before the branch:
+    //  both arms make exactly one model call, so this is one firing of the
+    //  lane whichever arm runs.
+    crate::world_activity::record_llm_activity();
     let evaluated = match &proposal {
         Some(p) => state_llm.evaluate_state_with_proposal_and_history(
             &observer,
@@ -1526,6 +1530,9 @@ fn handle_long_term(
         }
     };
 
+    //  #53 activity stamp — the long-term State lane, the fourth of the four
+    //  the owner's idle rule counts.
+    crate::world_activity::record_llm_activity();
     match state_llm.evaluate_long_term(&context) {
         Ok(verdict) => {
             let evaluation = crate::long_term::validate(&context, &verdict);

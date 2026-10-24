@@ -108,6 +108,7 @@ pub mod store;
 pub mod tool_call;
 pub mod unanswered;
 pub mod voice;
+pub mod world_activity;
 
 pub use cards::{create_card_full, CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
 pub use chat::{

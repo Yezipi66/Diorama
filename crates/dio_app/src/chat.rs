@@ -3161,6 +3161,12 @@ where
                     //  真实的导演实现在解析响应时已经拿候选校验过
                     //  （`InvalidResponse`），这一层让别的实现 —— 测试替身、将来
                     //  换的模型 —— 也绕不过这条规则。
+                    //  #53 activity stamp: the owner's idle rule counts ANY of
+                    //  the four lanes firing, and the director's decision is
+                    //  one of them. Stamped before the call rather than after
+                    //  so a slow or failing request still counts as "the user
+                    //  was active just now" — a timeout is not quiet.
+                    crate::world_activity::record_llm_activity();
                     let decision = llm.decide(&candidates, &recent_turns, said).and_then(|id| {
                         if able_ids.contains(&id) {
                             Ok(id)
@@ -3903,6 +3909,10 @@ where
                         }
                     }
 
+                    //  #53 activity stamp — the chat reply is the lane the user
+                    //  is directly waiting on, so it is the one that most
+                    //  obviously must keep the world non-idle.
+                    crate::world_activity::record_llm_activity();
                     let reply = match model.reply(&request) {
                         Ok(r) => r,
                         Err(err) => {
@@ -6296,7 +6306,8 @@ pub fn invalidate_jobs_depending_on(
 
     // The queue lives beside the memory store, named after it. Resolved the
     // same way the chat loop resolves it, so the edit path and the runtime
-    // are looking at the same file.
+    // are looking at the same file — which, since #53, is this session's own
+    // file rather than one shared by every world.
     let queue_path = store::resolve_bg_queue_path_for(
         Some(&repo.database_path().to_string_lossy()),
         session.as_str(),

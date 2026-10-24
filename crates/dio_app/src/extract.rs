@@ -605,6 +605,13 @@ where
             }
         }
     };
+    //  #53 activity stamp — the Write lane. This runs in the worker binary as
+    //  well as in the chat process, and that is fine: the stamp is per-process
+    //  and the rule it feeds ("don't drain another world's backlog until this
+    //  one is quiet") is only ever asked by a process that is talking to a
+    //  world. A worker that stamps its own clock is answering the same
+    //  question for its own process.
+    crate::world_activity::record_llm_activity();
     let extraction = match model.extract(&request) {
         Ok(extraction) => {
             observer.answered(&request, Ok(&extraction));
