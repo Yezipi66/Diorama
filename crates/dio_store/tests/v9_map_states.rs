@@ -568,3 +568,38 @@ fn approving_one_worlds_change_leaves_the_other_worlds_change() {
         "s2 must not gain s1's approved node"
     );
 }
+
+/// 重开一个已经到 v27 的库，迁移必须什么都不做。
+///
+/// `user_version` 可以被单独拨回去（`tool_calls_persistence` 的 v19→v20 测试就
+/// 这么干），那时整条 v20..v27 链会重放。v27 的守卫只查「表在不在」是不够的 ——
+/// 表在、且已经是新形状，再建一次 `map_states_new` 就撞名，第一次写这个迁移时
+/// 就是这么失败的（`index idx_map_parent_v27 already exists`）。所以守卫必须查
+/// 列：`session` 在 `map_states` 里，说明这库已经重建过了。
+///
+/// 这条测试断言的是「重放不动数据」：一个世界 v27 之后写的地图，不能因为重开
+/// 就被重建动作抹掉。
+#[test]
+fn reopening_a_v27_database_keeps_its_map_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let mut repo = open(&path);
+    ensure_world(&mut repo, "s1");
+    repo.insert_map_state("s1", 1, "realm_1", None, "江湖", None, "tmpl")
+        .unwrap();
+
+    // Wind the version back past v27 without touching the table, then reopen.
+    // This is what makes the whole migration chain from v20 replay.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 19)
+        .unwrap();
+
+    let repo = open(&path);
+    let realm = repo.load_map_state("s1", "realm_1").unwrap();
+    assert_eq!(
+        realm.expect("the row survived the replay").name,
+        "江湖",
+        "replaying v27 must not rebuild a table that is already rebuilt"
+    );
+}

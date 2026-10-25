@@ -856,6 +856,17 @@ fn apply_v27(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if !table_exists(tx, "map_states")? || !table_exists(tx, "sessions")? {
         return Ok(());
     }
+    // The third guard is the one that matters: "map_states exists" is not the
+    // same as "map_states still has the v9 shape". `column_exists` is the real
+    // test, because `user_version` can be wound back without the table going
+    // back with it — the v19→v20 regression test does exactly that, and the
+    // first version of this migration (guarding on table existence only) failed
+    // there with "index idx_map_parent_v27 already exists". Rebuilding an
+    // already-rebuilt table would also drop rows a world had legitimately
+    // written since v27.
+    if column_exists(tx, "map_states", "session")? {
+        return Ok(());
+    }
     tx.execute_batch(SCHEMA_V27)
         .map_err(|e| StoreError::Migration(e.to_string()))?;
     tx.execute_batch("DROP TABLE map_states; DROP TABLE pending_map_changes;")
