@@ -139,7 +139,15 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         // standing fact, not a remembered one.
         75 => (Priority::HeadP2, Compressibility::Compressible), // character.role_world
         80 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
-        110 => (Priority::Low, Compressibility::Compressible),   // conversation.recent_context
+        //  #45 B: the conversation window is two blocks, not one flat list.
+        //  108 = the "these are your own lines" header, 109 = those lines.
+        //  110 carries the "these are other people's lines" header and the
+        //  lines themselves (it was `recent_context`'s slot when the window
+        //  was a single list, and keeping it means the ordering of a prompt
+        //  built before this change is unchanged relative to everything else).
+        108 => (Priority::Low, Compressibility::Compressible), // conversation.own_turns.header
+        109 => (Priority::Low, Compressibility::Compressible), // conversation.own_turns[i]
+        110 => (Priority::Low, Compressibility::Compressible), // conversation.other_turns
         120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
         150 => (Priority::Tail, Compressibility::Forbidden),     // user.current_user_input
         170 => (Priority::Tail, Compressibility::Low),           // generation_policy
@@ -318,6 +326,7 @@ pub fn flatten_with_positions(
     speaker_positions: Option<
         &std::collections::HashMap<crate::session::ids::CharacterId, CharacterPosition>,
     >,
+    observer: Option<&crate::session::ids::CharacterId>,
 ) -> Result<Vec<RenderNode>, ComposeError> {
     let mut nodes = Vec::new();
 
@@ -450,25 +459,144 @@ pub fn flatten_with_positions(
         // memory candidates at slot 80). An empty turn list contributes no
         // nodes at all rather than one empty node — empty is empty (JI-8).
         if let Some(rc) = &conv.recent_context {
+            // ── 两块，不是一条平铺的列表（#45 B）──────────────────────────
+            //
+            // 原来所有轮次平铺在一个列表里，只靠 `{{id:名字}}：` 前缀区分谁
+            // 说的。那在「谁说的」这个层面上是对的，但它回答不了更要紧的那
+            // 个问题：**哪些是我自己说的**。而 #45 的现场里，鬼差正是因为分
+            // 不清这件事，才把别人说的话（「我是鬼差」）和它自己说的
+            // （「我是收簿子的」）混成一团，然后从那一团里推出了一个错的身份。
+            //
+            // 所以这里分成两块。分块本身就是在告诉模型一件事，不需要另写解
+            // 释：「这一段是你自己说的」。
+            //
+            // **跨场景的人说的话，不出现。** 不是被过滤成只剩对白 —— 是整
+            // 段不给。理由：一个人的视角里没有它不在场时发生的事，而对白本
+            // 身就是内容（「我是鬼差」是对白，不是动作）。只删动作、留下对
+            // 白，等于把它不在场时听到的传言原样递给它，却把说话的场合拿掉
+            // 了 —— 那比全给更糟，因为它看起来像事实。
+            //
+            // 两个块标题都写得很直白（「下面这些是你自己说过的」），不修饰、
+            // 不用比喻：它们是给模型读的操作说明，不是给读者读的散文。
+            //  没有观察者就没有视角：那些调用方（composer 的 golden、读路径）
+            //  拿到的是**原来的形状** —— 一列 `recent_context`，不分块。分块
+            //  是"我知道这是谁在说话"的产物，不知道就别假装知道。
+            if observer.is_none() {
+                for (i, turn) in rc.node.iter().enumerate() {
+                    let path = format!("conversation.recent_context[{i}]");
+                    let text = if let (Some(sp), Some(op)) = (
+                        match &turn.speaker {
+                            TurnSpeaker::Character { id } => {
+                                speaker_positions.and_then(|m| m.get(id))
+                            }
+                            _ => None,
+                        },
+                        target_position,
+                    ) {
+                        filter_witness_view(&turn.text, sp, op)
+                    } else {
+                        turn.text.clone()
+                    };
+                    let filtered = ConversationTurn {
+                        speaker: turn.speaker.clone(),
+                        text,
+                    };
+                    push_turn(&mut nodes, 110, i, &path, &filtered, rc)?;
+                }
+            } else {
+            let eye_position = target_position;
+            let mut mine: Vec<(usize, ConversationTurn)> = Vec::new();
+            let mut others: Vec<(usize, ConversationTurn)> = Vec::new();
+            let mut dropped = 0usize;
+
             for (i, turn) in rc.node.iter().enumerate() {
-                let path = format!("conversation.recent_context[{i}]");
-                // Apply witness filtering if positions are provided
-                let text = if let (Some(speaker_pos), Some(target_pos)) = (
-                    match &turn.speaker {
-                        TurnSpeaker::Character { id } => speaker_positions.and_then(|m| m.get(id)),
-                        _ => None,
-                    },
-                    target_position,
-                ) {
-                    filter_witness_view(&turn.text, speaker_pos, target_pos)
-                } else {
-                    turn.text.clone()
+                //  「自己说的」= 说话人就是观察者本人。用户的话**永远**算别人
+                //  说的 —— 它不是这个角色说的。没有 observer 时（旧调用方、
+                //  测试）分块退化成"全部算别人"，因为那是改动之前的语义：
+                //  一列没有分块的轮次。
+                let own = match (&turn.speaker, observer) {
+                    (TurnSpeaker::Character { id }, Some(obs)) => id == obs,
+                    _ => false,
                 };
-                let turn_filtered = ConversationTurn {
+                // 谁的台词：用户句永远算「别人」——它不是这个角色说的。
+                let speaker_pos = match &turn.speaker {
+                    TurnSpeaker::Character { id } => speaker_positions.and_then(|m| m.get(id)),
+                    _ => None,
+                };
+                // 跨场景：整段丢掉。用户句不参与这件事 —— 用户就在场，否则
+                // 它不会在跟这个角色说话。
+                if let (Some(pos), Some(op)) = (speaker_pos, eye_position) {
+                    if !pos.shares_scene(op) {
+                        dropped += 1;
+                        continue;
+                    }
+                }
+                // 见证者过滤仍要跑：同一个场景里，动作是能看见的；而跨场景
+                // 的已经整段丢掉了，走不到这里。
+                let text = match (speaker_pos, eye_position) {
+                    (Some(sp), Some(op)) => filter_witness_view(&turn.text, sp, op),
+                    _ => turn.text.clone(),
+                };
+                let filtered = ConversationTurn {
                     speaker: turn.speaker.clone(),
                     text,
                 };
-                push_turn(&mut nodes, 110, i, &path, &turn_filtered, rc)?;
+                // 「自己说的」= 这个角色自己的 id。observer 是目标角色 ——
+                // 但 `target_position` 只带位置，不带 id，所以这里改用另一种
+                // 判据：只有本角色的台词会被 `inject_role_identity` 之后当作
+                // 「我」。见下方 `own` 的计算。
+                if own {
+                    mine.push((i, filtered));
+                } else {
+                    others.push((i, filtered));
+                }
+            }
+            let _ = dropped;
+
+            // 块一：你自己说过的。
+            if !mine.is_empty() {
+                nodes.push(RenderNode {
+                    sort_key: SortKey {
+                        slot: 108,
+                        sub_index: 0,
+                    },
+                    path: "conversation.own_turns.header".to_string(),
+                    text: "下面这些是你在这次对话里自己说过的话。它们是你说的，\
+                           不是别人说的 —— 别人说的话在下一段。"
+                        .to_string(),
+                    priority: Priority::Low,
+                    compressibility: Compressibility::Compressible,
+                    speaker: None,
+                });
+                for (n, (i, turn)) in mine.iter().enumerate() {
+                    let path = format!("conversation.own_turns[{i}]");
+                    push_turn(&mut nodes, 109, n, &path, turn, rc)?;
+                }
+            }
+
+            // 块二：在场的其他人说过的。
+            if !others.is_empty() {
+                nodes.push(RenderNode {
+                    sort_key: SortKey {
+                        slot: 110,
+                        sub_index: 0,
+                    },
+                    path: "conversation.other_turns.header".to_string(),
+                    text: "下面这些是别人说的。它们不是你自己的话，即使里面有人在\
+                           谈论你、或者用第一人称谈到一个身份 —— 那也是他的话，\
+                           不是你的。"
+                        .to_string(),
+                    priority: Priority::Low,
+                    compressibility: Compressibility::Compressible,
+                    speaker: None,
+                });
+                for (n, (i, turn)) in others.iter().enumerate() {
+                    let path = format!("conversation.other_turns[{i}]");
+                    //  110 与 header 同一个 slot，sub_index 从 1 起，让 header
+                    //  排在自己的行前面。
+                    push_turn(&mut nodes, 110, n + 1, &path, turn, rc)?;
+                }
+            }
             }
         }
         if let Some(cue) = &conv.conversation_cue {
@@ -512,7 +640,7 @@ pub fn flatten_with_positions(
 /// *effective* (static-table) axes. Structural order — deliberately NOT the
 /// U-shape order (that is [`ordered`]).
 pub fn annotation_table(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> {
-    let nodes = flatten_with_positions(input, None, None)?;
+    let nodes = flatten_with_positions(input, None, None, None)?;
     Ok(nodes
         .iter()
         .map(|n| format!("{} | {:?} | {:?}", n.path, n.priority, n.compressibility))
@@ -524,7 +652,26 @@ pub fn annotation_table(input: &RuntimeInput) -> Result<Vec<String>, ComposeErro
 /// Same `RuntimeInput` → same ordered list. Stable sort on `SortKey`
 /// `(slot, sub_index)`.
 pub fn ordered(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
-    let mut nodes = flatten_with_positions(input, None, None)?;
+    let mut nodes = flatten_with_positions(input, None, None, None)?;
+    nodes.sort_by_key(|n| n.sort_key);
+    Ok(nodes)
+}
+
+/// The ordered node list, with the observer's perspective applied.
+///
+/// This is the production path: `render_binding_impl` has the character and the
+/// kernel, and passes both down here so the conversation history can be split
+/// into "what I said" and "what others said", and so turns from scenes this
+/// character is not in do not reach it at all.
+pub fn ordered_for_observer(
+    input: &RuntimeInput,
+    target_position: Option<&CharacterPosition>,
+    speaker_positions: Option<
+        &std::collections::HashMap<crate::session::ids::CharacterId, CharacterPosition>,
+    >,
+    observer: Option<&crate::session::ids::CharacterId>,
+) -> Result<Vec<RenderNode>, ComposeError> {
+    let mut nodes = flatten_with_positions(input, target_position, speaker_positions, observer)?;
     nodes.sort_by_key(|n| n.sort_key);
     Ok(nodes)
 }
@@ -543,5 +690,5 @@ pub fn ordered_lines(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> 
 
 /// Backward-compatible wrapper: flatten without witness filtering.
 pub fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
-    flatten_with_positions(input, None, None)
+    flatten_with_positions(input, None, None, None)
 }

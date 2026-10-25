@@ -361,7 +361,22 @@ fn render_binding_impl(
         .map(|r| Annotated::new(r, Priority::HeadP2, Compressibility::Compressible));
 
     let runtime_input = inputs.into_runtime_input(scope);
-    let rendered = rendered(&runtime_input)?;
+    //  The production render carries the observer's perspective: which turns
+    //  are its own, which belong to others, and which happened in a scene it
+    //  was not in. `rendered` (the plain one) is kept for the callers that
+    //  genuinely have no observer — the composer's own goldens and the read
+    //  path — and for them the history stays one flat list.
+    let positions = kernel.character_positions();
+    let target_position = kernel.position(character).ok();
+    let rendered = {
+        let nodes = crate::composer::ordered_for_observer(
+            &runtime_input,
+            target_position.as_ref(),
+            Some(&positions),
+            Some(character),
+        )?;
+        crate::render::rendered_from_ordered(&nodes)
+    };
 
     Ok(TurnRender {
         character: character.clone(),
