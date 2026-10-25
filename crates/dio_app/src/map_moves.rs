@@ -23,6 +23,7 @@
 
 use dio_core::session::position::CharacterPosition;
 use dio_core::session::{CharacterId, SessionId};
+use dio_core::transcript::TranscriptStore;
 use dio_store::map_path::ensure_named_path;
 use dio_store::sqlite::SqliteCharacterMemoryRepository;
 use dio_store::StoreError;
@@ -121,5 +122,14 @@ pub fn persist_position(
     reason: &str,
 ) -> Result<(), StoreError> {
     repo.save_character_state(session, character, Some(position), None)?;
-    repo.append_state_history(session, character, health, position, reason)
+    //  Stamp the move with the transcript's own "now": the newest recorded
+    //  turn's `seq`. A perspective later asks "what had been said before this
+    //  character arrived", and that question is asked in `turns.seq` — the
+    //  one ordering two tables can agree on.
+    let at_seq = repo
+        .recent_turns(session, 1)
+        .ok()
+        .and_then(|t| t.first().map(|r| r.seq))
+        .unwrap_or(0);
+    repo.append_state_history_at(session, character, health, position, reason, at_seq)
 }

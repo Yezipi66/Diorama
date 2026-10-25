@@ -874,16 +874,31 @@ const WORLD_CHANGING_DONE_SUFFIX: &str = "（已结算）";
 /// 人话是给 CLI 用户看的，标记是给机器看的。
 const HISTORY_CHANGED_NOTE: &str = "history-changed";
 
-/// ❶ 身份段的正文：名字 / 种族 / 身份三句，逐字段来自**角色状态**。
+/// ❶ 身份段的正文：名字 / 种族 / 身份，加上**你自己的锚点**。
 ///
 /// 为什么不是从卡拿：所有者 2026-10-22 的更正 ——「不应该从卡里拿，从
 /// 角色状态里面拿姓名」。角色状态（kernel 的 [`CharacterState`]，即
 /// `get_own_state` 读到的那份）才是模型与工具共享的同一来源；提示写一套、
 /// 工具给另一套，两者就可能互相矛盾。
 ///
-/// 三个字段都是 `Option`：哪一项缺席（`None`，或空白 —— 卡上的空字段被
+/// # 锚点为什么必须在提示里（#45）
+///
+/// 锚点是「你身上一直有的东西」：鬼差的卡写的是「手里那本翻旧了的簿子」，
+/// 吟游诗人的卡写的是「那把旧琴」。这两个字段原来**只**出现在
+/// `get_own_state` 工具的返回值里（`chat_tools.rs`），也就是模型得主动去查
+/// 才看得见 —— 而一个不觉得自己有疑问的模型没有理由去查。
+///
+/// 结果是 2026-10-22 的现场：鬼差在场上看到有人弹琴，回头翻自己的身份描述
+/// （只有名字、种族、身份三句），**里面没写它有什么**，于是它借了一把琴。
+/// 它下一轮说「路的话，是吟游诗人说的，不是我的」—— 它纠正的是用词，不是
+/// 那把琴，因为它真的不觉得自己手里有什么不对。
+///
+/// 所以锚点写在这里，用第二人称、作为「你身上的东西」陈述，而不是一句
+/// 「你的角色卡里有这些」。模型读到的是事实，不是一条要去查的线索。
+///
+/// 每一项都是 `Option`：哪一项缺席（`None`，或空白 —— 卡上的空字段被
 /// `apply_card_identity` 投影成 `Some("")`，空白与没写过在这里是同一件事）
-/// 就**不写**那一句，不编一个。三项全空则整个段不给（返回 `None`）——
+/// 就**不写**那一句，不编一个。全部为空则整个段不给（返回 `None`）——
 /// 「不知道自己是谁」必须能表达成缺席，而不是一段空文字。
 fn identity_summary(state: &CharacterState) -> Option<String> {
     // 嵌套 fn 而不是闭包：闭包的签名表达不了「返回值借自参数」，
@@ -898,11 +913,39 @@ fn identity_summary(state: &CharacterState) -> Option<String> {
     if let Some(species) = clean(&state.species) {
         head.push_str(&format!("你是{species}。"));
     }
-    match (clean(&state.core_identity), head.is_empty()) {
-        (Some(identity), false) => Some(format!("{head}\n\n{identity}")),
-        (Some(identity), true) => Some(identity.to_owned()),
-        (None, false) => Some(head),
-        (None, true) => None,
+    let identity = clean(&state.core_identity);
+    let anchors: Vec<&str> = state
+        .role_anchors
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .collect();
+
+    if head.is_empty() && identity.is_none() && anchors.is_empty() {
+        return None;
+    }
+
+    let mut body = head;
+    if let Some(identity) = identity {
+        if body.is_empty() {
+            body.push_str(identity);
+        } else {
+            body.push_str(&format!("\n\n{identity}"));
+        }
+    }
+    if !anchors.is_empty() {
+        // 「你身上有的是」而不是「你的设定是」：前者是一句事实，后者是一
+        // 条要走过去查的线索。模型手里拿着什么，和它叫什么一样，不该需要
+        // 一次工具调用才知道。
+        body.push_str(&format!(
+            "\n\n你身上有的是：{}。",
+            anchors.join("；")
+        ));
+    }
+    if body.is_empty() {
+        None
+    } else {
+        Some(body)
     }
 }
 
@@ -3681,6 +3724,62 @@ where
             // Asserted, not assumed: if the two disagree the pairing is
             // meaningless, and a silently short `zip` would attribute the
             // last verdict to whichever turn happened to line up.
+            //
+            // # 视角的起点（#45）
+            //
+            // 一个人在走进这个场景之前发生的事，它不知道。现在这条**没有**
+            // 兑现：`recent_turns` 只按 session 读，不按观察者读 —— 第三个人
+            // 中途进场，会把前两个人聊过的几十轮整段收下，然后对着用户说
+            // 出一句「这把琴啊」，而用户刚刚才问过一遍。
+            //
+            // `state_history.at_seq` 是这条规矩的原料：一次位置变更记住了它
+            // 发生在哪一轮之后。本角色**现在站的地方**是它最后一次到达的地
+            // 方，那次到达的 seq 就是它的视角起点 —— 比它更早的轮次，它不在
+            // 场，不该看见。
+            //
+            // 两个不截断的情形，都是"不知道就不假装知道"：
+            // - `arrived_at_seq` 是 `None`：这个角色从来没移动过，它从一开始
+            //   就在，整个窗口都是它的。
+            // - 到达 seq 是 `0`：那一行写在 v29 之前，没人记过它属于哪一轮。
+            //   这时宁可多给（整个窗口），因为少给会让角色失去它确实看过的
+            //   上下文，而多给只是让它多知道一点。
+            let started_at = kernel
+                .position(&target_character)
+                .ok()
+                .and_then(|pos| {
+                    repo.arrived_at_seq(&resolved.session, &target_character, &pos)
+                        .ok()
+                        .flatten()
+                })
+                .filter(|seq| *seq > 0);
+            let visible_count = match started_at {
+                //  The pairing below is `turns` with `records`, so a filter
+                //  that shortens one has to shorten the other by the same
+                //  prefix. `seq` is monotonic, so the turns before the arrival
+                //  are exactly a prefix of the window.
+                Some(started_at) => records
+                    .iter()
+                    .position(|r| r.seq > started_at)
+                    .unwrap_or(records.len()),
+                None => 0,
+            };
+            let history = if visible_count > 0 {
+                let kept = visible_count.min(history.turns.len());
+                dio_core::window::WindowedHistory {
+                    //  The turns before this character arrived are dropped from
+                    //  its view. `more_before` stays as the window computed it:
+                    //  it answers "is there transcript older than this window"
+                    //  (a fact about the conversation), not "is there anything
+                    //  this character remembers" (a fact about the character).
+                    //  Conflating them would make the rolling summary claim to
+                    //  summarise turns the character never saw.
+                    turns: history.turns[kept..].to_vec(),
+                    ..history
+                }
+            } else {
+                history
+            };
+            let records = &records[visible_count.min(records.len())..];
             let turns = if records.len() == history.turns.len() {
                 history
                     .turns
@@ -4742,12 +4841,25 @@ where
                                     }
                                     if let Ok(health) = kernel.health(&action.character) {
                                         let reason = format!("角色自述移动：{}", action.reason);
-                                        if let Err(e) = repo.append_state_history(
+                                        //  The seq this move happened at, so a
+                                        //  perspective can later ask what had
+                                        //  been said before this character
+                                        //  arrived. The newest recorded turn is
+                                        //  the transcript's own idea of "now" —
+                                        //  `recorded` is a per-round counter and
+                                        //  would not compare against `turns.seq`.
+                                        let at_seq = repo
+                                            .recent_turns(&resolved.session, 1)
+                                            .ok()
+                                            .and_then(|t| t.first().map(|r| r.seq))
+                                            .unwrap_or(0);
+                                        if let Err(e) = repo.append_state_history_at(
                                             &resolved.session,
                                             &action.character,
                                             health,
                                             &position,
                                             &reason,
+                                            at_seq,
                                         ) {
                                             eprintln!(
                                                 "⚠ cannot record the move history of {}: {e}",
@@ -7839,6 +7951,72 @@ mod tests {
         state.species = Some(String::new());
         state.core_identity = Some("\n".to_owned());
         assert_eq!(identity_summary(&state), None, "全空白 → 不给这个段");
+    }
+
+    /// #45 的现场：鬼差的卡里写的是「手里那本翻旧了的簿子」，而它演了一个
+    /// 拨弦弹琴的鬼差 —— 因为锚点只出现在 `get_own_state` 的返回里，一个不
+    /// 觉得自己有疑问的模型没有理由去查。
+    ///
+    /// 锚点必须在**每一轮**的提示里，和名字一样。
+    #[test]
+    fn the_identity_section_says_what_the_character_is_carrying() {
+        let mut state = CharacterState::default();
+        state.name = Some("鬼差".to_owned());
+        state.species = Some("亡魂".to_owned());
+        state.core_identity = Some("冥界渡口的当值鬼差。".to_owned());
+        state.role_anchors = vec![
+            "渡口石阶上那个不动的人影".to_owned(),
+            "手里那本翻旧了的簿子".to_owned(),
+            "井水一样冷的声音".to_owned(),
+        ];
+
+        let summary = identity_summary(&state).expect("there is a section");
+        assert!(summary.contains("你叫鬼差。你是亡魂。"), "{summary}");
+        assert!(summary.contains("冥界渡口的当值鬼差。"), "{summary}");
+        // 锚点在里面，而且是作为"你身上有的是"陈述的。
+        assert!(summary.contains("手里那本翻旧了的簿子"), "{summary}");
+        assert!(summary.contains("你身上有的是"), "{summary}");
+    }
+
+    /// 吟游诗人的锚点是「那把旧琴」—— 这才是琴应该出现的地方。
+    #[test]
+    fn the_anchors_of_two_characters_do_not_mix() {
+        let mut ghost = CharacterState::default();
+        ghost.name = Some("鬼差".to_owned());
+        ghost.role_anchors = vec!["手里那本翻旧了的簿子".to_owned()];
+
+        let mut minstrel = CharacterState::default();
+        minstrel.name = Some("吟游诗人".to_owned());
+        minstrel.role_anchors = vec!["那把旧琴".to_owned()];
+
+        let ghost_text = identity_summary(&ghost).expect("a section");
+        let minstrel_text = identity_summary(&minstrel).expect("a section");
+
+        assert!(ghost_text.contains("簿子"), "{ghost_text}");
+        assert!(!ghost_text.contains("琴"), "鬼差手里没有琴: {ghost_text}");
+        assert!(minstrel_text.contains("那把旧琴"), "{minstrel_text}");
+        assert!(!minstrel_text.contains("簿子"), "{minstrel_text}");
+    }
+
+    /// 锚点是唯一的内容时，这一段也要在 —— 一个只有锚点、没有名字的
+    /// 角色仍然是"知道自己手里有什么"的角色。
+    #[test]
+    fn anchors_alone_are_enough_for_the_section() {
+        let mut state = CharacterState::default();
+        state.role_anchors = vec!["一把旧琴".to_owned()];
+        let summary = identity_summary(&state).expect("there is a section");
+        assert!(summary.contains("一把旧琴"), "{summary}");
+    }
+
+    /// 空白锚点不写 —— 和三个身份字段同一条规矩。
+    #[test]
+    fn blank_anchors_are_not_written() {
+        let mut state = CharacterState::default();
+        state.name = Some("鬼差".to_owned());
+        state.role_anchors = vec!["  ".to_owned(), String::new()];
+        let summary = identity_summary(&state).expect("there is a section");
+        assert_eq!(summary, "你叫鬼差。");
+        assert!(!summary.contains("你身上有的是"), "{summary}");
     }
 
     #[test]
