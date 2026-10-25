@@ -2414,6 +2414,254 @@ where
         }
 
         // Map change approval command — single-character is a special case of multi-character, commands are uniformly available
+        //  The map's approval commands, under one name.
+        //
+        //  `/map pending`, `/map approve <id>`, `/map reject <id>` and
+        //  `/map edit <id> <界/域/场>`. The old `/approve` / `/reject` /
+        //  `/pending` still work — they are the same commands, and a user who
+        //  learned the old ones should not have to relearn them — but the
+        //  map's commands are gathered under one word because there are now
+        //  two kinds of thing to approve (a world-map proposal and a
+        //  character's request to move), and `/approve` alone no longer says
+        //  which.
+        if said == "/map" || said == "/map pending" {
+            let pending = repo
+                .list_pending_map_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            if pending.is_empty() {
+                writeln!(out, "（没有待审批的地图变更）").map_err(io_failed)?;
+            } else {
+                writeln!(out, "━━━ 待审批地图变更 ━━━").map_err(io_failed)?;
+                for p in &pending {
+                    let layer_name = match p.layer {
+                        1 => "realm",
+                        2 => "zone",
+                        3 => "scene",
+                        _ => "?",
+                    };
+                    //  A move request names a character and a place; a map
+                    //  proposal names a place and nobody. They are told apart
+                    //  by `kind`, and the list says which is which — a line
+                    //  that read the same for both would leave the user
+                    //  approving a move without knowing whose it was.
+                    if p.kind == "move" {
+                        writeln!(
+                            out,
+                            "  #{} [{}] {} 要去 {}（角色 {}；原因：{}）",
+                            p.id,
+                            layer_name,
+                            p.requested_by,
+                            p.name,
+                            p.requested_by,
+                            if p.reason.is_empty() { "—" } else { &p.reason }
+                        )
+                        .map_err(io_failed)?;
+                    } else {
+                        writeln!(
+                            out,
+                            "  #{} [{}] {} {}（原因：{}）",
+                            p.id,
+                            layer_name,
+                            p.action,
+                            p.name,
+                            if p.reason.is_empty() { "—" } else { &p.reason }
+                        )
+                        .map_err(io_failed)?;
+                    }
+                }
+                writeln!(
+                    out,
+                    "  /map approve <id>  批准  |  /map reject <id>  驳回  |  /map edit <id> <界/域/场>"
+                )
+                .map_err(io_failed)?;
+            }
+            continue;
+        }
+
+        //  /map edit <id> <realm>/<zone>/<scene>[/<detail>]
+        //
+        //  The whole path, because a proposal to stand in a place that does
+        //  not exist is not right in one of its parts — it is right or wrong
+        //  as a path. Editing one segment of it and leaving the others alone
+        //  would produce a path nobody proposed.
+        if let Some(rest) = said.strip_prefix("/map edit ") {
+            let mut parts = rest.splitn(2, ' ');
+            let id: i64 = match parts.next().unwrap_or("").trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let path = parts.next().unwrap_or("").trim();
+            let segments: Vec<&str> = path.split('/').map(str::trim).collect();
+            if segments.len() < 3 || segments.len() > 4 || segments.iter().any(|s| s.is_empty()) {
+                writeln!(out, "⚠ 用法: /map edit <id> <界/域/场>[/<详情>]").map_err(io_failed)?;
+                continue;
+            }
+            let (realm, zone, scene) = (segments[0], segments[1], segments[2]);
+            let pending = repo
+                .list_pending_map_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            let Some(target) = pending.iter().find(|p| p.id == id).cloned() else {
+                writeln!(out, "⚠ 没有待审批项 #{id}").map_err(io_failed)?;
+                continue;
+            };
+            //  The edit is written as a **new** proposal for the same layer:
+            //  the queue is append-only, so replacing a row in place would
+            //  lose the fact that the user changed their mind. The old row is
+            //  rejected and the new one carries the reason.
+            let edited_path = format!("{realm}/{zone}/{scene}");
+            let new_id = repo
+                .add_pending_map_change(
+                    resolved.session.as_str(),
+                    target.layer,
+                    "add",
+                    Some(target.parent_id.as_str()),
+                    &edited_path,
+                    Some(&format!("由 {} 改来", target.name)),
+                    &target.kind,
+                    &target.requested_by,
+                )
+                .map_err(|e| AppError::Turn(format!("无法登记编辑: {e}")))?;
+            repo.reject_pending_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法驳回原项: {e}")))?;
+            writeln!(
+                out,
+                "✓ 已将 #{} 改为 #{}（{realm}/{zone}/{scene}）",
+                id, new_id
+            )
+            .map_err(io_failed)?;
+            writeln!(out, "  → 批准 #{} 后才会落地", new_id).map_err(io_failed)?;
+            continue;
+        }
+
+        //  /map approve <id>
+        //
+        //  A move request is not only a node to create: the character asked to
+        //  stand there, so approving it also puts them there. A map proposal
+        //  with nobody attached creates the node and stops there.
+        if let Some(rest) = said.strip_prefix("/map approve ") {
+            let id: i64 = match rest.trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let pending = repo
+                .list_pending_map_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            let Some(target) = pending.iter().find(|p| p.id == id).cloned() else {
+                writeln!(out, "⚠ 没有待审批项 #{id}").map_err(io_failed)?;
+                continue;
+            };
+            if target.kind == "move" {
+                //  The row carries the whole path the character named, and
+                //  the character who named it. Approving it does two things
+                //  in that order: the place goes on the map, and then the
+                //  character goes there. The order matters — a character
+                //  standing in a place the map does not have is the state
+                //  this whole flow exists to prevent.
+                let segments: Vec<&str> = target.name.split('/').map(str::trim).collect();
+                if segments.len() != 3 || segments.iter().any(|s| s.is_empty()) {
+                    writeln!(out, "⚠ 待审批项 #{} 的路径无法解析（{}）", id, target.name)
+                        .map_err(io_failed)?;
+                    continue;
+                }
+                let scene_id = dio_store::map_path::ensure_named_path(
+                    &repo,
+                    resolved.session.as_str(),
+                    segments[0],
+                    segments[1],
+                    segments[2],
+                    id,
+                )
+                .map_err(|e| AppError::Turn(format!("无法创建地图节点: {e}")))?;
+                repo.reject_pending_change(resolved.session.as_str(), id)
+                    .map_err(|e| AppError::Turn(format!("无法清理待审批项: {e}")))?;
+                writeln!(out, "✓ 已批准移动请求 #{}（{}）", id, target.name)
+                    .map_err(io_failed)?;
+                if let Ok(Some(state)) = repo.load_map_state(resolved.session.as_str(), &scene_id) {
+                    writeln!(out, "  → 已创建 {}【{}】", "scene", state.name)
+                        .map_err(io_failed)?;
+                }
+                //  And now the character is there. The id in the row is the
+                //  one that asked; if it is no longer bound, the place still
+                //  exists (it was approved) but nobody walks into it.
+                let mover = CharacterId::try_new(target.requested_by.as_str());
+                let mover = match mover {
+                    Ok(id) if kernel.is_bound(&id) => id,
+                    _ => {
+                        writeln!(out, "  → 提出请求的角色不在当前会话中，未移动")
+                            .map_err(io_failed)?;
+                        continue;
+                    }
+                };
+                let position = CharacterPosition::new(segments[0], segments[1], segments[2]);
+                match kernel.set_position(&mover, position.clone()) {
+                    Ok(()) => {
+                        if let Err(e) = repo.save_character_state(
+                            &resolved.session,
+                            &mover,
+                            Some(&position),
+                            None,
+                        ) {
+                            eprintln!("⚠ cannot persist the approved move: {e}");
+                        }
+                        if let Ok(health) = kernel.health(&mover) {
+                            let reason = format!("主人批准了移动请求 #{id}");
+                            if let Err(e) = repo.append_state_history(
+                                &resolved.session,
+                                &mover,
+                                health,
+                                &position,
+                                &reason,
+                            ) {
+                                eprintln!("⚠ cannot record the approved move: {e}");
+                            }
+                        }
+                        writeln!(out, "  → {} 已移动到 {}", mover, position)
+                            .map_err(io_failed)?;
+                    }
+                    Err(e) => {
+                        writeln!(out, "  → 移动未生效：{e}").map_err(io_failed)?;
+                    }
+                }
+            } else {
+                repo.approve_pending_change(resolved.session.as_str(), id)
+                    .map_err(|e| AppError::Turn(format!("无法批准: {e}")))?;
+                writeln!(out, "✓ 已批准地图变更 #{}", id).map_err(io_failed)?;
+                let new_id = format!("map_{:08}", id);
+                if let Ok(Some(state)) = repo.load_map_state(resolved.session.as_str(), &new_id) {
+                    let layer_name = match state.layer {
+                        1 => "realm",
+                        2 => "zone",
+                        3 => "scene",
+                        _ => "?",
+                    };
+                    writeln!(out, "  → 已创建 {}【{}】", layer_name, state.name)
+                        .map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
+
+        //  /map reject <id>
+        if let Some(rest) = said.strip_prefix("/map reject ") {
+            let id: i64 = match rest.trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    continue;
+                }
+            };
+            repo.reject_pending_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法驳回: {e}")))?;
+            writeln!(out, "✗ 已驳回地图变更 #{}", id).map_err(io_failed)?;
+            continue;
+        }
+
         if said == "/pending" {
             let pending = repo
                 .list_pending_map_changes(resolved.session.as_str())
