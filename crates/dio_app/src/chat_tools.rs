@@ -536,6 +536,102 @@ pub fn self_state_marker(action: &SelfStateAction) -> Option<String> {
     ))
 }
 
+/// Opening delimiter of the internal move marker.
+pub const SELF_POSITION_MARKER_OPEN: &str = "[[DIO_SELF_POSITION:";
+/// Closing delimiter of the internal move marker.
+pub const SELF_POSITION_MARKER_CLOSE: &str = "]]";
+
+/// A character's request to stand somewhere.
+///
+/// The counterpart of [`SelfStateAction`]: the model says where it is going,
+/// and the engine decides whether it can go there yet. The decision is not the
+/// tool's, because the tool has no way to write a position and the engine
+/// does — and because "can it go there" is a question about the map, which
+/// changes under the tool's feet.
+///
+/// # Why the whole path travels, and not a scene id
+///
+/// The engine has to be able to *ask the user* about a place that does not
+/// exist yet ("she wants to go to 冥界/渡口/岸边 — approve?"). A scene id
+/// cannot be produced for a place that is not on the map, so the request
+/// carries the names and the engine resolves them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfPositionAction {
+    /// Always the observer — the tool refuses any other target.
+    pub character: CharacterId,
+    /// The realm the character names.
+    pub realm: String,
+    /// The zone the character names.
+    pub zone: String,
+    /// The scene the character names.
+    pub scene: String,
+    /// What within the scene, if anything.
+    pub detail: Option<String>,
+    /// The model's own account of why it moved.
+    pub reason: String,
+}
+
+/// Render a move request as the marker the engine intercepts.
+///
+/// `None` when any name is blank: a move to a nameless place is not a move,
+/// and a marker the engine cannot act on is worse than a refusal.
+pub fn self_position_marker(action: &SelfPositionAction) -> Option<String> {
+    if action.realm.trim().is_empty()
+        || action.zone.trim().is_empty()
+        || action.scene.trim().is_empty()
+    {
+        return None;
+    }
+    Some(format!(
+        "{SELF_POSITION_MARKER_OPEN}{}{SELF_POSITION_MARKER_CLOSE}",
+        serde_json::json!({
+            "realm": action.realm,
+            "zone": action.zone,
+            "scene": action.scene,
+            "detail": action.detail,
+            "reason": action.reason,
+        })
+    ))
+}
+
+/// Parse an internal move marker back into a request.
+///
+/// Returns `None` when the text is not a marker or does not carry all three
+/// names — an unparseable marker is never applied, the same rule
+/// [`parse_self_state_marker`] follows.
+pub fn parse_self_position_marker(text: &str, self_id: &CharacterId) -> Option<SelfPositionAction> {
+    let start = text.find(SELF_POSITION_MARKER_OPEN)? + SELF_POSITION_MARKER_OPEN.len();
+    // rfind, not find: a model's free-text `reason` may itself contain
+    // "]]", and the first one is not the end of the marker.
+    let end = start + text[start..].rfind(SELF_POSITION_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let realm = body.get("realm")?.as_str()?.trim().to_string();
+    let zone = body.get("zone")?.as_str()?.trim().to_string();
+    let scene = body.get("scene")?.as_str()?.trim().to_string();
+    if realm.is_empty() || zone.is_empty() || scene.is_empty() {
+        return None;
+    }
+    let detail = body
+        .get("detail")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some(SelfPositionAction {
+        character: self_id.clone(),
+        realm,
+        zone,
+        scene,
+        detail,
+        reason,
+    })
+}
+
 /// Parse an internal self-state marker back into an action.
 ///
 /// Returns `None` when the text is not a marker or does not carry a strictly
@@ -699,6 +795,44 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                     name: "timing",
                     description: "now 或 after_reply（默认 after_reply）".into(),
                     required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_position",
+            "移动你自己到另一个位置（只能是你自己）。三段都要写：界/域/场，\\
+             例如 冥界/渡口/石阶。如果那个地方还不存在，需要主人同意之后地图上才会有它，\
+             在那之前你并没有过去。",
+            vec![
+                ParamSpec {
+                    name: "realm",
+                    description: "第一段：界（例如 冥界）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "zone",
+                    description: "第二段：域（例如 渡口）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "scene",
+                    description: "第三段：场（例如 石阶）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "detail",
+                    description: "可选：场里的具体位置（例如 井边）".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "reason",
+                    description: "你为什么走到那里".into(),
+                    required: true,
                     kind: ParamKind::String,
                 },
             ],
@@ -958,6 +1092,22 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
                 reason,
             ),
             _ => (false, "缺少 status 或 reason 参数".into()),
+        },
+        "set_own_position" => match (
+            call.arg_str("realm"),
+            call.arg_str("zone"),
+            call.arg_str("scene"),
+            call.arg_str("reason"),
+        ) {
+            (Some(realm), Some(zone), Some(scene), Some(reason)) => set_own_position(
+                ctx,
+                realm,
+                zone,
+                scene,
+                call.arg_str("detail"),
+                reason,
+            ),
+            _ => (false, "缺少 realm、zone、scene 或 reason 参数".into()),
         },
         "set_own_emotional_state" => match call.arg_str("emotional_state") {
             Some(state) => set_own_emotional_state(ctx, state, call.arg_str("target_id")),
@@ -1478,6 +1628,49 @@ fn set_own_state(
         None => (
             false,
             format!("当前构建无法表示状态 '{status}'，合法值：{LEGAL_STATUSES}"),
+        ),
+    }
+}
+
+/// Record the model's request to move itself somewhere.
+///
+/// The tool does not move the character: it validates the request and hands
+/// it to the engine as a marker. The engine resolves the names against the
+/// map, and either moves the character (the place is on the map) or queues a
+/// proposal (it is not), because those two need the kernel and the store —
+/// neither of which the tool may write through.
+///
+/// # The realm is not checked against a map node
+///
+/// The one realm a world has is named after the world, and a character calls
+/// it by its own name; the realm a request names is therefore taken as a
+/// label, and the zone and scene are what the map is asked about. The engine
+/// resolves it the same way, so the two never disagree about which realm a
+/// request means.
+fn set_own_position(
+    ctx: &ChatToolContext<'_>,
+    realm: &str,
+    zone: &str,
+    scene: &str,
+    detail: Option<&str>,
+    reason: &str,
+) -> (bool, String) {
+    let action = SelfPositionAction {
+        character: ctx.self_id.clone(),
+        realm: realm.trim().to_string(),
+        zone: zone.trim().to_string(),
+        scene: scene.trim().to_string(),
+        detail: detail
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string),
+        reason: reason.trim().to_string(),
+    };
+    match self_position_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (
+            false,
+            "三段都要写：界、域、场（例如 冥界/渡口/石阶）；缺一段就不是一次移动".to_string(),
         ),
     }
 }
@@ -2289,10 +2482,11 @@ mod tests {
         // counters for personality, principles and long-term goals able to read
         // anything at all: without a writer outside the card, the state's value
         // for those fields was a copy of the baseline it was compared against.
-        // 14 → 15 with the role-anchor writer. Literal on purpose: see
-        // `pre_speech_self_check.rs` for why a count derived from a production
-        // constant could not catch the commit that added this tool.
-        assert_eq!(specs.len(), 15);
+        // 14 → 15 with the role-anchor writer, 15 → 16 with the move. Literal
+        // on purpose: see `pre_speech_self_check.rs` for why a count derived
+        // from a production constant could not catch the commit that added
+        // this tool.
+        assert_eq!(specs.len(), 16);
         for name in [
             "perceive_nearby",
             "observe_target",
@@ -2308,6 +2502,7 @@ mod tests {
             "set_own_personality",
             "set_own_principles",
             "set_own_long_term_goals",
+            "set_own_position",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }

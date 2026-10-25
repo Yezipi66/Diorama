@@ -279,6 +279,7 @@ fn the_self_check_added_no_tool() {
                     | "mark_for_memory"
                     | "listen_to"
                     | "set_own_state"
+                    | "set_own_position"
                     | "set_own_emotional_state"
                     | "set_own_personality"
                     | "set_own_role_anchors"
@@ -291,7 +292,7 @@ fn the_self_check_added_no_tool() {
     assert_eq!(
         extra,
         vec!["write_own_memory"],
-        "S2 is a prompt line, not a tool; the only addition to the thirteen that \
+        "S2 is a prompt line, not a tool; the only addition to the tools that \
          shipped is the self-write, and anything else is a check that became a \
          call: {names:?}"
     );
