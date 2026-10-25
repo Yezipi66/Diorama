@@ -12,6 +12,7 @@ use dio_app::chat_tools::{
 };
 use dio_core::session::position::CharacterPosition;
 use dio_core::session::{CharacterId, SessionId};
+use dio_core::transcript::TranscriptStore;
 use dio_store::SqliteCharacterMemoryRepository;
 use std::path::PathBuf;
 
@@ -296,21 +297,36 @@ fn todo_kernel_impl() -> &'static dio_core::session::SessionKernel {
 /// A chat model that plays a fixed script of replies, one per call.
 struct ScriptedChat {
     script: std::sync::Mutex<std::collections::VecDeque<String>>,
+    /// Every prompt the model saw, for asserting what the loop injected.
+    seen: std::sync::Mutex<Vec<String>>,
 }
 
 impl ScriptedChat {
     fn new(script: &[&str]) -> Self {
         Self {
             script: std::sync::Mutex::new(script.iter().map(|s| (*s).to_owned()).collect()),
+            seen: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
     }
 }
 
 impl dio_llm::ChatModel for ScriptedChat {
     fn reply(
         &self,
-        _request: &dio_llm::ChatRequest<'_>,
+        request: &dio_llm::ChatRequest<'_>,
     ) -> Result<dio_llm::ChatReply, dio_llm::ChatModelError> {
+        self.seen.lock().unwrap().push(
+            request
+                .rendered
+                .segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect(),
+        );
         let mut script = self.script.lock().unwrap();
         let text = script.pop_front().unwrap_or_else(|| "（保持沉默）".to_owned());
         Ok(dio_llm::ChatReply::new(text))
@@ -327,11 +343,11 @@ impl dio_llm::ChatModel for ScriptedChat {
 }
 
 /// Run one conversation with the character asking to move.
-fn say(
+fn say_with_model(
     f: &Fixture,
     script: &[&str],
     position: &str,
-) -> (usize, String) {
+) -> (usize, String, ScriptedChat) {
     let mut out: Vec<u8> = Vec::new();
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
     let card = library
@@ -371,12 +387,13 @@ fn say(
         format!("{}@{position}", f.me),
     ];
     let args = dio_app::chat::ChatArgs::parse(&args).expect("arguments parse");
+    let model = ScriptedChat::new(script);
     let recorded = dio_app::chat::run_chat_multi_char(
         &args,
         &settings,
         &mut dio_app::chat::PipedLines::new(std::io::Cursor::new(script.join("\n"))),
         &mut out,
-        &ScriptedChat::new(script),
+        &model,
         "stub://offline",
         Some(dio_llm::StubWriteModel::new()),
         None,
@@ -384,7 +401,17 @@ fn say(
         characters,
     )
     .expect("the conversation runs");
-    (recorded, String::from_utf8(out).expect("output is utf-8"))
+    (
+        recorded,
+        String::from_utf8(out).expect("output is utf-8"),
+        model,
+    )
+}
+
+/// The same run, without the prompt record.
+fn say(f: &Fixture, script: &[&str], position: &str) -> (usize, String) {
+    let (n, out, _model) = say_with_model(f, script, position);
+    (n, out)
 }
 
 #[test]
@@ -627,4 +654,125 @@ fn editing_a_move_rewrites_the_path_and_keeps_the_author() {
     assert_eq!(pending[0].name, "冥界/渡口/岸边");
     assert_eq!(pending[0].kind, "move");
     assert_eq!(pending[0].requested_by, f.me);
+}
+
+// ─── 视角的起点：进场之前的事，它不知道 ─────────────────────────────────────
+
+/// 一段真实对话：吟游诗人先说了两句，鬼差才走进石阶，之后吟游又说了一句。
+///
+/// 鬼差开口那一轮，它的提示里**不该**有前两句 —— 它不在场。第三句之后它才
+/// 在，所以那句必须在。
+#[test]
+fn a_character_that_walks_in_does_not_see_what_was_said_before_it_arrived() {
+    let f = fixture();
+    let session = SessionId::new("s1");
+
+    {
+        let mut repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
+        ensure_world(&mut repo, "s1");
+        seed_map(&repo);
+        repo.insert_map_state("s1", 3, "map_s1", Some("map_z1"), "石阶", None, "tmpl")
+            .expect("the scene is written");
+
+        //  Two lines spoken while the ghost is somewhere else.
+        for body in ["BEFORE_ONE（拨了个音）这琴啊…", "BEFORE_TWO（笑了笑）不是干坐。"] {
+            repo.append_turn(dio_core::transcript::NewTurn {
+                session: session.clone(),
+                speaker: CharacterId::new(&f.other),
+                kind: dio_core::memory::provenance::SourceType::CharacterMessage,
+                body: body.to_owned(),
+                attempt: None,
+                created_at: None,
+                tool_calls: Vec::new(),
+            })
+            .expect("it appends");
+        }
+
+        //  The ghost arrives, stamped with the seq it happened at.
+        let at_seq = repo
+            .recent_turns(&session, 1)
+            .expect("it reads")
+            .first()
+            .map(|r| r.seq)
+            .expect("there is a turn");
+        let place = CharacterPosition::new("冥界", "渡口", "石阶");
+        repo.append_state_history_at(
+            &session,
+            &CharacterId::new(&f.me),
+            dio_core::session::position::HealthStatus::Normal,
+            &place,
+            "走进石阶",
+            at_seq,
+        )
+        .expect("the arrival is recorded");
+
+        //  One line after it arrived.
+        repo.append_turn(dio_core::transcript::NewTurn {
+            session: session.clone(),
+            speaker: CharacterId::new(&f.other),
+            kind: dio_core::memory::provenance::SourceType::CharacterMessage,
+            body: "AFTER_ARRIVAL（抬眼）你也来了。".to_owned(),
+            attempt: None,
+            created_at: None,
+            tool_calls: Vec::new(),
+        })
+        .expect("it appends");
+    }
+
+    //  The ghost speaks. `say_with_model` hands back every prompt it saw.
+    let script: &[&str] = &["（把簿子合上）我听见你说话了。"];
+    let (_n, _out, model) = say_with_model(&f, script, "冥界:渡口:石阶");
+
+    let prompts = model.prompts();
+    assert!(!prompts.is_empty(), "the model was called");
+    let seen = prompts.join("\n");
+
+    //  What it should NOT see: said before it walked in.
+    assert!(
+        !seen.contains("BEFORE_ONE"),
+        "a line said before the character arrived must not reach it: {seen}"
+    );
+    assert!(
+        !seen.contains("BEFORE_TWO"),
+        "nor the second one: {seen}"
+    );
+
+    //  What it SHOULD see: said after it arrived.
+    assert!(
+        seen.contains("AFTER_ARRIVAL"),
+        "a line said after the character arrived is its history: {seen}"
+    );
+}
+
+/// 一个从来没移动过的角色，整个窗口都是它的 —— 不能因为"没有入场记录"就
+/// 把它眼前的对话全删掉。
+#[test]
+fn a_character_that_never_moved_sees_the_whole_window() {
+    let f = fixture();
+    let session = SessionId::new("s1");
+
+    {
+        let mut repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
+        ensure_world(&mut repo, "s1");
+        seed_map(&repo);
+        repo.append_turn(dio_core::transcript::NewTurn {
+            session: session.clone(),
+            speaker: CharacterId::new(&f.other),
+            kind: dio_core::memory::provenance::SourceType::CharacterMessage,
+            body: "WHOLE_WINDOW（说了一句）".to_owned(),
+            attempt: None,
+            created_at: None,
+            tool_calls: Vec::new(),
+        })
+        .expect("it appends");
+    }
+
+    let script: &[&str] = &["（点头）"];
+    let (_n, _out, model) = say_with_model(&f, script, "冥界:渡口:石阶");
+
+    let seen = model.prompts().join("\n");
+    assert!(
+        seen.contains("WHOLE_WINDOW"),
+        "no arrival recorded means the whole window is visible: {seen}"
+    );
 }
