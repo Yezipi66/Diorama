@@ -21,7 +21,7 @@ use dio_retrieval::mapping::{
     MappingStoreError, MappingWriteOutcome, PayloadPublishOutcome, PayloadStoreError,
     SemanticMapping, SemanticMappingStore, VectorKey, VectorPayloadStore,
 };
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::sqlite::SqliteCharacterMemoryRepository;
 
@@ -81,6 +81,51 @@ pub enum DeletionOutcome {
 }
 
 impl SqliteCharacterMemoryRepository {
+    /// The world a revision belongs to, resolved through its memory (#61).
+    ///
+    /// `semantic_mappings` has no session column of its own: a mapping points
+    /// at a revision, a revision points at a memory, and the memory carries
+    /// the session. So the world is two joins away, and both joins are on
+    /// indexed columns (`revisions.id` is the primary key, `revisions.memory`
+    /// is indexed).
+    ///
+    /// # Why not pass the session in
+    ///
+    /// `publish_vector_and_mapping` and `delete_mapping_and_payload` take a
+    /// revision, and the revision already determines its world. Adding a
+    /// session parameter would let the two disagree — a caller could publish
+    /// world A's revision into world B's directory — and the layout would
+    /// then be whatever the caller last said, not what the data says.
+    ///
+    /// # Errors
+    ///
+    /// A revision that does not exist is an error, not a default: publishing a
+    /// vector for a revision nobody can read would put bytes in a directory
+    /// chosen by a guess.
+    fn session_of_revision(&self, revision: &RevisionId) -> Result<String, MappingStoreError> {
+        let conn = self
+            .pool
+            .get()
+            .map_err(|e| MappingStoreError::Backend(e.to_string()))?;
+        let session: Option<String> = conn
+            .query_row(
+                "SELECT m.session
+                   FROM revisions r
+                   JOIN memories m ON m.id = r.memory
+                  WHERE r.id = ?1",
+                params![revision.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| MappingStoreError::Backend(e.to_string()))?;
+        session.ok_or_else(|| {
+            MappingStoreError::Backend(format!(
+                "revision {} has no owning world (no revisions row, or its memory is gone)",
+                revision.as_str()
+            ))
+        })
+    }
+
     /// Publish one vector and then persist its semantic mapping, in that order.
     ///
     /// 1. write a temporary payload;
@@ -97,8 +142,14 @@ impl SqliteCharacterMemoryRepository {
         vector: &[f32],
         expected_current_head: Option<&RevisionId>,
     ) -> Result<PublishOutcome, PublishError> {
+        // The world is resolved from the revision the mapping is for, so the
+        // bytes land in that world's directory (#61) and not in a shared tree.
+        let session = self
+            .session_of_revision(mapping.revision())
+            .map_err(PublishError::Mapping)?;
         let payload = self
-            .payload_store()
+            .payload_store_for(&session)
+            .map_err(|e| PublishError::Payload(PayloadStoreError::Backend(e.to_string())))?
             .publish_payload(mapping, vector)
             .map_err(PublishError::Payload)?;
 
@@ -174,7 +225,20 @@ impl SqliteCharacterMemoryRepository {
         }
 
         // Step 7. Only now may the bytes go.
-        match self.payload_store().delete_payload(&key) {
+        //
+        // The world is resolved from the revision, which is the same revision
+        // the mapping row named — so this deletes from the directory the
+        // publication wrote to (#61). If the revision is gone by now the gate
+        // already serialised this against publication, and the error below is
+        // reported rather than silently deleting from a guessed directory.
+        let session = self
+            .session_of_revision(revision)
+            .map_err(|e| MappingStoreError::Backend(e.to_string()))?;
+        match self
+            .payload_store_for(&session)
+            .map_err(|e| MappingStoreError::Backend(e.to_string()))?
+            .delete_payload(&key)
+        {
             Ok(()) => Ok(DeletionOutcome::Deleted),
             Err(PayloadStoreError::Backend(reason)) => {
                 Ok(DeletionOutcome::DatabaseReferenceRemovedFileRetained { reason })

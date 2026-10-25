@@ -97,6 +97,28 @@ impl SessionRemoval {
     }
 }
 
+/// Remove one world's vector-payload directory after its rows are gone (#61).
+///
+/// Failures are swallowed on purpose, and that is not laziness: the caller has
+/// already committed, so the world's database rows are gone and the only thing
+/// this can affect is a directory nobody will read again. A failure here leaves
+/// an orphan directory on disk — a leak the next `bind_session_payload_root`
+/// will reuse — and there is no caller that could act on the error, because
+/// `delete_session` has already succeeded from the caller's point of view.
+///
+/// The reverse ordering (report the failure, or roll the database back) is not
+/// available: SQLite committed first.
+fn remove_session_payload_dir(repo: &SqliteCharacterMemoryRepository, session: &str) {
+    let Ok(root) = repo.session_payload_root(session) else {
+        // A session that is not a single path component can never have had a
+        // payload root of its own, so there is nothing to remove.
+        return;
+    };
+    if root.exists() {
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 impl SqliteCharacterMemoryRepository {
     /// 删掉 `session` 这个世界的全部数据，一个事务。
     ///
@@ -292,6 +314,22 @@ impl SqliteCharacterMemoryRepository {
             .map_err(|e| StoreError::Sqlite(format!("drop temp tables: {e}")))?;
 
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        // -- 3. 事务提交之后，才动这个世界的向量载荷目录（#61）------------
+        //
+        // 顺序是刻意的：目录在库外，删目录这一步没有事务可回滚。放在
+        // commit 之前的话，一次 `delete semantic_mappings` 失败会让整个事务
+        // 回滚，而目录已经没了 —— 下一次重新发布会写回一份，但中间这段
+        // 时间里「库里说没有，磁盘上也没有」对不上，且重新发布的文件不是
+        // 原来那份（校验和相同、mtime 不同）。commit 之后删，最坏情况是
+        // 「库说没有、磁盘上还有一份没人读的目录」，那是泄漏不是损坏。
+        //
+        // `delete_memories = false` 时不删：那条路径根本没碰记忆和 revision，
+        // 载荷仍属于这个世界，删了会让它在下一次发布前读不回自己的向量。
+        if delete_memories {
+            remove_session_payload_dir(self, session);
+        }
+
         Ok(out)
     }
 }
