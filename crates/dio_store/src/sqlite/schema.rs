@@ -49,7 +49,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -767,6 +767,107 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_reply_at        INTEGER
 ) STRICT;
 ";
+
+/// v27 — one map per world (#60).
+///
+/// `map_states` and `pending_map_changes` were created in v9 **without** a
+/// `session` column, which made them global: every world read and wrote the same
+/// map, so a change proposed in one story appeared in the approval list of every
+/// other story. The owner ruled 「一个世界一张地图」 in #60.
+///
+/// This migration rebuilds both tables with `session` in the primary key rather
+/// than adding a column, because a column add cannot change a primary key and
+/// `session` alone is not the key — `map_states.id` was `PRIMARY KEY` on its own
+/// (`map_{:08}`), and that is exactly what made the rows collide across worlds.
+///
+/// The one exception is `pending_map_changes.id`: SQLite only allows
+/// `AUTOINCREMENT` on a lone `INTEGER PRIMARY KEY`, so that column keeps being
+/// the primary key and `(session, id)` is a `UNIQUE` constraint instead. The
+/// scoping this migration is for comes from the `session` column on every read
+/// and write, not from which pair of columns the engine calls the key — and the
+/// rowid is still per-table, so `map_{:08}` stays unique per world because the
+/// world is in the key of `map_states`, not because of how the id was minted.
+///
+/// # What happens to the rows that exist today
+///
+/// They are dropped. Not preserved, not attributed to a session. This is the
+/// owner's ruling (option a in #60), and it is safe here for a reason worth
+/// stating precisely rather than as "there is no data": both tables have had
+/// **zero production write callers** since v9 — `insert_map_state` and
+/// `add_pending_map_change` are unreachable from the runtime. So the rows on an
+/// existing database are not world data the user built; they are leftovers from
+/// whichever path created the tables. Keeping them would mean inventing an owner
+/// for facts nobody authored.
+///
+/// # Why the guards are per-object
+///
+/// `map_states` may already be gone: `delete_session` (#54) deletes map rows with
+/// the rest of a world, so a database whose only world was deleted arrives here
+/// with no `map_states` table at all. The rebuild has to tolerate that — it is a
+/// normal state, not damage. The `sessions` guard is not decoration either: the
+/// new `map_states.session` references it, so the order of these two checks is
+/// what decides whether the foreign key can be satisfied.
+const SCHEMA_V27: &str = "\
+CREATE TABLE map_states_new (
+    session     TEXT    NOT NULL,
+    layer       INTEGER NOT NULL,
+    id          TEXT    NOT NULL,
+    parent_id   TEXT,
+    name        TEXT    NOT NULL,
+    description TEXT    NOT NULL DEFAULT '',
+    status      TEXT    NOT NULL DEFAULT 'active',
+    source      TEXT    NOT NULL DEFAULT 'tmpl',
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (session, id),
+    FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX idx_map_parent_v27 ON map_states_new(session, parent_id);
+
+CREATE TABLE pending_map_changes_new (
+    session     TEXT    NOT NULL,
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    layer       INTEGER NOT NULL,
+    action      TEXT    NOT NULL,
+    parent_id   TEXT,
+    name        TEXT    NOT NULL,
+    reason      TEXT,
+    proposed_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (session, id),
+    FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
+) STRICT;
+
+";
+
+/// v27 — one map per world (#60).
+///
+/// The DDL lives in `SCHEMA_V27`; this function is the rebuild itself. The old
+/// tables are **not** copied into the new ones, by the owner's ruling — see the
+/// constant's doc comment for why the dropped rows are not user data.
+///
+/// The rename happens after the drop rather than by creating the final table
+/// name directly, so that a database interrupted between the two batches still
+/// has exactly one `map_states` table (the old one) and the migration simply
+/// runs again on the next open.
+fn apply_v27(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    // Both guards mean "nothing to do", not an error. A database whose map table
+    // was already rebuilt fails the first one; one that predates v26's
+    // `sessions` table fails the second, and rebuilding the map tables against a
+    // missing parent table is not something this function should paper over.
+    if !table_exists(tx, "map_states")? || !table_exists(tx, "sessions")? {
+        return Ok(());
+    }
+    tx.execute_batch(SCHEMA_V27)
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    tx.execute_batch("DROP TABLE map_states; DROP TABLE pending_map_changes;")
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    tx.execute_batch(
+        "ALTER TABLE map_states_new RENAME TO map_states;
+         ALTER TABLE pending_map_changes_new RENAME TO pending_map_changes;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
 
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
@@ -1511,6 +1612,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v24(&tx)?;
                     apply_v25(&tx)?;
                     apply_v26(&tx)?;
+                    apply_v27(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
