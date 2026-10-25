@@ -1631,6 +1631,86 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// Append one state-history row, stamped with the turn it happened at.
+    ///
+    /// `at_seq` is the seq of the newest turn that had been written when the
+    /// change happened. It is what lets a perspective ask "what had happened
+    /// before I got here" without a clock — see [`crate::sqlite::schema`]'s
+    /// v29 note for why a timestamp cannot answer that question here.
+    pub fn append_state_history_at(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        health: dio_core::session::position::HealthStatus,
+        position: &dio_core::session::position::CharacterPosition,
+        reason: &str,
+        at_seq: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        conn.execute(
+            "INSERT INTO state_history \
+             (session, character, health, realm, zone, scene, detail, reason, changed_at, at_seq) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                session.as_str(),
+                character.as_str(),
+                health_to_str(health),
+                position.realm.as_str(),
+                position.zone.as_str(),
+                position.scene.as_str(),
+                position.detail.as_ref().map(|d| d.as_str()).unwrap_or(""),
+                reason,
+                now,
+                at_seq as i64
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The seq at which a character last arrived where it is now standing.
+    ///
+    /// `None` when the character has never moved in this session — which is
+    /// not the same as "arrived at seq 0": a character that has not moved was
+    /// there from the beginning, so a caller that gets `None` should treat the
+    /// whole window as visible rather than nothing.
+    ///
+    /// The answer is the `at_seq` of the newest history row whose position is
+    /// the one the character is standing in, and `0` for a row written before
+    /// v29 recorded the seq — the threshold then degrades to "the beginning of
+    /// the transcript", which shows more than it should rather than less.
+    pub fn arrived_at_seq(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        position: &dio_core::session::position::CharacterPosition,
+    ) -> Result<Option<u64>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row: Option<i64> = conn
+            .query_row(
+                "SELECT at_seq FROM state_history \
+                 WHERE session = ?1 AND character = ?2 \
+                   AND realm = ?3 AND zone = ?4 AND scene = ?5 \
+                 ORDER BY id DESC LIMIT 1",
+                params![
+                    session.as_str(),
+                    character.as_str(),
+                    position.realm.as_str(),
+                    position.zone.as_str(),
+                    position.scene.as_str()
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.map(|v| v.max(0) as u64))
+    }
+
     /// Record what one character could see of one turn when it was rendered.
     ///
     /// Upsert on `(session, turn_id, observer_character)`, so re-rendering the

@@ -34,6 +34,8 @@ use super::StoreError;
 /// `28` = additive `pending_map_changes.kind` plus
 /// `pending_map_changes.requested_by` — a pending change is either a world-map
 /// proposal or a character's request to move somewhere.
+/// `29` = additive `state_history.at_seq` — the transcript seq a state change
+/// happened at, so a perspective can say "before I got here" without a clock.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -52,7 +54,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -932,6 +934,46 @@ fn apply_v28(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v29 — a state change remembers which turn it happened at.
+///
+/// # Why a seq and not a timestamp
+///
+/// The question this answers is "what had happened before this character got
+/// here", and it has to be answered inside the window the prompt is built
+/// from. A wall clock cannot answer it: `turns.created_at` is empty on every
+/// row the current code writes (the transcript is ordered by `seq` precisely
+/// so it never depends on a timestamp, and `TurnRecord`'s own documentation
+/// says so), so a position recorded "at 1792691675 ms" cannot be placed
+/// against a transcript that carries no time at all.
+///
+/// `turns.seq` is store-wide and monotonic, which makes it the one ordering
+/// two tables can agree on. `at_seq` is the seq of the newest turn that had
+/// been written when the state changed; `0` means "before anything was said",
+/// which is the honest value for the seeded row and for any writer that
+/// predates this column.
+///
+/// # Why nullable-by-default rather than a rebuild
+///
+/// Same reason as v28: the rows already there are a record of what happened,
+/// and rewriting the table to add a column would throw them away. An old row
+/// reads `0`, and `0` is true of it in the only sense that matters — nobody
+/// recorded which turn it belonged to.
+fn apply_v29(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    if column_exists(tx, "state_history", "at_seq")? {
+        return Ok(());
+    }
+    tx.execute(
+        "ALTER TABLE state_history ADD COLUMN at_seq INTEGER NOT NULL DEFAULT 0",
+        [],
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+
 
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
@@ -1678,6 +1720,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v26(&tx)?;
                     apply_v27(&tx)?;
                     apply_v28(&tx)?;
+                    apply_v29(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
