@@ -3847,6 +3847,13 @@ where
             let mut now_self_state: Option<crate::chat_tools::SelfStateAction> = None;
             let mut deferred_self_state: Option<crate::chat_tools::SelfStateAction> = None;
 
+            //  A character asking to stand somewhere. Unlike a health change,
+            //  a move does **not** interrupt the sentence: "I'm walking over to
+            //  the bank" is a whole sentence, and the walking happens while it
+            //  is said. So there is one slot and no timing, and the move lands
+            //  with the rest of the round's writes.
+            let mut self_position: Option<crate::chat_tools::SelfPositionAction> = None;
+
             //  debt-2 phase 5: the owning character's own relationship update.
             // It has no `now` timing — a feeling is not a physical event, so
             // there is nothing to interrupt — and it always lands after the
@@ -4182,6 +4189,36 @@ where
                         // intercepted here and applied below once the reply is
                         // persisted. Deferred, never `now`: a feeling does not
                         // interrupt a sentence the way a collapse does.
+                        //  A move request is an instruction to the engine, not
+                        //  transcript text, so it is intercepted here and the
+                        //  raw marker never reaches the prompt. Whether the
+                        //  character actually got there is decided below, and
+                        //  told to the model there — telling it it moved when
+                        //  it did not would be a lie the next turn has to live
+                        //  with.
+                        if ok {
+                            if let Some(action) = crate::chat_tools::parse_self_position_marker(
+                                &result,
+                                &target_character,
+                            ) {
+                                //  First request in a round wins, for the same
+                                //  reason the self-state path takes only one:
+                                //  a second one is the model arguing with
+                                //  itself mid-reply.
+                                if self_position.is_none() {
+                                    self_position = Some(action);
+                                }
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(
+                                        call,
+                                        true,
+                                        "（你要去的地方已记下）",
+                                    )
+                                );
+                                continue;
+                            }
+                        }
                         if ok {
                             if let Some(action) = crate::chat_tools::parse_self_emotional_marker(
                                 &result,
@@ -4414,6 +4451,125 @@ where
                     force_next_selection = true;
                     continue;
                 }
+
+                //  A move request, landing. The place is resolved against the
+                //  map: if it is there, the character goes; if it is not, the
+                //  place goes to the user, and the character does **not** move
+                //  until they say yes.
+                //
+                //  This sits outside the self-state block above on purpose: a
+                //  character that changed its health and a character that
+                //  moved are two independent events, and the second must not
+                //  be conditional on the first.
+                if let Some(action) = self_position.take() {
+                    let position = CharacterPosition::new(
+                        action.realm.as_str(),
+                        action.zone.as_str(),
+                        action.scene.as_str(),
+                    );
+                    let position = match &action.detail {
+                        Some(detail) => position.with_detail(detail.as_str()),
+                        None => position,
+                    };
+                    let resolved_path = dio_store::map_path::resolve_path(
+                        &repo,
+                        resolved.session.as_str(),
+                        &position,
+                    );
+                    match resolved_path {
+                        Ok(dio_store::map_path::MapPath::Complete { .. }) => {
+                            match kernel.set_position(&action.character, position.clone()) {
+                                Ok(()) => {
+                                    if let Err(e) = repo.save_character_state(
+                                        &resolved.session,
+                                        &action.character,
+                                        Some(&position),
+                                        None,
+                                    ) {
+                                        eprintln!(
+                                            "⚠ cannot persist the move of {}: {e}",
+                                            action.character
+                                        );
+                                    }
+                                    if let Ok(health) = kernel.health(&action.character) {
+                                        let reason = format!("角色自述移动：{}", action.reason);
+                                        if let Err(e) = repo.append_state_history(
+                                            &resolved.session,
+                                            &action.character,
+                                            health,
+                                            &position,
+                                            &reason,
+                                        ) {
+                                            eprintln!(
+                                                "⚠ cannot record the move history of {}: {e}",
+                                                action.character
+                                            );
+                                        }
+                                    }
+                                    writeln!(
+                                        out,
+                                        "（{} 移动到了 {}）",
+                                        card.core.name,
+                                        position
+                                    )
+                                    .map_err(io_failed)?;
+                                }
+                                Err(e) => {
+                                    writeln!(out, "（移动未生效：{e}）").map_err(io_failed)?;
+                                }
+                            }
+                        }
+                        Ok(missing) => {
+                            //  The place is not on the map. It becomes a
+                            //  proposal the user answers — and until they do,
+                            //  the character has not gone anywhere.
+                            let (layer, name, parent_id) = match &missing {
+                                dio_store::map_path::MapPath::Missing {
+                                    missing_layer,
+                                    missing_name,
+                                    parent_id,
+                                } => (*missing_layer, missing_name.clone(), parent_id.clone()),
+                                _ => unreachable!("only a missing path reaches here"),
+                            };
+                            //  The queue row carries the **whole path**, not
+                            //  just the missing leaf: approving it has to be
+                            //  able to put the character somewhere, and a leaf
+                            //  alone does not say where.
+                            let path = format!(
+                                "{}/{}/{}",
+                                action.realm, action.zone, action.scene
+                            );
+                            let queued = repo.add_pending_map_change(
+                                resolved.session.as_str(),
+                                layer,
+                                "add",
+                                Some(parent_id.as_str()),
+                                &path,
+                                Some(action.reason.as_str()),
+                                "move",
+                                action.character.as_str(),
+                            );
+                            match queued {
+                                Ok(id) => {
+                                    writeln!(
+                                        out,
+                                        "（{} 想去的地方还不在这张地图上，已列入待审批 #{}）",
+                                        card.core.name, id
+                                    )
+                                    .map_err(io_failed)?;
+                                }
+                                Err(e) => {
+                                    writeln!(out, "（移动未生效：无法登记待审批：{e}）")
+                                        .map_err(io_failed)?;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            writeln!(out, "（移动未生效：{e}）").map_err(io_failed)?;
+                        }
+                    }
+                }
+
 
                 match final_reply {
                     Some(r) => r,

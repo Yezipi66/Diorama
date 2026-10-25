@@ -192,6 +192,29 @@ pub fn ensure_path(
     position: &CharacterPosition,
     approval_id: i64,
 ) -> Result<String, StoreError> {
+    ensure_named_path(
+        repo,
+        session,
+        position.realm.as_str(),
+        position.zone.as_str(),
+        position.scene.as_str(),
+        approval_id,
+    )
+}
+
+/// Put a named path on the map, creating what is absent.
+///
+/// The names, not a [`CharacterPosition`], because the caller that holds a
+/// path is often holding three strings it read out of a queue row — and a
+/// position with empty segments would create a node with an empty name.
+pub fn ensure_named_path(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &str,
+    realm_name: &str,
+    zone_name: &str,
+    scene_name: &str,
+    approval_id: i64,
+) -> Result<String, StoreError> {
     // The realm: the world has one, but a world whose map was never seeded
     // does not. Creating it here is the same as creating any other layer —
     // the user approved a path, and a path needs a realm to hang from.
@@ -204,7 +227,7 @@ pub fn ensure_path(
                 LAYER_REALM,
                 &id,
                 None,
-                position.realm.as_str(),
+                realm_name,
                 Some("世界起始之地"),
                 "llm_move",
             )?;
@@ -214,7 +237,7 @@ pub fn ensure_path(
         }
     };
 
-    let zone = match find_child(repo, session, &realm.id, position.zone.as_str())? {
+    let zone = match find_child(repo, session, &realm.id, zone_name)? {
         Some(zone) => zone,
         None => {
             let id = node_id(approval_id, LAYER_ZONE);
@@ -223,7 +246,7 @@ pub fn ensure_path(
                 LAYER_ZONE,
                 &id,
                 Some(&realm.id),
-                position.zone.as_str(),
+                zone_name,
                 None,
                 "llm_move",
             )?;
@@ -233,7 +256,7 @@ pub fn ensure_path(
         }
     };
 
-    let scene = match find_child(repo, session, &zone.id, position.scene.as_str())? {
+    let scene = match find_child(repo, session, &zone.id, scene_name)? {
         Some(scene) => scene,
         None => {
             let id = node_id(approval_id, LAYER_SCENE);
@@ -242,7 +265,7 @@ pub fn ensure_path(
                 LAYER_SCENE,
                 &id,
                 Some(&zone.id),
-                position.scene.as_str(),
+                scene_name,
                 None,
                 "llm_move",
             )?;
