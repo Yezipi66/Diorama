@@ -289,8 +289,7 @@ fn pending_map_change_lifecycle() {
 
     // Propose a zone.
     let id = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", Some("第二主城"))
-        .unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", Some("第二主城"), "map", "").unwrap();
     assert!(id > 0);
 
     // List pending.
@@ -324,8 +323,7 @@ fn reject_pending_change_deletes_only() {
     ensure_world(&mut repo, "s1");
 
     let id = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "X", None)
-        .unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "X", None, "map", "").unwrap();
 
     repo.reject_pending_change("s1", id).unwrap();
 
@@ -408,11 +406,9 @@ fn pending_changes_are_scoped_to_one_world() {
     ensure_world(&mut repo, "s2");
 
     let a = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", Some("第二主城"))
-        .unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", Some("第二主城"), "map", "").unwrap();
     let b = repo
-        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None)
-        .unwrap();
+        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
 
     let s1_pending = repo.list_pending_map_changes("s1").unwrap();
     assert_eq!(s1_pending.len(), 1);
@@ -507,11 +503,9 @@ fn pending_change_ids_are_unique_across_worlds() {
     ensure_world(&mut repo, "s2");
 
     let a = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None)
-        .unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None, "map", "").unwrap();
     let b = repo
-        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None)
-        .unwrap();
+        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
     assert_ne!(a, b, "AUTOINCREMENT keeps ids globally distinct");
 
     // And the database refuses to be talked out of that.
@@ -546,10 +540,8 @@ fn approving_one_worlds_change_leaves_the_other_worlds_change() {
     ensure_world(&mut repo, "s2");
 
     let a = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None)
-        .unwrap();
-    repo.add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None)
-        .unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None, "map", "").unwrap();
+    repo.add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
 
     repo.approve_pending_change("s1", a).unwrap();
 

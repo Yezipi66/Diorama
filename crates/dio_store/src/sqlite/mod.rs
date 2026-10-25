@@ -2101,18 +2101,22 @@ impl SqliteCharacterMemoryRepository {
         parent_id: Option<&str>,
         name: &str,
         reason: Option<&str>,
+        kind: &str,
+        requested_by: &str,
     ) -> Result<i64, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         conn.execute(
-            "INSERT INTO pending_map_changes (session, layer, action, parent_id, name, reason, proposed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'))",
+            "INSERT INTO pending_map_changes (session, layer, action, parent_id, name, reason, kind, requested_by, proposed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))",
             params![
                 session,
                 layer,
                 action,
                 parent_id.unwrap_or(""),
                 name,
-                reason.unwrap_or("")
+                reason.unwrap_or(""),
+                kind,
+                requested_by
             ],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -2126,7 +2130,7 @@ impl SqliteCharacterMemoryRepository {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, layer, action, parent_id, name, reason, proposed_at FROM pending_map_changes WHERE session = ?1 ORDER BY id DESC",
+                "SELECT id, layer, action, parent_id, name, reason, proposed_at, kind, requested_by FROM pending_map_changes WHERE session = ?1 ORDER BY id DESC",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let rows = stmt
@@ -2139,6 +2143,8 @@ impl SqliteCharacterMemoryRepository {
                     name: row.get(4)?,
                     reason: row.get(5)?,
                     proposed_at: row.get(6)?,
+                    kind: row.get(7)?,
+                    requested_by: row.get(8)?,
                 })
             })
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -2209,16 +2215,28 @@ impl SqliteCharacterMemoryRepository {
         session: &str,
     ) -> Result<Option<PendingMapChange>, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let row: Option<(i64, i64, String, String, String, String, String)> = conn
+        let row: Option<(i64, i64, String, String, String, String, String, String, String)> = conn
             .query_row(
-                "SELECT id, layer, action, parent_id, name, reason, proposed_at FROM pending_map_changes WHERE session = ?1 ORDER BY id DESC LIMIT 1",
+                "SELECT id, layer, action, parent_id, name, reason, proposed_at, kind, requested_by FROM pending_map_changes WHERE session = ?1 ORDER BY id DESC LIMIT 1",
                 params![session],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(row.map(
-            |(id, layer, action, parent_id, name, reason, proposed_at)| PendingMapChange {
+            |(
                 id,
                 layer,
                 action,
@@ -2226,6 +2244,18 @@ impl SqliteCharacterMemoryRepository {
                 name,
                 reason,
                 proposed_at,
+                kind,
+                requested_by,
+            )| PendingMapChange {
+                id,
+                layer,
+                action,
+                parent_id,
+                name,
+                reason,
+                proposed_at,
+                kind,
+                requested_by,
             },
         ))
     }
@@ -2354,7 +2384,7 @@ pub struct MapState {
     pub source: String,
 }
 
-/// One pending map change (v9).
+/// One pending map change (v9; `kind`/`requested_by` from v28).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingMapChange {
     pub id: i64,
@@ -2364,6 +2394,16 @@ pub struct PendingMapChange {
     pub name: String,
     pub reason: String,
     pub proposed_at: String,
+    /// What kind of change this is: `"map"` for a world-map proposal, `"move"`
+    /// for a character asking to stand somewhere.
+    ///
+    /// Empty is read as `"map"`: a row written before v28 has no `kind`, and
+    /// every row written before v28 was a map proposal.
+    pub kind: String,
+    /// Who asked, for a `"move"` row: the character's id.
+    ///
+    /// Empty for a `"map"` row — a map proposal is nobody's, it is the world's.
+    pub requested_by: String,
 }
 
 /// The exact spelling this store persists a health status as.

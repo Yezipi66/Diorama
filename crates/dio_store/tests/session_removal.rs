@@ -306,8 +306,7 @@ fn deleting_a_world_takes_its_map_with_it() {
     repo.insert_map_state("world_a", 2, "zone_1", Some("realm_1"), "长安", None, "tmpl")
         .unwrap();
     let pending = repo
-        .add_pending_map_change("world_a", 2, "add", Some("realm_1"), "洛阳", None)
-        .unwrap();
+        .add_pending_map_change("world_a", 2, "add", Some("realm_1"), "洛阳", None, "map", "").unwrap();
 
     let removed = repo
         .delete_session("world_a", true)
@@ -352,8 +351,7 @@ fn deleting_one_world_leaves_the_other_worlds_map_alone() {
         .unwrap();
     repo.insert_map_state("world_b", 1, "realm_1", None, "赛博城", None, "tmpl")
         .unwrap();
-    repo.add_pending_map_change("world_b", 2, "add", Some("realm_1"), "数据尖塔", None)
-        .unwrap();
+    repo.add_pending_map_change("world_b", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
 
     let removed = repo
         .delete_session("world_a", true)

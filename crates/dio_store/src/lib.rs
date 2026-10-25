@@ -78,6 +78,7 @@
 //! -- so old and new derived data coexist with no schema change and no rewrite
 //! here. A guard test enforces the neutrality.
 
+pub mod map_path;
 pub mod payload;
 pub mod sqlite;
 

@@ -31,6 +31,9 @@ use super::StoreError;
 /// `24` = additive witness-visibility matrix (`turn_visibility`).
 /// `25` = rename `cold_start_turns` to `cold_start_rounds`.
 /// `26` = additive `sessions` table — world name + two wall-clock timestamps.
+/// `28` = additive `pending_map_changes.kind` plus
+/// `pending_map_changes.requested_by` — a pending change is either a world-map
+/// proposal or a character's request to move somewhere.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -49,7 +52,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -879,6 +882,56 @@ fn apply_v27(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v28 — a pending map change is either a map proposal or a move request.
+///
+/// # Why two columns and not a new table
+///
+/// `pending_map_changes` already is "something about the map that a human has
+/// to answer before it happens". The move request is the same kind of thing:
+/// a character asked to stand somewhere, and the place may not exist yet, so a
+/// human has to say yes before the character goes there. Putting both in one
+/// table keeps one queue, one list, one approve/reject path — and the two kinds
+/// are told apart by `kind`, not by which table a row happens to live in.
+///
+/// # Why `ALTER TABLE` and not another rebuild
+///
+/// v27 rebuilt these tables, and it did so by dropping the old ones: the
+/// rows it dropped were leftovers with no world behind them, and the owner
+/// ruled that they were not user data. The rows written *since* v27 are
+/// different — they are map nodes a human approved, in a world that exists.
+/// Rebuilding the table again to add two columns would throw those away, so
+/// this migration adds columns in place.
+///
+/// A column that already exists means the work is done, and the guard is
+/// per column rather than per version for the same reason v27's is: a
+/// `user_version` can be wound back without the table going back with it.
+///
+/// # `kind` and `requested_by` are both optional in the old rows' terms
+///
+/// `kind` defaults to `'map'`, which is what every row written before this
+/// version was. `requested_by` is empty for those rows, and stays empty for
+/// every `'map'` row: only a move request has an author.
+fn apply_v28(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "pending_map_changes")? {
+        return Ok(());
+    }
+    if !column_exists(tx, "pending_map_changes", "kind")? {
+        tx.execute(
+            "ALTER TABLE pending_map_changes ADD COLUMN kind TEXT NOT NULL DEFAULT 'map'",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if !column_exists(tx, "pending_map_changes", "requested_by")? {
+        tx.execute(
+            "ALTER TABLE pending_map_changes ADD COLUMN requested_by TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
 
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
@@ -1624,6 +1677,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v25(&tx)?;
                     apply_v26(&tx)?;
                     apply_v27(&tx)?;
+                    apply_v28(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
