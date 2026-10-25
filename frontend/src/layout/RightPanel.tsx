@@ -49,6 +49,11 @@ export function RightPanel({
   background,
   hasSession = false,
 }: RightPanelProps) {
+  // The inbox is a **slot**, not a claim that something is in it: a panel
+  // that has nothing to show returns null, and the panel must still be able
+  // to say "there is nothing for you to do". So the empty state is decided
+  // by whether the slot produced anything to show, not by whether a slot
+  // was passed at all.
   const empty = !inbox && !background;
 
   return (

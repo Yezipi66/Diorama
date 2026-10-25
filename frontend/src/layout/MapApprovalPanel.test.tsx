@@ -45,11 +45,18 @@ beforeEach(() => {
 });
 
 describe("MapApprovalPanel", () => {
-  it("shows nothing when there is nothing to answer", async () => {
+  it("says there is nothing to answer, rather than leaving the section blank", async () => {
     mockedList.mockResolvedValue([]);
-    const { container } = render(<MapApprovalPanel />);
+    render(<MapApprovalPanel hasSession />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(container.querySelector("[data-slot='map-approval-panel']")).toBeNull();
+    expect(await screen.findByText("暂时没有要你处理的事。")).toBeTruthy();
+  });
+
+  it("says the story has not started, which is not an error", async () => {
+    mockedList.mockResolvedValue([]);
+    render(<MapApprovalPanel hasSession={false} />);
+    await waitFor(() => expect(mockedList).toHaveBeenCalled());
+    expect(await screen.findByText("未开局，没有待处理的事。")).toBeTruthy();
   });
 
   it("names the character who asked, and where it wants to go", async () => {
@@ -104,8 +111,8 @@ describe("MapApprovalPanel", () => {
 
   it("does not treat a missing session as an error", async () => {
     mockedList.mockRejectedValue("No active chat session");
-    const { container } = render(<MapApprovalPanel />);
+    render(<MapApprovalPanel hasSession={false} />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(container.querySelector("[data-slot='map-approval-panel']")).toBeNull();
+    expect(await screen.findByText("未开局，没有待处理的事。")).toBeTruthy();
   });
 });

@@ -22,7 +22,7 @@ import { toast } from "sonner";
  * 那是正常状态；弹错误框会把"你还没开局"说成"程序坏了"。所以这里把那个
  * 错误吞掉，列表保持空。
  */
-export function MapApprovalPanel() {
+export function MapApprovalPanel({ hasSession = false }: { hasSession?: boolean }) {
   const [rows, setRows] = useState<PendingMapChangeDto[]>([]);
   const [editing, setEditing] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -90,7 +90,18 @@ export function MapApprovalPanel() {
     [refresh],
   );
 
-  if (rows.length === 0) return null;
+  // The empty state lives here rather than in the right panel, because the
+  // panel is given a slot and a slot that renders nothing leaves the section
+  // blank — no list and no word about why. "Not having a session" and
+  // "nothing to answer" are different states, and the right panel already
+  // words them differently; this says the same two things.
+  if (rows.length === 0) {
+    return (
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        {hasSession ? "暂时没有要你处理的事。" : "未开局，没有待处理的事。"}
+      </p>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-2" data-slot="map-approval-panel">

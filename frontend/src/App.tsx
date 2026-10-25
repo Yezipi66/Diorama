@@ -295,7 +295,10 @@ export default function App() {
           />
         }
         right={
-          <RightPanel hasSession={running === true} inbox={<MapApprovalPanel />} />
+          <RightPanel
+            hasSession={running === true}
+            inbox={<MapApprovalPanel hasSession={running === true} />}
+          />
         }
         rightRail={<RightRailIcon pendingCount={0} />}
         center={
