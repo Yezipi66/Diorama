@@ -554,20 +554,20 @@ fn fx_healer() -> CharacterId {
 // 6. The tool surface
 // ---------------------------------------------------------------------------
 
-/// The surface moved 13 → 14 → 15. The fourteenth was the role-anchor writer
-/// (gated behind its unlock turn, so this call with `0` sees it). Every
-/// self-write tool is self-owned like every other: there is no parameter
-/// through which a model could aim at somebody else, because the owner is the
-/// caller.
+/// The surface moved 13 → 14 → 15 → 16. The fourteenth was the role-anchor
+/// writer (gated behind its unlock turn, so this call with `0` sees it) and
+/// the sixteenth is the move writer. Every self-write tool is self-owned
+/// like every other: there is no parameter through which a model could aim
+/// at somebody else, because the owner is the caller.
 ///
 /// The count is a literal on purpose — see the note in
 /// `pre_speech_self_check.rs` about why it is not derived from a constant. A
 /// derived count would be true by construction and could not catch the commit
 /// that adds a tool and forgets that adding a tool is a decision.
 #[test]
-fn the_tool_surface_is_fifteen_and_the_new_one_is_self_owned() {
+fn the_tool_surface_is_sixteen_and_the_new_one_is_self_owned() {
     let specs = dio_app::chat_tools::chat_tool_specs(0, 0);
-    assert_eq!(specs.len(), 15);
+    assert_eq!(specs.len(), 16);
 
     let spec = specs
         .iter()

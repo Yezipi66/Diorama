@@ -2558,74 +2558,75 @@ where
             };
             if target.kind == "move" {
                 //  The row carries the whole path the character named, and
-                //  the character who named it. Approving it does two things
-                //  in that order: the place goes on the map, and then the
-                //  character goes there. The order matters — a character
-                //  standing in a place the map does not have is the state
-                //  this whole flow exists to prevent.
-                let segments: Vec<&str> = target.name.split('/').map(str::trim).collect();
-                if segments.len() != 3 || segments.iter().any(|s| s.is_empty()) {
-                    writeln!(out, "⚠ 待审批项 #{} 的路径无法解析（{}）", id, target.name)
-                        .map_err(io_failed)?;
-                    continue;
-                }
-                let scene_id = dio_store::map_path::ensure_named_path(
+                //  the character who named it. The place goes on the map
+                //  first, and the character goes there second — the order is
+                //  in `map_moves`, so the desktop app's button does the same
+                //  thing this command does.
+                let outcome = crate::map_moves::approve_move(
                     &repo,
                     resolved.session.as_str(),
-                    segments[0],
-                    segments[1],
-                    segments[2],
                     id,
+                    &target.name,
+                    &target.requested_by,
                 )
                 .map_err(|e| AppError::Turn(format!("无法创建地图节点: {e}")))?;
                 repo.reject_pending_change(resolved.session.as_str(), id)
                     .map_err(|e| AppError::Turn(format!("无法清理待审批项: {e}")))?;
-                writeln!(out, "✓ 已批准移动请求 #{}（{}）", id, target.name)
-                    .map_err(io_failed)?;
-                if let Ok(Some(state)) = repo.load_map_state(resolved.session.as_str(), &scene_id) {
-                    writeln!(out, "  → 已创建 {}【{}】", "scene", state.name)
-                        .map_err(io_failed)?;
-                }
-                //  And now the character is there. The id in the row is the
-                //  one that asked; if it is no longer bound, the place still
-                //  exists (it was approved) but nobody walks into it.
-                let mover = CharacterId::try_new(target.requested_by.as_str());
-                let mover = match mover {
-                    Ok(id) if kernel.is_bound(&id) => id,
-                    _ => {
-                        writeln!(out, "  → 提出请求的角色不在当前会话中，未移动")
+                match outcome {
+                    crate::map_moves::MoveOutcome::Moved {
+                        scene_id,
+                        character,
+                        position,
+                    } => {
+                        writeln!(out, "✓ 已批准移动请求 #{}（{}）", id, target.name)
                             .map_err(io_failed)?;
-                        continue;
-                    }
-                };
-                let position = CharacterPosition::new(segments[0], segments[1], segments[2]);
-                match kernel.set_position(&mover, position.clone()) {
-                    Ok(()) => {
-                        if let Err(e) = repo.save_character_state(
-                            &resolved.session,
-                            &mover,
-                            Some(&position),
-                            None,
-                        ) {
-                            eprintln!("⚠ cannot persist the approved move: {e}");
+                        if let Ok(Some(state)) =
+                            repo.load_map_state(resolved.session.as_str(), &scene_id)
+                        {
+                            writeln!(out, "  → 已创建 {}【{}】", "scene", state.name)
+                                .map_err(io_failed)?;
                         }
-                        if let Ok(health) = kernel.health(&mover) {
-                            let reason = format!("主人批准了移动请求 #{id}");
-                            if let Err(e) = repo.append_state_history(
-                                &resolved.session,
-                                &mover,
-                                health,
-                                &position,
-                                &reason,
-                            ) {
-                                eprintln!("⚠ cannot record the approved move: {e}");
+                        //  The place exists; now the character goes into it.
+                        let mover = CharacterId::try_new(character.as_str())
+                            .map_err(|e| AppError::Turn(format!("无效的角色 ID: {e}")))?;
+                        match kernel.set_position(&mover, position.clone()) {
+                            Ok(()) => {
+                                if let Ok(health) = kernel.health(&mover) {
+                                    let reason = format!("主人批准了移动请求 #{id}");
+                                    if let Err(e) = crate::map_moves::persist_position(
+                                        &repo,
+                                        &resolved.session,
+                                        &mover,
+                                        &position,
+                                        health,
+                                        &reason,
+                                    ) {
+                                        eprintln!("⚠ cannot record the approved move: {e}");
+                                    }
+                                }
+                                writeln!(out, "  → {} 已移动到 {}", mover, position)
+                                    .map_err(io_failed)?;
+                            }
+                            Err(e) => {
+                                writeln!(out, "  → 移动未生效：{e}").map_err(io_failed)?;
                             }
                         }
-                        writeln!(out, "  → {} 已移动到 {}", mover, position)
-                            .map_err(io_failed)?;
                     }
-                    Err(e) => {
-                        writeln!(out, "  → 移动未生效：{e}").map_err(io_failed)?;
+                    crate::map_moves::MoveOutcome::NotMoved { reason } => {
+                        writeln!(out, "✓ 已批准移动请求 #{}（{}）", id, target.name)
+                            .map_err(io_failed)?;
+                        let why = match reason {
+                            crate::map_moves::NotMovedReason::Rejected => "已驳回",
+                            crate::map_moves::NotMovedReason::NoSuchCharacter => {
+                                "提出请求的角色不在当前会话中，未移动"
+                            }
+                            crate::map_moves::NotMovedReason::UnreadablePath => "路径无法解析，未移动",
+                            crate::map_moves::NotMovedReason::StoreFailed(e) => {
+                                writeln!(out, "  → 写入失败：{e}").map_err(io_failed)?;
+                                "写入失败"
+                            }
+                        };
+                        writeln!(out, "  → {why}").map_err(io_failed)?;
                     }
                 }
             } else {
