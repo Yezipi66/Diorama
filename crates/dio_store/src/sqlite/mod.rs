@@ -61,8 +61,8 @@ fn render_evolved_list(values: &[String]) -> String {
 }
 
 use crate::payload::{
-    bind_payload_root, companion_payload_root, resolve_absolute, DeletionGate,
-    FilesystemVectorPayloadStore,
+    bind_payload_root, bind_session_payload_root, companion_payload_root, resolve_absolute,
+    session_payload_root, DeletionGate, FilesystemVectorPayloadStore,
 };
 
 pub use schema::SCHEMA_VERSION;
@@ -174,7 +174,23 @@ pub struct SqliteCharacterMemoryRepository {
     /// The one stable absolute database path, resolved once at `open`.
     db_path: PathBuf,
     /// External vector-payload storage bound to `db_path`'s companion root.
+    ///
+    /// This is the *library-level* root — `<store>.vectors/`. The per-world
+    /// stores live one level below it and are produced on demand by
+    /// [`Self::payload_store_for`]; they are cached in `session_payloads`
+    /// because constructing one is cheap but not free, and a background
+    /// extraction thread asks for the same world's store repeatedly.
     payloads: FilesystemVectorPayloadStore,
+    /// Per-world payload stores, keyed by session (#61).
+    ///
+    /// Behind a lock rather than a plain `HashMap` because the accessors are
+    /// `&self`: a background extraction thread holds its own clone of the
+    /// repository and publishes concurrently, and `&mut self` would serialise
+    /// unrelated work for no reason. The lock is only ever held for the
+    /// duration of a map lookup or insert, never across I/O.
+    session_payloads: Arc<std::sync::RwLock<
+        std::collections::HashMap<String, FilesystemVectorPayloadStore>,
+    >>,
     /// Repository-level deletion gate shared with `payloads` (Slice 2C, D-G).
     pub(crate) gate: DeletionGate,
 }
@@ -234,6 +250,7 @@ impl SqliteCharacterMemoryRepository {
             prefix: prefix.into(),
             db_path,
             payloads,
+            session_payloads: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             gate,
         })
     }
@@ -255,6 +272,51 @@ impl SqliteCharacterMemoryRepository {
     /// type is exposed only so callers can inspect the resolved root.
     pub fn payload_store(&self) -> &FilesystemVectorPayloadStore {
         &self.payloads
+    }
+
+    /// The per-world vector-payload store (#61).
+    ///
+    /// Root is `<db>.vectors/<session>/`, created on first use and cached for
+    /// the life of this repository handle. Constructing a store is cheap, but
+    /// a background extraction thread asks for the same world's store once per
+    /// batch, and the lock is only held across the map operation.
+    ///
+    /// # Errors
+    ///
+    /// A `session` that is not a single path component is refused — see
+    /// [`dio_store::payload::session_payload_root`]. A production
+    /// [`SessionId`](dio_core::session::SessionId) cannot produce one.
+    pub fn payload_store_for(&self, session: &str) -> Result<FilesystemVectorPayloadStore, StoreError> {
+        // Fast path: read lock only.
+        {
+            let cache = self
+                .session_payloads
+                .read()
+                .map_err(|_| StoreError::PayloadBinding("payload cache poisoned".to_string()))?;
+            if let Some(store) = cache.get(session) {
+                return Ok(store.clone());
+            }
+        }
+        // Slow path: create the directory, then insert. Two threads racing here
+        // both create the directory (idempotent) and one clone of the store
+        // wins the insert; the loser's store is dropped. They share the same
+        // root and the same gate, so either handle behaves identically.
+        let root = bind_session_payload_root(&self.db_path, session)?;
+        let store = FilesystemVectorPayloadStore::new(root, Arc::clone(&self.gate));
+        let mut cache = self
+            .session_payloads
+            .write()
+            .map_err(|_| StoreError::PayloadBinding("payload cache poisoned".to_string()))?;
+        cache.insert(session.to_string(), store.clone());
+        Ok(store)
+    }
+
+    /// The per-world payload root, without creating it.
+    ///
+    /// For the deletion path, which needs the path before deciding whether
+    /// there is anything to remove.
+    pub fn session_payload_root(&self, session: &str) -> Result<PathBuf, StoreError> {
+        session_payload_root(&self.db_path, session)
     }
 
     /// The repository-level deletion gate (Slice 2C, D-G).
