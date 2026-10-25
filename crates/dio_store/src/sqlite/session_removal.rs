@@ -36,18 +36,19 @@
 //! | `lore_revisions` | schema 注释原文：「lorebook itself is not per-session — two people in one room read the same laws」 |
 //! | `id_counters` | 全局 id 计数器；删了会让新记忆的 id 撞上旧 id |
 //! | `force_keys` | 幂等重放缓存。删了只会让重复请求重新执行，而重跑也写不回已删的 scope。key 是长度前缀格式（`self_write/1:{len}:{session}:...`），按它解析 session 会引入脆弱字符串逻辑 —— 不值 |
-//! | `map_states` / `pending_map_changes` | 见下 |
+//! | `map_states` / `pending_map_changes` | **v27 起已删**（见下） |
 //!
-//! # 地图两张表：本次不删
+//! # 地图两张表：随世界删
 //!
-//! 它们**没有 `session` 列**，且写入函数（`insert_map_state` /
-//! `add_pending_map_change`）在生产代码里零调用点 —— 地图功能是未接线的半成品，
-//! 表里正常是空的。
+//! `map_states` / `pending_map_changes` 现在有 `session` 列（v27，#60 把一个
+//! 世界一张地图落了地），所以这里按 session 删。
 //!
-//! 所有者已裁决「一个世界一张地图」（#60），那需要给两张表加 `session` 列并重建
-//! 主键 —— 是 schema 变更，不在本 issue 做。**这是「当前无数据可删」的结论，
-//! 不是「设计上属于全局」的结论**：等 #60 落地，这里要补上删除逻辑，否则删世界
-//! 会留下孤儿地图。#60 已经写明这一点。
+//! 本 issue 最初**不删**它们，理由是「没有 `session` 列，且写入函数
+//! （`insert_map_state` / `add_pending_map_change`）在生产代码里零调用点」。
+//! 那条理由描述的是当时为真的两个事实，但推出的结论错了：**没有列不等于设计上
+//! 属于全局**。所有者裁决「一个世界一张地图」时，这两张表的归属就定了，缺的只是
+//! schema。留着不删会在删世界后留下孤儿地图，而 #60 又明确说这里要补 —— 所以
+//! #60 的分支直接基于本分支，一并改掉。
 //!
 //! # 向量文件
 //!
@@ -80,6 +81,10 @@ pub struct SessionRemoval {
     pub revisions: usize,
     /// `proposals` 删掉的行数。
     pub proposals: usize,
+    /// `map_states` 删掉的行数（这个世界的领地/区域/场景）。
+    pub map_states: usize,
+    /// `pending_map_changes` 删掉的行数（还没批准的地图变更）。
+    pub pending_map_changes: usize,
     /// 其余按 session 列删的表加起来。
     pub other_rows: usize,
 }
@@ -93,6 +98,8 @@ impl SessionRemoval {
             || self.memories > 0
             || self.revisions > 0
             || self.proposals > 0
+            || self.map_states > 0
+            || self.pending_map_changes > 0
             || self.other_rows > 0
     }
 }
@@ -283,6 +290,19 @@ impl SqliteCharacterMemoryRepository {
         ] {
             out.other_rows += run(&tx, label, sql)?;
         }
+
+        // 地图两张表（v27，#60）。单独立项计数而不是并进 `other_rows`：它们是
+        // 这个世界的「地形」，删掉多少是世界有多大，和「顺手清掉的附属行」不是
+        // 一回事。外键是 `ON DELETE CASCADE`，所以顺序在这里不构成约束 —— 但
+        // 显式删仍然是必要的：CASCADE 只在 `sessions` 行被删时触发，而本函数在
+        // `delete_memories = false` 的早退分支里就删了 `sessions`，那条路径上
+        //  Cascade 会代为清理；这里两条路都写清楚，是为了读代码时不必去推外键。
+        out.map_states = run(&tx, "map_states", "DELETE FROM map_states WHERE session = ?1")?;
+        out.pending_map_changes = run(
+            &tx,
+            "pending_map_changes",
+            "DELETE FROM pending_map_changes WHERE session = ?1",
+        )?;
 
         // sessions 最后：它是「这个世界存在」的最后一句话。放在最后意味着事务
         // 中途失败时，世界仍然存在（半删但可见），而不是存着一堆没有名字的行。
