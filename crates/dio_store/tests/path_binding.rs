@@ -86,8 +86,18 @@ fn a_later_chdir_cannot_separate_the_database_from_its_companion_storage() {
     )
     .unwrap();
 
-    let published = repo.payload_store().payload_path(mapping.key());
-    assert!(published.starts_with(&payload_root));
+    // #61: the published file is under the *world's* root now, which is one
+    // level below the library root. The assertion that it stays under
+    // `payload_root` is the one that carries the whole point of the test —
+    // a chdir must not move either of them.
+    let published = repo
+        .payload_store_for("s1")
+        .unwrap()
+        .payload_path(mapping.key());
+    assert!(
+        published.starts_with(&payload_root),
+        "the world's payload root escaped the library root: {published:?}"
+    );
     assert!(published.is_file());
     assert!(
         !elsewhere.path().join("store.db").exists(),

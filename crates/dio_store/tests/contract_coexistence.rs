@@ -106,6 +106,15 @@ impl Fixture {
             .map(Result::unwrap)
             .collect()
     }
+    /// The per-world payload store for this fixture's world (#61).
+    fn store(&self) -> dio_store::FilesystemVectorPayloadStore {
+        self.repo.payload_store_for("s1").unwrap()
+    }
+
+    /// The per-world payload root, for staging/conflict counts (#61).
+    fn root(&self) -> std::path::PathBuf {
+        self.repo.session_payload_root("s1").unwrap()
+    }
 }
 
 fn mapping(contract_id: &str, dimension: u32) -> SemanticMapping {
@@ -144,8 +153,8 @@ fn old_and_new_model_data_coexist_with_no_schema_change_and_no_content_change() 
         "the two contracts did not coexist"
     );
 
-    let old_path = f.repo.payload_store().payload_path(old.key());
-    let new_path = f.repo.payload_store().payload_path(new.key());
+    let old_path = f.store().payload_path(old.key());
+    let new_path = f.store().payload_path(new.key());
     assert_ne!(old_path, new_path, "a model switch reused a storage path");
     assert!(old_path.is_file());
     assert!(new_path.is_file());
@@ -153,11 +162,11 @@ fn old_and_new_model_data_coexist_with_no_schema_change_and_no_content_change() 
     // Both remain independently readable: fallback to the previous contract is
     // simply reading the rows that are still there.
     assert_eq!(
-        f.repo.payload_store().load_payload(&old).unwrap().dimension,
+        f.store().load_payload(&old).unwrap().dimension,
         384
     );
     assert_eq!(
-        f.repo.payload_store().load_payload(&new).unwrap().dimension,
+        f.store().load_payload(&new).unwrap().dimension,
         1024
     );
     assert_eq!(
@@ -196,8 +205,8 @@ fn cleaning_up_a_verified_old_contract_retires_only_that_contract() {
     assert_eq!(outcome, DeletionOutcome::Deleted);
 
     assert_eq!(f.contracts_for("R-1"), vec![CONTRACT_NEW.to_string()]);
-    assert!(!f.repo.payload_store().payload_path(old.key()).exists());
-    assert!(f.repo.payload_store().payload_path(new.key()).is_file());
+    assert!(!f.store().payload_path(old.key()).exists());
+    assert!(f.store().payload_path(new.key()).is_file());
 
     // The memories themselves were never involved.
     assert_eq!(f.revision_snapshot(), revisions_before);

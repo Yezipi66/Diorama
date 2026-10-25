@@ -72,6 +72,16 @@ impl Fixture {
         }
     }
 
+    /// The per-world payload store for this fixture's world (#61).
+    fn store(&self) -> dio_store::FilesystemVectorPayloadStore {
+        self.repo.payload_store_for("s1").unwrap()
+    }
+
+    /// The per-world payload root, for staging/conflict counts (#61).
+    fn root(&self) -> std::path::PathBuf {
+        self.repo.session_payload_root("s1").unwrap()
+    }
+
     fn mapping_rows(&self) -> i64 {
         self.raw
             .query_row("SELECT COUNT(*) FROM semantic_mappings", [], |r| r.get(0))
@@ -99,7 +109,7 @@ fn deletion_removes_both_the_database_reference_and_the_file() {
     f.repo
         .publish_vector_and_mapping(&m, &VECTOR, Some(&rev("R-1")))
         .unwrap();
-    let path = f.repo.payload_store().payload_path(m.key());
+    let path = f.store().payload_path(m.key());
     assert!(path.is_file());
     assert_eq!(f.mapping_rows(), 1);
 
@@ -128,10 +138,10 @@ fn the_database_reference_is_removed_before_the_file() {
     f.repo
         .publish_vector_and_mapping(&m, &VECTOR, Some(&rev("R-1")))
         .unwrap();
-    let path = f.repo.payload_store().payload_path(m.key());
+    let path = f.store().payload_path(m.key());
     let shard = path.parent().unwrap().to_path_buf();
 
-    if !permission_bits_are_enforced(f.repo.payload_root()) {
+    if !permission_bits_are_enforced(&f.root()) {
         // Running with privileges that ignore directory permissions. Skipping
         // is reported honestly rather than passing vacuously.
         eprintln!(
