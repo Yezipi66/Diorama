@@ -16,6 +16,7 @@ import { TitleBar } from "./layout/TitleBar";
 import { ThreeColumn } from "./layout/ThreeColumn";
 import { LeftPanel, LeftRailAvatars } from "./layout/LeftPanel";
 import { RightPanel, RightRailIcon } from "./layout/RightPanel";
+import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
 import { enterSession } from "./sessions/enterSession";
@@ -293,7 +294,9 @@ export default function App() {
             characters={Object.entries(roster).map(([id, name]) => ({ id, name }))}
           />
         }
-        right={<RightPanel hasSession={running === true} />}
+        right={
+          <RightPanel hasSession={running === true} inbox={<MapApprovalPanel />} />
+        }
         rightRail={<RightRailIcon pendingCount={0} />}
         center={
           preview ? (

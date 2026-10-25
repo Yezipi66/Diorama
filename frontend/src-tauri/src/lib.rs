@@ -40,6 +40,14 @@ pub struct PendingMapChange {
     pub name: String,
     pub reason: String,
     pub proposed_at: String,
+    /// `"map"` for a world-map proposal, `"move"` for a character asking to
+    /// stand somewhere.
+    ///
+    /// The panel shows the two differently: a move names the character who
+    /// asked, and approving it moves them.
+    pub kind: String,
+    /// Who asked, for a `"move"` row. Empty for a map proposal.
+    pub requested_by: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -406,6 +414,7 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let store_path = std::path::PathBuf::from(&config.store);
+    let session = config.session.clone();
     drop(config_guard);
 
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store_path)
@@ -460,7 +469,7 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
 
     // Source 2: pending map changes (proposer not yet wired — always empty today)
     let pending_maps = repo
-        .list_pending_map_changes(&config.session)
+        .list_pending_map_changes(&session)
         .map_err(|e| format!("Failed to list pending map changes: {e}"))?;
     for c in pending_maps {
         items.push(ActionItem {
@@ -534,20 +543,51 @@ async fn resolve_action(
     } else if let Some(rest) = action_id.strip_prefix("map:") {
         let config_guard = state.config.lock().unwrap();
         let config = config_guard.as_ref().ok_or("No active chat session")?;
-        let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
-            .map_err(|e| format!("Failed to open store: {e}"))?;
+        let store_path = std::path::PathBuf::from(&config.store);
+        let session = config.session.clone();
         drop(config_guard);
+        let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&store_path)
+            .map_err(|e| format!("Failed to open store: {e}"))?;
         let id: i64 = rest
             .parse()
             .map_err(|_| format!("Invalid map change id: {rest}"))?;
         match action_def_id.as_str() {
             "approve" => {
-                repo.approve_pending_change(id)
+                //  A move request approves into two things: the place goes on
+                //  the map, and the character who asked goes there. The
+                //  command's own `approve_map_change` does the same thing
+                //  through the same helper, so the two paths cannot drift.
+                let pending = repo
+                    .list_pending_map_changes(&session)
+                    .map_err(|e| format!("Failed to list pending changes: {e}"))?
+                    .into_iter()
+                    .find(|c| c.id == id);
+                if let Some(row) = pending.filter(|c| c.kind == "move") {
+                    let outcome = dio_app::map_moves::approve_move(
+                        &repo,
+                        &session,
+                        id,
+                        &row.name,
+                        &row.requested_by,
+                    )
+                    .map_err(|e| format!("Failed to approve: {e}"))?;
+                    repo.reject_pending_change(&session, id)
+                        .map_err(|e| format!("Failed to clear pending change: {e}"))?;
+                    return Ok(match outcome {
+                        dio_app::map_moves::MoveOutcome::Moved { character, position, .. } => {
+                            format!("已批准移动请求 #{id}：{character} 现在在 {position}")
+                        }
+                        dio_app::map_moves::MoveOutcome::NotMoved { reason } => {
+                            format!("已批准移动请求 #{id}，但没有移动：{reason:?}")
+                        }
+                    });
+                }
+                repo.approve_pending_change(&session, id)
                     .map_err(|e| format!("Failed to approve: {e}"))?;
                 Ok(format!("已批准地图变更 #{id}"))
             }
             "reject" => {
-                repo.reject_pending_change(id)
+                repo.reject_pending_change(&session, id)
                     .map_err(|e| format!("Failed to reject: {e}"))?;
                 Ok(format!("已拒绝地图变更 #{id}"))
             }
@@ -4403,20 +4443,100 @@ fn list_pending_changes(
                     name: c.name,
                     reason: c.reason,
                     proposed_at: c.proposed_at,
+                    kind: c.kind,
+                    requested_by: c.requested_by,
                 })
                 .collect()
         })
 }
 
+/// Approve a pending map change.
+///
+/// A move request is not only a node to create: the character asked to stand
+/// there, so approving it also puts them there. The place goes on the map
+/// first and the character goes into it second — the order is in
+/// [`dio_app::map_moves`], the same place the CLI's `/map approve` goes
+/// through, so the button and the command mean the same thing.
 #[tauri::command]
 fn approve_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
+    let pending = repo
+        .list_pending_map_changes(&config.session)
+        .map_err(|e| format!("Failed to list pending changes: {}", e))?
+        .into_iter()
+        .find(|c| c.id == change_id)
+        .ok_or_else(|| format!("No pending change #{}", change_id))?;
+    if pending.kind == "move" {
+        let outcome = dio_app::map_moves::approve_move(
+            &repo,
+            &config.session,
+            change_id,
+            &pending.name,
+            &pending.requested_by,
+        )
+        .map_err(|e| format!("Failed to approve change: {}", e))?;
+        repo.reject_pending_change(&config.session, change_id)
+            .map_err(|e| format!("Failed to clear pending change: {}", e))?;
+        return Ok(match outcome {
+            dio_app::map_moves::MoveOutcome::Moved {
+                character, position, ..
+            } => format!("Approved move #{}: {} is now at {}", change_id, character, position),
+            dio_app::map_moves::MoveOutcome::NotMoved { reason } => {
+                format!("Approved move #{}, but nobody moved: {:?}", change_id, reason)
+            }
+        });
+    }
     repo.approve_pending_change(&config.session, change_id)
         .map_err(|e| format!("Failed to approve change: {}", e))?;
     Ok(format!("Approved change #{}", change_id))
+}
+
+/// Edit a pending move request's path, and approve it.
+///
+/// The whole path, because a proposal to stand in a place that does not
+/// exist is not right in one of its parts — it is right or wrong as a path.
+/// The edited request is written as a **new** row and the old one is
+/// rejected: the queue is append-only, so replacing a row in place would
+/// lose the fact that the user changed their mind. The new row keeps the
+/// author, so approving an edited move still moves the character who asked.
+#[tauri::command]
+fn edit_map_change(
+    state: tauri::State<'_, AppState>,
+    change_id: i64,
+    realm: String,
+    zone: String,
+    scene: String,
+) -> Result<String, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+    let pending = repo
+        .list_pending_map_changes(&config.session)
+        .map_err(|e| format!("Failed to list pending changes: {}", e))?;
+    let target = pending
+        .into_iter()
+        .find(|c| c.id == change_id)
+        .ok_or_else(|| format!("No pending change #{}", change_id))?;
+    let edited_path = format!("{}/{}/{}", realm.trim(), zone.trim(), scene.trim());
+    let new_id = repo
+        .add_pending_map_change(
+            &config.session,
+            target.layer,
+            "add",
+            Some(target.parent_id.as_str()),
+            &edited_path,
+            Some(&format!("edited from {}", target.name)),
+            &target.kind,
+            &target.requested_by,
+        )
+        .map_err(|e| format!("Failed to record the edit: {}", e))?;
+    repo.reject_pending_change(&config.session, change_id)
+        .map_err(|e| format!("Failed to clear pending change: {}", e))?;
+    Ok(format!("Edited change #{} into #{} ({})", change_id, new_id, edited_path))
 }
 
 #[tauri::command]
@@ -6019,6 +6139,7 @@ pub fn run() {
             list_pending_changes,
             approve_map_change,
             reject_map_change,
+            edit_map_change,
             summon_character,
             get_character_card,
             get_cold_start_status,

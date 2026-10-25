@@ -307,6 +307,15 @@ export interface PendingMapChangeDto {
   name: string;
   reason: string;
   proposed_at: string;
+  /**
+   * `"map"` = 世界地图的提议；`"move"` = 某个角色想去某个地方。
+   *
+   * 两种在面板上长得不一样：一个移动请求带着提出它的角色，批准了它
+   * 也会把那个角色送到那儿去。
+   */
+  kind: string;
+  /** 提出移动请求的角色 id；`kind === "map"` 时为空。 */
+  requested_by: string;
 }
 
 /**
@@ -326,6 +335,25 @@ export async function approveMapChange(changeId: number): Promise<string> {
 
 export async function rejectMapChange(changeId: number): Promise<string> {
   return invoke<string>("reject_map_change", { changeId });
+}
+
+/**
+ * 改一条待审批的路径，然后批准它。
+ *
+ * **整条路径一起改** —— 一个"要去某个还不存在的地方"的提议，不是某一段
+ * 对了，是整条路径对了或者不对；只改一段会得到一条谁也没提议过的路径。
+ *
+ * 后端把改后的请求写成**新的一条**，旧的那条被驳回：队列是只追加的，
+ * 就地改会把"用户改过主意"这件事抹掉。新的一条留着提出者，所以批准一条
+ * 改过的移动请求，移动的仍然是当初问的那个角色。
+ */
+export async function editMapChange(
+  changeId: number,
+  realm: string,
+  zone: string,
+  scene: string,
+): Promise<string> {
+  return invoke<string>("edit_map_change", { changeId, realm, zone, scene });
 }
 
 // ─── 后台任务结算 ───
