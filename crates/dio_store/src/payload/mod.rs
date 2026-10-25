@@ -139,6 +139,73 @@ pub fn companion_payload_root(db_absolute: &Path) -> PathBuf {
     }
 }
 
+/// The per-session payload root for one world (#61).
+///
+/// Layout:
+///
+/// ```text
+/// <store 同目录>/<store 文件名>.vectors/<session>/
+/// ```
+///
+/// # Why a level per world
+///
+/// v1 of this module put every world's payload files in one shard tree. That
+/// is the same family of mistake as the v9 `map_states` table (#60): the data
+/// logically belongs to a world, physically it is mixed in with everyone
+/// else's, and removing a world then means querying the database for every
+/// revision that session owns, deriving a vector key for each, and deleting
+/// files one by one — which fails partway through and leaves orphans that
+/// this module explicitly does not collect.
+///
+/// One directory per world makes deletion one `rm -rf`, atomic and idempotent.
+///
+/// # `VectorKey` is unchanged
+///
+/// The key is still derived from `(revision, contract)` only. The directory
+/// already isolates the world; folding the session into the key as well would
+/// change the path of every already-published file for no gain.
+///
+/// # Session ids are safe as path components
+///
+/// The caller must pass a session id that is a single path component with no
+/// separators or `..`. `SessionId::new` rejects those at construction; see
+/// [`session_payload_root`]'s contract on `session`.
+///
+/// Derive one world's payload root inside a database's companion root.
+///
+/// This is a pure path computation — it creates nothing and reads nothing, so
+/// a world that has never published a vector still has a well-defined path.
+/// That is deliberate: the deletion path needs the path before deciding
+/// whether there is anything to delete.
+///
+/// # Refuses
+///
+/// `session` must be a single, non-empty path component. The check lives here
+/// rather than at every call site because the one way to violate it — a
+/// session id containing `/` or `..` — would let a caller name a directory
+/// outside this database's companion root, which is exactly the escape this
+/// layout exists to prevent. `SessionId::new` already rejects those, so a
+/// production session never reaches the error; the guard is for callers that
+/// pass raw strings.
+pub fn session_payload_root(db_absolute: &Path, session: &str) -> Result<PathBuf, StoreError> {
+    // `.` and `..` need their own check even though they contain no
+    // separator: `Path::join(".")` is a no-op and `Path::join("..")` climbs,
+    // so neither is refused by the separator rule. Everything else that could
+    // leave the root — `a/b`, `a\b`, a NUL byte — carries one of those three.
+    let invalid = session.is_empty()
+        || session.contains('/')
+        || session.contains('\\')
+        || session.contains('\0')
+        || session == "."
+        || session == "..";
+    if invalid {
+        return Err(StoreError::PayloadBinding(format!(
+            "session id is not a single path component: {session:?}"
+        )));
+    }
+    Ok(companion_payload_root(db_absolute).join(session))
+}
+
 /// Open-time consistency gate binding a payload root to one database path.
 ///
 /// Repairs only the safe and unambiguous conditions; it never guesses, merges
@@ -197,6 +264,36 @@ pub fn bind_payload_root(root: &Path, db_absolute: &Path) -> Result<(), StoreErr
 
 fn binding<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::PayloadBinding(e.to_string())
+}
+
+/// Prepare one world's payload root, idempotently.
+///
+/// Creates the directory if absent and returns the path. No marker file is
+/// written, and that is the whole difference from [`bind_payload_root`]:
+///
+/// * The library-level root's marker exists to answer "which database does
+///   this directory serve", because a directory sitting next to two databases
+///   is genuinely ambiguous. A session root sits *inside* one database's
+///   companion directory, so it cannot be shared across databases — the
+///   question the marker answers does not arise.
+/// * A marker would be one more file that deleting a world has to remove, for
+///   no reader.
+///
+/// # Why no "refuse if it holds data" branch
+///
+/// A session root that already holds published shards is the normal
+/// second-and-later call: the world published vectors earlier in this run.
+/// Refusing here would make a world unable to publish twice.
+pub fn bind_session_payload_root(db_absolute: &Path, session: &str) -> Result<PathBuf, StoreError> {
+    let root = session_payload_root(db_absolute, session)?;
+    if root.exists() && !root.is_dir() {
+        return Err(StoreError::PayloadBinding(format!(
+            "session payload location exists but is not a directory: {}",
+            root.display()
+        )));
+    }
+    fs::create_dir_all(&root).map_err(binding)?;
+    Ok(root)
 }
 
 /// Whether `root` contains at least one two-hex-character shard directory.
