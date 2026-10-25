@@ -1544,6 +1544,50 @@ fn record_world_settlement(
 /// skips them: `/retry` and `/edit` leave the replaced line on disk as
 /// evidence, and a settlement anchored to text nobody said any more would point
 /// the header at a row the window no longer shows.
+/// 给一个新世界写第一张地图：一个 realm 层节点（#60）。
+///
+/// # 为什么只有一层
+///
+/// 地图是 realm(1) / zone(2) / scene(3) 三层，但只有 L1 是开局就能确定的 ——
+/// 世界脚下总有一块地。L2/L3 由 State LLM 在对话中提议、用户 `/approve` 后落地
+/// （`add_pending_map_change` → `approve_pending_change`），那是运行时的事，
+/// 开局猜不出该有哪些城区。没有 L1 的话，一个提议出来的 zone 会挂在一个不存在
+/// 的父节点上：`approve_pending_change` 只建自己那一行，不会顺带造出 realm。
+///
+/// # 失败不致命
+///
+/// 写不进去就静默继续。地图是这次开局的可选设施（写入端还没接满，见 #60），
+/// 而「因为骨架没写成就不让用户说话」是把一个附带功能变成了硬门槛。真正该报的
+/// 错在 `/approve`、`/pending` 那些显式操作地图的命令上 —— 那里用户明确在问
+/// 地图，失败必须说。
+fn seed_the_first_map(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    session: &dio_core::session::SessionId,
+    settings_world_name: &str,
+) {
+    // 名字优先用设置里的世界名；为空时用默认名（和 `ensure_session_row` 给
+    // `sessions` 行起的名字同一条规则），否则新世界会顶着一个空名的 realm。
+    let world_name = if settings_world_name.trim().is_empty() {
+        let used: Vec<String> = repo
+            .session_rows()
+            .map(|rows| rows.into_iter().map(|(_, title, _, _, _)| title).collect())
+            .unwrap_or_default();
+        dio_core::session::next_world_name(&used)
+    } else {
+        settings_world_name.to_string()
+    };
+    let _ = repo.insert_map_state(
+        session.as_str(),
+        1,
+        "realm_root",
+        None,
+        &world_name,
+        Some("世界起始之地"),
+        "tmpl",
+    );
+}
+
+
 fn latest_user_turn_id(
     repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
     session: &SessionId,
@@ -1622,7 +1666,21 @@ where
     let persona_name = persona.card.core.name.clone();
 
     let resolved = resolve_session(&repo, args)?;
-    crate::session::ensure_session_row(&mut repo, &resolved.session, &settings.world_name)?;
+    let world_was_created = crate::session::ensure_session_row(
+        &mut repo,
+        &resolved.session,
+        &settings.world_name,
+    )?;
+    if world_was_created {
+        // 新世界的第一张地图（#60）。
+        //
+        // 一个 realm 节点，名字跟世界同名。为什么只有一个：地图的 L2/L3
+        // （zone/scene）由 State LLM 在对话中提议、用户 `/approve` 后才落地，
+        // 那是运行时的事，开局猜不出该有哪些城区。但 L1 不猜 —— 世界总有
+        // 一块地，没有它，`/pending` 里提议的 zone 会挂在一个不存在的
+        // 父节点上，而 `approve_pending_change` 只管建自己那一行。
+        seed_the_first_map(&repo, &resolved.session, &settings.world_name);
+    }
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new(resolved.session.as_str(), &mut ids);
     kernel
@@ -2358,7 +2416,7 @@ where
         // Map change approval command — single-character is a special case of multi-character, commands are uniformly available
         if said == "/pending" {
             let pending = repo
-                .list_pending_map_changes()
+                .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             if pending.is_empty() {
                 writeln!(out, "（没有待审批的地图变更）").map_err(io_failed)?;
@@ -2395,7 +2453,7 @@ where
             // Always show the usage; hint at /pending if there are any.
             writeln!(out, "用法: /approve <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
-                .list_pending_map_changes()
+                .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             if pending.is_empty() {
                 writeln!(out, "（当前没有待审批的地图变更）").map_err(io_failed)?;
@@ -2411,11 +2469,11 @@ where
                     continue;
                 }
             };
-            repo.approve_pending_change(id)
+            repo.approve_pending_change(resolved.session.as_str(), id)
                 .map_err(|e| AppError::Turn(format!("无法批准: {e}")))?;
             writeln!(out, "✓ 已批准地图变更 #{}", id).map_err(io_failed)?;
             let new_id = format!("map_{:08}", id);
-            if let Ok(Some(state)) = repo.load_map_state(&new_id) {
+            if let Ok(Some(state)) = repo.load_map_state(resolved.session.as_str(), &new_id) {
                 let layer_name = match state.layer {
                     1 => "realm",
                     2 => "zone",
@@ -2430,7 +2488,7 @@ where
         if said == "/reject" {
             writeln!(out, "用法: /reject <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
-                .list_pending_map_changes()
+                .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             if pending.is_empty() {
                 writeln!(out, "（当前没有待审批的地图变更）").map_err(io_failed)?;
@@ -2446,7 +2504,7 @@ where
                     continue;
                 }
             };
-            repo.reject_pending_change(id)
+            repo.reject_pending_change(resolved.session.as_str(), id)
                 .map_err(|e| AppError::Turn(format!("无法驳回: {e}")))?;
             writeln!(out, "✗ 已驳回地图变更 #{}", id).map_err(io_failed)?;
             continue;

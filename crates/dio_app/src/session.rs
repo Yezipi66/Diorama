@@ -146,7 +146,7 @@ pub fn ensure_session_row<S>(
     store: &mut S,
     session: &SessionId,
     settings_world_name: &str,
-) -> Result<(), AppError>
+) -> Result<bool, AppError>
 where
     S: TranscriptStore + ?Sized,
 {
@@ -170,9 +170,16 @@ where
         store
             .ensure_session(session, &world_name)
             .map_err(|e| AppError::Memory(format!("cannot record the session: {e}")))?;
+        // 告诉调用方「这个世界是刚建的」。
+        //
+        // 调用方需要这个信号来做一次性的初始化（#60 的地图骨架）——
+        // 判据用「这一行本来不存在」，而不是「这一轮是 --new」：`--new` 之外
+        // 还有一条路会走到这里（自动挑最近的世界），那条路对已存在的世界
+        // 也必须返回 false，否则每次开局都会重写一次骨架。
+        return Ok(true);
     }
     // 行已存在 → 不碰 title。用户可能改过名，覆盖它是错的。
-    Ok(())
+    Ok(false)
 }
 
 /// Which story this run is in, and whether it had to be created.
