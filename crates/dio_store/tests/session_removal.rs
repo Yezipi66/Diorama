@@ -282,3 +282,151 @@ fn deleting_a_world_that_never_existed_is_not_an_error() {
     assert_eq!(removed.session_row, 0);
     assert!(!removed.removed_anything());
 }
+
+
+// ---------------------------------------------------------------------------
+// #61: 向量载荷目录跟着世界走
+// ---------------------------------------------------------------------------
+
+/// 造一个世界的向量载荷：先发布一份，拿到它的落盘路径。
+///
+/// 返回 `(mapping, payload 文件路径)`。用真实的发布路径而不是手写文件 ——
+/// 要断言的是「删除逻辑删掉的是真正发布出去的那份」，而手写的文件不在
+/// 任何 mapping 行里，删它证明不了什么。
+fn seed_payload(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &str,
+    revision: &str,
+) -> (dio_retrieval::mapping::SemanticMapping, std::path::PathBuf) {
+    use dio_retrieval::embedding::metadata::ContractId;
+    use dio_retrieval::mapping::content_sha256;
+
+    let mapping = dio_retrieval::mapping::SemanticMapping::new(
+        dio_core::memory::RevisionId::new(revision),
+        ContractId("a".repeat(64)),
+        content_sha256(&format!("{session}:{revision}")),
+        4,
+    );
+    repo.publish_vector_and_mapping(&mapping, &[0.25, -0.5, 0.75, 1.0], None)
+        .unwrap();
+    let file = repo
+        .payload_store_for(session)
+        .unwrap()
+        .payload_path(mapping.key());
+    assert!(file.is_file(), "seed payload must exist at {file:?}");
+    (mapping, file)
+}
+
+/// 用独立连接插一条 `revision` 指向真实 memory 的最小集合。
+///
+/// `publish_vector_and_mapping` 要从 revision 反查世界，所以 revision 必须
+/// 真的挂在某个 memory 上，而 memory 必须带着正确的 session。
+fn insert_memory_and_revision(
+    db: &std::path::Path,
+    session: &str,
+    memory: &str,
+    revision: &str,
+) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    conn.execute(
+        "INSERT INTO memories VALUES (
+            ?1, ?2, 'alice', 'Active', ?3, 'SlashCommand',
+            'ExplicitUserForceWrite', 'ForceWrite', 'k1', '[]'
+        )",
+        rusqlite::params![memory, session, revision],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO revisions
+            (id, memory, effective_label, archive_label, parent,
+             content_body, content_schema, seq, authority)
+         VALUES (?1, ?2, 1, NULL, NULL, ?3, 1, 1, 'SlashCommand')",
+        rusqlite::params![revision, memory, format!("{session}:{revision}")],
+    )
+    .unwrap();
+}
+
+/// 删世界时，它的向量载荷目录一起走（#61）。
+///
+/// 库里的行删干净了，磁盘上的目录也得跟着没 —— 否则每删一次世界就留下一个
+/// 没人读的目录，而 `payload_store_for` 会在下一次发布时复用它，让人以为
+/// 数据还在。
+#[test]
+fn deleting_a_world_takes_its_vector_payloads_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.db");
+    let mut repo = open(&db);
+    seed_world(&mut repo, "world_a");
+
+    insert_memory_and_revision(&db, "world_a", "vec-mem-a", "vec-rev-a");
+    let (_mapping, payload) = seed_payload(&repo, "world_a", "vec-rev-a");
+
+    let root = repo.session_payload_root("world_a").unwrap();
+    assert!(root.is_dir(), "seed must leave a world root at {root:?}");
+
+    repo.delete_session("world_a", true).expect("delete");
+
+    assert!(!payload.exists(), "the payload file survived the delete");
+    assert!(
+        !root.exists(),
+        "the world's payload root survived the delete: {root:?}"
+    );
+}
+
+/// 另一个世界的载荷目录不许被碰到（#61）。
+///
+/// 这是把目录按世界分开的全部意义：删 A 的时候 B 的字节必须完好。用一个
+/// 已经存在于 B 的真实 payload 来断言，而不是只断言目录还在 —— 目录在但
+/// 文件没了同样是破坏。
+#[test]
+fn deleting_one_world_leaves_the_other_worlds_payloads_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.db");
+    let mut repo = open(&db);
+    seed_world(&mut repo, "world_a");
+    seed_world(&mut repo, "world_b");
+
+    insert_memory_and_revision(&db, "world_a", "vec-mem-a", "vec-rev-a");
+    insert_memory_and_revision(&db, "world_b", "vec-mem-b", "vec-rev-b");
+    seed_payload(&repo, "world_a", "vec-rev-a");
+    let (_mapping_b, payload_b) = seed_payload(&repo, "world_b", "vec-rev-b");
+
+    repo.delete_session("world_a", true).expect("delete");
+
+    assert!(
+        payload_b.is_file(),
+        "deleting world_a took world_b's payload with it"
+    );
+    assert!(
+        repo.session_payload_root("world_b").unwrap().is_dir(),
+        "world_b's payload root went with world_a"
+    );
+}
+
+/// 开关关掉（不删记忆）时，载荷目录留着（#61）。
+///
+/// 那条路径连记忆和 revision 都没碰，所以载荷仍然属于这个世界。此时删目录
+/// 会让它在下一次发布之前读不回自己的向量 —— 用户选的是「只删对话」，
+/// 不是「把记忆的向量也抹了」。
+#[test]
+fn deleting_without_memories_keeps_the_vector_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.db");
+    let mut repo = open(&db);
+    seed_world(&mut repo, "world_a");
+
+    insert_memory_and_revision(&db, "world_a", "vec-mem-a", "vec-rev-a");
+    let (_mapping, payload) = seed_payload(&repo, "world_a", "vec-rev-a");
+
+    repo.delete_session("world_a", false).expect("delete");
+
+    assert!(
+        payload.is_file(),
+        "the switch was off, so the payload must stay"
+    );
+    assert!(
+        repo.session_payload_root("world_a").unwrap().is_dir(),
+        "the switch was off, so the world's payload root must stay"
+    );
+}
