@@ -282,3 +282,113 @@ fn deleting_a_world_that_never_existed_is_not_an_error() {
     assert_eq!(removed.session_row, 0);
     assert!(!removed.removed_anything());
 }
+
+// ---------------------------------------------------------------------------
+// #60: 删世界时，地图跟着走
+//
+// 本文件最初**不删**地图两张表，理由是「它们没有 session 列，且写入函数在生产
+// 代码里零调用点」。那条理由为真，但结论错了 —— 没有列不等于设计上属于全局。
+// v27 给两张表加了 session，#60 裁决「一个世界一张地图」，所以这里补上删除。
+// 不补的后果是删完世界留下一张没人能读到的地图。
+// ---------------------------------------------------------------------------
+
+/// 删世界把 realm/zone 和待审批的变更一起带走，并分别计数。
+#[test]
+fn deleting_a_world_takes_its_map_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let mut repo = open(&path);
+    seed_world(&mut repo, "world_a");
+
+    // 真实形状：realm + 一个 zone 子节点 + 一条待审批变更。
+    repo.insert_map_state("world_a", 1, "realm_1", None, "江湖", None, "tmpl")
+        .unwrap();
+    repo.insert_map_state("world_a", 2, "zone_1", Some("realm_1"), "长安", None, "tmpl")
+        .unwrap();
+    let pending = repo
+        .add_pending_map_change("world_a", 2, "add", Some("realm_1"), "洛阳", None)
+        .unwrap();
+
+    let removed = repo
+        .delete_session("world_a", true)
+        .expect("delete succeeds");
+
+    assert_eq!(removed.map_states, 2, "realm and zone both went");
+    assert_eq!(
+        removed.pending_map_changes, 1,
+        "the unapproved change went too"
+    );
+    assert!(removed.removed_anything());
+
+    // 独立连接直查库：这里要证明的是「行真的没了」，而 repository 的内部
+    // 连接是 `pub(crate)`，换一个连接看才是独立证据。
+    assert_eq!(
+        query_i64(&path, "SELECT COUNT(*) FROM map_states WHERE session = ?1", "world_a"),
+        0
+    );
+    assert_eq!(
+        query_i64(
+            &path,
+            "SELECT COUNT(*) FROM pending_map_changes WHERE session = ?1",
+            "world_a"
+        ),
+        0
+    );
+    // 那条变更的 id 确实没了，不是被 seal 掉。
+    assert!(repo.latest_pending_change("world_a").unwrap().is_none());
+    let _ = pending;
+}
+
+/// 删一个世界不动另一个世界的地图 —— 这是 #60 的核心断言。
+#[test]
+fn deleting_one_world_leaves_the_other_worlds_map_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let mut repo = open(&path);
+    seed_world(&mut repo, "world_a");
+    seed_world(&mut repo, "world_b");
+
+    repo.insert_map_state("world_a", 1, "realm_1", None, "江湖", None, "tmpl")
+        .unwrap();
+    repo.insert_map_state("world_b", 1, "realm_1", None, "赛博城", None, "tmpl")
+        .unwrap();
+    repo.add_pending_map_change("world_b", 2, "add", Some("realm_1"), "数据尖塔", None)
+        .unwrap();
+
+    let removed = repo
+        .delete_session("world_a", true)
+        .expect("delete succeeds");
+
+    assert_eq!(removed.map_states, 1, "only world_a's realm");
+    assert_eq!(removed.pending_map_changes, 0, "world_b's change is not ours");
+
+    // world_b 的地图完好，且读得出来。
+    let b = repo.load_map_state("world_b", "realm_1").unwrap().unwrap();
+    assert_eq!(b.name, "赛博城");
+    assert_eq!(repo.list_pending_map_changes("world_b").unwrap().len(), 1);
+    assert_eq!(repo.list_map_by_layer("world_b", 1).unwrap().len(), 1);
+}
+
+/// `delete_memories = false`（设置页开关关掉）时，地图也要跟着世界消失。
+///
+/// 这条走的是早退分支：只删 `sessions` 行。地图两张表现在挂在 `sessions` 的
+/// `ON DELETE CASCADE` 上，所以外键代劳 —— 但那是**外键在做，不是这个函数在做**，
+/// 所以这里断言的不是计数而是结果：行没了。
+#[test]
+fn the_map_goes_even_when_memories_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let mut repo = open(&path);
+    seed_world(&mut repo, "world_a");
+
+    repo.insert_map_state("world_a", 1, "realm_1", None, "江湖", None, "tmpl")
+        .unwrap();
+
+    let removed = repo
+        .delete_session("world_a", false)
+        .expect("delete succeeds");
+
+    // 早退分支不算地图行数 —— 它只删 sessions 行，剩下的是 CASCADE。
+    assert_eq!(removed.map_states, 0);
+    assert!(repo.load_map_state("world_a", "realm_1").unwrap().is_none());
+}
