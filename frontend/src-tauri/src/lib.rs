@@ -460,7 +460,7 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
 
     // Source 2: pending map changes (proposer not yet wired — always empty today)
     let pending_maps = repo
-        .list_pending_map_changes()
+        .list_pending_map_changes(&config.session)
         .map_err(|e| format!("Failed to list pending map changes: {e}"))?;
     for c in pending_maps {
         items.push(ActionItem {
@@ -4390,7 +4390,7 @@ fn list_pending_changes(
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
-    repo.list_pending_map_changes()
+    repo.list_pending_map_changes(&config.session)
         .map_err(|e| format!("Failed to list pending changes: {}", e))
         .map(|changes| {
             changes
@@ -4414,7 +4414,7 @@ fn approve_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Resu
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
-    repo.approve_pending_change(change_id)
+    repo.approve_pending_change(&config.session, change_id)
         .map_err(|e| format!("Failed to approve change: {}", e))?;
     Ok(format!("Approved change #{}", change_id))
 }
@@ -4425,7 +4425,7 @@ fn reject_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Resul
     let config = config_guard.as_ref().ok_or("No active chat session")?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
-    repo.reject_pending_change(change_id)
+    repo.reject_pending_change(&config.session, change_id)
         .map_err(|e| format!("Failed to reject change: {}", e))?;
     Ok(format!("Rejected change #{}", change_id))
 }
