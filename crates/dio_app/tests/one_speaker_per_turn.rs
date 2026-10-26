@@ -408,6 +408,32 @@ fn the_degrade_path_never_picks_an_unconscious_character() {
             .all(|l| l.trim_start().starts_with("@note ")),
         "降级那句必须以 @note 出现，否则会粘进台词：\n{out}"
     );
+
+    //  ── 心跳区（#71）：导演这条 lane 的四种状态，全在这一场里走过 ──
+    //
+    //  AlwaysFails 的时序是：working → 失败 → retrying → 失败 → retrying →
+    //  失败到上限 → parked。桌面端右下角画的就是这几行。
+    assert!(
+        out.contains("@lane director working"),
+        "每次尝试之前都该亮黄：\n{out}"
+    );
+    assert!(
+        out.contains("@lane director retrying 1/3"),
+        "第一次失败后该报退避中：\n{out}"
+    );
+    assert!(
+        out.contains("@lane director retrying 2/3"),
+        "第二次失败后同理：\n{out}"
+    );
+    assert!(
+        out.contains("@lane director parked 3"),
+        "失败到上限该报搁置：\n{out}"
+    );
+    //  永远没有 ok：这个导演一次都没成功过。
+    assert!(
+        !out.contains("@lane director ok"),
+        "AlwaysFails 不该报成功：\n{out}"
+    );
 }
 
 /// 没有导演 LLM 时规则也要生效（Hark 阻塞 2），Natural 与 Auto 各一遍。

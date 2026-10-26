@@ -356,6 +356,35 @@ export async function editMapChange(
   return invoke<string>("edit_map_change", { changeId, realm, zone, scene });
 }
 
+// ─── 心跳 lane（#71）───
+
+/**
+ * 右下角心跳区的一条 lane：一个不直接出话的模型此刻在干什么。
+ *
+ * `state` 的五个值：`idle`（灰）/ `working`（黄）/ `ok`（绿）/
+ * `retrying`（黄底转圈）/ `parked`（红，搁置但保留待下次启动重放）。
+ */
+export interface LlmLaneDto {
+  /** `memory` / `director` / `world`。 */
+  id: string;
+  /** 给人看的名字。 */
+  name: string;
+  state: string;
+  /** 一行细节，空串 = 没有可说的。 */
+  detail: string;
+}
+
+/**
+ * 三条 lane 的**现在时**。
+ *
+ * 和 `llm-lane` 事件的分工：事件讲变化，这个讲现状。页面重挂载时只有这个
+ * 能回答「上一次成功了吗」——事件是过去时，不会重播。
+ */
+export async function getLlmLanes(): Promise<LlmLaneDto[]> {
+  const rows = await invoke<LlmLaneDto[]>("get_llm_lanes", {});
+  return rows ?? [];
+}
+
 // ─── 后台任务结算 ───
 
 /**

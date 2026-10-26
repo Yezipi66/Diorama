@@ -126,6 +126,36 @@ pub struct ChatBusyEvent {
     pub busy: bool,
 }
 
+/// 右下角心跳区的一条 lane：一个不直接出话的模型此刻在干什么（#71）。
+///
+/// 三个 lane 的数据源不一样，形状必须只有一个：
+///
+/// - `director` —— 内联跑在 chat 循环里，**没有表可查**，靠子进程写
+///   `@lane director <state>` 协议行报上来，存在 `AppState` 里。
+/// - `memory` / `world` —— 后台队列里的 `WriteLlm` / `StateLlm`，由队列表
+///   的 `status` / `retry_count` / `next_retry_at` 回答。
+///
+/// `state` 的五个值，和队列的 `JobStatus` 对得上：
+///
+/// | state | 灯 | 意思 |
+/// |---|---|---|
+/// | `idle` | 灰 | 没在做事，也没最近的成败可报 |
+/// | `working` | 黄 | 正在请求（或排队等着跑） |
+/// | `ok` | 绿 | 上一次请求成功 |
+/// | `retrying` | 黄底 + 转圈 | 上一次失败，正在指数退避重试 |
+/// | `parked` | 红 | 连续失败到上限，搁置 |
+#[derive(Debug, Clone, Serialize)]
+pub struct LlmLane {
+    /// 稳定 id：`memory` / `director` / `world`。
+    pub id: String,
+    /// 给人看的名字：记忆提取 / 导演 / 世界状态。
+    pub name: String,
+    /// 见上表。
+    pub state: String,
+    /// 一行细节（「队列 2 · 退避 4s」「上轮选 1 人」）。空串 = 没有可说的。
+    pub detail: String,
+}
+
 /// 子进程结束了：退出码 + stderr 尾巴。
 ///
 /// 与 `chat-status` 分开，因为「没有对话在跑」是状态，「它为什么停了」是
@@ -882,6 +912,11 @@ pub struct AppState {
     /// 存在的理由只有一个：子进程死掉时，「为什么」只能从它的 stderr 里读，
     /// 而那时管道已经关了 —— 没有尾巴，用户看到的就是界面突然不动了。
     pub stderr_tail: StderrTail,
+    /// 导演那条 lane 的最近一次状态（`(state, detail)`）。
+    ///
+    /// 导演不进出话通道、也不进队列，它的状态只有子进程知道 —— 子进程用
+    /// `@lane director …` 报上来，这里存着，`get_llm_lanes` 再交给前端。
+    pub director_lane: Arc<Mutex<Option<(String, String)>>>,
 }
 
 // --- Settings (keys.toml) ---
@@ -1958,6 +1993,15 @@ enum ChatLineEffect {
     WorldState(WorldState),
     /// 运行时状态行（`@note …`）：不是任何角色说的话。
     RuntimeNote(String),
+    /// 一条心跳 lane 的状态（`@lane <lane> <state> [detail]`）。
+    Lane {
+        /// `director`（目前只有它走这条通道）。
+        lane: String,
+        /// 见 [`LlmLane::state`]。
+        state: String,
+        /// 一行细节。
+        detail: String,
+    },
     /// 回合忙闲（`@busy 0|1`）：模型正在回答，还是回到了等输入。
     ///
     /// 和 `RuntimeNote` 分开，因为它是**状态**而不是一条给人看的消息：
@@ -2032,6 +2076,26 @@ impl ChatProtocol {
                     return effects;
                 }
                 _ => {}
+            }
+        }
+
+        //  `@lane <lane> <state> [detail]` —— 一条心跳 lane 的状态（#71）。
+        //
+        //  严格解析：lane 和 state 都必须认得，否则当没看见。猜一个状态比
+        //  不知道更糟 —— 猜成 working 会让那一格一直亮着。
+        if let Some(rest) = line.strip_prefix("@lane ") {
+            let mut parts = rest.trim().splitn(3, ' ');
+            let lane = parts.next().unwrap_or("").trim();
+            let state = parts.next().unwrap_or("").trim();
+            let detail = parts.next().unwrap_or("").trim();
+            let known_state = matches!(state, "idle" | "working" | "ok" | "retrying" | "parked");
+            if !lane.is_empty() && known_state {
+                effects.push(ChatLineEffect::Lane {
+                    lane: lane.to_string(),
+                    state: state.to_string(),
+                    detail: detail.to_string(),
+                });
+                return effects;
             }
         }
 
@@ -2167,6 +2231,7 @@ fn emit_effect(
     llm_statuses: &Arc<Mutex<Vec<LLMStatus>>>,
     world_state: &Arc<Mutex<Option<WorldState>>>,
     config: &Arc<Mutex<Option<ChatConfig>>>,
+    director_lane: &Arc<Mutex<Option<(String, String)>>>,
 ) {
     match effect {
         ChatLineEffect::Reply(reply) => {
@@ -2231,6 +2296,26 @@ fn emit_effect(
             *world_state.lock().unwrap() = Some(world.clone());
             let _ = app_handle.emit("world-state", &world);
         }
+        ChatLineEffect::Lane {
+            lane,
+            state,
+            detail,
+        } => {
+            //  存起来：`get_llm_lanes` 要答得出来，而且前端重挂载时不能只有
+            //  事件没有现状（事件是过去时，查询是现在时）。
+            if lane == "director" {
+                *director_lane.lock().unwrap() = Some((state.clone(), detail.clone()));
+            }
+            let _ = app_handle.emit(
+                "llm-lane",
+                &LlmLane {
+                    id: lane,
+                    name: "导演".to_string(),
+                    state,
+                    detail,
+                },
+            );
+        }
         ChatLineEffect::Busy(busy) => {
             let _ = app_handle.emit("chat-busy", &ChatBusyEvent { busy });
         }
@@ -2248,11 +2333,12 @@ fn handle_protocol_line(
     llm_statuses: &Arc<Mutex<Vec<LLMStatus>>>,
     world_state: &Arc<Mutex<Option<WorldState>>>,
     config: &Arc<Mutex<Option<ChatConfig>>>,
+    director_lane: &Arc<Mutex<Option<(String, String)>>>,
 ) {
     let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
     let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(std::path::Path::new(d), id));
     for effect in protocol.push_line(line, &resolve_name) {
-        emit_effect(effect, app_handle, llm_statuses, world_state, config);
+        emit_effect(effect, app_handle, llm_statuses, world_state, config, director_lane);
     }
 }
 
@@ -2432,6 +2518,8 @@ struct ChatReaders {
     /// 子进程的槽位。收尾时用它判断「槽里这个还是不是我」，并在退场时清空。
     chat_process: Arc<Mutex<Option<Child>>>,
     stderr_tail: StderrTail,
+    /// 导演那条心跳 lane 的最近状态（见 [`AppState::director_lane`]）。
+    director_lane: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl ChatReaders {
@@ -2444,6 +2532,7 @@ impl ChatReaders {
             world_state: state.world_state.clone(),
             chat_process: state.chat_process.clone(),
             stderr_tail: state.stderr_tail.clone(),
+            director_lane: state.director_lane.clone(),
         }
     }
 
@@ -2482,6 +2571,7 @@ impl ChatReaders {
             let world_state = self.world_state.clone();
             let chat_process = self.chat_process.clone();
             let stderr_tail = self.stderr_tail.clone();
+            let director_lane = self.director_lane.clone();
             std::thread::spawn(move || {
                 let mut protocol = ChatProtocol::new();
                 for line in BufReader::new(stdout).lines() {
@@ -2493,6 +2583,7 @@ impl ChatReaders {
                             &llm_statuses,
                             &world_state,
                             &config,
+                            &director_lane,
                         );
                     }
                 }
@@ -3649,6 +3740,124 @@ fn get_queue_stats(
 /// Reads the job queue database and returns the most recent jobs across all
 /// kinds, converted to frontend-safe DTOs. An empty list is returned when no
 /// queue file exists yet (no jobs have ever been submitted).
+/// 从队列里某一条 lane 最近的 job 推出它此刻的状态。
+///
+/// 纯函数，输入是 `recent_of(kind, …)` 的结果和「现在」，所以判定规则可以
+/// 被测试钉住 —— 这一层的错法都是「看起来在忙其实早停了」这类，只在真机
+/// 偶发是测不出来的。
+///
+/// 优先级是刻意排的：**正在跑的**压过一切（有一件事确实在做）；其次是
+/// **搁置的**（红色，要人看）；再次是**退避中的**（黄色转圈）；然后是排队
+/// 等跑的（也算黄，因为它马上要跑）；最后才是上一次的结果。
+fn lane_state_from_jobs(jobs: &[dio_bg_queue::Job], now_s: i64) -> (String, String) {
+    use dio_bg_queue::JobStatus;
+
+    if jobs.iter().any(|j| j.status == JobStatus::Running) {
+        return ("working".to_string(), "处理中".to_string());
+    }
+
+    //  搁置：`mark_failed` 只在 `retry_count >= max_retries` 时落 `failed`，
+    //  并且那行**保留待下次启动重放** —— 所以它是「停下等你」而不是「没了」。
+    if let Some(j) = jobs.iter().find(|j| j.status == JobStatus::Failed) {
+        return (
+            "parked".to_string(),
+            format!("重试 {} 次后搁置", j.retry_count),
+        );
+    }
+
+    //  退避中：pending 且已经失败过，`next_retry_at` 是下次允许重试的时刻。
+    if let Some(j) = jobs.iter().find(|j| j.status == JobStatus::Pending && j.retry_count > 0) {
+        let wait = j
+            .next_retry_at
+            .map(|t| (t.saturating_sub(now_s)).max(0))
+            .unwrap_or(0);
+        return (
+            "retrying".to_string(),
+            format!("第 {} 次 · 退避 {}s", j.retry_count, wait),
+        );
+    }
+
+    let queued = jobs
+        .iter()
+        .filter(|j| j.status == JobStatus::Pending)
+        .count();
+    if queued > 0 {
+        return ("working".to_string(), format!("队列 {queued}"));
+    }
+
+    //  没有在途的：最近一条完成的说了算。`done` 绿、`superseded` 不算绿也
+    //  不算红 —— 那是「依据没了」，是一次正常撤销，显示成失败会让人去查一个
+    //  没坏的东西。
+    for j in jobs {
+        match j.status {
+            JobStatus::Done => return ("ok".to_string(), String::new()),
+            JobStatus::Superseded => return ("idle".to_string(), "已作废".to_string()),
+            _ => {}
+        }
+    }
+
+    ("idle".to_string(), String::new())
+}
+
+/// 右下角心跳区：三个不直接出话的模型此刻在干什么（#71）。
+///
+/// 三条 lane 的数据源不一样，前端不该知道这件事 —— 它只拿到同一种形状。
+#[tauri::command]
+fn get_llm_lanes(state: tauri::State<'_, AppState>) -> Result<Vec<LlmLane>, String> {
+    let mut lanes = Vec::with_capacity(3);
+
+    //  导演：内联跑在 chat 循环里，没有表可查，靠 `@lane director …` 报上来。
+    let (state_code, detail) = state
+        .director_lane
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| ("idle".to_string(), String::new()));
+    lanes.push(LlmLane {
+        id: "director".to_string(),
+        name: "导演".to_string(),
+        state: state_code,
+        detail,
+    });
+
+    //  记忆提取 / 世界状态：后台队列里的两种 job。
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match open_queue(&state) {
+        Ok(queue) => {
+            for (kind, id, name) in [
+                (dio_bg_queue::JobKind::WriteLlm, "memory", "记忆提取"),
+                (dio_bg_queue::JobKind::StateLlm, "world", "世界状态"),
+            ] {
+                let jobs = queue.recent_of(kind, 30).unwrap_or_default();
+                let (state_code, detail) = lane_state_from_jobs(&jobs, now_s);
+                lanes.push(LlmLane {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    state: state_code,
+                    detail,
+                });
+            }
+        }
+        //  没有队列文件（没开过局 / 还没起过任务）：三条 lane 里这条是空闲，
+        //  不是错误 —— 和右栏「未开局」同一个道理。
+        Err(_) => {
+            for (id, name) in [("memory", "记忆提取"), ("world", "世界状态")] {
+                lanes.push(LlmLane {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    state: "idle".to_string(),
+                    detail: String::new(),
+                });
+            }
+        }
+    }
+
+    Ok(lanes)
+}
+
 #[tauri::command]
 fn get_recent_outcomes(
     state: tauri::State<'_, AppState>,
@@ -6078,6 +6287,7 @@ pub fn run() {
         llm_statuses: Arc::new(Mutex::new(initial_statuses)),
         world_state: Arc::new(Mutex::new(None)),
         stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+        director_lane: Arc::new(Mutex::new(None)),
     };
 
     tauri::Builder::default()
@@ -6176,6 +6386,7 @@ pub fn run() {
             approve_map_change,
             reject_map_change,
             edit_map_change,
+            get_llm_lanes,
             summon_character,
             get_character_card,
             get_cold_start_status,

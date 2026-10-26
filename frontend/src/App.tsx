@@ -17,6 +17,7 @@ import { ThreeColumn } from "./layout/ThreeColumn";
 import { LeftPanel, LeftRailAvatars } from "./layout/LeftPanel";
 import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { MapApprovalPanel } from "./layout/MapApprovalPanel";
+import { HeartbeatLanes } from "./layout/HeartbeatLanes";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
 import { enterSession } from "./sessions/enterSession";
@@ -298,6 +299,7 @@ export default function App() {
           <RightPanel
             hasSession={running === true}
             inbox={<MapApprovalPanel hasSession={running === true} />}
+            heartbeat={<HeartbeatLanes active={running === true} />}
           />
         }
         rightRail={<RightRailIcon pendingCount={0} />}

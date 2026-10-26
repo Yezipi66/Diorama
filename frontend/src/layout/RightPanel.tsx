@@ -18,6 +18,14 @@ export interface RightPanelProps {
   inbox?: ReactNode;
   /** 下半：后台状态（用人话写；原始数字进开发者抽屉）。 */
   background?: ReactNode;
+  /**
+   * 底部：心跳区 —— 三个不直接出话的模型（记忆提取 / 导演 / 世界状态）
+   * 此刻在干什么（#71）。
+   *
+   * 放最下面而不是上面：它回答的是「现在稳不稳」，不是「你要做什么」。
+   * 需要人处理的事在上面。
+   */
+  heartbeat?: ReactNode;
   /** 有活跃会话吗？没有的话空态说「未开局」。 */
   hasSession?: boolean;
   /** 待处理条数（窄屏降级时右栏收成窄条，显示这个数）。 */
@@ -47,6 +55,7 @@ export function RightRailIcon({ pendingCount = 0 }: { pendingCount?: number }) {
 export function RightPanel({
   inbox,
   background,
+  heartbeat,
   hasSession = false,
 }: RightPanelProps) {
   // The inbox is a **slot**, not a claim that something is in it: a panel
@@ -76,6 +85,10 @@ export function RightPanel({
           inbox
         )}
       </div>
+
+      {/* 心跳区钉在底部（`mt-auto`）：它是一条常驻的状态带，不该跟着上面的
+          内容滚走。 */}
+      {heartbeat ? <div className="mt-auto">{heartbeat}</div> : null}
 
       {background ? (
         <div className="border-t px-3 py-3">

@@ -896,6 +896,22 @@ const HISTORY_CHANGED_NOTE: &str = "history-changed";
 const BUSY_ON: &str = "@busy 1";
 const BUSY_OFF: &str = "@busy 0";
 
+/// 心跳区的一条 lane 状态（`@lane <lane> <state> [detail]`）。
+///
+/// 桌面端右下角画三个不直接出话的模型的状态（记忆提取 / 导演 / 世界状态）。
+/// 队列里的那两个（记忆提取 / 世界状态）由队列表自己回答；**导演是内联跑在
+/// 这个循环里的**，没有表可查，所以由这里说。
+///
+/// 状态词表，和队列的 `JobStatus` 对得上：
+///
+/// | state | 意思 |
+/// |---|---|
+/// | `working` | 正在请求 |
+/// | `ok` | 上一次请求成功 |
+/// | `retrying` | 上一次失败，正在退避重试（detail 带 `n/max` 和下次间隔） |
+/// | `parked` | 连续失败到上限，搁置 |
+const LANE_DIRECTOR: &str = "@lane director";
+
 /// ❶ 身份段的正文：名字 / 种族 / 身份，加上**你自己的锚点**。
 ///
 /// 为什么不是从卡拿：所有者 2026-10-22 的更正 ——「不应该从卡里拿，从
@@ -3561,6 +3577,9 @@ where
                     //  so a slow or failing request still counts as "the user
                     //  was active just now" — a timeout is not quiet.
                     crate::world_activity::record_llm_activity();
+                    //  心跳区：黄色「处理请求中」。写在**每次**尝试之前，所以退避
+                    //  之后的重试也会亮回来 —— 那一格该一直亮着，直到这一次有结果。
+                    writeln!(out, "{LANE_DIRECTOR} working").map_err(io_failed)?;
                     let decision = llm.decide(&candidates, &recent_turns, said).and_then(|id| {
                         if able_ids.contains(&id) {
                             Ok(id)
@@ -3573,6 +3592,8 @@ where
                     match decision {
                         Ok(id) => {
                             director_result = Some(id);
+                            //  心跳区：上一次请求成功了（#71）。
+                            writeln!(out, "{LANE_DIRECTOR} ok\n").map_err(io_failed)?;
                             // Success after retry — notify user recovery
                             if attempt > 0 {
                                 //  重试闲聊走 stderr：它是运维诊断，对玩家零价值。
@@ -3597,6 +3618,16 @@ where
                                     delay_ms,
                                     last_err_msg
                                 );
+                                //  心跳区：黄色的「重试中」——这一格正是所有者描述
+                                //  的「一次请求失败了，正在指数退避重试」。
+                                writeln!(
+                                    out,
+                                    "{LANE_DIRECTOR} retrying {}/{} {}ms",
+                                    attempt + 1,
+                                    max_retries,
+                                    delay_ms
+                                )
+                                .map_err(io_failed)?;
                                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                             }
                         }
@@ -3666,6 +3697,8 @@ where
                     //  `next_line` 写出、**没有换行**，不先关掉这行，实际输出是
                     //  `> @note ⚠ …` —— 前缀对不上，前端照样当成续行。`@turn`
                     //  踩过同一个坑。
+                    //  心跳区：红色「搁置」——连续失败到上限，这一轮不再问它。
+                    writeln!(out, "{LANE_DIRECTOR} parked {max_retries}").map_err(io_failed)?;
                     writeln!(out).map_err(io_failed)?;
                     writeln!(
                         out,
