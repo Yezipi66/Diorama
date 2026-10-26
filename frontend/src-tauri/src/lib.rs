@@ -109,6 +109,15 @@ pub struct ChatNoteEvent {
     pub text: String,
 }
 
+/// `chat-busy` 事件：模型正在回答这一回合，还是回到了等输入（#47）。
+///
+/// 这个形状只有一个字段，是故意的：前端需要的只是"现在能不能显示转圈"，
+/// 多给一个字段就是多一个会过期的状态。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatBusyEvent {
+    pub busy: bool,
+}
+
 /// 子进程结束了：退出码 + stderr 尾巴。
 ///
 /// 与 `chat-status` 分开，因为「没有对话在跑」是状态，「它为什么停了」是
@@ -1873,6 +1882,11 @@ enum ChatLineEffect {
     WorldState(WorldState),
     /// 运行时状态行（`@note …`）：不是任何角色说的话。
     RuntimeNote(String),
+    /// 回合忙闲（`@busy 0|1`）：模型正在回答，还是回到了等输入。
+    ///
+    /// 和 `RuntimeNote` 分开，因为它是**状态**而不是一条给人看的消息：
+    /// 前端拿它画发送按钮（#47），不该把它渲染成小字。
+    Busy(bool),
 }
 
 /// stdout 协议行的纯解析器。
@@ -1926,6 +1940,25 @@ impl ChatProtocol {
         // 角色说的话：既不能当续行接到上一条回复后面（老实现就是这么把它塞进
         // 角色正文的），也不能进 `accumulated`（那是世界状态块的缓冲区）。
         // 前端拿它渲染成一行独立的小字。
+        //  `@busy 0|1` —— 这一回合在不在被回答（#47）。
+        //
+        //  严格解析：只有 `0` 和 `1` 两个值，别的一律当没看见。猜一个值
+        //  比不知道更糟 —— 猜成"忙"会让按钮一直转下去，猜成"闲"会让它
+        //  在模型还在写的时候变成可点。
+        if let Some(rest) = line.strip_prefix("@busy ") {
+            match rest.trim() {
+                "1" => {
+                    effects.push(ChatLineEffect::Busy(true));
+                    return effects;
+                }
+                "0" => {
+                    effects.push(ChatLineEffect::Busy(false));
+                    return effects;
+                }
+                _ => {}
+            }
+        }
+
         if let Some(rest) = line.strip_prefix("@note ") {
             let text = rest.trim();
             if !text.is_empty() {
@@ -2121,6 +2154,9 @@ fn emit_effect(
         ChatLineEffect::WorldState(world) => {
             *world_state.lock().unwrap() = Some(world.clone());
             let _ = app_handle.emit("world-state", &world);
+        }
+        ChatLineEffect::Busy(busy) => {
+            let _ = app_handle.emit("chat-busy", &ChatBusyEvent { busy });
         }
         ChatLineEffect::RuntimeNote(text) => {
             let _ = app_handle.emit("chat-note", &ChatNoteEvent { text });

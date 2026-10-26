@@ -58,6 +58,18 @@ export interface SpeakerChangeEvent {
 }
 
 /**
+ * `chat-busy` 事件：模型正在回答这一回合，还是回到了等输入（#47）。
+ *
+ * 为什么要这个事件、而不是用 `speaker-change` 推：那个是按**角色**设和清
+ * 的，一轮里导演让两个角色说话时它会在中间清一次，转圈就会闪。而
+ * `chat-output` 也判不出轮末 —— 这一轮可能还有下一个角色要说话。轮次的
+ * 忙闲只有后端知道，所以由后端说。
+ */
+export interface ChatBusyEvent {
+    busy: boolean;
+}
+
+/**
  * `chat-exit` 事件：`diorama chat` 子进程结束了（mirrors `ChatExit` from Rust）。
  *
  * 退出码和 stderr 尾巴**只在这条事件里存在** —— 之后查 `get_chat_status`

@@ -9,7 +9,7 @@ import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
 import { exitNotice } from "./exitNotice";
-import type { ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
+import type { ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
  * 中间叙事流：分组消息 + 输入框。
@@ -57,6 +57,10 @@ export function NarrativeStream({
   });
   useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
     stream.setSpeaker(event.character_id);
+  });
+  // 这一回合在不在被回答（#47）。后端的 `@busy` 行，不是从前端事件推的。
+  useTauriEvent<ChatBusyEvent>("chat-busy", (event) => {
+    stream.setBusy(event.busy);
   });
   useTauriEvent<WorldStateEvent>("world-state", (event) => {
     worldNotes.observe(event as unknown as { characters?: { name: string; health?: string; location?: string }[] });
@@ -163,6 +167,7 @@ export function NarrativeStream({
         onSend={stream.send}
         disabled={disabled}
         disabledReason={disabled ? "当前没有进行中的对话，先开始一个故事再发送。" : null}
+        generating={stream.generating}
       />
     </div>
   );
