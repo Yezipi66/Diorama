@@ -529,7 +529,6 @@ impl ChatArgs {
                                     "昏迷" | "unconscious" => HealthStatus::Unconscious,
                                     "死亡" | "dead" => HealthStatus::Dead,
                                     "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                                    "缺席" | "absent" => HealthStatus::Absent,
                                     _ => HealthStatus::Normal,
                                 }
                             } else {
@@ -979,6 +978,21 @@ fn identity_summary(state: &CharacterState) -> Option<String> {
             "\n\n你身上有的是：{}。",
             anchors.join("；")
         ));
+    }
+    //  健康的行动语义（#72 的 OOC：断了两只手的角色说「我来拉一下」）。
+    //  Normal 不说 —— 默认即是，不该每轮都念一遍没发生的事。其余每档都说
+    //  清「还能做什么」：受伤的角色要知道自己拉不了井绳但还能开口。
+    if state.health != HealthStatus::Normal {
+        let condition = match state.health {
+            HealthStatus::Injured => "受伤——你仍能说话与行动，但伤势会体现在你的言行里",
+            HealthStatus::Unconscious => "昏迷——你说不出话，也无法行动",
+            HealthStatus::Sleeping => "沉睡——你说不出话，也无法行动",
+            HealthStatus::Dead => "已经死亡——你无法说话，也无法行动",
+            _ => "",
+        };
+        if !condition.is_empty() {
+            body.push_str(&format!("\n\n你现在的状态：{condition}。"));
+        }
     }
     if body.is_empty() {
         None
@@ -2384,7 +2398,6 @@ where
                         "昏迷" | "unconscious" => HealthStatus::Unconscious,
                         "死亡" | "dead" => HealthStatus::Dead,
                         "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                        "缺席" | "absent" => HealthStatus::Absent,
                         _ => {
                             writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
                                 .map_err(io_failed)?;
@@ -2478,7 +2491,6 @@ where
                     "昏迷" | "unconscious" => HealthStatus::Unconscious,
                     "死亡" | "dead" => HealthStatus::Dead,
                     "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                    "缺席" | "absent" => HealthStatus::Absent,
                     _ => {
                         writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
                             .map_err(io_failed)?;

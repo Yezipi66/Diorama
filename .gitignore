@@ -60,3 +60,5 @@ diorama-ui/node_modules/
 diorama-ui/dist/
 diorama-ui/src-tauri/target/
 diorama-ui/.vite/
+tmp/wt*
+tmp/

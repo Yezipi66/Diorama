@@ -3,6 +3,13 @@ import { useEffect, useState } from "react";
 import { getCharacterAvatar, type SessionRosterEntryDto } from "../api";
 import { judgePresence, type Placement } from "./presence";
 import { resolveThemeColor } from "./themeColor";
+import {
+  filterRoster,
+  healthLampClass,
+  positionText,
+  sortRoster,
+  type RosterRow,
+} from "./rosterLibrary";
 import type { ReactNode } from "react";
 
 /**
@@ -145,34 +152,11 @@ export function LeftPanel({
         <PresenceStrip placements={placements} speakerId={speakerId} />
       ) : null}
 
-      <div className="px-3 pb-4 pt-3">
-        <SectionLabel>角色库</SectionLabel>
-        {castLoaded ? (
-          castList.length > 0 ? (
-            <ul className="flex flex-col gap-1">
-              {castList.map((c) => (
-                <li
-                  key={c.id}
-                  className="flex items-center gap-2 text-[12px] text-foreground/90"
-                >
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] text-muted-foreground">
-                    {c.name.slice(0, 1)}
-                  </span>
-                  <span className="truncate">{c.name}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              这个世界里还没有人。
-            </p>
-          )
-        ) : (
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            正在读这个世界的人…
-          </p>
-        )}
-      </div>
+      <RosterLibrary
+        placements={placements}
+        cast={castList}
+        castLoaded={!!castLoaded}
+      />
     </div>
   );
 }
@@ -297,6 +281,127 @@ function PresenceStrip({
           ) : null}
         </div>
       ))}
+    </div>
+  );
+}
+
+// ── 角色库（#72）────────────────────────────────────────────────────────────
+
+/**
+ * 角色库：本世界的全部角色（含用户），带搜索、状态灯、四层位置。
+ *
+ * - **同场置顶**：与用户同处的排最前（四层一致最前，其次同场），其余按名
+ *   —— 排序和在场判定读同一条规则（`sortRoster` / `judgePresence`）。
+ * - **不在场的变暗**：视觉上的「不在场」，代替一个「缺席」状态类型。
+ * - **搜索**：名字和 id 同时匹配（大小写不敏感子串）。
+ */
+function RosterLibrary({
+  placements,
+  cast,
+  castLoaded,
+}: {
+  placements?: SessionRosterEntryDto[];
+  cast: { id: string; name: string }[];
+  castLoaded: boolean;
+}) {
+  const [query, setQuery] = useState("");
+
+  //  placements 有位置与健康，是首选；没有就退回旧名册（无灯无位置）。
+  const rows: (RosterRow & { health?: string })[] = placements
+    ? placements.map((p) => ({
+        id: p.character_id,
+        name: p.name,
+        realm: p.realm,
+        zone: p.zone,
+        scene: p.scene,
+        detail: p.detail,
+        health: p.health,
+      }))
+    : cast.map((c) => ({
+        id: c.id,
+        name: c.name,
+        realm: "",
+        zone: "",
+        scene: "",
+        detail: "",
+      }));
+
+  const anchor =
+    placements?.find((p) => p.character_id.startsWith("user_")) ?? null;
+  const anchorRow = anchor
+    ? {
+        id: anchor.character_id,
+        name: anchor.name,
+        realm: anchor.realm,
+        zone: anchor.zone,
+        scene: anchor.scene,
+        detail: anchor.detail,
+      }
+    : null;
+
+  const visible = sortRoster(filterRoster(rows, query), anchorRow);
+
+  return (
+    <div className="px-3 pb-4 pt-3">
+      <SectionLabel>角色库</SectionLabel>
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="搜索名字或 id"
+        className="mb-2 w-full rounded-md border bg-muted/30 px-2 py-1 text-[11px] outline-none placeholder:text-muted-foreground/60 focus-visible:ring-1 focus-visible:ring-ring"
+        data-testid="roster-search"
+      />
+      {!castLoaded ? (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          正在读这个世界的人…
+        </p>
+      ) : visible.length === 0 ? (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {query ? "没有匹配的角色。" : "这个世界里还没有人。"}
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {visible.map((r) => {
+            const present = anchor
+              ? r.realm === anchor.realm &&
+                r.zone === anchor.zone &&
+                r.scene === anchor.scene
+              : false;
+            const dimmed = anchor ? !present && r.id !== anchor.character_id : false;
+            return (
+              <li
+                key={r.id}
+                className={`flex items-center gap-2 text-[12px] ${
+                  dimmed ? "opacity-45" : "text-foreground/90"
+                }`}
+                data-testid="roster-row"
+                data-id={r.id}
+              >
+                <span
+                  className={`size-2 shrink-0 rounded-full ${healthLampClass(
+                    (r as { health?: string }).health ?? "",
+                  )}`}
+                  data-testid="roster-lamp"
+                  title={(r as { health?: string }).health}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate">{r.name ?? r.id}</div>
+                  {r.id !== (r.name ?? "") ? (
+                    <div className="truncate text-[10px] text-muted-foreground/60">
+                      {r.id}
+                    </div>
+                  ) : null}
+                </div>
+                {positionText(r) ? (
+                  <span className="shrink-0 text-right text-[10px] tabular-nums text-muted-foreground/70">
+                    {positionText(r)}
+                  </span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

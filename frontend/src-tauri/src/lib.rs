@@ -3004,6 +3004,8 @@ async fn get_session_roster(
 pub struct SessionRosterEntry {
     /// Character id (`char_xxx`；用户同构后也可能是 `user_xxx`).
     pub character_id: String,
+    /// 存储的健康拼写（`Normal`…）—— 前端状态灯直接按它映射。
+    pub health: String,
     /// The character's name, when the card is on disk.
     ///
     /// `None` means the card file is missing — the character is in the world
@@ -3037,6 +3039,7 @@ fn session_roster_from_placements(
         .map(|p| SessionRosterEntry {
             character_id: p.character.as_str().to_string(),
             name: character_name(cards_dir, p.character.as_str()),
+            health: p.health.clone(),
             realm: p.realm.clone(),
             zone: p.zone.clone(),
             scene: p.scene.clone(),

@@ -15,7 +15,6 @@ pub enum HealthStatus {
     Unconscious,
     Dead,
     Sleeping,
-    Absent,
 }
 
 impl std::fmt::Display for HealthStatus {
@@ -26,7 +25,6 @@ impl std::fmt::Display for HealthStatus {
             Self::Unconscious => write!(f, "昏迷"),
             Self::Dead => write!(f, "死亡"),
             Self::Sleeping => write!(f, "沉睡"),
-            Self::Absent => write!(f, "缺席"),
         }
     }
 }
@@ -270,7 +268,6 @@ mod tests {
         assert!(!is_communicative(HealthStatus::Unconscious));
         assert!(!is_communicative(HealthStatus::Dead));
         assert!(!is_communicative(HealthStatus::Sleeping));
-        assert!(!is_communicative(HealthStatus::Absent));
     }
 
     #[test]

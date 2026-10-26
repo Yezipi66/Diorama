@@ -857,7 +857,6 @@ impl SqliteCharacterMemoryRepository {
                     "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
                     "Dead" => dio_core::session::position::HealthStatus::Dead,
                     "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
-                    "Absent" => dio_core::session::position::HealthStatus::Absent,
                     _ => dio_core::session::position::HealthStatus::Normal,
                 };
                 let mut pos = dio_core::session::position::CharacterPosition::new(
@@ -925,7 +924,6 @@ impl SqliteCharacterMemoryRepository {
                 "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
                 "Dead" => dio_core::session::position::HealthStatus::Dead,
                 "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
-                "Absent" => dio_core::session::position::HealthStatus::Absent,
                 _ => dio_core::session::position::HealthStatus::Normal,
             };
             let mut pos = dio_core::session::position::CharacterPosition::new(
@@ -955,7 +953,7 @@ impl SqliteCharacterMemoryRepository {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT character, realm, zone, scene, detail FROM character_states \
+                "SELECT character, health, realm, zone, scene, detail FROM character_states \
                  WHERE session = ?1 ORDER BY character",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -963,10 +961,11 @@ impl SqliteCharacterMemoryRepository {
             .query_map(params![session.as_str()], |r| {
                 Ok(CharacterPlacement {
                     character: dio_core::session::CharacterId::new(r.get::<_, String>(0)?),
-                    realm: r.get(1)?,
-                    zone: r.get(2)?,
-                    scene: r.get(3)?,
-                    detail: r.get(4)?,
+                    health: r.get(1)?,
+                    realm: r.get(2)?,
+                    zone: r.get(3)?,
+                    scene: r.get(4)?,
+                    detail: r.get(5)?,
                 })
             })
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -2379,6 +2378,8 @@ pub struct StateHistoryEntry {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterPlacement {
     pub character: dio_core::session::CharacterId,
+    /// The stored health spelling（`Normal`…）—— 前端的状态灯直接按它映射。
+    pub health: String,
     pub realm: String,
     pub zone: String,
     pub scene: String,
@@ -2500,7 +2501,6 @@ pub fn health_to_str(health: dio_core::session::position::HealthStatus) -> Strin
         dio_core::session::position::HealthStatus::Unconscious => "Unconscious",
         dio_core::session::position::HealthStatus::Dead => "Dead",
         dio_core::session::position::HealthStatus::Sleeping => "Sleeping",
-        dio_core::session::position::HealthStatus::Absent => "Absent",
         _ => "Unknown",
     }
     .to_string()

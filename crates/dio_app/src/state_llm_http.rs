@@ -65,7 +65,11 @@ fn build_state_prompt_with_proposal(
          character by mistake is worse than doing nothing.\n\
          - You have GOD'S-EYE VIEW: you see objective world facts, never character memories.\n\
          - The `health` options form a spectrum: Normal → Injured → Unconscious → Dead. \
-         Sleeping and Absent are special states.\n\n",
+         Sleeping is a special state.\n\
+         - Action semantics: Injured characters CAN still speak and act (the injury \
+         shows in their behaviour); Unconscious and Sleeping characters CANNOT speak \
+         or act; Dead is final. Never pick or describe an unactionable character as \
+         acting.\n\n",
     );
 
     // Character roster — decision basis
@@ -266,10 +270,9 @@ fn parse_state_response(text: &str) -> Result<StateChange, StateError> {
             "unconscious" => HealthStatus::Unconscious,
             "dead" => HealthStatus::Dead,
             "sleeping" => HealthStatus::Sleeping,
-            "absent" => HealthStatus::Absent,
             _other => {
                 return Err(StateError::InvalidResponse(format!(
-                    "unknown health value '{}' — expected one of: Normal, Injured, Unconscious, Dead, Sleeping, Absent",
+                    "unknown health value '{}' — expected one of: Normal, Injured, Unconscious, Dead, Sleeping",
                     health_str.trim()
                 )));
             }

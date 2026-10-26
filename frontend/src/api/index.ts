@@ -485,6 +485,8 @@ export async function getSpeakerStats(
 export interface SessionRosterEntryDto {
   character_id: string;
   name: string | null;
+  /** 存储的健康拼写：Normal / Injured / Unconscious / Sleeping / Dead。 */
+  health: string;
   /** 四层位置（界/域/场/处）。占位符或全空 = 位置不可信。 */
   realm: string;
   zone: string;

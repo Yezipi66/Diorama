@@ -132,6 +132,16 @@ fn build_director_prompt(
             replies,
         ));
     }
+    //  健康的行动语义（#45 的 OOC：断了两只手的角色被点名后说「我来拉一下」）。
+    //  候选在结构上已经排除了昏迷与死亡（can_speak），这行是给 LLM 的**理由**，
+    //  让它不把受伤的角色当成完好的人来点名。
+    system.push_str(
+        "\n## 健康状态的行动语义\n\
+         - Normal：状态完好，可正常行动与说话。\n\
+         - Injured：受伤了——**仍能行动与说话**，但伤势必须体现在它的言行里。\
+           用户要求做某件受伤者做不到的事时，不要选它，或预期它会拒绝/失败。\n\
+         - Unconscious / Dead：无法说话、无法行动，不会出现在候选里。\n\n",
+    );
 
     // Response Guidelines — the most critical constraint
     // 1. The final output must be a character ID, not a tool call, not JSON, not an explanation
@@ -215,7 +225,8 @@ fn execute_director_tool(
                 .iter()
                 .map(|(id, card, health, replies)| {
                     format!(
-                        "- {} ({}): health={health}, 已发言 {replies} 次",
+                        //  与主 prompt 的健康语义同一口径。
+                        "- {} ({}): health={health}（Injured＝仍能行动与说话；Unconscious/Sleeping＝无法说话与行动）, 已发言 {replies} 次",
                         id.as_str(),
                         card.core.name
                     )

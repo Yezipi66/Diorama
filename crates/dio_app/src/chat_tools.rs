@@ -78,7 +78,7 @@ pub struct ChatToolContext<'a> {
 }
 
 /// The legal `status` strings, in the order the model is told about them.
-const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping/absent";
+const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping";
 
 /// Strict status parser: no silent mapping, no fuzzy matching.
 ///
@@ -90,7 +90,6 @@ fn parse_health_status(raw: &str) -> Option<HealthStatus> {
         "unconscious" => Some(HealthStatus::Unconscious),
         "dead" => Some(HealthStatus::Dead),
         "sleeping" => Some(HealthStatus::Sleeping),
-        "absent" => Some(HealthStatus::Absent),
         _ => None,
     }
 }
@@ -508,7 +507,6 @@ pub fn format_health_status(health: HealthStatus) -> Option<&'static str> {
         HealthStatus::Unconscious => "unconscious",
         HealthStatus::Dead => "dead",
         HealthStatus::Sleeping => "sleeping",
-        HealthStatus::Absent => "absent",
         _ => return None,
     })
 }
@@ -775,7 +773,7 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
             vec![
                 ParamSpec {
                     name: "status",
-                    description: "目标状态：normal/injured/unconscious/dead/sleeping/absent".into(),
+                    description: "目标状态：normal/injured/unconscious/dead/sleeping".into(),
                     required: true,
                     kind: ParamKind::String,
                 },
