@@ -6484,10 +6484,9 @@ async fn update_character_health(
         "昏迷" | "unconscious" => dio_core::session::position::HealthStatus::Unconscious,
         "死亡" | "dead" => dio_core::session::position::HealthStatus::Dead,
         "沉睡" | "睡眠" | "sleeping" => dio_core::session::position::HealthStatus::Sleeping,
-        "缺席" | "absent" => dio_core::session::position::HealthStatus::Absent,
         _ => {
             return Err(format!(
-                "无效的健康状态: {}。有效值: 正常/受伤/昏迷/死亡/沉睡/缺席",
+                "无效的健康状态: {}。有效值: 正常/受伤/昏迷/死亡/沉睡",
                 health
             ))
         }
