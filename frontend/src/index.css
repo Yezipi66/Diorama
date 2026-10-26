@@ -105,3 +105,22 @@
     flex-direction: column;
   }
 }
+
+/* ── 脉象（#71）──────────────────────────────────────────────────────
+ * 活着的东西在呼吸，搁置的停止呼吸。
+ * 三档速度是刻意的：干活的最急，健康平稳，睡觉最缓 ——
+ * 余光扫过去，节奏本身就是信息，不用读字。 */
+@keyframes breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.78); }
+}
+@keyframes breathe-rest {
+  0%, 100% { opacity: .75; transform: scale(1); }
+  50% { opacity: .4; transform: scale(.85); }
+}
+/* 快脉：正在干活（1.2s） */
+.animate-breathe-fast { animation: breathe 1.2s ease-in-out infinite; }
+/* 常脉：健康（2.4s） */
+.animate-breathe { animation: breathe 2.4s ease-in-out infinite; }
+/* 息脉： idle，很淡（4s） */
+.animate-breathe-rest { animation: breathe-rest 4s ease-in-out infinite; }

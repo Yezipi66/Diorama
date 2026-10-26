@@ -3,7 +3,7 @@ import { getLlmLanes, type LlmLaneDto } from "@/api";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 
 /**
- * 右下角的心跳区：三个**不直接出话**的模型此刻在干什么（#71）。
+ * 右下角的脉象区：三个**不直接出话**的模型此刻在干什么（#71）。
  *
  * 它们是 记忆提取 / 导演 / 世界状态 —— 说话的是角色 LLM，这三个只在幕后
  * 干活。所有者 2026-10-26 的规格：
@@ -64,7 +64,7 @@ export function HeartbeatLanes({ active = true }: { active?: boolean }) {
   return (
     <div className="border-t px-3 py-3" data-slot="heartbeat-lanes">
       <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
-        心跳
+        脉象
       </div>
       <div className="flex flex-col gap-[3px]">
         {lanes.map((lane) => (
@@ -102,7 +102,7 @@ function Lane({ lane }: { lane: LlmLaneDto }) {
         </span>
       ) : (
         <span
-          className={`size-[7px] shrink-0 rounded-full ${appearance.dot}`}
+          className={`size-[7px] shrink-0 rounded-full ${appearance.dot} ${appearance.pulse ?? ""}`}
           data-testid="lane-dot"
         />
       )}
@@ -116,17 +116,39 @@ function Lane({ lane }: { lane: LlmLaneDto }) {
   );
 }
 
-/** 五种状态 → 长相。一个地方定义，测试和渲染读同一份。 */
-const APPEARANCE: Record<string, { dot: string; spinning: boolean }> = {
-  idle: { dot: "bg-muted-foreground/40", spinning: false },
-  working: { dot: "bg-amber-500", spinning: false },
-  ok: { dot: "bg-emerald-500", spinning: false },
+/**
+ * 五种状态 → 长相。一个地方定义，测试和渲染读同一份。
+ *
+ * # 脉冲：活着的东西在呼吸，搁置的停止呼吸（#71）
+ *
+ * 动 = 有气，静 = 该你管了。四档：
+ *
+ * | 状态 | 脉 |
+ * |---|---|
+ * | `working` | 快脉（1.2s）—— 在干活 |
+ * | `ok` | 常脉（2.4s）—— 健康 |
+ * | `idle` | 息脉（4s，很淡）—— 在睡觉 |
+ * | `parked` | **不跳** —— 一片呼吸里的死寂，比红字更先被余光抓到 |
+ * | `retrying` | 转圈本身就是动，不再叠脉 |
+ */
+const APPEARANCE: Record<
+  string,
+  { dot: string; spinning: boolean; pulse: string | null }
+> = {
+  idle: { dot: "bg-muted-foreground/40", spinning: false, pulse: "animate-breathe-rest" },
+  working: { dot: "bg-amber-500", spinning: false, pulse: "animate-breathe-fast" },
+  ok: { dot: "bg-emerald-500", spinning: false, pulse: "animate-breathe" },
   //  红灯 = 搁置（连续失败到上限、保留待下次启动重放），不是「扔了」。
-  parked: { dot: "bg-destructive", spinning: false },
+  //  它**不呼吸** —— 在一片脉冲里，静止的那枚就是问题本身。
+  parked: { dot: "bg-destructive", spinning: false, pulse: null },
   //  重试中不画点，画转圈（见上面的分支）。
-  retrying: { dot: "bg-amber-500", spinning: true },
+  retrying: { dot: "bg-amber-500", spinning: true, pulse: null },
 };
 
 /** 给测试用：某状态的灯色，和渲染读同一份。 */
 export const laneDotClass = (state: string): string =>
   (APPEARANCE[state] ?? APPEARANCE.idle).dot;
+
+/** 给测试用：某状态的脉（动画类；null = 不跳）。 */
+export const lanePulseClass = (state: string): string | null =>
+  (APPEARANCE[state] ?? APPEARANCE.idle).pulse;

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
-import { HeartbeatLanes, laneDotClass } from "./HeartbeatLanes";
+import { HeartbeatLanes, laneDotClass, lanePulseClass } from "./HeartbeatLanes";
 import { getLlmLanes, type LlmLaneDto } from "@/api";
 
 vi.mock("@/api", () => ({
@@ -95,5 +95,25 @@ describe("HeartbeatLanes", () => {
     for (const s of ["idle", "working", "ok", "retrying", "parked"]) {
       expect(laneDotClass(s)).toBeTruthy();
     }
+  });
+
+  it("活着的三种在呼吸，而且节奏不同（快脉/常脉/息脉）", () => {
+    expect(lanePulseClass("working")).toBe("animate-breathe-fast");
+    expect(lanePulseClass("ok")).toBe("animate-breathe");
+    expect(lanePulseClass("idle")).toBe("animate-breathe-rest");
+  });
+
+  it("搁置的那枚不呼吸 —— 一片脉冲里的静止就是问题本身", () => {
+    expect(lanePulseClass("parked")).toBeNull();
+    //  重试中的转圈已经是动，不再叠脉。
+    expect(lanePulseClass("retrying")).toBeNull();
+  });
+
+  it("渲染出来的点带着自己的脉类", async () => {
+    mocked.mockResolvedValue([lane({ state: "ok" })]);
+    const { container } = render(<HeartbeatLanes />);
+    await waitFor(() => expect(mocked).toHaveBeenCalled());
+    const dot = container.querySelector<HTMLElement>('[data-testid="lane-dot"]');
+    expect(dot?.className).toContain("animate-breathe");
   });
 });
