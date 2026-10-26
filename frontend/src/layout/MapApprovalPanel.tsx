@@ -183,10 +183,10 @@ function MapApprovalRow({
             disabled={busy || !realm || !zone || !scene}
             onClick={() => onSaveEdit(realm, zone, scene)}
           >
-            照此批准
+            按此批准
           </Button>
           <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={onCancelEdit}>
-            作罢
+            取消
           </Button>
         </div>
       </div>

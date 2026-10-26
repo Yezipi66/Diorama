@@ -140,7 +140,7 @@ export function HeartbeatLanes({ active = true }: { active?: boolean }) {
   return (
     <div className="border-t px-3 py-3" data-slot="heartbeat-lanes">
       <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
-        脉象
+        后台动态
       </div>
       <div className="flex flex-col gap-[3px]">
         {lanes.map((lane) => (
@@ -225,7 +225,7 @@ function Lane({
           <div className="mb-1 text-muted-foreground">{lane.detail}</div>
         ) : null}
         <div className="text-[10px] text-muted-foreground/70">
-          点击查阅经手卷宗
+          点击查看处理详情
         </div>
       </HoverCardContent>
     </HoverCard>
@@ -276,19 +276,19 @@ function LaneDetailDialog({
     <Dialog open={laneId !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[80vh] max-w-lg overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="text-sm">{laneName} · 经手卷宗</DialogTitle>
+          <DialogTitle className="text-sm">{laneName} · 处理详情</DialogTitle>
         </DialogHeader>
 
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
         {!error && !detail ? (
-          <p className="text-xs text-muted-foreground">查阅中…</p>
+          <p className="text-xs text-muted-foreground">加载中…</p>
         ) : null}
 
         {detail ? (
           <div className="flex flex-col gap-4 text-xs">
             {/* 「状态」通道的现在时：它结算出来的世界。 */}
             {detail.now.length > 0 ? (
-              <Section title="此刻光景">
+              <Section title="角色现状">
                 <div className="flex flex-col gap-1">
                   {detail.now.map((row) => (
                     <div key={row.name} className="flex gap-2">
@@ -347,7 +347,7 @@ function LaneDetailDialog({
             {/* 它读到的上下文：名册 + 对话，气泡式。 */}
             {detail.context ? (
               <Section
-                title={`经眼之事（在场者：${detail.context.participants.join("、")}）`}
+                title={`读取的对话（在场：${detail.context.participants.join("、")}）`}
               >
                 <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto rounded-md border bg-muted/30 p-2">
                   {detail.context.turns.map((t, i) => (
@@ -361,7 +361,7 @@ function LaneDetailDialog({
             ) : null}
 
             {detail.jobs.length === 0 && detail.transitions.length === 0 ? (
-              <p className="text-muted-foreground">尚无经手记录。</p>
+              <p className="text-muted-foreground">暂无处理记录。</p>
             ) : null}
           </div>
         ) : null}
