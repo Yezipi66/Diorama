@@ -1898,6 +1898,34 @@ where
         }
     }
 
+    //  用户与角色同构（#72 所有者裁决）：位置也入库、也能被 /move 移动。
+    //  差别只剩一条，而且是**结构性**的：user 永远不进导演候选与下一轮轮转
+    //  —— 轮转池来自命令行的角色表，user 本来就不在其中，没有过滤可漏。
+    //
+    //  种子位置 = 第一位角色的位置：故事从哪里开始，用户就从哪里站着。
+    //  只在**没有**这一行时写 —— 重启绝不覆盖用户自己 /move 出来的位置。
+    //
+    //  不进 kernel：绑定会牵动轮转/结算/memory 提取的候选面，而这里要的
+    //  只是「一行位置」。仓库表本身按 (session, character) 寻址，不要求绑定。
+    if repo
+        .load_character_state(&resolved.session, &args.user)
+        .map_err(|e| AppError::Turn(format!("cannot read the user's state: {e}")))?
+        .is_none()
+    {
+        let seed = characters
+            .first()
+            .map(|(_, _, pos, _)| pos.clone())
+            .unwrap_or_else(|| CharacterPosition::new("realm", "zone", "scene"));
+        if let Err(e) = repo.save_character_state(
+            &resolved.session,
+            &args.user,
+            Some(&seed),
+            Some(dio_core::session::position::HealthStatus::Normal),
+        ) {
+            eprintln!("⚠ 无法为用户写入位置行: {e}");
+        }
+    }
+
     //  The cast the model may name, and nobody else.
     //
     //  Two lanes, and the second one is not optional:
@@ -2281,7 +2309,10 @@ where
             let parts: Vec<&str> = rest.splitn(2, ' ').collect();
             if parts.len() == 2 {
                 if let Ok(target) = CharacterId::try_new(parts[0]) {
-                    if !kernel.is_bound(&target) {
+                    //  user 与角色同构（#72）：user 也能被移动。它没绑进
+                    //  kernel（绑定会牵动轮转/结算的候选面），下面的落库对
+                    //  它走纯仓库路径。
+                    if !kernel.is_bound(&target) && target != args.user {
                         writeln!(out, "⚠ 角色 {} 不在当前会话中", parts[0]).map_err(io_failed)?;
                         continue;
                     }
@@ -2294,22 +2325,40 @@ where
                     if let Some(d) = pos_parts.get(3) {
                         pos = pos.with_detail(*d);
                     }
-                    kernel
-                        .set_position(&target, pos.clone())
-                        .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
-                    // Persist to DB, otherwise position is lost after restart
-                    repo.save_character_state(&resolved.session, &target, Some(&pos), None)
-                        .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
-                    if let Ok(health) = kernel.health(&target) {
-                        repo.append_state_history(
-                            &resolved.session,
-                            &target,
-                            health,
-                            &pos,
-                            "手动 /move",
-                        )
-                        .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
+                    //  user 没绑进 kernel（绑定会牵动轮转/结算的候选面），
+                    //  user 的移动走纯仓库路径；健康恒为 Normal —— user 不
+                    //  参与健康结算。
+                    let bound = kernel.is_bound(&target);
+                    if bound {
+                        kernel
+                            .set_position(&target, pos.clone())
+                            .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
                     }
+                    // Persist to DB, otherwise position is lost after restart
+                    repo.save_character_state(
+                        &resolved.session,
+                        &target,
+                        Some(&pos),
+                        if bound {
+                            None
+                        } else {
+                            Some(dio_core::session::position::HealthStatus::Normal)
+                        },
+                    )
+                    .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
+                    let health = if bound {
+                        kernel.health(&target).unwrap_or(HealthStatus::Normal)
+                    } else {
+                        HealthStatus::Normal
+                    };
+                    repo.append_state_history(
+                        &resolved.session,
+                        &target,
+                        health,
+                        &pos,
+                        "手动 /move",
+                    )
+                    .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
                     writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
                 } else {
                     writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;

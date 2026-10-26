@@ -1,4 +1,8 @@
 import { Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import { getCharacterAvatar, type SessionRosterEntryDto } from "../api";
+import { judgePresence, type Placement } from "./presence";
+import { resolveThemeColor } from "./themeColor";
 import type { ReactNode } from "react";
 
 /**
@@ -29,6 +33,14 @@ export interface LeftPanelProps {
    * 没有卡的角色（卡被删了）在名册上但报不出名字 —— **不编一个**，不列。
    */
   cast?: { id: string; name: string }[];
+  /**
+   * 本世界的全部角色与四层位置（`get_session_roster`）。给了它，
+   * 左栏就渲染**在场**（两档判定 + 说话者放大描边）和**角色库**；
+   * 没给就退回旧的纯名册列表。
+   */
+  placements?: SessionRosterEntryDto[];
+  /** 当前正在说话的角色 id（`speaker-change`）。null = 没有人在说。 */
+  speakerId?: string | null;
   /**
    * 名册读到了吗。
    *
@@ -79,6 +91,8 @@ export function LeftPanel({
   roster,
   cast,
   castLoaded,
+  placements,
+  speakerId,
 }: LeftPanelProps) {
   const empty = !sceneTree && !present && !roster;
   const castList = cast ?? [];
@@ -127,8 +141,12 @@ export function LeftPanel({
 
         **没卡的角色不列**（卡被删了 → 报不出名字 → 不编一个）。
       */}
+      {placements && placements.length > 0 ? (
+        <PresenceStrip placements={placements} speakerId={speakerId} />
+      ) : null}
+
       <div className="px-3 pb-4 pt-3">
-        <SectionLabel>这个世界里的人</SectionLabel>
+        <SectionLabel>角色库</SectionLabel>
         {castLoaded ? (
           castList.length > 0 ? (
             <ul className="flex flex-col gap-1">
@@ -164,6 +182,121 @@ function SectionLabel({ children }: { children: ReactNode }) {
   return (
     <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
       {children}
+    </div>
+  );
+}
+
+// ── 在场（#72）──────────────────────────────────────────────────────────────
+
+function toPlacement(entry: SessionRosterEntryDto): Placement {
+  return {
+    id: entry.character_id,
+    realm: entry.realm,
+    zone: entry.zone,
+    scene: entry.scene,
+    detail: entry.detail,
+  };
+}
+
+/**
+ * 在场 cast strip：三档尺寸 + 说话者主题色描边。
+ *
+ * - `speaking`（谁在说话）最大、不透明、2px 主题色描边 —— 描边色从该角色
+ *   立绘提取（`resolveThemeColor`），没有立绘就退化为默认描边。
+ * - `near`（与用户四层一致）次大，实色。
+ * - `sameScene`（与用户前三层一致）再次，半透明。
+ *
+ * 不在场的**不出现在这里** —— 它们在下面的角色库里。
+ */
+function PresenceStrip({
+  placements,
+  speakerId = null,
+}: {
+  placements: SessionRosterEntryDto[];
+  speakerId?: string | null;
+}) {
+  const user = placements.find((p) => p.character_id.startsWith("user_"));
+  const others = placements.filter((p) => p.character_id !== user?.character_id);
+  const tiers = user
+    ? judgePresence(toPlacement(user), others.map(toPlacement))
+    : null;
+
+  const near = tiers?.near ?? [];
+  const sameScene = tiers?.sameScene ?? [];
+  const speaking = speakerId
+    ? placements.find((p) => p.character_id === speakerId)
+    : undefined;
+
+  //  说话者的主题色：立绘 → Vibrant → hex。没有就 null（默认描边）。
+  const [outline, setOutline] = useState<string | null>(null);
+  useEffect(() => {
+    if (!speaking) {
+      setOutline(null);
+      return;
+    }
+    let cancelled = false;
+    getCharacterAvatar(speaking.character_id)
+      .then((url) => resolveThemeColor(speaking.character_id, url))
+      .then((color) => {
+        if (!cancelled) setOutline(color);
+      })
+      .catch(() => {
+        if (!cancelled) setOutline(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [speaking]);
+
+  const rows: { entry: SessionRosterEntryDto; size: number; dim: boolean; ring: boolean }[] = [];
+  if (speaking) rows.push({ entry: speaking, size: 64, dim: false, ring: true });
+  const byId = new Map(placements.map((p) => [p.character_id, p]));
+  for (const pl of near) {
+    const entry = byId.get(pl.id);
+    if (!entry) continue;
+    if (speaking && entry.character_id === speaking.character_id) continue;
+    rows.push({ entry, size: 44, dim: false, ring: false });
+  }
+  for (const pl of sameScene) {
+    const entry = byId.get(pl.id);
+    if (!entry) continue;
+    if (speaking && entry.character_id === speaking.character_id) continue;
+    rows.push({ entry, size: 36, dim: true, ring: false });
+  }
+
+  if (rows.length === 0) {
+    return (
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        还没有确定在场的人。
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex items-end gap-2" data-slot="presence-strip">
+      {rows.map(({ entry, size, dim, ring }) => (
+        <div key={entry.character_id} className="flex flex-col items-center gap-1">
+          <div
+            className={`flex items-center justify-center rounded-full bg-muted font-medium ${
+              dim ? "opacity-50" : ""
+            }`}
+            style={{
+              width: size,
+              height: size,
+              fontSize: Math.round(size * 0.32),
+              boxShadow: ring && outline ? `0 0 0 2px ${outline}` : undefined,
+            }}
+            title={entry.name ?? entry.character_id}
+          >
+            {(entry.name ?? entry.character_id).slice(0, 1)}
+          </div>
+          {entry.name ? (
+            <span className="max-w-[64px] truncate text-[10px] text-muted-foreground">
+              {entry.name}
+            </span>
+          ) : null}
+        </div>
+      ))}
     </div>
   );
 }

@@ -3002,7 +3002,7 @@ async fn get_session_roster(
 /// One member of a session's roster.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionRosterEntry {
-    /// Character id (`char_xxx`).
+    /// Character id (`char_xxx`；用户同构后也可能是 `user_xxx`).
     pub character_id: String,
     /// The character's name, when the card is on disk.
     ///
@@ -3010,6 +3010,12 @@ pub struct SessionRosterEntry {
     /// (the store says so) but the app cannot name them. That is reported as
     /// "unknown" rather than inventing a name.
     pub name: Option<String>,
+    /// 四层位置（界/域/场/处）。占位符（`realm`/`zone`/`scene`）或全空 =
+    /// 位置不可信，前端的在场判定必须跳过。
+    pub realm: String,
+    pub zone: String,
+    pub scene: String,
+    pub detail: String,
 }
 
 /// The roster for one session, from stored placements.
@@ -3031,6 +3037,10 @@ fn session_roster_from_placements(
         .map(|p| SessionRosterEntry {
             character_id: p.character.as_str().to_string(),
             name: character_name(cards_dir, p.character.as_str()),
+            realm: p.realm.clone(),
+            zone: p.zone.clone(),
+            scene: p.scene.clone(),
+            detail: p.detail.clone(),
         })
         .collect()
 }

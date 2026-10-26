@@ -11,7 +11,9 @@
 
 use dio_app::chat::{run_chat_multi_char, ChatArgs, PipedLines};
 use dio_core::session::CharacterId;
+use dio_core::session::SessionId;
 use dio_core::transcript::TranscriptStore;
+use dio_store::SqliteCharacterMemoryRepository;
 use std::path::PathBuf;
 
 struct ScriptedChat {
@@ -199,4 +201,45 @@ fn busy_is_cleared_before_every_prompt() {
         off > on,
         "every prompt clears it, so there is at least one more `0` than rounds: {lines:?}"
     );
+}
+
+
+#[test]
+fn the_user_gets_a_position_row_seeded_from_the_first_cast_member() {
+    //  用户与角色同构（#72）：位置也入库。种子 = 第一位角色的位置 ——
+    //  故事从哪里开始，用户就从哪里站着。重启不覆盖。
+    let f = fixture();
+    let out = run(&f, &["你好", "/quit"]);
+    let _ = &out;
+
+    let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
+    let user = CharacterId::new(&f.user);
+    let read = repo
+        .load_character_state(&SessionId::new("s1"), &user)
+        .expect("it reads")
+        .expect("the user has a state row");
+
+    //  (health, position)：健康 Normal，位置 = 第一位角色（也是唯一一位）的位置。
+    let (health, position) = read;
+    assert_eq!(health, dio_core::session::position::HealthStatus::Normal);
+    assert_eq!(position.realm.as_str(), "冥界");
+    assert_eq!(position.zone.as_str(), "渡口");
+    assert_eq!(position.scene.as_str(), "石阶");
+}
+
+#[test]
+fn the_user_can_be_moved_without_being_kernel_bound() {
+    //  /move 收 user id：走纯仓库路径（user 不绑 kernel，绑定会牵动轮转/结算
+    //  的候选面）。移动后位置行更新、历史留了一行。
+    let f = fixture();
+    let out = run(&f, &["你好", &format!("/move {} 冥界:渡口:岸边", f.user), "/quit"]);
+    let _ = &out;
+
+    let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
+    let user = CharacterId::new(&f.user);
+    let (_, position) = repo
+        .load_character_state(&SessionId::new("s1"), &user)
+        .expect("it reads")
+        .expect("the user has a state row");
+    assert_eq!(position.scene.as_str(), "岸边", "the user moved: {position}");
 }

@@ -136,8 +136,8 @@ describe("enterSession", () => {
   it("名册里有但没说过话的角色不会被丢掉", async () => {
     const deps = makeDeps({
       getSessionRoster: vi.fn(async () => [
-        { character_id: "char_00000001", name: "云锦" },
-        { character_id: "char_00000003", name: "剑修" },
+        { character_id: "char_00000001", name: "云锦", realm: "冥界", zone: "渡口", scene: "石阶", detail: "" },
+        { character_id: "char_00000003", name: "剑修", realm: "冥界", zone: "渡口", scene: "石阶", detail: "" },
       ]),
       getSpeakerStats: vi.fn(async () => [
         { character_id: "char_00000001", count: 5 },
@@ -155,8 +155,8 @@ describe("enterSession", () => {
   it("磁盘上没有卡的角色不带进去（CLI 遇到它会直接退出）", async () => {
     const deps = makeDeps({
       getSessionRoster: vi.fn(async () => [
-        { character_id: "char_00000001", name: "云锦" },
-        { character_id: "char_99999999", name: null },
+        { character_id: "char_00000001", name: "云锦", realm: "冥界", zone: "渡口", scene: "石阶", detail: "" },
+        { character_id: "char_99999999", name: null, realm: "冥界", zone: "渡口", scene: "石阶", detail: "" },
       ]),
     });
     await enterSession(SESSION, deps);
@@ -168,7 +168,7 @@ describe("enterSession", () => {
   it("报给用户的名字来自名册", async () => {
     const deps = makeDeps({
       getSessionRoster: vi.fn(async () => [
-        { character_id: "char_00000001", name: "云锦" },
+        { character_id: "char_00000001", name: "云锦", realm: "冥界", zone: "渡口", scene: "石阶", detail: "" },
       ]),
     });
     const result = await enterSession(SESSION, deps);

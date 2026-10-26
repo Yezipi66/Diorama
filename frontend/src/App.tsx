@@ -6,6 +6,7 @@ import { StartChatDialog } from "./narrative/StartChatDialog";
 import {
   getChatStatus,
   getSessionRoster,
+  type SessionRosterEntryDto,
   listSessions,
   type ChatStatusDto,
   type SessionSummaryDto,
@@ -111,17 +112,44 @@ export default function App() {
   // 后端主动推送：子进程报出会话 id（开局）、停止对话。
   useTauriEvent<ChatStatusDto>("chat-status", applyStatus);
 
+  /** 本世界的全部角色与四层位置（`get_session_roster`，#72 在场判定用）。 */
+  const [placements, setPlacements] = useState<SessionRosterEntryDto[]>([]);
+  /** 最近被选中说话的角色（在场 strip 的放大位）。 */
+  const [lastSpeaker, setLastSpeaker] = useState<string | null>(null);
+
   // 谁正在说话 —— 决定切换世界时要不要二次确认。
   //
   // 裁决说「仅在角色正在生成回复时」二次确认，所以这里的判据是
   // **有人被选中发言**，不是「进程在跑」：进程在跑但正闲着的时候切世界
   // 不该拦人 —— 那是最常见的情形。
-  useTauriEvent<SpeakerChangeEvent>("speaker-change", () => {
+  useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
     setGenerating(true);
+    setLastSpeaker(event.character_id);
   });
   useTauriEvent<ChatOutputEvent>("chat-output", () => {
     setGenerating(false);
   });
+
+  //  本世界的角色与位置（#72 在场判定）。预览与运行中两条路径共用：
+  //  `get_session_roster` 读的是 character_states 本身，谁都能答。
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    void getSessionRoster(sessionId)
+      .then((rows) => {
+        if (cancelled) return;
+        setPlacements(rows);
+        const map: Record<string, string> = {};
+        for (const row of rows) {
+          if (row.name) map[row.character_id] = row.name;
+        }
+        setWorldRoster((prev) => ({ ...prev, ...map }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId]);
 
   // 世界名：从会话列表里按 id 查。查不到就不显示 —— 不拿会话 id 冒充世界名。
   useEffect(() => {
@@ -288,6 +316,8 @@ export default function App() {
                 : Object.entries(roster).map(([id, name]) => ({ id, name }))
             }
             castLoaded={preview ? rosterLoaded : true}
+            placements={placements}
+            speakerId={lastSpeaker}
           />
         }
         leftRail={
