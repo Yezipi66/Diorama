@@ -917,7 +917,24 @@ pub struct AppState {
     /// 导演不进出话通道、也不进队列，它的状态只有子进程知道 —— 子进程用
     /// `@lane director …` 报上来，这里存着，`get_llm_lanes` 再交给前端。
     pub director_lane: Arc<Mutex<Option<(String, String)>>>,
+    /// 导演 lane 的状态迁移史（最多 [`DIRECTOR_HISTORY_CAP`] 条，新的在前）。
+    ///
+    /// hover/点击明细要回答「它处理过什么」；导演没有表可查，所以每次迁移
+    /// 都在这里留一行。重启即清空 —— 它是本次会话的流水，不是档案。
+    pub director_history: Arc<Mutex<std::collections::VecDeque<DirectorTransition>>>,
 }
+
+/// 一条导演状态迁移。
+#[derive(Debug, Clone, Serialize)]
+pub struct DirectorTransition {
+    pub state: String,
+    pub detail: String,
+    /// Unix 毫秒。
+    pub at: i64,
+}
+
+/// 迁移史的上限。30 条足够覆盖「最近几次退避 + 几轮选择」，再多没有读者。
+const DIRECTOR_HISTORY_CAP: usize = 30;
 
 // --- Settings (keys.toml) ---
 
@@ -2232,6 +2249,7 @@ fn emit_effect(
     world_state: &Arc<Mutex<Option<WorldState>>>,
     config: &Arc<Mutex<Option<ChatConfig>>>,
     director_lane: &Arc<Mutex<Option<(String, String)>>>,
+    director_history: &Arc<Mutex<std::collections::VecDeque<DirectorTransition>>>,
 ) {
     match effect {
         ChatLineEffect::Reply(reply) => {
@@ -2305,6 +2323,17 @@ fn emit_effect(
             //  事件没有现状（事件是过去时，查询是现在时）。
             if lane == "director" {
                 *director_lane.lock().unwrap() = Some((state.clone(), detail.clone()));
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let mut history = director_history.lock().unwrap();
+                history.push_front(DirectorTransition {
+                    state: state.clone(),
+                    detail: detail.clone(),
+                    at,
+                });
+                history.truncate(DIRECTOR_HISTORY_CAP);
             }
             let _ = app_handle.emit(
                 "llm-lane",
@@ -2334,11 +2363,20 @@ fn handle_protocol_line(
     world_state: &Arc<Mutex<Option<WorldState>>>,
     config: &Arc<Mutex<Option<ChatConfig>>>,
     director_lane: &Arc<Mutex<Option<(String, String)>>>,
+    director_history: &Arc<Mutex<std::collections::VecDeque<DirectorTransition>>>,
 ) {
     let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
     let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(std::path::Path::new(d), id));
     for effect in protocol.push_line(line, &resolve_name) {
-        emit_effect(effect, app_handle, llm_statuses, world_state, config, director_lane);
+        emit_effect(
+            effect,
+            app_handle,
+            llm_statuses,
+            world_state,
+            config,
+            director_lane,
+            director_history,
+        );
     }
 }
 
@@ -2520,6 +2558,8 @@ struct ChatReaders {
     stderr_tail: StderrTail,
     /// 导演那条心跳 lane 的最近状态（见 [`AppState::director_lane`]）。
     director_lane: Arc<Mutex<Option<(String, String)>>>,
+    /// 导演 lane 的迁移史（见 [`AppState::director_history`]）。
+    director_history: Arc<Mutex<std::collections::VecDeque<DirectorTransition>>>,
 }
 
 impl ChatReaders {
@@ -2533,6 +2573,7 @@ impl ChatReaders {
             chat_process: state.chat_process.clone(),
             stderr_tail: state.stderr_tail.clone(),
             director_lane: state.director_lane.clone(),
+            director_history: state.director_history.clone(),
         }
     }
 
@@ -2572,6 +2613,7 @@ impl ChatReaders {
             let chat_process = self.chat_process.clone();
             let stderr_tail = self.stderr_tail.clone();
             let director_lane = self.director_lane.clone();
+            let director_history = self.director_history.clone();
             std::thread::spawn(move || {
                 let mut protocol = ChatProtocol::new();
                 for line in BufReader::new(stdout).lines() {
@@ -2584,6 +2626,7 @@ impl ChatReaders {
                             &world_state,
                             &config,
                             &director_lane,
+                            &director_history,
                         );
                     }
                 }
@@ -3802,6 +3845,211 @@ fn lane_state_from_jobs(jobs: &[dio_bg_queue::Job], now_s: i64) -> (String, Stri
 /// 右下角心跳区：三个不直接出话的模型此刻在干什么（#71）。
 ///
 /// 三条 lane 的数据源不一样，前端不该知道这件事 —— 它只拿到同一种形状。
+/// 一条 lane 的明细（hover 给摘要，点击给这个）。
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneDetail {
+    pub id: String,
+    /// 导演：状态迁移史，新的在前。队列两条为空。
+    pub transitions: Vec<DirectorTransition>,
+    /// 队列两条：最近的 job 时间线。导演为空。
+    pub jobs: Vec<LaneJobView>,
+    /// 「状态」通道的现在时：每个角色此刻的健康与位置。其余为空。
+    pub now: Vec<LaneNow>,
+    /// 上一条 job 读到的上下文（谁在场 + 它看了哪些对话）。至多一条。
+    pub context: Option<LaneContext>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneJobView {
+    /// Unix 秒。
+    pub at: i64,
+    pub status: String,
+    pub retry_count: u32,
+    pub max_retries: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneNow {
+    pub name: String,
+    pub health: String,
+    pub position: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneTurn {
+    pub speaker: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaneContext {
+    pub participants: Vec<String>,
+    /// 它读到的对话（新的在前，截到 10 条 —— 明细是给人扫的，不是档案）。
+    pub turns: Vec<LaneTurn>,
+}
+
+/// 从一条 job 的 payload 里摘出「它看的是什么」。
+///
+/// payload 就是提示词的材料本身（名册 + 对话轮），所以这里不做任何改写 ——
+/// 名字取卡片名，台词原样截断。解析失败返回 `None`：猜一个上下文比没有更糟。
+fn lane_context_from_payload(payload: &serde_json::Value) -> Option<LaneContext> {
+    let mut participants = Vec::new();
+    if let Some(chars) = payload.get("characters").and_then(|v| v.as_array()) {
+        for c in chars {
+            // 形状：[id, card, health, position]，名字在 card.core.name。
+            if let Some(name) = c
+                .get(1)
+                .and_then(|card| card.get("core"))
+                .and_then(|core| core.get("name"))
+                .and_then(|v| v.as_str())
+            {
+                participants.push(name.to_string());
+            }
+        }
+    }
+    let mut turns = Vec::new();
+    if let Some(list) = payload.get("transcript").and_then(|v| v.as_array()) {
+        for t in list.iter().rev() {
+            let speaker = t
+                .get("speaker")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let body = t
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect::<String>();
+            if !body.is_empty() {
+                turns.push(LaneTurn { speaker, body });
+            }
+            if turns.len() >= 10 {
+                break;
+            }
+        }
+    }
+    if participants.is_empty() && turns.is_empty() {
+        return None;
+    }
+    Some(LaneContext {
+        participants,
+        turns,
+    })
+}
+
+#[tauri::command]
+fn get_lane_detail(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<LaneDetail, String> {
+    if id == "director" {
+        let transitions = state.director_history.lock().unwrap().iter().cloned().collect();
+        return Ok(LaneDetail {
+            id,
+            transitions,
+            jobs: Vec::new(),
+            now: Vec::new(),
+            context: None,
+        });
+    }
+
+    let kind = match id.as_str() {
+        "memory" => dio_bg_queue::JobKind::WriteLlm,
+        "world" => dio_bg_queue::JobKind::StateLlm,
+        other => return Err(format!("unknown lane: {other}")),
+    };
+
+    let mut jobs = Vec::new();
+    let mut context = None;
+    if let Ok(queue) = open_queue(&state) {
+        let recent = queue.recent_of(kind, 12).unwrap_or_default();
+        for job in &recent {
+            jobs.push(LaneJobView {
+                at: job.created_at,
+                status: job.status.as_str().to_string(),
+                retry_count: job.retry_count,
+                max_retries: job.max_retries,
+            });
+        }
+        //  上下文取最近一条还带着 payload 的：搁置的 job 也读得到它当时看了什么。
+        if let Some(latest) = recent.first() {
+            context = lane_context_from_payload(&latest.payload);
+        }
+    }
+
+    //  「状态」通道的现在时：名册里每个人此刻的健康与位置。
+    let mut now = Vec::new();
+    if id == "world" {
+        let config_guard = state.config.lock().unwrap();
+        if let Some(config) = config_guard.as_ref() {
+            if let Ok(repo) =
+                dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+            {
+                let session = config.session.clone();
+                drop(config_guard);
+                if let Some(ctx) = &context {
+                    //  payload 的 characters 顺序是 [id, card, …]，名字和 id 都在。
+                    if let Some(chars) = latest_characters(&state, &session) {
+                        for (name, cid) in chars {
+                            let read = repo
+                                .load_character_state(
+                                    &dio_core::session::SessionId::new(&session),
+                                    &dio_core::session::CharacterId::new(&cid),
+                                )
+                                .ok()
+                                .flatten();
+                            let (health, position) = read
+                                .map(|(h, p)| (format!("{h}"), format!("{p}")))
+                                .unwrap_or_else(|| ("未知".into(), "未知".into()));
+                            now.push(LaneNow {
+                                name,
+                                health,
+                                position,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(LaneDetail {
+        id,
+        transitions: Vec::new(),
+        jobs,
+        now,
+        context,
+    })
+}
+
+/// 从最新一条 job 的 payload 里摘 (名字, id) 名册。
+fn latest_characters(
+    state: &tauri::State<'_, AppState>,
+    _session: &str,
+) -> Option<Vec<(String, String)>> {
+    let queue = open_queue(state).ok()?;
+    let latest = queue
+        .recent_of(dio_bg_queue::JobKind::StateLlm, 1)
+        .ok()?
+        .into_iter()
+        .next()?;
+    let payload = &latest.payload;
+    let mut out = Vec::new();
+    for c in payload.get("characters")?.as_array()? {
+        let id = c.get(0)?.as_str()?.to_string();
+        let name = c
+            .get(1)?
+            .get("core")?
+            .get("name")?
+            .as_str()?
+            .to_string();
+        out.push((name, id));
+    }
+    Some(out)
+}
+
 #[tauri::command]
 fn get_llm_lanes(state: tauri::State<'_, AppState>) -> Result<Vec<LlmLane>, String> {
     let mut lanes = Vec::with_capacity(3);
@@ -3829,7 +4077,7 @@ fn get_llm_lanes(state: tauri::State<'_, AppState>) -> Result<Vec<LlmLane>, Stri
         Ok(queue) => {
             for (kind, id, name) in [
                 (dio_bg_queue::JobKind::WriteLlm, "memory", "记忆提取"),
-                (dio_bg_queue::JobKind::StateLlm, "world", "世界状态"),
+                (dio_bg_queue::JobKind::StateLlm, "world", "状态"),
             ] {
                 let jobs = queue.recent_of(kind, 30).unwrap_or_default();
                 let (state_code, detail) = lane_state_from_jobs(&jobs, now_s);
@@ -3844,7 +4092,7 @@ fn get_llm_lanes(state: tauri::State<'_, AppState>) -> Result<Vec<LlmLane>, Stri
         //  没有队列文件（没开过局 / 还没起过任务）：三条 lane 里这条是空闲，
         //  不是错误 —— 和右栏「未开局」同一个道理。
         Err(_) => {
-            for (id, name) in [("memory", "记忆提取"), ("world", "世界状态")] {
+            for (id, name) in [("memory", "记忆提取"), ("world", "状态")] {
                 lanes.push(LlmLane {
                     id: id.to_string(),
                     name: name.to_string(),
@@ -6288,6 +6536,7 @@ pub fn run() {
         world_state: Arc::new(Mutex::new(None)),
         stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
         director_lane: Arc::new(Mutex::new(None)),
+        director_history: Arc::new(Mutex::new(std::collections::VecDeque::new())),
     };
 
     tauri::Builder::default()
@@ -6387,6 +6636,7 @@ pub fn run() {
             reject_map_change,
             edit_map_change,
             get_llm_lanes,
+            get_lane_detail,
             summon_character,
             get_character_card,
             get_cold_start_status,

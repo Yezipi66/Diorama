@@ -3591,9 +3591,15 @@ where
                     });
                     match decision {
                         Ok(id) => {
+                            //  心跳区：上一次请求成功了（#71）。detail 带上选中的
+                            //  人 —— hover 时「上轮点了谁」是玩家最想看的一格。
+                            let chosen = characters
+                                .iter()
+                                .find(|(cid, ..)| *cid == id)
+                                .map(|(_, card, ..)| card.core.name.clone())
+                                .unwrap_or_else(|| id.as_str().to_string());
                             director_result = Some(id);
-                            //  心跳区：上一次请求成功了（#71）。
-                            writeln!(out, "{LANE_DIRECTOR} ok\n").map_err(io_failed)?;
+                            writeln!(out, "{LANE_DIRECTOR} ok {chosen}\n").map_err(io_failed)?;
                             // Success after retry — notify user recovery
                             if attempt > 0 {
                                 //  重试闲聊走 stderr：它是运维诊断，对玩家零价值。

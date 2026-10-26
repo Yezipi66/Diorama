@@ -118,6 +118,14 @@
   0%, 100% { opacity: .75; transform: scale(1); }
   50% { opacity: .4; transform: scale(.85); }
 }
+/* 淡出停止：状态出现 30s 后，脉冲收成一枚安静的灯（forwards 停在 .55） */
+@keyframes pulse-settle {
+  from { opacity: 1; }
+  to { opacity: .55; }
+}
+.animate-settle { animation: pulse-settle 2s ease-out forwards; }
+/* 急脉：搁置（1.2s）—— 只有需要人的东西才跳这么急 */
+.animate-breathe-urgent { animation: breathe 1.2s ease-in-out infinite; }
 /* 快脉：正在干活（1.2s） */
 .animate-breathe-fast { animation: breathe 1.2s ease-in-out infinite; }
 /* 常脉：健康（2.4s） */

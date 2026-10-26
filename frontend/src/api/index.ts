@@ -385,6 +385,60 @@ export async function getLlmLanes(): Promise<LlmLaneDto[]> {
   return rows ?? [];
 }
 
+/** 一条导演状态迁移（明细页的时间线行）。 */
+export interface DirectorTransitionDto {
+  state: string;
+  detail: string;
+  /** Unix 毫秒。 */
+  at: number;
+}
+
+/** 队列 job 的时间线行。 */
+export interface LaneJobDto {
+  at: number;
+  status: string;
+  retry_count: number;
+  max_retries: number | null;
+}
+
+/** 「状态」通道的现在时：一个角色此刻的健康与位置。 */
+export interface LaneNowDto {
+  name: string;
+  health: string;
+  position: string;
+}
+
+export interface LaneTurnDto {
+  speaker: string;
+  body: string;
+}
+
+/** 一次处理读到的上下文（名册 + 它看的对话）。 */
+export interface LaneContextDto {
+  participants: string[];
+  turns: LaneTurnDto[];
+}
+
+/** hover 给摘要，点击给这个（#71）。 */
+export interface LaneDetailDto {
+  id: string;
+  transitions: DirectorTransitionDto[];
+  jobs: LaneJobDto[];
+  now: LaneNowDto[];
+  context: LaneContextDto | null;
+}
+
+/**
+ * 一条 lane 的明细。
+ *
+ * 数据源三条不一样：导演的迁移史在应用内存里（重启即清）；两条队列通道的
+ * 时间线和上下文（名册 + 它读的对话）来自队列表；「状态」通道的现在时是
+ * 各角色此刻的健康与位置。
+ */
+export async function getLaneDetail(id: string): Promise<LaneDetailDto> {
+  return invoke<LaneDetailDto>("get_lane_detail", { id });
+}
+
 // ─── 后台任务结算 ───
 
 /**
