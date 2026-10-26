@@ -304,7 +304,7 @@ function LaneDetailDialog({
 
             {/* 导演的迁移史。 */}
             {detail.transitions.length > 0 ? (
-              <Section title="点将录（新者居上）">
+              <Section title="调度记录（新的在前）">
                 <ol className="flex flex-col gap-1">
                   {detail.transitions.slice(0, 12).map((t, i) => (
                     <li key={i} className="flex gap-2">
@@ -325,7 +325,7 @@ function LaneDetailDialog({
 
             {/* 队列 job 的时间线。 */}
             {detail.jobs.length > 0 ? (
-              <Section title="经手记录（新者居上）">
+              <Section title="经手记录（新的在前）">
                 <ol className="flex flex-col gap-1">
                   {detail.jobs.slice(0, 12).map((j, i) => (
                     <li key={i} className="flex gap-2">
@@ -361,7 +361,7 @@ function LaneDetailDialog({
             ) : null}
 
             {detail.jobs.length === 0 && detail.transitions.length === 0 ? (
-              <p className="text-muted-foreground">此局未尝传唤，无事可录。</p>
+              <p className="text-muted-foreground">尚无经手记录。</p>
             ) : null}
           </div>
         ) : null}

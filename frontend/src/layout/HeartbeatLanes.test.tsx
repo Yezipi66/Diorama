@@ -146,7 +146,7 @@ describe("LaneDetailDialog", () => {
     await waitFor(() => expect(mocked).toHaveBeenCalled());
     fireEvent.click(container.querySelector('[data-lane="director"]')!);
 
-    expect(await screen.findByText("点将录（新者居上）")).toBeTruthy();
+    expect(await screen.findByText("调度记录（新的在前）")).toBeTruthy();
     //  「鬼差」同时出现在 lane 行的 detail 里，数次数而不是找唯一。
     expect(screen.getAllByText("鬼差").length).toBeGreaterThanOrEqual(1);
     expect(vi.mocked(getLaneDetail)).toHaveBeenCalledWith("director");
@@ -167,7 +167,7 @@ describe("LaneDetailDialog", () => {
     fireEvent.click(container.querySelector('[data-lane="memory"]')!);
 
     expect(
-      await screen.findByText("此局未尝传唤，无事可录。"),
+      await screen.findByText("尚无经手记录。"),
     ).toBeTruthy();
   });
 });
