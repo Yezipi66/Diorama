@@ -387,6 +387,27 @@ fn the_degrade_path_never_picks_an_unconscious_character() {
         out.contains("降级 round-robin"),
         "这条测试要走的就是降级路径：\n{out}"
     );
+
+    //  所有者 2026-10-26 真机看到的：导演重试的每一句都被 Tauri 读线程当成
+    //  上一条回复的**续行**，粘进了角色台词里。
+    //
+    //  两条规矩：重试闲聊是运维诊断，走 stderr，不该出现在 stdout 上；而
+    //  「降级」是行为变化，玩家该知道，但必须是 `@note` —— 不带前缀就会被
+    //  粘进台词，读起来像角色说了句警告。
+    assert!(
+        !out.contains("导演 LLM 失败"),
+        "重试闲聊不该出现在协议通道上（它会粘进台词）：\n{out}"
+    );
+    assert!(
+        !out.contains("导演 LLM 恢复"),
+        "恢复提示同理：\n{out}"
+    );
+    assert!(
+        out.lines()
+            .filter(|l| l.contains("降级 round-robin"))
+            .all(|l| l.trim_start().starts_with("@note ")),
+        "降级那句必须以 @note 出现，否则会粘进台词：\n{out}"
+    );
 }
 
 /// 没有导演 LLM 时规则也要生效（Hark 阻塞 2），Natural 与 Auto 各一遍。

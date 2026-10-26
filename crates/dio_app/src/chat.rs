@@ -1067,13 +1067,13 @@ where
                             Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered)))
                         }
                         Err(_) => {
-                            writeln!(out, "⚠ 导演 LLM 不可用，回退到 round-robin 模式")
+                            writeln!(out, "@note ⚠ 导演 LLM 不可用，回退到 round-robin 模式")
                                 .map_err(io_failed)?;
                             None
                         }
                     },
                     Err(e) => {
-                        writeln!(out, "⚠ 无法构建导演 Hub: {e}，回退到 round-robin 模式")
+                        writeln!(out, "@note ⚠ 无法构建导演 Hub: {e}，回退到 round-robin 模式")
                             .map_err(io_failed)?;
                         None
                     }
@@ -1103,7 +1103,7 @@ where
                         }
                     },
                     Err(e) => {
-                        writeln!(out, "⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
+                        writeln!(out, "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
                             .map_err(io_failed)?;
                         None
                     }
@@ -1317,7 +1317,7 @@ where
                     }
                 },
                 Err(e) => {
-                    writeln!(out, "⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
+                    writeln!(out, "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
                         .map_err(io_failed)?;
                     None
                 }
@@ -2806,7 +2806,8 @@ where
         // same turn" — not "silence it forever".
         if director_degraded_this_turn {
             director_degraded_this_turn = false;
-            writeln!(out, "⚠ 导演 LLM 重新启用（新的一轮）").map_err(io_failed)?;
+            //  闲聊走 stderr；它和「恢复」是同一条时间线，玩家不需要看。
+            eprintln!("⚠ 导演 LLM 重新启用（新的一轮）");
         }
 
         //  BUG-3 fix: collect finished background jobs. State changes are
@@ -3169,8 +3170,11 @@ where
                             director_result = Some(id);
                             // Success after retry — notify user recovery
                             if attempt > 0 {
-                                writeln!(out, "⚠ 导演 LLM 恢复（第 {} 次重试成功）", attempt + 1)
-                                    .map_err(io_failed)?;
+                                //  重试闲聊走 stderr：它是运维诊断，对玩家零价值。
+                                //  写到 stdout 会被 Tauri 读线程当成上一条回复的
+                                //  续行，粘进角色台词里（所有者 2026-10-26 真机看到
+                                //  的就是这个）。
+                                eprintln!("⚠ 导演 LLM 恢复（第 {} 次重试成功）", attempt + 1);
                             }
                             break;
                         }
@@ -3181,15 +3185,13 @@ where
                                 let delay_ms = (base_delay.as_millis() as u64)
                                     .saturating_mul(2u64.saturating_pow(attempt))
                                     .min(8000);
-                                writeln!(
-                                    out,
+                                eprintln!(
                                     "⚠ 导演 LLM 失败（第 {}/{} 次），{}ms 后重试: {}",
                                     attempt + 1,
                                     max_retries,
                                     delay_ms,
                                     last_err_msg
-                                )
-                                .map_err(io_failed)?;
+                                );
                                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                             }
                         }
@@ -3244,16 +3246,25 @@ where
                     ));
                     if let Err(err) = crate::dump_chat::append_section(dump_path, "director", &body)
                     {
-                        let _ = writeln!(out, "!! director dump write failed: {err}");
+                        eprintln!("!! director dump write failed: {err}");
                     }
                 }
 
                 if director_result.is_some() {
                     director_result.clone()
                 } else {
+                    //  `@note`：这是**行为变化**（这一轮改成轮转选人），玩家该
+                    //  知道，但必须以运行时小字出现 —— 不带前缀会被拼进上一条
+                    //  台词，读起来像角色说了句警告。
+                    //
+                    //  前面那句 `writeln!(out)` 是必须的：提示符 `> ` 由
+                    //  `next_line` 写出、**没有换行**，不先关掉这行，实际输出是
+                    //  `> @note ⚠ …` —— 前缀对不上，前端照样当成续行。`@turn`
+                    //  踩过同一个坑。
+                    writeln!(out).map_err(io_failed)?;
                     writeln!(
                         out,
-                        "⚠ 导演 LLM 持续失败（{} 次），本轮降级 round-robin: {}",
+                        "@note ⚠ 导演 LLM 持续失败（{} 次），本轮降级 round-robin: {}",
                         max_retries, last_err_msg
                     )
                     .map_err(io_failed)?;
