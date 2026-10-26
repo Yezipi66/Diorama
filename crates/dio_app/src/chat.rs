@@ -2399,7 +2399,7 @@ where
                         "死亡" | "dead" => HealthStatus::Dead,
                         "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
                         _ => {
-                            writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
+                            writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡)")
                                 .map_err(io_failed)?;
                             continue;
                         }
@@ -2492,7 +2492,7 @@ where
                     "死亡" | "dead" => HealthStatus::Dead,
                     "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
                     _ => {
-                        writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
+                        writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡)")
                             .map_err(io_failed)?;
                         continue;
                     }

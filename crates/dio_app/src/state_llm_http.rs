@@ -116,7 +116,7 @@ fn build_state_prompt_with_proposal(
         "## Decision required\n\
          Reply with EXACTLY ONE JSON object:\n\n\
          To change a character's health (choose ONE from the dropdown):\n\
-         {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"<ONE OF: Normal | Injured | Unconscious | Dead | Sleeping | Absent>\"}\n\n\
+         {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"<ONE OF: Normal | Injured | Unconscious | Dead | Sleeping>\"}\n\n\
          To change a character's position:\n\
          {\"type\": \"set_position\", \"character\": \"char_xxxx\", \"position\": \"realm:zone:scene:detail\"}\n\n\
          To describe a scene event:\n\
