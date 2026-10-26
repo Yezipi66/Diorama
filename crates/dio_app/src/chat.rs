@@ -874,6 +874,28 @@ const WORLD_CHANGING_DONE_SUFFIX: &str = "（已结算）";
 /// 人话是给 CLI 用户看的，标记是给机器看的。
 const HISTORY_CHANGED_NOTE: &str = "history-changed";
 
+/// The protocol line that says whether a round is being answered right now.
+///
+/// `@busy 1` when a user line has been accepted and the model is working on
+/// it, `@busy 0` when the loop is back to waiting for the next line. The
+/// desktop app paints its send button from this (#47), and it exists because
+/// nothing else could answer the question: `speaker-change` is set and cleared
+/// per *character*, so a round where the director lets two characters speak
+/// clears it in the middle and a spinner driven by it would flicker; and
+/// `chat-output` arrives once per reply, which cannot say "the round is over"
+/// either, because the round may have another speaker coming.
+///
+/// It is a protocol line rather than an event of its own for the same reason
+/// `@turn` and `@speaker` are: the chat loop already writes to stdout, and a
+/// second channel would be a second thing to keep in step.
+///
+/// `@busy 0` is written at the top of the loop, before the prompt — so every
+/// path that comes back around (a command, a failed round, a normal round)
+/// clears it without having to remember to. A command is not a round: it
+/// never sets busy in the first place.
+const BUSY_ON: &str = "@busy 1";
+const BUSY_OFF: &str = "@busy 0";
+
 /// ❶ 身份段的正文：名字 / 种族 / 身份，加上**你自己的锚点**。
 ///
 /// 为什么不是从卡拿：所有者 2026-10-22 的更正 ——「不应该从卡里拿，从
@@ -2189,6 +2211,11 @@ where
     let leaving = loop {
         crate::interrupt::arm();
 
+        //  Back to waiting for the next line: whatever the last round did,
+        //  it is over. Written here rather than at each round's end so a
+        //  command, a failed round and a finished round all clear it the same
+        //  way — there is no path out of the body that skips this line.
+        writeln!(out, "{BUSY_OFF}").map_err(io_failed)?;
         let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
             Spoken::Line(line) => line,
             Spoken::EndOfInput => {
@@ -3385,6 +3412,18 @@ where
                 //  the turn *counts* as a round is decided elsewhere, from the characters
                 //  who produced output; conflating the two would report a failed round as
                 //  a successful one.
+                //  The model is about to answer this line. Said before the
+                //  write so the spinner covers the store work too — from the
+                //  reader's side the round began the moment they pressed
+                //  Enter.
+                //  The prompt line (`> `) was written without a trailing
+                //  newline by `PipedLines::next_line`; close it so `@busy`
+                //  stands alone on its line. The Tauri parser matches with
+                //  `strip_prefix("@busy ")`, which fails when the marker
+                //  shares a line with the prompt — the same trap `@turn`
+                //  documents right below.
+                writeln!(out).map_err(io_failed)?;
+                writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
                 let turn_id = repo
                     .append_turn(user_turn.take().expect("just built"))
                     .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
