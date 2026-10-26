@@ -125,7 +125,7 @@ describe("LaneDetailDialog", () => {
     expect(await screen.findByText(/正常 · 冥界\/渡口\/石阶/)).toBeTruthy();
     //  上下文：它读了哪些对话、谁在场。
     expect(await screen.findByText("这是哪里啊？")).toBeTruthy();
-    expect(screen.getByText(/在场：鬼差、吟游诗人/)).toBeTruthy();
+    expect(screen.getByText(/经眼之事（在场者：鬼差、吟游诗人）/)).toBeTruthy();
     expect(vi.mocked(getLaneDetail)).toHaveBeenCalledWith("world");
   });
 
@@ -146,7 +146,7 @@ describe("LaneDetailDialog", () => {
     await waitFor(() => expect(mocked).toHaveBeenCalled());
     fireEvent.click(container.querySelector('[data-lane="director"]')!);
 
-    expect(await screen.findByText("最近的动作（新的在前）")).toBeTruthy();
+    expect(await screen.findByText("点将录（新者居上）")).toBeTruthy();
     //  「鬼差」同时出现在 lane 行的 detail 里，数次数而不是找唯一。
     expect(screen.getAllByText("鬼差").length).toBeGreaterThanOrEqual(1);
     expect(vi.mocked(getLaneDetail)).toHaveBeenCalledWith("director");
@@ -167,7 +167,7 @@ describe("LaneDetailDialog", () => {
     fireEvent.click(container.querySelector('[data-lane="memory"]')!);
 
     expect(
-      await screen.findByText("这次会话里它还没有被叫过。"),
+      await screen.findByText("此局未尝传唤，无事可录。"),
     ).toBeTruthy();
   });
 });

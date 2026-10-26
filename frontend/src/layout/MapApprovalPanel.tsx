@@ -154,8 +154,7 @@ function MapApprovalRow({
     return (
       <div className="rounded-md border p-2 text-[11px]">
         <div className="mb-1 text-muted-foreground">
-          改整条路径 —— 一个"要去某个还不存在的地方"的提议，不是某一段对了，
-          是整条路径对了或者不对。
+          地名以全径为准：界、域、场三段一同更定。
         </div>
         <div className="mb-2 flex gap-1">
           <Input
@@ -184,10 +183,10 @@ function MapApprovalRow({
             disabled={busy || !realm || !zone || !scene}
             onClick={() => onSaveEdit(realm, zone, scene)}
           >
-            改好并批准
+            照此批准
           </Button>
           <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={onCancelEdit}>
-            算了
+            作罢
           </Button>
         </div>
       </div>

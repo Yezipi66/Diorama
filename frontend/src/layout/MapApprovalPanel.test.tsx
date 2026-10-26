@@ -103,7 +103,7 @@ describe("MapApprovalPanel", () => {
     fireEvent.change(realm, { target: { value: "冥界" } });
     fireEvent.change(scene, { target: { value: "岸边" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "改好并批准" }));
+    fireEvent.click(screen.getByRole("button", { name: "照此批准" }));
     await waitFor(() =>
       expect(mockedEdit).toHaveBeenCalledWith(7, "冥界", "渡口", "岸边"),
     );

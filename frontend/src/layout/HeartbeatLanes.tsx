@@ -225,7 +225,7 @@ function Lane({
           <div className="mb-1 text-muted-foreground">{lane.detail}</div>
         ) : null}
         <div className="text-[10px] text-muted-foreground/70">
-          点击看它处理了什么
+          点击查阅经手卷宗
         </div>
       </HoverCardContent>
     </HoverCard>
@@ -276,19 +276,19 @@ function LaneDetailDialog({
     <Dialog open={laneId !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[80vh] max-w-lg overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="text-sm">{laneName} · 处理明细</DialogTitle>
+          <DialogTitle className="text-sm">{laneName} · 经手卷宗</DialogTitle>
         </DialogHeader>
 
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
         {!error && !detail ? (
-          <p className="text-xs text-muted-foreground">读取中…</p>
+          <p className="text-xs text-muted-foreground">查阅中…</p>
         ) : null}
 
         {detail ? (
           <div className="flex flex-col gap-4 text-xs">
             {/* 「状态」通道的现在时：它结算出来的世界。 */}
             {detail.now.length > 0 ? (
-              <Section title="现在（它结算出来的）">
+              <Section title="此刻光景">
                 <div className="flex flex-col gap-1">
                   {detail.now.map((row) => (
                     <div key={row.name} className="flex gap-2">
@@ -304,7 +304,7 @@ function LaneDetailDialog({
 
             {/* 导演的迁移史。 */}
             {detail.transitions.length > 0 ? (
-              <Section title="最近的动作（新的在前）">
+              <Section title="点将录（新者居上）">
                 <ol className="flex flex-col gap-1">
                   {detail.transitions.slice(0, 12).map((t, i) => (
                     <li key={i} className="flex gap-2">
@@ -325,7 +325,7 @@ function LaneDetailDialog({
 
             {/* 队列 job 的时间线。 */}
             {detail.jobs.length > 0 ? (
-              <Section title="处理记录（新的在前）">
+              <Section title="经手记录（新者居上）">
                 <ol className="flex flex-col gap-1">
                   {detail.jobs.slice(0, 12).map((j, i) => (
                     <li key={i} className="flex gap-2">
@@ -347,7 +347,7 @@ function LaneDetailDialog({
             {/* 它读到的上下文：名册 + 对话，气泡式。 */}
             {detail.context ? (
               <Section
-                title={`它看到的（在场：${detail.context.participants.join("、")}）`}
+                title={`经眼之事（在场者：${detail.context.participants.join("、")}）`}
               >
                 <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto rounded-md border bg-muted/30 p-2">
                   {detail.context.turns.map((t, i) => (
@@ -361,7 +361,7 @@ function LaneDetailDialog({
             ) : null}
 
             {detail.jobs.length === 0 && detail.transitions.length === 0 ? (
-              <p className="text-muted-foreground">这次会话里它还没有被叫过。</p>
+              <p className="text-muted-foreground">此局未尝传唤，无事可录。</p>
             ) : null}
           </div>
         ) : null}
