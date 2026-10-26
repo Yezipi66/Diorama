@@ -41,7 +41,7 @@ use crate::axes::{Annotated, Compressibility, Priority};
 use crate::character_card::CharacterCard;
 use crate::composer::ComposeError;
 use crate::projection::{ColdStartRuntime, ManualState, ProjectionDiagnostic, ProjectionOutput};
-use crate::render::{rendered, RenderedInput};
+use crate::render::RenderedInput;
 use crate::runtime_input::{
     GenerationPolicy, RuntimeInput, RuntimeScopePlaceholder, SceneScopePlaceholder,
 };
