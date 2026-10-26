@@ -622,32 +622,24 @@ fn the_prompt_carries_the_identity_and_the_reference_section_inside_the_tools_li
         "the card-absence note is the tools list's tail: {tools}"
     );
 
-    // ❶ 身份段在 state 之前（slot 60 的位置），三句话从角色状态来。
-    let core_at = labels
-        .iter()
-        .position(|l| *l == "character.character_core")
-        .expect("the identity section is in the prompt");
-    let state_at = labels
-        .iter()
-        .position(|l| *l == "character.character_state")
-        .expect("the state section is in the prompt");
-    assert!(core_at < state_at, "identity before state: {labels:?}");
-    let core = &request.segments[core_at].text;
+    // ❶ 卡 A 没有锚点/原则 —— 事实段整段缺席，介绍不重复第二遍。
     assert!(
-        core.contains("你叫A。") && core.contains("你是human。"),
-        "name and species reach the prompt through the character state: {core}"
+        !labels.iter().any(|l| l == &"character.character_core".to_string()),
+        "no facts section when the card has none: {labels:?}"
     );
-    assert!(core.contains("character A"), "identity text: {core}");
 
-    // ❷ handshake 里的「你就是那个人」已被真名替换。
+    // ❷ handshake 里的 marker 被合并自我介绍句替换（名字/id/种族/设定）。
     let handshake = request
         .segments
         .iter()
         .find(|s| s.label == "system.handshake_protocol")
         .expect("the handshake is in the prompt");
     assert!(
-        handshake.text.contains("你就是A") && !handshake.text.contains("你就是那个人"),
-        "the handshake names the character: {}",
+        handshake.text.contains("你的名字是A，id是")
+            && handshake.text.contains("种族是human")
+            && handshake.text.contains("你的设定是character A")
+            && !handshake.text.contains("你就是那个人"),
+        "the handshake carries the merged introduction: {}",
         handshake.text
     );
 

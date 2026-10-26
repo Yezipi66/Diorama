@@ -63,16 +63,16 @@ fn position_shares_scene_and_zone() {
 }
 
 #[test]
-fn health_status_six_states() {
+fn health_status_five_states() {
+    // #45 现场裁决：缺席是视觉不是状态，`Absent` 已删 —— 五型四灯。
     let statuses = [
         HealthStatus::Normal,
         HealthStatus::Injured,
         HealthStatus::Unconscious,
         HealthStatus::Dead,
         HealthStatus::Sleeping,
-        HealthStatus::Absent,
     ];
-    assert_eq!(statuses.len(), 6);
+    assert_eq!(statuses.len(), 5);
     for (i, a) in statuses.iter().enumerate() {
         for (j, b) in statuses.iter().enumerate() {
             if i != j {

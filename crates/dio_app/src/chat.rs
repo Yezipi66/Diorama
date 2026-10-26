@@ -937,47 +937,49 @@ const LANE_DIRECTOR: &str = "@lane director";
 /// `apply_card_identity` 投影成 `Some("")`，空白与没写过在这里是同一件事）
 /// 就**不写**那一句，不编一个。全部为空则整个段不给（返回 `None`）——
 /// 「不知道自己是谁」必须能表达成缺席，而不是一段空文字。
-fn identity_summary(state: &CharacterState) -> Option<String> {
-    // 嵌套 fn 而不是闭包：闭包的签名表达不了「返回值借自参数」，
-    // 借用检查会拒绝。
+/// 自我介绍句：名字、id、种族、设定，一句说完（#45 现场裁决 ——
+/// handshake 与身份段合并，名字不许出现两次）。
+/// 名字是这一句的地基，缺席就返回 None —— 保留 handshake 原句，不编。
+fn role_identity_line(state: &CharacterState, self_id: &str) -> Option<String> {
     fn clean(s: &Option<String>) -> Option<&str> {
         s.as_deref().map(str::trim).filter(|t| !t.is_empty())
     }
-    let mut head = String::new();
-    if let Some(name) = clean(&state.name) {
-        head.push_str(&format!("你叫{name}。"));
-    }
+    let name = clean(&state.name)?;
+    let mut line = format!("从现在起，你的名字是{name}，id是{self_id}");
     if let Some(species) = clean(&state.species) {
-        head.push_str(&format!("你是{species}。"));
+        line.push_str(&format!("，种族是{species}"));
     }
-    let identity = clean(&state.core_identity);
+    if let Some(identity) = clean(&state.core_identity) {
+        line.push_str(&format!("，你的设定是{identity}"));
+    }
+    line.push('。');
+    Some(line)
+}
+
+/// 身份**事实**段：锚点、原则、健康语义。名字/种族/设定已并入 handshake
+/// 一句（`role_identity_line`），这里只剩「模型手里拿着什么」—— 每一样
+/// 都是一句事实，不是一条要走过去查的线索。
+fn identity_summary(state: &CharacterState) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
     let anchors: Vec<&str> = state
         .role_anchors
         .iter()
         .map(|a| a.trim())
         .filter(|a| !a.is_empty())
         .collect();
-
-    if head.is_empty() && identity.is_none() && anchors.is_empty() {
-        return None;
-    }
-
-    let mut body = head;
-    if let Some(identity) = identity {
-        if body.is_empty() {
-            body.push_str(identity);
-        } else {
-            body.push_str(&format!("\n\n{identity}"));
-        }
-    }
     if !anchors.is_empty() {
         // 「你身上有的是」而不是「你的设定是」：前者是一句事实，后者是一
-        // 条要走过去查的线索。模型手里拿着什么，和它叫什么一样，不该需要
-        // 一次工具调用才知道。
-        body.push_str(&format!(
-            "\n\n你身上有的是：{}。",
-            anchors.join("；")
-        ));
+        // 条要走过去查的线索。
+        parts.push(format!("你身上有的是：{}。", anchors.join("；")));
+    }
+    let principles: Vec<&str> = state
+        .principles
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !principles.is_empty() {
+        parts.push(format!("你做事的原则：{}。", principles.join("；")));
     }
     //  健康的行动语义（#72 的 OOC：断了两只手的角色说「我来拉一下」）。
     //  Normal 不说 —— 默认即是，不该每轮都念一遍没发生的事。其余每档都说
@@ -991,13 +993,13 @@ fn identity_summary(state: &CharacterState) -> Option<String> {
             _ => "",
         };
         if !condition.is_empty() {
-            body.push_str(&format!("\n\n你现在的状态：{condition}。"));
+            parts.push(format!("你现在的状态：{condition}。"));
         }
     }
-    if body.is_empty() {
+    if parts.is_empty() {
         None
     } else {
-        Some(body)
+        Some(parts.join("\n\n"))
     }
 }
 
@@ -1034,22 +1036,22 @@ fn apply_user_speaker_to_current_input(
 /// 两件事读同一份角色状态、发生在同一个位置：
 /// - ❶ 身份段插在 `character.cold_start`(65) / `character.character_state`(70)
 ///   之前 —— slot 60 的位置。名字/种族/身份哪一项缺席就不写哪一句。
-/// - ❷ handshake「你就是那个人」→「你就是<角色名>」。名字缺席时保持原文：
+/// - ❷ handshake「从现在起，你就是那个人。」→ 合并自我介绍句（名字/id/种族/设定）。
+///   名字缺席时保持原文：
 ///   编一个名字比说「那个人」更坏。
 fn inject_role_identity(
     rendered: &mut dio_core::render::RenderedInput,
     state: Option<&CharacterState>,
+    self_id: &str,
 ) {
     let Some(state) = state else { return };
-    if let Some(name) = state
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
+    //  #45 现场裁决：handshake 与身份段合并成一句。名字/id/种族/设定是一句
+    //  自我介绍，不是两个段；拆开必然重复（名字出现两次）。名字缺席时保留
+    //  原句 —— 不编。
+    if let Some(line) = role_identity_line(state, self_id) {
         for segment in &mut rendered.segments {
             if segment.label == "system.handshake_protocol" {
-                segment.text = segment.text.replace("你就是那个人", &format!("你就是{name}"));
+                segment.text = segment.text.replace("从现在起，你就是那个人。", &line);
             }
         }
     }
@@ -4208,7 +4210,7 @@ where
                 .character_state_with_identity(&target_character, &card)
                 .ok();
             apply_user_speaker_to_current_input(&mut render.rendered, &args.user);
-            inject_role_identity(&mut render.rendered, speaking_state.as_ref());
+            inject_role_identity(&mut render.rendered, speaking_state.as_ref(), target_character.as_str());
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
@@ -8076,30 +8078,51 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // ❶ 身份段：三个字段全部来自角色状态，缺席就一个字都不写
+    // ❶ 自我介绍句 + 身份事实段：名字/种族/设定进 handshake 一句，
+    //    事实段只装锚点/原则/健康。缺席就不写，不编。
     // -----------------------------------------------------------------------
 
     #[test]
-    fn the_identity_section_writes_only_the_fields_the_state_actually_has() {
+    fn the_role_identity_line_says_name_id_species_and_identity_once() {
         let mut state = CharacterState::default();
-        state.name = Some("吟游诗人".to_owned());
-        state.species = Some("亡魂".to_owned());
-        // core_identity 缺席 —— 那一段不写，也不编。
+        state.name = Some("苏晚".to_owned());
+        state.species = Some("人类".to_owned());
+        state.core_identity = Some("灯塔镇的守夜人，替整座镇子记着每一个夜里发生过的事".to_owned());
         assert_eq!(
-            identity_summary(&state).as_deref(),
-            Some("你叫吟游诗人。你是亡魂。")
+            role_identity_line(&state, "char_00000001").as_deref(),
+            Some("从现在起，你的名字是苏晚，id是char_00000001，种族是人类，你的设定是灯塔镇的守夜人，替整座镇子记着每一个夜里发生过的事。")
         );
     }
 
     #[test]
-    fn the_identity_section_is_absent_when_every_field_is_absent_or_blank() {
+    fn the_role_identity_line_needs_a_name_and_skips_blank_fields() {
         let mut state = CharacterState::default();
-        assert_eq!(identity_summary(&state), None, "三个都 None → 不给这个段");
-        // 卡上的空字段被 `apply_card_identity` 投影成 `Some("")` ——
-        // 空白与「没写过」在这里是同一件事，同样不编。
-        state.name = Some("  ".to_owned());
-        state.species = Some(String::new());
-        state.core_identity = Some("\n".to_owned());
+        assert_eq!(role_identity_line(&state, "char_x"), None, "没名字 → 不编");
+        state.name = Some("苏晚".to_owned());
+        // 种族/设定缺席 —— 句子短一些，但不撒谎。
+        assert_eq!(
+            role_identity_line(&state, "char_x").as_deref(),
+            Some("从现在起，你的名字是苏晚，id是char_x。")
+        );
+    }
+
+    #[test]
+    fn the_identity_section_carries_facts_not_the_introduction() {
+        let mut state = CharacterState::default();
+        state.name = Some("吟游诗人".to_owned());
+        state.species = Some("亡魂".to_owned());
+        state.core_identity = Some("流浪的琴师".to_owned());
+        // 名字/种族/设定都在 handshake 一句里了 —— 只有三样时，事实段为空。
+        assert_eq!(identity_summary(&state), None, "介绍不重复第二遍");
+    }
+
+    #[test]
+    fn the_identity_section_is_absent_when_every_fact_is_absent_or_blank() {
+        let mut state = CharacterState::default();
+        assert_eq!(identity_summary(&state), None, "全 None → 不给这个段");
+        // 卡上的空字段被投影成空白 —— 空白与「没写过」是同一件事，不编。
+        state.role_anchors = vec!["  ".to_owned()];
+        state.principles = vec![String::new()];
         assert_eq!(identity_summary(&state), None, "全空白 → 不给这个段");
     }
 
@@ -8121,11 +8144,11 @@ mod tests {
         ];
 
         let summary = identity_summary(&state).expect("there is a section");
-        assert!(summary.contains("你叫鬼差。你是亡魂。"), "{summary}");
-        assert!(summary.contains("冥界渡口的当值鬼差。"), "{summary}");
         // 锚点在里面，而且是作为"你身上有的是"陈述的。
         assert!(summary.contains("手里那本翻旧了的簿子"), "{summary}");
         assert!(summary.contains("你身上有的是"), "{summary}");
+        // 介绍句不在这里 —— 它在 handshake 一句里。
+        assert!(!summary.contains("你叫鬼差"), "{summary}");
     }
 
     /// 吟游诗人的锚点是「那把旧琴」—— 这才是琴应该出现的地方。
@@ -8158,24 +8181,24 @@ mod tests {
         assert!(summary.contains("一把旧琴"), "{summary}");
     }
 
-    /// 空白锚点不写 —— 和三个身份字段同一条规矩。
+    /// 空白锚点不写 —— 没有事实就没有段，介绍留在 handshake 一句里。
     #[test]
     fn blank_anchors_are_not_written() {
         let mut state = CharacterState::default();
         state.name = Some("鬼差".to_owned());
         state.role_anchors = vec!["  ".to_owned(), String::new()];
-        let summary = identity_summary(&state).expect("there is a section");
-        assert_eq!(summary, "你叫鬼差。");
-        assert!(!summary.contains("你身上有的是"), "{summary}");
+        assert_eq!(identity_summary(&state), None, "只有空白锚点 → 没有段");
     }
 
     #[test]
-    fn the_identity_section_can_carry_the_identity_text_alone() {
+    fn the_identity_section_carries_principles_as_well_as_anchors() {
         let mut state = CharacterState::default();
         state.core_identity = Some("在冥界渡口弹琴的亡魂。".to_owned());
+        state.principles = vec!["不替人写曲子".to_owned()];
         assert_eq!(
             identity_summary(&state).as_deref(),
-            Some("在冥界渡口弹琴的亡魂。")
+            Some("你做事的原则：不替人写曲子。"),
+            "设定在 handshake 一句里；事实段装原则"
         );
     }
 
@@ -8186,7 +8209,7 @@ mod tests {
             segments: vec![
                 dio_core::render::RenderedSegment {
                     label: "system.handshake_protocol".into(),
-                    text: "Diorama：这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。"
+                    text: "这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。你的名字、id、种族、设定、原则与锚点都在这段提示里，不必为此调用 get_own_card；提示里同时给出你此刻的状态和你的记忆。"
                         .to_owned(),
                     speaker: None,
                 },
@@ -8213,8 +8236,22 @@ mod tests {
         state.species = Some("亡魂".to_owned());
         state.core_identity = Some("在冥界渡口弹琴。".to_owned());
 
-        inject_role_identity(&mut rendered, Some(&state));
+        state.role_anchors = vec!["那把旧琴".to_owned()];
+        inject_role_identity(&mut rendered, Some(&state), "char_00000001");
 
+        let handshake = rendered
+            .segments
+            .iter()
+            .find(|s| s.label == "system.handshake_protocol")
+            .expect("handshake 在提示里");
+        //  核对三件事：marker 没了、合并介绍句在了、品牌前缀没了。
+        assert!(!handshake.text.contains("你就是那个人"));
+        assert!(handshake.text.contains(
+            "从现在起，你的名字是吟游诗人，id是char_00000001，种族是亡魂，你的设定是在冥界渡口弹琴。"
+        ));
+        assert!(!handshake.text.contains("Diorama："), "品牌前缀已删");
+
+        //  事实段（锚点）插在状态段之前。
         let labels: Vec<&str> = rendered
             .segments
             .iter()
@@ -8223,27 +8260,13 @@ mod tests {
         let core_at = labels
             .iter()
             .position(|l| *l == IDENTITY_SEGMENT_LABEL)
-            .expect("身份段在提示里");
+            .expect("事实段在提示里");
         let state_at = labels
             .iter()
             .position(|l| *l == "character.character_state")
             .expect("状态段在提示里");
-        assert!(core_at < state_at, "身份段排在状态段之前：{labels:?}");
-        assert_eq!(
-            rendered.segments[core_at].text,
-            "你叫吟游诗人。你是亡魂。\n\n在冥界渡口弹琴。"
-        );
-        let handshake = rendered
-            .segments
-            .iter()
-            .find(|s| s.label == "system.handshake_protocol")
-            .expect("handshake 在提示里");
-        assert!(
-            handshake.text.contains("你就是吟游诗人")
-                && !handshake.text.contains("你就是那个人"),
-            "「你就是那个人」被真名替换：{}",
-            handshake.text
-        );
+        assert!(core_at < state_at, "事实段排在状态段之前：{labels:?}");
+        assert_eq!(rendered.segments[core_at].text, "你身上有的是：那把旧琴。");
     }
 
     /// 状态读不到（角色未绑定）就整个跳过 —— 不编一个身份。
@@ -8251,7 +8274,7 @@ mod tests {
     fn inject_role_identity_writes_nothing_when_the_state_is_unreadable() {
         let mut rendered = rendered_prompt_fixture();
 
-        inject_role_identity(&mut rendered, None);
+        inject_role_identity(&mut rendered, None, "char_00000001");
 
         let labels: Vec<&str> = rendered
             .segments

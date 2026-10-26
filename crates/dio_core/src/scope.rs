@@ -594,6 +594,17 @@ impl CharacterState {
         // `role_anchors` used to be here, which made it a copy of the card
         // and its divergence counter unable to fire. It is an
         // [`EvolvedField`] now: seeded once, then written by the state model.
+        //
+        // #45 现场（苏晚接了鬼差的差事）的补种：卡上**后来**补写的原则与
+        // 锚点，要能到达一个「从未被写过」的状态。空 ≠ 写过 —— 补空不覆写
+        // 演进，也不触碰分歧计数（空字段的计数器本来就没法开火）；写过
+        // （哪怕被模型清掉）就不动，那是状态模型的领地。
+        if self.principles.is_empty() && !card.core.core_principles.is_empty() {
+            self.principles = card.core.core_principles.clone();
+        }
+        if self.role_anchors.is_empty() && !card.core.role_anchors.is_empty() {
+            self.role_anchors = card.core.role_anchors.clone();
+        }
     }
 
     /// A state with this card's identity and interior fields already projected.
