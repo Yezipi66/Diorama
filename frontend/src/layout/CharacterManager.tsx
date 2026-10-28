@@ -208,8 +208,6 @@ const THEME_PRESETS = [
   "#fbbf24", "#fb923c", "#f87171", "#4ade80",
 ];
 
-/** 用户（人类玩家）最多同时几位 —— 左栏底部按这个数量留槽。 */
-const MAX_USER_SLOTS = 3;
 
 function genderLabel(g?: string): string {
   if (!g || g === "unspecified") return "未指定";
@@ -589,9 +587,6 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const rosterEntry = useMemo(() => roster.find((r) => r.character_id === selectedId), [roster, selectedId]);
   const selectedSummary = useMemo(() => characters.find((c) => c.character_id === selectedId), [characters, selectedId]);
 
-  // 用户槽：现有 user_cards 顶上来，不够 MAX_USER_SLOTS 个就补空位（占位，不是按钮）。
-  const userSlots: (CharacterSummaryDto | null)[] = [...userCards];
-  while (userSlots.length < MAX_USER_SLOTS) userSlots.push(null);
 
   function detailMeta(): string {
     const parts: string[] = [];
@@ -727,50 +722,52 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   })()}
                 </>
               )}
-              {/* 用户：专门一块，最多 MAX_USER_SLOTS 个槽（可以有多 user）。
-                  已有的 user_ 卡顶上来；空位是占位，不是按钮。 */}
-              <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "10px 14px 2px" }}>
-                用户（最多 {MAX_USER_SLOTS} 位）
-              </div>
-              {userSlots.map((u, i) =>
-                u ? (
-                  <div
-                    key={u.character_id}
-                    onClick={() => onSelect(u.character_id)}
-                    className="flex items-center gap-2.5 cursor-pointer transition-all"
-                    style={{
-                      padding: "8px 14px",
-                      borderLeft: `2px solid ${selectedId === u.character_id ? "var(--cm-accent)" : "transparent"}`,
-                      background: selectedId === u.character_id ? "var(--cm-bg-raised)" : "transparent",
-                    }}
-                    onMouseEnter={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
-                    onMouseLeave={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "transparent"; }}
-                  >
-                    <span
-                      className="flex items-center justify-center shrink-0 rounded-full"
-                      style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
-                    >
-                      {(u.name ?? u.character_id).slice(0, 1)}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
-                        {u.name ?? u.character_id}
-                      </div>
-                      {u.species && (
-                        <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
-                          {u.species}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div key={`user-slot-${i}`} className="flex items-center gap-2.5" style={{ padding: "8px 14px", opacity: 0.4 }}>
-                    <span className="flex items-center justify-center shrink-0 rounded-full" style={{ width: 32, height: 32, border: "1px dashed var(--cm-edge-border)" }} />
-                    <div style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>空位</div>
-                  </div>
-                )
-              )}
             </div>
+            {/* 用户：钉在左栏底部，从下往上长；不锁上限，全量展示
+                （200 角色 / 20 user 也一个不漏）。 */}
+            <div className="border-t" style={{ borderColor: "var(--cm-edge-hairline)" }}>
+              <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "8px 14px 2px" }}>
+                用户
+              </div>
+              <div className="overflow-y-auto" style={{ maxHeight: "38%" }}>
+                {userCards.length === 0 ? (
+                  <div style={{ padding: "4px 14px 10px", fontSize: 11, color: "var(--cm-fg-faint)" }}>暂无用户卡</div>
+                ) : (
+                  userCards.map((u) => (
+                    <div
+                      key={u.character_id}
+                      onClick={() => onSelect(u.character_id)}
+                      className="flex items-center gap-2.5 cursor-pointer transition-all"
+                      style={{
+                        padding: "8px 14px",
+                        borderLeft: `2px solid ${selectedId === u.character_id ? "var(--cm-accent)" : "transparent"}`,
+                        background: selectedId === u.character_id ? "var(--cm-bg-raised)" : "transparent",
+                      }}
+                      onMouseEnter={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                      onMouseLeave={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "transparent"; }}
+                    >
+                      <span
+                        className="flex items-center justify-center shrink-0 rounded-full"
+                        style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
+                      >
+                        {(u.name ?? u.character_id).slice(0, 1)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
+                          {u.name ?? u.character_id}
+                        </div>
+                        {u.species && (
+                          <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
+                            {u.species}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
             <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
               <button
                 className="w-full rounded-lg transition-colors"
@@ -787,7 +784,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           <main className="relative flex flex-col overflow-hidden">
             {portraitDataUrl ? (
               <div className="absolute inset-0 z-0">
-                <img src={portraitDataUrl} alt="立绘" className="w-full h-full" style={{ objectFit: "cover", objectPosition: "center top", opacity: 0.86 }} />
+                <img src={portraitDataUrl} alt="立绘" className="w-full h-full" style={{ objectFit: "cover", objectPosition: "center top", opacity: 0.7 }} />
                 <div className="absolute inset-0" style={{ background: "linear-gradient(90deg, oklch(0.14 0.012 270 / 0.82) 0%, oklch(0.165 0.012 270 / 0.58) 45%, oklch(0.165 0.012 270 / 0.2) 100%)" }} />
               </div>
             ) : (
@@ -802,7 +799,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             ) : (
               <>
                 {/* 头部 */}
-                <div className="relative z-10 flex items-center gap-4 border-b" style={{ padding: "14px 24px", borderColor: "var(--cm-edge-hairline)", background: "oklch(0.165 0.012 270 / 0.88)", backdropFilter: "blur(8px)" }}>
+                <div className="relative z-10 flex items-center gap-4 border-b" style={{ padding: "14px 24px", borderColor: "var(--cm-edge-hairline)", background: "transparent", backdropFilter: "blur(3px)" }}>
                   <span
                     className="flex items-center justify-center rounded-full shrink-0"
                     style={{ width: 48, height: 48, border: `2px solid ${themeColor ?? "var(--cm-accent)"}`, background: "var(--cm-bg-overlay)", fontSize: 22, fontFamily: "var(--cm-serif)" }}
