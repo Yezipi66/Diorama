@@ -1,4 +1,4 @@
-schema_version: v0
+schema_version: v2
 character_id: char_00000002
 core.name: 苏晚
 core.species: 人类

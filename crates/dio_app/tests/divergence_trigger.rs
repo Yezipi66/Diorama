@@ -86,9 +86,7 @@ fn card_with_baseline() -> CharacterCard {
             enabled: false,
             relationship_premise: None,
             first_meeting_context: None,
-            initial_scene_hint: None,
             initial_user_assumption: None,
-            opening_behavior_guidance: None,
             expiry_policy: ExpiryPolicy::Manual,
         }),
         adaptive_interface: AdaptiveInterface {

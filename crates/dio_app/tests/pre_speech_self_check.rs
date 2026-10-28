@@ -56,7 +56,10 @@ impl RecordingChat {
     /// the inversion that makes such a test worthless. That is not hypothetical;
     /// it is how this file's first version of the assertion was written, and it
     /// reported a working feature as broken.
-    const MARKER: &'static str = "take a moment to check yourself";
+    //  自查行在 #45 之后是**纯中文**（双语对照被判为重复，英文半句删掉了）。
+    //  标记跟着改成那句中文的片段 —— 它必须是模型真正看到的那一小段散文，
+    //  否则这个断言永远为假，而「永远为假」看起来和「功能坏了」一模一样。
+    const MARKER: &'static str = "先对照刚发生的事确认一下自己";
 
     fn prompts(&self) -> Vec<String> {
         self.seen.lock().expect("lock").clone()

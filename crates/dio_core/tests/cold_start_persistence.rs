@@ -42,9 +42,7 @@ fn cold_start(policy: ExpiryPolicy) -> ColdStart {
         enabled: true,
         relationship_premise: Some("他欠你一条命，但还没有说出口。".to_string()),
         first_meeting_context: Some("雨夜，灯只亮着一盏。".to_string()),
-        initial_scene_hint: None,
         initial_user_assumption: None,
-        opening_behavior_guidance: None,
         expiry_policy: policy,
     }
 }

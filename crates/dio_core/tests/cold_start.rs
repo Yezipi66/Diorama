@@ -154,11 +154,14 @@ fn projected_card_flows_into_composer_with_cold_start() {
     assert!(out.diagnostics.is_empty());
     assert!(out.scope.cold_start_projection.is_some());
 
+    // v2：`initial_scene_hint` 与 `opening_behavior_guidance` 的文本已经并进
+    // `first_meeting_context`（删槽不删字），所以「相遇情境」这一段现在是
+    // 三行，`initial_user_assumption` 仍在它后面单独成行。
     let expected_text = "You are a returning regular she quietly favors.\n\
                          A rainy evening, the shop nearly empty.\n\
                          Steam rising from a fresh pot.\n\
-                         The user has visited a few times before.\n\
-                         Greet with familiar warmth, not exposition.";
+                         Greet with familiar warmth, not exposition.\n\
+                         The user has visited a few times before.";
 
     let ri = assemble(EMPTY, out.scope);
     let nodes = ordered(&ri).expect("no conflict");
@@ -217,9 +220,7 @@ fn after_turns_expiry_omits_cold_start_without_diagnostic() {
             enabled: true,
             relationship_premise: Some("Old acquaintance.".to_string()),
             first_meeting_context: None,
-            initial_scene_hint: None,
             initial_user_assumption: None,
-            opening_behavior_guidance: None,
             expiry_policy: ExpiryPolicy::AfterTurns(1),
         }),
         adaptive_interface: Default::default(),

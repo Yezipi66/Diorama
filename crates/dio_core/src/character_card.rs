@@ -38,7 +38,7 @@ use crate::session::ids::CharacterId;
 /// The number behind it lives in [`crate::card_schema`], which is what reads and
 /// migrates it. Raising this constant to `v2` means adding one step there and
 /// nothing here — this is the label a writer stamps, not the ladder.
-pub const CARD_SCHEMA_VERSION: &str = "v1";
+pub const CARD_SCHEMA_VERSION: &str = "v2";
 
 /// A Character Card authoring asset.
 ///
@@ -203,16 +203,16 @@ pub struct ColdStart {
     /// requirement for an [`ExpiryPolicy`]; it only means "not enabled by
     /// default".
     pub enabled: bool,
+    /// 你们开场时已经是什么关系。
     #[serde(default)]
     pub relationship_premise: Option<String>,
+    /// 何时何地、怎么碰上的（v2 起吸收原 `initial_scene_hint`：
+    /// 场景只是相遇情境的一部分，两个槽会让作者把同一句话写两遍）。
     #[serde(default)]
     pub first_meeting_context: Option<String>,
-    #[serde(default)]
-    pub initial_scene_hint: Option<String>,
+    /// 你以为我是谁、来做什么 —— 唯一能给定「错误信念」的槽。
     #[serde(default)]
     pub initial_user_assumption: Option<String>,
-    #[serde(default)]
-    pub opening_behavior_guidance: Option<String>,
     /// Required whenever a cold-start section exists. Parsed but NOT evaluated in
     /// B2; the expiry mechanism prevents cold start from degrading into a
     /// permanent pseudo-memory.

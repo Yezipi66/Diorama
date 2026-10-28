@@ -1,4 +1,4 @@
-schema_version: v0
+schema_version: v2
 character_id: char_00000004
 core.name: 掌灯人
 core.species: 未言明

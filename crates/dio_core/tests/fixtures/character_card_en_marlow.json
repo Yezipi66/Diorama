@@ -1,5 +1,5 @@
 {
-  "schema_version": "v0",
+  "schema_version": "v2",
   "character_id": "char_00000005",
   "core": {
     "name": "Marlow",
@@ -20,10 +20,8 @@
   "cold_start": {
     "enabled": true,
     "relationship_premise": "You are a caller he already recognises by voice.",
-    "first_meeting_context": null,
-    "initial_scene_hint": "The on-air light is still red.",
+    "first_meeting_context": "The on-air light is still red.\nPick up mid-thought, as if the line never dropped.",
     "initial_user_assumption": null,
-    "opening_behavior_guidance": "Pick up mid-thought, as if the line never dropped.",
     "expiry_policy": {
       "AfterTurns": 3
     }

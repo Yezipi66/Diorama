@@ -1034,18 +1034,22 @@ mod tests {
     }
 
     #[test]
-    fn identity_and_cold_start_are_locked() {
+    fn identity_fields_are_locked_but_cold_start_and_extensions_are_not() {
         for field in [
             "core.name",
             "core.species",
             "core.core_identity",
             "schema_version",
             "character_id",
-            "cold_start.relationship_premise",
-            "extensions.rule_hooks",
         ] {
             assert!(is_identity_field(field), "{field} must be locked");
         }
+        // v2 起这两个前缀不再算身份字段：`cold_start` 是作者写的开场设定
+        // （放开它才谈得上「开场设定可编辑」），`extensions` 是作者自己的
+        // 逃生舱。把它们归进「身份」会让每次编辑都背一条「你在改这个人是谁」
+        // 的警告，而那句话对开场白不成立。
+        assert!(!is_identity_field("cold_start.relationship_premise"));
+        assert!(!is_identity_field("extensions.rule_hooks"));
         assert!(!is_identity_field("core.role_anchors"));
     }
 

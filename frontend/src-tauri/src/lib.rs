@@ -5473,17 +5473,25 @@ fn merge_visible_fields(
     current: serde_json::Value,
 ) -> serde_json::Value {
     let mut merged = authored;
-    for key in ["core", "adaptive_interface"] {
-        let Some(current_child) = current.get(key) else {
+    //  `cold_start` 也在名单里：v2 起它可以被手改并写入版本链，而这
+    //  一段决定了界面读的是「磁盘上的作者文件」还是「版本链的头」。
+    //  漏掉它就会出现「改了、也存进版本链了，但界面永远看不到」——
+    //  正是这一批要修的那个错。
+    for key in ["core", "adaptive_interface", "cold_start"] {
+        let Some(current_child) = current.get(key).and_then(serde_json::Value::as_object) else {
             continue;
         };
-        let Some(merged_child) = merged
-            .get_mut(key)
-            .and_then(serde_json::Value::as_object_mut)
+        let Some(root) = merged.as_object_mut() else {
+            continue;
+        };
+        //  作者文件里**没有**这一节、而版本链里有（例如第一次给一张空卡
+        //  填开场设定）时，`get_mut` 会落空，整节就丢了。缺就建一个空对象，
+        //  再把头里的字段灌进去。
+        let Some(merged_child) = root
+            .entry(key)
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+            .as_object_mut()
         else {
-            continue;
-        };
-        let Some(current_child) = current_child.as_object() else {
             continue;
         };
         for (field, value) in current_child {
@@ -7355,6 +7363,10 @@ mod scene_tree_tests {
     ) -> CharacterPlacement {
         CharacterPlacement {
             character: dio_core::session::CharacterId::new(character),
+            // #74 给这个结构加了 `health`；这条测试的构造器一直没跟上，
+            // 所以 `--all-targets` 在这个测试目标上编译不过。场景树测试不
+            // 关心健康，用正常即可。
+            health: "Normal".to_string(),
             realm: realm.to_string(),
             zone: zone.to_string(),
             scene: scene.to_string(),
@@ -8518,5 +8530,57 @@ mod read_scope_tests {
         let (store, cards) = read_paths(None).unwrap();
         assert_eq!(store, home.join(".diorama/memory.db"));
         assert_eq!(cards, home.join(".diorama/cards"));
+    }
+}
+
+#[cfg(test)]
+mod merge_visible_fields_tests {
+    //! `get_character_card` 返回的是「作者文件 + 版本链的头」的合并结果。
+    //!
+    //! 这一层决定**界面读的是哪一份**。漏掉一段的后果是静默的：编辑会成功、
+    //! 版本链会增长，而屏幕上永远显示旧值 —— 正是「改了看不见」那个 bug。
+    use super::merge_visible_fields;
+    use serde_json::json;
+
+    #[test]
+    fn a_cold_start_section_only_the_head_knows_about_still_reaches_the_ui() {
+        // 作者文件里没有 cold_start（新卡），版本链的头里刚被作者填了三问。
+        let authored = json!({ "schema_version": "v2", "core": { "name": "A" } });
+        let head = json!({
+            "core": { "name": "A" },
+            "cold_start": {
+                "enabled": true,
+                "first_meeting_context": "雨夜。",
+                "expiry_policy": "Manual"
+            }
+        });
+
+        let merged = merge_visible_fields(authored, head);
+
+        assert_eq!(
+            merged["cold_start"]["first_meeting_context"], "雨夜。",
+            "版本链里的开场设定必须出现在界面读的那一份里：{merged}"
+        );
+        assert_eq!(merged["cold_start"]["enabled"], true);
+    }
+
+    #[test]
+    fn the_heads_core_fields_win_over_the_authored_file() {
+        // 老规矩没被改动：core 以版本链的头为准。
+        let authored = json!({ "core": { "name": "旧名", "species": "human" } });
+        let head = json!({ "core": { "name": "新名" } });
+        let merged = merge_visible_fields(authored, head);
+        assert_eq!(merged["core"]["name"], "新名");
+        // 头里没有的键保留作者文件里的值（合并是一个字段一个字段的）。
+        assert_eq!(merged["core"]["species"], "human");
+    }
+
+    #[test]
+    fn an_absent_head_section_leaves_the_authored_one_alone() {
+        // 卡片文件里有开场设定，版本链还没有（从未被编辑过）。
+        let authored = json!({ "cold_start": { "enabled": false, "relationship_premise": "陌生" } });
+        let head = json!({ "core": { "name": "A" }, "cold_start": null });
+        let merged = merge_visible_fields(authored, head);
+        assert_eq!(merged["cold_start"]["relationship_premise"], "陌生");
     }
 }

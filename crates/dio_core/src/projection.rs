@@ -220,13 +220,7 @@ pub fn render_cold_start_text(cold: &ColdStart) -> String {
     if let Some(v) = &cold.first_meeting_context {
         parts.push(v.as_str());
     }
-    if let Some(v) = &cold.initial_scene_hint {
-        parts.push(v.as_str());
-    }
     if let Some(v) = &cold.initial_user_assumption {
-        parts.push(v.as_str());
-    }
-    if let Some(v) = &cold.opening_behavior_guidance {
         parts.push(v.as_str());
     }
     parts.join("\n")
@@ -494,9 +488,7 @@ mod tests {
             enabled,
             relationship_premise: Some("You are a returning regular.".to_string()),
             first_meeting_context: Some("A rainy evening.".to_string()),
-            initial_scene_hint: None,
             initial_user_assumption: None,
-            opening_behavior_guidance: None,
             expiry_policy: expiry,
         }
     }
@@ -506,9 +498,7 @@ mod tests {
             enabled,
             relationship_premise: None,
             first_meeting_context: None,
-            initial_scene_hint: None,
             initial_user_assumption: None,
-            opening_behavior_guidance: None,
             expiry_policy: expiry,
         }
     }
