@@ -129,6 +129,50 @@ const CSS_VARS = `
   background: oklch(0.196 0.013 270);
   color: var(--cm-fg);
 }
+/* 通用按钮三态：幽灵 / 危险 / 强调，全部带 hover。
+   之前关系的「编辑/删除」、立绘的「更换/删除」只有静态边框、没有 hover，
+   用户指出不足 —— 这里统一补上。 */
+.cm-btn {
+  border-radius: 6px;
+  border: 1px solid var(--cm-edge-border);
+  background: transparent;
+  color: var(--cm-fg-muted);
+  transition: background .14s, color .14s, border-color .14s;
+  cursor: pointer;
+}
+.cm-btn:hover:not(:disabled) {
+  background: var(--cm-bg-overlay);
+  color: var(--cm-fg);
+  border-color: var(--cm-edge-strong);
+}
+.cm-btn-danger {
+  border-radius: 6px;
+  border: 1px solid var(--cm-edge-border);
+  background: transparent;
+  color: var(--cm-fg-faint);
+  transition: background .14s, color .14s, border-color .14s;
+  cursor: pointer;
+}
+.cm-btn-danger:hover:not(:disabled) {
+  background: oklch(0.55 0.17 25 / 0.18);
+  color: oklch(0.85 0.16 25);
+  border-color: oklch(0.55 0.17 25 / 0.5);
+}
+.cm-btn-accent {
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--cm-accent);
+  color: var(--cm-bg-canvas);
+  transition: filter .14s, background .14s, color .14s;
+  cursor: pointer;
+}
+.cm-btn-accent:hover:not(:disabled) { filter: brightness(1.08); }
+.cm-btn:disabled, .cm-btn-danger:disabled { opacity: 0.5; cursor: not-allowed; }
+.cm-btn-accent:disabled {
+  background: var(--cm-bg-raised);
+  color: var(--cm-fg-faint);
+  cursor: not-allowed;
+}
 `;
 
 // ── 字段分组 ───────────────────────────────────────────────────────────
@@ -163,6 +207,9 @@ const THEME_PRESETS = [
   "#fbbf24", "#fb923c", "#f87171", "#4ade80",
 ];
 
+/** 用户（人类玩家）最多同时几位 —— 左栏底部按这个数量留槽。 */
+const MAX_USER_SLOTS = 3;
+
 function genderLabel(g?: string): string {
   if (!g || g === "unspecified") return "未指定";
   if (g === "female") return "女（用 她）";
@@ -178,6 +225,7 @@ function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[num
 export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: CharacterManagerProps) {
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
+  const [userCards, setUserCards] = useState<CharacterSummaryDto[]>([]);
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
@@ -257,6 +305,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         if (cancelled) return;
         setCardsDir(info.cards_dir);
         setCharacters(info.characters);
+        setUserCards(info.user_cards);
       })
       .catch((e) => setError(`读取角色列表失败：${e}`));
     void reloadRoster();
@@ -539,6 +588,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const rosterEntry = useMemo(() => roster.find((r) => r.character_id === selectedId), [roster, selectedId]);
   const selectedSummary = useMemo(() => characters.find((c) => c.character_id === selectedId), [characters, selectedId]);
 
+  // 用户槽：现有 user_cards 顶上来，不够 MAX_USER_SLOTS 个就补空位（占位，不是按钮）。
+  const userSlots: (CharacterSummaryDto | null)[] = [...userCards];
+  while (userSlots.length < MAX_USER_SLOTS) userSlots.push(null);
+
   function detailMeta(): string {
     const parts: string[] = [];
     if (cardData?.core.species) parts.push(cardData.core.species);
@@ -646,8 +699,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                                 e.stopPropagation();
                                 void importToWorld(c.character_id);
                               }}
-                              className="rounded-md transition-colors shrink-0"
-                              style={{ padding: "2px 8px", fontSize: 10, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+                              className="cm-btn shrink-0"
+                              style={{ padding: "2px 8px", fontSize: 10 }}
                               title="把这张卡加进当前世界（建名册行，开始有状态）"
                             >
                               导入
@@ -672,6 +725,49 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     );
                   })()}
                 </>
+              )}
+              {/* 用户：专门一块，最多 MAX_USER_SLOTS 个槽（可以有多 user）。
+                  已有的 user_ 卡顶上来；空位是占位，不是按钮。 */}
+              <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "10px 14px 2px" }}>
+                用户（最多 {MAX_USER_SLOTS} 位）
+              </div>
+              {userSlots.map((u, i) =>
+                u ? (
+                  <div
+                    key={u.character_id}
+                    onClick={() => onSelect(u.character_id)}
+                    className="flex items-center gap-2.5 cursor-pointer transition-all"
+                    style={{
+                      padding: "8px 14px",
+                      borderLeft: `2px solid ${selectedId === u.character_id ? "var(--cm-accent)" : "transparent"}`,
+                      background: selectedId === u.character_id ? "var(--cm-bg-raised)" : "transparent",
+                    }}
+                    onMouseEnter={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                    onMouseLeave={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "transparent"; }}
+                  >
+                    <span
+                      className="flex items-center justify-center shrink-0 rounded-full"
+                      style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
+                    >
+                      {(u.name ?? u.character_id).slice(0, 1)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
+                        {u.name ?? u.character_id}
+                      </div>
+                      {u.species && (
+                        <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
+                          {u.species}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div key={`user-slot-${i}`} className="flex items-center gap-2.5" style={{ padding: "8px 14px", opacity: 0.4 }}>
+                    <span className="flex items-center justify-center shrink-0 rounded-full" style={{ width: 32, height: 32, border: "1px dashed var(--cm-edge-border)" }} />
+                    <div style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>空位</div>
+                  </div>
+                )
               )}
             </div>
             <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
@@ -899,8 +995,8 @@ function StateTab({
             </select>
             <button
               onClick={() => void onSaveHealth(health)}
-              className="rounded-md transition-colors shrink-0"
-              style={{ padding: "6px 12px", fontSize: 12, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+              className="cm-btn-accent shrink-0"
+              style={{ padding: "6px 12px", fontSize: 12 }}
             >
               保存状态
             </button>
@@ -934,8 +1030,8 @@ function StateTab({
             </span>
             <button
               onClick={() => void onSavePosition(realm, zone, scene, detail)}
-              className="rounded-md transition-colors shrink-0"
-              style={{ padding: "6px 12px", fontSize: 12, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+              className="cm-btn-accent shrink-0"
+              style={{ padding: "6px 12px", fontSize: 12 }}
             >
               保存位置
             </button>
@@ -962,8 +1058,8 @@ function StateTab({
           />
           <button
             onClick={() => void onSaveEmotional(emotional)}
-            className="rounded-md transition-colors shrink-0"
-            style={{ padding: "6px 12px", fontSize: 12, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+            className="cm-btn-accent shrink-0"
+            style={{ padding: "6px 12px", fontSize: 12 }}
           >
             保存情绪
           </button>
@@ -1156,16 +1252,16 @@ function CardTab({
           <button
             onClick={() => portraitFileRef.current?.click()}
             disabled={portraitBusy}
-            className="rounded-md transition-colors"
-            style={{ padding: "4px 10px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)", opacity: portraitBusy ? 0.5 : 1 }}
+            className="cm-btn"
+            style={{ padding: "4px 10px", fontSize: 11, opacity: portraitBusy ? 0.5 : 1 }}
           >
             {hasPortrait ? "更换" : "上传"}
           </button>
           {hasPortrait && (
             <button
               onClick={onRemovePortrait}
-              className="rounded-md transition-colors"
-              style={{ padding: "4px 8px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)" }}
+              className="cm-btn-danger"
+              style={{ padding: "4px 8px", fontSize: 11 }}
               title="清除本机立绘"
             >
               <Trash2 className="size-3" />
@@ -1198,8 +1294,8 @@ function CardTab({
           ))}
           <button
             onClick={() => onChooseTheme(null)}
-            className="rounded-md"
-            style={{ padding: "2px 8px", fontSize: 10, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)" }}
+            className="cm-btn"
+            style={{ padding: "2px 8px", fontSize: 10 }}
           >
             自动
           </button>
@@ -1239,16 +1335,8 @@ function CardTab({
             <button
               onClick={() => void onRetireCold()}
               disabled={!coldStatus?.is_active}
-              className="rounded-md transition-colors"
-              style={{
-                marginLeft: "auto",
-                padding: "2px 8px",
-                fontSize: 10,
-                border: "1px solid var(--cm-edge-border)",
-                color: coldStatus?.is_active ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)",
-                opacity: coldStatus?.is_active ? 1 : 0.5,
-                cursor: coldStatus?.is_active ? "pointer" : "not-allowed",
-              }}
+              className="cm-btn"
+              style={{ marginLeft: "auto", padding: "2px 8px", fontSize: 10 }}
               title={
                 coldStatus?.is_active
                   ? "让这段开场不再注入提示（不删作者写的内容）"
@@ -1316,23 +1404,16 @@ function CardTab({
         <div className="flex items-center justify-between gap-2" style={{ paddingTop: 8 }}>
           <button
             onClick={onCancelEdit}
-            className="rounded-md transition-colors"
-            style={{ padding: "6px 12px", fontSize: 12, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+            className="cm-btn"
+            style={{ padding: "6px 12px", fontSize: 12 }}
           >
             取消
           </button>
           <button
             onClick={onSaveEdit}
             disabled={saving || diff.length === 0}
-            className="flex items-center gap-1.5 rounded-md transition-colors"
-            style={{
-              padding: "6px 12px",
-              fontSize: 12,
-              fontWeight: 500,
-              background: saving || diff.length === 0 ? "var(--cm-bg-raised)" : "var(--cm-accent)",
-              color: saving || diff.length === 0 ? "var(--cm-fg-faint)" : "var(--cm-bg-canvas)",
-              cursor: saving || diff.length === 0 ? "not-allowed" : "pointer",
-            }}
+            className="flex items-center gap-1.5 cm-btn-accent"
+            style={{ padding: "6px 12px", fontSize: 12, fontWeight: 500 }}
           >
             <Save className="size-3.5" />
             {diff.length === 0 ? "无变更" : saving ? "保存中…" : `保存 ${diff.length} 项`}
@@ -1341,8 +1422,8 @@ function CardTab({
       ) : (
         <button
           onClick={onStartEdit}
-          className="flex items-center justify-center gap-2 rounded-lg transition-colors"
-          style={{ padding: "8px 16px", border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)", fontSize: 12 }}
+          className="flex items-center justify-center gap-2 cm-btn rounded-lg"
+          style={{ padding: "8px 16px", fontSize: 12 }}
         >
           <Edit2 className="size-3.5" /> 编辑卡片
         </button>
@@ -1441,15 +1522,15 @@ function RelationshipsSection({
                         setEditingTarget(null);
                         void onSave(r.target_id, draft);
                       }}
-                      className="rounded-md transition-colors shrink-0"
-                      style={{ padding: "3px 9px", fontSize: 11, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+                      className="cm-btn-accent shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11 }}
                     >
                       保存
                     </button>
                     <button
                       onClick={() => setEditingTarget(null)}
-                      className="rounded-md shrink-0"
-                      style={{ padding: "3px 9px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+                      className="cm-btn shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11 }}
                     >
                       取消
                     </button>
@@ -1458,15 +1539,15 @@ function RelationshipsSection({
                   <>
                     <button
                       onClick={() => { setEditingTarget(r.target_id); setDraft(r.summary); }}
-                      className="rounded-md transition-colors shrink-0"
-                      style={{ padding: "3px 9px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+                      className="cm-btn shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11 }}
                     >
                       编辑
                     </button>
                     <button
                       onClick={() => void onDelete(r.target_id)}
-                      className="rounded-md transition-colors shrink-0"
-                      style={{ padding: "3px 9px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)" }}
+                      className="cm-btn-danger shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11 }}
                       title="删掉这条感觉"
                     >
                       删除
@@ -1508,14 +1589,8 @@ function RelationshipsSection({
               setAddSummary("");
             }}
             disabled={!addTarget || !addSummary.trim()}
-            className="rounded-md transition-colors shrink-0"
-            style={{
-              padding: "3px 9px",
-              fontSize: 11,
-              background: !addTarget || !addSummary.trim() ? "var(--cm-bg-raised)" : "var(--cm-accent)",
-              color: !addTarget || !addSummary.trim() ? "var(--cm-fg-faint)" : "var(--cm-bg-canvas)",
-              cursor: !addTarget || !addSummary.trim() ? "not-allowed" : "pointer",
-            }}
+            className="cm-btn-accent shrink-0"
+            style={{ padding: "3px 9px", fontSize: 11 }}
           >
             添加
           </button>
@@ -1597,14 +1672,8 @@ function InteriorSection({
         <button
           onClick={() => void onSave({ personality, principles, long_term_goals: goals, role_anchors: anchors })}
           disabled={!dirty}
-          className="rounded-md transition-colors shrink-0"
-          style={{
-            padding: "6px 12px",
-            fontSize: 12,
-            background: dirty ? "var(--cm-accent)" : "var(--cm-bg-raised)",
-            color: dirty ? "var(--cm-bg-canvas)" : "var(--cm-fg-faint)",
-            cursor: dirty ? "pointer" : "not-allowed",
-          }}
+          className="cm-btn-accent shrink-0"
+          style={{ padding: "6px 12px", fontSize: 12 }}
         >
           保存内在
         </button>
