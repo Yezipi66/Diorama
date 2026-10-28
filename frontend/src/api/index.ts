@@ -17,8 +17,11 @@ import type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
 
 // ─── 角色卡 ───
 
-export async function getCharacterCard(characterId: string): Promise<CharacterCardData> {
-  return invoke<CharacterCardData>("get_character_card", { characterId });
+export async function getCharacterCard(
+  characterId: string,
+  cardsDir?: string,
+): Promise<CharacterCardData> {
+  return invoke<CharacterCardData>("get_character_card", { characterId, ...(cardsDir ? { cardsDir } : {}) });
 }
 
 export async function editCardField(
@@ -686,12 +689,33 @@ export async function getDivergenceCounts(): Promise<unknown[]> {
   return invoke("get_divergence_counts", {});
 }
 
-export async function getColdStartStatus(characterId: string): Promise<{
+/**
+ * 冷启动的运行状态（是否还生效、剩几轮、策略）。
+ *
+ * `cards_dir` 是必需的：后端要从卡片文件读 `enabled` 与 `expiry_policy`。
+ * 旧封装只传了 `characterId`，后端会因缺参数直接报错 —— 也就是说这个
+ * 函数此前根本调不通。
+ */
+export async function getColdStartStatus(
+  characterId: string,
+  cardsDir: string,
+): Promise<{
   is_active: boolean;
   rounds_remaining: number | null;
   policy: string;
 }> {
-  return invoke("get_cold_start_status", { characterId });
+  return invoke("get_cold_start_status", { characterId, cardsDir });
+}
+
+/**
+ * 手动退役冷启动。
+ *
+ * 这是**状态机事件**，不是字段编辑：它把 `character_states` 里的
+ * `cold_start_active` 置 false。与「改开场设定」是两件事 —— 改散文不会
+ * 让开场立刻失效，退役也不会删掉作者写的那三问。
+ */
+export async function retireColdStart(characterId: string): Promise<void> {
+  return invoke<void>("retire_cold_start", { characterId });
 }
 
 // ─── 收件箱 ───

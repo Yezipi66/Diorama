@@ -44,9 +44,10 @@ export const DEFAULT_AVATAR_CROP: AvatarCrop = { x: 0.35, y: 0.05, size: 0.3 };
  */
 export async function loadPortraitFromCards(
   characterId: string,
+  cardsDir?: string,
 ): Promise<PortraitAsset | null> {
   try {
-    const card = await getCharacterCard(characterId);
+    const card = await getCharacterCard(characterId, cardsDir);
     const ref = (card as { extensions?: { profile_image_ref?: string } })?.extensions
       ?.profile_image_ref;
     if (!ref || typeof ref !== "string") return null;
@@ -87,7 +88,6 @@ export async function loadPortraitFromCards(
  * 上限。在这里而不是显示时缩放，是一张照片能被导入的原因。
  */
 const MAX_STORED_EDGE = 900;
-
 const ACCEPTED = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export interface ImportResult {
@@ -190,4 +190,51 @@ export function resizeCrop(crop: AvatarCrop, factor: number): AvatarCrop {
   const cx = crop.x + crop.size / 2;
   const cy = crop.y + crop.size / 2;
   return clampCrop({ ...next, x: cx - next.size / 2, y: cy - next.size / 2 });
+}
+
+// ── 立绘本机存储（localStorage）─────────────────────────────────────────
+//
+// 卡片目录里的立绘只读（后端没有写图命令），所以本地上传的立绘先存
+// localStorage，并按角色 id 键。显示时优先卡片目录，其次本机。
+// 局限如实记：换机器不跟；一张大图可能超配额，savePortrait 把原因交回。
+
+function storageKey(characterId: string): string {
+  return `diorama.portrait.${characterId}`;
+}
+
+/** 读本机立绘。没有/损坏都返回 null。 */
+export function loadPortrait(characterId: string): PortraitAsset | null {
+  try {
+    const raw = window.localStorage.getItem(storageKey(characterId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PortraitAsset>;
+    if (typeof parsed.dataUrl !== "string" || !parsed.avatar) return null;
+    return {
+      dataUrl: parsed.dataUrl,
+      naturalWidth: parsed.naturalWidth ?? 0,
+      naturalHeight: parsed.naturalHeight ?? 0,
+      avatar: parsed.avatar,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 存本机立绘；成功返回 null，失败返回原因（通常是配额）。 */
+export function savePortrait(characterId: string, asset: PortraitAsset): string | null {
+  try {
+    window.localStorage.setItem(storageKey(characterId), JSON.stringify(asset));
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
+/** 清掉本机立绘。 */
+export function clearPortrait(characterId: string): void {
+  try {
+    window.localStorage.removeItem(storageKey(characterId));
+  } catch {
+    /* 已是不可达的条目，没什么可做 */
+  }
 }

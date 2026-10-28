@@ -1,4 +1,4 @@
-import { Users } from "lucide-react";
+import { Users, User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCharacterAvatar, type SessionRosterEntryDto } from "../api";
 import { judgePresence, type Placement } from "./presence";
@@ -28,8 +28,10 @@ export interface LeftPanelProps {
   sceneTree?: ReactNode;
   /** 在场角色。 */
   present?: ReactNode;
-  /** 角色库。 */
+  /** 角色库。点击「角色库」标题时打开角色管理页面。 */
   roster?: ReactNode;
+  /** 点击「角色库」标题时打开角色管理页面。 */
+  onOpenCharacterManager?: () => void;
   /**
    * **这个世界里的人**（名册）。
    *
@@ -96,6 +98,7 @@ export function LeftPanel({
   sceneTree,
   present,
   roster,
+  onOpenCharacterManager,
   cast,
   castLoaded,
   placements,
@@ -129,7 +132,17 @@ export function LeftPanel({
           ) : null}
           {roster ? (
             <div className="px-3 py-3">
-              <SectionLabel>角色库</SectionLabel>
+              <div
+                onClick={onOpenCharacterManager}
+                className={`flex items-center gap-2 cursor-pointer hover:bg-muted/30 rounded-md px-2 py-1 ${
+                  onOpenCharacterManager ? "" : "cursor-default"
+                }`}
+              >
+                <User className="size-3 text-muted-foreground" />
+                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground/70">
+                  角色库
+                </span>
+              </div>
               {roster}
             </div>
           ) : null}
@@ -156,6 +169,7 @@ export function LeftPanel({
         placements={placements}
         cast={castList}
         castLoaded={!!castLoaded}
+        onOpenCharacterManager={onOpenCharacterManager}
       />
     </div>
   );
@@ -299,10 +313,12 @@ function RosterLibrary({
   placements,
   cast,
   castLoaded,
+  onOpenCharacterManager,
 }: {
   placements?: SessionRosterEntryDto[];
   cast: { id: string; name: string }[];
   castLoaded: boolean;
+  onOpenCharacterManager?: () => void;
 }) {
   const [query, setQuery] = useState("");
 
@@ -343,7 +359,15 @@ function RosterLibrary({
 
   return (
     <div className="px-3 pb-4 pt-3">
-      <SectionLabel>角色库</SectionLabel>
+      <div
+        onClick={onOpenCharacterManager}
+        className={`mb-2 flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70 ${
+          onOpenCharacterManager ? "cursor-pointer hover:bg-muted/30 hover:text-muted-foreground" : ""
+        }`}
+      >
+        <User className="size-3" />
+        角色库
+      </div>
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}

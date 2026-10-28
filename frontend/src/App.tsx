@@ -19,6 +19,7 @@ import { LeftPanel, LeftRailAvatars } from "./layout/LeftPanel";
 import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
+import { CharacterManager } from "./layout/CharacterManager";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
 import { enterSession } from "./sessions/enterSession";
@@ -81,6 +82,8 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   /** 设置页开着吗（清单第 11 项）。顶栏 ⚙️ 打开它。 */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 角色管理页开着吗。开启时中栏显示角色管理页面。 */
+  const [characterManagerOpen, setCharacterManagerOpen] = useState(false);
 
   const applyStatus = useCallback((status: ChatStatusDto) => {
     setRunning(status.running);
@@ -318,6 +321,7 @@ export default function App() {
             castLoaded={preview ? rosterLoaded : true}
             placements={placements}
             speakerId={lastSpeaker}
+            onOpenCharacterManager={() => setCharacterManagerOpen(true)}
           />
         }
         leftRail={
@@ -334,7 +338,12 @@ export default function App() {
         }
         rightRail={<RightRailIcon pendingCount={0} />}
         center={
-          preview ? (
+          characterManagerOpen ? (
+            <CharacterManager
+              sessionId={sessionId}
+              onClose={() => setCharacterManagerOpen(false)}
+            />
+          ) : preview ? (
             <SessionView
               session={preview}
               onBack={() => setPreview(null)}

@@ -1,0 +1,1112 @@
+/**
+ * 角色管理页面 — 对照 `~/character-page-demo-v6.html`。
+ *
+ * 角色状态 tab：身份 / 性格内核（只读）+ 健康、位置（显式保存）
+ * 角色卡 tab：立绘 + 主题色 + 身份 / 性格内核字段（可编辑，带 diff）
+ *
+ * 字段卡片带半透明底（立绘在后面看得见）。
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Edit2, ImagePlus, Palette, Save, Trash2, User } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  getCharacterCard,
+  getStartupInfo,
+  editCardField,
+  updateCharacterHealth,
+  updateCharacterPosition,
+  getPortraitHue,
+  getColdStartStatus,
+  retireColdStart,
+} from "../api";
+import type { CharacterCardData } from "../character/types";
+import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
+import { CARD_FIELDS, DASH } from "../character/types";
+import {
+  importPortraitFile,
+  loadPortrait,
+  loadPortraitFromCards,
+  savePortrait,
+  clearPortrait,
+  type PortraitAsset,
+} from "../character/portrait";
+import { getThemeOverride, setThemeOverride } from "./themeColor";
+import { healthLampClass, positionText } from "./rosterLibrary";
+
+export interface CharacterManagerProps {
+  sessionId: string | null;
+  onClose: () => void;
+}
+
+// ── CSS 变量（对照 demo 的 oklch 色板）──────────────────────────────────
+const CSS_VARS = `
+.cm-root {
+  --cm-bg-canvas: oklch(0.165 0.012 270);
+  --cm-bg-rail: oklch(0.196 0.013 270);
+  --cm-bg-raised: oklch(0.232 0.014 270);
+  --cm-bg-overlay: oklch(0.268 0.015 270);
+  --cm-fg: oklch(0.97 0.004 270);
+  --cm-fg-muted: oklch(0.74 0.012 270);
+  --cm-fg-subtle: oklch(0.60 0.014 270);
+  --cm-fg-faint: oklch(0.48 0.012 270);
+  --cm-edge-hairline: oklch(1 0 0 / 7%);
+  --cm-edge-border: oklch(1 0 0 / 12%);
+  --cm-edge-strong: oklch(1 0 0 / 20%);
+  --cm-accent: oklch(0.80 0.11 82);
+  --cm-degraded: oklch(0.78 0.14 80);
+  --cm-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+  /* 字段区：整块磨砂玻璃，而不是一堆小方框 —— 小方框在立绘上割裂感太强 */
+  --cm-panel-bg: oklch(0.196 0.013 270 / 0.42);
+  --cm-panel-bg-solid: oklch(0.196 0.013 270 / 0.72);
+}
+/* 一块面板装一组字段；面板本身很淡，靠模糊把立绘压住 */
+.cm-panel {
+  background: var(--cm-panel-bg);
+  border: 1px solid var(--cm-edge-hairline);
+  border-radius: 10px;
+  backdrop-filter: blur(10px) saturate(115%);
+  -webkit-backdrop-filter: blur(10px) saturate(115%);
+  overflow: hidden;
+}
+/* 编辑态：稍实一点，输入框才看得清 */
+.cm-panel.is-editing {
+  background: var(--cm-panel-bg-solid);
+}
+/* 面板里的一行：没有自己的底色，只有一条极淡的分隔线 */
+.cm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid oklch(1 0 0 / 5%);
+  transition: background .15s;
+}
+.cm-row:last-child {
+  border-bottom: none;
+}
+.cm-row:hover {
+  background: oklch(1 0 0 / 4%);
+}
+.cm-input {
+  background: oklch(0.165 0.012 270 / 0.66);
+  border: 1px solid var(--cm-edge-border);
+  color: var(--cm-fg);
+  border-radius: 6px;
+  outline: none;
+}
+.cm-input:focus { border-color: var(--cm-accent); }
+.cm-input::placeholder { color: var(--cm-fg-faint); }
+/* 原生 select 的箭头在暗色下几乎是黑的，自己画一个 */
+.cm-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--cm-fg-muted) 50%),
+    linear-gradient(135deg, var(--cm-fg-muted) 50%, transparent 50%);
+  background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 26px;
+}
+.cm-select option {
+  background: oklch(0.196 0.013 270);
+  color: var(--cm-fg);
+}
+`;
+
+// ── 字段分组 ───────────────────────────────────────────────────────────
+const IDENTITY_PATHS = ["core.name", "core.species", "core.gender"];
+const CORE_PATHS = [
+  "core.core_identity",
+  "core.core_personality",
+  "core.core_principles",
+  "core.role_anchors",
+  "core.long_term_goals",
+];
+/// v2 开场设定：三问 + 启用 + 策略。运行时把三问无标签拼成一段。
+const COLD_PATHS = [
+  "cold_start.enabled",
+  "cold_start.expiry_policy",
+  "cold_start.relationship_premise",
+  "cold_start.first_meeting_context",
+  "cold_start.initial_user_assumption",
+];
+/// adaptive 里唯一给人改的：开场默认情绪。
+const ADAPTIVE_PATHS = ["adaptive.default_emotional_state"];
+
+/** 主题色预设（冷色 → 暖色，覆盖常见立绘色）。 */
+const THEME_PRESETS = [
+  "#64ffda", "#7dd3fc", "#a78bfa", "#f472b6",
+  "#fbbf24", "#fb923c", "#f87171", "#4ade80",
+];
+
+function genderLabel(g?: string): string {
+  if (!g || g === "unspecified") return "未指定";
+  if (g === "female") return "女（用 她）";
+  if (g === "male") return "男（用 他）";
+  if (g === "neutral") return "中性（用 TA）";
+  return g;
+}
+
+function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[number]): string {
+  return field.read(card);
+}
+
+export function CharacterManager({ sessionId, onClose }: CharacterManagerProps) {
+  const [cardsDir, setCardsDir] = useState<string | null>(null);
+  const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"state" | "card">("state");
+  const [cardData, setCardData] = useState<CharacterCardData | null>(null);
+  const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
+  const [roster, setRoster] = useState<SessionRosterEntryDto[]>([]);
+  const [rosterError, setRosterError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [editing, setEditing] = useState(false);
+  const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
+  const [diff, setDiff] = useState<Array<{ field: string; label: string; before: string; after: string }>>([]);
+  const [saving, setSaving] = useState(false);
+
+  // 立绘 / 主题色
+  const [localPortrait, setLocalPortrait] = useState<PortraitAsset | null>(null);
+  const [themeColor, setThemeColor] = useState<string | null>(null);
+  const [portraitBusy, setPortraitBusy] = useState(false);
+  const portraitFileRef = useRef<HTMLInputElement>(null);
+
+  /** 开场设定的**运行**状态（是否还生效、剩几轮）。与卡片上的作者配置是两回事。 */
+  const [coldStatus, setColdStatus] = useState<{
+    is_active: boolean;
+    rounds_remaining: number | null;
+    policy: string;
+  } | null>(null);
+
+  const loadColdStatus = useCallback(
+    async (id: string, dir: string) => {
+      try {
+        setColdStatus(await getColdStartStatus(id, dir));
+      } catch {
+        // 读不到状态不是致命错误：面板照常显示作者配置，只是不显示「生效中/已退役」。
+        setColdStatus(null);
+      }
+    },
+    [],
+  );
+
+  /** 读名册（状态属于某个世界；没有会话就没有状态行）。 */
+  const reloadRoster = useCallback(async () => {
+    if (!sessionId) {
+      setRoster([]);
+      setRosterError(null);
+      return;
+    }
+    try {
+      const rows = await invoke<SessionRosterEntryDto[]>("get_session_roster", { sessionId });
+      setRoster(rows ?? []);
+      setRosterError(null);
+    } catch (e) {
+      setRoster([]);
+      setRosterError(String(e));
+    }
+  }, [sessionId]);
+
+  // 加载：cards_dir + 角色列表 + 状态名册
+  useEffect(() => {
+    let cancelled = false;
+    void getStartupInfo()
+      .then((info) => {
+        if (cancelled) return;
+        setCardsDir(info.cards_dir);
+        setCharacters(info.characters);
+        if (info.characters.length > 0 && !selectedId) {
+          setSelectedId(info.characters[0].character_id);
+        }
+      })
+      .catch((e) => setError(`读取角色列表失败：${e}`));
+    void reloadRoster();
+    return () => { cancelled = true; };
+  }, [reloadRoster, selectedId]);
+
+  const selectCharacter = useCallback((id: string) => {
+    setSelectedId(id);
+    setCardData(null);
+    setPortraitDataUrl(null);
+    setEditing(false);
+    setDiff([]);
+    setError(null);
+    setNotice(null);
+  }, []);
+
+  // 加载选中角色的卡片 + 立绘（先卡片目录，再本机 localStorage）
+  useEffect(() => {
+    if (!selectedId || !cardsDir) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const card = await getCharacterCard(selectedId, cardsDir);
+        if (cancelled) return;
+        setCardData(card);
+        void loadColdStatus(selectedId, cardsDir);
+
+        // 立绘：卡片目录 → 本机 localStorage
+        const fromCards = await loadPortraitFromCards(selectedId, cardsDir);
+        if (cancelled) return;
+        if (fromCards) {
+          setPortraitDataUrl(fromCards.dataUrl);
+          setLocalPortrait(null);
+        } else {
+          const local = loadPortrait(selectedId);
+          setLocalPortrait(local);
+          setPortraitDataUrl(local?.dataUrl ?? null);
+        }
+
+        // 主题色：手动覆盖 → 立绘提取
+        const override = getThemeOverride(selectedId);
+        if (override) {
+          setThemeColor(override);
+        } else {
+          try {
+            const { hue } = await getPortraitHue(selectedId);
+            setThemeColor(hue === null ? null : `hsl(${hue} 55% 55%)`);
+          } catch {
+            setThemeColor(null);
+          }
+        }
+      } catch (e) {
+        if (!cancelled) setError(`读取角色卡失败：${e}`);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [selectedId, cardsDir, loadColdStatus]);
+
+  // ── 角色卡编辑 ────────────────────────────────────────────────────────
+  const startEdit = useCallback(() => {
+    if (!cardData) return;
+    const values: Record<string, string> = {};
+    for (const f of CARD_FIELDS) values[f.path] = readFieldValue(cardData, f);
+    setFieldValues(values);
+    setEditing(true);
+    setDiff([]);
+  }, [cardData]);
+
+  const cancelEdit = useCallback(() => {
+    setEditing(false);
+    setFieldValues({});
+    setDiff([]);
+  }, []);
+
+  const onFieldChange = useCallback((path: string, value: string) => {
+    setFieldValues((prev) => {
+      const next = { ...prev, [path]: value };
+      if (!cardData) return next;
+      const newDiff: typeof diff = [];
+      for (const f of CARD_FIELDS) {
+        const before = readFieldValue(cardData, f);
+        const after = next[f.path] ?? readFieldValue(cardData, f);
+        if (before !== after) newDiff.push({ field: f.path, label: f.label, before, after });
+      }
+      setDiff(newDiff);
+      return next;
+    });
+  }, [cardData, diff]);
+
+  const saveEdit = useCallback(async () => {
+    if (!cardData || !selectedId) return;
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const changed = CARD_FIELDS.filter((f) => readFieldValue(cardData, f) !== fieldValues[f.path]);
+      for (const f of changed) {
+        await editCardField(selectedId, f.path, f.write(fieldValues[f.path]));
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      const refreshed = await getCharacterCard(selectedId, cardsDir ?? undefined);
+      setCardData(refreshed);
+      setEditing(false);
+      setFieldValues({});
+      setDiff([]);
+      setNotice(`已保存 ${changed.length} 项（版本链可回溯）`);
+    } catch (e) {
+      setError(`保存失败：${e}`);
+    } finally {
+      setSaving(false);
+    }
+  }, [cardData, selectedId, cardsDir, fieldValues]);
+
+  // ── 状态编辑（旧版形式：显式保存按钮）───────────────────────────────
+  const saveHealth = useCallback(async (health: string) => {
+    if (!selectedId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await updateCharacterHealth(selectedId, health);
+      await reloadRoster();
+      setNotice("健康状态已保存");
+    } catch (e) {
+      setError(`更新状态失败：${e}`);
+    }
+  }, [selectedId, reloadRoster]);
+
+  const savePosition = useCallback(async (realm: string, zone: string, scene: string, detail: string) => {
+    if (!selectedId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await updateCharacterPosition(selectedId, realm, zone, scene, detail);
+      await reloadRoster();
+      setNotice("位置已保存");
+    } catch (e) {
+      setError(`更新位置失败：${e}`);
+    }
+  }, [selectedId, reloadRoster]);
+
+  // ── 立绘 ──────────────────────────────────────────────────────────────
+  const pickPortrait = useCallback(async (file: File) => {
+    if (!selectedId) return;
+    setPortraitBusy(true);
+    const result = await importPortraitFile(file);
+    setPortraitBusy(false);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    const problem = savePortrait(selectedId, result.asset);
+    if (problem) {
+      setError(`立绘存不下（本机存储已满）：${problem}`);
+      return;
+    }
+    setLocalPortrait(result.asset);
+    setPortraitDataUrl(result.asset.dataUrl);
+    setError(null);
+    setNotice("立绘已保存到本机");
+  }, [selectedId]);
+
+  const removePortrait = useCallback(() => {
+    if (!selectedId) return;
+    clearPortrait(selectedId);
+    setLocalPortrait(null);
+    setPortraitDataUrl(null);
+    setNotice("本机立绘已清除");
+  }, [selectedId]);
+
+  /**
+   * 手动退役开场设定。
+   *
+   * 这是状态机事件（`character_states.cold_start_active = 0`），不是字段编辑：
+   * 退役不会删掉作者写的那三问，只是让它们不再注入提示。反过来，改散文也
+   * 不会让正在跑的这一局立刻失效 —— 两个动作各有各的意义。
+   */
+  const retireCold = useCallback(async () => {
+    if (!selectedId || !cardsDir) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await retireColdStart(selectedId);
+      await loadColdStatus(selectedId, cardsDir);
+      setNotice("开场设定已退役");
+    } catch (e) {
+      setError(`退役失败：${e}`);
+    }
+  }, [selectedId, cardsDir, loadColdStatus]);
+
+  // ── 主题色 ────────────────────────────────────────────────────────────
+  const chooseTheme = useCallback((hex: string | null) => {
+    if (!selectedId) return;
+    setThemeOverride(selectedId, hex);
+    setThemeColor(hex);
+    setNotice(hex ? "主题色已保存" : "主题色已恢复自动");
+  }, [selectedId]);
+
+  const rosterEntry = useMemo(() => roster.find((r) => r.character_id === selectedId), [roster, selectedId]);
+  const selectedSummary = useMemo(() => characters.find((c) => c.character_id === selectedId), [characters, selectedId]);
+
+  function detailMeta(): string {
+    const parts: string[] = [];
+    if (cardData?.core.species) parts.push(cardData.core.species);
+    if (cardData?.core.gender && cardData.core.gender !== "unspecified") parts.push(genderLabel(cardData.core.gender));
+    if (rosterEntry?.health) parts.push(rosterEntry.health);
+    if (rosterEntry) {
+      const pos = positionText({ realm: rosterEntry.realm, zone: rosterEntry.zone, scene: rosterEntry.scene, detail: rosterEntry.detail });
+      if (pos) parts.push(pos);
+    }
+    return parts.join(" · ");
+  }
+
+  if (!cardsDir) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className="text-sm text-muted-foreground">正在读取角色库…</p>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <style>{CSS_VARS}</style>
+      <div className="cm-root flex h-full flex-col overflow-hidden" style={{ background: "var(--cm-bg-canvas)", color: "var(--cm-fg)" }}>
+        {/* ── 顶栏 ── */}
+        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "var(--cm-bg-rail)" }}>
+          <button
+            onClick={onClose}
+            className="rounded-md transition-colors"
+            style={{ padding: "4px 10px", border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 11 }}
+          >
+            ← 返回
+          </button>
+          <span style={{ color: "var(--cm-fg)", fontWeight: 600, fontSize: 13 }}>角色管理</span>
+          {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--cm-fg-muted)" }}>{notice}</span>}
+        </header>
+
+        {/* 全局错误条：状态编辑失败（比如没有活跃会话）必须看得见 */}
+        {error && (
+          <div className="flex items-center gap-2 px-4 py-1.5" style={{ background: "oklch(0.78 0.14 80 / 0.18)", color: "var(--cm-degraded)", fontSize: 12, borderBottom: "1px solid var(--cm-edge-hairline)" }}>
+            <span className="flex-1">{error}</span>
+            <button onClick={() => setError(null)} style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>✕</button>
+          </div>
+        )}
+
+        {/* ── 主体两栏 ── */}
+        <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px 1fr" }}>
+          {/* 左栏：角色列表 */}
+          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "var(--cm-bg-rail)" }}>
+            <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "12px 14px 8px" }}>
+              角色
+            </div>
+            <div className="flex-1 overflow-y-auto">
+              {characters.length === 0 ? (
+                <p style={{ padding: "16px 14px", fontSize: 11, color: "var(--cm-fg-faint)", textAlign: "center" }}>暂无角色卡</p>
+              ) : (
+                characters.map((c) => {
+                  const active = selectedId === c.character_id;
+                  const entry = roster.find((r) => r.character_id === c.character_id);
+                  return (
+                    <div
+                      key={c.character_id}
+                      onClick={() => selectCharacter(c.character_id)}
+                      className="flex items-center gap-2.5 cursor-pointer transition-all"
+                      style={{
+                        padding: "8px 14px",
+                        borderLeft: `2px solid ${active ? "var(--cm-accent)" : "transparent"}`,
+                        background: active ? "var(--cm-bg-raised)" : "transparent",
+                      }}
+                      onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                      onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
+                    >
+                      <span
+                        className="flex items-center justify-center shrink-0 rounded-full"
+                        style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
+                      >
+                        {(c.name ?? c.character_id).slice(0, 1)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
+                          {c.name ?? c.character_id}
+                        </div>
+                        {c.species && (
+                          <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
+                            {c.species}
+                          </div>
+                        )}
+                      </div>
+                      {entry && (
+                        <span className={`size-2 shrink-0 rounded-full ${healthLampClass(entry.health)}`} title={entry.health} />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
+              <button
+                className="w-full rounded-lg transition-colors"
+                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+              >
+                + 新建角色
+              </button>
+            </div>
+          </aside>
+
+          {/* 右栏：详情 */}
+          <main className="relative flex flex-col overflow-hidden">
+            {portraitDataUrl ? (
+              <div className="absolute inset-0 z-0">
+                <img src={portraitDataUrl} alt="立绘" className="w-full h-full" style={{ objectFit: "cover", objectPosition: "center top", opacity: 0.75 }} />
+                <div className="absolute inset-0" style={{ background: "linear-gradient(90deg, oklch(0.14 0.012 270 / 0.92) 0%, oklch(0.165 0.012 270 / 0.78) 45%, oklch(0.165 0.012 270 / 0.35) 100%)" }} />
+              </div>
+            ) : (
+              <div className="absolute inset-0 z-0" style={{ background: "var(--cm-bg-canvas)" }} />
+            )}
+
+            {!selectedId ? (
+              <div className="relative z-10 flex h-full flex-col items-center justify-center">
+                <User className="mb-3 size-16" style={{ color: "var(--cm-fg-faint)", opacity: 0.3 }} />
+                <p style={{ color: "var(--cm-fg-muted)", fontSize: 14 }}>选择一个角色</p>
+              </div>
+            ) : (
+              <>
+                {/* 头部 */}
+                <div className="relative z-10 flex items-center gap-4 border-b" style={{ padding: "14px 24px", borderColor: "var(--cm-edge-hairline)", background: "oklch(0.165 0.012 270 / 0.88)", backdropFilter: "blur(8px)" }}>
+                  <span
+                    className="flex items-center justify-center rounded-full shrink-0"
+                    style={{ width: 48, height: 48, border: `2px solid ${themeColor ?? "var(--cm-accent)"}`, background: "var(--cm-bg-overlay)", fontSize: 22, fontFamily: "var(--cm-serif)" }}
+                  >
+                    {(selectedSummary?.name ?? "?").slice(0, 1)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div style={{ fontSize: 16, fontWeight: 600, color: "var(--cm-fg)" }} className="truncate">
+                      {selectedSummary?.name ?? selectedId}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--cm-fg-muted)", marginTop: 2 }} className="truncate">
+                      {detailMeta() || "—"}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tab */}
+                <div className="relative z-10 flex border-b" style={{ padding: "0 20px", borderColor: "var(--cm-edge-hairline)", background: "oklch(0.165 0.012 270 / 0.88)", backdropFilter: "blur(8px)" }}>
+                  {(["state", "card"] as const).map((tab) => (
+                    <div
+                      key={tab}
+                      onClick={() => setActiveTab(tab)}
+                      className="cursor-pointer transition-colors"
+                      style={{
+                        padding: "10px 16px",
+                        fontSize: 12,
+                        color: activeTab === tab ? "var(--cm-fg)" : "var(--cm-fg-faint)",
+                        borderBottom: `2px solid ${activeTab === tab ? (themeColor ?? "var(--cm-accent)") : "transparent"}`,
+                      }}
+                    >
+                      {tab === "state" ? "角色状态" : "角色卡"}
+                    </div>
+                  ))}
+                </div>
+
+                {/* 字段区 */}
+                <div className="relative z-10 flex-1 overflow-y-auto" style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}>
+                  {activeTab === "state" ? (
+                    <StateTab
+                      entry={rosterEntry}
+                      hasSession={!!sessionId}
+                      rosterError={rosterError}
+                      onSaveHealth={saveHealth}
+                      onSavePosition={savePosition}
+                    />
+                  ) : (
+                    <CardTab
+                      card={cardData}
+                      characterId={selectedId}
+                      editing={editing}
+                      fieldValues={fieldValues}
+                      diff={diff}
+                      onFieldChange={onFieldChange}
+                      onStartEdit={startEdit}
+                      onCancelEdit={cancelEdit}
+                      onSaveEdit={saveEdit}
+                      saving={saving}
+                      portraitBusy={portraitBusy}
+                      hasPortrait={!!portraitDataUrl}
+                      isLocalPortrait={localPortrait !== null}
+                      portraitFileRef={portraitFileRef}
+                      onPickPortrait={(f) => void pickPortrait(f)}
+                      onRemovePortrait={removePortrait}
+                      themeColor={themeColor}
+                      onChooseTheme={chooseTheme}
+                      coldStatus={coldStatus}
+                      hasSession={!!sessionId}
+                      onRetireCold={retireCold}
+                    />
+                  )}
+                </div>
+              </>
+            )}
+          </main>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ── 角色状态 tab ────────────────────────────────────────────────────────
+function StateTab({
+  entry,
+  hasSession,
+  rosterError,
+  onSaveHealth,
+  onSavePosition,
+}: {
+  entry?: SessionRosterEntryDto;
+  hasSession: boolean;
+  rosterError: string | null;
+  onSaveHealth: (h: string) => Promise<void>;
+  onSavePosition: (r: string, z: string, s: string, d: string) => Promise<void>;
+}) {
+  // 位置输入（旧版形式：先改输入框，再按「保存位置」）
+  const [realm, setRealm] = useState("");
+  const [zone, setZone] = useState("");
+  const [scene, setScene] = useState("");
+  const [detail, setDetail] = useState("");
+  // 健康（旧版形式：原生 select + 保存按钮）
+  const [health, setHealth] = useState("Normal");
+
+  useEffect(() => {
+    if (entry) {
+      setRealm(entry.realm);
+      setZone(entry.zone);
+      setScene(entry.scene);
+      setDetail(entry.detail ?? "");
+      setHealth(entry.health);
+    }
+  }, [entry]);
+
+  // 健康选项：只有名字，不带括号解释
+  const healthOptions = [
+    { value: "Normal", label: "正常" },
+    { value: "Injured", label: "受伤" },
+    { value: "Unconscious", label: "昏迷" },
+    { value: "Sleeping", label: "睡着" },
+    { value: "Dead", label: "死亡" },
+  ];
+
+  //  状态属于某个世界（character_states 按会话存储）。没有会话就没有
+  //  状态行 —— 这时候不是「禁用」，是**根本不存在**，所以整块不给控件。
+  if (!hasSession) {
+    return (
+      <div
+        className="cm-panel flex flex-col items-center justify-center"
+        style={{ padding: "40px 24px", textAlign: "center", gap: 6 }}
+      >
+        <User className="size-8" style={{ color: "var(--cm-fg-faint)", opacity: 0.4 }} />
+        <p style={{ fontSize: 13, color: "var(--cm-fg-muted)" }}>角色状态只在会话里有意义</p>
+        <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
+          健康与位置存在某个世界的名册里 ——
+          <br />
+          先进入一个会话，再回来编辑。
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {/* 健康状态 */}
+      <div>
+        <SectionTitle>健康状态</SectionTitle>
+        <div className="cm-panel">
+          <div className="cm-row">
+            <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>健康</span>
+            <select
+              value={health}
+              onChange={(e) => setHealth(e.target.value)}
+              className="cm-input cm-select flex-1"
+              style={{ padding: "6px 10px", fontSize: 12 }}
+            >
+              {healthOptions.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+            <button
+              onClick={() => void onSaveHealth(health)}
+              className="rounded-md transition-colors shrink-0"
+              style={{ padding: "6px 12px", fontSize: 12, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+            >
+              保存状态
+            </button>
+          </div>
+        </div>
+        <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+          正常、受伤可说话可行动；昏迷、睡着不可；死亡不可。
+        </p>
+      </div>
+
+      {/* 四层位置 */}
+      <div>
+        <SectionTitle>四层位置</SectionTitle>
+        <div className="cm-panel" style={{ padding: "12px 14px" }}>
+          <div className="flex flex-wrap gap-2">
+            {([["界", realm, setRealm], ["域", zone, setZone], ["场", scene, setScene], ["处", detail, setDetail]] as const).map(([label, val, setVal]) => (
+              <div key={label} className="flex-1 min-w-[80px]">
+                <label style={{ fontSize: 10, color: "var(--cm-fg-faint)", display: "block", marginBottom: 2 }}>{label}</label>
+                <input
+                  value={val}
+                  onChange={(e) => setVal(e.target.value)}
+                  className="cm-input w-full"
+                  style={{ padding: "6px 8px", fontSize: 12 }}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center gap-2" style={{ marginTop: 8 }}>
+            <span style={{ fontSize: 11, color: "var(--cm-fg-faint)", flex: 1 }}>
+              {positionText({ realm, zone, scene, detail }) || "位置未设置"}
+            </span>
+            <button
+              onClick={() => void onSavePosition(realm, zone, scene, detail)}
+              className="rounded-md transition-colors shrink-0"
+              style={{ padding: "6px 12px", fontSize: 12, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+            >
+              保存位置
+            </button>
+          </div>
+        </div>
+        {rosterError && (
+          <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-degraded)" }}>读名册失败：{rosterError}</p>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ── 角色卡 tab ──────────────────────────────────────────────────────────
+function CardTab({
+  card,
+  characterId,
+  editing,
+  fieldValues,
+  diff,
+  onFieldChange,
+  onStartEdit,
+  onCancelEdit,
+  onSaveEdit,
+  saving,
+  portraitBusy,
+  hasPortrait,
+  isLocalPortrait,
+  portraitFileRef,
+  onPickPortrait,
+  onRemovePortrait,
+  themeColor,
+  onChooseTheme,
+  coldStatus,
+  hasSession,
+  onRetireCold,
+}: {
+  card: CharacterCardData | null;
+  characterId: string;
+  editing: boolean;
+  fieldValues: Record<string, string>;
+  diff: Array<{ field: string; label: string; before: string; after: string }>;
+  onFieldChange: (path: string, value: string) => void;
+  onStartEdit: () => void;
+  onCancelEdit: () => void;
+  onSaveEdit: () => void;
+  saving: boolean;
+  portraitBusy: boolean;
+  hasPortrait: boolean;
+  isLocalPortrait: boolean;
+  portraitFileRef: React.RefObject<HTMLInputElement | null>;
+  onPickPortrait: (file: File) => void;
+  onRemovePortrait: () => void;
+  themeColor: string | null;
+  onChooseTheme: (hex: string | null) => void;
+  coldStatus: { is_active: boolean; rounds_remaining: number | null; policy: string } | null;
+  hasSession: boolean;
+  onRetireCold: () => Promise<void>;
+}) {
+  if (!card) return null;
+
+  const renderField = (f: (typeof CARD_FIELDS)[number]) => {
+    const current = editing ? (fieldValues[f.path] ?? readFieldValue(card, f)) : readFieldValue(card, f);
+    const changed = diff.some((d) => d.field === f.path);
+    // 这一段是多行散文：列表字段本来就 2 行；开场三问与默认情绪是整句，也给 2 行。
+    const isList =
+      CORE_PATHS.slice(1).includes(f.path) ||
+      f.path.startsWith("cold_start.") ||
+      f.path.startsWith("adaptive.");
+
+    return (
+      <div key={f.path} className="cm-row">
+        <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{f.label}</span>
+        {editing ? (
+          // 性别与「启用」都是闭集：用分段按钮，和主题一致（原生 select 的
+          // 深色箭头在暗色下几乎看不见）。
+          f.path === "core.gender" || f.path === "cold_start.enabled" ? (
+            <div className="flex flex-wrap gap-1 flex-1">
+              {f.choices?.map((c) => {
+                const active = current === c.value;
+                return (
+                  <button
+                    key={c.value}
+                    onClick={() => onFieldChange(f.path, c.value)}
+                    className="rounded-md transition-colors"
+                    style={{
+                      padding: "3px 9px",
+                      fontSize: 11,
+                      border: `1px solid ${active ? (themeColor ?? "var(--cm-accent)") : "var(--cm-edge-border)"}`,
+                      background: active ? "oklch(0.268 0.015 270 / 0.9)" : "transparent",
+                      color: active ? "var(--cm-fg)" : "var(--cm-fg-faint)",
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : f.path === "cold_start.expiry_policy" ? (
+            <ExpiryEditor
+              value={current}
+              onChange={(next) => onFieldChange(f.path, next)}
+            />
+          ) : (
+            <textarea
+              value={current}
+              onChange={(e) => onFieldChange(f.path, e.target.value)}
+              rows={isList ? 2 : 1}
+              className="cm-input flex-1 resize-none"
+              style={{ padding: "5px 8px", fontSize: 13, fontFamily: "var(--cm-serif)" }}
+            />
+          )
+        ) : (
+          <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg)", fontFamily: "var(--cm-serif)" }}>
+            {current || DASH}
+          </span>
+        )}
+        {changed && (
+          <span className="rounded-full" style={{ fontSize: 10, padding: "2px 7px", background: "oklch(0.268 0.015 270 / 0.9)", color: "var(--cm-degraded)", whiteSpace: "nowrap" }}>
+            改
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const identityFields = CARD_FIELDS.filter((f) => IDENTITY_PATHS.includes(f.path));
+  const coreFields = CARD_FIELDS.filter((f) => CORE_PATHS.includes(f.path));
+  const coldFields = CARD_FIELDS.filter((f) => COLD_PATHS.includes(f.path));
+  const adaptiveFields = CARD_FIELDS.filter((f) => ADAPTIVE_PATHS.includes(f.path));
+
+  return (
+    <>
+      {/* 立绘 */}
+      <div>
+        <SectionTitle>立绘</SectionTitle>
+        <div className="cm-panel flex items-center gap-3" style={{ padding: "10px 14px" }}>
+          <ImagePlus className="size-4" style={{ color: "var(--cm-fg-faint)" }} />
+          <span className="flex-1" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
+            {hasPortrait
+              ? isLocalPortrait
+                ? "已有立绘（本机存储）"
+                : "已有立绘（卡片目录）"
+              : "无立绘 — 上传 png / jpg / webp"}
+          </span>
+          <input
+            ref={portraitFileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onPickPortrait(f);
+              e.target.value = "";
+            }}
+          />
+          <button
+            onClick={() => portraitFileRef.current?.click()}
+            disabled={portraitBusy}
+            className="rounded-md transition-colors"
+            style={{ padding: "4px 10px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)", opacity: portraitBusy ? 0.5 : 1 }}
+          >
+            {hasPortrait ? "更换" : "上传"}
+          </button>
+          {hasPortrait && (
+            <button
+              onClick={onRemovePortrait}
+              className="rounded-md transition-colors"
+              style={{ padding: "4px 8px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)" }}
+              title="清除本机立绘"
+            >
+              <Trash2 className="size-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 主题色 */}
+      <div>
+        <SectionTitle>主题色</SectionTitle>
+        <div className="cm-panel flex items-center gap-2" style={{ padding: "10px 14px", flexWrap: "wrap" }}>
+          <Palette className="size-4" style={{ color: "var(--cm-fg-faint)" }} />
+          <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", marginRight: 4 }}>
+            {themeColor ? "当前" : "自动（无立绘或提取失败）"}
+          </span>
+          {THEME_PRESETS.map((hex) => (
+            <button
+              key={hex}
+              onClick={() => onChooseTheme(hex)}
+              className="rounded-full transition-transform"
+              style={{
+                width: 18,
+                height: 18,
+                background: hex,
+                border: themeColor === hex ? "2px solid var(--cm-fg)" : "1px solid var(--cm-edge-border)",
+              }}
+              title={hex}
+            />
+          ))}
+          <button
+            onClick={() => onChooseTheme(null)}
+            className="rounded-md"
+            style={{ padding: "2px 8px", fontSize: 10, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)" }}
+          >
+            自动
+          </button>
+        </div>
+      </div>
+
+      {/* 身份 */}
+      <div>
+        <SectionTitle>身份</SectionTitle>
+        <FieldGroup editing={editing}>{identityFields.map(renderField)}</FieldGroup>
+      </div>
+
+      {/* 性格内核 */}
+      <div>
+        <SectionTitle>性格内核</SectionTitle>
+        <FieldGroup editing={editing}>{coreFields.map(renderField)}</FieldGroup>
+      </div>
+
+      {/* 开场设定（v2：从五问收窄成三问） */}
+      <div>
+        <div className="flex items-center gap-2" style={{ marginBottom: 8 }}>
+          <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)" }}>
+            开场设定
+          </span>
+          {coldStatus && (
+            <span style={{ fontSize: 10, color: coldStatus.is_active ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
+              {coldStatus.is_active
+                ? `生效中${coldStatus.rounds_remaining !== null ? ` · 剩 ${coldStatus.rounds_remaining} 轮` : ""}`
+                : "已退役"}
+            </span>
+          )}
+          {coldStatus?.is_active && hasSession && (
+            <button
+              onClick={() => void onRetireCold()}
+              className="rounded-md transition-colors"
+              style={{ marginLeft: "auto", padding: "2px 8px", fontSize: 10, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+              title="让这段开场不再注入提示（不删作者写的内容）"
+            >
+              手动退役
+            </button>
+          )}
+        </div>
+        <FieldGroup editing={editing}>{coldFields.map(renderField)}</FieldGroup>
+        <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+          三段文字会按「关系前提 → 相遇情境 → 我的预设」顺序拼成一段开场白。
+          「启用」只影响**下一局**：正在跑的会话请用「手动退役」。
+        </p>
+      </div>
+
+      {/* 运行默认值（adaptive） */}
+      <div>
+        <SectionTitle>运行默认值</SectionTitle>
+        <FieldGroup editing={editing}>{adaptiveFields.map(renderField)}</FieldGroup>
+      </div>
+
+      {/* 编辑操作 */}
+      {editing ? (
+        <div className="flex items-center justify-between gap-2" style={{ paddingTop: 8 }}>
+          <button
+            onClick={onCancelEdit}
+            className="rounded-md transition-colors"
+            style={{ padding: "6px 12px", fontSize: 12, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+          >
+            取消
+          </button>
+          <button
+            onClick={onSaveEdit}
+            disabled={saving || diff.length === 0}
+            className="flex items-center gap-1.5 rounded-md transition-colors"
+            style={{
+              padding: "6px 12px",
+              fontSize: 12,
+              fontWeight: 500,
+              background: saving || diff.length === 0 ? "var(--cm-bg-raised)" : "var(--cm-accent)",
+              color: saving || diff.length === 0 ? "var(--cm-fg-faint)" : "var(--cm-bg-canvas)",
+              cursor: saving || diff.length === 0 ? "not-allowed" : "pointer",
+            }}
+          >
+            <Save className="size-3.5" />
+            {diff.length === 0 ? "无变更" : saving ? "保存中…" : `保存 ${diff.length} 项`}
+          </button>
+        </div>
+      ) : (
+        <button
+          onClick={onStartEdit}
+          className="flex items-center justify-center gap-2 rounded-lg transition-colors"
+          style={{ padding: "8px 16px", border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)", fontSize: 12 }}
+        >
+          <Edit2 className="size-3.5" /> 编辑卡片
+        </button>
+      )}
+      <p style={{ fontSize: 10, color: "var(--cm-fg-faint)", textAlign: "center" }}>
+        {characterId} · 每次编辑都会写入版本链，可在历史中回溯
+      </p>
+    </>
+  );
+}
+
+// ── 通用小组件 ──────────────────────────────────────────────────────────
+function SectionTitle({ children }: { children: React.ReactNode }) {
+  return (
+    <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", marginBottom: 8 }}>
+      {children}
+    </div>
+  );
+}
+
+/** 一组字段：整块磨砂面板，行之间只有极淡的分隔线。 */
+function FieldGroup({ children, editing }: { children: React.ReactNode; editing?: boolean }) {
+  return <div className={editing ? "cm-panel is-editing" : "cm-panel"}>{children}</div>;
+}
+
+/**
+ * 过期策略编辑：三种形状（手动 / N 轮后 / 首次关系记忆后）。
+ *
+ * 值走点号形式 `manual` / `after_turns:N` / `on_first_relationship_memory`，
+ * 后端把它转成卡上的 serde 写法（`"Manual"` / `{ "AfterTurns": n }`）。
+ * 选「N 轮后」时多出来的数字框是**策略的一部分**，不是另一条设置 ——
+ * 所以它跟策略在同一个控件里，不留一个「轮数」孤立字段。
+ */
+function ExpiryEditor({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const isTurns = value.startsWith("after_turns:");
+  const mode = isTurns ? "after_turns" : value;
+  const turns = isTurns ? value.slice("after_turns:".length) : "5";
+  return (
+    <div className="flex items-center gap-1.5 flex-1">
+      <select
+        value={mode}
+        onChange={(e) => {
+          const next = e.target.value;
+          onChange(next === "after_turns" ? `after_turns:${turns || "5"}` : next);
+        }}
+        className="cm-input cm-select flex-1"
+        style={{ padding: "4px 8px", fontSize: 11 }}
+      >
+        <option value="manual">手动（不自动退役）</option>
+        <option value="after_turns">N 轮后退役</option>
+        <option value="on_first_relationship_memory">首次关系记忆后退役</option>
+      </select>
+      {mode === "after_turns" && (
+        <input
+          type="number"
+          min={0}
+          value={turns}
+          onChange={(e) => onChange(`after_turns:${e.target.value}`)}
+          className="cm-input"
+          style={{ width: 64, padding: "4px 8px", fontSize: 11 }}
+          title="多少轮之后退役（从会话开始算）"
+        />
+      )}
+    </div>
+  );
+}
