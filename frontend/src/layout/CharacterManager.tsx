@@ -22,6 +22,9 @@ import {
   getCharacterRuntimeState,
   updateCharacterEmotionalState,
   addCharacterToSession,
+  updateCharacterRelationship,
+  deleteCharacterRelationship,
+  updateCharacterInterior,
   type RuntimeStateDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
@@ -431,6 +434,51 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
   }, [cardsDir, reloadRoster, sessionId, loadRuntime]);
 
+  /** 改/加一条关系（upsert）。目标必须在本世界名册里。 */
+  const saveRelationship = useCallback(async (targetId: string, summary: string) => {
+    if (!selectedId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await updateCharacterRelationship(selectedId, targetId, summary);
+      if (sessionId) await loadRuntime(selectedId, sessionId);
+      setNotice("关系已保存");
+    } catch (e) {
+      setError(`更新关系失败：${e}`);
+    }
+  }, [selectedId, sessionId, loadRuntime]);
+
+  /** 删一条关系。 */
+  const removeRelationship = useCallback(async (targetId: string) => {
+    if (!selectedId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await deleteCharacterRelationship(selectedId, targetId);
+      if (sessionId) await loadRuntime(selectedId, sessionId);
+      setNotice("关系已删除");
+    } catch (e) {
+      setError(`删除关系失败：${e}`);
+    }
+  }, [selectedId, sessionId, loadRuntime]);
+
+  /** 改内在当前值 —— 认定他现在就是这样；卡不动，漂移即刻成立。 */
+  const saveInterior = useCallback(
+    async (interior: { personality: string; principles: string; long_term_goals: string; role_anchors: string }) => {
+      if (!selectedId) return;
+      setError(null);
+      setNotice(null);
+      try {
+        await updateCharacterInterior(selectedId, interior);
+        if (sessionId) await loadRuntime(selectedId, sessionId);
+        setNotice("内在当前值已保存（卡未动，漂移即刻成立）");
+      } catch (e) {
+        setError(`更新内在失败：${e}`);
+      }
+    },
+    [selectedId, sessionId, loadRuntime],
+  );
+
   // ── 立绘 ──────────────────────────────────────────────────────────────
   const pickPortrait = useCallback(async (file: File) => {
     if (!selectedId) return;
@@ -702,9 +750,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       rosterError={rosterError}
                       runtime={runtime}
                       runtimeError={runtimeError}
+                      roster={roster}
                       onSaveHealth={saveHealth}
                       onSavePosition={savePosition}
                       onSaveEmotional={saveEmotional}
+                      onSaveRelationship={saveRelationship}
+                      onDeleteRelationship={removeRelationship}
+                      onSaveInterior={saveInterior}
                     />
                   ) : (
                     <CardTab
@@ -748,18 +800,31 @@ function StateTab({
   rosterError,
   runtime,
   runtimeError,
+  roster,
   onSaveHealth,
   onSavePosition,
   onSaveEmotional,
+  onSaveRelationship,
+  onDeleteRelationship,
+  onSaveInterior,
 }: {
   entry?: SessionRosterEntryDto;
   hasSession: boolean;
   rosterError: string | null;
   runtime: RuntimeStateDto | null;
   runtimeError: string | null;
+  roster: SessionRosterEntryDto[];
   onSaveHealth: (h: string) => Promise<void>;
   onSavePosition: (r: string, z: string, s: string, d: string) => Promise<void>;
   onSaveEmotional: (v: string) => Promise<void>;
+  onSaveRelationship: (targetId: string, summary: string) => Promise<void>;
+  onDeleteRelationship: (targetId: string) => Promise<void>;
+  onSaveInterior: (interior: {
+    personality: string;
+    principles: string;
+    long_term_goals: string;
+    role_anchors: string;
+  }) => Promise<void>;
 }) {
   // 位置输入（旧版形式：先改输入框，再按「保存位置」）
   const [realm, setRealm] = useState("");
@@ -908,46 +973,18 @@ function StateTab({
         </p>
       </div>
 
-      {/* 关系：我对谁现在怎么想。由对话当场写，主人只读 —— 手改会设置一个角色从未同意过的基线 */}
-      <div>
-        <SectionTitle>关系</SectionTitle>
-        <div className="cm-panel">
-          {(runtime?.relationships ?? []).length === 0 ? (
-            <div className="cm-row" style={{ color: "var(--cm-fg-faint)", fontSize: 12 }}>
-              还没有写下对谁的感觉 —— 关系由对话当场写。
-            </div>
-          ) : (
-            runtime!.relationships.map((r) => (
-              <div key={r.target_id} className="cm-row">
-                <span style={{ fontSize: 12, color: "var(--cm-fg)", minWidth: 96 }} className="truncate">
-                  {r.target_name ?? r.target_id}
-                </span>
-                <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg-muted)", fontFamily: "var(--cm-serif)" }}>
-                  {r.summary}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-        <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-          只读 —— 关系归角色自己拥有；手改会设置一个他从未同意过的基线。
-        </p>
-      </div>
+      {/* 关系：我对谁现在怎么想。角色自己写；主人可改/删/加 —— 与情绪同一性质 */}
+      <RelationshipsSection
+        runtime={runtime}
+        roster={roster}
+        selfId={entry?.character_id}
+        onSave={onSaveRelationship}
+        onDelete={onDeleteRelationship}
+      />
 
-      {/* 内在当前值：状态模型写的「他已经变成了谁」，与卡的差由分歧计数盯着 */}
-      <div>
-        <SectionTitle>内在当前值</SectionTitle>
-        <FieldGroup>
-          <FieldCard label="性格特征" value={runtime?.interior.personality.join("；") || DASH} />
-          <FieldCard label="核心原则" value={runtime?.interior.principles.join("；") || DASH} />
-          <FieldCard label="长期目标" value={runtime?.interior.long_term_goals.join("；") || DASH} />
-          <FieldCard label="角色定位" value={runtime?.interior.role_anchors.join("；") || DASH} />
-        </FieldGroup>
-        <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-          这是角色**现在的**内在（状态模型维护），不是卡上的设定；两者的差就是分歧计数在数的那个「漂移」。
-          要改作者写下的版本，去「角色卡」tab。
-        </p>
-      </div>
+      {/* 内在当前值：状态模型写的「他已经变成了谁」。主人可改 = 认定他现在
+          就是这样；卡不动，漂移即刻成立。要连卡一起改（重定基线）去角色卡 tab。 */}
+      <InteriorSection runtime={runtime} onSave={onSaveInterior} />
 
       {/* 冷启动运行状态（退役按钮在「角色卡」tab 的开场设定面板里） */}
       {runtime?.cold_start && (
@@ -1337,6 +1374,241 @@ function FieldCard({ label, value }: { label: string; value: string }) {
     <div className="cm-row">
       <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{label}</span>
       <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg)", fontFamily: "var(--cm-serif)" }}>{value}</span>
+    </div>
+  );
+}
+
+/**
+ * 关系列表：可改、可删、可加。
+ *
+ * 与情绪同一性质的关系 —— 平时归角色自己写，主人改道同一张表同一列。
+ * 行内编辑走显式保存；「添加」用名册下拉选目标（后端拒自己、拒不在场的）。
+ */
+function RelationshipsSection({
+  runtime,
+  roster,
+  selfId,
+  onSave,
+  onDelete,
+}: {
+  runtime: RuntimeStateDto | null;
+  roster: SessionRosterEntryDto[];
+  selfId?: string;
+  onSave: (targetId: string, summary: string) => Promise<void>;
+  onDelete: (targetId: string) => Promise<void>;
+}) {
+  const [editingTarget, setEditingTarget] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [addTarget, setAddTarget] = useState("");
+  const [addSummary, setAddSummary] = useState("");
+
+  const relationships = runtime?.relationships ?? [];
+  const targets = roster.filter((r) => r.character_id !== selfId);
+
+  return (
+    <div>
+      <SectionTitle>关系</SectionTitle>
+      <div className="cm-panel">
+        {relationships.length === 0 ? (
+          <div className="cm-row" style={{ color: "var(--cm-fg-faint)", fontSize: 12 }}>
+            还没有写下对谁的感觉。
+          </div>
+        ) : (
+          relationships.map((r) => {
+            const editing = editingTarget === r.target_id;
+            return (
+              <div key={r.target_id} className="cm-row" style={{ alignItems: "flex-start" }}>
+                <span style={{ fontSize: 12, color: "var(--cm-fg)", minWidth: 96, paddingTop: 4 }} className="truncate">
+                  {r.target_name ?? r.target_id}
+                </span>
+                {editing ? (
+                  <textarea
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    rows={2}
+                    className="cm-input flex-1 resize-none"
+                    style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
+                  />
+                ) : (
+                  <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg-muted)", fontFamily: "var(--cm-serif)" }}>
+                    {r.summary}
+                  </span>
+                )}
+                {editing ? (
+                  <>
+                    <button
+                      onClick={() => {
+                        setEditingTarget(null);
+                        void onSave(r.target_id, draft);
+                      }}
+                      className="rounded-md transition-colors shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+                    >
+                      保存
+                    </button>
+                    <button
+                      onClick={() => setEditingTarget(null)}
+                      className="rounded-md shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+                    >
+                      取消
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => { setEditingTarget(r.target_id); setDraft(r.summary); }}
+                      className="rounded-md transition-colors shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+                    >
+                      编辑
+                    </button>
+                    <button
+                      onClick={() => void onDelete(r.target_id)}
+                      className="rounded-md transition-colors shrink-0"
+                      style={{ padding: "3px 9px", fontSize: 11, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-faint)" }}
+                      title="删掉这条感觉"
+                    >
+                      删除
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })
+        )}
+        {/* 添加一条：目标从名册里选（排除自己），后端再验一次 */}
+        <div className="cm-row" style={{ alignItems: "center" }}>
+          <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 96 }}>添加</span>
+          <select
+            value={addTarget}
+            onChange={(e) => setAddTarget(e.target.value)}
+            className="cm-input cm-select"
+            style={{ padding: "4px 8px", fontSize: 11, width: 140, flexShrink: 0 }}
+          >
+            <option value="">选角色…</option>
+            {targets.map((t) => (
+              <option key={t.character_id} value={t.character_id}>
+                {t.name ?? t.character_id}
+              </option>
+            ))}
+          </select>
+          <input
+            value={addSummary}
+            onChange={(e) => setAddSummary(e.target.value)}
+            placeholder="我对他的感觉，用我的话"
+            className="cm-input flex-1"
+            style={{ padding: "5px 8px", fontSize: 12 }}
+          />
+          <button
+            onClick={() => {
+              if (!addTarget || !addSummary.trim()) return;
+              void onSave(addTarget, addSummary);
+              setAddTarget("");
+              setAddSummary("");
+            }}
+            disabled={!addTarget || !addSummary.trim()}
+            className="rounded-md transition-colors shrink-0"
+            style={{
+              padding: "3px 9px",
+              fontSize: 11,
+              background: !addTarget || !addSummary.trim() ? "var(--cm-bg-raised)" : "var(--cm-accent)",
+              color: !addTarget || !addSummary.trim() ? "var(--cm-fg-faint)" : "var(--cm-bg-canvas)",
+              cursor: !addTarget || !addSummary.trim() ? "not-allowed" : "pointer",
+            }}
+          >
+            添加
+          </button>
+        </div>
+      </div>
+      <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+        平时由角色自己写下（他对别人的感觉，对方怎么想与他无关）；这里是主人的改道。每条一个方向 —— A→B 与 B→A 是两行。
+      </p>
+    </div>
+  );
+}
+
+/**
+ * 内在当前值：可编辑。语义在保存按钮旁写死 —— 改这里 = 认定他现在就是这样，
+ * 卡不动，漂移即刻成立；要连卡一起改（重定基线）去「角色卡」tab。
+ */
+function InteriorSection({
+  runtime,
+  onSave,
+}: {
+  runtime: RuntimeStateDto | null;
+  onSave: (interior: {
+    personality: string;
+    principles: string;
+    long_term_goals: string;
+    role_anchors: string;
+  }) => Promise<void>;
+}) {
+  const [personality, setPersonality] = useState("");
+  const [principles, setPrinciples] = useState("");
+  const [goals, setGoals] = useState("");
+  const [anchors, setAnchors] = useState("");
+
+  useEffect(() => {
+    if (runtime) {
+      setPersonality(runtime.interior.personality.join("; "));
+      setPrinciples(runtime.interior.principles.join("; "));
+      setGoals(runtime.interior.long_term_goals.join("; "));
+      setAnchors(runtime.interior.role_anchors.join("; "));
+    }
+  }, [runtime]);
+
+  const dirty =
+    runtime &&
+    (personality !== runtime.interior.personality.join("; ") ||
+      principles !== runtime.interior.principles.join("; ") ||
+      goals !== runtime.interior.long_term_goals.join("; ") ||
+      anchors !== runtime.interior.role_anchors.join("; "));
+
+  const rows: [string, string, (v: string) => void][] = [
+    ["性格特征", personality, setPersonality],
+    ["核心原则", principles, setPrinciples],
+    ["长期目标", goals, setGoals],
+    ["角色定位", anchors, setAnchors],
+  ];
+
+  return (
+    <div>
+      <SectionTitle>内在当前值</SectionTitle>
+      <FieldGroup>
+        {rows.map(([label, value, set]) => (
+          <div key={label} className="cm-row" style={{ alignItems: "flex-start" }}>
+            <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72, paddingTop: 5 }}>{label}</span>
+            <textarea
+              value={value}
+              onChange={(e) => set(e.target.value)}
+              rows={1}
+              className="cm-input flex-1 resize-none"
+              style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
+            />
+          </div>
+        ))}
+      </FieldGroup>
+      <div className="flex items-center gap-2" style={{ marginTop: 6 }}>
+        <p style={{ fontSize: 10, color: "var(--cm-fg-faint)", flex: 1 }}>
+          多项用「; 」分隔。改这里 = 认定他现在就是这样：卡不动，漂移即刻成立；
+          要连卡一起改（重定基线）去「角色卡」tab。
+        </p>
+        <button
+          onClick={() => void onSave({ personality, principles, long_term_goals: goals, role_anchors: anchors })}
+          disabled={!dirty}
+          className="rounded-md transition-colors shrink-0"
+          style={{
+            padding: "6px 12px",
+            fontSize: 12,
+            background: dirty ? "var(--cm-accent)" : "var(--cm-bg-raised)",
+            color: dirty ? "var(--cm-bg-canvas)" : "var(--cm-fg-faint)",
+            cursor: dirty ? "pointer" : "not-allowed",
+          }}
+        >
+          保存内在
+        </button>
+      </div>
     </div>
   );
 }

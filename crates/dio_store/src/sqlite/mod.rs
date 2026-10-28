@@ -1505,6 +1505,26 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// Drop **one** relationship `owner` holds toward `target`.
+    ///
+    /// [`Self::clear_relationships`] 是「离场清场」用的整段删除；这条是主人
+    /// 在界面里删掉单条感觉用的。两个都存在，因为它们回答两个问题。
+    pub fn delete_relationship(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+        target: &dio_core::session::CharacterId,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM character_relationships \
+             WHERE session = ?1 AND owner = ?2 AND target = ?3",
+            params![session.as_str(), owner.as_str(), target.as_str()],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
     /// Save one Chat→Memory mark (feat/llm-tools Phase 3).
     ///
     /// The chat LLM's "worth remembering" hint. Delivered to the write LLM at

@@ -773,6 +773,36 @@ export async function updateCharacterEmotionalState(
   return invoke<void>("update_character_emotional_state", { characterId, emotionalState });
 }
 
+/** 改/加一条关系（upsert）。目标必须在本世界名册里，不能是自己。 */
+export async function updateCharacterRelationship(
+  characterId: string,
+  targetId: string,
+  summary: string,
+): Promise<void> {
+  return invoke<void>("update_character_relationship", { characterId, targetId, summary });
+}
+
+/** 删掉一条关系 —— 删的是「这条感觉不存在了」。 */
+export async function deleteCharacterRelationship(
+  characterId: string,
+  targetId: string,
+): Promise<void> {
+  return invoke<void>("delete_character_relationship", { characterId, targetId });
+}
+
+/**
+ * 手动改内在当前值（性格/原则/目标/定位，各字段「; 」分隔）。
+ *
+ * 语义：改这里 = 认定他现在就是这样 —— 卡不动，漂移即刻成立（分歧计数会
+ * 显示它）。要连卡一起改、重定基线，走「角色卡」tab 的字段编辑。
+ */
+export async function updateCharacterInterior(
+  characterId: string,
+  interior: { personality: string; principles: string; long_term_goals: string; role_anchors: string },
+): Promise<void> {
+  return invoke<void>("update_character_interior", { characterId, ...interior });
+}
+
 /**
  * 把一张整库角色卡**导入当前世界**（加进这一局的名册）。
  *

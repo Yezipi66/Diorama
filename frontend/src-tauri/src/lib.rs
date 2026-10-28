@@ -6632,6 +6632,94 @@ async fn update_character_emotional_state(
         .map_err(|e| format!("Failed to update emotional state: {e}"))
 }
 
+/// 手动改/加一条关系（upsert）。
+///
+/// 关系平时归角色自己写（\`set_own_relationship\`，用他自己的话）。主人改道
+/// 与情绪同一性质：同一张表同一列，写下去就是「他在这个世界里现在对你怎么
+/// 想」—— 卡不动，分歧计数不管关系。目标必须在本世界名册里，且不能是自己。
+#[tauri::command]
+async fn update_character_relationship(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    target_id: String,
+    summary: String,
+) -> Result<(), String> {
+    if has_active_state_jobs(&state)? {
+        return Err("有 StateLlm 后台任务正在运行，请等待完成后再修改关系".to_string());
+    }
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let owner = dio_core::session::CharacterId::new(character_id.clone());
+    let target = dio_core::session::CharacterId::new(target_id.clone());
+    if owner == target {
+        return Err("关系不能指向自己".to_string());
+    }
+    // 目标必须在这个世界的名册里 —— 感觉只能指向在场的人。
+    repo.load_character_state(&session_id, &target)
+        .map_err(|e| format!("read target state: {e}"))?
+        .ok_or_else(|| format!("{target_id} 不在这个世界的名册里"))?;
+    repo.save_relationship(&session_id, &owner, &target, &summary)
+        .map_err(|e| format!("Failed to update relationship: {e}"))
+}
+
+/// 删掉一条关系（主人删的是「这条感觉不存在了」，不是「他对你没感觉了」）。
+#[tauri::command]
+async fn delete_character_relationship(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    target_id: String,
+) -> Result<(), String> {
+    if has_active_state_jobs(&state)? {
+        return Err("有 StateLlm 后台任务正在运行，请等待完成后再修改关系".to_string());
+    }
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let owner = dio_core::session::CharacterId::new(character_id);
+    let target = dio_core::session::CharacterId::new(target_id);
+    repo.delete_relationship(&session_id, &owner, &target)
+        .map_err(|e| format!("Failed to delete relationship: {e}"))
+}
+
+/// 手动改内在当前值（性格/原则/目标/定位）。
+///
+/// 语义要说清：改这里 = **认定他现在就是这样** —— 卡不动，漂移即刻成立
+/// （分歧计数会把它显示出来）。要连卡一起改、重定基线，走「角色卡」tab 的
+/// 字段编辑（\`commit_card_change\` 那条路）。
+#[tauri::command]
+async fn update_character_interior(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    personality: String,
+    principles: String,
+    long_term_goals: String,
+    role_anchors: String,
+) -> Result<(), String> {
+    if has_active_state_jobs(&state)? {
+        return Err("有 StateLlm 后台任务正在运行，请等待完成后再修改内在".to_string());
+    }
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id);
+    let split = |value: &str| -> Vec<String> {
+        value
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut interior = repo
+        .load_evolved_interior(&session_id, &character)
+        .map_err(|e| format!("read interior: {e}"))?
+        .unwrap_or_default();
+    interior.personality = split(&personality);
+    interior.principles = split(&principles);
+    interior.long_term_goals = split(&long_term_goals);
+    interior.role_anchors = split(&role_anchors);
+    repo.save_evolved_interior(&session_id, &character, &interior)
+        .map_err(|e| format!("Failed to update interior: {e}"))
+}
+
 /// Update a character's health status.
 ///
 /// Checks for active StateLlm background tasks before applying the change.
@@ -6851,6 +6939,9 @@ pub fn run() {
             update_character_health,
             get_character_runtime_state,
             update_character_emotional_state,
+            update_character_relationship,
+            delete_character_relationship,
+            update_character_interior,
             regenerate_turn,
             edit_turn,
             delete_turn,
