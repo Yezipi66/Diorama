@@ -773,6 +773,19 @@ export async function updateCharacterEmotionalState(
   return invoke<void>("update_character_emotional_state", { characterId, emotionalState });
 }
 
+/**
+ * 把一张整库角色卡**导入当前世界**（加进这一局的名册）。
+ *
+ * 写了卡 ≠ 登场：登场要显式导入。导入才会建 character_states 行 ——
+ * 从那一刻起他才有这个世界的健康/位置/情绪/关系。
+ */
+export async function addCharacterToSession(
+  cardsDir: string,
+  characterId: string,
+): Promise<string> {
+  return invoke<string>("add_character_to_session", { cardsDir, characterId });
+}
+
 // ─── 收件箱 ───
 
 export async function getActionInbox(): Promise<{ items: ActionItem[]; total_open: number }> {

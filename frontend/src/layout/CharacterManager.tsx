@@ -21,6 +21,7 @@ import {
   retireColdStart,
   getCharacterRuntimeState,
   updateCharacterEmotionalState,
+  addCharacterToSession,
   type RuntimeStateDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
@@ -415,6 +416,21 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
   }, [selectedId, sessionId, loadRuntime]);
 
+  /** 把一张未导入的整库卡加进当前世界 —— 登场是显式动作，不是写了卡就自动发生。 */
+  const importToWorld = useCallback(async (id: string) => {
+    if (!cardsDir) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const message = await addCharacterToSession(cardsDir, id);
+      await reloadRoster();
+      if (sessionId) await loadRuntime(id, sessionId);
+      setNotice(message || "已导入本世界");
+    } catch (e) {
+      setError(`导入失败：${e}`);
+    }
+  }, [cardsDir, reloadRoster, sessionId, loadRuntime]);
+
   // ── 立绘 ──────────────────────────────────────────────────────────────
   const pickPortrait = useCallback(async (file: File) => {
     if (!selectedId) return;
@@ -573,6 +589,21 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                           </div>
                           {entry && (
                             <span className={`size-2 shrink-0 rounded-full ${healthLampClass(entry.health)}`} title={entry.health} />
+                          )}
+                          {/* 未导入 + 有会话 → 给一个显式的「导入本世界」：
+                              写了卡不等于登场，登场要有动作。 */}
+                          {dim && sessionId && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void importToWorld(c.character_id);
+                              }}
+                              className="rounded-md transition-colors shrink-0"
+                              style={{ padding: "2px 8px", fontSize: 10, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
+                              title="把这张卡加进当前世界（建名册行，开始有状态）"
+                            >
+                              导入
+                            </button>
                           )}
                         </div>
                       );
