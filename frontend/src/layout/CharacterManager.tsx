@@ -19,6 +19,9 @@ import {
   getPortraitHue,
   getColdStartStatus,
   retireColdStart,
+  getCharacterRuntimeState,
+  updateCharacterEmotionalState,
+  type RuntimeStateDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
@@ -143,6 +146,12 @@ const COLD_PATHS = [
 ];
 /// adaptive 里唯一给人改的：开场默认情绪。
 const ADAPTIVE_PATHS = ["adaptive.default_emotional_state"];
+/// 三问是一件事的三个角度 —— 界面上装进**一行**，里面三个子项（所有者裁决）。
+const COLD_PROSE = [
+  { path: "cold_start.relationship_premise", sub: "关系前提", hint: "你们开场时已经是什么关系？" },
+  { path: "cold_start.first_meeting_context", sub: "相遇情境", hint: "何时何地、怎么碰上的？" },
+  { path: "cold_start.initial_user_assumption", sub: "我的预设", hint: "你以为我是谁 / 来做什么？" },
+];
 
 /** 主题色预设（冷色 → 暖色，覆盖常见立绘色）。 */
 const THEME_PRESETS = [
@@ -203,6 +212,19 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     [],
   );
 
+  /** 全量运行状态（情绪/关系/内在/冷启动）。只在会话里有意义。 */
+  const [runtime, setRuntime] = useState<RuntimeStateDto | null>(null);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const loadRuntime = useCallback(async (id: string, sid: string) => {
+    try {
+      setRuntime(await getCharacterRuntimeState(sid, id));
+      setRuntimeError(null);
+    } catch (e) {
+      setRuntime(null);
+      setRuntimeError(String(e));
+    }
+  }, []);
+
   /** 读名册（状态属于某个世界；没有会话就没有状态行）。 */
   const reloadRoster = useCallback(async () => {
     if (!sessionId) {
@@ -260,6 +282,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         if (cancelled) return;
         setCardData(card);
         void loadColdStatus(selectedId, cardsDir);
+        // 运行状态全量只在会话里存在。
+        if (sessionId) void loadRuntime(selectedId, sessionId);
+        else setRuntime(null);
 
         // 立绘：卡片目录 → 本机 localStorage
         const fromCards = await loadPortraitFromCards(selectedId, cardsDir);
@@ -355,11 +380,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     try {
       await updateCharacterHealth(selectedId, health);
       await reloadRoster();
+      if (sessionId) await loadRuntime(selectedId, sessionId);
       setNotice("健康状态已保存");
     } catch (e) {
       setError(`更新状态失败：${e}`);
     }
-  }, [selectedId, reloadRoster]);
+  }, [selectedId, reloadRoster, sessionId, loadRuntime]);
 
   const savePosition = useCallback(async (realm: string, zone: string, scene: string, detail: string) => {
     if (!selectedId) return;
@@ -368,11 +394,26 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     try {
       await updateCharacterPosition(selectedId, realm, zone, scene, detail);
       await reloadRoster();
+      if (sessionId) await loadRuntime(selectedId, sessionId);
       setNotice("位置已保存");
     } catch (e) {
       setError(`更新位置失败：${e}`);
     }
-  }, [selectedId, reloadRoster]);
+  }, [selectedId, reloadRoster, sessionId, loadRuntime]);
+
+  /** 情绪平时归角色自己写；这是主人的改道。空串 = 清掉。 */
+  const saveEmotional = useCallback(async (value: string) => {
+    if (!selectedId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await updateCharacterEmotionalState(selectedId, value);
+      if (sessionId) await loadRuntime(selectedId, sessionId);
+      setNotice(value.trim() ? "情绪状态已保存" : "情绪状态已清空");
+    } catch (e) {
+      setError(`更新情绪失败：${e}`);
+    }
+  }, [selectedId, sessionId, loadRuntime]);
 
   // ── 立绘 ──────────────────────────────────────────────────────────────
   const pickPortrait = useCallback(async (file: File) => {
@@ -490,44 +531,68 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               {characters.length === 0 ? (
                 <p style={{ padding: "16px 14px", fontSize: 11, color: "var(--cm-fg-faint)", textAlign: "center" }}>暂无角色卡</p>
               ) : (
-                characters.map((c) => {
-                  const active = selectedId === c.character_id;
-                  const entry = roster.find((r) => r.character_id === c.character_id);
-                  return (
-                    <div
-                      key={c.character_id}
-                      onClick={() => onSelect(c.character_id)}
-                      className="flex items-center gap-2.5 cursor-pointer transition-all"
-                      style={{
-                        padding: "8px 14px",
-                        borderLeft: `2px solid ${active ? "var(--cm-accent)" : "transparent"}`,
-                        background: active ? "var(--cm-bg-raised)" : "transparent",
-                      }}
-                      onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
-                      onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
-                    >
-                      <span
-                        className="flex items-center justify-center shrink-0 rounded-full"
-                        style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
-                      >
-                        {(c.name ?? c.character_id).slice(0, 1)}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
-                          {c.name ?? c.character_id}
-                        </div>
-                        {c.species && (
-                          <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
-                            {c.species}
+                <>
+                  {(() => {
+                    //  两段：本世界（名册里有）在上，其余整库角色卡在下、更暗。
+                    //  没进会话时名册是空的 —— 全库都算一组，不分段。
+                    const worldIds = new Set(roster.map((r) => r.character_id));
+                    const inWorld = characters.filter((c) => worldIds.has(c.character_id));
+                    const others = characters.filter((c) => !worldIds.has(c.character_id));
+                    const renderItem = (c: CharacterSummaryDto, dim: boolean) => {
+                      const active = selectedId === c.character_id;
+                      const entry = roster.find((r) => r.character_id === c.character_id);
+                      return (
+                        <div
+                          key={c.character_id}
+                          onClick={() => onSelect(c.character_id)}
+                          className="flex items-center gap-2.5 cursor-pointer transition-all"
+                          style={{
+                            padding: "8px 14px",
+                            borderLeft: `2px solid ${active ? "var(--cm-accent)" : "transparent"}`,
+                            background: active ? "var(--cm-bg-raised)" : "transparent",
+                            opacity: dim && !active ? 0.45 : 1,
+                          }}
+                          onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                          onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
+                        >
+                          <span
+                            className="flex items-center justify-center shrink-0 rounded-full"
+                            style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
+                          >
+                            {(c.name ?? c.character_id).slice(0, 1)}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
+                              {c.name ?? c.character_id}
+                            </div>
+                            {c.species && (
+                              <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
+                                {c.species}
+                              </div>
+                            )}
                           </div>
+                          {entry && (
+                            <span className={`size-2 shrink-0 rounded-full ${healthLampClass(entry.health)}`} title={entry.health} />
+                          )}
+                        </div>
+                      );
+                    };
+                    return (
+                      <>
+                        {inWorld.map((c) => renderItem(c, false))}
+                        {inWorld.length > 0 && others.length > 0 && (
+                          <>
+                            <div className="my-1 border-t" style={{ borderColor: "var(--cm-edge-hairline)" }} />
+                            <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "4px 14px 2px" }}>
+                              未导入本世界
+                            </div>
+                          </>
                         )}
-                      </div>
-                      {entry && (
-                        <span className={`size-2 shrink-0 rounded-full ${healthLampClass(entry.health)}`} title={entry.health} />
-                      )}
-                    </div>
-                  );
-                })
+                        {others.map((c) => renderItem(c, true))}
+                      </>
+                    );
+                  })()}
+                </>
               )}
             </div>
             <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
@@ -604,8 +669,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       entry={rosterEntry}
                       hasSession={!!sessionId}
                       rosterError={rosterError}
+                      runtime={runtime}
+                      runtimeError={runtimeError}
                       onSaveHealth={saveHealth}
                       onSavePosition={savePosition}
+                      onSaveEmotional={saveEmotional}
                     />
                   ) : (
                     <CardTab
@@ -647,14 +715,20 @@ function StateTab({
   entry,
   hasSession,
   rosterError,
+  runtime,
+  runtimeError,
   onSaveHealth,
   onSavePosition,
+  onSaveEmotional,
 }: {
   entry?: SessionRosterEntryDto;
   hasSession: boolean;
   rosterError: string | null;
+  runtime: RuntimeStateDto | null;
+  runtimeError: string | null;
   onSaveHealth: (h: string) => Promise<void>;
   onSavePosition: (r: string, z: string, s: string, d: string) => Promise<void>;
+  onSaveEmotional: (v: string) => Promise<void>;
 }) {
   // 位置输入（旧版形式：先改输入框，再按「保存位置」）
   const [realm, setRealm] = useState("");
@@ -663,6 +737,8 @@ function StateTab({
   const [detail, setDetail] = useState("");
   // 健康（旧版形式：原生 select + 保存按钮）
   const [health, setHealth] = useState("Normal");
+  // 情绪：同一条规则 —— 输入框里改，按「保存情绪」
+  const [emotional, setEmotional] = useState("");
 
   useEffect(() => {
     if (entry) {
@@ -673,6 +749,11 @@ function StateTab({
       setHealth(entry.health);
     }
   }, [entry]);
+
+  // 情绪跟着全量运行状态走（保存/换人后都会重新读）。
+  useEffect(() => {
+    if (runtime) setEmotional(runtime.emotional_state ?? "");
+  }, [runtime]);
 
   // 健康选项：只有名字，不带括号解释
   const healthOptions = [
@@ -694,9 +775,9 @@ function StateTab({
         <User className="size-8" style={{ color: "var(--cm-fg-faint)", opacity: 0.4 }} />
         <p style={{ fontSize: 13, color: "var(--cm-fg-muted)" }}>角色状态只在会话里有意义</p>
         <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
-          健康与位置存在某个世界的名册里 ——
+          健康、位置、情绪、关系、内在的当前值 ——
           <br />
-          先进入一个会话，再回来编辑。
+          全部存在某个世界的名册里。先进入一个会话，再回来看。
         </p>
       </div>
     );
@@ -768,6 +849,91 @@ function StateTab({
           <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-degraded)" }}>读名册失败：{rosterError}</p>
         )}
       </div>
+
+      {/* 情绪状态：角色自己写自己的心情；主人可以改道（空串 = 清掉） */}
+      <div>
+        <SectionTitle>情绪状态</SectionTitle>
+        {runtimeError && (
+          <p style={{ fontSize: 11, color: "var(--cm-degraded)", marginBottom: 6 }}>读运行状态失败：{runtimeError}</p>
+        )}
+        <div className="flex items-center gap-2">
+          <input
+            value={emotional}
+            onChange={(e) => setEmotional(e.target.value)}
+            placeholder="例：隐忍 / 悲恸 / 如释重负 —— 他自己的话"
+            className="cm-input flex-1"
+            style={{ padding: "6px 10px", fontSize: 12 }}
+          />
+          <button
+            onClick={() => void onSaveEmotional(emotional)}
+            className="rounded-md transition-colors shrink-0"
+            style={{ padding: "6px 12px", fontSize: 12, background: "var(--cm-accent)", color: "var(--cm-bg-canvas)" }}
+          >
+            保存情绪
+          </button>
+        </div>
+        <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+          平时由角色自己写下（用他自己的话，不告诉任何人）；这里是主人的改道。清空 = 「还没说过」。
+        </p>
+      </div>
+
+      {/* 关系：我对谁现在怎么想。由对话当场写，主人只读 —— 手改会设置一个角色从未同意过的基线 */}
+      <div>
+        <SectionTitle>关系</SectionTitle>
+        <div className="cm-panel">
+          {(runtime?.relationships ?? []).length === 0 ? (
+            <div className="cm-row" style={{ color: "var(--cm-fg-faint)", fontSize: 12 }}>
+              还没有写下对谁的感觉 —— 关系由对话当场写。
+            </div>
+          ) : (
+            runtime!.relationships.map((r) => (
+              <div key={r.target_id} className="cm-row">
+                <span style={{ fontSize: 12, color: "var(--cm-fg)", minWidth: 96 }} className="truncate">
+                  {r.target_name ?? r.target_id}
+                </span>
+                <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg-muted)", fontFamily: "var(--cm-serif)" }}>
+                  {r.summary}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+        <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+          只读 —— 关系归角色自己拥有；手改会设置一个他从未同意过的基线。
+        </p>
+      </div>
+
+      {/* 内在当前值：状态模型写的「他已经变成了谁」，与卡的差由分歧计数盯着 */}
+      <div>
+        <SectionTitle>内在当前值</SectionTitle>
+        <FieldGroup>
+          <FieldCard label="性格特征" value={runtime?.interior.personality.join("；") || DASH} />
+          <FieldCard label="核心原则" value={runtime?.interior.principles.join("；") || DASH} />
+          <FieldCard label="长期目标" value={runtime?.interior.long_term_goals.join("；") || DASH} />
+          <FieldCard label="角色定位" value={runtime?.interior.role_anchors.join("；") || DASH} />
+        </FieldGroup>
+        <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+          这是角色**现在的**内在（状态模型维护），不是卡上的设定；两者的差就是分歧计数在数的那个「漂移」。
+          要改作者写下的版本，去「角色卡」tab。
+        </p>
+      </div>
+
+      {/* 冷启动运行状态（退役按钮在「角色卡」tab 的开场设定面板里） */}
+      {runtime?.cold_start && (
+        <div>
+          <SectionTitle>冷启动</SectionTitle>
+          <FieldGroup>
+            <FieldCard
+              label="状态"
+              value={`${runtime.cold_start.is_active ? "生效中" : "已退役"}${
+                runtime.cold_start.is_active && runtime.cold_start.rounds_remaining !== null
+                  ? ` · 剩 ${runtime.cold_start.rounds_remaining} 轮`
+                  : ""
+              } · ${runtime.cold_start.policy}`}
+            />
+          </FieldGroup>
+        </div>
+      )}
     </>
   );
 }
@@ -888,6 +1054,10 @@ function CardTab({
   const identityFields = CARD_FIELDS.filter((f) => IDENTITY_PATHS.includes(f.path));
   const coreFields = CARD_FIELDS.filter((f) => CORE_PATHS.includes(f.path));
   const coldFields = CARD_FIELDS.filter((f) => COLD_PATHS.includes(f.path));
+  // 三问单独装一行（一行三子项），这里只剩「启用」「过期策略」两个开关行。
+  const coldSwitchFields = coldFields.filter(
+    (f) => !COLD_PROSE.some((p) => p.path === f.path),
+  );
   const adaptiveFields = CARD_FIELDS.filter((f) => ADAPTIVE_PATHS.includes(f.path));
 
   return (
@@ -1021,7 +1191,46 @@ function CardTab({
             </button>
           )}
         </div>
-        <FieldGroup editing={editing}>{coldFields.map(renderField)}</FieldGroup>
+        <FieldGroup editing={editing}>{coldSwitchFields.map(renderField)}</FieldGroup>
+        {/* 三问是一件事的三个角度 —— 一行装下，里面三个子项（所有者裁决） */}
+        <div className="cm-row" style={{ alignItems: "flex-start" }}>
+          <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
+          <div className="flex flex-1 flex-col gap-1.5">
+            {COLD_PROSE.map(({ path, sub, hint }) => {
+              const f = CARD_FIELDS.find((x) => x.path === path)!;
+              const current = editing ? (fieldValues[path] ?? readFieldValue(card, f)) : readFieldValue(card, f);
+              return (
+                <div key={path} className="flex items-start gap-2">
+                  <span
+                    title={hint}
+                    style={{ fontSize: 11, color: "var(--cm-fg-faint)", width: 56, flexShrink: 0, paddingTop: 5 }}
+                  >
+                    {sub}
+                  </span>
+                  {editing ? (
+                    <textarea
+                      value={current}
+                      onChange={(e) => onFieldChange(path, e.target.value)}
+                      rows={1}
+                      placeholder={hint}
+                      className="cm-input flex-1 resize-none"
+                      style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
+                    />
+                  ) : (
+                    <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg)", fontFamily: "var(--cm-serif)" }}>
+                      {current || DASH}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {COLD_PROSE.some((p) => diff.some((d) => d.field === p.path)) && (
+            <span className="rounded-full" style={{ fontSize: 10, padding: "2px 7px", background: "oklch(0.268 0.015 270 / 0.9)", color: "var(--cm-degraded)", whiteSpace: "nowrap" }}>
+              改
+            </span>
+          )}
+        </div>
         <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
           三段文字会按「关系前提 → 相遇情境 → 我的预设」顺序拼成一段开场白。
           「启用」只影响**下一局**：正在跑的会话请用「手动退役」。
@@ -1089,6 +1298,16 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 /** 一组字段：整块磨砂面板，行之间只有极淡的分隔线。 */
 function FieldGroup({ children, editing }: { children: React.ReactNode; editing?: boolean }) {
   return <div className={editing ? "cm-panel is-editing" : "cm-panel"}>{children}</div>;
+}
+
+/** 只读的一行字段卡。 */
+function FieldCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="cm-row">
+      <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{label}</span>
+      <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg)", fontFamily: "var(--cm-serif)" }}>{value}</span>
+    </div>
+  );
 }
 
 /**

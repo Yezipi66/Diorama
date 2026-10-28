@@ -407,9 +407,9 @@ function RosterLibrary({
               <li
                 key={r.id}
                 onClick={() => onSelectCharacter?.(r.id)}
-                className={`flex items-center gap-2 text-[12px] ${
+                className={`flex items-center gap-2 rounded-md px-1.5 py-0.5 -mx-1.5 transition-colors ${
                   dimmed ? "opacity-45" : "text-foreground/90"
-                } ${onSelectCharacter ? "cursor-pointer hover:text-foreground" : ""}`}
+                } ${onSelectCharacter ? "cursor-pointer hover:bg-muted/60" : ""}`}
                 data-testid="roster-row"
                 data-id={r.id}
               >

@@ -718,6 +718,61 @@ export async function retireColdStart(characterId: string): Promise<void> {
   return invoke<void>("retire_cold_start", { characterId });
 }
 
+// ─── 运行状态全量（角色状态 tab 的数据面）────────────────────────────────
+
+export interface RelationshipViewDto {
+  target_id: string;
+  /** 卡读不到就报 id，不编名字。 */
+  target_name: string | null;
+  summary: string;
+}
+
+export interface RuntimeStateDto {
+  health: string;
+  realm: string;
+  zone: string;
+  scene: string;
+  detail: string;
+  emotional_state: string | null;
+  relationships: RelationshipViewDto[];
+  /** 性格/原则/目标/定位的**当前运行值** —— 状态模型的领地，分歧计数盯着它与卡的差。 */
+  interior: {
+    personality: string[];
+    principles: string[];
+    long_term_goals: string[];
+    role_anchors: string[];
+  };
+  cold_start: {
+    is_active: boolean;
+    rounds_remaining: number | null;
+    policy: string;
+  } | null;
+}
+
+/**
+ * 一个角色在某个世界里的全部运行状态。
+ *
+ * 之前界面只有健康与位置 —— 不是运行时只有这两样，而是没有命令把其余的
+ * 读出来。这条是补上的那扇门。
+ */
+export async function getCharacterRuntimeState(
+  sessionId: string,
+  characterId: string,
+): Promise<RuntimeStateDto> {
+  return invoke<RuntimeStateDto>("get_character_runtime_state", { sessionId, characterId });
+}
+
+/**
+ * 手动改情绪状态。情绪平时归角色自己写（用他自己的话）；这是主人的改道，
+ * 同样被 StateLlm 任务闸挡住。空串 = 清掉（「还没有说过」）。
+ */
+export async function updateCharacterEmotionalState(
+  characterId: string,
+  emotionalState: string,
+): Promise<void> {
+  return invoke<void>("update_character_emotional_state", { characterId, emotionalState });
+}
+
 // ─── 收件箱 ───
 
 export async function getActionInbox(): Promise<{ items: ActionItem[]; total_open: number }> {

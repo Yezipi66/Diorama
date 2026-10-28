@@ -6471,6 +6471,167 @@ async fn update_character_position(
     Ok(())
 }
 
+/// ⭐ 一个角色在**这个世界里**的全部运行状态。
+///
+/// 之前界面只有健康与位置 —— 不是运行时只有这两样，而是没有命令把其余的
+/// 读出来。情绪、关系、内在（性格/原则/目标/定位的**当前值**）都躺在
+/// `character_states` 系列表里：关系是「我现在对谁怎么想」，内在是状态模型
+/// 的领地，分歧计数盯的就是它与卡的差。
+#[derive(Debug, Clone, Serialize)]
+pub struct RuntimeStateView {
+    pub health: String,
+    pub realm: String,
+    pub zone: String,
+    pub scene: String,
+    pub detail: String,
+    pub emotional_state: Option<String>,
+    pub relationships: Vec<RelationshipView>,
+    pub interior: InteriorView,
+    pub cold_start: Option<ColdStartStatus>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RelationshipView {
+    pub target_id: String,
+    /// 读不到卡就报 id —— 不编名字。
+    pub target_name: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InteriorView {
+    pub personality: Vec<String>,
+    pub principles: Vec<String>,
+    pub long_term_goals: Vec<String>,
+    pub role_anchors: Vec<String>,
+}
+
+#[tauri::command]
+fn get_character_runtime_state(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    character_id: String,
+) -> Result<RuntimeStateView, String> {
+    let repo = store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+
+    let (health, position) = repo
+        .load_character_state(&session, &character)
+        .map_err(|e| format!("read character state: {e}"))?
+        .ok_or_else(|| format!("{character_id} 不在这个世界的名册里"))?;
+    let emotional_state = repo
+        .load_emotional_state(&session, &character)
+        .map_err(|e| format!("read emotional state: {e}"))?;
+    let relationships = repo
+        .load_relationships(&session, &character)
+        .map_err(|e| format!("read relationships: {e}"))?;
+    let interior = repo
+        .load_evolved_interior(&session, &character)
+        .map_err(|e| format!("read interior: {e}"))?;
+
+    // 关系对象的名字从卡片目录找；目录读不到就只剩 id。
+    let cards_dir = cards_dir_for(&state).unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        PathBuf::from(&home)
+            .join(".diorama/cards")
+            .to_string_lossy()
+            .to_string()
+    });
+    let names: std::collections::HashMap<String, String> =
+        match dio_app::cards::CardLibrary::load_dir(PathBuf::from(&cards_dir)) {
+            Ok(lib) => lib
+                .iter()
+                .map(|l| (l.card.character_id.to_string(), l.card.core.name.clone()))
+                .collect(),
+            Err(_) => Default::default(),
+        };
+    let relationships = relationships
+        .into_iter()
+        .map(|r| RelationshipView {
+            target_id: r.target_id.to_string(),
+            target_name: names.get(&r.target_id.to_string()).cloned(),
+            summary: r.summary,
+        })
+        .collect();
+
+    // 冷启动运行时：卡上有这一节才谈策略；没有行就是「从未启用」。
+    let cold_start = (|| -> Option<ColdStartStatus> {
+        let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+        let content = fs::read_to_string(&path).ok()?;
+        let card: serde_json::Value = serde_json::from_str(&content).ok()?;
+        let cold = card.get("cold_start")?;
+        let card_enabled = cold
+            .get("enabled")
+            .and_then(|e| e.as_bool())
+            .unwrap_or(false);
+        let policy = cold
+            .get("expiry_policy")
+            .map(policy_label)
+            .unwrap_or_else(|| "None".to_string());
+        let (rounds, store_active) = repo
+            .load_cold_start_runtime(&session, &character)
+            .ok()
+            .flatten()
+            .unwrap_or((0, card_enabled));
+        Some(ColdStartStatus {
+            is_active: store_active,
+            rounds_remaining: compute_rounds_remaining(Some(cold), rounds, store_active),
+            policy,
+        })
+    })();
+
+    Ok(RuntimeStateView {
+        health: health.to_string(),
+        realm: position.realm.to_string(),
+        zone: position.zone.to_string(),
+        scene: position.scene.to_string(),
+        // 新类型上没有 Default；「没有 detail」在存储里就是空串。
+        detail: position.detail.as_ref().map(|d| d.as_str().to_string()).unwrap_or_default(),
+        emotional_state,
+        relationships,
+        interior: InteriorView {
+            personality: interior
+                .as_ref()
+                .map(|i| i.personality.clone())
+                .unwrap_or_default(),
+            principles: interior
+                .as_ref()
+                .map(|i| i.principles.clone())
+                .unwrap_or_default(),
+            long_term_goals: interior
+                .as_ref()
+                .map(|i| i.long_term_goals.clone())
+                .unwrap_or_default(),
+            role_anchors: interior
+                .as_ref()
+                .map(|i| i.role_anchors.clone())
+                .unwrap_or_default(),
+        },
+        cold_start,
+    })
+}
+
+/// 手动改情绪状态。
+///
+/// 情绪平时归角色自己写（`set_own_emotional_state`，用他自己的话）；
+/// 这里是主人的改道 —— 同一张表同一列，保存时同样被 StateLlm 任务闸挡住。
+#[tauri::command]
+async fn update_character_emotional_state(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    emotional_state: String,
+) -> Result<(), String> {
+    if has_active_state_jobs(&state)? {
+        return Err("有 StateLlm 后台任务正在运行，请等待完成后再修改情绪状态".to_string());
+    }
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id);
+    repo.save_emotional_state(&session_id, &character, &emotional_state)
+        .map_err(|e| format!("Failed to update emotional state: {e}"))
+}
+
 /// Update a character's health status.
 ///
 /// Checks for active StateLlm background tasks before applying the change.
@@ -6688,6 +6849,8 @@ pub fn run() {
             update_memory,
             update_character_position,
             update_character_health,
+            get_character_runtime_state,
+            update_character_emotional_state,
             regenerate_turn,
             edit_turn,
             delete_turn,
