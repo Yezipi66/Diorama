@@ -33,6 +33,13 @@ export interface LeftPanelProps {
   /** 点击「角色库」标题时打开角色管理页面。 */
   onOpenCharacterManager?: () => void;
   /**
+   * 点击**具体角色行**时打开角色管理页并选中该角色。
+   *
+   * 裁决：标题点击 = 进来看不选人；角色行点击 = 进去就是这个人。
+   * 两个入口都必须存在 —— 只给标题入口的话，用户点角色的第一反应会落空。
+   */
+  onSelectCharacter?: (id: string) => void;
+  /**
    * **这个世界里的人**（名册）。
    *
    * 正在跑的那一局，名字来自 `get_chat_status` 的 `roster`；**只读预览**的
@@ -99,6 +106,7 @@ export function LeftPanel({
   present,
   roster,
   onOpenCharacterManager,
+  onSelectCharacter,
   cast,
   castLoaded,
   placements,
@@ -170,6 +178,7 @@ export function LeftPanel({
         cast={castList}
         castLoaded={!!castLoaded}
         onOpenCharacterManager={onOpenCharacterManager}
+        onSelectCharacter={onSelectCharacter}
       />
     </div>
   );
@@ -314,11 +323,13 @@ function RosterLibrary({
   cast,
   castLoaded,
   onOpenCharacterManager,
+  onSelectCharacter,
 }: {
   placements?: SessionRosterEntryDto[];
   cast: { id: string; name: string }[];
   castLoaded: boolean;
   onOpenCharacterManager?: () => void;
+  onSelectCharacter?: (id: string) => void;
 }) {
   const [query, setQuery] = useState("");
 
@@ -395,9 +406,10 @@ function RosterLibrary({
             return (
               <li
                 key={r.id}
+                onClick={() => onSelectCharacter?.(r.id)}
                 className={`flex items-center gap-2 text-[12px] ${
                   dimmed ? "opacity-45" : "text-foreground/90"
-                }`}
+                } ${onSelectCharacter ? "cursor-pointer hover:text-foreground" : ""}`}
                 data-testid="roster-row"
                 data-id={r.id}
               >

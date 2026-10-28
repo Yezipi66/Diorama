@@ -37,6 +37,15 @@ import { healthLampClass, positionText } from "./rosterLibrary";
 export interface CharacterManagerProps {
   sessionId: string | null;
   onClose: () => void;
+  /**
+   * 当前选中的角色 —— **由外部持有**。
+   *
+   * 入口有两个：「角色库」标题（`null`，不选任何人）和左栏具体角色行
+   * （那个角色的 id）。选择状态住在 `App`，这样点角色行时能把 id 递进来，
+   * 页面开着的时候再点另一行也能切过去。
+   */
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
 }
 
 // ── CSS 变量（对照 demo 的 oklch 色板）──────────────────────────────────
@@ -153,10 +162,9 @@ function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[num
   return field.read(card);
 }
 
-export function CharacterManager({ sessionId, onClose }: CharacterManagerProps) {
+export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: CharacterManagerProps) {
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
@@ -213,6 +221,9 @@ export function CharacterManager({ sessionId, onClose }: CharacterManagerProps) 
   }, [sessionId]);
 
   // 加载：cards_dir + 角色列表 + 状态名册
+  //
+  //  不自动选第一个角色：入口的语义是「角色库标题 = 进来看，不选人」。
+  //  没选中时右栏是「选择一个角色」的空态，点左栏具体角色行才有人。
   useEffect(() => {
     let cancelled = false;
     void getStartupInfo()
@@ -220,24 +231,24 @@ export function CharacterManager({ sessionId, onClose }: CharacterManagerProps) 
         if (cancelled) return;
         setCardsDir(info.cards_dir);
         setCharacters(info.characters);
-        if (info.characters.length > 0 && !selectedId) {
-          setSelectedId(info.characters[0].character_id);
-        }
       })
       .catch((e) => setError(`读取角色列表失败：${e}`));
     void reloadRoster();
     return () => { cancelled = true; };
-  }, [reloadRoster, selectedId]);
+  }, [reloadRoster]);
 
-  const selectCharacter = useCallback((id: string) => {
-    setSelectedId(id);
+  //  换人：把上一人的卡片/立绘/编辑状态清掉，加载效果会接着把新的拉进来。
+  //  （选择本身在外部 —— 见 props 注释。）
+  useEffect(() => {
     setCardData(null);
     setPortraitDataUrl(null);
+    setLocalPortrait(null);
     setEditing(false);
     setDiff([]);
     setError(null);
     setNotice(null);
-  }, []);
+    setActiveTab("state");
+  }, [selectedId]);
 
   // 加载选中角色的卡片 + 立绘（先卡片目录，再本机 localStorage）
   useEffect(() => {
@@ -485,7 +496,7 @@ export function CharacterManager({ sessionId, onClose }: CharacterManagerProps) 
                   return (
                     <div
                       key={c.character_id}
-                      onClick={() => selectCharacter(c.character_id)}
+                      onClick={() => onSelect(c.character_id)}
                       className="flex items-center gap-2.5 cursor-pointer transition-all"
                       style={{
                         padding: "8px 14px",
@@ -975,19 +986,36 @@ function CardTab({
           <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)" }}>
             开场设定
           </span>
-          {coldStatus && (
+          {coldStatus ? (
             <span style={{ fontSize: 10, color: coldStatus.is_active ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
               {coldStatus.is_active
                 ? `生效中${coldStatus.rounds_remaining !== null ? ` · 剩 ${coldStatus.rounds_remaining} 轮` : ""}`
                 : "已退役"}
             </span>
+          ) : (
+            <span style={{ fontSize: 10, color: "var(--cm-fg-faint)" }}>
+              {hasSession ? "运行状态读不到" : "运行状态在会话里 —— 先进入会话"}
+            </span>
           )}
-          {coldStatus?.is_active && hasSession && (
+          {hasSession && (
             <button
               onClick={() => void onRetireCold()}
+              disabled={!coldStatus?.is_active}
               className="rounded-md transition-colors"
-              style={{ marginLeft: "auto", padding: "2px 8px", fontSize: 10, border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg-muted)" }}
-              title="让这段开场不再注入提示（不删作者写的内容）"
+              style={{
+                marginLeft: "auto",
+                padding: "2px 8px",
+                fontSize: 10,
+                border: "1px solid var(--cm-edge-border)",
+                color: coldStatus?.is_active ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)",
+                opacity: coldStatus?.is_active ? 1 : 0.5,
+                cursor: coldStatus?.is_active ? "pointer" : "not-allowed",
+              }}
+              title={
+                coldStatus?.is_active
+                  ? "让这段开场不再注入提示（不删作者写的内容）"
+                  : "开场设定不在生效中，无需退役"
+              }
             >
               手动退役
             </button>

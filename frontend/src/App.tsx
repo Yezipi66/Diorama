@@ -84,6 +84,17 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** 角色管理页开着吗。开启时中栏显示角色管理页面。 */
   const [characterManagerOpen, setCharacterManagerOpen] = useState(false);
+  /** 角色管理页当前选中的角色。null = 标题入口进来的「不选人」。 */
+  const [characterManagerSelected, setCharacterManagerSelected] = useState<string | null>(null);
+  /**
+   * 两个入口共用一个开页动作：标题进来不选人，角色行进来直接是那个人。
+   * 选择状态住在这里而不是页面里 —— 页面开着的时候再点左栏另一行，
+   * 页内也要切过去。
+   */
+  const openCharacterManager = useCallback((id: string | null) => {
+    setCharacterManagerSelected(id);
+    setCharacterManagerOpen(true);
+  }, []);
 
   const applyStatus = useCallback((status: ChatStatusDto) => {
     setRunning(status.running);
@@ -321,7 +332,8 @@ export default function App() {
             castLoaded={preview ? rosterLoaded : true}
             placements={placements}
             speakerId={lastSpeaker}
-            onOpenCharacterManager={() => setCharacterManagerOpen(true)}
+            onOpenCharacterManager={() => openCharacterManager(null)}
+            onSelectCharacter={(id) => openCharacterManager(id)}
           />
         }
         leftRail={
@@ -341,6 +353,8 @@ export default function App() {
           characterManagerOpen ? (
             <CharacterManager
               sessionId={sessionId}
+              selectedId={characterManagerSelected}
+              onSelect={setCharacterManagerSelected}
               onClose={() => setCharacterManagerOpen(false)}
             />
           ) : preview ? (
