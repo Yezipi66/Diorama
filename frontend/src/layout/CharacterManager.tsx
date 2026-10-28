@@ -729,7 +729,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "8px 14px 2px" }}>
                 用户
               </div>
-              <div className="overflow-y-auto" style={{ maxHeight: "38%" }}>
+              <div className="overflow-y-auto" style={{ maxHeight: "38%", minHeight: "150px" }}>
                 {userCards.length === 0 ? (
                   <div style={{ padding: "4px 14px 10px", fontSize: 11, color: "var(--cm-fg-faint)" }}>暂无用户卡</div>
                 ) : (
