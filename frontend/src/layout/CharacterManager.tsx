@@ -72,17 +72,18 @@ const CSS_VARS = `
   --cm-accent: oklch(0.80 0.11 82);
   --cm-degraded: oklch(0.78 0.14 80);
   --cm-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
-  /* 字段区：整块磨砂玻璃，而不是一堆小方框 —— 小方框在立绘上割裂感太强 */
-  --cm-panel-bg: oklch(0.196 0.013 270 / 0.42);
-  --cm-panel-bg-solid: oklch(0.196 0.013 270 / 0.72);
+  /* 字段区：极淡的半透明，而不是厚磨砂 —— 厚磨砂会把立绘糊掉（用户指出）。
+     薄到能透出立绘、又够压住底色让文字站得住。 */
+  --cm-panel-bg: oklch(0.18 0.012 270 / 0.26);
+  --cm-panel-bg-solid: oklch(0.18 0.012 270 / 0.42);
 }
 /* 一块面板装一组字段；面板本身很淡，靠模糊把立绘压住 */
 .cm-panel {
   background: var(--cm-panel-bg);
   border: 1px solid var(--cm-edge-hairline);
   border-radius: 10px;
-  backdrop-filter: blur(10px) saturate(115%);
-  -webkit-backdrop-filter: blur(10px) saturate(115%);
+  backdrop-filter: blur(3px) saturate(120%);
+  -webkit-backdrop-filter: blur(3px) saturate(120%);
   overflow: hidden;
 }
 /* 编辑态：稍实一点，输入框才看得清 */
@@ -617,7 +618,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       <style>{CSS_VARS}</style>
       <div className="cm-root flex h-full flex-col overflow-hidden" style={{ background: "var(--cm-bg-canvas)", color: "var(--cm-fg)" }}>
         {/* ── 顶栏 ── */}
-        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "var(--cm-bg-rail)" }}>
+        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "transparent" }}>
           <button
             onClick={onClose}
             className="rounded-md transition-colors"
@@ -786,8 +787,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           <main className="relative flex flex-col overflow-hidden">
             {portraitDataUrl ? (
               <div className="absolute inset-0 z-0">
-                <img src={portraitDataUrl} alt="立绘" className="w-full h-full" style={{ objectFit: "cover", objectPosition: "center top", opacity: 0.75 }} />
-                <div className="absolute inset-0" style={{ background: "linear-gradient(90deg, oklch(0.14 0.012 270 / 0.92) 0%, oklch(0.165 0.012 270 / 0.78) 45%, oklch(0.165 0.012 270 / 0.35) 100%)" }} />
+                <img src={portraitDataUrl} alt="立绘" className="w-full h-full" style={{ objectFit: "cover", objectPosition: "center top", opacity: 0.86 }} />
+                <div className="absolute inset-0" style={{ background: "linear-gradient(90deg, oklch(0.14 0.012 270 / 0.82) 0%, oklch(0.165 0.012 270 / 0.58) 45%, oklch(0.165 0.012 270 / 0.2) 100%)" }} />
               </div>
             ) : (
               <div className="absolute inset-0 z-0" style={{ background: "var(--cm-bg-canvas)" }} />
@@ -819,7 +820,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 </div>
 
                 {/* Tab */}
-                <div className="relative z-10 flex border-b" style={{ padding: "0 20px", borderColor: "var(--cm-edge-hairline)", background: "oklch(0.165 0.012 270 / 0.88)", backdropFilter: "blur(8px)" }}>
+                <div className="relative z-10 flex border-b" style={{ padding: "0 20px", borderColor: "var(--cm-edge-hairline)", background: "transparent", backdropFilter: "blur(3px)" }}>
                   {(["state", "card"] as const).map((tab) => (
                     <div
                       key={tab}
