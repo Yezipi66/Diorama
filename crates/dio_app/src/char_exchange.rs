@@ -46,6 +46,25 @@
 //! about the character rather than about the session — and the chain is what
 //! lets the recipient choose a baseline.
 //!
+//! # Compression
+//!
+//! The container is a zip. Zip already applies deflate to every entry, so the
+//! `history.json` a long chain would otherwise make 100x larger still ships in
+//! a few kilobytes. No extra zstd layer on top: that would be a second
+//! decompression pass for ~half again the size, and the reader would need the
+//! codec in two places. The one codec already here (the one zip itself uses)
+//! is the one the whole format stands on.
+//!
+//! # Conflict reporting
+//!
+//! Import never overwrites. A character that is *also in the target cast* gets
+//! a freshly minted id and co-exists, and the receipt says so — it is the
+//! reader's data that is being left alone. A package that smuggled a
+//! `character_id` into its `card.json` (illegal — the id does not travel, see
+//! the rule above) is detected through the `package_character_id` slot the
+//! exporter writes empty, and the receipt names that too. Both cases burn no
+//! number for nothing: detection happens before the id is issued.
+//!
 //! # What is in the container
 //!
 //! ```text
