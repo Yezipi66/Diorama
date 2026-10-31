@@ -4682,19 +4682,40 @@ fn import_character_char(
     let cards_dir = cards_dir_for(&state)?;
     let summary = dio_app::char_exchange::import_char(&cards_dir, &repo, &path)
         .map_err(|e| format!("导入被拒绝: {}", e))?;
+    // 回执按 note 区分：干净导入 / 同名并存 / 违规 id 忽略 / 两者兼有。
+    // ⭐ Bilingual-ready：中文主句 + 英文从句。
+    let zh = match summary.note {
+        dio_app::char_exchange::ImportNote::Clean => "正常导入",
+        dio_app::char_exchange::ImportNote::SameNameCoexists =>
+            "目标库已有同名角色，已作为新角色并存导入（未覆盖原有）",
+        dio_app::char_exchange::ImportNote::PackageIdIgnored =>
+            "包内违规携带了 ID，已忽略并由本地计数器重新发号",
+        dio_app::char_exchange::ImportNote::SameNameAndPackageId =>
+            "同名角色已并存导入（未覆盖），且包内违规 ID 已忽略重新发号",
+    };
+    let en = match summary.note {
+        dio_app::char_exchange::ImportNote::Clean => "imported cleanly",
+        dio_app::char_exchange::ImportNote::SameNameCoexists =>
+            "a same-name character already existed; imported as a new one without touching the existing",
+        dio_app::char_exchange::ImportNote::PackageIdIgnored =>
+            "the package carried an illegal id; it was ignored and a fresh one minted",
+        dio_app::char_exchange::ImportNote::SameNameAndPackageId =>
+            "same-name coexists and the package's illegal id was ignored",
+    };
     Ok(CharExchangeResult {
         character_id: summary.character.to_string(),
         message: format!(
-            "{} 已导入为 {}（{} 个版本，重编号后基线在 v{}）。包内的 ID 已被忽略，\
-             新 ID 由本地计数器分配。 Imported {} as {} with {} replayed version(s); \
-             the package's id was ignored and a new one minted locally.",
+            "{} 已导入为 {}（{} 个版本，重编号后基线在 v{}）。{}。 Imported {} as {} \
+             with {} replayed version(s); {}.",
             summary.name,
             summary.character,
             summary.versions,
             summary.baseline_version,
+            zh,
             summary.name,
             summary.character,
-            summary.versions
+            summary.versions,
+            en
         ),
         path: summary.path,
         versions: summary.versions,

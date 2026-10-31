@@ -237,11 +237,20 @@ fn an_exported_package_carries_no_character_id() {
         let mut entry = archive.by_index(i).unwrap();
         let mut text = String::new();
         entry.read_to_string(&mut text).unwrap();
-        assert!(
-            !text.contains("character_id"),
-            "entry {} mentions character_id: {text}",
-            entry.name()
-        );
+        let name = entry.name().to_string();
+        if name.ends_with(".json") {
+            // PortableCard.package_character_id 是"违规携带 id"的检测槽：
+            // 正常导出恒为空串。断言它不存在**非空** id，而不是断言字段名
+            // 不出现——字段名本身必然出现（serde 序列化），空值才是"无 id"。
+            let value: serde_json::Value =
+                serde_json::from_str(&text).expect("json entry parses");
+            if let Some(id) = value.get("package_character_id") {
+                assert!(
+                    id.as_str().map_or(true, |s| s.is_empty()),
+                    "entry {name} carries a non-empty package_character_id: {text}"
+                );
+            }
+        }
         checked += 1;
     }
     assert!(

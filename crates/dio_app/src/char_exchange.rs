@@ -279,6 +279,10 @@ pub struct PortableCard {
     /// References. Never a heavy asset body — those are separate entries.
     #[serde(default)]
     pub extensions: dio_core::character_card::Extensions,
+    /// 违规包可能塞一个 id 进来。正常导出剥掉（字段不存在 → 默认空）；
+    /// 一旦非空说明作者违规携带了 id，导入时忽略它并在回执里标注。
+    #[serde(default)]
+    pub package_character_id: String,
 }
 
 /// The core identity without an id attached to the document.
@@ -351,6 +355,9 @@ impl PortableCard {
             cold_start: card.cold_start.clone(),
             adaptive_interface: card.adaptive_interface.clone(),
             extensions: card.extensions.clone(),
+            // 导出剥掉 id：正常包里这个字段为空（serde 会省略空字符串？不——
+            // 显式写空串，导入侧才能用 is_empty 判定"没违规携带 id"）。
+            package_character_id: String::new(),
         }
     }
 
@@ -846,6 +853,34 @@ fn read_json<T: serde::de::DeserializeOwned, R: Read + std::io::Seek>(
 /// alternative anyway. What is preserved is everything a reader can see: the
 /// order, the parent links, the reasons, the timestamps, and the content of each
 /// version.
+/// 目标 cast 里现有角色的 core.name 列表（同名检测用）。
+/// 读 cards_dir 下所有 .char/json 卡的 core.name；读不动的卡跳过（不影响导入）。
+fn list_cast_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut names = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let Ok(v): Result<serde_json::Value, _> = serde_json::from_str(&text) else { continue };
+        if let Some(n) = v.get("core").and_then(|c| c.get("name")).and_then(|n| n.as_str()) {
+            names.push(n.to_string());
+        }
+    }
+    names
+}
+
+/// 包内 baseline 卡的名字（同名比较用）。
+fn card_name_of(pkg: &CharPackage) -> &str {
+    let baseline = pkg
+        .revisions
+        .iter()
+        .find(|r| r.version == pkg.baseline_version)
+        .map(|r| &r.card)
+        .unwrap_or(&pkg.character);
+    baseline.core.name.as_str()
+}
+
 pub fn import_char(
     cards_dir: &str,
     store: &dyn CardRevisionStore,
@@ -854,6 +889,14 @@ pub fn import_char(
     let package = read_package(package_path)?;
 
     let dir = Path::new(cards_dir);
+
+    // 冲突检测（在发号之前判断，回执才有得说）：
+    // 1) 包内是否违规携带了 id（正常导出剥掉，携带即违规）
+    let package_id_present = !package.character.package_character_id.is_empty();
+    // 2) 目标 cast 是否已有同名角色（永不覆盖 → 并存，mint 一个全新号）
+    let same_name_exists = list_cast_names(dir)
+        .iter()
+        .any(|n| *n == card_name_of(&package));
     let id = cards::mint_id(dir, IdNamespace::Cast)?;
 
     // The baseline is what the card file holds: the character as the package
@@ -919,6 +962,13 @@ pub fn import_char(
         replayed += 1;
     }
 
+    let note = match (same_name_exists, package_id_present) {
+        (true, true) => ImportNote::SameNameAndPackageId,
+        (true, false) => ImportNote::SameNameCoexists,
+        (false, true) => ImportNote::PackageIdIgnored,
+        (false, false) => ImportNote::Clean,
+    };
+
     Ok(ImportSummary {
         character: id,
         path: path.display().to_string(),
@@ -926,7 +976,33 @@ pub fn import_char(
         baseline_version: package.baseline_version,
         name: card.core.name,
         assets: landed_assets,
+        note,
     })
+}
+
+/// 导入时发生的事。回执用，让 GUI 说清楚"发生了什么"而不是只报成功。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportNote {
+    /// 干净导入：目标 cast 无同名、包内无违规 id。
+    Clean,
+    /// 目标 cast 已有同名角色 → 永不覆盖，作为新角色并存（mint 了新号）。
+    SameNameCoexists,
+    /// 包内违规携带了 character_id → 已忽略，本地重新发号。
+    PackageIdIgnored,
+    /// 同名 + 违规 id 同时发生。
+    SameNameAndPackageId,
+}
+
+impl ImportNote {
+    /// 中文回执短语。⭐ Bilingual-ready
+    pub fn message_zh(&self) -> &'static str {
+        match self {
+            ImportNote::Clean => "正常导入",
+            ImportNote::SameNameCoexists => "同名角色已并存导入（未覆盖原有）",
+            ImportNote::PackageIdIgnored => "包内 ID 已忽略，本地重新发号",
+            ImportNote::SameNameAndPackageId => "同名并存 + 包内 ID 已忽略",
+        }
+    }
 }
 
 /// What an import produced.
@@ -944,4 +1020,6 @@ pub struct ImportSummary {
     pub name: String,
     /// How many image files were landed in the cards directory.
     pub assets: usize,
+    /// 导入时发生什么冲突/异常，供回执区分。
+    pub note: ImportNote,
 }
