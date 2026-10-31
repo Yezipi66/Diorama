@@ -144,29 +144,33 @@ export function Composer({
 
   return (
     <div className="border-t px-6 py-3.5">
-      <div className="max-w-[680px] mx-auto">
-        {/* slash 命令补全菜单：输入 / 触发，Tab 补全首条，Esc 关闭 */}
+      <div className="max-w-[680px] mx-auto relative">
+        {/* slash 命令菜单：absolute 浮层，盖在聊天历史上、不占文档流 —— 输入框行黑框纹丝不动 */}
         {menuOpen && slashMatches.length > 0 && (
           <div
             ref={menuRef}
-            className="relative mb-1.5 overflow-hidden rounded-lg border bg-background"
-            style={{ boxShadow: "0 6px 20px rgb(0 0 0 / 0.35)" }}
+            className="absolute left-0 right-0 bottom-full mb-1.5 rounded-lg overflow-y-auto"
+            // 菜单浮层：深底完全不透明 + 细边框
+            style={{
+              background: "oklch(0.165 0.012 270)",
+              border: "1px solid oklch(1 0 0 / 12%)",
+              maxHeight: "min(56vh, 14rem)",
+            }}
           >
-            <div
-              className="flex items-center gap-1.5 border-b px-3 py-1.5 text-[11px] text-muted-foreground"
-            >
+            <div className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-muted-foreground">
               <TerminalSquare className="h-3.5 w-3.5" />
-              聊天命令 · 输入 <code className="font-mono">/</code> 触发
+              聊天命令
             </div>
-            <ul className="max-h-56 overflow-y-auto py-1">
+            <ul className="max-h-48 overflow-y-auto px-3 pb-1">
               {slashMatches.map((c) => (
                 <li key={c.command}>
                   <button
                     onClick={() => applyCommand(c)}
-                    className="flex w-full flex-col gap-0.5 px-3 py-1.5 text-left transition-colors hover:bg-accent"
+                    className="flex w-full flex-col gap-0.5 py-1.5 text-left transition-colors hover:bg-accent rounded-md px-1"
                   >
                     <span className="flex items-center gap-2 text-[13px] font-medium">
-                      <code className="font-mono text-primary-foreground">{c.command}</code>
+                      {/* 命令字面用亮色 foreground（深色主题下清晰可读） */}
+                      <code className="font-mono text-foreground">{c.command}</code>
                       <span className="text-xs text-muted-foreground">{c.summary}</span>
                     </span>
                     <span className="text-[11px] font-mono text-muted-foreground/70">
