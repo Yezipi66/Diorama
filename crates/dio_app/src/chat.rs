@@ -147,6 +147,7 @@ use crate::dump::DumpObserver;
 use crate::extract::Extracted;
 use crate::multi_char::MultiCharDirector;
 use crate::{cards, memory, store, AppError, Settings};
+use crate::slash::{self, CmdError};
 use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
 
 /// How many past turns reach the prompt when `--window` is not given.
@@ -2322,126 +2323,101 @@ where
         }
 
         if let Some(rest) = said.strip_prefix("/move ") {
-            let parts: Vec<&str> = rest.splitn(2, ' ').collect();
-            if parts.len() == 2 {
-                if let Ok(target) = CharacterId::try_new(parts[0]) {
-                    //  user 与角色同构（#72）：user 也能被移动。它没绑进
-                    //  kernel（绑定会牵动轮转/结算的候选面），下面的落库对
-                    //  它走纯仓库路径。
-                    if !kernel.is_bound(&target) && target != args.user {
-                        writeln!(out, "⚠ 角色 {} 不在当前会话中", parts[0]).map_err(io_failed)?;
-                        continue;
-                    }
-                    let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
-                    let mut pos = CharacterPosition::new(
-                        pos_parts.first().copied().unwrap_or(""),
-                        pos_parts.get(1).copied().unwrap_or(""),
-                        pos_parts.get(2).copied().unwrap_or(""),
-                    );
-                    if let Some(d) = pos_parts.get(3) {
-                        pos = pos.with_detail(*d);
-                    }
-                    //  user 没绑进 kernel（绑定会牵动轮转/结算的候选面），
-                    //  user 的移动走纯仓库路径；健康恒为 Normal —— user 不
-                    //  参与健康结算。
-                    let bound = kernel.is_bound(&target);
-                    if bound {
-                        kernel
-                            .set_position(&target, pos.clone())
-                            .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
-                    }
-                    // Persist to DB, otherwise position is lost after restart
-                    repo.save_character_state(
-                        &resolved.session,
-                        &target,
-                        Some(&pos),
-                        if bound {
-                            None
-                        } else {
-                            Some(dio_core::session::position::HealthStatus::Normal)
-                        },
-                    )
-                    .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
-                    let health = if bound {
-                        kernel.health(&target).unwrap_or(HealthStatus::Normal)
-                    } else {
-                        HealthStatus::Normal
-                    };
-                    repo.append_state_history(
-                        &resolved.session,
-                        &target,
-                        health,
-                        &pos,
-                        "手动 /move",
-                    )
-                    .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
-                    writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
-                } else {
-                    writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+            let move_args = match slash::parse_move(rest) {
+                Ok(a) => a,
+                Err(CmdError::Usage(_)) | Err(CmdError::BadValue(_)) => {
+                    writeln!(out, "{}", slash::parse_move(rest).unwrap_err().message()).map_err(io_failed)?;
+                    continue;
                 }
-            } else {
-                writeln!(out, "⚠ 用法: /move <角色ID> <realm:zone:scene:detail>")
-                    .map_err(io_failed)?;
+            };
+            let target = &move_args.target;
+            let pos = move_args.position;
+            //  user 与角色同构（#72）：user 也能被移动。它没绑进
+            //  kernel（绑定会牵动轮转/结算的候选面），下面的落库对
+            //  它走纯仓库路径。
+            if !kernel.is_bound(target) && *target != args.user {
+                writeln!(out, "⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
+                continue;
             }
+            //  user 没绑进 kernel（绑定会牵动轮转/结算的候选面），
+            //  user 的移动走纯仓库路径；健康恒为 Normal —— user 不
+            //  参与健康结算。
+            let bound = kernel.is_bound(target);
+            if bound {
+                kernel
+                    .set_position(target, pos.clone())
+                    .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
+            }
+            // Persist to DB, otherwise position is lost after restart
+            repo.save_character_state(
+                &resolved.session,
+                target,
+                Some(&pos),
+                if bound {
+                    None
+                } else {
+                    Some(dio_core::session::position::HealthStatus::Normal)
+                },
+            )
+            .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
+            let health = if bound {
+                kernel.health(target).unwrap_or(HealthStatus::Normal)
+            } else {
+                HealthStatus::Normal
+            };
+            repo.append_state_history(
+                &resolved.session,
+                target,
+                health,
+                &pos,
+                "手动 /move",
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
+            writeln!(out, "→ {target} 移动成功").map_err(io_failed)?;
             continue;
         }
 
         if let Some(rest) = said.strip_prefix("/heal ") {
-            let parts: Vec<&str> = rest.splitn(2, ' ').collect();
-            if parts.len() == 2 {
-                if let Ok(target) = CharacterId::try_new(parts[0]) {
-                    if !kernel.is_bound(&target) {
-                        writeln!(out, "⚠ 角色 {} 不在当前会话中", parts[0]).map_err(io_failed)?;
-                        continue;
-                    }
-                    let health = match &*parts[1].to_lowercase() {
-                        "正常" | "normal" => HealthStatus::Normal,
-                        "受伤" | "injured" => HealthStatus::Injured,
-                        "昏迷" | "unconscious" => HealthStatus::Unconscious,
-                        "死亡" | "dead" => HealthStatus::Dead,
-                        "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                        _ => {
-                            writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡)")
-                                .map_err(io_failed)?;
-                            continue;
-                        }
-                    };
-                    kernel
-                        .set_health(&target, health)
-                        .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
-                    // Persist to DB
-                    repo.save_character_state(&resolved.session, &target, None, Some(health))
-                        .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
-                    if let Ok(pos) = kernel.position(&target) {
-                        repo.append_state_history(
-                            &resolved.session,
-                            &target,
-                            health,
-                            &pos,
-                            "手动 /heal",
-                        )
-                        .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
-                    }
-                    // Sync director rotation: non-communicative characters removed, communicative characters added back
-                    if dio_core::session::position::is_communicative(health) {
-                        director.add_character(target.clone());
-                    } else {
-                        director.remove_character(&target);
-                    }
-                    writeln!(out, "→ {} 状态已更新为 {}", parts[0], health).map_err(io_failed)?;
-                } else {
-                    writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+            let heal_args = match slash::HealArgs::parse(rest) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
                 }
-            } else {
-                writeln!(out, "⚠ 用法: /heal <角色ID> <状态>").map_err(io_failed)?;
+            };
+            let target = &heal_args.target;
+            let health = heal_args.health;
+            if !kernel.is_bound(target) {
+                writeln!(out, "⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
+                continue;
             }
+            kernel
+                .set_health(target, health)
+                .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
+            // Persist to DB
+            repo.save_character_state(&resolved.session, target, None, Some(health))
+                .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
+            if let Ok(pos) = kernel.position(target) {
+                repo.append_state_history(
+                    &resolved.session,
+                    target,
+                    health,
+                    &pos,
+                    "手动 /heal",
+                )
+                .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
+            }
+            // Sync director rotation: non-communicative characters removed, communicative characters added back
+            if dio_core::session::position::is_communicative(health) {
+                director.add_character(target.clone());
+            } else {
+                director.remove_character(target);
+            }
+            writeln!(out, "→ {target} 状态已更新为 {health}").map_err(io_failed)?;
             continue;
         }
 
-        // /set command: manually modify state + optional dialogue injection
-        // Usage: /set <character-id> <status> (optional dialogue text)
-        // Example: /set char_00000101 injured (stabbed at him, he dodged but still got injured)
-        // Use /status first to view character ID
+        // /set: 手动改状态 + 可选括号对话注入。解析收进 slash，副作用原地。
         if said == "/set" {
             writeln!(out, "用法: /set <角色ID> <状态> （可选对话文本）").map_err(io_failed)?;
             writeln!(out, "示例: /set char_00000101 injured （一刀捅向他）").map_err(io_failed)?;
@@ -2449,115 +2425,68 @@ where
             continue;
         }
         if let Some(rest) = said.strip_prefix("/set ") {
-            let text = rest.trim();
-
-            // First check if there is dialogue text in parentheses
-            let (main_part, inject_text) = if let Some(paren_start) = text.find('（') {
-                let (main, paren) = text.split_at(paren_start);
-                let paren = paren.trim();
-                let paren_content = paren.trim_start_matches('（').trim_end_matches('）').trim();
-                (
-                    main.trim(),
-                    if paren_content.is_empty() {
-                        None
-                    } else {
-                        Some(paren_content.to_string())
-                    },
-                )
-            } else if let Some(paren_start) = text.find('(') {
-                let (main, paren) = text.split_at(paren_start);
-                let paren = paren.trim();
-                let paren_content = paren.trim_start_matches('(').trim_end_matches(')').trim();
-                (
-                    main.trim(),
-                    if paren_content.is_empty() {
-                        None
-                    } else {
-                        Some(paren_content.to_string())
-                    },
-                )
-            } else {
-                (text, None)
+            let set_args = match slash::SetArgs::parse(rest) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
+                }
             };
+            let target_id_str = &set_args.target_id;
+            let health = set_args.health;
+            let inject_text = set_args.inject.clone();
 
-            // Parse main_part: <character-id> <status>
-            let parts: Vec<&str> = main_part.splitn(3, ' ').collect();
-            if parts.len() >= 2 {
-                let target_id_str = parts[0];
-                let status_str = parts[1].to_lowercase();
+            // Find character: must use ID
+            if let Ok(target) = CharacterId::try_new(target_id_str) {
+                // Check if character exists
+                let found = characters.iter().any(|(id, _, _, _)| id == &target);
+                if found {
+                    // Modify status
+                    kernel.set_health(&target, health).map_err(|e| {
+                        AppError::Turn(format!("cannot set health for {target}: {e}"))
+                    })?;
 
-                // Parse status
-                let health = match &*status_str {
-                    "正常" | "normal" => HealthStatus::Normal,
-                    "受伤" | "injured" => HealthStatus::Injured,
-                    "昏迷" | "unconscious" => HealthStatus::Unconscious,
-                    "死亡" | "dead" => HealthStatus::Dead,
-                    "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                    _ => {
-                        writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡)")
-                            .map_err(io_failed)?;
-                        continue;
+                    // Persist to DB
+                    if let Err(e) = repo.save_character_state(
+                        &resolved.session,
+                        &target,
+                        None,
+                        Some(health),
+                    ) {
+                        eprintln!("⚠ 无法持久化状态到数据库: {e}");
                     }
-                };
-
-                // Find character: must use ID
-                if let Ok(target) = CharacterId::try_new(target_id_str) {
-                    // Check if character exists
-                    let found = characters.iter().any(|(id, _, _, _)| id == &target);
-                    if found {
-                        // Modify status
-                        kernel.set_health(&target, health).map_err(|e| {
-                            AppError::Turn(format!("cannot set health for {target}: {e}"))
-                        })?;
-
-                        // Persist to DB
-                        if let Err(e) = repo.save_character_state(
+                    if let Ok(pos) = kernel.position(&target) {
+                        if let Err(e) = repo.append_state_history(
                             &resolved.session,
                             &target,
-                            None,
-                            Some(health),
+                            health,
+                            &pos,
+                            "手动 /set",
                         ) {
-                            eprintln!("⚠ 无法持久化状态到数据库: {e}");
+                            eprintln!("⚠ 无法记录状态历史: {e}");
                         }
-                        if let Ok(pos) = kernel.position(&target) {
-                            if let Err(e) = repo.append_state_history(
-                                &resolved.session,
-                                &target,
-                                health,
-                                &pos,
-                                "手动 /set",
-                            ) {
-                                eprintln!("⚠ 无法记录状态历史: {e}");
-                            }
-                        }
+                    }
 
-                        // Sync director rotation
-                        if dio_core::session::position::is_communicative(health) {
-                            director.add_character(target.clone());
-                        } else {
-                            director.remove_character(&target);
-                        }
-
-                        writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
-                            .map_err(io_failed)?;
-
-                        // If there is injected text, send it as user input to the Chat LLM
-                        if let Some(inject) = inject_text {
-                            writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
-                        }
+                    // Sync director rotation
+                    if dio_core::session::position::is_communicative(health) {
+                        director.add_character(target.clone());
                     } else {
-                        writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str)
-                            .map_err(io_failed)?;
+                        director.remove_character(&target);
+                    }
+
+                    writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
+                        .map_err(io_failed)?;
+
+                    // If there is injected text, send it as user input to the Chat LLM
+                    if let Some(inject) = inject_text {
+                        writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
                     }
                 } else {
-                    writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
+                    writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str)
+                        .map_err(io_failed)?;
                 }
             } else {
-                writeln!(out, "⚠ 用法: /set <角色ID> <状态> （可选对话文本）")
-                    .map_err(io_failed)?;
-                writeln!(out, "  示例: /set char_00000101 injured （一刀捅向他）")
-                    .map_err(io_failed)?;
-                writeln!(out, "  提示: 用 /status 查看角色 ID").map_err(io_failed)?;
+                writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
             }
             continue;
         }
@@ -2634,21 +2563,22 @@ where
         //  as a path. Editing one segment of it and leaving the others alone
         //  would produce a path nobody proposed.
         if let Some(rest) = said.strip_prefix("/map edit ") {
+            // 解析 <id> + <界/域/场>[/<详情>] 收进 slash；副作用（登记新提案/驳回旧项）原地。
             let mut parts = rest.splitn(2, ' ');
             let id: i64 = match parts.next().unwrap_or("").trim().parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    writeln!(out, "{}", slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()).map_err(io_failed)?;
                     continue;
                 }
             };
             let path = parts.next().unwrap_or("").trim();
-            let segments: Vec<&str> = path.split('/').map(str::trim).collect();
+            let segments: Vec<String> = path.split('/').map(|seg| seg.trim().to_string()).collect();
             if segments.len() < 3 || segments.len() > 4 || segments.iter().any(|s| s.is_empty()) {
-                writeln!(out, "⚠ 用法: /map edit <id> <界/域/场>[/<详情>]").map_err(io_failed)?;
+                writeln!(out, "{}", slash::CmdError::Usage("/map edit <id> <界/域/场>[/<详情>]").message()).map_err(io_failed)?;
                 continue;
             }
-            let (realm, zone, scene) = (segments[0], segments[1], segments[2]);
+            let (realm, zone, scene) = (segments[0].as_str(), segments[1].as_str(), segments[2].as_str());
             let pending = repo
                 .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
@@ -2694,7 +2624,7 @@ where
             let id: i64 = match rest.trim().parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    writeln!(out, "{}", slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()).map_err(io_failed)?;
                     continue;
                 }
             };
@@ -2802,7 +2732,7 @@ where
             let id: i64 = match rest.trim().parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    writeln!(out, "{}", slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()).map_err(io_failed)?;
                     continue;
                 }
             };
@@ -2863,7 +2793,7 @@ where
             let id: i64 = match rest.trim().parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    writeln!(out, "{}", slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()).map_err(io_failed)?;
                     continue;
                 }
             };
@@ -2898,7 +2828,7 @@ where
             let id: i64 = match rest.trim().parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    writeln!(out, "{}", slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()).map_err(io_failed)?;
                     continue;
                 }
             };
@@ -2955,13 +2885,14 @@ where
         //  them — so the conversation changes without the record lying about
         //  what was typed.
         if said.starts_with("/edit") {
-            let rest = said.strip_prefix("/edit").unwrap_or_default().trim();
-            if rest.is_empty() {
+            let edit_args = slash::EditArgs::parse(said).unwrap();
+            if edit_args.sub == slash::EditSub::Help {
                 writeln!(out, "用法: /edit <改写后的内容>").map_err(io_failed)?;
                 writeln!(out, "改写的是最近一轮：你那句话，加上这一轮角色的回答。")
                     .map_err(io_failed)?;
                 continue;
             }
+            let rest = &edit_args.text;
             let round = match latest_round(&repo, &resolved.session)
                 .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
             {
@@ -3019,7 +2950,8 @@ where
         //  argument form was the confusing one: it looked like a third way to
         //  say something, when it was a way to *change* something.
         if said == "/retry" || said.starts_with("/retry ") {
-            if said.starts_with("/retry ") {
+            let retry_args = slash::RetryArgs::parse(said).unwrap();
+            if retry_args.sub == slash::RetrySub::Misused {
                 writeln!(out, "/retry 是重发，不是改写。").map_err(io_failed)?;
                 writeln!(out, "要改内容请用：/edit <新内容>").map_err(io_failed)?;
                 continue;
@@ -3089,15 +3021,16 @@ where
         // director, and does not advance any counter — the same treatment
         // `/status` gets.
         if said == "/lore" || said.starts_with("/lore ") {
-            let rest = said.strip_prefix("/lore").unwrap_or_default().trim();
-            let mut parts = rest.splitn(2, char::is_whitespace);
-            let wanted = parts.next().unwrap_or_default().trim();
-            let given = parts.next().unwrap_or_default().trim();
+            let lore_args = match slash::LoreArgs::parse(said) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let wanted = lore_args.actor_id.as_str();
+            let given = &lore_args.text;
 
-            if wanted.is_empty() {
-                writeln!(out, "用法: /lore <角色ID> [@文件 | 文本]").map_err(io_failed)?;
-                continue;
-            }
             // `@` in the first position is a mistyped filename, not an actor.
             // Saying so beats reporting "no such character: @story.md".
             let Some((actor, card, _, _)) = characters
@@ -3126,22 +3059,22 @@ where
             // this on the `@` and not on the shape of the path means
             // `/lore id /etc/passwd` injects that string as prose rather than
             // handing the CLI a filename the user did not mean as one.
-            let payload: Option<String> = if given.is_empty() {
-                None
-            } else if let Some(path) = given.strip_prefix('@') {
-                match std::fs::read_to_string(path.trim()) {
-                    Ok(text) if !text.trim().is_empty() => Some(text),
-                    Ok(_) => {
-                        writeln!(out, "文件是空的：{path}").map_err(io_failed)?;
-                        continue;
-                    }
-                    Err(e) => {
-                        writeln!(out, "读不到文件 {path}：{e}").map_err(io_failed)?;
-                        continue;
+            let payload: Option<String> = match &lore_args.payload_kind {
+                slash::PayloadKind::Default => None,
+                slash::PayloadKind::Text => Some(given.to_string()),
+                slash::PayloadKind::File(path) => {
+                    match std::fs::read_to_string(path) {
+                        Ok(text) if !text.trim().is_empty() => Some(text),
+                        Ok(_) => {
+                            writeln!(out, "文件是空的：{path}").map_err(io_failed)?;
+                            continue;
+                        }
+                        Err(e) => {
+                            writeln!(out, "读不到文件 {path}：{e}").map_err(io_failed)?;
+                            continue;
+                        }
                     }
                 }
-            } else {
-                Some(given.to_owned())
             };
 
             //  `Some("")` is refused above rather than stored: an empty
@@ -3172,22 +3105,19 @@ where
         }
 
         if said == "/as" || said.starts_with("/as ") {
-            //  trim BEFORE splitting: `splitn` does not skip leading
-            // whitespace, so `/as char_x line` yields an empty first part and
-            // every call looked malformed. Silent, and it looked like the
-            // feature refusing valid input rather than a parser bug.
-            let rest = said.strip_prefix("/as").unwrap_or_default().trim();
-            let mut parts = rest.splitn(2, char::is_whitespace);
-            let wanted = parts.next().unwrap_or_default().trim();
-            let line = parts.next().unwrap_or_default().trim();
+            let as_args = match slash::AsArgs::parse(said) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let wanted = as_args.actor_id.as_str();
+            let line = &as_args.line;
 
             // Always show usage on a malformed call — including the id that
             // nobody is playing. Naming the characters on stage is what makes
             // the next attempt correct.
-            if wanted.is_empty() || line.is_empty() {
-                writeln!(out, "用法: /as <角色ID> <台词>").map_err(io_failed)?;
-                continue;
-            }
             let Some((actor, card, _, _)) = characters
                 .iter()
                 .find(|(id, _, _, _)| id.as_str() == wanted)
