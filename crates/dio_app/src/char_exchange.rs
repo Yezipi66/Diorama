@@ -860,9 +860,15 @@ fn list_cast_names(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     for e in entries.flatten() {
         let p = e.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
-        let Ok(v): Result<serde_json::Value, _> = serde_json::from_str(&text) else { continue };
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(v): Result<serde_json::Value, _> = serde_json::from_str(&text) else {
+            continue;
+        };
         if let Some(n) = v.get("core").and_then(|c| c.get("name")).and_then(|n| n.as_str()) {
             names.push(n.to_string());
         }
