@@ -61,6 +61,37 @@ fn grow_chain(
     }
 }
 
+/// 导入后，断言回执类型。
+fn assert_note(
+    pkg: &Path,
+    cards_dir: &Path,
+    repo: &SqliteCharacterMemoryRepository,
+    expect: char_exchange::ImportNote,
+) -> char_exchange::ImportSummary {
+    let summary = char_exchange::import_char(
+        cards_dir.to_str().unwrap(),
+        repo,
+        pkg.to_str().unwrap(),
+    )
+    .expect("import");
+    assert_eq!(summary.note, expect, "note mismatch");
+    summary
+}
+
+/// 导入一个 .char 包，返回导入后的 CharacterId。
+fn import_pkg(
+    pkg: &Path,
+    cards_dir: &Path,
+    repo: &SqliteCharacterMemoryRepository,
+) -> char_exchange::ImportSummary {
+    char_exchange::import_char(
+        cards_dir.to_str().unwrap(),
+        repo,
+        pkg.to_str().unwrap(),
+    )
+    .expect("import")
+}
+
 // ---------------------------------------------------------------------------
 // The package refuses what it must refuse
 // ---------------------------------------------------------------------------
@@ -765,4 +796,154 @@ fn write_package(path: &Path, card_json: &str, history: Option<serde_json::Value
             .unwrap();
     }
     zip.finish().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// .char 分享重构：冲突回执 + 包体大小 + 回滚直读
+// ---------------------------------------------------------------------------
+
+use char_exchange::ImportNote;
+
+/// 导入一个没有违规 id、目标库无同名的包 → Clean。
+#[test]
+fn a_clean_import_gets_clean_note() {
+    let src = tempfile::tempdir().unwrap();
+    let src_repo = store(src.path());
+    let (src_cards, src_character) = seed(src.path(), "干净角色");
+    let pkg = src.path().join("clean.char");
+    char_exchange::export_char(
+        src_cards.to_str().unwrap(),
+        &src_repo,
+        &src_character,
+        pkg.to_str().unwrap(),
+    )
+    .expect("export");
+
+    // 目标库：独立目录，放一个**不同名**角色，保证 cast 非空但无同名
+    let dst = tempfile::tempdir().unwrap();
+    let dst_repo = store(dst.path());
+    let (dst_cards, _other) = seed(dst.path(), "别人");
+    let summary = assert_note(&pkg, dst_cards.as_ref(), &dst_repo, ImportNote::Clean);
+    assert_eq!(summary.name, "干净角色");
+}
+
+/// 目标库已有同名角色 → 永不覆盖，mint 新号并存，回执 SameNameCoexists。
+#[test]
+fn a_same_name_import_coexists_and_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = store(dir.path());
+    let (cards, _c1) = seed(dir.path(), "苏晚");
+    // 再造一个同名角色的源包
+    let src = tempfile::tempdir().unwrap();
+    let src_repo = store(src.path());
+    let (src_cards, src_character) = seed(src.path(), "苏晚");
+    let pkg = src.path().join("suwan.char");
+    char_exchange::export_char(
+        src_cards.to_str().unwrap(),
+        &src_repo,
+        &src_character,
+        pkg.to_str().unwrap(),
+    )
+    .expect("export");
+    // 导入到主库（已有"苏晚"）
+    let summary = assert_note(
+        &pkg,
+        cards.as_ref(),
+        &repo,
+        ImportNote::SameNameCoexists,
+    );
+    // 永不覆盖：导入的是一个全新号，不等于库里的"苏晚"
+    assert_ne!(summary.character, _c1);
+    // 两个"苏晚"并存：list_cast_names 现在有两个同名
+    // （导入后 cast 里多了一个 char_00000002.json）
+    let count = std::fs::read_dir(cards)
+        .unwrap()
+        .count();
+    assert!(count >= 2, "expected two cards in the cast, saw {count}");
+}
+
+/// 违规包（手工塞了 package_character_id）→ 忽略 + 本地重新发号，回执 PackageIdIgnored。
+#[test]
+fn an_illegal_package_id_is_ignored_and_reminted() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = store(dir.path());
+    let (cards, _character) = seed(dir.path(), "已有角色");
+
+    // 手工构造一个带 package_character_id、且名字与库里不同的包
+    let pkg = dir.path().join("illegal.char");
+    {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&pkg).unwrap());
+        let card_json = r#"{
+            "character": {
+                "schema_version": "v2",
+                "core": {"name": "违规角色", "species": "人类", "core_identity": "测试"},
+                "cold_start": null,
+                "adaptive_interface": {},
+                "extensions": {},
+                "package_character_id": "char_00000099"
+            },
+            "baseline_version": null
+        }"#;
+        zip.start_file(CARD_ENTRY, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(card_json.as_bytes()).unwrap();
+        // 不装 history.json：read_package 会为"没历史"的卡生成单版链（v0=卡体本身）
+        zip.finish().unwrap();
+    }
+
+    // 名字"违规角色"库里没有 → 只有违规 id 一个异常 → PackageIdIgnored
+    let summary = assert_note(
+        &pkg,
+        cards.as_ref(),
+        &repo,
+        ImportNote::PackageIdIgnored,
+    );
+    // 导入的角色号是从 0 起的新号，绝不是包里塞的 00000099
+    assert_ne!(summary.character, CharacterId::new("char_00000099"));
+}
+
+/// 100 版链条导出 → 包体在 zstd/deflate 后仍可控；接收方回滚直读 v37。
+#[test]
+fn a_hundred_version_chain_stays_small_and_is_rollback_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = store(dir.path());
+    let (cards, character) = seed(dir.path(), "百人角色");
+    grow_chain(&repo, &cards, &character, 100);
+
+    let pkg = dir.path().join("big.char");
+    char_exchange::export_char(
+        cards.to_str().unwrap(),
+        &repo,
+        &character,
+        pkg.to_str().unwrap(),
+    )
+    .expect("export");
+
+    // zip 自带的 deflate 已经把 history.json 压掉；断言包体小于 200KB
+    // （100 版明文卡体约 300KB，压后应远小于）。
+    let size = std::fs::metadata(&pkg).unwrap().len();
+    assert!(
+        size < 200_000,
+        "100-version .char is {size} bytes, expected < 200KB after deflate"
+    );
+
+    // 接收方导入，回滚直读第 37 版：v37 是"版本 37"编辑后的卡体
+    let target = tempfile::tempdir().unwrap();
+    let target_repo = store(target.path());
+    let target_cards = cards_dir(target.path());
+    let summary = import_pkg(&pkg, target_cards.as_ref(), &target_repo);
+    // seed_baseline 记 v0 + grow_chain(100) 记 v1..v100 → 共 101 版
+    assert_eq!(summary.versions, 101, "all versions replayed");
+
+    // 直读"版本 36"那一版（v0=baseline，v_i=第 i 次编辑；版本 36 编辑落在 v36）
+    let v36 = target_repo
+        .load_card_revisions(&summary.character)
+        .expect("revisions load")
+        .into_iter()
+        .find(|r| r.version == 36)
+        .expect("version 36 present");
+    assert_eq!(
+        v36.card.core.core_identity, "版本 35",
+        "v36 should hold the edit that wrote 版本 35 (0-indexed loop value)"
+    );
 }
