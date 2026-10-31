@@ -7,17 +7,19 @@ import { getCharacterCard, readCardImage } from "../api";
 
 /** 立绘缩减到 UI 需要的部分，加上头像用的裁剪框。 */
 export interface PortraitAsset {
-  /** data URL。 */
+  /** data URL（原图，非破坏性裁剪不碰它）。 */
   dataUrl: string;
   /** 原图的自然尺寸，重新导入时用来保住裁剪框。 */
   naturalWidth: number;
   naturalHeight: number;
-  /**
-   * 头像裁剪框，用图片自身盒子的比例表示，不用画框的比例。
-   * 比例才是稳定的：画框会随窗口和皮肤变化，用像素记录的裁剪框
-   * 在面板变宽的那一刻就会滑离人脸。
-   */
+  /** 头像裁剪框（1:1），用图片自身盒子的比例表示。 */
   avatar: AvatarCrop;
+  /**
+   * 立绘裁剪框（任意比例），"截取立绘"时记录，显示立绘背景时按它裁。
+   * 可选：老数据没有它，立绘就整张显示（contain）。
+   * 非破坏性——原 dataUrl 不动，随时能重新裁。
+   */
+  crop?: AvatarCrop;
 }
 
 export interface AvatarCrop {
@@ -87,7 +89,7 @@ export async function loadPortraitFromCards(
  * 面板最宽约 300 CSS px，所以 900（hidpi 下的 3 倍）已经超过肉眼可见的
  * 上限。在这里而不是显示时缩放，是一张照片能被导入的原因。
  */
-const MAX_STORED_EDGE = 900;
+const MAX_STORED_EDGE = 1600;
 const ACCEPTED = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export interface ImportResult {

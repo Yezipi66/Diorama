@@ -350,14 +350,7 @@ export default function App() {
         }
         rightRail={<RightRailIcon pendingCount={0} />}
         center={
-          characterManagerOpen ? (
-            <CharacterManager
-              sessionId={sessionId}
-              selectedId={characterManagerSelected}
-              onSelect={setCharacterManagerSelected}
-              onClose={() => setCharacterManagerOpen(false)}
-            />
-          ) : preview ? (
+          preview ? (
             <SessionView
               session={preview}
               onBack={() => setPreview(null)}
@@ -373,6 +366,22 @@ export default function App() {
           )
         }
       />
+
+      {/* 角色管理：独立全屏页（盖住整个三栏），立绘铺满整屏、透明蒙版统一。
+          左栏「打开角色管理」入口照旧；页内「← 返回」关闭。 */}
+      {characterManagerOpen && (
+        <div
+          className="fixed inset-0 z-50"
+          style={{ background: "var(--cm-bg-canvas, #09090b)" }}
+        >
+          <CharacterManager
+            sessionId={sessionId}
+            selectedId={characterManagerSelected}
+            onSelect={setCharacterManagerSelected}
+            onClose={() => setCharacterManagerOpen(false)}
+          />
+        </div>
+      )}
 
       <AlertDialog
         open={pendingEnter !== null}

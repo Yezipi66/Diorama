@@ -8,7 +8,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download } from "lucide-react";
+import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download, Crop } from "lucide-react";
+import { CropEditor } from "./CropEditor";
 import {
   exportCharacterChar,
   importCharacterChar,
@@ -679,6 +680,30 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     setNotice("本机立绘已清除");
   }, [selectedId]);
 
+  // ── 立绘 / 头像 截取（非破坏性裁剪）──────────────────────────────
+  // 弹 CropEditor，基于原图 dataUrl 记录裁剪框。立绘框存 asset.crop、
+  // 头像框存 asset.avatar，原图 dataUrl 不动 —— 随时能重新裁。
+  const [cropTarget, setCropTarget] = useState<"portrait" | "avatar" | null>(null);
+
+  const commitCrop = useCallback(
+    (target: "portrait" | "avatar", crop: import("../character/portrait").AvatarCrop) => {
+      setCropTarget(null);
+      if (!localPortrait) return;
+      const next: import("../character/portrait").PortraitAsset =
+        target === "portrait"
+          ? { ...localPortrait, crop }
+          : { ...localPortrait, avatar: crop };
+      const problem = savePortrait(selectedId!, next);
+      if (problem) {
+        setError(`立绘存不下（本机存储已满）：${problem}`);
+        return;
+      }
+      setLocalPortrait(next);
+      setNotice(target === "portrait" ? "立绘截取已保存" : "头像截取已保存");
+    },
+    [localPortrait, selectedId],
+  );
+
   /**
    * 手动退役开场设定。
    *
@@ -759,7 +784,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         {/* ── 主体两栏 ── */}
         <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px 1fr" }}>
           {/* 左栏：角色列表 */}
-          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "var(--cm-bg-rail)" }}>
+          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "oklch(0.165 0.012 270 / 0.45)" }}>
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "12px 14px 8px" }}>
               角色
             </div>
@@ -892,7 +917,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
 
             <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
-              {/* 导入 .char：走后端 openFileDialog + import_character_char，
+              {/* 导入角色：走后端 openFileDialog + import_character_char，
                   永不覆盖、同名 mint 新号，回执按 note 区分。 */}
               <button
                 className="w-full rounded-lg transition-colors mb-2 flex items-center justify-center gap-1.5"
@@ -902,7 +927,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 onClick={() => void doImportChar()}
                 title="导入 .char 角色卡（永不覆盖，同名自动新号并存）"
               >
-                <Upload style={{ width: 12, height: 12 }} /> 导入 .char
+                <Upload style={{ width: 12, height: 12 }} /> 导入角色
               </button>
               <button
                 className="w-full rounded-lg transition-colors"
@@ -946,20 +971,63 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
           </aside>
 
-          {/* 右栏：详情 */}
-          <main
-            className="flex flex-col overflow-hidden"
-            style={
-              portraitDataUrl
-                ? {
-                    backgroundImage: `linear-gradient(90deg, oklch(0.14 0.012 270 / 0.82) 0%, oklch(0.165 0.012 270 / 0.58) 45%, oklch(0.165 0.012 270 / 0.2) 100%), url("${portraitDataUrl}")`,
-                    backgroundSize: "cover",
-                    backgroundPosition: "center top",
-                    backgroundRepeat: "no-repeat",
-                  }
-                : { background: "var(--cm-bg-canvas)" }
-            }
+          {/* 右栏：详情。立绘做整页背景 —— contain 完整显示不裁切（两侧留深色底）。
+              有立绘裁剪框（crop）时，用 object-fit 模拟按框裁；没有则整张 contain。 */}
+          <div
+            className="flex flex-col overflow-hidden h-full"
+            style={{ backgroundColor: "var(--cm-bg-canvas)" }}
           >
+            {/* 立绘背景层：独立成一层绝对定位，含 contain + 可选裁剪 */}
+            {portraitDataUrl && (
+              <div
+                aria-hidden
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  overflow: "hidden",
+                  background: "linear-gradient(oklch(0.14 0.012 270 / 0.55), oklch(0.14 0.012 270 / 0.55))",
+                  backgroundSize: "cover",
+                }}
+              >
+                {(() => {
+                  // 有立绘裁剪框：按框裁原图（非破坏性，原图完整保留在 dataUrl）
+                  const c = localPortrait?.crop;
+                  if (c && localPortrait) {
+                    // backgroundPosition/Size 用百分比模拟 object-fit 按框裁切
+                    const px = -(c.x * 100);
+                    const py = -(c.y * 100);
+                    const bw = 100 / c.size; // 框占原图 size → 放大 1/size 倍铺满
+                    return (
+                      <div
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          backgroundImage: `url("${portraitDataUrl}")`,
+                          backgroundSize: `${bw}% auto`,
+                          backgroundPosition: `${px}% ${py}%`,
+                          backgroundRepeat: "no-repeat",
+                        }}
+                      />
+                    );
+                  }
+                  // 无裁剪框：整张 contain（完整显示，两侧留白填深底）
+                  return (
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        backgroundImage: `url("${portraitDataUrl}")`,
+                        backgroundSize: "contain",
+                        backgroundPosition: "center top",
+                        backgroundRepeat: "no-repeat",
+                      }}
+                    />
+                  );
+                })()}
+              </div>
+            )}
+            {/* 内容层压在立绘之上 */}
+            <div className="relative flex flex-col h-full">
 
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
@@ -968,7 +1036,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               </div>
             ) : (
               <>
-                {/* 头部 */}
+                {/* 头部：头像 | 信息区(草稿提示) | 导出角色(右侧，上下居中) */}
                 <div className="flex items-center gap-4 border-b" style={{ padding: "14px 24px", borderColor: "var(--cm-edge-hairline)", background: "transparent" }}>
                   <span
                     className="flex items-center justify-center rounded-full shrink-0"
@@ -983,31 +1051,31 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     <div style={{ fontSize: 11, color: "var(--cm-fg-muted)", marginTop: 2 }} className="truncate">
                       {detailMeta() || "—"}
                     </div>
-                    {isDraft ? (
+                    {isDraft && (
                       <div style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginTop: 2 }}>
                         新角色 ID 为临时随机值 · 保存后才分配真实 ID 并落盘
                       </div>
-                    ) : (
-                      selectedId && (
-                        <button
-                          onClick={() => void doExportChar(selectedId, selectedSummary?.name ?? selectedId)}
-                          className="mt-1.5 flex items-center gap-1.5 rounded-md transition-colors"
-                          style={{
-                            padding: "3px 9px",
-                            fontSize: 11,
-                            border: "1px solid var(--cm-edge-border)",
-                            background: "transparent",
-                            color: "var(--cm-fg-muted)",
-                          }}
-                          onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg)"; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
-                          title="导出为 .char（含全版本链 + 立绘，可分享给别人）"
-                        >
-                          <Download style={{ width: 11, height: 11 }} /> 导出 .char
-                        </button>
-                      )
                     )}
                   </div>
+                  {/* 导出角色：仅非草稿、已选中时显示；右侧贴边、上下居中 */}
+                  {selectedId && !isDraft && (
+                    <button
+                      onClick={() => void doExportChar(selectedId, selectedSummary?.name ?? selectedId)}
+                      className="flex items-center gap-1.5 rounded-md transition-colors"
+                      style={{
+                        padding: "5px 12px",
+                        fontSize: 12,
+                        border: "1px solid var(--cm-edge-border)",
+                        background: "transparent",
+                        color: "var(--cm-fg-muted)",
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg)"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
+                      title="导出为 .char（含全版本链 + 立绘，可分享给别人）"
+                    >
+                      <Download style={{ width: 12, height: 12 }} /> 导出角色
+                    </button>
+                  )}
                 </div>
 
                 {/* Tab */}
@@ -1065,6 +1133,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       portraitFileRef={portraitFileRef}
                       onPickPortrait={(f) => void pickPortrait(f)}
                       onRemovePortrait={removePortrait}
+                      onCropPortrait={() => setCropTarget("portrait")}
+                      onCropAvatar={() => setCropTarget("avatar")}
                       themeColor={themeColor}
                       onChooseTheme={chooseTheme}
                     />
@@ -1072,8 +1142,24 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 </div>
               </>
             )}
-          </main>
+            </div>
+          </div>
         </div>
+      {/* 立绘 / 头像 截取器（非破坏性裁剪，原图保留） */}
+      {cropTarget && localPortrait && (
+        <CropEditor
+          src={localPortrait.dataUrl}
+          initial={
+            cropTarget === "avatar"
+              ? localPortrait.avatar
+              : (localPortrait.crop ?? { x: 0, y: 0, size: 1 })
+          }
+          square={cropTarget === "avatar"}
+          onConfirm={(crop) => commitCrop(cropTarget, crop)}
+          onCancel={() => setCropTarget(null)}
+        />
+      )}
+
       {/* 未保存改动确认对话框 —— 复用 .cm-btn 系列样式（自带 hover） */}
       {showConfirmDialog && (
         <div
@@ -1402,6 +1488,8 @@ function CardTab({
   portraitFileRef,
   onPickPortrait,
   onRemovePortrait,
+  onCropPortrait,
+  onCropAvatar,
   themeColor,
   onChooseTheme,
 }: {
@@ -1421,6 +1509,8 @@ function CardTab({
   portraitFileRef: React.RefObject<HTMLInputElement | null>;
   onPickPortrait: (file: File) => void;
   onRemovePortrait: () => void;
+  onCropPortrait: () => void;
+  onCropAvatar: () => void;
   themeColor: string | null;
   onChooseTheme: (hex: string | null) => void;
 }) {
@@ -1543,6 +1633,10 @@ function CardTab({
                 ? "已有立绘（本机存储）"
                 : "已有立绘（卡片目录）"
               : "无立绘 — 上传 png / jpg / webp"}
+            {/* 推荐规格提示：整页背景用，竖版 3:4 裁切最少 */}
+            <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginLeft: 8 }}>
+              推荐 3:4 竖版 · 短边 ≥1200px · ≤5MB
+            </span>
           </span>
           <input
             ref={portraitFileRef}
@@ -1564,14 +1658,33 @@ function CardTab({
             {hasPortrait ? "更换" : "上传"}
           </button>
           {hasPortrait && (
-            <button
-              onClick={onRemovePortrait}
-              className="cm-btn-danger"
-              style={{ padding: "4px 8px", fontSize: 11 }}
-              title="清除本机立绘"
-            >
-              <Trash2 className="size-3" />
-            </button>
+            <>
+              {/* 截取立绘 / 截取头像：非破坏性裁剪，原图保留 */}
+              <button
+                onClick={onCropPortrait}
+                className="cm-btn"
+                style={{ padding: "4px 10px", fontSize: 11 }}
+                title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
+              >
+                <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取立绘
+              </button>
+              <button
+                onClick={onCropAvatar}
+                className="cm-btn"
+                style={{ padding: "4px 10px", fontSize: 11 }}
+                title="裁头像（1:1），用于列表小圆头像"
+              >
+                <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取头像
+              </button>
+              <button
+                onClick={onRemovePortrait}
+                className="cm-btn-danger-solid"
+                style={{ padding: "4px 8px", fontSize: 11 }}
+                title="清除本机立绘"
+              >
+                <Trash2 className="size-3" style={{ color: "#fff" }} />
+              </button>
+            </>
           )}
         </div>
       </div>
