@@ -710,3 +710,4 @@ mod tests {
         assert!(help_text().contains("llm-http"), "{}", help_text());
     }
 }
+pub mod slash;
