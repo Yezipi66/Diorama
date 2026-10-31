@@ -8,7 +8,13 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Edit2, ImagePlus, Palette, Save, Trash2, User } from "lucide-react";
+import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download } from "lucide-react";
+import {
+  exportCharacterChar,
+  importCharacterChar,
+  openFileDialog,
+  saveFileDialog,
+} from "../api";
 import { invoke } from "@tauri-apps/api/core";
 import {
   getCharacterCard,
@@ -285,6 +291,48 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   }, [hasUnsavedChanges, onClose]);
   const [saving, setSaving] = useState(false);
 
+  // 刷新角色列表（导入 .char 后重新拉一遍 cast）。
+  const refreshCast = useCallback(() => {
+    void getStartupInfo()
+      .then((info) => {
+        setCardsDir(info.cards_dir);
+        setCharacters(info.characters);
+        setUserCards(info.user_cards);
+      })
+      .catch((e) => setError(`刷新角色列表失败：${e}`));
+  }, []);
+
+  // ── 导出 / 导入 .char ────────────────────────────────────────────
+  // 导入：选文件 → 后端 mint 新号永不覆盖 → 回执（note）弹提示。
+  const doImportChar = useCallback(async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const path = await openFileDialog();
+      if (!path) return;
+      const result = await importCharacterChar(path);
+      refreshCast();
+      setNotice(`导入成功：${result.message}`);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [refreshCast]);
+
+  // 导出：选保存路径 → 后端打包（剥 id + 全链 + 立绘）→ 回执。
+  const doExportChar = useCallback(async (characterId: string, name: string) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const out = await saveFileDialog();
+      if (!out) return;
+      const full = out.endsWith(".char") ? out : `${out}.char`;
+      await exportCharacterChar(full, characterId);
+      setNotice(`已导出 ${name}.char → ${full}`);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
   // 立绘 / 主题色
   const [localPortrait, setLocalPortrait] = useState<PortraitAsset | null>(null);
   const [themeColor, setThemeColor] = useState<string | null>(null);
@@ -339,7 +387,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     return () => { cancelled = true; };
   }, [reloadRoster]);
 
-  //  换人：把上一人的卡片/立绘/编辑状态清掉，加载效果会接着把新的拉进来。
+  // 换人：把上一人的卡片/立绘/编辑状态清掉，加载效果会接着把新的拉进来。
   //  （选择本身在外部 —— 见 props 注释。）
   useEffect(() => {
     setIsDraft(false);
@@ -844,6 +892,18 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
 
             <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
+              {/* 导入 .char：走后端 openFileDialog + import_character_char，
+                  永不覆盖、同名 mint 新号，回执按 note 区分。 */}
+              <button
+                className="w-full rounded-lg transition-colors mb-2 flex items-center justify-center gap-1.5"
+                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+                onClick={() => void doImportChar()}
+                title="导入 .char 角色卡（永不覆盖，同名自动新号并存）"
+              >
+                <Upload style={{ width: 12, height: 12 }} /> 导入 .char
+              </button>
               <button
                 className="w-full rounded-lg transition-colors"
                 style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
@@ -923,10 +983,29 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     <div style={{ fontSize: 11, color: "var(--cm-fg-muted)", marginTop: 2 }} className="truncate">
                       {detailMeta() || "—"}
                     </div>
-                    {isDraft && (
+                    {isDraft ? (
                       <div style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginTop: 2 }}>
                         新角色 ID 为临时随机值 · 保存后才分配真实 ID 并落盘
                       </div>
+                    ) : (
+                      selectedId && (
+                        <button
+                          onClick={() => void doExportChar(selectedId, selectedSummary?.name ?? selectedId)}
+                          className="mt-1.5 flex items-center gap-1.5 rounded-md transition-colors"
+                          style={{
+                            padding: "3px 9px",
+                            fontSize: 11,
+                            border: "1px solid var(--cm-edge-border)",
+                            background: "transparent",
+                            color: "var(--cm-fg-muted)",
+                          }}
+                          onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg)"; }}
+                          onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
+                          title="导出为 .char（含全版本链 + 立绘，可分享给别人）"
+                        >
+                          <Download style={{ width: 11, height: 11 }} /> 导出 .char
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
