@@ -855,6 +855,21 @@ export async function importCharacterChar(path: string): Promise<{
   return invoke("import_character_char", { path });
 }
 
+// ─── slash 命令元数据 ───
+
+export interface SlashCommandMeta {
+  /** 完整命令字面，如 `/move`。 */
+  command: string;
+  /** 一句话说明。 */
+  summary: string;
+  /** 用法模板，含参数占位。 */
+  usage: string;
+}
+
+export async function listSlashCommands(): Promise<SlashCommandMeta[]> {
+  return invoke("list_slash_commands", {});
+}
+
 // ─── 类型补充 ───
 
 export interface ActionItem {

@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
-import { ArrowRight, LoaderCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, LoaderCircle, TerminalSquare } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
+import { listSlashCommands, type SlashCommandMeta } from "../api";
 
 /**
  * 输入区：输入框 + 发送按钮。
@@ -54,6 +55,69 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // ── slash 命令补全菜单 ────────────────────────────────────────────
+  // 读后端单一事实源（dio_app::slash::all()），加新命令前端自动跟上。
+  const [commands, setCommands] = useState<SlashCommandMeta[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    listSlashCommands()
+      .then((rows) => {
+        if (!cancelled) setCommands(rows ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 菜单点开时，点外 / Esc 关闭。
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  // 输入行以 `/` 开头时，按前缀过滤匹配的命令（命令字面本身 + 说明）。
+  const slashMatches = useMemo(() => {
+    const first = text.split(/\s+/)[0] ?? "";
+    if (!first.startsWith("/")) return [];
+    const prefix = first.toLowerCase();
+    return commands.filter(
+      (c) => c.command.toLowerCase().startsWith(prefix) || c.summary.includes(first.slice(1)),
+    );
+  }, [text, commands]);
+
+  const openMenu = useCallback(() => {
+    setMenuOpen(true);
+  }, []);
+
+  const applyCommand = useCallback(
+    (cmd: SlashCommandMeta) => {
+      // 把输入行的命令词补成完整命令 + 一个空格（模板占位留在提示里）。
+      const rest = text.slice(text.indexOf(" ") + 1) || "";
+      const base = cmd.command.endsWith(" ") ? cmd.command : `${cmd.command} `;
+      setText(base + rest.trimStart());
+      setMenuOpen(false);
+      textareaRef.current?.focus();
+    },
+    [text],
+  );
+
   const hasText = text.trim().length > 0;
   // 输入框只在「发送中」那一刻锁住，等 ack 回来就解锁 —— 模型回答期间**不
   // 锁**：所有者要的就是「一旦有输入就立马变回 →」，锁住就没有「有输入」
@@ -81,12 +145,57 @@ export function Composer({
   return (
     <div className="border-t px-6 py-3.5">
       <div className="max-w-[680px] mx-auto">
+        {/* slash 命令补全菜单：输入 / 触发，Tab 补全首条，Esc 关闭 */}
+        {menuOpen && slashMatches.length > 0 && (
+          <div
+            ref={menuRef}
+            className="relative mb-1.5 overflow-hidden rounded-lg border bg-background"
+            style={{ boxShadow: "0 6px 20px rgb(0 0 0 / 0.35)" }}
+          >
+            <div
+              className="flex items-center gap-1.5 border-b px-3 py-1.5 text-[11px] text-muted-foreground"
+            >
+              <TerminalSquare className="h-3.5 w-3.5" />
+              聊天命令 · 输入 <code className="font-mono">/</code> 触发
+            </div>
+            <ul className="max-h-56 overflow-y-auto py-1">
+              {slashMatches.map((c) => (
+                <li key={c.command}>
+                  <button
+                    onClick={() => applyCommand(c)}
+                    className="flex w-full flex-col gap-0.5 px-3 py-1.5 text-left transition-colors hover:bg-accent"
+                  >
+                    <span className="flex items-center gap-2 text-[13px] font-medium">
+                      <code className="font-mono text-primary-foreground">{c.command}</code>
+                      <span className="text-xs text-muted-foreground">{c.summary}</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-muted-foreground/70">
+                      {c.usage}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="flex items-end gap-2.5 rounded-lg border bg-muted/30 p-2 pl-3">
           <Textarea
             ref={textareaRef}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setText(v);
+              // 输入以 / 开头时自动弹命令菜单；删到不带 / 就收起。
+              if (v.split(/\s+/)[0]?.startsWith("/")) openMenu();
+              else setMenuOpen(false);
+            }}
             onKeyDown={(e) => {
+              if (menuOpen && e.key === "Tab") {
+                // Tab 补全首条匹配
+                e.preventDefault();
+                if (slashMatches.length > 0) applyCommand(slashMatches[0]);
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void submit();

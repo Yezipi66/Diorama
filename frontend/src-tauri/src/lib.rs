@@ -4618,6 +4618,18 @@ pub struct CharExchangeResult {
     pub name: String,
 }
 
+/// ⭐ 聊天 slash 命令的元数据清单 —— 前端补全菜单 / help 读这里。
+///
+/// 单一事实源在 `dio_app::slash::all()`：加新命令只动那张表，前端自动跟上。
+/// 返回 `(完整命令, 说明, 用法模板)` 三元组。
+#[tauri::command]
+fn list_slash_commands() -> Vec<dio_app::slash::SlashCommandDto> {
+    dio_app::slash::all()
+        .iter()
+        .map(|m| m.to_dto())
+        .collect()
+}
+
 /// ⭐ Write one character out as a single `.char` file.
 ///
 /// The package carries the card and its whole version chain, and no id: ids are
@@ -6956,6 +6968,7 @@ pub fn run() {
             edit_card_field,
             export_character_char,
             import_character_char,
+            list_slash_commands,
             save_file_dialog,
             open_file_dialog,
             get_recent_outcomes,
