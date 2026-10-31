@@ -112,7 +112,7 @@ export function Composer({
               />
             ) : (
               <ArrowRight
-                className={`h-4 w-4 ${busyTint ? "text-muted-foreground" : "text-primary"}`}
+                className={`h-4 w-4 ${busyTint ? "text-muted-foreground" : "text-primary-foreground"}`}
                 data-testid="send-arrow"
               />
             )}

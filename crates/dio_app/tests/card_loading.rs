@@ -388,6 +388,23 @@ fn a_written_card_reads_back_as_itself() {
 }
 
 #[test]
+fn a_card_file_carries_no_identity_of_its_own() {
+    let dir = dir_with(&[]);
+    let made = create_card(dir.path(), "苏晚", "human", "Someone.").expect("create");
+    let text = std::fs::read_to_string(&made.path).expect("the card is readable");
+    assert!(
+        !text.contains("\"character_id\""),
+        "the authoring file must not carry its id — the file name is the id:\n{text}"
+    );
+    // ...and the loader puts the identity back from the file name.
+    let read_back = load_card(&made.path).expect("load");
+    assert_eq!(
+        read_back.character_id, made.card.character_id,
+        "loading must re-attach the id the file name carries"
+    );
+}
+
+#[test]
 fn a_new_card_is_filed_under_its_id() {
     let dir = dir_with(&[]);
     let made = create_card(dir.path(), "苏晚", "human", "Someone.").expect("create");

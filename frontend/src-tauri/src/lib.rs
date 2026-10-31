@@ -4550,22 +4550,34 @@ fn edit_card_field(
     field: String,
     value: String,
 ) -> Result<CardEditResult, String> {
-    let repo = store_for(&state)?;
+    // ⭐ 角色卡是全局作者资产，不依赖某个会话在不在跑。版本链按角色寻址，
+    // `apply_manual_edit` 本身不需要 session。有会话时多走一步 `commit_card_change`
+    // 做 per-session re-base（让漂移计数器等同步到新版本）；没会话就直接落版，
+    // 因为没有运行态要 re-base —— 之前无脑 `session_for(...)?` 导致没开局时改卡直接报错。
+    // 用 read_store_for（有默认库回退）而不是 store_for（无配置即报错）。
+    let (repo, _cards_dir) = read_store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id);
     let recorded_at =
         dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    let session = dio_core::session::SessionId::new(session_for(&state)?);
-    // ⭐ Through `commit_card_change`: the edited field's new value becomes both
-    // the state's value and the baseline its divergence streak is counted
-    // against, so a hand edit and an evaluation leave the same shape behind.
-    let edit = dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
-        // The `ManualEdit` carries the revision it produced, so the pair is the
-        // same value twice rather than a value and a separate lookup.
-        let edit =
-            dio_app::card_apply::apply_manual_edit(&repo, &character, &field, &value, recorded_at)?;
-        Ok((edit.clone(), edit.revision.clone()))
-    })
-    .map_err(|e| format!("编辑被拒绝: {}", e))?;
+    let edit = match session_for(&state) {
+        Ok(sid) => {
+            let session = dio_core::session::SessionId::new(sid);
+            dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
+                let edit = dio_app::card_apply::apply_manual_edit(
+                    &repo, &character, &field, &value, recorded_at,
+                )?;
+                Ok((edit.clone(), edit.revision.clone()))
+            })
+            .map_err(|e| format!("编辑被拒绝: {}", e))?
+        }
+        Err(_) => {
+            // 没有会话：只落版本链，不做 per-session re-base。
+            dio_app::card_apply::apply_manual_edit(
+                &repo, &character, &field, &value, recorded_at,
+            )
+            .map_err(|e| format!("编辑被拒绝: {}", e))?
+        }
+    };
     Ok(CardEditResult {
         version: edit.revision.version,
         content_hash: edit.revision.content_hash.clone(),

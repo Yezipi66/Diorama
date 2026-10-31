@@ -867,9 +867,9 @@ pub fn import_char(
     let card = baseline_card.into_card(id.clone());
 
     let path = dir.join(format!("{id}.{CARD_EXTENSION}"));
-    let json = serde_json::to_string_pretty(&card).map_err(|e| CharError::Unwritable {
+    let json = cards::card_json_for_disk(&card).map_err(|cause| CharError::Unwritable {
         path: path.display().to_string(),
-        cause: e.to_string(),
+        cause,
     })?;
     std::fs::write(&path, format!("{json}\n")).map_err(|e| CharError::Unwritable {
         path: path.display().to_string(),

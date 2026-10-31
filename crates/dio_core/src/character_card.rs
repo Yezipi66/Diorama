@@ -66,6 +66,7 @@ pub struct CharacterCard {
     /// instead of being admitted and discovered later. A card is the main road
     /// by which an id reaches this system from outside, and the previous
     /// `String` let every one of them in unchecked.
+    #[serde(default)]
     pub character_id: CharacterId,
     /// Immutable core identity (§3.1).
     pub core: CharacterCore,
