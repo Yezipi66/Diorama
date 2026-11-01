@@ -367,8 +367,8 @@ export default function App() {
         }
       />
 
-      {/* 角色管理：2:3 竖版卡片（立绘 2:3 铺满，文字区叠在其上），
-          居中，后面 50% 黑遮罩。立绘只在这一张卡里展示，超出无意义。 */}
+      {/* 角色管理：横向面板卡（左 220px 列表 + 右 1fr 详情，详情区立绘做背景）。
+          居中，后面 50% 黑遮罩。立绘只在详情区展示，不影响左侧列表。 */}
       {characterManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
@@ -377,10 +377,10 @@ export default function App() {
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              // 2:3 竖版立绘舒服的上限宽；高度按 2:3 推。内容多时撑开、封顶 90vh。
-              width: "min(440px, 90vw)",
-              height: "min(660px, 90vh)",
-              maxHeight: "90vh",
+              // 横向管理面板：左列表 220 + 右详情（立绘背景，迎合 2:3 竖版）。
+              // 宽 980 / 高 640，左右留白不铺满视口，字不挤。
+              width: "min(980px, 92vw)",
+              height: "min(640px, 86vh)",
               background: "var(--cm-bg-canvas, #09090b)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
