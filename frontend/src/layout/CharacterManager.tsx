@@ -7,7 +7,7 @@
  * 字段卡片带半透明底（立绘在后面看得见）。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download, Crop } from "lucide-react";
 import { CropEditor } from "./CropEditor";
 import {
@@ -1762,7 +1762,7 @@ function CardTab({
                     {sub}
                   </span>
                   {editing ? (
-                    <textarea
+                    <AutoTextarea
                       key={`${characterId}:${path}`}
                       defaultValue={current}
                       onChange={(e) => {
@@ -1776,7 +1776,7 @@ function CardTab({
                       }}
                       rows={1}
                       placeholder={hint}
-                      className={`cm-input flex-1 resize-none${(fieldValues[path] ?? "") !== readFieldValue(card, f) ? " is-changed" : ""}`}
+                      className={`cm-input flex-1${(fieldValues[path] ?? "") !== readFieldValue(card, f) ? " is-changed" : ""}`}
                       style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
                     />
                   ) : (
@@ -1837,6 +1837,38 @@ function CardTab({
 }
 
 // ── 通用小组件 ──────────────────────────────────────────────────────────
+/**
+ * 编辑态文本框：随内容行数自动撑高（不再固定 1 行被截断）。
+ * 用法同 <textarea>，支持受控（value+onChange）与非受控（defaultValue）。
+ * 保留纵向拖拽（resize-y），内容多时可手动再拉高。
+ */
+function autoGrow(el: HTMLTextAreaElement | null, minRows = 1, maxRows = 12) {
+  if (!el) return;
+  el.style.height = "auto";
+  // 单行高度 = 行高 + 上下 padding + 边框；用 el.scrollHeight 量实际
+  const lineH = parseFloat(getComputedStyle(el).lineHeight) || 18;
+  const pad = parseFloat(getComputedStyle(el).paddingTop) + parseFloat(getComputedStyle(el).paddingBottom);
+  const border = parseFloat(getComputedStyle(el).borderTopWidth) + parseFloat(getComputedStyle(el).borderBottomWidth);
+  const minH = lineH * minRows + pad + border;
+  const maxH = lineH * maxRows + pad + border;
+  const next = Math.min(maxH, Math.max(minH, el.scrollHeight));
+  el.style.height = `${next}px`;
+}
+function AutoTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    autoGrow(ref.current);
+  });
+  return (
+    <textarea
+      ref={ref}
+      rows={props.rows ?? 1}
+      {...props}
+      style={{ resize: "vertical", overflow: "hidden", ...props.style }}
+    />
+  );
+}
+
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
     <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", marginBottom: 8 }}>
@@ -2055,11 +2087,11 @@ function InteriorSection({
         {rows.map(([label, value, set]) => (
           <div key={label} className="cm-row" style={{ alignItems: "flex-start" }}>
             <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72, paddingTop: 5 }}>{label}</span>
-            <textarea
+            <AutoTextarea
               value={value}
               onChange={(e) => set(e.target.value)}
               rows={1}
-              className="cm-input flex-1 resize-none"
+              className="cm-input flex-1"
               style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
             />
           </div>
