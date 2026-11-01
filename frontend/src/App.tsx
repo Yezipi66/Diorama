@@ -377,10 +377,10 @@ export default function App() {
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              // 详情区（立绘背景）约 1:1；左列表 220 另算。
-              // 面板总宽 = 220 + 详情宽。详情 560×560（1:1），面板 780×560。
-              width: "min(780px, 92vw)",
-              height: "min(560px, 88vh)",
+              // 详情区（立绘背景）1:1，左列表 220 另算。
+              // 详情 680×680，面板总宽 900 × 高 680。
+              width: "min(900px, 94vw)",
+              height: "min(680px, 88vh)",
               background: "var(--cm-bg-canvas, #09090b)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
