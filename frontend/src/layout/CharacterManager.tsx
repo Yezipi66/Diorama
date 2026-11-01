@@ -1540,7 +1540,7 @@ function CardTab({
         : null;
 
     return (
-      <div key={f.path} className="cm-row">
+      <div key={f.path} className="cm-row" style={isList ? { alignItems: "center" } : undefined}>
         <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{f.label}</span>
         {editing ? (
           // 性别与「启用」都是闭集：用分段按钮，和主题一致（原生 select 的
