@@ -759,9 +759,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   return (
     <>
       <style>{CSS_VARS}</style>
-      <div className="cm-root flex h-full flex-col overflow-hidden" style={{ background: "var(--cm-bg-canvas)", color: "var(--cm-fg)" }}>
+      <div
+        className="cm-root flex h-full flex-col overflow-hidden"
+        style={{ background: "var(--cm-bg-canvas)", color: "var(--cm-fg)" }}
+      >
         {/* ── 顶栏 ── */}
-        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "transparent" }}>
+        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "var(--cm-bg-rail)" }}>
           <button
             onClick={() => requestClose()}
             className="rounded-md transition-colors"
@@ -784,7 +787,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         {/* ── 主体两栏 ── */}
         <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px 1fr" }}>
           {/* 左栏：角色列表 */}
-          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "oklch(0.165 0.012 270 / 0.45)" }}>
+          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "var(--cm-bg-rail)" }}>
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "12px 14px 8px" }}>
               角色
             </div>

@@ -367,19 +367,32 @@ export default function App() {
         }
       />
 
-      {/* 角色管理：独立全屏页（盖住整个三栏），立绘铺满整屏、透明蒙版统一。
-          左栏「打开角色管理」入口照旧；页内「← 返回」关闭。 */}
+      {/* 角色管理：2:3 竖版卡片（立绘 2:3 铺满，文字区叠在其上），
+          居中，后面 50% 黑遮罩。立绘只在这一张卡里展示，超出无意义。 */}
       {characterManagerOpen && (
         <div
-          className="fixed inset-0 z-50"
-          style={{ background: "var(--cm-bg-canvas, #09090b)" }}
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: "oklch(0 0% 0% / 0.5)" }}
         >
-          <CharacterManager
-            sessionId={sessionId}
-            selectedId={characterManagerSelected}
-            onSelect={setCharacterManagerSelected}
-            onClose={() => setCharacterManagerOpen(false)}
-          />
+          <div
+            className="overflow-hidden rounded-xl relative"
+            style={{
+              // 2:3 竖版立绘舒服的上限宽；高度按 2:3 推。内容多时撑开、封顶 90vh。
+              width: "min(440px, 90vw)",
+              height: "min(660px, 90vh)",
+              maxHeight: "90vh",
+              background: "var(--cm-bg-canvas, #09090b)",
+              border: "1px solid rgba(255,255,255,0.08)",
+              boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
+            }}
+          >
+            <CharacterManager
+              sessionId={sessionId}
+              selectedId={characterManagerSelected}
+              onSelect={setCharacterManagerSelected}
+              onClose={() => setCharacterManagerOpen(false)}
+            />
+          </div>
         </div>
       )}
 
