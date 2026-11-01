@@ -377,10 +377,10 @@ export default function App() {
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              // 竖长管理面板：左列表 220 + 右详情（立绘背景）。
-              // 详情区竖长（约 3:4 竖版），竖版立绘 cover/contain 都不糊。
-              width: "min(720px, 92vw)",
-              height: "min(960px, 90vh)",
+              // 详情区（立绘背景）约 1:1；左列表 220 另算。
+              // 面板总宽 = 220 + 详情宽。详情 560×560（1:1），面板 780×560。
+              width: "min(780px, 92vw)",
+              height: "min(560px, 88vh)",
               background: "var(--cm-bg-canvas, #09090b)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
