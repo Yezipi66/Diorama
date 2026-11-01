@@ -2085,8 +2085,8 @@ function InteriorSection({
       <SectionTitle>内在当前值</SectionTitle>
       <FieldGroup>
         {rows.map(([label, value, set]) => (
-          <div key={label} className="cm-row" style={{ alignItems: "flex-start" }}>
-            <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72, paddingTop: 5 }}>{label}</span>
+          <div key={label} className="cm-row" style={{ alignItems: "center" }}>
+            <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{label}</span>
             <AutoTextarea
               value={value}
               onChange={(e) => set(e.target.value)}
