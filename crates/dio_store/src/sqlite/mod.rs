@@ -311,6 +311,33 @@ impl SqliteCharacterMemoryRepository {
     pub(crate) fn conn(&self) -> dio_core::memory::MemoryResult<PooledConn> {
         self.pool.get().map_err(be)
     }
+
+    /// 确保 `card_revisions` 表存在（老库没跑 v12 migrate 时兜底建表）。
+    ///
+    /// v12 机制上线前就存在的角色，其库连 `card_revisions` 表都没有——
+    /// `ensure_baseline` 往不存在的表写会直接 Store 错。建表 DDL 与
+    /// [`crate::sqlite::schema`] 的 `SCHEMA_V12` 一致，幂等（IF NOT EXISTS）。
+    pub fn ensure_card_revisions_table(&self) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS card_revisions (
+                character  TEXT NOT NULL,
+                version    INTEGER NOT NULL,
+                parent     INTEGER,
+                content_hash TEXT NOT NULL,
+                card_json  TEXT NOT NULL,
+                diff_json  TEXT NOT NULL,
+                reason     TEXT NOT NULL,
+                source_turns_json TEXT NOT NULL,
+                recorded_at INTEGER NOT NULL,
+                PRIMARY KEY (character, version)
+            );
+            CREATE INDEX IF NOT EXISTS idx_card_revisions_character
+                ON card_revisions(character, version);",
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
 }
 
 // State persistence (Slice 2D): character_states table CRUD.

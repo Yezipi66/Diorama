@@ -980,23 +980,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             className="flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--cm-bg-canvas)" }}
           >
-            {/* 立绘背景层：独立成一层绝对定位，含 contain + 可选裁剪 */}
+            {/* 立绘背景层：立绘 + 50% 黑色遮罩（压掉纯白刺眼），叠在内容之下 */}
             {portraitDataUrl && (
-              <div
-                aria-hidden
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  overflow: "hidden",
-                  background: "linear-gradient(oklch(0.14 0.012 270 / 0.55), oklch(0.14 0.012 270 / 0.55))",
-                  backgroundSize: "cover",
-                }}
-              >
+              <div aria-hidden style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
                 {(() => {
                   // 有立绘裁剪框：按框裁原图（非破坏性，原图完整保留在 dataUrl）
                   const c = localPortrait?.crop;
                   if (c && localPortrait) {
-                    // backgroundPosition/Size 用百分比模拟 object-fit 按框裁切
                     const px = -(c.x * 100);
                     const py = -(c.y * 100);
                     const bw = 100 / c.size; // 框占原图 size → 放大 1/size 倍铺满
@@ -1027,6 +1017,14 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     />
                   );
                 })()}
+                {/* 50% 黑色遮罩：压在立绘之上、内容之下，压掉纯白底刺眼 */}
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    background: "oklch(0 0 0 / 0.5)",
+                  }}
+                />
               </div>
             )}
             {/* 内容层压在立绘之上 */}

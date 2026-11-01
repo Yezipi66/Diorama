@@ -4559,9 +4559,10 @@ fn edit_card_field(
     let character = dio_core::session::CharacterId::new(character_id.clone());
     let recorded_at =
         dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    // 老角色兼容：v12 机制上线前就存在的角色没有 card_revisions 历史，
-    // head_of 会拒绝。编辑前用当前卡体补一个 baseline（v0），之后正常落版。
-    // ensure_baseline 幂等——已有 v0 直接返回 None，不重复建。
+    // 老角色兼容：v12 机制上线前就存在的角色没有 card_revisions 历史（甚至表都没有），
+    // head_of 会拒绝。编辑前：① 兜底建表 ② 无历史则用当前卡体补 baseline（v0），
+    // 之后正常落版。ensure_baseline 幂等——已有 v0 直接返回 None，不重复建。
+    let _ = repo.ensure_card_revisions_table();
     if dio_app::card_apply::head_revision(&repo, &character).is_err() {
         let cards_dir_str = cards_dir_for(&state).unwrap_or_default();
         let cards_dir = std::path::Path::new(&cards_dir_str);
