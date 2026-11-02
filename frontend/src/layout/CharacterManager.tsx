@@ -1639,10 +1639,10 @@ function CardTab({
       <div>
         <SectionTitle>立绘</SectionTitle>
         <div className="cm-panel" style={{ padding: "10px 14px" }}>
-          {/* 单行：状态 + 操作（上传/更换 + 截取 + 删除） */}
-          <div className="flex items-center gap-3">
+          {/* 单行：状态 + 操作（上传/更换 + 截取 + 删除）；横向不够就 wrap，不截断 */}
+          <div className="flex items-center gap-3" style={{ flexWrap: "wrap" }}>
             <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
-            <span className="flex-1 min-w-0" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
+            <span className="flex-1 min-w-[160px]" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
               {hasPortrait
                 ? isLocalPortrait
                   ? "已有立绘（本机存储）"
@@ -1673,19 +1673,20 @@ function CardTab({
                 <button
                   onClick={onCropPortrait}
                   className="cm-btn shrink-0"
-                  style={{ padding: "4px 8px", fontSize: 11 }}
-                  title="非破坏性裁剪立绘显示区域（可在弹窗内勾白底转透明），原图保留可随时重裁"
+                  style={{ padding: "4px 10px", fontSize: 11 }}
+                  title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
                 >
-                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px" }} />
+                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px", marginRight: 4 }} />
+                  截取立绘
                 </button>
                 <button
                   onClick={onCropAvatar}
                   className="cm-btn shrink-0"
-                  style={{ padding: "4px 8px", fontSize: 11 }}
-                  title="裁头像（1:1，可在弹窗内勾白底转透明），用于列表小圆头像"
+                  style={{ padding: "4px 10px", fontSize: 11 }}
+                  title="裁头像，用于列表小圆头像"
                 >
-                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px" }} />
-                  <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginLeft: 2 }}>1:1</span>
+                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px", marginRight: 4 }} />
+                  截取头像
                 </button>
                 <button
                   onClick={onRemovePortrait}
