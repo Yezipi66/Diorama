@@ -43,7 +43,6 @@ import {
   loadPortraitFromCards,
   savePortrait,
   clearPortrait,
-  stripWhiteFromDataUrl,
   type PortraitAsset,
 } from "../character/portrait";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
@@ -342,8 +341,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [localPortrait, setLocalPortrait] = useState<PortraitAsset | null>(null);
   const [themeColor, setThemeColor] = useState<string | null>(null);
   const [portraitBusy, setPortraitBusy] = useState(false);
-  // 自动抠白底：勾选后导入时把白底/近白底像素抠成透明（边缘柔化）。默认开。
-  const [stripWhiteBg, setStripWhiteBg] = useState(true);
+  // [废案] 白底抠图（阈值算法误伤率高，浅色人物 50%+ 像素被误抠）。
+  // 后续改用 flood-fill 版本，写新代码时去掉这些注释。
+  // const [stripWhiteBg, setStripWhiteBg] = useState(true);
   const portraitFileRef = useRef<HTMLInputElement>(null);
 
   /** 全量运行状态（情绪/关系/内在/冷启动）。只在会话里有意义。 */
@@ -661,7 +661,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const pickPortrait = useCallback(async (file: File) => {
     if (!selectedId) return;
     setPortraitBusy(true);
-    const result = await importPortraitFile(file, { stripWhiteBg });
+    const result = await importPortraitFile(file);
     setPortraitBusy(false);
     if (result.error) {
       setError(result.error);
@@ -676,7 +676,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     setPortraitDataUrl(result.asset.dataUrl);
     setError(null);
     setNotice("立绘已保存到本机");
-  }, [selectedId, stripWhiteBg]);
+  }, [selectedId]);
 
   const removePortrait = useCallback(() => {
     if (!selectedId) return;
@@ -692,15 +692,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [cropTarget, setCropTarget] = useState<"portrait" | "avatar" | null>(null);
 
   const commitCrop = useCallback(
-    async (target: "portrait" | "avatar", crop: import("../character/portrait").AvatarCrop, stripWhiteBg: boolean) => {
+    (target: "portrait" | "avatar", crop: import("../character/portrait").AvatarCrop) => {
       setCropTarget(null);
       if (!localPortrait) return;
-      // 白底转透明：非破坏性地给立绘 dataUrl 过一遍抠图（原 dataUrl 不动）
-      const nextDataUrl = stripWhiteBg ? await stripWhiteFromDataUrl(localPortrait.dataUrl) : localPortrait.dataUrl;
+      // [废案] 白底转透明（阈值算法误伤率高）——后续 flood-fill 版本恢复。
+      // const nextDataUrl = stripWhiteBg ? await stripWhiteFromDataUrl(localPortrait.dataUrl) : localPortrait.dataUrl;
       const next: import("../character/portrait").PortraitAsset =
         target === "portrait"
-          ? { ...localPortrait, crop, dataUrl: nextDataUrl }
-          : { ...localPortrait, avatar: crop, dataUrl: nextDataUrl };
+          ? { ...localPortrait, crop }
+          : { ...localPortrait, avatar: crop };
       const problem = savePortrait(selectedId!, next);
       if (problem) {
         setError(`立绘存不下（本机存储已满）：${problem}`);
@@ -1166,9 +1166,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               : (localPortrait.crop ?? { x: 0, y: 0, size: 1 })
           }
           square={cropTarget === "avatar"}
-          stripWhiteBg={stripWhiteBg}
-          onToggleStripWhiteBg={() => setStripWhiteBg((v) => !v)}
-          onConfirm={(crop, swb) => void commitCrop(cropTarget, crop, swb)}
+          onConfirm={(crop) => commitCrop(cropTarget, crop)}
           onCancel={() => setCropTarget(null)}
         />
       )}

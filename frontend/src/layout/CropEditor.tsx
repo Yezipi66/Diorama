@@ -22,11 +22,11 @@ export interface CropEditorProps {
   initial: AvatarCrop;
   /** 固定 1:1（头像用）；立绘可任意比例就传 false。 */
   square: boolean;
-  /** 白底转透明：勾选时裁剪器内实时预览 + 确认时输出白底→透明。 */
-  stripWhiteBg: boolean;
-  onToggleStripWhiteBg: () => void;
-  /** 确认裁剪：回传新框 + 是否白底转透明。 */
-  onConfirm: (crop: AvatarCrop, stripWhiteBg: boolean) => void;
+  // [废案] 白底转透明（阈值算法误伤率高）——后续 flood-fill 版本恢复。
+  // stripWhiteBg: boolean;
+  // onToggleStripWhiteBg: () => void;
+  /** 确认裁剪：回传新框。 */
+  onConfirm: (crop: AvatarCrop) => void;
   /** 取消。 */
   onCancel: () => void;
 }
@@ -71,7 +71,7 @@ function cropForRatio(
   });
 }
 
-export function CropEditor({ src, initial, square, stripWhiteBg: stripWhiteBgProp, onToggleStripWhiteBg, onConfirm, onCancel }: CropEditorProps) {
+export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEditorProps) {
   const [crop, setCrop] = useState<AvatarCrop>(() => (square ? ensureSquare(initial) : clampCrop(initial)));
   const [stageH, setStageH] = useState(STAGE_W);
   const [imgAspect, setImgAspect] = useState(1);
@@ -245,7 +245,7 @@ export function CropEditor({ src, initial, square, stripWhiteBg: stripWhiteBgPro
           </div>
         </div>
 
-        {/* 白底转透明：裁剪时可选，勾选则输出时把白底抠成透明（原图非破坏性保留） */}
+        {/* [废案] 白底转透明（阈值算法误伤率高）——后续 flood-fill 版本恢复。
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
           <label
             style={{
@@ -267,7 +267,7 @@ export function CropEditor({ src, initial, square, stripWhiteBg: stripWhiteBgPro
             />
             白底转透明
           </label>
-        </div>
+        </div> */}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
           <button
             onClick={onCancel}
@@ -284,7 +284,7 @@ export function CropEditor({ src, initial, square, stripWhiteBg: stripWhiteBgPro
             取消
           </button>
           <button
-            onClick={() => onConfirm(crop, stripWhiteBgProp)}
+            onClick={() => onConfirm(crop)}
             style={{
               padding: "5px 16px",
               fontSize: 12,
