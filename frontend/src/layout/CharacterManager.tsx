@@ -1670,22 +1670,28 @@ function CardTab({
             </button>
             {hasPortrait && (
               <>
-                <button
-                  onClick={onCropPortrait}
-                  className="cm-btn shrink-0"
-                  style={{ padding: "4px 10px", fontSize: 11 }}
-                  title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
-                >
-                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px", marginRight: 4 }} /> 截取立绘
-                </button>
-                <button
-                  onClick={onCropAvatar}
-                  className="cm-btn shrink-0"
-                  style={{ padding: "4px 10px", fontSize: 11 }}
-                  title="裁头像，用于列表小圆头像"
-                >
-                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px", marginRight: 4 }} /> 截取头像
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                  <Crop style={{ width: 12, height: 12, color: "var(--cm-fg-muted)" }} />
+                  <button
+                    onClick={onCropPortrait}
+                    className="cm-btn shrink-0"
+                    style={{ padding: "4px 10px", fontSize: 11 }}
+                    title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
+                  >
+                    截取立绘
+                  </button>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                  <Crop style={{ width: 12, height: 12, color: "var(--cm-fg-muted)" }} />
+                  <button
+                    onClick={onCropAvatar}
+                    className="cm-btn shrink-0"
+                    style={{ padding: "4px 10px", fontSize: 11 }}
+                    title="裁头像，用于列表小圆头像"
+                  >
+                    截取头像
+                  </button>
+                </div>
                 <button
                   onClick={onRemovePortrait}
                   className="cm-btn-danger-solid shrink-0"
