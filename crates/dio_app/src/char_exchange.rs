@@ -906,6 +906,35 @@ fn card_name_of(pkg: &CharPackage) -> &str {
     baseline.core.name.as_str()
 }
 
+/// 包的元数据：名字 + 版本数 + 基线，读完即弃，不安装任何东西。
+///
+/// 给导入页列目录预览用：把文件夹里的 `.char` 包逐个 `read_package`，
+/// 显示"这是谁、几个版本"。读不出的包也报出来（原因在 `CharError` 里），
+/// 用户看得见文件夹里到底有什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageMeta {
+    /// 包内 baseline 卡的名字（可能为空——无名的包会被导入时拒收）。
+    pub name: String,
+    /// 包携带的版本数。
+    pub versions: usize,
+    /// 包标称的基线版本。
+    pub baseline_version: u64,
+}
+
+/// 读一个包的元数据（[read_package] 的瘦身版，不带 asset 字节的后续使用方）。
+///
+/// # Errors
+///
+/// 与 [`read_package`] 相同：名字越界、缺 `card.json`、卡无名、损坏的归档。
+pub fn package_meta(path: &str) -> Result<PackageMeta, CharError> {
+    let pkg = read_package(path)?;
+    Ok(PackageMeta {
+        name: card_name_of(&pkg).to_string(),
+        versions: pkg.revisions.len(),
+        baseline_version: pkg.baseline_version,
+    })
+}
+
 pub fn import_char(
     cards_dir: &str,
     store: &dyn CardRevisionStore,

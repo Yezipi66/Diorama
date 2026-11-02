@@ -4819,49 +4819,271 @@ fn character_name(cards_dir: &std::path::Path, character_id: &str) -> Option<Str
 /// The dialog is constrained to `.char` files, so a user who opens the save
 /// dialog is not offered every file type on the system and does not have to
 /// remember which extension the importer expects.
+///
+/// [Fix] 旧实现在 async command 里 `tauri::async_runtime::block_on` 起嵌套
+/// runtime → "Cannot start a runtime from within a runtime" panic。改成：
+/// 对话框在专门线程里弹（dialog 本身阻塞调用线程等用户操作），等待结果
+/// 走 `spawn_blocking`，不占 async runtime 的工作线程。
 #[tauri::command]
 async fn save_file_dialog(app: tauri::AppHandle) -> Option<String> {
     use std::sync::mpsc;
     use tauri_plugin_dialog::DialogExt;
 
     let (tx, rx) = mpsc::channel();
-    let tx = std::sync::Mutex::new(tx);
-
-    tauri::async_runtime::block_on(async move {
+    let app = app.clone();
+    std::thread::spawn(move || {
         app.dialog()
             .file()
             .add_filter("Character Package", &["char"])
             .save_file(move |path| {
-                let _ = tx.lock().unwrap().send(path);
+                let _ = tx.send(path);
             });
     });
-
-    rx.recv().ok().flatten().map(|p| p.to_string())
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten().map(|p| p.to_string()))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Open an open-file dialog and return the chosen path, or `None` if cancelled.
 ///
 /// The dialog is constrained to `.char` files, so a user who opens the picker
 /// is not offered every file type and cannot accidentally pick a file the
-/// importer would refuse.
+/// importer would refuse. 等待方式同 [`save_file_dialog`]。
 #[tauri::command]
 async fn open_file_dialog(app: tauri::AppHandle) -> Option<String> {
     use std::sync::mpsc;
     use tauri_plugin_dialog::DialogExt;
 
     let (tx, rx) = mpsc::channel();
-    let tx = std::sync::Mutex::new(tx);
-
-    tauri::async_runtime::block_on(async move {
+    let app = app.clone();
+    std::thread::spawn(move || {
         app.dialog()
             .file()
             .add_filter("Character Package", &["char"])
             .pick_file(move |path| {
-                let _ = tx.lock().unwrap().send(path);
+                let _ = tx.send(path);
             });
     });
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten().map(|p| p.to_string()))
+        .await
+        .ok()
+        .flatten()
+}
 
-    rx.recv().ok().flatten().map(|p| p.to_string())
+/// Open a folder picker and return the chosen folder, or `None` if cancelled.
+///
+/// 批量导入选"放 .char 包的文件夹"，批量导出选"写到哪个文件夹"。文件夹没有
+/// 扩展式过滤器，直接选。等待方式同 [`save_file_dialog`]。
+#[tauri::command]
+async fn open_char_folder_dialog(app: tauri::AppHandle) -> Option<String> {
+    use std::sync::mpsc;
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = mpsc::channel();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        app.dialog().file().pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten().map(|p| p.to_string()))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// 文件夹里有哪些 `.char` 包（批量导入页的预览列表）。
+///
+/// 逐个 `package_meta`：读得出的给名字 + 版本数，读不出的也列出来带原因——
+/// 用户要的是"这个文件夹里有什么"，缺一个都看不全。
+#[derive(Debug, Clone, Serialize)]
+pub struct CharPackageEntry {
+    /// 包的绝对路径（导入时用它定位文件）。
+    pub path: String,
+    /// 文件名（列表主行）。
+    pub file_name: String,
+    /// 文件大小，字节（列表次行，给人一个"这东西多大"的感觉）。
+    pub size_bytes: u64,
+    /// 包内 baseline 卡的名字；读不出 / 无名 → None。
+    pub character_name: Option<String>,
+    /// 包携带的版本数；读不出 → None。
+    pub versions: Option<usize>,
+    /// 读不出时的原因。None = 包完整可读。
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+fn list_char_packages(folder: String) -> Vec<CharPackageEntry> {
+    let mut out: Vec<CharPackageEntry> = Vec::new();
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(rd) => rd.filter_map(|e| e.ok()).collect::<Vec<_>>(),
+        Err(_) => return out, // 目录打不开：空列表，前端按钮会说"没读到"
+    };
+    for entry in entries {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext != "char" {
+            continue;
+        }
+        let path_str = path.display().to_string();
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        match dio_app::char_exchange::package_meta(&path_str) {
+            Ok(meta) => out.push(CharPackageEntry {
+                path: path_str,
+                file_name,
+                size_bytes,
+                character_name: if meta.name.is_empty() {
+                    None
+                } else {
+                    Some(meta.name)
+                },
+                versions: Some(meta.versions),
+                error: None,
+            }),
+            Err(e) => out.push(CharPackageEntry {
+                path: path_str,
+                file_name,
+                size_bytes,
+                character_name: None,
+                versions: None,
+                error: Some(e.to_string()),
+            }),
+        }
+    }
+    out.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    out
+}
+
+/// 批量导入一行回执：哪个文件、成没成、发生了什么。
+#[derive(Debug, Clone, Serialize)]
+pub struct CharImportRow {
+    /// 文件路径（回执主行）。
+    pub path: String,
+    /// 成没成。失败原因在 [`Self::error`]，特殊但在预期内的事在 [`Self::note`]。
+    pub ok: bool,
+    /// 发出来的新 id（成功后）。
+    pub character_id: Option<String>,
+    /// 角色名（成功后，回执给人看的）。
+    pub name: Option<String>,
+    /// 重放的版本数（成功后）。
+    pub versions: Option<usize>,
+    /// ⭐ Bilingual-ready 的"发生了什么"短语：正常导入 / 同名并存 / 包内 ID 被忽略。
+    /// 失败时为 None。
+    pub note: Option<String>,
+    /// 失败原因。成功时为 None。
+    pub error: Option<String>,
+}
+
+/// 批量导入：逐个走 [`import_character_char`] 的同一套硬检查，串行发号。
+///
+/// 一个一个来不是性能问题，是正确性问题：id 来自全局水位线，两个导入并行
+/// 会抢同一个号。单文件失败不影响后面的——每份回执独立，用户看得见哪份坏了。
+#[tauri::command]
+fn import_character_chars(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<CharImportRow>, String> {
+    let repo = store_for(&state)?;
+    let cards_dir = cards_dir_for(&state)?;
+    let mut rows: Vec<CharImportRow> = Vec::with_capacity(paths.len());
+    for p in &paths {
+        match dio_app::char_exchange::import_char(&cards_dir, &repo, p) {
+            Ok(summary) => rows.push(CharImportRow {
+                path: p.clone(),
+                ok: true,
+                character_id: Some(summary.character.to_string()),
+                name: Some(summary.name.clone()),
+                versions: Some(summary.versions),
+                note: Some(summary.note.message_zh().to_string()),
+                error: None,
+            }),
+            Err(e) => rows.push(CharImportRow {
+                path: p.clone(),
+                ok: false,
+                character_id: None,
+                name: None,
+                versions: None,
+                note: None,
+                error: Some(format!("导入被拒: {e}")),
+            }),
+        }
+    }
+    Ok(rows)
+}
+
+/// 批量导出一行回执：哪个角色、写到哪了、成没成。
+#[derive(Debug, Clone, Serialize)]
+pub struct CharExportRow {
+    pub character_id: String,
+    /// 角色名（回执给人看的）。
+    pub name: String,
+    pub ok: bool,
+    /// 写出的文件路径（成功后）。
+    pub path: Option<String>,
+    /// 包里的版本数（成功后）。
+    pub versions: Option<usize>,
+    /// 失败原因。成功时为 None。
+    pub error: Option<String>,
+}
+
+/// 批量导出：每个角色一个 `.char`，写进用户选出的目录。
+///
+/// 文件名用角色名（导出方知道名字，接收方好认）；两个角色同名时后一个
+/// 追加 id 后缀，同批里不落两个同名文件。目录不存在时创建。
+#[tauri::command]
+fn export_character_chars(
+    state: tauri::State<'_, AppState>,
+    character_ids: Vec<String>,
+    out_dir: String,
+) -> Result<Vec<CharExportRow>, String> {
+    let repo = store_for(&state)?;
+    let cards_dir = cards_dir_for(&state)?;
+    let out = std::path::Path::new(&out_dir);
+    std::fs::create_dir_all(out).map_err(|e| format!("无法创建导出目录 {out_dir}: {e}"))?;
+
+    let mut rows: Vec<CharExportRow> = Vec::with_capacity(character_ids.len());
+    for id in &character_ids {
+        let character = dio_core::session::CharacterId::new(id.clone());
+        let name = character_name(std::path::Path::new(&cards_dir), id)
+            .unwrap_or_else(|| id.clone());
+        // 文件名：角色名 + .char；同批重名 → 追加 _id。
+        let mut file_name = format!("{name}.char");
+        if out.join(&file_name).exists() {
+            file_name = format!("{name}_{id}.char");
+        }
+        let out_path = out.join(&file_name);
+        let out_path_str = out_path.display().to_string();
+        match dio_app::char_exchange::export_char(&cards_dir, &repo, &character, &out_path_str) {
+            Ok(summary) => rows.push(CharExportRow {
+                character_id: id.clone(),
+                name: name.clone(),
+                ok: true,
+                path: Some(out_path_str),
+                versions: Some(summary.versions),
+                error: None,
+            }),
+            Err(e) => rows.push(CharExportRow {
+                character_id: id.clone(),
+                name: name.clone(),
+                ok: false,
+                path: None,
+                versions: None,
+                error: Some(format!("导出失败: {e}")),
+            }),
+        }
+    }
+    Ok(rows)
 }
 
 // --- Map Approval Commands ---
@@ -6968,9 +7190,13 @@ pub fn run() {
             edit_card_field,
             export_character_char,
             import_character_char,
+            import_character_chars,
+            export_character_chars,
+            list_char_packages,
             list_slash_commands,
             save_file_dialog,
             open_file_dialog,
+            open_char_folder_dialog,
             get_recent_outcomes,
             get_heartbeat,
             get_retrieval_attribution,

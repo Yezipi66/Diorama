@@ -855,6 +855,72 @@ export async function importCharacterChar(path: string): Promise<{
   return invoke("import_character_char", { path });
 }
 
+// ─── 批量导出/导入（统一管理页）───
+
+/** 文件夹里一个 .char 包的预览（list_char_packages 的一行）。 */
+export interface CharPackageEntry {
+  /** 包绝对路径（导入时用它定位文件）。 */
+  path: string;
+  /** 文件名。 */
+  file_name: string;
+  /** 文件大小（字节）。 */
+  size_bytes: number;
+  /** 包内 baseline 卡的名字；读不出 / 无名 → null。 */
+  character_name: string | null;
+  /** 包携带的版本数；读不出 → null。 */
+  versions: number | null;
+  /** 读不出时的原因；null = 完整可读。 */
+  error: string | null;
+}
+
+/** 批量导入一行回执。 */
+export interface CharImportRow {
+  path: string;
+  ok: boolean;
+  character_id: string | null;
+  name: string | null;
+  versions: number | null;
+  /** 正常导入 / 同名并存 / 包内 ID 被忽略……；null = 无特殊说明。 */
+  note: string | null;
+  error: string | null;
+}
+
+/** 批量导出一行回执。 */
+export interface CharExportRow {
+  character_id: string;
+  name: string;
+  ok: boolean;
+  path: string | null;
+  versions: number | null;
+  error: string | null;
+}
+
+/** 弹文件夹选择器（导入选源目录 / 导出选目标目录），取消 → null。 */
+export async function openCharFolderDialog(): Promise<string | null> {
+  return invoke<string | null>("open_char_folder_dialog", {});
+}
+
+/** 列一个文件夹里所有 .char 包的预览（导入页的批量清单）。 */
+export async function listCharPackages(folder: string): Promise<CharPackageEntry[]> {
+  return invoke<CharPackageEntry[]>("list_char_packages", { folder });
+}
+
+/** 批量导入：逐个串行发号，单文件失败不影响其余，每份回执独立。 */
+export async function importCharacterChars(paths: string[]): Promise<CharImportRow[]> {
+  return invoke<CharImportRow[]>("import_character_chars", { paths });
+}
+
+/** 批量导出：每个角色一个 .char 写进 outDir，同批重名自动加 id 后缀。 */
+export async function exportCharacterChars(
+  characterIds: string[],
+  outDir: string,
+): Promise<CharExportRow[]> {
+  return invoke<CharExportRow[]>("export_character_chars", {
+    characterIds,
+    outDir,
+  });
+}
+
 // ─── slash 命令元数据 ───
 
 export interface SlashCommandMeta {

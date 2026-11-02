@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download, Crop } from "lucide-react";
 import { CropEditor } from "./CropEditor";
+import { CharExchange } from "./CharExchange";
 import {
   exportCharacterChar,
   importCharacterChar,
@@ -251,6 +252,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
   const [userCards, setUserCards] = useState<CharacterSummaryDto[]>([]);
+  // 顶栏视图：library（角色管理两栏）/ exchange（导入导出统一管理页，批量导入/导出）
+  const [view, setView] = useState<"library" | "exchange">("library");
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
@@ -293,6 +296,17 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
     onClose();
   }, [hasUnsavedChanges, onClose]);
+
+  // 切导入导出页同样要过"未保存改动"守卫（否则卡编辑区的内容会被静默丢掉）。
+  const requestView = useCallback((v: "library" | "exchange") => {
+    if (v === view) return;
+    if (hasUnsavedChanges) {
+      pendingNavRef.current = () => setView(v);
+      setShowConfirmDialog(true);
+      return;
+    }
+    setView(v);
+  }, [hasUnsavedChanges, view]);
   const [saving, setSaving] = useState(false);
 
   // 刷新角色列表（导入 .char 后重新拉一遍 cast）。
@@ -775,13 +789,25 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         {/* ── 顶栏 ── */}
         <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)" }}>
           <button
-            onClick={() => requestClose()}
+            onClick={() => (view === "exchange" ? requestView("library") : requestClose())}
             className="rounded-md transition-colors"
             style={{ padding: "4px 10px", border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 11 }}
           >
-            ← 返回
+            ← {view === "exchange" ? "角色管理" : "返回"}
           </button>
-          <span style={{ color: "var(--cm-fg)", fontWeight: 600, fontSize: 13 }}>角色管理</span>
+          <span style={{ color: "var(--cm-fg)", fontWeight: 600, fontSize: 13 }}>
+            {view === "exchange" ? "导入导出" : "角色管理"}
+          </span>
+          {view === "library" && (
+            <button
+              onClick={() => requestView("exchange")}
+              className="rounded-md transition-colors"
+              style={{ padding: "4px 10px", border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 11 }}
+              title="批量导入 / 批量导出角色卡（.char）"
+            >
+              导入导出
+            </button>
+          )}
           {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--cm-fg-muted)" }}>{notice}</span>}
         </header>
 
@@ -793,7 +819,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           </div>
         )}
 
-        {/* ── 主体两栏 ── */}
+        {/* ── 主体：角色库（两栏）或 导入导出统一管理页 ── */}
+        {view === "exchange" ? (
+          <CharExchange characters={characters} onCastChanged={refreshCast} />
+        ) : (
         <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px 1fr" }}>
           {/* 左栏：角色列表（横向面板里保持 220px 正常宽度） */}
           <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)", width: 220, minWidth: 220, maxWidth: 220, flexShrink: 0 }}>
@@ -1156,6 +1185,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
           </div>
         </div>
+        )}
       {/* 立绘 / 头像 截取器（非破坏性裁剪，原图保留） */}
       {cropTarget && localPortrait && (
         <CropEditor
