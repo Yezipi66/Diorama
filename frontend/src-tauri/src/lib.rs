@@ -4821,28 +4821,21 @@ fn character_name(cards_dir: &std::path::Path, character_id: &str) -> Option<Str
 /// remember which extension the importer expects.
 ///
 /// [Fix] 旧实现在 async command 里 `tauri::async_runtime::block_on` 起嵌套
-/// runtime → "Cannot start a runtime from within a runtime" panic。改成：
-/// 对话框在专门线程里弹（dialog 本身阻塞调用线程等用户操作），等待结果
-/// 走 `spawn_blocking`，不占 async runtime 的工作线程。
+/// runtime → "Cannot start a runtime from within a runtime" panic。
+/// 改成 `tokio::sync::oneshot`：dialog 把选中的路径通过闭包发回来，command
+/// 直接 `await`，不 spawn_blocking 也不 block_on。
 #[tauri::command]
 async fn save_file_dialog(app: tauri::AppHandle) -> Option<String> {
-    use std::sync::mpsc;
     use tauri_plugin_dialog::DialogExt;
-
-    let (tx, rx) = mpsc::channel();
-    let app = app.clone();
-    std::thread::spawn(move || {
-        app.dialog()
-            .file()
-            .add_filter("Character Package", &["char"])
-            .save_file(move |path| {
-                let _ = tx.send(path);
-            });
-    });
-    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten().map(|p| p.to_string()))
-        .await
-        .ok()
-        .flatten()
+    // dialog 会异步把文件名通过闭包发回来，用 channel 等它。
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Character Package", &["char"])
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+    rx.await.ok().flatten().map(|p| p.to_string())
 }
 
 /// Open an open-file dialog and return the chosen path, or `None` if cancelled.
@@ -4852,23 +4845,16 @@ async fn save_file_dialog(app: tauri::AppHandle) -> Option<String> {
 /// importer would refuse. 等待方式同 [`save_file_dialog`]。
 #[tauri::command]
 async fn open_file_dialog(app: tauri::AppHandle) -> Option<String> {
-    use std::sync::mpsc;
     use tauri_plugin_dialog::DialogExt;
-
-    let (tx, rx) = mpsc::channel();
-    let app = app.clone();
-    std::thread::spawn(move || {
-        app.dialog()
-            .file()
-            .add_filter("Character Package", &["char"])
-            .pick_file(move |path| {
-                let _ = tx.send(path);
-            });
-    });
-    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten().map(|p| p.to_string()))
-        .await
-        .ok()
-        .flatten()
+    // 同 save_file_dialog：dialog 回调把结果发回来，不需要 block_on 起嵌套 runtime。
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Character Package", &["char"])
+        .pick_file(move |path| {
+            let _ = tx.send(path);
+        });
+    rx.await.ok().flatten().map(|p| p.to_string())
 }
 
 /// Open a folder picker and return the chosen folder, or `None` if cancelled.
@@ -4877,20 +4863,13 @@ async fn open_file_dialog(app: tauri::AppHandle) -> Option<String> {
 /// 扩展式过滤器，直接选。等待方式同 [`save_file_dialog`]。
 #[tauri::command]
 async fn open_char_folder_dialog(app: tauri::AppHandle) -> Option<String> {
-    use std::sync::mpsc;
     use tauri_plugin_dialog::DialogExt;
-
-    let (tx, rx) = mpsc::channel();
-    let app = app.clone();
-    std::thread::spawn(move || {
-        app.dialog().file().pick_folder(move |path| {
-            let _ = tx.send(path);
-        });
+    // 文件夹同选框：dialog 把选中的目录发回来。
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |path| {
+        let _ = tx.send(path);
     });
-    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten().map(|p| p.to_string()))
-        .await
-        .ok()
-        .flatten()
+    rx.await.ok().flatten().map(|p| p.to_string())
 }
 
 /// 文件夹里有哪些 `.char` 包（批量导入页的预览列表）。
