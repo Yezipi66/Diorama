@@ -979,61 +979,62 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
           </aside>
 
-          {/* 右栏：详情。立绘做整页背景 —— contain 完整显示不裁切（两侧留深色底）。
-              有立绘裁剪框（crop）时，用 object-fit 模拟按框裁；没有则整张 contain。 */}
+          {/* 右栏：详情。立绘在右栏顶部占一块（2:3 竖版），contain 完整显示，
+              不加遮罩（抠白底后立绘直接贴深色 canvas，干净）。 */}
           <div
             className="flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--cm-bg-canvas)" }}
           >
-            {/* 立绘背景层：立绘 + 50% 黑色遮罩（压掉纯白刺眼），叠在内容之下 */}
+            {/* 立绘展示块：右栏顶部，高度按 2:3 竖版，contain 完整显示 */}
             {portraitDataUrl && (
-              <div aria-hidden style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
+              <div
+                style={{
+                  height: 220,
+                  flexShrink: 0,
+                  overflow: "hidden",
+                  borderBottom: "1px solid var(--cm-edge-hairline)",
+                  background: "var(--cm-bg-canvas)",
+                }}
+              >
                 {(() => {
-                  // 有立绘裁剪框：按框裁原图（非破坏性，原图完整保留在 dataUrl）
                   const c = localPortrait?.crop;
                   if (c && localPortrait) {
+                    // 有裁剪框：按框裁（非破坏性）
                     const px = -(c.x * 100);
                     const py = -(c.y * 100);
-                    const bw = 100 / c.size; // 框占原图 size → 放大 1/size 倍铺满
+                    const bw = 100 / c.size;
                     return (
                       <div
                         style={{
-                          position: "absolute",
-                          inset: 0,
+                          width: "100%",
+                          height: "100%",
                           backgroundImage: `url("${portraitDataUrl}")`,
                           backgroundSize: `${bw}% auto`,
                           backgroundPosition: `${px}% ${py}%`,
                           backgroundRepeat: "no-repeat",
+                          backgroundOrigin: "center",
                         }}
                       />
                     );
                   }
-                  // 无裁剪框：整张 contain（完整显示，两侧留白填深底）
+                  // 无裁剪框：整张 contain
                   return (
                     <div
                       style={{
-                        position: "absolute",
-                        inset: 0,
+                        width: "100%",
+                        height: "100%",
                         backgroundImage: `url("${portraitDataUrl}")`,
                         backgroundSize: "contain",
-                        backgroundPosition: "center top",
+                        backgroundPosition: "center",
                         backgroundRepeat: "no-repeat",
                       }}
                     />
                   );
                 })()}
-                {/* 50% 黑色遮罩：压在立绘之上、内容之下，压掉纯白底刺眼 */}
-                <div
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    background: "oklch(0 0 0 / 0.88)",
-                  }}
-                />
               </div>
             )}
-            {/* 内容层压在立绘之上 */}
-            <div className="relative flex flex-col h-full">
+            {/* 内容层 */}
+            <div className="flex flex-col h-full">
 
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
@@ -1637,31 +1638,78 @@ function CardTab({
       {/* 立绘 */}
       <div>
         <SectionTitle>立绘</SectionTitle>
-        <div className="cm-panel flex items-center gap-3" style={{ padding: "10px 14px" }}>
-          <ImagePlus className="size-4" style={{ color: "var(--cm-fg-faint)" }} />
-          <span className="flex-1" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
-            {hasPortrait
-              ? isLocalPortrait
-                ? "已有立绘（本机存储）"
-                : "已有立绘（卡片目录）"
-              : "无立绘 — 上传 png / jpg / webp"}
-            {/* 推荐规格提示：整页背景用，竖版 3:4 裁切最少 */}
-            <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginLeft: 8 }}>
-              推荐 3:4 竖版 · 短边 ≥1200px · ≤5MB
+        <div className="cm-panel" style={{ padding: "10px 14px" }}>
+          {/* 第一行：状态 + 操作（上传/更换 + 截取 + 删除） */}
+          <div className="flex items-center gap-3">
+            <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
+            <span className="flex-1 min-w-0" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
+              {hasPortrait
+                ? isLocalPortrait
+                  ? "已有立绘（本机存储）"
+                  : "已有立绘（卡片目录）"
+                : "无立绘 — 上传 png / jpg / webp"}
             </span>
-            {/* 自动抠白底勾选框：勾选后导入时把白底抠成透明（边缘柔化） */}
+            <input
+              ref={portraitFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onPickPortrait(f);
+                e.target.value = "";
+              }}
+            />
+            <button
+              onClick={() => portraitFileRef.current?.click()}
+              disabled={portraitBusy}
+              className="cm-btn shrink-0"
+              style={{ padding: "4px 10px", fontSize: 11, opacity: portraitBusy ? 0.5 : 1 }}
+            >
+              {hasPortrait ? "更换" : "上传"}
+            </button>
+            {hasPortrait && (
+              <>
+                <button
+                  onClick={onCropPortrait}
+                  className="cm-btn shrink-0"
+                  style={{ padding: "4px 10px", fontSize: 11 }}
+                  title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
+                >
+                  <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取立绘
+                </button>
+                <button
+                  onClick={onCropAvatar}
+                  className="cm-btn shrink-0"
+                  style={{ padding: "4px 10px", fontSize: 11 }}
+                  title="裁头像（1:1），用于列表小圆头像"
+                >
+                  <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取头像
+                </button>
+                <button
+                  onClick={onRemovePortrait}
+                  className="cm-btn-danger-solid shrink-0"
+                  style={{ padding: "4px 8px", fontSize: 11 }}
+                  title="清除本机立绘"
+                >
+                  <Trash2 className="size-3" style={{ color: "#fff" }} />
+                </button>
+              </>
+            )}
+          </div>
+          {/* 第二行：导入选项（白底转透明）——属于"上传"时的行为，跟在上传按钮下，不跟截取挤 */}
+          <div className="flex items-center gap-2" style={{ marginTop: 8, paddingLeft: 24 }}>
             <label
               style={{
-                marginLeft: 12,
-                fontSize: 10,
+                fontSize: 11,
                 color: "var(--cm-fg-muted)",
                 display: "inline-flex",
                 alignItems: "center",
-                gap: 4,
+                gap: 5,
                 cursor: "pointer",
                 userSelect: "none",
               }}
-              title="勾选后，导入时自动把白底/近白底像素抠成透明，人物保留（边缘柔化）。白底立绘在深色主题下不再刺眼。"
+              title="上传时自动把白底/近白底像素转成透明（边缘柔化，人物保留），深色主题下立绘不再刺眼"
             >
               <input
                 type="checkbox"
@@ -1669,57 +1717,12 @@ function CardTab({
                 onChange={onToggleStripWhiteBg}
                 style={{ margin: 0, accentColor: "var(--cm-accent)" }}
               />
-              自动抠白底
+              上传时白底转透明
             </label>
-          </span>
-          <input
-            ref={portraitFileRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) onPickPortrait(f);
-              e.target.value = "";
-            }}
-          />
-          <button
-            onClick={() => portraitFileRef.current?.click()}
-            disabled={portraitBusy}
-            className="cm-btn"
-            style={{ padding: "4px 10px", fontSize: 11, opacity: portraitBusy ? 0.5 : 1 }}
-          >
-            {hasPortrait ? "更换" : "上传"}
-          </button>
-          {hasPortrait && (
-            <>
-              {/* 截取立绘 / 截取头像：非破坏性裁剪，原图保留 */}
-              <button
-                onClick={onCropPortrait}
-                className="cm-btn"
-                style={{ padding: "4px 10px", fontSize: 11 }}
-                title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
-              >
-                <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取立绘
-              </button>
-              <button
-                onClick={onCropAvatar}
-                className="cm-btn"
-                style={{ padding: "4px 10px", fontSize: 11 }}
-                title="裁头像（1:1），用于列表小圆头像"
-              >
-                <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取头像
-              </button>
-              <button
-                onClick={onRemovePortrait}
-                className="cm-btn-danger-solid"
-                style={{ padding: "4px 8px", fontSize: 11 }}
-                title="清除本机立绘"
-              >
-                <Trash2 className="size-3" style={{ color: "#fff" }} />
-              </button>
-            </>
-          )}
+            <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginLeft: "auto" }}>
+              推荐 3:4 竖版 · 短边 ≥1200px · ≤5MB
+            </span>
+          </div>
         </div>
       </div>
 
