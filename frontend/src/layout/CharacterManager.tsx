@@ -83,10 +83,10 @@ const CSS_VARS = `
   --cm-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
   /* 字段区：极淡的半透明，而不是厚磨砂 —— 厚磨砂会把立绘糊掉（用户指出）。
      薄到能透出立绘、又够压住底色让文字站得住。 */
-  --cm-panel-bg: oklch(0.18 0.012 270 / 0.35);
-  --cm-panel-bg-solid: oklch(0.18 0.012 270 / 0.42);
+  --cm-panel-bg: transparent;
+  --cm-panel-bg-solid: oklch(0.18 0.012 270 / 0.5);
 }
-/* 一块面板装一组字段；面板本身很淡，靠模糊把立绘压住 */
+/* 一块面板装一组字段；面板本身很淡，靠纯色把立绘压住（不用 backdrop-filter，跨平台稳） */
 .cm-panel {
   background: var(--cm-panel-bg);
   border: 1px solid var(--cm-edge-hairline);
@@ -112,7 +112,7 @@ const CSS_VARS = `
   border-bottom: none;
 }
 .cm-row:hover {
-  background: oklch(0.196 0.013 270 / 0.75);
+  background: oklch(0.196 0.013 270 / 0.45);
 }
 .cm-row {
   background: transparent;
@@ -767,7 +767,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         style={{ background: "var(--cm-bg-canvas)", color: "var(--cm-fg)" }}
       >
         {/* ── 顶栏 ── */}
-        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)", backdropFilter: "blur(14px)", WebkitBackdropFilter: "blur(14px)" }}>
+        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-edge-hairline)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)" }}>
           <button
             onClick={() => requestClose()}
             className="rounded-md transition-colors"
@@ -790,7 +790,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         {/* ── 主体两栏 ── */}
         <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px 1fr" }}>
           {/* 左栏：角色列表（横向面板里保持 220px 正常宽度） */}
-          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)", backdropFilter: "blur(14px)", WebkitBackdropFilter: "blur(14px)", width: 220, minWidth: 220, maxWidth: 220, flexShrink: 0 }}>
+          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-edge-hairline)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)", width: 220, minWidth: 220, maxWidth: 220, flexShrink: 0 }}>
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "12px 14px 8px" }}>
               角色
             </div>
@@ -1025,7 +1025,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   style={{
                     position: "absolute",
                     inset: 0,
-                    background: "oklch(0 0 0 / 0.8)",
+                    background: "oklch(0 0 0 / 0.88)",
                   }}
                 />
               </div>
