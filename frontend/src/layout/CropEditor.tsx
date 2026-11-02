@@ -22,8 +22,11 @@ export interface CropEditorProps {
   initial: AvatarCrop;
   /** 固定 1:1（头像用）；立绘可任意比例就传 false。 */
   square: boolean;
-  /** 确认裁剪：回传新框。 */
-  onConfirm: (crop: AvatarCrop) => void;
+  /** 白底转透明：勾选时裁剪器内实时预览 + 确认时输出白底→透明。 */
+  stripWhiteBg: boolean;
+  onToggleStripWhiteBg: () => void;
+  /** 确认裁剪：回传新框 + 是否白底转透明。 */
+  onConfirm: (crop: AvatarCrop, stripWhiteBg: boolean) => void;
   /** 取消。 */
   onCancel: () => void;
 }
@@ -68,7 +71,7 @@ function cropForRatio(
   });
 }
 
-export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEditorProps) {
+export function CropEditor({ src, initial, square, stripWhiteBg: stripWhiteBgProp, onToggleStripWhiteBg, onConfirm, onCancel }: CropEditorProps) {
   const [crop, setCrop] = useState<AvatarCrop>(() => (square ? ensureSquare(initial) : clampCrop(initial)));
   const [stageH, setStageH] = useState(STAGE_W);
   const [imgAspect, setImgAspect] = useState(1);
@@ -242,6 +245,29 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
           </div>
         </div>
 
+        {/* 白底转透明：裁剪时可选，勾选则输出时把白底抠成透明（原图非破坏性保留） */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+          <label
+            style={{
+              fontSize: 11,
+              color: "var(--cm-fg-muted, #9a9aa0)",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              cursor: "pointer",
+              userSelect: "none",
+            }}
+            title="勾选后，输出时把白底/近白底像素抠成透明，人物保留（边缘柔化）。原图保留，可随时重做"
+          >
+            <input
+              type="checkbox"
+              checked={stripWhiteBgProp}
+              onChange={onToggleStripWhiteBg}
+              style={{ margin: 0, accentColor: "var(--cm-accent, #4a9eff)" }}
+            />
+            白底转透明
+          </label>
+        </div>
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
           <button
             onClick={onCancel}
@@ -258,7 +284,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
             取消
           </button>
           <button
-            onClick={() => onConfirm(crop)}
+            onClick={() => onConfirm(crop, stripWhiteBgProp)}
             style={{
               padding: "5px 16px",
               fontSize: 12,

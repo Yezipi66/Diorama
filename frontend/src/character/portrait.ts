@@ -207,6 +207,30 @@ function stripWhiteBackground(ctx: CanvasRenderingContext2D, w: number, h: numbe
   ctx.putImageData(imgData, 0, 0);
 }
 
+/**
+ * 对已加载的 dataUrl 做白底抠图（非破坏性：原 dataUrl 不动，返回新 dataUrl）。
+ * 裁剪器里勾选"白底转透明"时，在保存前把当前立绘 dataUrl 过一遍抠图。
+ */
+export function stripWhiteFromDataUrl(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { resolve(dataUrl); return; }
+      ctx.drawImage(img, 0, 0, w, h);
+      stripWhiteBackground(ctx, w, h);
+      resolve(canvas.toDataURL("image/png"));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 /** 居中的上方三分之一正方形，夹紧到不越出图片。 */
 function defaultCropFor(w: number, h: number): AvatarCrop {
   const size = Math.min(1, Math.max(0.1, Math.min(w, h) / Math.max(w, h)));

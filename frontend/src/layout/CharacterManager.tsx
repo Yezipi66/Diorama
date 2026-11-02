@@ -43,6 +43,7 @@ import {
   loadPortraitFromCards,
   savePortrait,
   clearPortrait,
+  stripWhiteFromDataUrl,
   type PortraitAsset,
 } from "../character/portrait";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
@@ -691,19 +692,22 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [cropTarget, setCropTarget] = useState<"portrait" | "avatar" | null>(null);
 
   const commitCrop = useCallback(
-    (target: "portrait" | "avatar", crop: import("../character/portrait").AvatarCrop) => {
+    async (target: "portrait" | "avatar", crop: import("../character/portrait").AvatarCrop, stripWhiteBg: boolean) => {
       setCropTarget(null);
       if (!localPortrait) return;
+      // 白底转透明：非破坏性地给立绘 dataUrl 过一遍抠图（原 dataUrl 不动）
+      const nextDataUrl = stripWhiteBg ? await stripWhiteFromDataUrl(localPortrait.dataUrl) : localPortrait.dataUrl;
       const next: import("../character/portrait").PortraitAsset =
         target === "portrait"
-          ? { ...localPortrait, crop }
-          : { ...localPortrait, avatar: crop };
+          ? { ...localPortrait, crop, dataUrl: nextDataUrl }
+          : { ...localPortrait, avatar: crop, dataUrl: nextDataUrl };
       const problem = savePortrait(selectedId!, next);
       if (problem) {
         setError(`立绘存不下（本机存储已满）：${problem}`);
         return;
       }
       setLocalPortrait(next);
+      setPortraitDataUrl(next.dataUrl);
       setNotice(target === "portrait" ? "立绘截取已保存" : "头像截取已保存");
     },
     [localPortrait, selectedId],
@@ -1142,8 +1146,6 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       onRemovePortrait={removePortrait}
                       onCropPortrait={() => setCropTarget("portrait")}
                       onCropAvatar={() => setCropTarget("avatar")}
-                      stripWhiteBg={stripWhiteBg}
-                      onToggleStripWhiteBg={() => setStripWhiteBg((v) => !v)}
                       themeColor={themeColor}
                       onChooseTheme={chooseTheme}
                     />
@@ -1164,7 +1166,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               : (localPortrait.crop ?? { x: 0, y: 0, size: 1 })
           }
           square={cropTarget === "avatar"}
-          onConfirm={(crop) => commitCrop(cropTarget, crop)}
+          stripWhiteBg={stripWhiteBg}
+          onToggleStripWhiteBg={() => setStripWhiteBg((v) => !v)}
+          onConfirm={(crop, swb) => void commitCrop(cropTarget, crop, swb)}
           onCancel={() => setCropTarget(null)}
         />
       )}
@@ -1499,8 +1503,6 @@ function CardTab({
   onRemovePortrait,
   onCropPortrait,
   onCropAvatar,
-  stripWhiteBg,
-  onToggleStripWhiteBg,
   themeColor,
   onChooseTheme,
 }: {
@@ -1522,8 +1524,6 @@ function CardTab({
   onRemovePortrait: () => void;
   onCropPortrait: () => void;
   onCropAvatar: () => void;
-  stripWhiteBg: boolean;
-  onToggleStripWhiteBg: () => void;
   themeColor: string | null;
   onChooseTheme: (hex: string | null) => void;
 }) {
@@ -1697,29 +1697,9 @@ function CardTab({
               </>
             )}
           </div>
-          {/* 第二行：导入选项（白底转透明）——属于"上传"时的行为，跟在上传按钮下，不跟截取挤 */}
-          <div className="flex items-center gap-2" style={{ marginTop: 8, paddingLeft: 24 }}>
-            <label
-              style={{
-                fontSize: 11,
-                color: "var(--cm-fg-muted)",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                cursor: "pointer",
-                userSelect: "none",
-              }}
-              title="上传时自动把白底/近白底像素转成透明（边缘柔化，人物保留），深色主题下立绘不再刺眼"
-            >
-              <input
-                type="checkbox"
-                checked={stripWhiteBg}
-                onChange={onToggleStripWhiteBg}
-                style={{ margin: 0, accentColor: "var(--cm-accent)" }}
-              />
-              上传时白底转透明
-            </label>
-            <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginLeft: "auto" }}>
+          {/* 第二行：规格提示（白底转透明在裁剪器里勾选，不放在这里） */}
+          <div style={{ marginTop: 8, paddingLeft: 24 }}>
+            <span style={{ fontSize: 10, color: "var(--cm-fg-faint)" }}>
               推荐 3:4 竖版 · 短边 ≥1200px · ≤5MB
             </span>
           </div>
