@@ -1108,7 +1108,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   ))}
                 </div>
 
-                {/* 字段区 */}
+                {/* 字段区：立绘展示块在上方，下方 tab + 字段滚动 */}
                 <div className="flex-1 overflow-y-auto" style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}>
                   {activeTab === "state" ? (
                     <StateTab
@@ -1639,10 +1639,10 @@ function CardTab({
       <div>
         <SectionTitle>立绘</SectionTitle>
         <div className="cm-panel" style={{ padding: "10px 14px" }}>
-          {/* 单行：状态 + 操作（上传/更换 + 截取 + 删除）；横向不够就 wrap，不截断 */}
-          <div className="flex items-center gap-3" style={{ flexWrap: "wrap" }}>
+          {/* 单行：状态 + 操作（上传/更换 + 截取立绘 + 截取头像 + 删除）；强制不折行，一整行 */}
+          <div className="flex items-center gap-3" style={{ flexWrap: "nowrap", overflow: "hidden" }}>
             <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
-            <span className="flex-1 min-w-[160px]" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
+            <span className="flex-1 min-w-[80px]" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
               {hasPortrait
                 ? isLocalPortrait
                   ? "已有立绘（本机存储）"
