@@ -1639,7 +1639,7 @@ function CardTab({
       <div>
         <SectionTitle>立绘</SectionTitle>
         <div className="cm-panel" style={{ padding: "10px 14px" }}>
-          {/* 第一行：状态 + 操作（上传/更换 + 截取 + 删除） */}
+          {/* 单行：状态 + 操作（上传/更换 + 截取 + 删除） */}
           <div className="flex items-center gap-3">
             <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
             <span className="flex-1 min-w-0" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
@@ -1673,18 +1673,19 @@ function CardTab({
                 <button
                   onClick={onCropPortrait}
                   className="cm-btn shrink-0"
-                  style={{ padding: "4px 10px", fontSize: 11 }}
-                  title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
+                  style={{ padding: "4px 8px", fontSize: 11 }}
+                  title="非破坏性裁剪立绘显示区域（可在弹窗内勾白底转透明），原图保留可随时重裁"
                 >
-                  <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取立绘
+                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px" }} />
                 </button>
                 <button
                   onClick={onCropAvatar}
                   className="cm-btn shrink-0"
-                  style={{ padding: "4px 10px", fontSize: 11 }}
-                  title="裁头像（1:1），用于列表小圆头像"
+                  style={{ padding: "4px 8px", fontSize: 11 }}
+                  title="裁头像（1:1，可在弹窗内勾白底转透明），用于列表小圆头像"
                 >
-                  <Crop style={{ width: 11, height: 11, verticalAlign: "-2px" }} /> 截取头像
+                  <Crop style={{ width: 12, height: 12, verticalAlign: "-2px" }} />
+                  <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginLeft: 2 }}>1:1</span>
                 </button>
                 <button
                   onClick={onRemovePortrait}
@@ -1696,12 +1697,6 @@ function CardTab({
                 </button>
               </>
             )}
-          </div>
-          {/* 第二行：规格提示（白底转透明在裁剪器里勾选，不放在这里） */}
-          <div style={{ marginTop: 8, paddingLeft: 24 }}>
-            <span style={{ fontSize: 10, color: "var(--cm-fg-faint)" }}>
-              推荐 3:4 竖版 · 短边 ≥1200px · ≤5MB
-            </span>
           </div>
         </div>
       </div>
