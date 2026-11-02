@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download, Crop } from "lucide-react";
+import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download } from "lucide-react";
 import { CropEditor } from "./CropEditor";
 import {
   exportCharacterChar,
@@ -1639,11 +1639,10 @@ function CardTab({
       <div>
         <SectionTitle>立绘</SectionTitle>
         <div className="cm-panel" style={{ padding: "10px 14px" }}>
-          {/* 单行：状态 + 操作（上传/更换 + 截取立绘 + 截取头像 + 删除）；
-              按钮组 whiteSpace:nowrap 强制单行，状态文字让位 */}
-          <div className="flex items-center gap-3" style={{ flexWrap: "nowrap", overflow: "hidden" }}>
+          {/* 单行：状态文字 + 按钮组（更换/上传 + 截取立绘 + 截取头像 + 删除），全部同行并排 */}
+          <div className="flex items-center gap-2" style={{ flexWrap: "nowrap", overflow: "hidden" }}>
             <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
-            <span className="flex-1 min-w-[80px]" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <span className="shrink" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 120 }}>
               {hasPortrait
                 ? isLocalPortrait
                   ? "已有立绘（本机存储）"
@@ -1661,46 +1660,42 @@ function CardTab({
                 e.target.value = "";
               }}
             />
-            <div style={{ display: "flex", gap: 8, flexShrink: 0, whiteSpace: "nowrap" }}>
-              <button
-                onClick={() => portraitFileRef.current?.click()}
-                disabled={portraitBusy}
-                className="cm-btn shrink-0"
-                style={{ padding: "4px 10px", fontSize: 11, opacity: portraitBusy ? 0.5 : 1, whiteSpace: "nowrap" }}
-              >
-                {hasPortrait ? "更换" : "上传"}
-              </button>
-              {hasPortrait && (
-                <>
-                  <button
-                    onClick={onCropPortrait}
-                    className="cm-btn shrink-0"
-                    style={{ padding: "4px 10px", fontSize: 11, whiteSpace: "nowrap" }}
-                    title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
-                  >
-                    <Crop style={{ width: 12, height: 12, verticalAlign: "-2px", marginRight: 4 }} />
-                    截取立绘
-                  </button>
-                  <button
-                    onClick={onCropAvatar}
-                    className="cm-btn shrink-0"
-                    style={{ padding: "4px 10px", fontSize: 11, whiteSpace: "nowrap" }}
-                    title="裁头像，用于列表小圆头像"
-                  >
-                    <Crop style={{ width: 12, height: 12, verticalAlign: "-2px", marginRight: 4 }} />
-                    截取头像
-                  </button>
-                  <button
-                    onClick={onRemovePortrait}
-                    className="cm-btn-danger-solid shrink-0"
-                    style={{ padding: "4px 8px", fontSize: 11 }}
-                    title="清除本机立绘"
-                  >
-                    <Trash2 className="size-3" style={{ color: "#fff" }} />
-                  </button>
-                </>
-              )}
-            </div>
+            <button
+              onClick={() => portraitFileRef.current?.click()}
+              disabled={portraitBusy}
+              className="cm-btn shrink-0"
+              style={{ padding: "3px 8px", fontSize: 11, opacity: portraitBusy ? 0.5 : 1, whiteSpace: "nowrap" }}
+            >
+              {hasPortrait ? "更换" : "上传"}
+            </button>
+            {hasPortrait && (
+              <>
+                <button
+                  onClick={onCropPortrait}
+                  className="cm-btn shrink-0"
+                  style={{ padding: "3px 8px", fontSize: 11, whiteSpace: "nowrap" }}
+                  title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
+                >
+                  截取立绘
+                </button>
+                <button
+                  onClick={onCropAvatar}
+                  className="cm-btn shrink-0"
+                  style={{ padding: "3px 8px", fontSize: 11, whiteSpace: "nowrap" }}
+                  title="裁头像，用于列表小圆头像"
+                >
+                  截取头像
+                </button>
+                <button
+                  onClick={onRemovePortrait}
+                  className="cm-btn-danger-solid shrink-0"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  title="清除本机立绘"
+                >
+                  <Trash2 className="size-3" style={{ color: "#fff" }} />
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
