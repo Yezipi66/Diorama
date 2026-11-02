@@ -1,13 +1,13 @@
 /**
- * 角色导入导出统一管理页 —— 批量导入 + 批量导出。
+ * 角色包管理页 —— 角色的导入 / 导出统一管理（都是批量口）。
  *
- * 导入：选文件夹 → 列出其中所有 .char 包（角色名 / 版本数 / 大小 / 读不出的原因）
+ * 角色导入：选文件夹 → 列出其中所有 .char 包（角色名 / 版本数 / 大小 / 读不出的原因）
  *      → 勾选 → 批量导入 → 逐文件回执（正常 / 同名并存 / 被拒原因）。
- * 导出：勾选角色 → 选输出目录 → 批量导出 → 逐角色回执（写到了哪 / 失败原因）。
+ * 角色导出：勾选角色 → 选输出目录 → 批量导出 → 逐角色回执（写到了哪 / 失败原因）。
  *
- * 渲染在 CharacterManager 内部，复用它的 --cm-* 变量。
+ * 作为角色管理页面的子页面渲染，复用它的 --cm-* 变量。
  */
-import { useCallback, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { FolderOpen } from "lucide-react";
 import {
   openCharFolderDialog,
@@ -21,14 +21,21 @@ import {
 } from "../api";
 
 export interface CharExchangeProps {
-  /** 整库角色卡（批量导出的来源列表）。 */
+  /** 整库角色卡（角色导出 tab 的来源列表）。 */
   characters: CharacterSummaryDto[];
   /** 导入成功后让父级刷新角色列表。 */
   onCastChanged: () => void;
+  /** 页面打开时默认的 tab：import（角色导入）/ export（角色导出）。 */
+  initialTab?: "import" | "export";
 }
 
-export function CharExchange({ characters, onCastChanged }: CharExchangeProps) {
-  const [tab, setTab] = useState<"import" | "export">("import");
+export function CharExchange({ characters, onCastChanged, initialTab }: CharExchangeProps) {
+  const [tab, setTab] = useState<"import" | "export">(initialTab ?? "import");
+
+  // 父级切 tab 进来的时候（从角色卡右上角「导出角色」进来），把 tab 切过去。
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
 
   // ── 批量导入 ──
   const [folder, setFolder] = useState<string | null>(null);
@@ -159,7 +166,7 @@ export function CharExchange({ characters, onCastChanged }: CharExchangeProps) {
               cursor: "pointer",
             }}
           >
-            {t === "import" ? "批量导入" : "批量导出"}
+            {t === "import" ? "角色导入" : "角色导出"}
           </button>
         ))}
       </div>

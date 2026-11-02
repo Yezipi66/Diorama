@@ -11,12 +11,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download, Crop } from "lucide-react";
 import { CropEditor } from "./CropEditor";
 import { CharExchange } from "./CharExchange";
-import {
-  exportCharacterChar,
-  importCharacterChar,
-  openFileDialog,
-  saveFileDialog,
-} from "../api";
 import { invoke } from "@tauri-apps/api/core";
 import {
   getCharacterCard,
@@ -252,8 +246,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
   const [userCards, setUserCards] = useState<CharacterSummaryDto[]>([]);
-  // 顶栏视图：library（角色管理两栏）/ exchange（导入导出统一管理页，批量导入/导出）
+  // 顶栏视图：library（角色管理两栏）/ exchange（角色包管理，统一导入/导出）
   const [view, setView] = useState<"library" | "exchange">("library");
+  // 角色包管理里的 tab：import（角色导入）/ export（角色导出）
+  const [exchangeTab, setExchangeTab] = useState<"import" | "export">("import");
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
@@ -297,16 +293,23 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     onClose();
   }, [hasUnsavedChanges, onClose]);
 
-  // 切导入导出页同样要过"未保存改动"守卫（否则卡编辑区的内容会被静默丢掉）。
-  const requestView = useCallback((v: "library" | "exchange") => {
-    if (v === view) return;
-    if (hasUnsavedChanges) {
-      pendingNavRef.current = () => setView(v);
-      setShowConfirmDialog(true);
-      return;
-    }
-    setView(v);
-  }, [hasUnsavedChanges, view]);
+  // 进入角色包管理页同样要过"未保存改动"守卫（否则卡编辑区的内容会被静默丢掉）。
+  const requestView = useCallback(
+    (v: "library" | "exchange", targetTab?: "import" | "export") => {
+      if (v === view && !targetTab) return;
+      if (hasUnsavedChanges) {
+        pendingNavRef.current = () => {
+          setView(v);
+          if (targetTab) setExchangeTab(targetTab);
+        };
+        setShowConfirmDialog(true);
+        return;
+      }
+      setView(v);
+      if (targetTab) setExchangeTab(targetTab);
+    },
+    [hasUnsavedChanges, view],
+  );
   const [saving, setSaving] = useState(false);
 
   // 刷新角色列表（导入 .char 后重新拉一遍 cast）。
@@ -318,37 +321,6 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         setUserCards(info.user_cards);
       })
       .catch((e) => setError(`刷新角色列表失败：${e}`));
-  }, []);
-
-  // ── 导出 / 导入 .char ────────────────────────────────────────────
-  // 导入：选文件 → 后端 mint 新号永不覆盖 → 回执（note）弹提示。
-  const doImportChar = useCallback(async () => {
-    setError(null);
-    setNotice(null);
-    try {
-      const path = await openFileDialog();
-      if (!path) return;
-      const result = await importCharacterChar(path);
-      refreshCast();
-      setNotice(`导入成功：${result.message}`);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, [refreshCast]);
-
-  // 导出：选保存路径 → 后端打包（剥 id + 全链 + 立绘）→ 回执。
-  const doExportChar = useCallback(async (characterId: string, name: string) => {
-    setError(null);
-    setNotice(null);
-    try {
-      const out = await saveFileDialog();
-      if (!out) return;
-      const full = out.endsWith(".char") ? out : `${out}.char`;
-      await exportCharacterChar(full, characterId);
-      setNotice(`已导出 ${name}.char → ${full}`);
-    } catch (e) {
-      setError(String(e));
-    }
   }, []);
 
   // 立绘 / 主题色
@@ -796,18 +768,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             ← {view === "exchange" ? "角色管理" : "返回"}
           </button>
           <span style={{ color: "var(--cm-fg)", fontWeight: 600, fontSize: 13 }}>
-            {view === "exchange" ? "导入导出" : "角色管理"}
+            {view === "exchange" ? "角色包管理" : "角色管理"}
           </span>
-          {view === "library" && (
-            <button
-              onClick={() => requestView("exchange")}
-              className="rounded-md transition-colors"
-              style={{ padding: "4px 10px", border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 11 }}
-              title="批量导入 / 批量导出角色卡（.char）"
-            >
-              导入导出
-            </button>
-          )}
           {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--cm-fg-muted)" }}>{notice}</span>}
         </header>
 
@@ -819,9 +781,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           </div>
         )}
 
-        {/* ── 主体：角色库（两栏）或 导入导出统一管理页 ── */}
+        {/* ── 主体：角色库（两栏）或 角色包管理（角色导入 / 角色导出） ── */}
         {view === "exchange" ? (
-          <CharExchange characters={characters} onCastChanged={refreshCast} />
+          <CharExchange
+            characters={characters}
+            onCastChanged={refreshCast}
+            initialTab={exchangeTab}
+          />
         ) : (
         <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px 1fr" }}>
           {/* 左栏：角色列表（横向面板里保持 220px 正常宽度） */}
@@ -958,14 +924,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
 
             <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
-              {/* 导入角色：走后端 openFileDialog + import_character_char，
-                  永不覆盖、同名 mint 新号，回执按 note 区分。 */}
+              {/* 导入角色：点进去进入「角色包管理」的统一导入页，而不是直接弹文件框 */}
               <button
                 className="w-full rounded-lg transition-colors mb-2 flex items-center justify-center gap-1.5"
                 style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
-                onClick={() => void doImportChar()}
+                onClick={() => requestView("exchange", "import")}
                 title="导入 .char 角色卡（永不覆盖，同名自动新号并存）"
               >
                 <Upload style={{ width: 12, height: 12 }} /> 导入角色
@@ -1097,10 +1062,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       </div>
                     )}
                   </div>
-                  {/* 导出角色：仅非草稿、已选中时显示；右侧贴边、上下居中 */}
+                  {/* 导出角色：仅非草稿、已选中时显示；右侧贴边、上下居中 → 点进去进入「角色包管理」的统一导出页 */}
                   {selectedId && !isDraft && (
                     <button
-                      onClick={() => void doExportChar(selectedId, selectedSummary?.name ?? selectedId)}
+                      onClick={() => requestView("exchange", "export")}
                       className="flex items-center gap-1.5 rounded-md transition-colors"
                       style={{
                         padding: "5px 12px",
@@ -1111,7 +1076,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       }}
                       onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg)"; }}
                       onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
-                      title="导出为 .char（含全版本链 + 立绘，可分享给别人）"
+                      title="导出为 .char（含全版本链 + 立绘，可分享给别人）— 点这里进入「角色包管理」页"
                     >
                       <Download style={{ width: 12, height: 12 }} /> 导出角色
                     </button>
