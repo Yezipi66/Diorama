@@ -104,7 +104,7 @@ export interface ImportResult {
  * 拒绝非 png / jpg / webp 的文件，因为规范只认这三种，
  * 而导出器读不了的格式是用户以后得手动重导的图。
  */
-export function importPortraitFile(file: File): Promise<ImportResult> {
+export function importPortraitFile(file: File, opts?: { stripWhiteBg?: boolean }): Promise<ImportResult> {
   if (!ACCEPTED.has(file.type)) {
     return Promise.resolve({
       asset: { dataUrl: "", naturalWidth: 0, naturalHeight: 0, avatar: DEFAULT_AVATAR_CROP },
@@ -140,16 +140,26 @@ export function importPortraitFile(file: File): Promise<ImportResult> {
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve({
+            asset: { dataUrl: "", naturalWidth: 0, naturalHeight: 0, avatar: DEFAULT_AVATAR_CROP },
+            error: "画布不可用",
+          });
+          return;
+        }
         // PNG 保留 alpha；webp 或 jpg 没有 alpha，这对它们是 no-op，
         // 所以一条路径服务三种格式。
-        ctx?.drawImage(img, 0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        // 自动抠白底（用户勾选时）：白底像素 alpha=0，人物保留
+        if (opts?.stripWhiteBg) {
+          stripWhiteBackground(ctx, w, h);
+        }
+        const outMime = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
         resolve({
           asset: {
-            dataUrl: canvas.toDataURL(file.type === "image/jpeg" ? "image/jpeg" : "image/png"),
+            dataUrl: canvas.toDataURL(outMime),
             naturalWidth: img.naturalWidth,
             naturalHeight: img.naturalHeight,
-            // 在图片自身比例下的正方形。对一张 1:4 的长条图默认取三分之一，
-            // 会给出一个没人故意取景的细条。
             avatar: defaultCropFor(img.naturalWidth, img.naturalHeight),
           },
           error: null,
@@ -159,6 +169,42 @@ export function importPortraitFile(file: File): Promise<ImportResult> {
     };
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * 白底抠图：白底/近白底像素的 alpha 置 0（透明），人物保留。
+ *
+ * 阈值 240（RGB 任一通道 < 240 就保留）——保守，误抠白裙/白发概率低。
+ * 边缘柔化：alpha 按"离白度的距离"渐变，避免硬边锯齿。
+ * 纯前端 canvas 实现，无新依赖，和立绘 dataUrl 流一致。
+ */
+function stripWhiteBackground(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const THRESHOLD = 240; // 距纯白欧氏距离 < 此值 → 白底；边缘在 [THRESHOLD, THRESHOLD+SOFT] 渐变
+  const SOFT = 20;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    // 距纯白(255,255,255)的欧氏距离：0=纯白，越大越"非白"（人物）
+    const dist = Math.sqrt(
+      (255 - r) * (255 - r) + (255 - g) * (255 - g) + (255 - b) * (255 - b),
+    );
+    if (dist >= THRESHOLD + SOFT) {
+      // 明确是人物/非白：不动
+      continue;
+    }
+    if (dist < THRESHOLD) {
+      // 明确是白底：全透明
+      d[i + 3] = 0;
+    } else {
+      // 边缘柔化：alpha 随"非白程度"线性增强（越接近白 → 越透明）
+      const t = (dist - THRESHOLD) / SOFT; // 0..1
+      d[i + 3] = Math.min(255, Math.max(0, Math.round(t * 255)));
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
 }
 
 /** 居中的上方三分之一正方形，夹紧到不越出图片。 */

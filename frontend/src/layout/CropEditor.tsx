@@ -37,7 +37,7 @@ const PRESETS: { label: string; w: number; h: number }[] = [
   { label: "16:9", w: 16, h: 9 },
 ];
 
-const STAGE_W = 320; // 显示阶段宽度（CSS px），高度按原图比例算
+const STAGE_W = 480; // 显示阶段宽度（CSS px），高度按原图比例算；旧版 320 太小（用户指出）
 
 /**
  * 按预设宽高比生成一个"贴合 current、居中"的框。
@@ -147,7 +147,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
           border: "1px solid var(--cm-edge-border, rgba(255,255,255,0.12))",
           borderRadius: 12,
           padding: 18,
-          maxWidth: 420,
+          maxWidth: 600,
         }}
       >
         <div style={{ fontSize: 13, color: "var(--cm-fg, #f0f0f0)", marginBottom: 10, fontWeight: 600 }}>

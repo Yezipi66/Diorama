@@ -341,6 +341,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [localPortrait, setLocalPortrait] = useState<PortraitAsset | null>(null);
   const [themeColor, setThemeColor] = useState<string | null>(null);
   const [portraitBusy, setPortraitBusy] = useState(false);
+  // 自动抠白底：勾选后导入时把白底/近白底像素抠成透明（边缘柔化）。默认开。
+  const [stripWhiteBg, setStripWhiteBg] = useState(true);
   const portraitFileRef = useRef<HTMLInputElement>(null);
 
   /** 全量运行状态（情绪/关系/内在/冷启动）。只在会话里有意义。 */
@@ -658,7 +660,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const pickPortrait = useCallback(async (file: File) => {
     if (!selectedId) return;
     setPortraitBusy(true);
-    const result = await importPortraitFile(file);
+    const result = await importPortraitFile(file, { stripWhiteBg });
     setPortraitBusy(false);
     if (result.error) {
       setError(result.error);
@@ -673,7 +675,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     setPortraitDataUrl(result.asset.dataUrl);
     setError(null);
     setNotice("立绘已保存到本机");
-  }, [selectedId]);
+  }, [selectedId, stripWhiteBg]);
 
   const removePortrait = useCallback(() => {
     if (!selectedId) return;
@@ -1139,6 +1141,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       onRemovePortrait={removePortrait}
                       onCropPortrait={() => setCropTarget("portrait")}
                       onCropAvatar={() => setCropTarget("avatar")}
+                      stripWhiteBg={stripWhiteBg}
+                      onToggleStripWhiteBg={() => setStripWhiteBg((v) => !v)}
                       themeColor={themeColor}
                       onChooseTheme={chooseTheme}
                     />
@@ -1494,6 +1498,8 @@ function CardTab({
   onRemovePortrait,
   onCropPortrait,
   onCropAvatar,
+  stripWhiteBg,
+  onToggleStripWhiteBg,
   themeColor,
   onChooseTheme,
 }: {
@@ -1515,6 +1521,8 @@ function CardTab({
   onRemovePortrait: () => void;
   onCropPortrait: () => void;
   onCropAvatar: () => void;
+  stripWhiteBg: boolean;
+  onToggleStripWhiteBg: () => void;
   themeColor: string | null;
   onChooseTheme: (hex: string | null) => void;
 }) {
@@ -1641,6 +1649,28 @@ function CardTab({
             <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginLeft: 8 }}>
               推荐 3:4 竖版 · 短边 ≥1200px · ≤5MB
             </span>
+            {/* 自动抠白底勾选框：勾选后导入时把白底抠成透明（边缘柔化） */}
+            <label
+              style={{
+                marginLeft: 12,
+                fontSize: 10,
+                color: "var(--cm-fg-muted)",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+              title="勾选后，导入时自动把白底/近白底像素抠成透明，人物保留（边缘柔化）。白底立绘在深色主题下不再刺眼。"
+            >
+              <input
+                type="checkbox"
+                checked={stripWhiteBg}
+                onChange={onToggleStripWhiteBg}
+                style={{ margin: 0, accentColor: "var(--cm-accent)" }}
+              />
+              自动抠白底
+            </label>
           </span>
           <input
             ref={portraitFileRef}
