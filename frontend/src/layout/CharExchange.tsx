@@ -7,7 +7,7 @@
  *
  * 作为角色管理页面的子页面渲染，复用它的 --cm-* 变量。
  */
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { FolderOpen } from "lucide-react";
 import {
   openCharFolderDialog,
@@ -27,15 +27,32 @@ export interface CharExchangeProps {
   onCastChanged: () => void;
   /** 页面打开时默认的 tab：import（角色导入）/ export（角色导出）。 */
   initialTab?: "import" | "export";
+  /** 从角色卡「导出角色」进来时，默认勾选的角色 ID（让导出页醒血该导出谁，而不是空降一页）。 */
+  preSelectedIds?: string[];
 }
 
-export function CharExchange({ characters, onCastChanged, initialTab }: CharExchangeProps) {
+export function CharExchange({ characters, onCastChanged, initialTab, preSelectedIds }: CharExchangeProps) {
   const [tab, setTab] = useState<"import" | "export">(initialTab ?? "import");
 
   // 父级切 tab 进来的时候（从角色卡右上角「导出角色」进来），把 tab 切过去。
   useEffect(() => {
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
+
+  /** 角色导出 tab 里已勾选 ID 的集合。 */
+  const selectedExportRef = useRef<Set<string>>(new Set());
+  /**
+   * 从角色卡「导出角色」进来：tab 切换到 export 时，把该角色预勾选，
+   * 而不是把用户送到一个要你重新从名单里找角色的空页。
+   */
+  useEffect(() => {
+    if (tab === "export" && preSelectedIds && preSelectedIds.length > 0) {
+      const next = new Set(preSelectedIds);
+      selectedExportRef.current = next;
+      setSelectedExport(next);
+      setAllExportSelected(false);
+    }
+  }, [tab, preSelectedIds]);
 
   // ── 批量导入 ──
   const [folder, setFolder] = useState<string | null>(null);

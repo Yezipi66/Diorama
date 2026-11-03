@@ -250,6 +250,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [view, setView] = useState<"library" | "exchange">("library");
   // 角色包管理里的 tab：import（角色导入）/ export（角色导出）
   const [exchangeTab, setExchangeTab] = useState<"import" | "export">("import");
+  // 从角色卡「导出角色」进来时让此人默认勾选（选成「用户进页就要找谁」，省得空降页）。
+  const preSelectedIds = useMemo(
+    () => (exchangeTab === "export" && selectedId ? [selectedId] : []),
+    [exchangeTab, selectedId],
+  );
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
@@ -326,6 +331,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   // 立绘 / 主题色
   const [localPortrait, setLocalPortrait] = useState<PortraitAsset | null>(null);
   const [themeColor, setThemeColor] = useState<string | null>(null);
+  /** 立绘显示比例：默认 100%，范围 50%~200%，步进 10%。 */
+  const [portraitZoom, setPortraitZoom] = useState(1);
   const [portraitBusy, setPortraitBusy] = useState(false);
   // [废案] 白底抠图（阈值算法误伤率高，浅色人物 50%+ 像素被误抠）。
   // 后续改用 flood-fill 版本，写新代码时去掉这些注释。
@@ -787,6 +794,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             characters={characters}
             onCastChanged={refreshCast}
             initialTab={exchangeTab}
+            preSelectedIds={preSelectedIds}
           />
         ) : (
         <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px 1fr" }}>
@@ -977,62 +985,106 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
           </aside>
 
-          {/* 右栏：详情。立绘在右栏顶部占一块（2:3 竖版），contain 完整显示，
-              不加遮罩（抠白底后立绘直接贴深色 canvas，干净）。 */}
+          {/* 右栏：详情。立绘铺满整个右详情区，暗色蒙版 + 缩放，内容层压在立绘上。 */}
           <div
-            className="flex flex-col overflow-hidden h-full"
+            className="relative flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--cm-bg-canvas)" }}
           >
-            {/* 立绘展示块：右栏顶部，高度按 2:3 竖版，contain 完整显示 */}
+            {/* 立绘背景：铺满右详情区，可缩放；暗色渐变蒙版压在上面 */}
             {portraitDataUrl && (
-              <div
-                style={{
-                  height: 220,
-                  flexShrink: 0,
-                  overflow: "hidden",
-                  borderBottom: "1px solid var(--cm-edge-hairline)",
-                  background: "var(--cm-bg-canvas)",
-                }}
-              >
+              <div className="absolute inset-0 z-0 pointer-events-none">
                 {(() => {
                   const c = localPortrait?.crop;
-                  if (c && localPortrait) {
-                    // 有裁剪框：按框裁（非破坏性）
-                    const px = -(c.x * 100);
-                    const py = -(c.y * 100);
-                    const bw = 100 / c.size;
-                    return (
-                      <div
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          backgroundImage: `url("${portraitDataUrl}")`,
-                          backgroundSize: `${bw}% auto`,
-                          backgroundPosition: `${px}% ${py}%`,
-                          backgroundRepeat: "no-repeat",
-                          backgroundOrigin: "center",
-                        }}
-                      />
-                    );
-                  }
-                  // 无裁剪框：整张 contain
+                  const px = c ? -(c.x * 100) : 0;
+                  const py = c ? -(c.y * 100) : 0;
+                  const bw = c ? 100 / c.size : 1;
                   return (
                     <div
                       style={{
-                        width: "100%",
-                        height: "100%",
+                        position: "absolute",
+                        inset: 0,
                         backgroundImage: `url("${portraitDataUrl}")`,
-                        backgroundSize: "contain",
-                        backgroundPosition: "center",
+                        backgroundSize: c ? `${bw}% auto` : "cover",
+                        // 无裁剪时按 `object-position: center top` 把人脸放在可视区的顶中。
+                        backgroundPosition: c ? `${px}% ${py}%` : "center top",
                         backgroundRepeat: "no-repeat",
+                        opacity: 0.75,
+                        transform: `scale(${portraitZoom})`,
+                        transformOrigin: "center",
+                        transition: "transform 0.15s ease-in-out",
                       }}
                     />
                   );
                 })()}
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background: "linear-gradient(90deg, oklch(.14 .012 270 / .92) 0%, oklch(.165 .012 270 / .78) 45%, oklch(.165 .012 270 / .35) 100%)",
+                  }}
+                />
               </div>
             )}
-            {/* 内容层 */}
-            <div className="flex flex-col h-full">
+            {/* 右上角：立绘上传 + 缩放控件 */}
+            {portraitDataUrl && (
+              <div
+                className="absolute top-3 right-3 z-20 flex items-center gap-1.5"
+                style={{ background: "oklch(0 0 0 / .45)", borderRadius: 8, padding: "4px" }}
+              >
+                <button
+                  onClick={() => portraitFileRef.current?.click()}
+                  className="cm-btn"
+                  style={{
+                    padding: "4px 8px",
+                    fontSize: 11,
+                    color: "var(--cm-fg)",
+                    background: "transparent",
+                    border: "1px solid var(--cm-edge-border)",
+                    borderRadius: 6,
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; }}
+                  title="上传/更换立绘（png/jpg/webp）"
+                >
+                  <Upload style={{ width: 10, height: 10, marginRight: 4 }} /> 立绘
+                </button>
+                <div
+                  className="flex items-center gap-1"
+                  style={{
+                    padding: "2px 6px",
+                    fontSize: 11,
+                    color: "var(--cm-fg)",
+                    borderLeft: "1px solid var(--cm-edge-border)",
+                  }}
+                >
+                  <button
+                    onClick={() => setPortraitZoom((z) => Math.max(0.5, z - 0.1))}
+                    style={{
+                      width: 20, height: 20, padding: 0, marginBottom: 0, fontSize: 12,
+                      background: "transparent", border: 'none', borderRadius: 4,
+                      color: "var(--cm-fg)", cursor: "pointer",
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                  >−</button>
+                  <span style={{ width: 32, textAlign: "center"}}>{(portraitZoom * 100).toFixed(0)}%</span>
+                  <button
+                    onClick={() => setPortraitZoom((z) => Math.min(2, z + 0.1))}
+                    style={{
+                      width: 20, height: 20, padding: 0, marginBottom: 0, fontSize: 12,
+                      background: "transparent", border: 'none', borderRadius: 4,
+                      color: "var(--cm-fg)", cursor: "pointer",
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                  >+</button>
+                </div>
+              </div>
+            )}
+            {/* 内容层：压在立绘之上（顶部留出版控制条的位） */}
+            <div
+              className="relative z-10 flex flex-col h-full"
+              style={{ paddingTop: 38 }}
+            >
 
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">

@@ -110,4 +110,28 @@ describe("角色包管理入口", () => {
     expect(screen.queryByText("角色包管理")).toBeNull();
     expect(screen.queryByText("角色导入")).toBeNull();
   });
+
+  it("从角色卡右上角「导出角色」进来时，该角色默认勾选（无需重新在名单里找它）", async () => {
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getByText("导出角色")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("导出角色"));
+    await waitFor(() => {
+      expect(screen.getByText("角色包管理")).toBeTruthy();
+    });
+    expect(screen.getByText("角色导出")).toBeTruthy();
+
+    // 导出页的角色列表里，"苏晚" 这行对应的 checkbox 已经是 checked
+    const label = screen.getByText("苏晚");
+    const checkbox = label.closest("label")?.querySelector("input") as HTMLInputElement | null;
+    expect(checkbox).not.toBeNull();
+    expect(checkbox?.checked).toBe(true);
+
+    // 全选框不是 checked（只选了这一个角色，不是全选）
+    const allRow = screen.getByText("全选（1 个角色）").closest("label");
+    const allCheckbox = allRow ? (allRow.querySelector("input") as HTMLInputElement) : null;
+    expect(allCheckbox).not.toBeNull();
+    expect(allCheckbox?.checked).toBe(false);
+  });
 });

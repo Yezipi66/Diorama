@@ -844,8 +844,8 @@ export async function getRoleWorld(characterId: string): Promise<string | null> 
 
 // ─── 导出/导入 ───
 
-export async function exportCharacterChar(path: string, characterId: string): Promise<void> {
-  return invoke<void>("export_character_char", { path, characterId });
+export async function exportCharacterChar(characterId: string, outPath: string): Promise<void> {
+  return invoke<void>("export_character_char", { characterId, outPath });
 }
 
 export async function importCharacterChar(path: string): Promise<{
