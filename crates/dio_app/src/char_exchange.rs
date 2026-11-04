@@ -1077,3 +1077,150 @@ pub struct ImportSummary {
     /// 导入时发生什么冲突/异常，供回执区分。
     pub note: ImportNote,
 }
+
+// ---------------------------------------------------------------------------
+// Persistence — writing a character's own artwork into the cast
+// ---------------------------------------------------------------------------
+//
+// `export_char` and `import_char` only ever carry whatever reference the card
+// already holds; neither writes one. A portrait that lived solely in the
+// browser's localStorage was therefore invisible to both: it could not be
+// displayed anywhere but the panel that read localStorage, and it never
+// travelled with a `.char`. Persisting the image here — a file in the cast,
+// plus a reference on the card — makes it a first-class part of the character
+// file. The export then bundles it for free, and every reader (chat, list,
+// the panel) reads the same on-disk source.
+
+/// Which card reference a written image belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortraitSlot {
+    /// `extensions.profile_image_ref` — the full-body 立绘.
+    Portrait,
+    /// `extensions.avatar_ref` — the cropped 1:1 head.
+    Avatar,
+}
+
+impl PortraitSlot {
+    /// The filename label, so two slots on one character never share a name.
+    fn label(self) -> &'static str {
+        match self {
+            PortraitSlot::Portrait => "portrait",
+            PortraitSlot::Avatar => "avatar",
+        }
+    }
+}
+
+/// An image to write, already decoded to bytes.
+///
+/// The GUI layer owns the base64 → bytes step; this crate only touches the
+/// cast. The extension is carried so a JPEG 立绘 keeps its type instead of
+/// being relabelled `.png`.
+pub struct PortraitImage {
+    pub slot: PortraitSlot,
+    /// File extension without the dot: `png`, `jpeg`, `webp`.
+    pub ext: String,
+    pub bytes: Vec<u8>,
+}
+
+/// What a save pointed the card's references at, for a report.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PortraitSaveSummary {
+    /// New value of `profile_image_ref`, or `None` when it was cleared.
+    pub profile_image_ref: Option<String>,
+    /// New value of `avatar_ref`, or `None` when it was cleared.
+    pub avatar_ref: Option<String>,
+}
+
+/// Write a character's own artwork into the cast and point the card at it.
+///
+/// Each entry of `images` is written as `{id}_{slot}.{ext}` — not a bare
+/// `portrait.png` — because two characters in the same cast both keep their
+/// own image, and a shared flat name would let a later save clobber an
+/// earlier character's picture. The reference is the exact name written,
+/// resolved against the cast root like every other asset.
+///
+/// Every slot in `clear` has its reference dropped; that slot's previously
+/// referenced file is removed too, but only when it still sits under the cast
+/// root and is a plain, safe name — an author's hand-written reference
+/// elsewhere is never touched, and a failed delete is not an error.
+///
+/// The card file is rewritten in place (`card_json_for_disk`), not appended to
+/// the revision chain: extensions are on-disk card data, and no reader of the
+/// references looks anywhere else.
+pub fn save_portrait_assets(
+    cards_dir: &str,
+    character: &CharacterId,
+    images: &[PortraitImage],
+    clear: &[PortraitSlot],
+) -> Result<PortraitSaveSummary, CharError> {
+    use PortraitSlot::{Avatar, Portrait};
+
+    let dir = Path::new(cards_dir);
+    let card_path = dir.join(format!("{character}.{CARD_EXTENSION}"));
+    let mut card = cards::load_card(&card_path).map_err(CharError::CardLoad)?;
+
+    let mut profile_ref = card.extensions.profile_image_ref.clone();
+    let mut avatar_ref = card.extensions.avatar_ref.clone();
+
+    for image in images {
+        let file_name = format!(
+            "{character}_{}.{ext}",
+            image.slot.label(),
+            ext = image.ext
+        );
+        let asset_path = dir.join(&file_name);
+        std::fs::write(&asset_path, &image.bytes).map_err(|e| CharError::Unwritable {
+            path: asset_path.display().to_string(),
+            cause: e.to_string(),
+        })?;
+        match image.slot {
+            Portrait => profile_ref = Some(file_name),
+            Avatar => avatar_ref = Some(file_name),
+        }
+    }
+
+    for slot in clear {
+        match slot {
+            Portrait => {
+                if let Some(reference) = profile_ref.take() {
+                    remove_referenced_asset(dir, &reference);
+                }
+            }
+            Avatar => {
+                if let Some(reference) = avatar_ref.take() {
+                    remove_referenced_asset(dir, &reference);
+                }
+            }
+        }
+    }
+
+    card.extensions.profile_image_ref = profile_ref.clone();
+    card.extensions.avatar_ref = avatar_ref.clone();
+
+    let json = cards::card_json_for_disk(&card).map_err(|cause| CharError::Unwritable {
+        path: card_path.display().to_string(),
+        cause,
+    })?;
+    std::fs::write(&card_path, format!("{json}\n")).map_err(|e| CharError::Unwritable {
+        path: card_path.display().to_string(),
+        cause: e.to_string(),
+    })?;
+
+    Ok(PortraitSaveSummary {
+        profile_image_ref: profile_ref,
+        avatar_ref,
+    })
+}
+
+/// Remove a cleared slot's image file.
+///
+/// Only a plain, safe name inside the cast is deleted; everything else is left
+/// alone. Best effort by design — the reference is already dropped, so a file
+/// that survives is at worst an orphan, never a broken card.
+fn remove_referenced_asset(dir: &Path, reference: &str) {
+    if !entry_is_safe(reference) {
+        return;
+    }
+    let path = dir.join(reference);
+    let _ = std::fs::remove_file(&path);
+}

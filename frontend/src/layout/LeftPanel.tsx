@@ -75,9 +75,12 @@ export interface LeftPanelProps {
  */
 export function LeftRailAvatars({
   characters = [],
+  avatars,
 }: {
   /** 角色 id → 名字。 */
   characters?: { id: string; name: string }[];
+  /** 角色 id → 取景好的方形头像 data URL；有就显示图，没有回落首字。 */
+  avatars?: Record<string, string>;
 }) {
   if (characters.length === 0) {
     return (
@@ -88,15 +91,22 @@ export function LeftRailAvatars({
   }
   return (
     <div className="flex flex-col items-center gap-1.5">
-      {characters.map((c) => (
-        <div
-          key={c.id}
-          title={c.name}
-          className="flex size-6 items-center justify-center rounded-full bg-muted text-[10px] text-muted-foreground"
-        >
-          {c.name.slice(0, 1)}
-        </div>
-      ))}
+      {characters.map((c) => {
+        const src = avatars?.[c.id];
+        return (
+          <div
+            key={c.id}
+            title={c.name}
+            className="flex size-6 items-center justify-center overflow-hidden rounded-full bg-muted text-[10px] text-muted-foreground"
+          >
+            {src ? (
+              <img src={src} alt={c.name} className="size-6 rounded-full object-cover" />
+            ) : (
+              c.name.slice(0, 1)
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

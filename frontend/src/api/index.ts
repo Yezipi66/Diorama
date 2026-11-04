@@ -69,8 +69,28 @@ export async function getCharacterAvatar(characterId: string): Promise<string | 
   return invoke<string | null>("get_character_avatar", { characterId });
 }
 
-export async function readCardImage(path: string): Promise<string | null> {
-  return invoke<string | null>("read_card_image", { path });
+/**
+ * 方形头像（`extensions.avatar_ref` 指向的 1:1 图）的 data URL。
+ * 聊天气泡、左栏、角色列表都用它，保证每个面都显示同一张取景好的头像。
+ * 没有头像 ref 时返回空串。
+ */
+export async function getCharacterAvatarSquare(characterId: string): Promise<string> {
+  return invoke<string>("get_character_avatar_square", { characterId });
+}
+
+/**
+ * 把角色的立绘 / 方形头像落进角色卡目录，并让卡片 ref 指向它们。
+ *
+ * `portrait` / `avatar` 各取三态：`null` = 不动；`""` = 清除；
+ * `data:...;base64,...` = 写入。落盘后立绘才真正属于这个角色，
+ * 才能随 `.char` 导出、在聊天/列表里显示。
+ */
+export async function saveCharacterPortrait(
+  characterId: string,
+  portrait: string | null,
+  avatar: string | null,
+): Promise<{ profile_image_ref: string | null; avatar_ref: string | null }> {
+  return invoke("save_character_portrait", { characterId, portrait, avatar });
 }
 
 export async function getPortraitHue(characterId: string): Promise<{ hue: number | null }> {
@@ -163,7 +183,7 @@ export interface ChatStatusDto {
 /**
  * 后端 `ChatOutput` 里混进来的**非台词**占位符。
  *
- * 真实 store 里存在这类历史行（`~/.diorama/memory.db` 的 turns 表里有
+ * 真实 store 里存在这类历史行（数据根目录下 memory.db 的 turns 表里有
  * `[role_reply]`），它们是早期的模板/协议标记，不是任何角色说的话。
  * 把它们当台词渲染就是把内部标记印在舞台上 —— 过滤掉，不是「数据的事实」。
  *

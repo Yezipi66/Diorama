@@ -64,7 +64,9 @@ vi.mock("../api", async (importOriginal) => {
     getStartupInfo: vi.fn(async () => startupInfo),
     getCharacterCard: vi.fn(async () => card),
     getPortraitHue: vi.fn(async () => ({ hue: null })),
-    readCardImage: vi.fn(async () => "photor"),
+    getCharacterAvatar: vi.fn(async () => null),
+    getCharacterAvatarSquare: vi.fn(async () => ""),
+    saveCharacterPortrait: vi.fn(async () => ({ profile_image_ref: null, avatar_ref: null })),
     createCharacter: vi.fn(),
     deleteCharacter: vi.fn(),
     editCardField: vi.fn(),
@@ -146,69 +148,39 @@ describe("角色管理的立绘展示", () => {
     // 铺满容器，behind the content layer。
     expect(layer.style.position).toBe("absolute");
     expect(layer.style.backgroundImage).toContain("data:image/png;base64,photor");
-    expect(layer.style.backgroundSize).toBe("cover");
-    expect(layer.style.backgroundPosition).toBe("center top");
+    // 立绘居右、竖向不压缩：无裁剪用 contain 完全展示、贴右边缘。
+    expect(layer.style.backgroundSize).toBe("contain");
+    expect(layer.style.backgroundPosition).toBe("right center");
     expect(layer.style.opacity).toBe("0.75");
     // 蒙版是 90° 水平渐变：位于立绘层正上方。
-    const next = layer.nextElementSibling;
+    const next = layer.nextElementSibling as HTMLElement | null;
     expect(next).not.toBeNull();
     expect(next!.style.background).toContain("linear-gradient(90deg, oklch");
   });
 
-  it("右上角有立绘上传按钮和缩放控件（50% ~ 200%，步进 10%），内容层压在立绘之上", async () => {
+  it("右上角不再有立绘上传/缩放控件（已移除），立绘层无缩放、内容层不留白", async () => {
     mountManager("char_001");
     await waitFor(() => {
       expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
     }, { timeout: 2000 });
     await selectCardTab();
 
-    // 位于右上角的控件条（Tailwind `absolute top-3 right-3 z-20`）。
+    // 旧右上角控件条（Tailwind `absolute top-3 right-3 z-20`）已移除。
     const controls = Array.from(document.querySelectorAll("div")).find(
       (el) =>
         el.className.split(/\s+/).includes("top-3") &&
         el.className.split(/\s+/).includes("right-3") &&
         el.className.split(/\s+/).includes("z-20"),
-    ) as HTMLElement | undefined;
-    expect(controls).not.toBeUndefined();
-
-    // 上传统一：点“立绘”按钮。
-    const upload = Array.from(controls!.querySelectorAll("button")).find(
-      (b) => (b as HTMLElement).title === "上传/更换立绘（png/jpg/webp）",
     );
-    expect(upload).not.toBeUndefined();
+    expect(controls).toBeUndefined();
 
-    // 缩放控件：- 100% +。
-    const mins = Array.from(controls!.querySelectorAll("button")).filter(
-      (b) => (b as HTMLElement).textContent === "−",
-    );
-    expect(mins.length).toBe(1);
-    const pluses = Array.from(controls!.querySelectorAll("button")).filter(
-      (b) => (b as HTMLElement).textContent === "+",
-    );
-    expect(pluses.length).toBe(1);
+    // 立绘层不再有缩放 transform。
+    const layer = assertPortraitArea();
+    expect(layer.style.transform).toBe("");
 
-    const span = controls!.querySelector("span") as HTMLElement;
-    expect(span.textContent).toBe("100%");
-
-    fireEvent.click(pluses[0] as HTMLButtonElement);
-    expect(span.textContent).toBe("110%");
-
-    fireEvent.click(mins[0] as HTMLButtonElement);
-    expect(span.textContent).toBe("100%");
-
-    fireEvent.click(mins[0] as HTMLButtonElement);
-    expect(span.textContent).toBe("90%");
-
-    // 撑到允许的下界：0.5 → 50%。
-    for (let i = 0; i < 40; i++) fireEvent.click(mins[0] as HTMLButtonElement);
-    expect(span.textContent).toBe("50%");
-
-    for (let i = 0; i < 100; i++) fireEvent.click(pluses[0] as HTMLButtonElement);
-    expect(span.textContent).toBe("200%");
-
-    // 内容层在立绘上方：padding-top 给控件条留位。
+    // 内容层不再为控件条留白。
     const content = document.querySelector(".relative.z-10") as HTMLElement | null;
     expect(content).not.toBeNull();
-    expect(content!.style.paddingTop).toBe("38px");
+    expect(content!.style.paddingTop).toBe("");
   });
 });

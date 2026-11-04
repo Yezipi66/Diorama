@@ -27,6 +27,7 @@ import {
   deleteCharacterRelationship,
   updateCharacterInterior,
   createCharacter,
+  saveCharacterPortrait,
   type RuntimeStateDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
@@ -36,12 +37,22 @@ import {
   importPortraitFile,
   loadPortrait,
   loadPortraitFromCards,
-  savePortrait,
+  renderAvatarSquare,
   clearPortrait,
   type PortraitAsset,
+  type AvatarCrop,
+  type RectCrop,
 } from "../character/portrait";
+import { AvatarBadge } from "../character/AvatarBadge";
+import { useSquareAvatar, invalidateSquareAvatar } from "../character/useSquareAvatar";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
+
+/** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
+function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
+  const src = useSquareAvatar(id);
+  return <AvatarBadge src={src} name={name} size={size} />;
+}
 
 export interface CharacterManagerProps {
   sessionId: string | null;
@@ -330,9 +341,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
 
   // 立绘 / 主题色
   const [localPortrait, setLocalPortrait] = useState<PortraitAsset | null>(null);
+  // 取景好的方形头像（卡目录）：头部圆框用它，和列表 / 聊天读的是同一张。
+  const squareAvatar = useSquareAvatar(selectedId ?? null);
   const [themeColor, setThemeColor] = useState<string | null>(null);
-  /** 立绘显示比例：默认 100%，范围 50%~200%，步进 10%。 */
-  const [portraitZoom, setPortraitZoom] = useState(1);
   const [portraitBusy, setPortraitBusy] = useState(false);
   // [废案] 白底抠图（阈值算法误伤率高，浅色人物 50%+ 像素被误抠）。
   // 后续改用 flood-fill 版本，写新代码时去掉这些注释。
@@ -414,16 +425,33 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         if (sessionId) void loadRuntime(selectedId, sessionId);
         else setRuntime(null);
 
-        // 立绘：卡片目录 → 本机 localStorage
-        const fromCards = await loadPortraitFromCards(selectedId, cardsDir);
+        // 立绘：只认卡目录。没有时把本机旧副本（旧版本存 localStorage 的）一次性
+        // 搬进卡目录，搬完清掉——此后立绘 / 头像都只活在角色卡里。
+        const fromCards = await loadPortraitFromCards(selectedId);
         if (cancelled) return;
         if (fromCards) {
+          setLocalPortrait(fromCards);
           setPortraitDataUrl(fromCards.dataUrl);
-          setLocalPortrait(null);
+          clearPortrait(selectedId);
+          invalidateSquareAvatar(selectedId);
         } else {
           const local = loadPortrait(selectedId);
-          setLocalPortrait(local);
-          setPortraitDataUrl(local?.dataUrl ?? null);
+          if (local) {
+            const square = await renderAvatarSquare(local, 512);
+            if (cancelled) return;
+            try {
+              await saveCharacterPortrait(selectedId, local.dataUrl, square);
+              clearPortrait(selectedId);
+              invalidateSquareAvatar(selectedId);
+            } catch {
+              // 迁移失败就保留本机副本，下次打开角色再试，不丢图。
+            }
+            setLocalPortrait(local);
+            setPortraitDataUrl(local.dataUrl);
+          } else {
+            setLocalPortrait(null);
+            setPortraitDataUrl(null);
+          }
         }
 
         // 主题色：手动覆盖 → 立绘提取
@@ -651,59 +679,91 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   );
 
   // ── 立绘 ──────────────────────────────────────────────────────────────
-  const pickPortrait = useCallback(async (file: File) => {
-    if (!selectedId) return;
-    setPortraitBusy(true);
-    const result = await importPortraitFile(file);
-    setPortraitBusy(false);
-    if (result.error) {
-      setError(result.error);
-      return;
-    }
-    const problem = savePortrait(selectedId, result.asset);
-    if (problem) {
-      setError(`立绘存不下（本机存储已满）：${problem}`);
-      return;
-    }
-    setLocalPortrait(result.asset);
-    setPortraitDataUrl(result.asset.dataUrl);
-    setError(null);
-    setNotice("立绘已保存到本机");
-  }, [selectedId]);
+  // 立绘 / 头像落到角色卡目录（不再存 localStorage）：`square` 是按
+  // `asset.avatar` 烘焙好的 1:1 头像，和完整立绘一起写盘。成功后清掉旧
+  // 本机副本、失效方形头像缓存（列表 / 聊天 / 头部下次读到新图）。
+  const persistPortrait = useCallback(
+    async (id: string, asset: PortraitAsset, square: string | null): Promise<string | null> => {
+      try {
+        await saveCharacterPortrait(id, asset.dataUrl, square);
+        clearPortrait(id);
+        invalidateSquareAvatar(id);
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    },
+    [],
+  );
+
+  const pickPortrait = useCallback(
+    async (file: File) => {
+      if (!selectedId) return;
+      setPortraitBusy(true);
+      const result = await importPortraitFile(file);
+      setPortraitBusy(false);
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      // 先落完整立绘 + 默认取景的方形头像，再弹立绘裁剪器让用户预先取景。
+      const square = await renderAvatarSquare(result.asset, 512);
+      const problem = await persistPortrait(selectedId, result.asset, square);
+      if (problem) {
+        setError(`立绘存不下：${problem}`);
+        return;
+      }
+      setLocalPortrait(result.asset);
+      setPortraitDataUrl(result.asset.dataUrl);
+      setError(null);
+      setNotice("立绘已保存");
+      // 裁剪器可自由裁（宽/高独立），"跳过"= 整图显示，"确定"= 记录自由框。
+      setCropTarget("portrait");
+    },
+    [selectedId, persistPortrait],
+  );
 
   const removePortrait = useCallback(() => {
     if (!selectedId) return;
-    clearPortrait(selectedId);
-    setLocalPortrait(null);
-    setPortraitDataUrl(null);
-    setNotice("本机立绘已清除");
+    void (async () => {
+      try {
+        await saveCharacterPortrait(selectedId, "", "");
+        clearPortrait(selectedId);
+        invalidateSquareAvatar(selectedId);
+        setLocalPortrait(null);
+        setPortraitDataUrl(null);
+        setNotice("立绘已清除");
+      } catch (e) {
+        setError(`清除立绘失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    })();
   }, [selectedId]);
 
   // ── 立绘 / 头像 截取（非破坏性裁剪）──────────────────────────────
   // 弹 CropEditor，基于原图 dataUrl 记录裁剪框。立绘框存 asset.crop、
   // 头像框存 asset.avatar，原图 dataUrl 不动 —— 随时能重新裁。
+  // 头像框会烘焙成方形头像落盘；立绘框（背景取景）不落盘，重新打开回默认。
   const [cropTarget, setCropTarget] = useState<"portrait" | "avatar" | null>(null);
 
   const commitCrop = useCallback(
-    (target: "portrait" | "avatar", crop: import("../character/portrait").AvatarCrop) => {
+    async (target: "portrait" | "avatar", crop: AvatarCrop | RectCrop) => {
       setCropTarget(null);
       if (!localPortrait) return;
-      // [废案] 白底转透明（阈值算法误伤率高）——后续 flood-fill 版本恢复。
-      // const nextDataUrl = stripWhiteBg ? await stripWhiteFromDataUrl(localPortrait.dataUrl) : localPortrait.dataUrl;
-      const next: import("../character/portrait").PortraitAsset =
+      const next: PortraitAsset =
         target === "portrait"
-          ? { ...localPortrait, crop }
-          : { ...localPortrait, avatar: crop };
-      const problem = savePortrait(selectedId!, next);
+          ? { ...localPortrait, crop: crop as RectCrop }
+          : { ...localPortrait, avatar: crop as AvatarCrop };
+      const square = await renderAvatarSquare(next, 512);
+      const problem = await persistPortrait(selectedId!, next, square);
       if (problem) {
-        setError(`立绘存不下（本机存储已满）：${problem}`);
+        setError(`立绘存不下：${problem}`);
         return;
       }
       setLocalPortrait(next);
       setPortraitDataUrl(next.dataUrl);
       setNotice(target === "portrait" ? "立绘截取已保存" : "头像截取已保存");
     },
-    [localPortrait, selectedId],
+    [localPortrait, selectedId, persistPortrait],
   );
 
   /**
@@ -831,12 +891,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                           onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
                           onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
                         >
-                          <span
-                            className="flex items-center justify-center shrink-0 rounded-full"
-                            style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
-                          >
-                            {(c.name ?? c.character_id).slice(0, 1)}
-                          </span>
+                          <RowAvatar id={c.character_id} name={c.name ?? c.character_id} />
                           <div className="min-w-0 flex-1">
                             <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
                               {c.name ?? c.character_id}
@@ -909,12 +964,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       onMouseEnter={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
                       onMouseLeave={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "transparent"; }}
                     >
-                      <span
-                        className="flex items-center justify-center shrink-0 rounded-full"
-                        style={{ width: 32, height: 32, border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 14, fontFamily: "var(--cm-serif)" }}
-                      >
-                        {(u.name ?? u.character_id).slice(0, 1)}
-                      </span>
+                      <RowAvatar id={u.character_id} name={u.name ?? u.character_id} />
                       <div className="min-w-0 flex-1">
                         <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
                           {u.name ?? u.character_id}
@@ -995,23 +1045,20 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               <div className="absolute inset-0 z-0 pointer-events-none">
                 {(() => {
                   const c = localPortrait?.crop;
-                  const px = c ? -(c.x * 100) : 0;
                   const py = c ? -(c.y * 100) : 0;
-                  const bw = c ? 100 / c.size : 1;
+                  const bw = c ? 100 / c.w : 1;
                   return (
                     <div
                       style={{
                         position: "absolute",
                         inset: 0,
                         backgroundImage: `url("${portraitDataUrl}")`,
-                        backgroundSize: c ? `${bw}% auto` : "cover",
-                        // 无裁剪时按 `object-position: center top` 把人脸放在可视区的顶中。
-                        backgroundPosition: c ? `${px}% ${py}%` : "center top",
+                        // 立绘居右、竖向不压缩：整图（跳过裁剪）用 contain 让整张立绘
+                        // 完全可见、贴右边缘；裁剪框则按宽度取景（宽=100/w%）。
+                        backgroundSize: c ? `${bw}% auto` : "contain",
+                        backgroundPosition: c ? `right ${py}%` : "right center",
                         backgroundRepeat: "no-repeat",
                         opacity: 0.75,
-                        transform: `scale(${portraitZoom})`,
-                        transformOrigin: "center",
-                        transition: "transform 0.15s ease-in-out",
                       }}
                     />
                   );
@@ -1024,68 +1071,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 />
               </div>
             )}
-            {/* 右上角：立绘上传 + 缩放控件 */}
-            {portraitDataUrl && (
-              <div
-                className="absolute top-3 right-3 z-20 flex items-center gap-1.5"
-                style={{ background: "oklch(0 0 0 / .45)", borderRadius: 8, padding: "4px" }}
-              >
-                <button
-                  onClick={() => portraitFileRef.current?.click()}
-                  className="cm-btn"
-                  style={{
-                    padding: "4px 8px",
-                    fontSize: 11,
-                    color: "var(--cm-fg)",
-                    background: "transparent",
-                    border: "1px solid var(--cm-edge-border)",
-                    borderRadius: 6,
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; }}
-                  title="上传/更换立绘（png/jpg/webp）"
-                >
-                  <Upload style={{ width: 10, height: 10, marginRight: 4 }} /> 立绘
-                </button>
-                <div
-                  className="flex items-center gap-1"
-                  style={{
-                    padding: "2px 6px",
-                    fontSize: 11,
-                    color: "var(--cm-fg)",
-                    borderLeft: "1px solid var(--cm-edge-border)",
-                  }}
-                >
-                  <button
-                    onClick={() => setPortraitZoom((z) => Math.max(0.5, z - 0.1))}
-                    style={{
-                      width: 20, height: 20, padding: 0, marginBottom: 0, fontSize: 12,
-                      background: "transparent", border: 'none', borderRadius: 4,
-                      color: "var(--cm-fg)", cursor: "pointer",
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-                  >−</button>
-                  <span style={{ width: 32, textAlign: "center"}}>{(portraitZoom * 100).toFixed(0)}%</span>
-                  <button
-                    onClick={() => setPortraitZoom((z) => Math.min(2, z + 0.1))}
-                    style={{
-                      width: 20, height: 20, padding: 0, marginBottom: 0, fontSize: 12,
-                      background: "transparent", border: 'none', borderRadius: 4,
-                      color: "var(--cm-fg)", cursor: "pointer",
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-                  >+</button>
-                </div>
-              </div>
-            )}
-            {/* 内容层：压在立绘之上（顶部留出版控制条的位） */}
-            <div
-              className="relative z-10 flex flex-col h-full"
-              style={{ paddingTop: 38 }}
-            >
-
+            {/* 内容层：压在立绘之上 */}
+            <div className="relative z-10 flex flex-col h-full">
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
                 <User className="mb-3 size-16" style={{ color: "var(--cm-fg-faint)", opacity: 0.3 }} />
@@ -1095,12 +1082,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               <>
                 {/* 头部：头像 | 信息区(草稿提示) | 导出角色(右侧，上下居中) */}
                 <div className="flex items-center gap-4 border-b" style={{ padding: "14px 24px", borderColor: "var(--cm-edge-hairline)", background: "transparent" }}>
-                  <span
-                    className="flex items-center justify-center rounded-full shrink-0"
-                    style={{ width: 48, height: 48, border: `2px solid ${themeColor ?? "var(--cm-accent)"}`, background: "var(--cm-bg-overlay)", fontSize: 22, fontFamily: "var(--cm-serif)" }}
-                  >
-                    {isDraft ? "草" : (selectedSummary?.name ?? "?").slice(0, 1)}
-                  </span>
+                  <AvatarBadge
+                    src={isDraft ? null : squareAvatar}
+                    name={isDraft ? "草" : (selectedSummary?.name ?? selectedId ?? "")}
+                    size={48}
+                    border={`2px solid ${themeColor ?? "var(--cm-accent)"}`}
+                  />
                   <div className="min-w-0 flex-1">
                     <div style={{ fontSize: 16, fontWeight: 600, color: "var(--cm-fg)" }} className="truncate">
                       {isDraft ? "未命名（草稿）" : (selectedSummary?.name ?? selectedId)}
@@ -1210,7 +1197,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           initial={
             cropTarget === "avatar"
               ? localPortrait.avatar
-              : (localPortrait.crop ?? { x: 0, y: 0, size: 1 })
+              : (localPortrait.crop ?? { x: 0, y: 0, w: 1, h: 1 })
           }
           square={cropTarget === "avatar"}
           onConfirm={(crop) => commitCrop(cropTarget, crop)}

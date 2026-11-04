@@ -3,6 +3,7 @@ import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
 import { StartChatDialog } from "./narrative/StartChatDialog";
+import { useSquareAvatarMap } from "./character/useSquareAvatar";
 import {
   getChatStatus,
   getSessionRoster,
@@ -56,6 +57,8 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [roster, setRoster] = useState<Record<string, string>>({});
+  // 名册里每个角色的取景好方形头像（卡目录），聊天气泡 / 左栏共用同一份。
+  const avatarMap = useSquareAvatarMap(Object.keys(roster));
   /** 当前世界名（「世界1」）。从会话列表里查；查不到就显示会话 id。 */
   const [worldName, setWorldName] = useState<string | null>(null);
   /** 正在预览的会话（只读）。null = 没在预览。 */
@@ -339,6 +342,7 @@ export default function App() {
         leftRail={
           <LeftRailAvatars
             characters={Object.entries(roster).map(([id, name]) => ({ id, name }))}
+            avatars={avatarMap}
           />
         }
         right={
@@ -361,6 +365,7 @@ export default function App() {
               sessionId={sessionId}
               running={running}
               roster={roster}
+              avatars={avatarMap}
               onSessionLost={refresh}
             />
           )
