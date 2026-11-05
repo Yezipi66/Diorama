@@ -1465,7 +1465,7 @@ function StateTab({
                   value={val}
                   onChange={(e) => setVal(e.target.value)}
                   className="cm-input w-full"
-                  style={{ padding: "6px 8px", fontSize: 12 }}
+                  style={{ padding: "6px 8px", fontSize: 12, border: "1px solid var(--cm-edge-hairline)" }}
                 />
               </div>
             ))}
