@@ -90,13 +90,6 @@ export async function loadPortraitFromCards(
   }
 }
 
-/**
- * 存储立绘保留的最大边长。
- *
- * 面板最宽约 300 CSS px，所以 900（hidpi 下的 3 倍）已经超过肉眼可见的
- * 上限。在这里而不是显示时缩放，是一张照片能被导入的原因。
- */
-const MAX_STORED_EDGE = 1600;
 const ACCEPTED = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export interface ImportResult {
@@ -137,35 +130,11 @@ export function importPortraitFile(file: File): Promise<ImportResult> {
         });
       };
       img.onload = () => {
-        const scale = Math.min(
-          1,
-          MAX_STORED_EDGE / Math.max(img.naturalWidth, img.naturalHeight),
-        );
-        const w = Math.max(1, Math.round(img.naturalWidth * scale));
-        const h = Math.max(1, Math.round(img.naturalHeight * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve({
-            asset: { dataUrl: "", naturalWidth: 0, naturalHeight: 0, avatar: DEFAULT_AVATAR_CROP },
-            error: "画布不可用",
-          });
-          return;
-        }
-        // PNG 保留 alpha；webp 或 jpg 没有 alpha，这对它们是 no-op，
-        // 所以一条路径服务三种格式。
-        ctx.drawImage(img, 0, 0, w, h);
-        // [废案] 白底抠图（阈值算法误伤率高，浅色人物 50%+ 像素被误抠，
-        // 已废弃。后续改用 flood-fill 版本，写新代码时去掉这些注释。
-        // if (opts?.stripWhiteBg) {
-        //   stripWhiteBackground(ctx, w, h);
-        // }
-        const outMime = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+        // 立绘原样存（上传那张的原 data URL），不缩放、不重编码 —— 导出 .char
+        // 带出去的就是上传时原图。解码只为拿自然尺寸，好给头像取景框一个合理默认。
         resolve({
           asset: {
-            dataUrl: canvas.toDataURL(outMime),
+            dataUrl,
             naturalWidth: img.naturalWidth,
             naturalHeight: img.naturalHeight,
             avatar: defaultCropFor(img.naturalWidth, img.naturalHeight),
@@ -405,6 +374,51 @@ export function normalizeRectCrop(raw: unknown): RectCrop | undefined {
 // 迁移用的 localStorage 兜底：早期版本把本机上传的立绘存在浏览器
 // `diorama.portrait.<id>`，那些还没落盘的旧数据在打开角色时一次性搬进卡目录。
 // 搬完就 clearPortrait 清掉，此后不再读写 localStorage。
+
+/**
+ * 把原图按自由矩形裁剪框烤出一张新的 data URL（立绘落盘用）。
+ *
+ * - `crop` 为 undefined 时原样返回 `asset.dataUrl`（没有裁剪 = 全图）。
+ * - 有 crop 时按 0..1 比例算出像素源矩形，画到同尺寸 canvas 上，`toDataURL` 返回。
+ * - 图片解码 / canvas 不可用时返回 null，调用方回落到原 dataUrl。
+ */
+export function bakePortraitCrop(
+  asset: PortraitAsset,
+  crop: RectCrop | undefined,
+): Promise<string | null> {
+  if (!crop) {
+    return Promise.resolve(asset.dataUrl || null);
+  }
+  return new Promise((resolve) => {
+    if (!asset.dataUrl) {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const W = img.naturalWidth || 1;
+      const H = img.naturalHeight || 1;
+      const sx = Math.round(crop.x * W);
+      const sy = Math.round(crop.y * H);
+      const sw = Math.max(1, Math.round(crop.w * W));
+      const sh = Math.max(1, Math.round(crop.h * H));
+      const canvas = document.createElement("canvas");
+      canvas.width = sw;
+      canvas.height = sh;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      resolve(canvas.toDataURL("image/png"));
+    };
+    img.onerror = () => resolve(null);
+    img.src = asset.dataUrl;
+  });
+}
 
 function storageKey(characterId: string): string {
   return `diorama.portrait.${characterId}`;

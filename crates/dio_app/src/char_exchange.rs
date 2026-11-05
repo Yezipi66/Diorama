@@ -75,9 +75,19 @@
 //! │                              `diff` is *not* stored: it is derived from the
 //! │                              two cards on the way in, and a stored copy
 //! │                              could only ever disagree with them.
-//! ├── portrait.png    optional
-//! └── avatar.png      optional
+//! ├── raw.png         optional — the untouched original upload
+//! ├── portrait.png    optional — the framed 立绘
+//! ├── avatar.png      optional — the cropped 1:1 head
+//! └── old/v1/…        optional — every archived image generation, as
+//!                                   `old/v{n}/raw|portrait|avatar.{ext}`
 //! ```
+//!
+//! The image refs the card carries are id-free here — `raw.png`, not
+//! `char_00000001_raw.png` — because the id does not travel (the rule above).
+//! The importer re-attaches the freshly minted id to every reference, and lands
+//! the matching bytes under the per-character names `save_portrait_assets`
+//! writes. `old/` is carried whole, unreferenced, so a re-uploaded character
+//! arrives with its full version chain intact.
 //!
 //! `card.json` is the card **as of `baseline_version`**, not as of head, because
 //! the package has to be able to carry a chain and still be usable if the reader
@@ -116,11 +126,32 @@ fn current_schema_version() -> String {
     dio_core::character_card::CARD_SCHEMA_VERSION.to_owned()
 }
 
-/// The full-body artwork entry, when the character has any.
-pub const PORTRAIT_ENTRY: &str = "portrait.png";
+/// The three image slots a character carries, and where each one lands:
+/// on disk as `{id}_{label}.{ext}` inside the cast, and in a package as the
+/// portable, id-free `{label}.{ext}`. The extension is whatever the author's
+/// file used, so a JPEG 立绘 keeps its type end to end.
+const RAW_LABEL: &str = "raw";
+const PORTRAIT_LABEL: &str = "portrait";
+const AVATAR_LABEL: &str = "avatar";
 
-/// The square head-and-shoulders entry, when the character has one.
-pub const AVATAR_ENTRY: &str = "avatar.png";
+/// Where the id-free archive of a character's earlier image generations ships
+/// in a package. On disk it is `{id}_old/v{n}/{label}.{ext}`; in a package it
+/// is `old/v{n}/{label}.{ext}`.
+pub const OLD_DIR: &str = "old";
+
+/// The extension of a filename, or `png` for a name with none — the one a
+/// freshly minted, extensionless reference would have.
+fn ext_of(name: &str) -> &str {
+    Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png")
+}
+
+/// The on-disk directory holding a character's archived image generations.
+fn archive_dir_name(character: &CharacterId) -> String {
+    format!("{character}_old")
+}
 
 /// Everything that can go wrong between a file and a cast.
 ///
@@ -509,6 +540,23 @@ fn entry_is_safe(name: &str) -> bool {
         .any(|segment| segment == ".." || segment == ".")
 }
 
+/// Whether an entry is one of the package's image entries, not its documents.
+///
+/// Two shapes, matching what [`export_char`] writes: a top-level
+/// `{label}.{ext}` — the current generation's raw copy, framed 立绘, and
+/// cropped head — and anything under `old/`, the carried archive. Everything
+/// else is a document (`card.json`, `history.json`) or something we wrote and
+/// do not recognise, which is neither.
+fn is_portrait_asset_entry(name: &str) -> bool {
+    if name.starts_with("old/") {
+        return true;
+    }
+    matches!(
+        name.split('.').next(),
+        Some(RAW_LABEL) | Some(PORTRAIT_LABEL) | Some(AVATAR_LABEL)
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Export
 // ---------------------------------------------------------------------------
@@ -529,10 +577,20 @@ pub fn export_char(
         .load_card_revisions(character)
         .map_err(CharError::History)?;
 
+    // The image refs travel id-free: `{label}.{ext}`, never `{id}_{label}.{ext}`.
+    // They are computed once, from the head card, and stamped onto every card in
+    // the package — the baseline and each revision — because a recipient picks
+    // any version and each must point at the same shipped art.
+    let p_raw = portable_name(&card.extensions.raw_ref, RAW_LABEL);
+    let p_profile = portable_name(&card.extensions.profile_image_ref, PORTRAIT_LABEL);
+    let p_avatar = portable_name(&card.extensions.avatar_ref, AVATAR_LABEL);
+
     // A character nobody has edited has no chain at all. That is not a failure
     // and not an empty chain: the package still has to describe somebody, and the
     // one version in it is the card as authored.
     let revisions: Vec<PortableRevision> = if history.is_empty() {
+        let mut card0 = PortableCard::of(&card);
+        apply_portable_refs(&mut card0, &p_raw, &p_profile, &p_avatar);
         vec![PortableRevision {
             version: 0,
             parent: None,
@@ -540,10 +598,17 @@ pub fn export_char(
                 .to_string(),
             recorded_at: 0,
             source_turn_ids: Vec::new(),
-            card: PortableCard::of(&card),
+            card: card0,
         }]
     } else {
-        history.iter().map(PortableRevision::of).collect()
+        history
+            .iter()
+            .map(|revision| {
+                let mut portable = PortableRevision::of(revision);
+                apply_portable_refs(&mut portable.card, &p_raw, &p_profile, &p_avatar);
+                portable
+            })
+            .collect()
     };
 
     // The baseline defaults to the head, and the head is the *last* entry
@@ -558,10 +623,11 @@ pub fn export_char(
     // ignored `history.json` would get a stranger's first draft. With no chain
     // at all the one synthesized revision *is* the authored card, so the same
     // lookup serves both cases.
-    let baseline_card = revisions
+    let mut baseline_card = revisions
         .iter()
         .find(|r| r.version == baseline)
         .map_or_else(|| PortableCard::of(&card), |r| r.card.clone());
+    apply_portable_refs(&mut baseline_card, &p_raw, &p_profile, &p_avatar);
 
     let card_doc = CardDocument {
         character: baseline_card,
@@ -583,18 +649,26 @@ pub fn export_char(
 
     // Artwork travels only if the card already says where it lives. The package
     // does not go looking for a portrait: a ref the author never set is not an
-    // invitation to scan their disk.
+    // invitation to scan their disk. Each slot is read independently — a raw
+    // copy, a framed 立绘, and a cropped head are three separate files, and one
+    // the author never set must not be filled in from another.
     let mut assets = 0usize;
-    if let Some(reference) = card.extensions.profile_image_ref.as_deref() {
-        assets += copy_asset(&mut zip, PORTRAIT_ENTRY, cards_dir, reference, options)?;
+    if let (Some(name), Some(source)) = (p_raw.clone(), card.extensions.raw_ref.clone()) {
+        assets += copy_asset(&mut zip, &name, cards_dir, &source, options)?;
     }
-    // Read independently of the portrait. An avatar is something the author
-    // framed out of a picture, not something derivable from one: writing the
-    // portrait's bytes under both names would ship a full-body image wearing an
-    // avatar's label, and a round trip would lose the crop for good.
-    if let Some(reference) = card.extensions.avatar_ref.as_deref() {
-        assets += copy_asset(&mut zip, AVATAR_ENTRY, cards_dir, reference, options)?;
+    if let (Some(name), Some(source)) = (
+        p_profile.clone(),
+        card.extensions.profile_image_ref.clone(),
+    ) {
+        assets += copy_asset(&mut zip, &name, cards_dir, &source, options)?;
     }
+    if let (Some(name), Some(source)) = (p_avatar.clone(), card.extensions.avatar_ref.clone()) {
+        assets += copy_asset(&mut zip, &name, cards_dir, &source, options)?;
+    }
+
+    // The whole archive, unreferenced but carried: a re-uploaded character
+    // arrives with its version chain intact, whatever the recipient does with it.
+    assets += export_archive(&mut zip, cards_dir, character, options)?;
 
     zip.finish().map_err(|e| CharError::Unwritable {
         path: out_path.to_owned(),
@@ -686,6 +760,89 @@ fn copy_asset<W: Write + std::io::Seek>(
         cause: e.to_string(),
     })?;
     Ok(1)
+}
+
+/// The id-free name a card reference ships under: `{label}.{ext}`.
+///
+/// The extension comes from the reference's own filename, so a JPEG keeps its
+/// type. A reference that names no extension ships as `.png` — the default a
+/// freshly minted reference carries — and a reader that meets it lands it as
+/// such, which is the only sensible reading of a name with no extension.
+fn portable_name(reference: &Option<String>, label: &str) -> Option<String> {
+    reference.as_ref().map(|name| format!("{label}.{}", ext_of(name)))
+}
+
+/// Stamp the id-free image references onto a card about to travel.
+///
+/// Ids do not cross the boundary (the rule the whole module turns on), so the
+/// per-character `{id}_{label}.{ext}` names a card holds on disk are replaced
+/// with the bare `{label}.{ext}` the package ships and the importer re-mints.
+/// `None` means the slot was never set, and a `None` that stays `None` is what
+/// a reader with no such image is owed.
+fn apply_portable_refs(
+    card: &mut PortableCard,
+    raw: &Option<String>,
+    profile: &Option<String>,
+    avatar: &Option<String>,
+) {
+    card.extensions.raw_ref = raw.clone();
+    card.extensions.profile_image_ref = profile.clone();
+    card.extensions.avatar_ref = avatar.clone();
+}
+
+/// Ship a character's entire archive under `{OLD_DIR}/…`.
+///
+/// `{id}_old/v{n}/{label}.{ext}` on disk becomes `old/v{n}/{label}.{ext}` in
+/// the package: the per-character prefix is dropped the way every image name is,
+/// and the importer swaps it back for the minted id. The entries are carried,
+/// not referenced — a version chain the recipient may or may not use — so a
+/// generation directory that vanished mid-walk is skipped, not fatal.
+fn export_archive<W: Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    cards_dir: &str,
+    character: &CharacterId,
+    options: zip::write::SimpleFileOptions,
+) -> Result<usize, CharError> {
+    let base = Path::new(cards_dir).join(archive_dir_name(character));
+    let Ok(generations) = std::fs::read_dir(&base) else {
+        return Ok(0);
+    };
+    let mut count = 0usize;
+    for generation in generations.flatten() {
+        let generation_name = generation.file_name();
+        let Some(name) = generation_name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("v") {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(generation.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let file_name_os = file.file_name();
+            let Some(file_name) = file_name_os.to_str() else {
+                continue;
+            };
+            let bytes = match std::fs::read(file.path()) {
+                Ok(bytes) => bytes,
+                // A file that disappears between listing and reading is not an
+                // export failure; the rest of the archive still ships.
+                Err(_) => continue,
+            };
+            let entry = format!("{OLD_DIR}/{name}/{file_name}");
+            zip.start_file(&entry, options).map_err(|e| CharError::Unwritable {
+                path: entry.to_owned(),
+                cause: e.to_string(),
+            })?;
+            zip.write_all(&bytes).map_err(|e| CharError::Unwritable {
+                path: entry.to_owned(),
+                cause: e.to_string(),
+            })?;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 // ---------------------------------------------------------------------------
@@ -793,7 +950,7 @@ pub fn read_package(path: &str) -> Result<CharPackage, CharError> {
 
     let asset_names: Vec<String> = names
         .iter()
-        .filter(|n| n.as_str() == PORTRAIT_ENTRY || n.as_str() == AVATAR_ENTRY)
+        .filter(|n| is_portrait_asset_entry(n))
         .cloned()
         .collect();
 
@@ -906,6 +1063,41 @@ fn card_name_of(pkg: &CharPackage) -> &str {
     baseline.core.name.as_str()
 }
 
+/// The per-character, on-disk name a portable image reference lands under:
+/// `{id}_{label}.{ext}`, the mirror of [`export_char`]'s id-free
+/// `{label}.{ext}`. The extension is carried, not defaulted, so a JPEG that
+/// shipped as `portrait.jpeg` lands as `{id}_portrait.jpeg`, not a relabelled
+/// `portrait.png`.
+fn localize_ref(id: &CharacterId, portable: &str) -> String {
+    let ext = ext_of(portable);
+    let label = portable.strip_suffix(&format!(".{ext}")).unwrap_or(portable);
+    format!("{id}_{label}.{ext}")
+}
+
+/// Re-attach the minted id to a card's three image references.
+///
+/// The package carries them id-free; the card that lands in the cast names
+/// them per character, the way [`save_portrait_assets`] writes them, so that a
+/// later re-export reads the same shapes back. A reference that was never set
+/// stays unset.
+fn localize_refs(card: &mut PortableCard, id: &CharacterId) {
+    card.extensions.raw_ref = card
+        .extensions
+        .raw_ref
+        .as_ref()
+        .map(|reference| localize_ref(id, reference));
+    card.extensions.profile_image_ref = card
+        .extensions
+        .profile_image_ref
+        .as_ref()
+        .map(|reference| localize_ref(id, reference));
+    card.extensions.avatar_ref = card
+        .extensions
+        .avatar_ref
+        .as_ref()
+        .map(|reference| localize_ref(id, reference));
+}
+
 /// 包的元数据：名字 + 版本数 + 基线，读完即弃，不安装任何东西。
 ///
 /// 给导入页列目录预览用：把文件夹里的 `.char` 包逐个 `read_package`，
@@ -954,13 +1146,17 @@ pub fn import_char(
     let id = cards::mint_id(dir, IdNamespace::Cast)?;
 
     // The baseline is what the card file holds: the character as the package
-    // says to start from, which is not necessarily the newest version.
-    let baseline_card = package
+    // says to start from, which is not necessarily the newest version. Its image
+    // references still carry the exporter's id-free names, so the freshly
+    // minted id is re-attached before the card is written — otherwise the file
+    // would point at `raw.png`, which nobody named that here.
+    let mut baseline_card = package
         .revisions
         .iter()
         .find(|r| r.version == package.baseline_version)
         .map(|r| r.card.clone())
         .unwrap_or_else(|| package.character.clone());
+    localize_refs(&mut baseline_card, &id);
     let card = baseline_card.into_card(id.clone());
 
     let path = dir.join(format!("{id}.{CARD_EXTENSION}"));
@@ -973,20 +1169,32 @@ pub fn import_char(
         cause: e.to_string(),
     })?;
 
-    // Land the package's images in the cards directory. The exporter wrote
-    // them because the card's profile_image_ref / avatar_ref pointed at them;
-    // the importer must put them back, or the pictures arrive and are lost.
-    // Each name is checked with entry_is_safe before a byte is written — the
-    // same check the whole-archive scan already ran, repeated here because
-    // the writer is a different trust boundary from the reader.
+    // Land the package's images in the cards directory. A top-level
+    // `{label}.{ext}` entry is a current-generation image: it is written under
+    // the per-character name the card now references, so the reference and the
+    // file agree. An entry under `old/` is an archived generation: its `old/`
+    // is swapped for the minted id's `{id}_old/` so the version chain lands
+    // beside the character it belongs to. Each name is checked with
+    // entry_is_safe before a byte is written — the same check the whole-archive
+    // scan already ran, repeated here because the writer is a different trust
+    // boundary from the reader.
     let mut landed_assets = 0usize;
     for (name, bytes) in &package.asset_bytes {
         if !entry_is_safe(name) {
             return Err(CharError::UnsafeEntry { name: name.clone() });
         }
-        let asset_path = dir.join(name);
-        std::fs::write(&asset_path, bytes).map_err(|e| CharError::Unwritable {
-            path: asset_path.display().to_string(),
+        let target = match name.strip_prefix("old/") {
+            Some(rest) => dir.join(format!("{id}_old/{rest}")),
+            None => dir.join(localize_ref(&id, name)),
+        };
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| CharError::Unwritable {
+                path: parent.display().to_string(),
+                cause: e.to_string(),
+            })?;
+        }
+        std::fs::write(&target, bytes).map_err(|e| CharError::Unwritable {
+            path: target.display().to_string(),
             cause: e.to_string(),
         })?;
         landed_assets += 1;
@@ -996,7 +1204,9 @@ pub fn import_char(
     // the head is, so the order is the only thing that has to be right.
     let mut replayed = 0usize;
     for (position, revision) in package.revisions.iter().enumerate() {
-        let replay_card = revision.card.clone().into_card(id.clone());
+        let mut replay_portable = revision.card.clone();
+        localize_refs(&mut replay_portable, &id);
+        let replay_card = replay_portable.into_card(id.clone());
         let stored = CardRevision {
             character: id.clone(),
             version: position as u64,
@@ -1094,7 +1304,9 @@ pub struct ImportSummary {
 /// Which card reference a written image belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortraitSlot {
-    /// `extensions.profile_image_ref` — the full-body 立绘.
+    /// `extensions.raw_ref` — the untouched original upload.
+    Raw,
+    /// `extensions.profile_image_ref` — the framed 立绘.
     Portrait,
     /// `extensions.avatar_ref` — the cropped 1:1 head.
     Avatar,
@@ -1104,8 +1316,9 @@ impl PortraitSlot {
     /// The filename label, so two slots on one character never share a name.
     fn label(self) -> &'static str {
         match self {
-            PortraitSlot::Portrait => "portrait",
-            PortraitSlot::Avatar => "avatar",
+            PortraitSlot::Raw => RAW_LABEL,
+            PortraitSlot::Portrait => PORTRAIT_LABEL,
+            PortraitSlot::Avatar => AVATAR_LABEL,
         }
     }
 }
@@ -1125,6 +1338,8 @@ pub struct PortraitImage {
 /// What a save pointed the card's references at, for a report.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PortraitSaveSummary {
+    /// New value of `raw_ref`, or `None` when it was cleared.
+    pub raw_ref: Option<String>,
     /// New value of `profile_image_ref`, or `None` when it was cleared.
     pub profile_image_ref: Option<String>,
     /// New value of `avatar_ref`, or `None` when it was cleared.
@@ -1139,6 +1354,20 @@ pub struct PortraitSaveSummary {
 /// earlier character's picture. The reference is the exact name written,
 /// resolved against the cast root like every other asset.
 ///
+/// The three slots are independent and each is touched only when it appears in
+/// `images` or `clear`: an upload that brings a new 立绘 leaves the raw copy and
+/// the avatar alone, and a clear of one slot reaches for no other.
+///
+/// When `archive_previous` is set, the card's *current* trio is moved into a
+/// numbered archive directory before the new one lands, so a re-upload is a
+/// versioned generation rather than an overwrite: `{id}_old/v{n}/{slot}.{ext}`
+/// for the oldest `n` not yet taken. The card's references then point at the
+/// freshly written flat files, and the archive holds the rest. Because the
+/// previous files were just moved, a re-upload starts a **fresh generation**:
+/// a slot this call does not provide is absent from it (its reference drops to
+/// `None`), not carried over from the moved-away file. An ordinary save keeps
+/// every reference it does not mention.
+///
 /// Every slot in `clear` has its reference dropped; that slot's previously
 /// referenced file is removed too, but only when it still sits under the cast
 /// root and is a plain, safe name — an author's hand-written reference
@@ -1152,15 +1381,29 @@ pub fn save_portrait_assets(
     character: &CharacterId,
     images: &[PortraitImage],
     clear: &[PortraitSlot],
+    archive_previous: bool,
 ) -> Result<PortraitSaveSummary, CharError> {
-    use PortraitSlot::{Avatar, Portrait};
+    use PortraitSlot::{Avatar, Portrait, Raw};
 
     let dir = Path::new(cards_dir);
     let card_path = dir.join(format!("{character}.{CARD_EXTENSION}"));
     let mut card = cards::load_card(&card_path).map_err(CharError::CardLoad)?;
 
-    let mut profile_ref = card.extensions.profile_image_ref.clone();
-    let mut avatar_ref = card.extensions.avatar_ref.clone();
+    // Archive the generation about to be replaced before any new byte lands,
+    // so the move captures exactly what the card pointed at a moment ago.
+    if archive_previous {
+        archive_current_generation(dir, character, &card);
+    }
+
+    // In the archiving case the fresh generation is exactly `images`: nothing is
+    // carried over from the previous references, whose files were just moved
+    // into the archive (a carried-over reference would dangle at a flat name
+    // that no longer holds a file). In the ordinary save a slot the call does
+    // not mention keeps the reference it already had.
+    let keep = !archive_previous;
+    let mut raw_ref = if keep { card.extensions.raw_ref.clone() } else { None };
+    let mut profile_ref = if keep { card.extensions.profile_image_ref.clone() } else { None };
+    let mut avatar_ref = if keep { card.extensions.avatar_ref.clone() } else { None };
 
     for image in images {
         let file_name = format!(
@@ -1174,6 +1417,7 @@ pub fn save_portrait_assets(
             cause: e.to_string(),
         })?;
         match image.slot {
+            Raw => raw_ref = Some(file_name),
             Portrait => profile_ref = Some(file_name),
             Avatar => avatar_ref = Some(file_name),
         }
@@ -1181,6 +1425,11 @@ pub fn save_portrait_assets(
 
     for slot in clear {
         match slot {
+            Raw => {
+                if let Some(reference) = raw_ref.take() {
+                    remove_referenced_asset(dir, &reference);
+                }
+            }
             Portrait => {
                 if let Some(reference) = profile_ref.take() {
                     remove_referenced_asset(dir, &reference);
@@ -1194,6 +1443,7 @@ pub fn save_portrait_assets(
         }
     }
 
+    card.extensions.raw_ref = raw_ref.clone();
     card.extensions.profile_image_ref = profile_ref.clone();
     card.extensions.avatar_ref = avatar_ref.clone();
 
@@ -1207,9 +1457,64 @@ pub fn save_portrait_assets(
     })?;
 
     Ok(PortraitSaveSummary {
+        raw_ref,
         profile_image_ref: profile_ref,
         avatar_ref,
     })
+}
+
+/// Move the card's current trio into the next numbered archive directory.
+///
+/// Each present reference is relocated — not copied — to
+/// `{id}_old/v{n}/{label}.{ext}`, so the flat file that used to hold it is
+/// exactly what the re-upload replaces. A move that fails leaves the file where
+/// it is; the new write will then overwrite the flat name, and a reference that
+/// simply wasn't set means there was nothing of that slot to keep. Best effort
+/// by design, for the same reason as [`remove_referenced_asset`]: an orphan is
+/// worse than a lost version, not the other way round.
+fn archive_current_generation(dir: &Path, character: &CharacterId, card: &CharacterCard) {
+    let slots: [(PortraitSlot, &Option<String>); 3] = [
+        (PortraitSlot::Raw, &card.extensions.raw_ref),
+        (PortraitSlot::Portrait, &card.extensions.profile_image_ref),
+        (PortraitSlot::Avatar, &card.extensions.avatar_ref),
+    ];
+    let present: Vec<(PortraitSlot, String)> = slots
+        .iter()
+        .filter_map(|(slot, reference)| reference.as_ref().map(|name| (*slot, name.clone())))
+        .collect();
+    if present.is_empty() {
+        return;
+    }
+
+    let version = next_archive_version(dir, character);
+    let dest_dir = dir.join(archive_dir_name(character)).join(format!("v{version}"));
+    let _ = std::fs::create_dir_all(&dest_dir);
+    for (slot, reference) in present {
+        let ext = ext_of(&reference);
+        let from = dir.join(&reference);
+        let to = dest_dir.join(format!("{}.{ext}", slot.label()));
+        let _ = std::fs::rename(&from, &to);
+    }
+}
+
+/// The next free archive generation number: one past the highest `v{n}` that
+/// already exists, or 1 for a character with no archive yet.
+fn next_archive_version(dir: &Path, character: &CharacterId) -> u32 {
+    let base = dir.join(archive_dir_name(character));
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return 1;
+    };
+    let mut highest = 0u32;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if let Some(number) = name.strip_prefix("v").and_then(|s| s.parse::<u32>().ok()) {
+            highest = highest.max(number);
+        }
+    }
+    highest + 1
 }
 
 /// Remove a cleared slot's image file.
@@ -1223,4 +1528,93 @@ fn remove_referenced_asset(dir: &Path, reference: &str) {
     }
     let path = dir.join(reference);
     let _ = std::fs::remove_file(&path);
+}
+
+// ---------------------------------------------------------------------------
+// The archive — a character's earlier image generations
+// ---------------------------------------------------------------------------
+
+/// One archived image generation: what a re-upload pushed out of the flat
+/// slot, kept under `{id}_old/v{n}/` so it can be looked at or deleted on its
+/// own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PortraitVersion {
+    /// Generation number, oldest first.
+    pub version: u32,
+    /// The archived files, by cast-relative path — `{id}_old/v{n}/{slot}.{ext}`
+    /// — or `None` for a slot that generation had no file for.
+    pub raw: Option<String>,
+    pub portrait: Option<String>,
+    pub avatar: Option<String>,
+}
+
+/// Every archived image generation of a character, oldest first, or empty when
+/// it has re-uploaded nothing yet.
+pub fn list_portrait_versions(
+    cards_dir: &str,
+    character: &CharacterId,
+) -> Result<Vec<PortraitVersion>, CharError> {
+    let dir = Path::new(cards_dir);
+    let base_rel = archive_dir_name(character);
+    let base_abs = dir.join(&base_rel);
+    let Ok(entries) = std::fs::read_dir(&base_abs) else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(version) = name.strip_prefix("v").and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let rel_dir = format!("{base_rel}/v{version}");
+        out.push(PortraitVersion {
+            version,
+            raw: slot_file_in(dir, &rel_dir, RAW_LABEL),
+            portrait: slot_file_in(dir, &rel_dir, PORTRAIT_LABEL),
+            avatar: slot_file_in(dir, &rel_dir, AVATAR_LABEL),
+        });
+    }
+    out.sort_by_key(|v| v.version);
+    Ok(out)
+}
+
+/// Delete one archived generation by number. Deleting something that was never
+/// there is a no-op, not an error: the archive is a convenience, and a stale
+/// delete should not fail a menu item.
+pub fn delete_portrait_version(
+    cards_dir: &str,
+    character: &CharacterId,
+    version: u32,
+) -> Result<(), CharError> {
+    let target = Path::new(cards_dir)
+        .join(archive_dir_name(character))
+        .join(format!("v{version}"));
+    match std::fs::remove_dir_all(&target) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CharError::Unwritable {
+            path: target.display().to_string(),
+            cause: e.to_string(),
+        }),
+    }
+}
+
+/// The `{label}.{ext}` file inside one archived generation, cast-relative, or
+/// `None` when that slot had no file in it.
+fn slot_file_in(cards_dir: &Path, rel_dir: &str, label: &str) -> Option<String> {
+    let abs = cards_dir.join(rel_dir);
+    let Ok(entries) = std::fs::read_dir(&abs) else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if file_name.split('.').next() == Some(label) {
+            return Some(format!("{rel_dir}/{file_name}"));
+        }
+    }
+    None
 }

@@ -4,7 +4,7 @@
  * 不 mock 任何组件 —— 渲染的是 src/narrative/ 里真正的 NarrativeStream。
  * 只 stub 掉 Tauri 的 IPC 边界（window.__TAURI_INTERNALS__）。
  *
- * 数据来自 fixtures/recorded-session.json —— 从真实 store（~/.diorama/memory.db）
+ * 数据来自 fixtures/recorded-session.json —— 从真实 store（数据根目录下的 memory.db）
  * 的 turns 表录下来的，不是手写的。录制脚本见 scripts/record-fixture.py。
  * 会话里引用的角色卡有些已经不在磁盘上（那是历史会话），所以那些行的
  * character_name 回退成 id —— 这是数据的事实，没有美化。
@@ -72,9 +72,12 @@ const COMMANDS: Record<string, () => unknown> = {
   get_world_state: () => ({ scene: "", chapter: "", characters: [] }),
   get_scene_tree: () => ({ nodes: [], current_path: "" }),
   get_character_avatar: () => null,
+  save_character_portrait: () => ({ raw_ref: null, profile_image_ref: null, avatar_ref: null }),
+  list_character_portrait_versions: () => [],
+  delete_character_portrait_version: () => {},
   get_startup_info: () => ({
-    cards_dir: "/home/surfacepro7/.diorama/cards",
-    store: "/home/surfacepro7/.diorama/memory.db",
+    cards_dir: "/home/surfacepro7/.local/share/diorama/cards",
+    store: "/home/surfacepro7/.local/share/diorama/memory.db",
     user_cards: [{ character_id: "user_00000002", name: "旅人", species: "人类", active: true }],
     characters: [
       { character_id: "char_00000003", name: "鬼差", species: "亡魂", active: true },

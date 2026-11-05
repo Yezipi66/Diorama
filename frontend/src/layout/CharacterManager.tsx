@@ -28,7 +28,10 @@ import {
   updateCharacterInterior,
   createCharacter,
   saveCharacterPortrait,
+  listPortraitVersions,
+  deletePortraitVersion,
   type RuntimeStateDto,
+  type PortraitVersionDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
@@ -39,6 +42,7 @@ import {
   loadPortraitFromCards,
   renderAvatarSquare,
   clearPortrait,
+  bakePortraitCrop,
   type PortraitAsset,
   type AvatarCrop,
   type RectCrop,
@@ -124,7 +128,9 @@ const CSS_VARS = `
   background: transparent;
 }
 .cm-input {
-  background: oklch(0.165 0.012 270 / 0.66);
+  /* 输入框半透明，立绘照样透出来（和「角色卡」tab 的透明行同一套观感）；
+     之前 0.66 太实，把铺底的立绘糊成一片暗（用户指出状态 tab 和卡 tab 质感不同）。 */
+  background: oklch(0.165 0.012 270 / 0.35);
   border: 1px solid var(--cm-edge-border);
   color: var(--cm-fg);
   border-radius: 6px;
@@ -440,7 +446,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             const square = await renderAvatarSquare(local, 512);
             if (cancelled) return;
             try {
-              await saveCharacterPortrait(selectedId, local.dataUrl, square);
+              await saveCharacterPortrait(selectedId, local.dataUrl, local.dataUrl, square, false);
               clearPortrait(selectedId);
               invalidateSquareAvatar(selectedId);
             } catch {
@@ -679,13 +685,19 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   );
 
   // ── 立绘 ──────────────────────────────────────────────────────────────
-  // 立绘 / 头像落到角色卡目录（不再存 localStorage）：`square` 是按
-  // `asset.avatar` 烘焙好的 1:1 头像，和完整立绘一起写盘。成功后清掉旧
-  // 本机副本、失效方形头像缓存（列表 / 聊天 / 头部下次读到新图）。
+  // 三张图落角色卡目录（不再存 localStorage）：raw（原图）/ 立绘（烤好的取景）/
+  // 头像（烤好的 1:1 方形）。各槽三态：null=不动、""=清除、dataURL=写入。
+  // 成功后清掉旧本机副本、失效方形头像缓存（列表 / 聊天 / 头部下次读到新图）。
   const persistPortrait = useCallback(
-    async (id: string, asset: PortraitAsset, square: string | null): Promise<string | null> => {
+    async (
+      id: string,
+      raw: string | null,
+      portrait: string | null,
+      avatar: string | null,
+      archive: boolean,
+    ): Promise<string | null> => {
       try {
-        await saveCharacterPortrait(id, asset.dataUrl, square);
+        await saveCharacterPortrait(id, raw, portrait, avatar, archive);
         clearPortrait(id);
         invalidateSquareAvatar(id);
         return null;
@@ -706,28 +718,31 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         setError(result.error);
         return;
       }
-      // 先落完整立绘 + 默认取景的方形头像，再弹立绘裁剪器让用户预先取景。
+      // 立即存原图（raw）；立绘先等于原图（还没裁剪），头像按默认取景烘出方形。
+      const raw = result.asset.dataUrl;
       const square = await renderAvatarSquare(result.asset, 512);
-      const problem = await persistPortrait(selectedId, result.asset, square);
+      // 已有一代立绘 → 走版本链：旧一代归档进 {id}_old/v{n}/，不就地覆盖。
+      const archive = localPortrait != null;
+      const problem = await persistPortrait(selectedId, raw, raw, square, archive);
       if (problem) {
         setError(`立绘存不下：${problem}`);
         return;
       }
       setLocalPortrait(result.asset);
-      setPortraitDataUrl(result.asset.dataUrl);
+      setPortraitDataUrl(raw);
       setError(null);
       setNotice("立绘已保存");
-      // 裁剪器可自由裁（宽/高独立），"跳过"= 整图显示，"确定"= 记录自由框。
+      // 弹裁剪器让用户取景：「跳过」= 立绘维持原图，「确定」= 记录并烤出自由框。
       setCropTarget("portrait");
     },
-    [selectedId, persistPortrait],
+    [selectedId, persistPortrait, localPortrait],
   );
 
   const removePortrait = useCallback(() => {
     if (!selectedId) return;
     void (async () => {
       try {
-        await saveCharacterPortrait(selectedId, "", "");
+        await saveCharacterPortrait(selectedId, "", "", "", false);
         clearPortrait(selectedId);
         invalidateSquareAvatar(selectedId);
         setLocalPortrait(null);
@@ -739,29 +754,67 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     })();
   }, [selectedId]);
 
-  // ── 立绘 / 头像 截取（非破坏性裁剪）──────────────────────────────
-  // 弹 CropEditor，基于原图 dataUrl 记录裁剪框。立绘框存 asset.crop、
-  // 头像框存 asset.avatar，原图 dataUrl 不动 —— 随时能重新裁。
-  // 头像框会烘焙成方形头像落盘；立绘框（背景取景）不落盘，重新打开回默认。
+  // 立绘版本链：列出已归档的历史代（{id}_old/v{n}/），供用户在 CardTab 里选删。
+  const [portraitVersions, setPortraitVersions] = useState<PortraitVersionDto[]>([]);
+  useEffect(() => {
+    if (!selectedId) { setPortraitVersions([]); return; }
+    let cancelled = false;
+    listPortraitVersions(selectedId)
+      .then((v) => { if (!cancelled) setPortraitVersions(v); })
+      .catch(() => { if (!cancelled) setPortraitVersions([]); });
+    return () => { cancelled = true; };
+  }, [selectedId]);
+
+  const deleteVersion = useCallback(
+    async (version: number) => {
+      if (!selectedId) return;
+      try {
+        await deletePortraitVersion(selectedId, version);
+        setPortraitVersions((prev) => prev.filter((v) => v.version !== version));
+        setNotice(`已删除立绘版本 v${version}`);
+      } catch (e) {
+        setError(`删除立绘版本失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [selectedId],
+  );
+
+  // ── 立绘 / 头像 截取（基于原图烤出，非破坏性）──────────────────
+  // 弹 CropEditor，基于 raw 原图取景。立绘框烤成「立绘」落盘（profile_image_ref）、
+  // 头像框烤成 1:1 方形落盘（avatar_ref）；raw 原图不动 —— 随时能重新裁。
+  // 「跳过」= 不裁：立绘维持原图，什么都不写。
   const [cropTarget, setCropTarget] = useState<"portrait" | "avatar" | null>(null);
 
   const commitCrop = useCallback(
     async (target: "portrait" | "avatar", crop: AvatarCrop | RectCrop) => {
       setCropTarget(null);
       if (!localPortrait) return;
-      const next: PortraitAsset =
-        target === "portrait"
-          ? { ...localPortrait, crop: crop as RectCrop }
-          : { ...localPortrait, avatar: crop as AvatarCrop };
-      const square = await renderAvatarSquare(next, 512);
-      const problem = await persistPortrait(selectedId!, next, square);
-      if (problem) {
-        setError(`立绘存不下：${problem}`);
-        return;
+
+      if (target === "portrait") {
+        const next: PortraitAsset = { ...localPortrait, crop: crop as RectCrop };
+        // 立绘 = 原图按 crop 烤出来；jsdom 里 canvas 解不出时回落原图。
+        const baked = await bakePortraitCrop(localPortrait, crop as RectCrop);
+        const portraitUrl = baked ?? localPortrait.dataUrl;
+        const problem = await persistPortrait(selectedId!, null, portraitUrl, null, false);
+        if (problem) {
+          setError(`立绘存不下：${problem}`);
+          return;
+        }
+        setLocalPortrait(next);
+        setPortraitDataUrl(portraitUrl);
+        setNotice("立绘截取已保存");
+      } else {
+        const next: PortraitAsset = { ...localPortrait, avatar: crop as AvatarCrop };
+        // 头像 = 原图按 1:1 框烤出的方形；立绘不动。
+        const square = await renderAvatarSquare(next, 512);
+        const problem = await persistPortrait(selectedId!, null, null, square, false);
+        if (problem) {
+          setError(`头像存不下：${problem}`);
+          return;
+        }
+        setLocalPortrait(next);
+        setNotice("头像截取已保存");
       }
-      setLocalPortrait(next);
-      setPortraitDataUrl(next.dataUrl);
-      setNotice(target === "portrait" ? "立绘截取已保存" : "头像截取已保存");
     },
     [localPortrait, selectedId, persistPortrait],
   );
@@ -1040,29 +1093,22 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             className="relative flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--cm-bg-canvas)" }}
           >
-            {/* 立绘背景：铺满右详情区，可缩放；暗色渐变蒙版压在上面 */}
+            {/* 立绘背景：铺满右详情区；暗色渐变蒙版压在上面。
+                portraitDataUrl 是烤好的立绘（profile_image_ref 指向的图），
+                取景已在「截取立绘」那一步落到盘上，这里直接 contain 整张贴右。 */}
             {portraitDataUrl && (
               <div className="absolute inset-0 z-0 pointer-events-none">
-                {(() => {
-                  const c = localPortrait?.crop;
-                  const py = c ? -(c.y * 100) : 0;
-                  const bw = c ? 100 / c.w : 1;
-                  return (
-                    <div
-                      style={{
-                        position: "absolute",
-                        inset: 0,
-                        backgroundImage: `url("${portraitDataUrl}")`,
-                        // 立绘居右、竖向不压缩：整图（跳过裁剪）用 contain 让整张立绘
-                        // 完全可见、贴右边缘；裁剪框则按宽度取景（宽=100/w%）。
-                        backgroundSize: c ? `${bw}% auto` : "contain",
-                        backgroundPosition: c ? `right ${py}%` : "right center",
-                        backgroundRepeat: "no-repeat",
-                        opacity: 0.75,
-                      }}
-                    />
-                  );
-                })()}
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    backgroundImage: `url("${portraitDataUrl}")`,
+                    backgroundSize: "contain",
+                    backgroundPosition: "right center",
+                    backgroundRepeat: "no-repeat",
+                    opacity: 0.75,
+                  }}
+                />
                 <div
                   className="absolute inset-0"
                   style={{
@@ -1181,6 +1227,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       onCropAvatar={() => setCropTarget("avatar")}
                       themeColor={themeColor}
                       onChooseTheme={chooseTheme}
+                      portraitVersions={portraitVersions}
+                      onDeleteVersion={deleteVersion}
                     />
                   )}
                 </div>
@@ -1537,6 +1585,8 @@ function CardTab({
   onCropAvatar,
   themeColor,
   onChooseTheme,
+  portraitVersions,
+  onDeleteVersion,
 }: {
   card: CharacterCardData | null;
   characterId: string;
@@ -1558,6 +1608,8 @@ function CardTab({
   onCropAvatar: () => void;
   themeColor: string | null;
   onChooseTheme: (hex: string | null) => void;
+  portraitVersions: PortraitVersionDto[];
+  onDeleteVersion: (version: number) => void;
 }) {
   // IME 合成期间绝不触发 React 重渲染（用 ref，不用 state）——
   // webkit2gtk 会在重渲染/受控 value 回写时打断中文输入法合成。
@@ -1731,6 +1783,59 @@ function CardTab({
           </div>
         </div>
       </div>
+
+      {/* 立绘历史版本（版本链 B：重传时归档的旧代） */}
+      {portraitVersions.length > 0 && (
+        <div>
+          <SectionTitle>立绘历史版本</SectionTitle>
+          <div className="cm-panel">
+            {portraitVersions.map((v) => (
+              <div key={v.version} className="cm-row">
+                <div className="flex items-center gap-2 flex-1 min-w-0">
+                  {v.portrait ? (
+                    <img
+                      src={v.portrait}
+                      alt={`v${v.version}`}
+                      style={{ width: 36, height: 36, objectFit: "cover", borderRadius: 4 }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: 36,
+                        height: 36,
+                        borderRadius: 4,
+                        background: "var(--cm-bg-raised)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: 10,
+                        color: "var(--cm-fg-faint)",
+                      }}
+                    >
+                      无图
+                    </div>
+                  )}
+                  <span style={{ fontSize: 12, color: "var(--cm-fg-muted)" }}>
+                    v{v.version}
+                    {v.portrait ? "" : "（立绘缺失）"}
+                  </span>
+                </div>
+                <button
+                  onClick={() => void onDeleteVersion(v.version)}
+                  className="cm-btn-danger shrink-0"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  title={`永久删除 v${v.version}（整个归档目录）`}
+                >
+                  <Trash2 style={{ width: 12, height: 12 }} /> 删除
+                </button>
+              </div>
+            ))}
+          </div>
+          <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+            删除版本后不可恢复；当前立绘不受影响。
+          </p>
+        </div>
+      )}
 
       {/* 主题色 */}
       <div>

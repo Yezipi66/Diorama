@@ -311,6 +311,13 @@ pub struct Extensions {
     /// Declarations / hook references for a future rule system.
     #[serde(default)]
     pub rule_hooks: Vec<String>,
+    /// The untouched original upload, kept separate from the framed 立绘 so the
+    /// crop can be re-done from source and the export carries the pristine bytes.
+    ///
+    /// `#[serde(default)]`: cards written before this field exist deserialize
+    /// with `None` — they simply have no separate raw copy yet.
+    #[serde(default)]
+    pub raw_ref: Option<String>,
     /// Reference to a character profile image (a ref string, not the image).
     #[serde(default)]
     pub profile_image_ref: Option<String>,

@@ -79,18 +79,45 @@ export async function getCharacterAvatarSquare(characterId: string): Promise<str
 }
 
 /**
- * 把角色的立绘 / 方形头像落进角色卡目录，并让卡片 ref 指向它们。
+ * 把角色的原图 / 立绘 / 方形头像落进角色卡目录，并让卡片 ref 指向它们。
  *
- * `portrait` / `avatar` 各取三态：`null` = 不动；`""` = 清除；
+ * `raw` / `portrait` / `avatar` 各取三态：`null` = 不动；`""` = 清除；
  * `data:...;base64,...` = 写入。落盘后立绘才真正属于这个角色，
  * 才能随 `.char` 导出、在聊天/列表里显示。
+ *
+ * `archivePrevious` = true 时（版本链）：重传前把当前这一代整体归档进
+ * `{id}_old/v{n}/`，未提供的槽位在新的一代里清空；默认 false 是就地覆盖。
  */
 export async function saveCharacterPortrait(
   characterId: string,
+  raw: string | null,
   portrait: string | null,
   avatar: string | null,
-): Promise<{ profile_image_ref: string | null; avatar_ref: string | null }> {
-  return invoke("save_character_portrait", { characterId, portrait, avatar });
+  archivePrevious: boolean,
+): Promise<{ raw_ref: string | null; profile_image_ref: string | null; avatar_ref: string | null }> {
+  return invoke("save_character_portrait", {
+    characterId,
+    raw,
+    portrait,
+    avatar,
+    archivePrevious,
+  });
+}
+
+/** 立绘版本链里的一代：编号 + 该代立绘的 data URL（该代没有立绘时为 null）。 */
+export interface PortraitVersionDto {
+  version: number;
+  portrait: string | null;
+}
+
+/** 列出某角色被归档的立绘版本（每次重传归档的一代），从旧到新。 */
+export async function listPortraitVersions(characterId: string): Promise<PortraitVersionDto[]> {
+  return invoke<PortraitVersionDto[]>("list_character_portrait_versions", { characterId });
+}
+
+/** 删掉某一代立绘版本（整个 `{id}_old/v{n}/`）；当前那代不受影响。 */
+export async function deletePortraitVersion(characterId: string, version: number): Promise<void> {
+  return invoke("delete_character_portrait_version", { characterId, version });
 }
 
 export async function getPortraitHue(characterId: string): Promise<{ hue: number | null }> {
