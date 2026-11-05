@@ -128,10 +128,10 @@ const CSS_VARS = `
   background: transparent;
 }
 .cm-input {
-  /* 输入框半透明，立绘照样透出来（和「角色卡」tab 的透明行同一套观感）；
-     之前 0.66 太实，把铺底的立绘糊成一片暗（用户指出状态 tab 和卡 tab 质感不同）。 */
-  background: oklch(0.165 0.012 270 / 0.35);
-  border: 1px solid var(--cm-edge-border);
+  /* 全透明，和「角色卡」tab 的透明行同一套观感：立绘直接透出来。
+     边框默认不可见，只在 focus（金色）/ 改过（蓝色）时才出现。 */
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--cm-fg);
   border-radius: 6px;
   outline: none;
