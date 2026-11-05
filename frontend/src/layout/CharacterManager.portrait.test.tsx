@@ -118,13 +118,14 @@ async function selectCardTab() {
 function assertPortraitArea() {
   const root = document.querySelector(".cm-root");
   expect(root).not.toBeNull();
-  // 铺满容器的立绘层：`absolute inset-0` + opacity .75。
+  // 铺满容器的立绘层：`absolute inset-0` + 压在图片自身上的遮罩（opacity < 1）。
+  // 具体压到几成是观感旋钮，断言只钉「遮罩在图片本身、且确实压暗了」这条不变量。
   // jsdom 不把 `inset` 简写展开成 0px，所以改按 background-image 定位。
   const candidates = Array.from(root!.querySelectorAll("div")).filter(
     (el) =>
-      el.style.opacity === "0.75" &&
       el.style.position === "absolute" &&
-      el.style.backgroundImage.includes("base64,photor"),
+      el.style.backgroundImage.includes("base64,photor") &&
+      Number(el.style.opacity) < 1,
   );
   expect(candidates.length).toBe(1);
   return candidates[0] as HTMLElement;
@@ -135,7 +136,7 @@ describe("角色管理的立绘展示", () => {
     vi.clearAllMocks();
   });
 
-  it("选中角色后，立绘铺满右详情区，暗色蒙版压在上面", async () => {
+  it("选中角色后，立绘铺满右详情区，上面压一层同框的 canvas 渐变", async () => {
     mountManager("char_001");
     await waitFor(
       () => {
@@ -153,11 +154,14 @@ describe("角色管理的立绘展示", () => {
     // 立绘居右、竖向不压缩：无裁剪用 contain 完全展示、贴右边缘。
     expect(layer.style.backgroundSize).toBe("contain");
     expect(layer.style.backgroundPosition).toBe("right center");
-    expect(layer.style.opacity).toBe("0.75");
-    // 蒙版是 90° 水平渐变：位于立绘层正上方。
-    const next = layer.nextElementSibling as HTMLElement | null;
-    expect(next).not.toBeNull();
-    expect(next!.style.background).toContain("linear-gradient(90deg, oklch");
+    // 遮罩压在图片本身，不再单占一层。
+    expect(Number(layer.style.opacity)).toBeLessThan(1);
+    // 上面一层 bg：canvas 平色渐变，最左完全不透明 → 最右透明度 100%（人物透出）。
+    // 它的长宽由现场测量决定，量不到时退回整栏 —— jsdom 不跑布局，这里只验声明。
+    const veil = layer.nextElementSibling as HTMLElement | null;
+    expect(veil).not.toBeNull();
+    expect(veil!.style.position).toBe("absolute");
+    expect(veil!.style.background).toContain("linear-gradient(90deg");
   });
 
   it("右上角不再有立绘上传/缩放控件（已移除），立绘层无缩放、内容层不留白", async () => {

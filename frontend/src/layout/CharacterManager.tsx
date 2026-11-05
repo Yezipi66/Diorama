@@ -839,6 +839,56 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
   }, [selectedId, sessionId, cardsDir, loadRuntime]);
 
+  // ── 立绘取景框（现场测量）─────────────────────────────────────────────
+  // 立绘按 `contain` 贴右显示，盖在它上面那层 canvas 渐变要「长宽等于这张立绘」，
+  // 就得知道 contain 之后实际占的那块矩形。这块矩形只能现场量：它同时取决于容器
+  // 当前尺寸和图片自然尺寸，窗口一变就得重算 —— 所以它不是存进卡片的一个数。
+  // 量不到（首帧之前、图片解不出）时退回整栏。
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [portraitBox, setPortraitBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!portraitDataUrl) {
+      setPortraitBox(null);
+      return;
+    }
+    const panel = panelRef.current;
+    if (!panel) return;
+
+    const dims = { w: 0, h: 0 };
+    const measure = () => {
+      const cw = panel.clientWidth;
+      const ch = panel.clientHeight;
+      if (cw === 0 || ch === 0 || dims.w === 0 || dims.h === 0) return;
+      const scale = Math.min(cw / dims.w, ch / dims.h);
+      const width = dims.w * scale;
+      const height = dims.h * scale;
+      // 和 `backgroundPosition: "right center"` 同一条对齐规则。
+      setPortraitBox({ left: cw - width, top: (ch - height) / 2, width, height });
+    };
+
+    const img = new Image();
+    let observer: ResizeObserver | null = null;
+    img.onload = () => {
+      dims.w = img.naturalWidth;
+      dims.h = img.naturalHeight;
+      measure();
+      observer = new ResizeObserver(measure);
+      observer.observe(panel);
+    };
+    img.src = portraitDataUrl;
+
+    return () => {
+      img.onload = null;
+      observer?.disconnect();
+    };
+  }, [portraitDataUrl]);
+
   // ── 主题色 ────────────────────────────────────────────────────────────
   const chooseTheme = useCallback((hex: string | null) => {
     if (!selectedId) return;
@@ -1088,16 +1138,18 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
           </aside>
 
-          {/* 右栏：详情。立绘铺满整个右详情区，暗色蒙版 + 缩放，内容层压在立绘上。 */}
+          {/* 右栏：详情。两层背景夹一层 —— 底色（本容器 backgroundColor）→ 立绘
+              （自带 50% 遮罩）→ 与立绘同框的 canvas 渐变（最左完全不透明，向右
+              透明度一路升到 100% 全透，人物就露出来）。内容层压在最上。 */}
           <div
+            ref={panelRef}
             className="relative flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--cm-bg-canvas)" }}
           >
-            {/* 立绘背景：铺满右详情区；暗色渐变蒙版压在上面。
-                portraitDataUrl 是烤好的立绘（profile_image_ref 指向的图），
-                取景已在「截取立绘」那一步落到盘上，这里直接 contain 整张贴右。 */}
             {portraitDataUrl && (
               <div className="absolute inset-0 z-0 pointer-events-none">
+                {/* 立绘：contain 贴右。遮罩 70% —— 落在 CSS 上就是图片自身只剩
+                    0.3 不透明度（遮罩越强 = 图越暗 = 字越清楚）。省掉一层独立阴影。 */}
                 <div
                   style={{
                     position: "absolute",
@@ -1106,13 +1158,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     backgroundSize: "contain",
                     backgroundPosition: "right center",
                     backgroundRepeat: "no-repeat",
-                    opacity: 0.75,
+                    opacity: 0.3,
                   }}
                 />
+                {/* 上面一层 bg：canvas 平色，长宽 = 现场量出的立绘框；透明度 最左 0 → 最右 100%。 */}
                 <div
-                  className="absolute inset-0"
                   style={{
-                    background: "linear-gradient(90deg, oklch(.14 .012 270 / .92) 0%, oklch(.165 .012 270 / .78) 45%, oklch(.165 .012 270 / .35) 100%)",
+                    position: "absolute",
+                    ...(portraitBox ?? { inset: 0 }),
+                    background: "linear-gradient(90deg, var(--cm-bg-canvas) 0%, transparent 100%)",
                   }}
                 />
               </div>
