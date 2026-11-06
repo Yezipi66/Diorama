@@ -225,6 +225,25 @@ fn a_character_in_a_shared_scene_is_asked_to_check_itself_before_answering() {
         "a character sharing a scene with someone else must be asked to check \
          its own state before speaking — this is the whole of S2"
     );
+
+    //  位置也是模型看到的东西：自查句排在工具清单**之后**，是开口前最后的
+    //  一句。这一段以前由 app 层手工 append，位置没人声明；清单进槽位表后
+    //  它被默默挤到了清单后面，正好是这里要钉住的那个位置。
+    let prompts = chat.prompts();
+    let asked = prompts
+        .iter()
+        .find(|p| p.contains(RecordingChat::MARKER))
+        .expect("a prompt carried the check");
+    let list_at = asked
+        .find("## 可用工具")
+        .expect("the same prompt carries the tool list");
+    let check_at = asked
+        .find(RecordingChat::MARKER)
+        .expect("found above");
+    assert!(
+        list_at < check_at,
+        "the check closes the prompt, after the list: {asked}"
+    );
 }
 
 /// Alone on stage, the check is a character talking to itself. The plan's

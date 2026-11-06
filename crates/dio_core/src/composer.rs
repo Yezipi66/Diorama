@@ -151,6 +151,21 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
         150 => (Priority::Tail, Compressibility::Forbidden),     // user.current_user_input
         170 => (Priority::Tail, Compressibility::Low),           // generation_policy
+        //  工具清单（180）。排在 generation_policy 之后，字节顺序与它进表之前
+        //  一致 —— `user.current_user_input` 仍是它前面那句用户话。
+        //  Tail：它是模型决定「这一轮要不要调用工具」时读到的最后一段说明。
+        //  `Forbidden`，不是 `Low`：工具名、参数名与调用格式是要逐字用出去的，
+        //  一段被压缩或被摘要掉的清单等于模型不会正确调用工具 —— 它会把参数
+        //  编出来，或者干脆不再调用，而这两种都比不调用更糟。跟 40 号
+        //  `output_format_contract` 同一个道理：契约不能改写，只能整段给。
+        //  它也不进 `axis_report`（B1 冻结接口），这里就是它唯一的位置声明。
+        180 => (Priority::Tail, Compressibility::Forbidden), // tools.available
+        //  开口前自查（185）：表上最后一行，压在清单之后。它讲的不是「有哪些
+        //  工具」，而是「你即将说出口的那句话」，所以它挨着生成位，让模型带着
+        //  它开口。这一段以前由 app 层手工 append，位置没有任何地方声明 ——
+        //  清单进表后被默默挤到了清单后面，而手工拼接的顺序说不动就不动。
+        //  `Forbidden`：它就是一句话，压缩它等于删掉它。
+        185 => (Priority::Tail, Compressibility::Forbidden), // character.pre_speech_self_check
         other => unreachable!("no static annotation for slot {other}"),
     }
 }
@@ -638,6 +653,36 @@ pub fn flatten_with_positions(
             "generation_policy",
             gp.node.text.clone(),
             gp,
+        )?;
+    }
+
+    // Tool list (optional tail). The path is the label the caller used to hang
+    // on this section by hand, so a dumped prompt reads the same before and
+    // after; what changed is that its position now has a row here instead of
+    // being an accident of string concatenation order.
+    if let Some(tools) = &input.tools {
+        push_annotated(
+            &mut nodes,
+            180,
+            0,
+            "tools.available",
+            tools.node.text.clone(),
+            tools,
+        )?;
+    }
+
+    // Pre-speech self-check (optional tail, after the tool list). The label is
+    // the one `crate::self_check` hands out, so a dumped prompt reads the same
+    // as when this segment was appended by hand — what changed is that its
+    // position now has a row here too.
+    if let Some(check) = &input.self_check {
+        push_annotated(
+            &mut nodes,
+            185,
+            0,
+            crate::self_check::PRE_SPEECH_SELF_CHECK_LABEL,
+            check.node.text.clone(),
+            check,
         )?;
     }
 

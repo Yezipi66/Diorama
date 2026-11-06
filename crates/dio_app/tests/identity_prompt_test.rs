@@ -148,8 +148,31 @@ fn segments_with_label<'a>(input: &'a RenderedInput, prefix: &str) -> Vec<&'a st
 }
 
 // ---------------------------------------------------------------------------
-// 1. handshake：合并句 + 无前缀 + 无 get_own_card 引流
+// 1. handshake：合并句 + 无前缀 + 散文不点名工具
 // ---------------------------------------------------------------------------
+
+/// 工具名。清单里列着它们，那是合法的；散文里出现它们不合法 —— 角色读到
+/// 的是一句话，而一句话里冒出的工具名会被当成可说的词，漏进台词。
+const TOOL_NAMES: &[&str] = &[
+    "get_own_card",
+    "get_own_state",
+    "observe_target",
+    "perceive_nearby",
+    "recall_memories",
+    "mark_for_memory",
+    "listen_to",
+    "write_own_memory",
+    "propose_state_change",
+    "set_own_",
+];
+
+fn tools_named_in(text: &str) -> Vec<&'static str> {
+    TOOL_NAMES
+        .iter()
+        .copied()
+        .filter(|name| text.contains(name))
+        .collect()
+}
 
 #[test]
 fn handshake_merged_identity_no_prefix() {
@@ -176,15 +199,63 @@ fn handshake_merged_identity_no_prefix() {
     assert!(!hs.contains("Diorama："), "品牌前缀必须删掉:\n{hs}");
     // 删除了“你就是那个人”占位句
     assert!(!hs.contains("你就是那个人"), "占位句必须删掉:\n{hs}");
-    // 删除了“用 get_own_card 读取设定”的引流句——改为“不必为此调用 get_own_card”
+    //  「卡的内容都在这段提示里」那句假话必须绝迹：卡只能靠读卡的工具拿到，
+    //  所以握手要说的是缺席，而不是「都在」。
     assert!(
-        !hs.contains("用 get_own_card 读取") && !hs.contains("读取你自己的长期设定"),
-        "get_own_card引流句必须被“不必调用”替代:\n{hs}"
+        !hs.contains("都在这段提示里"),
+        "handshake must stop claiming the card is in the prompt:\n{hs}"
     );
-    // 提示里明确告知不必调用工具
+    //  缺席说的是缺席，而工具名一个都不提 —— 提了就是往台词里漏词。
     assert!(
-        hs.contains("不必为此调用 get_own_card"),
-        "提示句必须明确告知不必调用工具:\n{hs}"
+        hs.contains("角色卡") && hs.contains("不在这段提示里"),
+        "handshake must state the card's absence plainly:\n{hs}"
+    );
+    assert!(
+        tools_named_in(&hs).is_empty(),
+        "the handshake names no tool: {:?}\n{hs}",
+        tools_named_in(&hs)
+    );
+}
+
+/// 系统散文（握手 + 三份契约）不提名工具，只有工具清单提名。
+///
+/// 这条规则的成因是同一轮里的两句互相打脸：握手说「设定都在提示里，不必
+/// 调用 get_own_card」，清单末尾又说「其余需要时用 get_own_card 读」——
+/// 而两句都在散文里点了名。缺席由散文说，名字只由清单列。
+#[test]
+fn the_system_prose_names_no_tool_while_the_tools_list_does() {
+    let f = fixture();
+    let (captured, _out) = say_with_spy(&f, "你是谁啊？\n/quit\n");
+    let request = captured.lock().unwrap().clone().unwrap();
+
+    for label in [
+        "system.handshake_protocol",
+        "system.rp_system_contract",
+        "system.response_policy",
+        "system.output_format_contract",
+    ] {
+        let prose = segments_with_label(&request, label).join("\n");
+        assert!(!prose.is_empty(), "{label} missing from the prompt");
+        assert!(
+            tools_named_in(&prose).is_empty(),
+            "{label} names a tool in prose: {:?}\n{prose}",
+            tools_named_in(&prose)
+        );
+    }
+
+    //  规则本身还在：只有角色能改自己的健康，别人的状态由系统每轮结算。
+    let contract = segments_with_label(&request, "system.rp_system_contract").join("\n");
+    assert!(
+        contract.contains("只有你能改变自己的健康状态")
+            && contract.contains("不要为其他角色创建状态提议")
+            && contract.contains("由系统在每轮结束时统一结算"),
+        "the self-state rules survived the rewording:\n{contract}"
+    );
+
+    let tools = segments_with_label(&request, "tools.available").join("\n");
+    assert!(
+        tools.contains("get_own_card") && tools.contains("set_own_state"),
+        "the tools list is where the names live:\n{tools}"
     );
 }
 

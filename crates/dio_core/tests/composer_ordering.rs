@@ -256,3 +256,132 @@ fn conflicting_annotation_fails_fast() {
         other => panic!("expected AnnotationConflict, got {other:?}"),
     }
 }
+
+/// 工具清单在表上有一行，而且排在 `generation_policy`(170) 之后 —— 「清单
+/// 压轴」以前只由 chat.rs 的拼接位置决定，现在是声明出来的。它不进
+/// `axis_report`（那是 B1 冻结接口，golden 不许变），带错的轴是一个硬错误。
+#[test]
+fn the_tool_list_is_a_row_on_the_table_after_the_generation_policy() {
+    let mut ri = parse(MINIMAL);
+    ri.tools = Some(dio_core::axes::Annotated::new(
+        dio_core::runtime_input::ToolInventory {
+            text: "## 可用工具\n- **get_own_card**: 读取你自己的角色卡".to_owned(),
+        },
+        dio_core::Priority::Tail,
+        dio_core::Compressibility::Forbidden,
+    ));
+
+    let lines = ordered_lines(&ri).expect("no conflict");
+    let at = lines
+        .iter()
+        .position(|l| l.ends_with("tools.available"))
+        .expect("the tool list has a row");
+    let policy_at = lines
+        .iter()
+        .position(|l| l.ends_with("generation_policy"))
+        .expect("the generation policy has a row");
+    assert!(policy_at < at, "{lines:?}");
+    assert_eq!(at, lines.len() - 1, "the list closes the prompt: {lines:?}");
+
+    let table = annotation_table(&ri).expect("no conflict");
+    assert_eq!(
+        table.last().expect("a last row"),
+        "tools.available | Tail | Forbidden"
+    );
+
+    assert!(
+        !ri.axis_report().iter().any(|l| l.contains("tools.available")),
+        "the frozen B1 report does not gain the tool row: {:?}",
+        ri.axis_report()
+    );
+
+    ri.tools = Some(dio_core::axes::Annotated::new(
+        dio_core::runtime_input::ToolInventory {
+            text: "a list nobody may summarise".to_owned(),
+        },
+        dio_core::Priority::Middle,
+        dio_core::Compressibility::Compressible,
+    ));
+    assert!(
+        matches!(
+            ordered(&ri),
+            Err(ComposeError::AnnotationConflict { .. })
+        ),
+        "a tool list carrying axes that are not the table's is a conflict, not a warning"
+    );
+}
+
+/// 开口前自查（185）排在清单（180）之后，是表上的最后一行。它讲的不是「有
+/// 哪些工具」，而是「你即将说出口的那句话」，所以要挨着生成位收尾。以前这
+/// 一段由 app 层手工 append —— 位置没有地方声明，而清单进表后它被默默挤到
+/// 了清单后面。
+#[test]
+fn the_self_check_closes_the_table_after_the_tool_list() {
+    let mut ri = parse(MINIMAL);
+    ri.tools = Some(dio_core::axes::Annotated::new(
+        dio_core::runtime_input::ToolInventory {
+            text: "## 可用工具\n- **get_own_card**: 读取你自己的角色卡".to_owned(),
+        },
+        dio_core::Priority::Tail,
+        dio_core::Compressibility::Forbidden,
+    ));
+    ri.self_check = Some(dio_core::axes::Annotated::new(
+        dio_core::runtime_input::PreSpeechSelfCheck {
+            text: "在开口之前，先对照刚发生的事确认一下自己。".to_owned(),
+        },
+        dio_core::Priority::Tail,
+        dio_core::Compressibility::Forbidden,
+    ));
+
+    let lines = ordered_lines(&ri).expect("no conflict");
+    let tools_at = lines
+        .iter()
+        .position(|l| l.ends_with("tools.available"))
+        .expect("the tool list has a row");
+    let check_at = lines
+        .iter()
+        .position(|l| l.ends_with("character.pre_speech_self_check"))
+        .expect("the self-check has a row");
+    assert!(tools_at < check_at, "{lines:?}");
+    assert_eq!(
+        check_at,
+        lines.len() - 1,
+        "the ask about the utterance closes the prompt: {lines:?}"
+    );
+
+    let table = annotation_table(&ri).expect("no conflict");
+    assert_eq!(
+        table.last().expect("a last row"),
+        "character.pre_speech_self_check | Tail | Forbidden"
+    );
+    assert!(
+        !ri.axis_report()
+            .iter()
+            .any(|l| l.contains("pre_speech_self_check")),
+        "the frozen B1 report does not gain the self-check row: {:?}",
+        ri.axis_report()
+    );
+
+    //  自检只在同台有人时出现，缺席时它不能留下空行 —— 清单仍是最后一行。
+    ri.self_check = None;
+    let lines = ordered_lines(&ri).expect("no conflict");
+    assert!(
+        lines.last().expect("a last line").ends_with("tools.available"),
+        "no company, no self-check: {lines:?}"
+    );
+
+    ri.self_check = Some(dio_core::axes::Annotated::new(
+        dio_core::runtime_input::PreSpeechSelfCheck {
+            text: "a sentence nobody may rewrite".to_owned(),
+        },
+        dio_core::Priority::Middle,
+        dio_core::Compressibility::Summarizable,
+    ));
+    assert!(
+        matches!(
+            ordered(&ri),
+            Err(ComposeError::AnnotationConflict { .. })
+        ),
+        "a self-check carrying axes that are not the table's is a conflict"
+    );
+}

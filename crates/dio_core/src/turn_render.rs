@@ -43,7 +43,8 @@ use crate::composer::ComposeError;
 use crate::projection::{ColdStartRuntime, ManualState, ProjectionDiagnostic, ProjectionOutput};
 use crate::render::RenderedInput;
 use crate::runtime_input::{
-    GenerationPolicy, RuntimeInput, RuntimeScopePlaceholder, SceneScopePlaceholder,
+    GenerationPolicy, PreSpeechSelfCheck, RuntimeInput, RuntimeScopePlaceholder,
+    SceneScopePlaceholder, ToolInventory,
 };
 use crate::scope::{
     CharacterScope, ConversationScope, MemoryCandidate, SystemScope, UserScope, WorldScope,
@@ -104,6 +105,14 @@ pub struct TurnInputs {
     pub runtime: Option<RuntimeScopePlaceholder>,
     /// Optional tail generation-control position.
     pub generation_policy: Option<Annotated<GenerationPolicy>>,
+    /// Optional tail tool list. A caller that has tools to advertise hands the
+    /// rendered list over here, so its position comes from the Composer's table
+    /// rather than from wherever a string happened to be appended.
+    pub tools: Option<Annotated<ToolInventory>>,
+    /// Optional tail self-examination line, ordered after the tool list. Same
+    /// reason as `tools`: the ask to carry what it witnessed into how it speaks
+    /// is a standing segment, and a standing segment's position is on the table.
+    pub self_check: Option<Annotated<PreSpeechSelfCheck>>,
 }
 
 impl TurnInputs {
@@ -120,6 +129,8 @@ impl TurnInputs {
             user: input.user,
             runtime: input.runtime,
             generation_policy: input.generation_policy,
+            tools: input.tools,
+            self_check: input.self_check,
         }
     }
 
@@ -133,6 +144,8 @@ impl TurnInputs {
             user: self.user,
             runtime: self.runtime,
             generation_policy: self.generation_policy,
+            tools: self.tools,
+            self_check: self.self_check,
         }
     }
 }

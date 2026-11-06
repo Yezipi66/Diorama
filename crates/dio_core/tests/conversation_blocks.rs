@@ -90,6 +90,8 @@ fn input_with(turns: Vec<ConversationTurn>) -> RuntimeInput {
         },
         runtime: None,
         generation_policy: None,
+        tools: None,
+        self_check: None,
     }
 }
 

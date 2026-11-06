@@ -822,7 +822,7 @@ fn turn_inputs(
 /// 排出来的位置正是 slot 60。
 const IDENTITY_SEGMENT_LABEL: &str = "character.character_core";
 
-/// ❷ 工具清单末尾那句：说清角色卡**不在**提示里，要用 `get_own_card` 读。
+/// ❷ 工具清单末尾那句：说清角色卡**不在**提示里。
 ///
 /// 原先这里是按轮次分的两句，前 5 轮那句「你的角色卡已注入提示」是**假话**
 /// —— 什么都没注入，与另一处「不会自动出现在提示里」直接矛盾，而 OOC
@@ -830,8 +830,12 @@ const IDENTITY_SEGMENT_LABEL: &str = "character.character_core";
 /// 所有者 2026-10-22：说清缺席，比装作有更诚实。不再按轮次分两句 ——
 /// 轮次只该决定工具解锁，不该决定「提示里有什么」，那是能在同一轮里
 /// 自相矛盾的东西。
+///
+/// 这一句**不点名任何工具**。工具清单本身就合法地列着所有工具名，而散文里
+/// 出现工具名是会漏进台词的 —— 角色读到的是一句话，不是一段表。指向清单
+/// 就够了：清单是它上面那段，读得到。
 const CARD_ABSENCE_NOTE: &str =
-    "你的角色卡里有你的性格、原则与关系基线；上面只给了你的名字与身份，其余需要时用 get_own_card 读。";
+    "你的角色卡里有你的性格、原则与关系基线；这里只给了你的名字与身份，其余那些不在提示里 —— 读卡的办法在上面的清单里。";
 
 /// 问题 3：世界状态结算进行中的运行时行（`@note` 通道）。
 ///
@@ -4228,6 +4232,128 @@ where
             let role_world =
                 role_world_inject::current_reading(&repo, &resolved.session, &target_character);
 
+            //  工具清单在渲染**之前**就位。它是 Composer 槽位表上的一行
+            //  （slot 180），而 Composer 跑在下面那条渲染路径里 —— 原来它是
+            //  渲染之后被手工拼成最后一段的，于是它的顺序与压缩语义没有任何
+            //  地方声明，全靠拼接位置碰巧对。下面那条自检句（slot 185）同一
+            //  个道理：它原本也是渲染后手工 append 的，清单进表后被默默挤到
+            //  了清单后面。
+            //
+            //  How many user turns this session has already had. This is the
+            // same unit the divergence counter and the self-write backstop both
+            // use — one user turn, however many characters answered it — so the
+            // role-anchor gate and those two agree on what "turn 50" is without
+            // any of them being rescaled to character replies.
+            //  Counted from the transcript rather than kept in a counter of
+            // our own, so it survives a restart and cannot drift from the
+            // record. Only user turns count — a turn where three characters all
+            // answered is still one turn, which is the same unit the divergence
+            // counter and the self-write backstop use.
+            //  Read at most `unlock_at + 1` turns, not the whole session. The
+            // count only has to distinguish "before the gate" from "at or after
+            // it", so anything past that is a number nobody looks at — and
+            // reading a 700-turn transcript on every turn is a cost that grows
+            // with the story for no gain. `+ 1` is what makes the comparison
+            // exact: a session with `unlock_at` user turns already has the
+            // tool, and that case is distinguished from one turn short of it.
+            let user_turns_so_far = {
+                // Zero means the gate is off and the count is unused.
+                let cap = settings.role_anchor_unlock_turn.saturating_add(1);
+                let mut seen = 0_u32;
+                if cap > 0 {
+                    if let Ok(turns) = repo.recent_turns(
+                        &resolved.session,
+                        // A user turn plus its replies, generously.
+                        cap as usize * 8 + 64,
+                    ) {
+                        for turn in &turns {
+                            if turn.kind == dio_core::memory::SourceType::UserMessage {
+                                seen += 1;
+                                if seen >= cap {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                seen
+            };
+
+            let tool_list = crate::tool_call::render_tools_section(
+                &crate::chat_tools::chat_tool_specs(
+                    //  The turn this reply belongs to. `user_turns_so_far`
+                    // counts what is already on disk, and this reply's user turn
+                    // is persisted before the model is called, so it is already
+                    // included — adding one would skip the tool's first turn.
+                    user_turns_so_far,
+                    settings.role_anchor_unlock_turn,
+                ),
+            );
+
+            //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
+            //
+            //  ❸ 「指代他人」并进工具清单（Goose 的做法：讲工具用法的文字
+            //  跟工具在一起）。它讲的写法来自 `perceive_nearby` 的返回 ——
+            //  角色模型能拿到的合法 id 只有那些，这一节必须与那份清单同处
+            //  一段。原来的独立段 `system.reference_others` 取消：它不在
+            //  Composer 的槽位表里，吊在清单后面既不伦不类，又把
+            //  `user.current_user_input` 挤到了两段系统文字中间。
+            //
+            //  自己的 id 与名字运行时才知道 —— 名字取名册给这个角色用的
+            //  那个（与历史台词前缀同源），不硬编码。
+            let reference_section = dio_llm::prompt::reference_others_section(
+                &target_character,
+                reference_names.label_for(&target_character),
+            );
+            //  ❷ 末尾那句说清卡不在提示里（原先后半句是「已注入」的假话，
+            //  按轮次分两句还会在同一轮里自相矛盾）。
+            inputs.tools = Some(Annotated::new(
+                dio_core::runtime_input::ToolInventory {
+                    text: format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n"),
+                },
+                //  这两个值必须与 `composer::static_annotation` 的 180 号行
+                //  一致 —— 表是唯一真源，带错的轴是一个硬错误，不是一个警告。
+                dio_core::axes::Priority::Tail,
+                dio_core::axes::Compressibility::Forbidden,
+            ));
+
+            //  **S2: the pre-speech self-check.** Table row 185 — the last
+            // standing segment of the prompt, right after the tool list it
+            // answers to. It used to be pushed onto the finished render, which
+            // meant the one segment that says "before you open your mouth" sat
+            // wherever the concatenation happened to leave it.
+            //
+            // Appended to the base render, not to the per-iteration request,
+            // so it survives every iteration of the tool loop rather than
+            // appearing on the first pass and vanishing once a tool result
+            // pushed it off the end.
+            //
+            // The condition is co-scene company, and it is deliberately coarse —
+            // see `dio_core::self_check` for why a named-or-mentioned rule was
+            // rejected: every way it misses does so silently, while a
+            // false-positive costs one sentence of self-examination. The
+            // position comes from the kernel rather than from the roster
+            // argument, because the kernel is what the Director and the state
+            // settlement read, and a check keyed on a different source would
+            // be a check about a different world.
+            //
+            // No tool is called and no state is written here. The character is
+            // asked to carry what it already knows into how it speaks; the
+            // state tools remain the path for a state that genuinely changed,
+            // exactly as before.
+            if let Some(line) = dio_core::self_check::pre_speech_self_check(
+                &target_character,
+                kernel.position(&target_character).ok().as_ref(),
+                &kernel.character_positions(),
+            ) {
+                inputs.self_check = Some(Annotated::new(
+                    dio_core::runtime_input::PreSpeechSelfCheck { text: line },
+                    //  与 185 号行同一对值；自检句是不可改写的整句。
+                    dio_core::axes::Priority::Tail,
+                    dio_core::axes::Compressibility::Forbidden,
+                ));
+            }
+
             let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
             //  Phase 5.1: kept aside so it can be written once this turn has an
             // id to be filed under. The character's turn row is minted after the
@@ -4311,48 +4437,13 @@ where
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
-            //  **S2: the pre-speech self-check.**
-            //
-            // Appended to the base render, not to the per-iteration request,
-            // so it survives every iteration of the tool loop rather than
-            // appearing on the first pass and vanishing once a tool result
-            // pushed it off the end.
-            //
-            // The condition is co-scene company, and it is deliberately coarse —
-            // see `dio_core::self_check` for why a named-or-mentioned rule was
-            // rejected: every way it misses does so silently, while a
-            // false-positive costs one sentence of self-examination. The
-            // position comes from the kernel rather than from the roster
-            // argument, because the kernel is what the Director and the state
-            // settlement read, and a check keyed on a different source would
-            // be a check about a different world.
-            //
-            // No tool is called and no state is written here. The character is
-            // asked to *carry* what it already knows into how it speaks; the
-            // `set_own_*` tools remain the path for a state that genuinely
-            // changed, exactly as before.
-            if let Some(line) = dio_core::self_check::pre_speech_self_check(
-                &target_character,
-                kernel.position(&target_character).ok().as_ref(),
-                &kernel.character_positions(),
-            ) {
-                render
-                    .rendered
-                    .segments
-                    .push(dio_core::render::RenderedSegment {
-                        label: dio_core::self_check::PRE_SPEECH_SELF_CHECK_LABEL.into(),
-                        text: line,
-                        speaker: None,
-                    });
-            }
-
             let request = ChatRequest::new(&render.rendered).with_names(&reference_names);
 
             //  feat/llm-tools Phase 8 fix: the dump must capture what the
             // model is actually asked each tool-loop iteration — the base
-            // prompt alone never shows the tools section or tool results, so
-            // `--dump-chat` could not observe the tool pipeline at all. The
-            // pre-loop write is gone; the loop below dumps every iteration.
+            // prompt alone never shows the tool results, so `--dump-chat`
+            // could not observe the tool pipeline at all. The pre-loop write
+            // is gone; the loop below dumps every iteration.
             let dump_chat_path = args.dump_chat.clone();
 
             //  feat/llm-tools Phase 4: the tool loop. The chat LLM may spend
@@ -4360,80 +4451,6 @@ where
             // Tool injection — always enabled (single-character is a special case of multi-character).
             // Early design restricted tool injection to characters.len() > 1,
             // now single-character goes through run_chat_multi_char(vec![one]), behavior should be unified.
-            //  How many user turns this session has already had. This is the
-            // same unit the divergence counter and the self-write backstop both
-            // use — one user turn, however many characters answered it — so the
-            // role-anchor gate and those two agree on what "turn 50" is without
-            // any of them being rescaled to character replies.
-            //  Counted from the transcript rather than kept in a counter of
-            // our own, so it survives a restart and cannot drift from the
-            // record. `u32::MAX` as the limit rather than a real number: this
-            // reads the whole session, and a session that overflowed a u32
-            // would have to be one where the gate was already satisfied long
-            // ago. Only user turns count — a turn where three characters all
-            // answered is still one turn, which is the same unit the divergence
-            // counter and the self-write backstop use.
-            //  Read at most `unlock_at + 1` turns, not the whole session. The
-            // count only has to distinguish "before the gate" from "at or after
-            // it", so anything past that is a number nobody looks at — and
-            // reading a 700-turn transcript on every tool-loop iteration is a
-            // cost that grows with the story for no gain. `+ 1` is what makes
-            // the comparison exact: a session with `unlock_at` user turns
-            // already has the tool, and that case is distinguished from one
-            // turn short of it.
-            let user_turns_so_far = {
-                // Zero means the gate is off and the count is unused.
-                let cap = settings.role_anchor_unlock_turn.saturating_add(1);
-                let mut seen = 0_u32;
-                if cap > 0 {
-                    if let Ok(turns) = repo.recent_turns(
-                        &resolved.session,
-                        // A user turn plus its replies, generously.
-                        cap as usize * 8 + 64,
-                    ) {
-                        for turn in &turns {
-                            if turn.kind == dio_core::memory::SourceType::UserMessage {
-                                seen += 1;
-                                if seen >= cap {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                seen
-            };
-
-            let tools_section = Some(crate::tool_call::render_tools_section(
-                &crate::chat_tools::chat_tool_specs(
-                    //  The turn this reply belongs to. `user_turns_so_far`
-                    // counts what is already on disk, and this reply's user turn
-                    // is persisted before the model is called, so it is already
-                    // included — adding one would skip the tool's first turn.
-                    user_turns_so_far,
-                    settings.role_anchor_unlock_turn,
-                ),
-            ));
-
-            //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
-            //
-            //  ❸ 「指代他人」并进工具清单（Goose 的做法：讲工具用法的文字
-            //  跟工具在一起）。它讲的写法来自 `perceive_nearby` 的返回 ——
-            //  角色模型能拿到的合法 id 只有那些，这一节必须与那份清单同处
-            //  一段。原来的独立段 `system.reference_others` 取消：它不在
-            //  Composer 的槽位表里，吊在清单后面既不伦不类，又把
-            //  `user.current_user_input` 挤到了两段系统文字中间。
-            //
-            //  自己的 id 与名字运行时才知道 —— 名字取名册给这个角色用的
-            //  那个（与历史台词前缀同源），不硬编码。
-            let reference_section = dio_llm::prompt::reference_others_section(
-                &target_character,
-                reference_names.label_for(&target_character),
-            );
-            //  ❷ 末尾那句说清卡不在提示里（原先后半句是「已注入」的假话，
-            //  按轮次分两句还会在同一轮里自相矛盾）。
-            let tools_section = tools_section
-                .map(|s| format!("{s}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n"));
 
             //  Self-owned state actions. The chat LLM may change its own
             // health; `set_own_state` returns a validated internal marker
@@ -4506,31 +4523,18 @@ where
                 // can show what tools were called.
 
                 loop {
-                    let rendered = if tools_section.is_some() {
-                        let mut segments = render.rendered.segments.clone();
-                        segments.append(&mut tool_segments);
-                        //  工具清单是提示的**最后一段**说明：它现在自带
-                        //  「### 指代他人」小节（见上面 reference_section 的
-                        //  拼装），不再需要一个独立的
-                        //  `system.reference_others` 段。`current_user_input`
-                        //  因此回到了紧挨末尾的位置 —— 它是 Tail 优先级的
-                        //  最后一句用户话，工具清单压轴。
-                        if let Some(section) = &tools_section {
-                            segments.push(dio_core::render::RenderedSegment {
-                                label: "tools.available".into(),
-                                text: section.clone(),
-                                speaker: None,
-                            });
-                        }
-                        dio_core::render::RenderedInput { segments }
-                    } else {
-                        render.rendered.clone()
-                    };
-                    //  The second chance's instruction. Outside the tools
-                    // branch on purpose: a cast with no tools cannot spend a
-                    // budget on them, so this only ever fires where tools exist,
-                    // but putting it inside meant the shape of the fix depended
-                    // on a branch it does not belong to.
+                    //  每轮的工具结果接在渲染好的提示之后。工具清单不再在这里
+                    //  手工拼：它是 Composer 表上的一行，已经随基础提示渲染好了
+                    //  （slot 180，排在 `user.current_user_input` 之后），所以
+                    //  它的位置与压缩语义由那张表声明，而不是由这段拼接的顺序
+                    //  决定。
+                    let mut segments = render.rendered.segments.clone();
+                    segments.append(&mut tool_segments);
+                    let rendered = dio_core::render::RenderedInput { segments };
+                    //  The second chance's instruction, appended after this
+                    // iteration's tool results: a cast that never got a line in
+                    // its budget is being asked to speak now, and the ask is the
+                    // last thing it reads.
                     let rendered = if forced_speech {
                         let mut segments = rendered.segments.clone();
                         segments.push(dio_core::render::RenderedSegment {
@@ -8306,7 +8310,7 @@ mod tests {
             segments: vec![
                 dio_core::render::RenderedSegment {
                     label: "system.handshake_protocol".into(),
-                    text: "这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。你的名字、id、种族、设定、原则与锚点都在这段提示里，不必为此调用 get_own_card；提示里同时给出你此刻的状态和你的记忆。"
+                    text: "这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。你的角色卡不在这段提示里，读卡的办法在下面那份工具清单里；提示里同时给出你此刻的状态和你的记忆。"
                         .to_owned(),
                     speaker: None,
                 },
