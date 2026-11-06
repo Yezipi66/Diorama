@@ -125,7 +125,7 @@ use std::sync::Arc;
 use dio_core::axes::Annotated;
 use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
-use dio_core::scope::{CharacterState, ConversationScope, ConversationTurn, TurnSpeaker};
+use dio_core::scope::{CharacterState, ConversationScope, TurnSpeaker};
 use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
 use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore, TurnId};
 use dio_core::window::{older_turns_for_summary, ConversationWindow, WindowedHistory};
@@ -152,7 +152,7 @@ use crate::extract::Extracted;
 use crate::multi_char::MultiCharDirector;
 use crate::{cards, memory, store, AppError, Settings};
 use crate::slash::{self, CmdError};
-use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
+use dio_core::session::position::{is_audible, CharacterPosition, HealthStatus};
 
 /// How many past turns reach the prompt when `--window` is not given.
 ///
@@ -174,9 +174,9 @@ pub const SESSION_PREFIX: &str = "story_";
 /// verdict means re-deriving the window from the records the window was built
 /// from — and a bound chosen here would otherwise be a second, independent
 /// truncation policy. `kept_records` is what turns the mirror into an
-/// assertion: if the window ever keeps a different number of turns than this
-/// bound accounts for, that function returns an empty pairing and the filter
-/// runs without recording rather than attributing verdicts to the wrong rows.
+/// assertion: the caller compares the two lengths, and a window that keeps a
+/// different number of turns than this bound accounts for records no verdicts —
+/// it does not widen what the character may see.
 const VISIBILITY_WINDOW_SLACK: usize = 8;
 
 /// The subset of `fetched` the window keeps, oldest first — the same turns
@@ -184,15 +184,14 @@ const VISIBILITY_WINDOW_SLACK: usize = 8;
 ///
 /// The pairing this enables is the whole reason the function exists:
 /// `ConversationTurn` deliberately carries no id, so a verdict recorded
-/// against a turn has to be matched to a record by something. `zip`ing by
-/// index would be one way and it is wrong — `apply` drops superseded rows, so
-/// every turn after the first `/retry` would be attributed to its neighbour's
-/// id. The *ids* themselves never enter: only the count is used to slice, and
-/// the slices are index-aligned because both come from the same filtered
-/// sequence.
+/// against a turn has to be matched to a record by something. The match is the
+/// slice — this applies the same superseded filter and the same bound as
+/// `apply`, so the two sequences are index-aligned by construction and only
+/// their **counts** have to agree. The ids themselves never enter the pairing.
 ///
-/// Returns an empty vector when the slice does not line up, which the caller
-/// treats as "record nothing" rather than as a silent misalignment.
+/// A caller whose two counts disagree records nothing — and must not read that
+/// as "the filter has nothing to do". In the chat loop the pairing gates the
+/// audit row, not what the character is shown.
 fn kept_records<'a>(
     fetched: &'a [dio_core::transcript::TurnRecord],
     window: ConversationWindow,
@@ -2058,7 +2057,7 @@ where
         let seed = characters
             .first()
             .map(|(_, _, pos, _)| pos.clone())
-            .unwrap_or_else(|| CharacterPosition::new("realm", "zone", "scene"));
+            .unwrap_or_else(|| CharacterPosition::new("", "", ""));
         if let Err(e) = repo.save_character_state(
             &resolved.session,
             &args.user,
@@ -3994,49 +3993,85 @@ where
                 history
             };
             let records = &records[visible_count.min(records.len())..];
-            let turns = if records.len() == history.turns.len() {
-                history
-                    .turns
-                    .iter()
-                    .zip(records.iter().copied())
-                    .map(|(turn, record)| match &turn.speaker {
-                        TurnSpeaker::User { .. } => turn.clone(),
+            //  配对只决定**审计写给哪一行**，不决定**给不给看**。
+            //
+            //  长度不一致以前走 `history.turns.clone()`：判不出行 id 就等于
+            //  这一窗口的每一行对每个观察者都可看可给 —— 那是"不知道就当作
+            //  在场"的同一个形状，而且比它更大。现在两条各管各的：视角过滤照
+            //  做，审计在配不上的那一轮不写（写错 id 比不写更糟）。
+            let paired = records.len() == history.turns.len();
+            let turns = history
+                .turns
+                .iter()
+                .enumerate()
+                .filter_map(|(i, turn)| {
+                    let record = paired.then(|| records.get(i)).flatten();
+                    match &turn.speaker {
+                        TurnSpeaker::User { .. } => Some(turn.clone()),
                         TurnSpeaker::Character { id } => {
-                            let sp = kernel.character_positions().get(id).cloned();
-                            let op = kernel.position(&target_character).ok();
-                            match (sp, op) {
-                                (Some(sp), Some(op)) => {
-                                    let verdict = if id == &target_character {
-                                        // The observer is the speaker. The filter
-                                        // never asks about this pair — a
-                                        // character's own line is never filtered
-                                        // for itself — so the verdict is decided
-                                        // here, where the pair is in hand.
-                                        "own"
-                                    } else if sp.shares_scene(&op) {
-                                        "full"
-                                    } else {
-                                        "filtered"
-                                    };
+                            if id == &target_character {
+                                // 自己的话不依赖位置：角色知道自己说过什么，
+                                // 即使我们说不出它站在哪。这条判定在手里，所以
+                                // 在这里记 —— 过滤器从来不问这一对。
+                                if let Some(record) = record {
+                                    visibility_verdicts.push((
+                                        record.id.as_str().to_string(),
+                                        target_character.as_str().to_string(),
+                                        "own",
+                                    ));
+                                }
+                                return Some(turn.clone());
+                            }
+                            //  两个位子都得**是位子**。没绑定（取不到）和绑定了
+                            //  但三级皆空（加载器以前给补出一个地名）是同一种不
+                            //  知道，所以都在这里一起被 `is_placed` 挡掉。
+                            let sp = kernel
+                                .character_positions()
+                                .get(id)
+                                .cloned()
+                                .filter(|pos| pos.is_placed());
+                            let op = kernel
+                                .position(&target_character)
+                                .ok()
+                                .filter(|pos| pos.is_placed());
+                            if !is_audible(sp.as_ref(), op.as_ref()) {
+                                //  不进提示。两种"不进"是两个事实，审计里必须
+                                //  分开写：
+                                //  - `unknown`：说不出说话人或观察者站在哪。
+                                //  - `dropped`：两边都说得出，且在三个层级上有
+                                //    一级不同 —— 整段不给。
+                                //  这一步之前记的是 `filtered`，那句话声称做过
+                                //  一次裁剪。裁剪没有发生：步骤 2 起，跨场景的
+                                //  话连一个字都不进提示。
+                                let verdict = if sp.is_none() || op.is_none() {
+                                    "unknown"
+                                } else {
+                                    "dropped"
+                                };
+                                if let Some(record) = record {
                                     visibility_verdicts.push((
                                         record.id.as_str().to_string(),
                                         target_character.as_str().to_string(),
                                         verdict,
                                     ));
-                                    let filtered = filter_witness_view(&turn.text, &sp, &op);
-                                    ConversationTurn {
-                                        speaker: turn.speaker.clone(),
-                                        text: filtered,
-                                    }
                                 }
-                                _ => turn.clone(),
+                                return None;
                             }
+                            if let Some(record) = record {
+                                visibility_verdicts.push((
+                                    record.id.as_str().to_string(),
+                                    target_character.as_str().to_string(),
+                                    "full",
+                                ));
+                            }
+                            //  同场景 = 三级全等，`filter_witness_view` 对这一
+                            //  对是恒等函数，所以不必再剪一遍：剪了反而在审计里
+                            //  留下一个"处理过"的痕迹，而什么都没处理。
+                            Some(turn.clone())
                         }
-                    })
-                    .collect()
-            } else {
-                history.turns.clone()
-            };
+                    }
+                })
+                .collect();
             let history = WindowedHistory { turns, ..history };
 
             if !visibility_verdicts.is_empty() {

@@ -271,19 +271,31 @@ fn visible_turns_user_input_is_always_visible() {
 }
 
 #[test]
-fn visible_turns_fails_open_when_positions_are_unknown() {
-    // No positions recorded at all (single-character sessions never write
-    // character_states): behaviour must match the old all-visible contract.
+fn visible_turns_keeps_its_own_words_when_nobody_can_be_placed() {
+    //  没有位置 = 说不出谁在场。记忆那一头从 步骤 3 起跟提示词那一头用同一条
+    //  判据（`is_audible`），所以"取不到位置"不再是"当作在场"（fail-open）。
+    //
+    //  两条豁免在这里就是全部：**用户的话**和**它自己说过的话**。单角色会话
+    //  ——从没被地图放过的那个常见情形——因此不受影响：它的世界里只有这两类
+    //  轮次，全部照旧可提取。被拿掉的只有一件事：把另一个角色的话记成自己听
+    //  见过的。
     let mut store = InMemoryTranscript::new();
     user_says(&mut store, "别告诉苏晚");
     su_wan_says(&mut store, "我什么都没听见。");
+    lin_yue_says(&mut store, "（在不知道哪个房间）计划继续。");
     let turns = all_turns(&store);
 
     let empty = std::collections::HashMap::new();
-    assert_eq!(visible_turns(&su_wan(), &turns, &empty).len(), turns.len());
-    assert_eq!(visible_turns(&lin_yue(), &turns, &empty).len(), turns.len());
+    let su_visible = visible_turns(&su_wan(), &turns, &empty);
+    assert_eq!(su_visible.len(), 2, "user + own turn, and nothing else");
+    assert!(su_visible.iter().all(|t| t.speaker != lin_yue()));
+    assert_eq!(
+        visible_turns(&lin_yue(), &turns, &empty).len(),
+        2,
+        "the same rule on the other side"
+    );
 
-    // Observer known, speaker unknown → still fail-open for the speaker.
+    //  观察者站得出位置、说话人站不出：那位说话人不算被这个人看见过。
     let mut partial = std::collections::HashMap::new();
     partial.insert(
         su_wan(),
@@ -291,7 +303,33 @@ fn visible_turns_fails_open_when_positions_are_unknown() {
     );
     assert_eq!(
         visible_turns(&su_wan(), &turns, &partial).len(),
+        2,
+        "an unplaced speaker is absence, not presence"
+    );
+}
+
+#[test]
+fn a_single_character_session_extracts_everything_it_heard() {
+    //  这一步收紧之后，最容易受伤的是单角色会话：它没有名册、没有地图，两个
+    //  角色里只有一个。它说过的话和用户说过的话必须**全部**仍然可提取，否则
+    //  「停止谎报未知位置」就变成了「让角色忘掉自己的对话」。
+    let mut store = InMemoryTranscript::new();
+    user_says(&mut store, "今天风很大。");
+    su_wan_says(&mut store, "是，檐下的铃一直响。");
+    user_says(&mut store, "你在做什么？");
+    su_wan_says(&mut store, "在补一张网。");
+    let turns = all_turns(&store);
+
+    //  没有位置行，和有一条三级皆空的位置行 —— 两种"不知道"，同一答案。
+    let empty = std::collections::HashMap::new();
+    assert_eq!(visible_turns(&su_wan(), &turns, &empty).len(), turns.len());
+    let unplaced = std::collections::HashMap::from([(
+        su_wan(),
+        dio_core::session::position::CharacterPosition::new("", "", ""),
+    )]);
+    assert_eq!(
+        visible_turns(&su_wan(), &turns, &unplaced).len(),
         turns.len(),
-        "speaker without a position is treated as present, not absent"
+        "a row that stores no place is still no place, and still its own words"
     );
 }

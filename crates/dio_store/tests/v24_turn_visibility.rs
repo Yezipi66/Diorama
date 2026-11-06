@@ -64,8 +64,14 @@ fn table_names(path: &Path) -> Vec<String> {
     rows.map(|r| r.expect("row")).collect()
 }
 
-/// The three verdicts this schema names, as a writer can actually emit them.
-const VERDICTS: [&str; 3] = ["full", "filtered", "own"];
+/// The verdicts this schema names, as a writer can actually emit them.
+///
+/// `dropped` and `unknown` are the two ways a line stays out of one character's
+/// prompt: the two positions are known and apart, or one of them is not known
+/// at all. There is no `filtered` any more — the cross-scene line is not
+/// trimmed on the way in, it is not given, and a verdict that said otherwise
+/// described work that no longer happened.
+const VERDICTS: [&str; 4] = ["full", "dropped", "unknown", "own"];
 
 // ---------------------------------------------------------------------------
 // Migration
@@ -195,7 +201,7 @@ fn a_recorded_verdict_comes_back_as_written() {
     let repo = open(&dir.path().join("vis.db"));
     let session = s1();
 
-    repo.record_visibility(&session, "turn_00000001", &char_a(), "filtered")
+    repo.record_visibility(&session, "turn_00000001", &char_a(), "dropped")
         .expect("recorded");
     repo.record_visibility(&session, "turn_00000001", &char_b(), "full")
         .expect("recorded");
@@ -211,7 +217,7 @@ fn a_recorded_verdict_comes_back_as_written() {
             (
                 "turn_00000001".to_string(),
                 char_a().as_str().to_string(),
-                "filtered".to_string()
+                "dropped".to_string()
             ),
             (
                 "turn_00000001".to_string(),
@@ -228,7 +234,12 @@ fn every_verdict_the_schema_names_round_trips() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = open(&dir.path().join("vis.db"));
     let session = s1();
-    let observers = [char_a(), char_b(), CharacterId::new("char_00000003")];
+    let observers = [
+        char_a(),
+        char_b(),
+        CharacterId::new("char_00000003"),
+        CharacterId::new("char_00000004"),
+    ];
 
     for (observer, verdict) in observers.iter().zip(VERDICTS) {
         repo.record_visibility(&session, "turn_00000002", observer, verdict)
@@ -242,7 +253,7 @@ fn every_verdict_the_schema_names_round_trips() {
     assert_eq!(
         verdicts,
         VERDICTS.to_vec(),
-        "all three verdicts survive the round trip"
+        "every verdict the schema names survives the round trip"
     );
 }
 
@@ -254,7 +265,7 @@ fn a_batch_read_returns_the_turns_that_exist_and_stays_silent_about_the_rest() {
 
     repo.record_visibility(&session, "turn_00000001", &char_a(), "full")
         .expect("recorded");
-    repo.record_visibility(&session, "turn_00000003", &char_b(), "filtered")
+    repo.record_visibility(&session, "turn_00000003", &char_b(), "dropped")
         .expect("recorded");
 
     let map = repo
@@ -304,7 +315,7 @@ fn writing_the_same_pair_twice_leaves_one_row() {
     let repo = open(&db);
     let session = s1();
 
-    repo.record_visibility(&session, "turn_00000001", &char_a(), "filtered")
+    repo.record_visibility(&session, "turn_00000001", &char_a(), "dropped")
         .expect("recorded");
     repo.record_visibility(&session, "turn_00000001", &char_a(), "full")
         .expect("recorded again");
@@ -351,7 +362,7 @@ fn a_second_write_to_a_different_observer_is_a_second_row() {
 
     repo.record_visibility(&session, "turn_00000001", &char_a(), "full")
         .expect("recorded");
-    repo.record_visibility(&session, "turn_00000001", &char_b(), "filtered")
+    repo.record_visibility(&session, "turn_00000001", &char_b(), "dropped")
         .expect("recorded");
 
     let n: i64 = raw(&db)
@@ -373,7 +384,7 @@ fn writing_the_same_turn_to_two_sessions_keeps_them_apart() {
 
     repo.record_visibility(&s1(), "turn_00000001", &char_a(), "full")
         .expect("recorded");
-    repo.record_visibility(&s2(), "turn_00000001", &char_a(), "filtered")
+    repo.record_visibility(&s2(), "turn_00000001", &char_a(), "dropped")
         .expect("recorded");
 
     assert_eq!(
@@ -392,7 +403,7 @@ fn writing_the_same_turn_to_two_sessions_keeps_them_apart() {
         vec![(
             "turn_00000001".to_string(),
             char_a().as_str().to_string(),
-            "filtered".to_string()
+            "dropped".to_string()
         )],
         "and s2 sees its own, not s1's"
     );
@@ -406,7 +417,7 @@ fn the_visibility_matrix_survives_a_reopen() {
 
     {
         let repo = open(&db);
-        repo.record_visibility(&session, "turn_00000001", &char_a(), "filtered")
+        repo.record_visibility(&session, "turn_00000001", &char_a(), "dropped")
             .expect("recorded");
         repo.record_visibility(&session, "turn_00000002", &char_b(), "own")
             .expect("recorded");
@@ -424,7 +435,7 @@ fn the_visibility_matrix_survives_a_reopen() {
         )
         .expect("readable");
     let verdicts: Vec<&str> = map.iter().map(|(_, _, v)| v.as_str()).collect();
-    assert_eq!(verdicts, vec!["filtered", "own"], "the matrix is durable");
+    assert_eq!(verdicts, vec!["dropped", "own"], "the matrix is durable");
 }
 
 // ---------------------------------------------------------------------------
@@ -445,7 +456,7 @@ fn a_batch_write_rows_each_of_its_verdicts() {
         (
             "turn_00000001".to_string(),
             char_a().as_str().to_string(),
-            "filtered",
+            "dropped",
         ),
         (
             "turn_00000001".to_string(),
@@ -474,7 +485,7 @@ fn a_batch_write_rows_each_of_its_verdicts() {
             (
                 "turn_00000001".to_string(),
                 char_a().as_str().to_string(),
-                "filtered".to_string()
+                "dropped".to_string()
             ),
             (
                 "turn_00000001".to_string(),
@@ -520,7 +531,7 @@ fn a_batch_write_upserts_exactly_as_the_single_write_does() {
     let repo = open(&db);
     let session = s1();
 
-    repo.record_visibility(&session, "turn_00000001", &char_a(), "filtered")
+    repo.record_visibility(&session, "turn_00000001", &char_a(), "dropped")
         .expect("single write");
     repo.record_visibility_batch(
         &session,

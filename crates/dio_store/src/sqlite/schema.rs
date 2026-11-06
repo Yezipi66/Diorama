@@ -690,13 +690,25 @@ CREATE TABLE IF NOT EXISTS world_settlements (
 /// those are gone, because a character moves. The verdict is a fact about a
 /// render, and it is either stored at the time or not recoverable.
 ///
-/// # The three verdicts
+/// # The four verdicts
 ///
 /// - `full` — same scene (`shares_scene`), so the body was shown verbatim.
-/// - `filtered` — cross scene, so `*italics*`, `(parens)` and `（fullwidth）`
-///   action/narration spans were stripped.
+/// - `dropped` — both positions are known and at least one of the three tiers
+///   differs, so **nothing** of the line entered that observer's prompt.
+/// - `unknown` — the line could not be judged, because the speaker or the
+///   observer has no place to judge from (not bound, or stored with empty
+///   tiers). Also a whole line kept out, for the same reason as `dropped`: not
+///   knowing where somebody stands is not the same as knowing they can hear.
 /// - `own` — the observer is the speaker, which is the one case the filter
 ///   never sees (a character's own line is never filtered for itself).
+///
+/// There is no `filtered`. Until 步骤 3 the cross-scene row said the body had
+/// been *stripped* (`*italics*` / `(parens)` narration spans removed), but the
+/// prompt-side rule had already become "out of scene means out of the prompt",
+/// so the verdict described work that no longer happened. Rows written before
+/// the rename keep their `filtered` value — the table is not rewritten for a
+/// word, and a reader that needs one honest bucket treats `filtered` as
+/// `dropped`.
 ///
 /// # Upsert, not append
 ///

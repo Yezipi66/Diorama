@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::config::ReplyStrategy;
-use dio_core::session::position::{filter_witness_view, CharacterPosition};
+use dio_core::session::position::{is_audible, CharacterPosition};
 use dio_core::session::CharacterId;
 
 /// Shipped ceiling on how many consecutive responses the characters may hold
@@ -439,9 +439,9 @@ impl MultiCharDirector {
     /// # Why this records nothing
     ///
     /// The v24 visibility matrix wants a verdict recorded wherever this filter
-    /// runs, and this is one of the `filter_witness_view` call sites. Three
-    /// things about it make recording the wrong move here rather than a
-    /// missing one:
+    /// runs, and this is one of the three places that decide whether a line
+    /// reaches another character. Three things about it make recording the wrong
+    /// move here rather than a missing one:
     ///
     /// 1. **It has no production caller.** `MultiCharDirector`'s positions are
     ///    a *scheduling* view — the director decides who speaks next — and
@@ -461,16 +461,32 @@ impl MultiCharDirector {
     /// `dio_core::composer` holds the third `filter_witness_view` call site
     /// (prompt assembly) and records nothing for the same reason plus one: it
     /// is inside `dio_core`, which has no dependency on `dio_store`.
+    ///
+    /// # `None` 是"听不到"，不是"没有答案"
+    ///
+    /// 判据只有一个：[`dio_core::session::position::is_audible`]。定位不到（这张
+    /// 调度视图里没有这个人）和**定位到了但三级皆空**是同一种不知道，所以都算
+    /// 不在场；跨场景也照样不在场 —— 那句话不是这个观察者的，没有文本可给。
+    ///
+    /// 以前这里跨场景走 [`filter_witness_view`]：剪掉动作与旁白，把台词给出去，
+    /// 而提示词那一头（`chat.rs` 的历史重建、`dio_core::composer`）整段都不给。
+    /// 同一个人在三条通道上听见不同的东西，就是同一句话有三种事实。现在三个
+    /// 调用点共用 `is_audible`，剪枝只留给"同场景"这一种它本来就不需要的情形。
     pub fn filter_transcript(
         &self,
         text: &str,
         speaker: &CharacterId,
         observer: &CharacterId,
-    ) -> String {
-        match (self.positions.get(speaker), self.positions.get(observer)) {
-            (Some(s), Some(o)) => filter_witness_view(text, s, o),
-            _ => text.to_string(),
-        }
+    ) -> Option<String> {
+        let speaker_pos = self
+            .positions
+            .get(speaker)
+            .filter(|pos| pos.is_placed());
+        let observer_pos = self
+            .positions
+            .get(observer)
+            .filter(|pos| pos.is_placed());
+        is_audible(speaker_pos, observer_pos).then(|| text.to_string())
     }
 }
 
@@ -523,8 +539,12 @@ mod tests {
         assert_eq!(responder.unwrap().as_str(), "char_00000002");
     }
 
+    /// 跨场景 = 听不到，不是"听到剪过的版本"。
+    ///
+    /// 这一支以前返回 `"你好"`（剪掉动作与旁白），而提示词那一头整段不给 ——
+    /// 同一个人在这条通道上听见了另一条通道上没有的东西。
     #[test]
-    fn witness_filter_strips_content_for_distant_observers() {
+    fn a_cross_scene_line_is_not_audible_rather_than_stripped() {
         let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
         d.set_position(
             cid("char_00000001"),
@@ -536,8 +556,47 @@ mod tests {
         );
 
         let text = "你好*看看四周*(挥了挥手)";
-        let filtered = d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
-        assert_eq!(filtered, "你好");
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+            None,
+            "三级场景不一致就是听不到，没有剪过的文本可给"
+        );
+    }
+
+    /// 定位不到的那一方 = 不在场，所以**没有文本可给**。
+    ///
+    /// 这一支以前原样返回文本，是这道泄漏里最短的一条：一个说不出自己站在哪
+    /// 的说话人，成了每个人都能听见的人。
+    #[test]
+    fn an_unplaceable_speaker_or_observer_is_not_audible_at_all() {
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        d.set_position(
+            cid("char_00000001"),
+            CharacterPosition::new("realm", "zone", "scene"),
+        );
+
+        let text = "你好*看看四周*";
+        // 观察者没位置。
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+            None
+        );
+        // 说话人没位置 —— 反过来的同一条判断。
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000002"), &cid("char_00000001")),
+            None
+        );
+
+        // 有位置、但三级皆空（加载器现在就是这么如实交出来的）= 同一种不知道。
+        d.set_position(
+            cid("char_00000002"),
+            CharacterPosition::new("", "", ""),
+        );
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+            None,
+            "空三级不是「站在某个场景里」，别和真场景比出个相同来"
+        );
     }
 
     #[test]
@@ -554,7 +613,7 @@ mod tests {
 
         let text = "你好*看看四周*(挥了挥手)";
         let filtered = d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
-        assert_eq!(filtered, "你好*看看四周*(挥了挥手)");
+        assert_eq!(filtered.unwrap(), "你好*看看四周*(挥了挥手)");
     }
 
     #[test]

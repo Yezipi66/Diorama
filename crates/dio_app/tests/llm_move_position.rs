@@ -658,6 +658,86 @@ fn editing_a_move_rewrites_the_path_and_keeps_the_author() {
 
 // ─── 视角的起点：进场之前的事，它不知道 ─────────────────────────────────────
 
+/// One run for the two arrival tests: `f.me` **plus** whoever has to be really
+/// in the scene, and exactly one reply per user turn.
+///
+/// # 为什么这两条测试要自己点名在场的人
+///
+/// 步骤 2 之前，把吟游诗人留在名单外也能过 —— 那不是因为它在场，而是因为
+/// **未绑定的说话人就是那道泄漏**：说不出它站在哪，就当它谁都听得见，于是那句
+/// 话原样进了鬼差的提示。现在取不到位置 = 不在场，整段不给。所以「它进场之后的
+/// 那句要看得见」这一半只能靠真的把说话人绑进这一场来成立；不然这两条测试测的
+/// 是在场判断，而不是视角起点的截断。
+///
+/// `decay_factor: 0.0` —— 每个用户轮恰好一句回答 —— 把节奏钉死：多绑一个人要是
+/// 让它也开口，它那一份窗口是**没有进场记录**的整段，「不该看见」的那半句断言
+/// 就变成了在替另一个角色说话。
+fn say_with_cast(
+    f: &Fixture,
+    script: &[&str],
+    position: &str,
+    extra: &[&str],
+) -> (usize, String, ScriptedChat) {
+    let mut out: Vec<u8> = Vec::new();
+    let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
+
+    let place = |raw: &str| {
+        let mut p = raw.splitn(3, ':');
+        CharacterPosition::new(p.next().unwrap(), p.next().unwrap(), p.next().unwrap())
+    };
+
+    let mut characters = Vec::new();
+    for raw in std::iter::once(f.me.as_str()).chain(extra.iter().copied()) {
+        let id = CharacterId::try_new(raw).expect("cast id");
+        let card = library.get(&id).expect("card").card.clone();
+        characters.push((id, card, place(position), dio_core::session::position::HealthStatus::Normal));
+    }
+
+    let settings = dio_app::Settings {
+        decay_factor: 0.0,
+        ..dio_app::Settings::default()
+    };
+    let roster_spec = std::iter::once(f.me.as_str())
+        .chain(extra.iter().copied())
+        .map(|id| format!("{id}@{position}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = vec![
+        "--cards".to_owned(),
+        f.cards.display().to_string(),
+        "--character".to_owned(),
+        f.me.clone(),
+        "--user".to_owned(),
+        f.user.clone(),
+        "--store".to_owned(),
+        f.db.display().to_string(),
+        "--session".to_owned(),
+        "s1".to_owned(),
+        "--characters".to_owned(),
+        roster_spec,
+    ];
+    let args = dio_app::chat::ChatArgs::parse(&args).expect("arguments parse");
+    let model = ScriptedChat::new(script);
+    let recorded = dio_app::chat::run_chat_multi_char(
+        &args,
+        &settings,
+        &mut dio_app::chat::PipedLines::new(std::io::Cursor::new(script.join("\n"))),
+        &mut out,
+        &model,
+        "stub://offline",
+        Some(dio_llm::StubWriteModel::new()),
+        None,
+        None,
+        characters,
+    )
+    .expect("the conversation runs");
+    (
+        recorded,
+        String::from_utf8(out).expect("output is utf-8"),
+        model,
+    )
+}
+
 /// 一段真实对话：吟游诗人先说了两句，鬼差才走进石阶，之后吟游又说了一句。
 ///
 /// 鬼差开口那一轮，它的提示里**不该**有前两句 —— 它不在场。第三句之后它才
@@ -719,9 +799,11 @@ fn a_character_that_walks_in_does_not_see_what_was_said_before_it_arrived() {
         .expect("it appends");
     }
 
-    //  The ghost speaks. `say_with_model` hands back every prompt it saw.
+    //  The ghost speaks. `say_with_cast` hands back every prompt it saw, and
+    //  binds the minstrel into this scene so that the third line is something
+    //  the ghost is *allowed* to have heard.
     let script: &[&str] = &["（把簿子合上）我听见你说话了。"];
-    let (_n, _out, model) = say_with_model(&f, script, "冥界:渡口:石阶");
+    let (_n, _out, model) = say_with_cast(&f, script, "冥界:渡口:石阶", &[f.other.as_str()]);
 
     let prompts = model.prompts();
     assert!(!prompts.is_empty(), "the model was called");
@@ -768,7 +850,7 @@ fn a_character_that_never_moved_sees_the_whole_window() {
     }
 
     let script: &[&str] = &["（点头）"];
-    let (_n, _out, model) = say_with_model(&f, script, "冥界:渡口:石阶");
+    let (_n, _out, model) = say_with_cast(&f, script, "冥界:渡口:石阶", &[f.other.as_str()]);
 
     let seen = model.prompts().join("\n");
     assert!(

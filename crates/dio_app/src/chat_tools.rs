@@ -1449,8 +1449,11 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
     };
 
     let mut lines = vec![format!("状态：{}", state.health)];
-    if let Some(pos) = &state.position {
-        lines.push(format!("位置：{pos}"));
+    //  位置没有记录就直说没有记录。打印 `位置：//` 是谎报，整行不提是让一个
+    //  **主动来问**的角色自己猜 —— 两边都不选。
+    match state.position.as_ref().filter(|p| p.is_placed()) {
+        Some(pos) => lines.push(format!("位置：{pos}")),
+        None => lines.push("位置：还没有记录你在哪里。".to_string()),
     }
     if let Some(name) = state.name.as_deref().filter(|s| !s.trim().is_empty()) {
         lines.push(format!("你是 {name}"));

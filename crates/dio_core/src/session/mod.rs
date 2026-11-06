@@ -497,9 +497,17 @@ impl SessionKernel {
     /// relationship rows are the owner's own. Nothing here reads the character
     /// card, and nothing here writes to it — the state is the card's projection
     /// onto this moment, not a new card.
+    ///
+    /// `position` is `None` when the binding carries no place. The field's
+    /// `Option` means "not known", so an unplaced binding has to come out as
+    /// `None`; handing it on as `Some` would let every renderer downstream
+    /// choose between printing `//` and re-deriving the rule.
     pub fn character_state(&self, character: &CharacterId) -> SessionResult<CharacterState> {
         let binding = self.binding(character)?;
-        let mut state = CharacterState::new(binding.health, Some(binding.position.clone()));
+        let mut state = CharacterState::new(
+            binding.health,
+            binding.position.is_placed().then(|| binding.position.clone()),
+        );
         state.relationships = binding.relationships.clone();
         state.emotional_state = binding.emotional_state.clone();
         if let Some(evolved) = &binding.evolved {

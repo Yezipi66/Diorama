@@ -69,7 +69,13 @@ export function TurnGroup({
               if (perspectiveCharacterId && visibilityMap && m.turn_id) {
                 const perCharacter = visibilityMap.get(m.turn_id);
                 const verdict = perCharacter?.get(perspectiveCharacterId);
-                if (verdict === "filtered") dimmed = true;
+                //  `dropped` = 三级里有一级不同，整段不进这个角色的提示。
+                //  `unknown` = 说不出说话人或观察者站在哪 —— 同样整段不进，
+                //  只是理由是"不知道"而不是"不在一起"。
+                //  `filtered` 是改名之前写下的同一件事（那时它声称做过裁剪）。
+                if (verdict === "dropped" || verdict === "unknown" || verdict === "filtered") {
+                  dimmed = true;
+                }
               }
 
               return (

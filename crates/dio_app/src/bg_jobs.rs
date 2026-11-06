@@ -1139,8 +1139,9 @@ pub(crate) fn handle_write<X: WriteModel>(
     // on the queue path.
     // feat/llm-tools Phase 1: build the current position map from
     // character_states so extraction filters by character perspective.
-    // Missing rows (single-character sessions never write them) simply
-    // stay absent → visible_turns fails open → old behaviour preserved.
+    // A character with no row, or a row whose tiers are empty, is unplaced:
+    // `visible_turns` then keeps only the user's lines and its own, which is
+    // what a single-character session holds anyway.
     let mut positions: std::collections::HashMap<
         CharacterId,
         dio_core::session::position::CharacterPosition,

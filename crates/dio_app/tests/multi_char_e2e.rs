@@ -550,15 +550,20 @@ fn multi_char_director_witness_filtering() {
     director.set_position(cid("char_00000001"), position("Earth", "Paris", "Cafe"));
     director.set_position(cid("char_00000002"), position("Earth", "Paris", "Station"));
 
+    // 跨场景 = 听不到。以前这里返回剪过的 `"Hello 你好"`，而提示词那一头整段
+    // 不给，同一条话在两条通道上是两种事实。剪枝不再是跨场景的处理方式。
     let text = "Hello *looks around* (waves) 你好（挥手）";
-    let filtered = director.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
-    let trimmed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(trimmed, "Hello 你好");
-    assert!(!filtered.contains("looks around"));
-    assert!(!filtered.contains("waves"));
+    assert_eq!(
+        director.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+        None,
+        "Cafe 和 Station 三级不一致，观察者手里就没有这句话"
+    );
 
+    // 同场景 = 原样，一个字都不剪。
     director.set_position(cid("char_00000002"), position("Earth", "Paris", "Cafe"));
-    let unfiltered = director.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
+    let unfiltered = director
+        .filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"))
+        .expect("both are placed in the same scene");
     assert_eq!(unfiltered, text);
 }
 

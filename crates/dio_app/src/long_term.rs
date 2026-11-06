@@ -843,7 +843,12 @@ fn read_state(
     character: &CharacterId,
 ) -> CharacterState {
     match repo.load_character_state(session, character) {
-        Ok(Some((health, position))) => CharacterState::new(health, Some(position)),
+        //  空三级不是位子：这一行的位置列没写过， evaluator 读到的就应当是
+        //  "不知道"，而不是加载器补出来的一个地名。
+        Ok(Some((health, position))) => {
+            let position = position.is_placed().then_some(position);
+            CharacterState::new(health, position)
+        }
         // No row is the normal case for a character nobody has touched, not an
         // error: the state is Normal and unknown, and a field with no value is
         // something the evaluator reads rather than something we invent.

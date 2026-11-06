@@ -1,5 +1,5 @@
-//! The visibility matrix is actually written when a character is shown a
-//! filtered history.
+//! The visibility matrix is actually written when a character is handed a
+//! history with someone else's line missing from it.
 //!
 //! # What this file is here to catch
 //!
@@ -17,22 +17,22 @@
 //!
 //! # Why the scene split is 大厅 / 后院
 //!
-//! `filter_witness_view` keys on `shares_scene`, so both verdicts the filter
-//! can reach have to be in play for a test to say anything. A shared scene
-//! would produce only `full` rows and would pass just as happily with the
-//! recording replaced by a constant.
+//! 判据是 [`is_audible`]：三级全等才听得见。所以 `full` 和 `dropped` 两支都得
+//! 在场，测试才说得出事情。同一个场景只会写出一列 `full`，那种数据换成一个
+//! 常量写行也照样过。
+//!
+//! [`is_audible`]: dio_core::session::position::is_audible
 
 use std::path::PathBuf;
 
 use dio_app::chat::{run_chat_multi_char, ChatArgs, PipedLines};
 
-/// Answers with an action line, so the **other** character's reply is the one
-/// the target cannot see in full.
+/// Answers with an action line.
 ///
-/// Plain prose would survive filtering verbatim and make `full` and
-/// `filtered` indistinguishable in the stored verdict: the verdict is about
-/// the scene, but the *observable* difference has to exist too or the test
-/// only checks that a row was written.
+/// 这条理由已经随着 `filtered` 一起作废了：以前跨场景的人拿到的是**剪过动作的
+/// 同一句**，所以 `full` 和 `filtered` 得靠文本本身才分得开。现在跨场景就是没有
+/// 这一句，写什么都一样。留着它是因为真人设就是这么说话，落库的那几行应该长得
+/// 像界面以后要读的东西。
 struct ActionChat;
 
 impl dio_llm::ChatModel for ActionChat {
@@ -225,7 +225,7 @@ fn play(f: &Fixture) {
 }
 
 #[test]
-fn a_filtered_render_leaves_a_verdict_behind() {
+fn a_dropped_line_leaves_a_verdict_behind() {
     // The whole contract in one sentence: the judgement was made at render
     // time, and the store can be asked about it afterwards.
     //
@@ -243,27 +243,37 @@ fn a_filtered_render_leaves_a_verdict_behind() {
          `visibility_map` is empty, so the UI has nothing to highlight with"
     );
 
-    // Exactly the three verdicts the schema names, and nothing invented.
+    // Exactly the four verdicts the schema names, and nothing invented.
     for (turn, observer, verdict) in &matrix {
         assert!(
-            matches!(verdict.as_str(), "full" | "filtered" | "own"),
+            matches!(
+                verdict.as_str(),
+                "full" | "dropped" | "unknown" | "own"
+            ),
             "turn {turn} judged {observer} as {verdict:?}, which the schema \
              does not name"
         );
     }
 
-    // The cross-scene observer saw a stripped line. That is the verdict the
-    // filter's *filtered* arm exists for, and the one a shared scene cannot
-    // produce — so its presence is what distinguishes a real record from a
-    // row written unconditionally.
+    // 跨场景那一支现在叫 `dropped`：观察者手里没有那句话，不是有一句剪过的。
+    // 这个名字是步骤 3 的核心 —— 以前它写 `filtered`，而 schema 里 `filtered`
+    // 的定义是「剥掉动作、对白仍给出」，模型其实一个字都没收到，审计和实收
+    // 反着写。
     //
-    // `filtered` alone, not "filtered or full": the cast is split across two
-    // scenes, so every cross-observer row must reach the filtered arm. A
-    // record that only ever says `full` is the same constant the intro of this
-    // file says the contract exists to catch.
+    // 只认 `dropped`，不认「`dropped` 或 `full`」：名册被拆在两个场景里，每一
+    // 条跨观察者的行都该走到这一支。一列只会说 `full` 的记录，就是本文件开头
+    // 说的那个「换成常量也照样过」的东西。
     assert!(
-        matrix.iter().any(|(_, _, v)| v == "filtered"),
-        "no cross-scene observer was judged `filtered`: {matrix:?}"
+        matrix.iter().any(|(_, _, v)| v == "dropped"),
+        "no cross-scene observer was judged `dropped`: {matrix:?}"
+    );
+
+    // `unknown` 是「我们说不出这个人站在哪」，不是「跨场景」。这个名册两个人
+    // 都落了地（长安/酒馆/大厅、长安/酒馆/后院），所以一行都不该是 unknown。
+    assert!(
+        !matrix.iter().any(|(_, _, v)| v == "unknown"),
+        "两个都落了地的观察者里冒出了 `unknown` —— 那个名字只留给位置取不到的\
+         人：{matrix:?}"
     );
 }
 
@@ -271,12 +281,12 @@ fn a_filtered_render_leaves_a_verdict_behind() {
 fn a_verdict_is_attributed_to_the_observer_it_is_about() {
     // The direction, not just the presence.
     //
-    // `filtered` and `full` describe what *someone else* said, and `own`
-    // describes what the observer itself said. A recording that paired a turn
-    // with the wrong observer would satisfy every assertion above — the row
-    // exists, the turn exists, a `filtered` exists somewhere — while attributing
-    // B's line to A. This is the check that pins the direction: a `own` row
-    // must be about the observer's own line, and a cross row must not be.
+    // `dropped`、`full` 说的是*别人*的那句话，`own` 说的是观察者自己说的，
+    // `unknown` 说的是「这个人站在哪我们说不清」。
+    //
+    // 只验"有没有"是验不出方向的：把 A 的判定写成关于 B 的一句话，上面每一条
+    // 断言都照样过 —— 行存在、轮次存在、`dropped` 也确实在某处出现过。所以这
+    // 里钉的是归属：`own` 那行必须就是观察者自己说的，跨人的那行必须不是。
     use dio_core::transcript::TranscriptStore;
 
     let f = fixture();

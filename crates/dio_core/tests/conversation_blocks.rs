@@ -109,14 +109,20 @@ fn positions() -> HashMap<CharacterId, CharacterPosition> {
 
 /// Render with the ghost as the observer.
 fn render_for_ghost(turns: Vec<ConversationTurn>, speaker_positions: HashMap<CharacterId, CharacterPosition>) -> dio_core::render::RenderedInput {
+    render_for_ghost_at(turns, speaker_positions, Some(&trade()))
+}
+
+/// The same render, but the observer's own position may be unknown — the shape
+/// a session takes when the character it is assembling a prompt for has no row
+/// that says where it stands.
+fn render_for_ghost_at(
+    turns: Vec<ConversationTurn>,
+    speaker_positions: HashMap<CharacterId, CharacterPosition>,
+    eye: Option<&CharacterPosition>,
+) -> dio_core::render::RenderedInput {
     let input = input_with(turns);
-    let nodes = flatten_with_positions(
-        &input,
-        Some(&trade()),
-        Some(&speaker_positions),
-        Some(&ghost()),
-    )
-    .expect("it flattens");
+    let nodes = flatten_with_positions(&input, eye, Some(&speaker_positions), Some(&ghost()))
+        .expect("it flattens");
     dio_core::render::rendered_from_ordered(&nodes)
 }
 
@@ -257,6 +263,60 @@ fn a_line_from_my_own_scene_does_appear() {
     );
     let joined = texts(&r).join("\n");
     assert!(joined.contains("HERE"), "{joined}");
+}
+
+/// 步骤 2 的泄漏通道：位置表里**没有**这个说话人。
+///
+/// 这不是假想的形状 —— 角色被删掉而它说过的行还在转录里、老数据没写过位置、
+/// 一次会话的名单比转录短，都会走到这里。以前这一支是「原样给出」，于是说不
+/// 出自己在哪的人反而对每个人都听得见，连上面那条「不在场就整段不给」都一起
+/// 绕过了。现在取不到位置 = 不在场。
+#[test]
+fn a_speaker_nobody_can_place_does_not_appear_at_all() {
+    let mut ps = HashMap::new();
+    ps.insert(ghost(), trade()); // 只有我在；琴师的位置没人知道
+
+    let r = render_for_ghost(
+        vec![turn(
+            TurnSpeaker::Character { id: minstrel() },
+            "SECRET（没人知道我在哪，所以谁都听得见我）",
+        )],
+        ps,
+    );
+
+    let joined = texts(&r).join("\n");
+    assert!(
+        !joined.contains("SECRET"),
+        "an unplaceable speaker is not everyone's to hear: {joined}"
+    );
+}
+
+/// 取不到位置的另一半：连**观察者自己**站在哪都说不出时，它自己的话和用户的
+/// 话仍然要在，别人的话一句不给。
+///
+/// 这两支不依赖位置：把它们也一起丢掉，等于让一个角色忘掉自己说过的话、再把
+/// 跟它说话的人当成陌生人 —— 那是用一个泄漏换了另一个谎。而别人的话不能给：
+/// 我们不知道观察者站在哪，就没有任何一间场景是它「在」的，而把整间场景的话
+/// 都算给它，正是这一步要关掉的那道口子。
+#[test]
+fn my_own_words_and_the_users_stay_when_i_cannot_be_placed() {
+    let r = render_for_ghost_at(
+        vec![
+            turn(TurnSpeaker::Character { id: ghost() }, "MINE（我说的话）"),
+            turn(TurnSpeaker::User { id: ghost() }, "USER（用户说的话）"),
+            turn(TurnSpeaker::Character { id: minstrel() }, "OTHER（别人说的话）"),
+        ],
+        positions(),
+        None,
+    );
+
+    let joined = texts(&r).join("\n");
+    assert!(joined.contains("MINE"), "my own lines are mine to keep: {joined}");
+    assert!(joined.contains("USER"), "the user is present: {joined}");
+    assert!(
+        !joined.contains("OTHER"),
+        "an observer nobody can place hears nobody else: {joined}"
+    );
 }
 
 #[test]

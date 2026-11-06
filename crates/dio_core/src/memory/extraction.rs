@@ -65,10 +65,10 @@
 //!
 //! # What this module knowingly does not do
 //!
-//! [`visible_turns`] returns **every** turn. That is not a claim that every
-//! character was present for every turn — it is a claim that nothing on disk
-//! records presence, so there is nothing to filter by. `turns` has eight
-//! columns and none of them is an audience.
+//! [`visible_turns`] filters by the speakers' **current** positions. That is
+//! not a claim that it knows who was present when a turn was said — nothing on
+//! disk records presence at a moment, so there is nothing to filter by. `turns`
+//! has eight columns and none of them is an audience.
 //!
 //! The failure that leaves in place is real and has been observed in a live
 //! session: a player who follows a character offstage and overhears something,
@@ -91,7 +91,7 @@ use super::error::{MemoryError, MemoryResult};
 use super::ids::{MemoryProposalId, RecorderBatchId};
 use super::proposal::NewProposal;
 use super::scope::CharacterMemoryScope;
-use crate::session::position::CharacterPosition;
+use crate::session::position::{is_audible, CharacterPosition};
 use crate::session::CharacterId;
 use crate::transcript::TurnRecord;
 
@@ -215,13 +215,21 @@ pub fn arrears(turns: &[TurnRecord], watermark: Option<TurnSeq>) -> ExtractionAr
 /// Which of `turns` `character` is allowed to have extracted into their memory.
 ///
 /// **Character-perspective filtering (feat/llm-tools Phase 1).** A memory is
-/// what the character experienced, not what happened: turns spoken in another
-/// scene are filtered out, user turns are always visible (the user is the
-/// narrator's voice every character can hear), and turns whose speaker has no
-/// recorded position are visible **fail-open** — an absent position means "we
-/// don't know", not "definitely elsewhere", and single-character sessions
-/// (which never write `character_states`) must keep their old behaviour of
-/// seeing everything.
+/// what the character experienced, not what happened. The rule is the same one
+/// the prompt uses — [`crate::session::position::is_audible`], three tiers
+/// equal — with the same two exemptions, for the same two reasons:
+///
+/// * the user's lines, because the user is the side everybody is talking to;
+/// * the character's **own** lines, because a character knows what it said even
+///   when the session cannot say where it was standing. Filtering those out
+///   would make it forget its own words, which is a worse lie than remembering
+///   something it might not have heard.
+///
+/// Everything else needs both positions, and **an unknown position is absence**:
+/// a speaker nobody can place is not someone this character witnessed. The
+/// caller builds `positions` from `character_states`, and 步骤 3 stopped that
+/// table's empty tier columns from being read back as a placeholder scene, so
+/// "no position" is now visible here instead of being dressed up as agreement.
 ///
 /// **Known approximation**: `TurnRecord` carries no per-turn position
 /// snapshot, so the filter uses the *current* positions of the speakers. A
@@ -241,15 +249,10 @@ pub fn visible_turns<'a>(
     turns
         .iter()
         .filter(|t| {
-            // The user's voice is the scene's narration: always audible.
-            if t.speaker.is_user() {
+            if t.speaker.is_user() || &t.speaker == character {
                 return true;
             }
-            // No position recorded for the speaker → fail-open (see above).
-            let (Some(observer), Some(speaker)) = (observer_pos, positions.get(&t.speaker)) else {
-                return true;
-            };
-            speaker.shares_scene(observer)
+            is_audible(positions.get(&t.speaker), observer_pos)
         })
         .collect()
 }

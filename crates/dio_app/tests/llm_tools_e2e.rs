@@ -893,15 +893,14 @@ fn off_scene_turns_are_not_extracted_into_the_observers_memory() {
     for t in &visible {
         if t.speaker != a_id && t.speaker.as_str().starts_with("char_") {
             // Another character's line reached SuWan's memory window: it must
-            // be because they share a scene.
-            let speaker_pos = positions.get(&t.speaker);
-            let self_pos = positions.get(&a_id);
-            let same_scene = matches!(
-                (speaker_pos, self_pos),
-                (Some(s), Some(o)) if s.shares_scene(o)
+            // be because they are audible to her — the same rule the seam uses,
+            // not a second copy of it written against `shares_scene` here.
+            let audible = dio_core::session::position::is_audible(
+                positions.get(&t.speaker),
+                positions.get(&a_id),
             );
             assert!(
-                same_scene || t.speaker.as_str() == f.me,
+                audible || t.speaker.as_str() == f.me,
                 "LinYue's off-scene line leaked into SuWan's memory: {} said {}",
                 t.speaker,
                 t.body

@@ -32,7 +32,7 @@ use std::fmt;
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::runtime_input::RuntimeInput;
 use crate::scope::{CharacterState, ColdStartMaterial, ConversationTurn, TurnSpeaker};
-use crate::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
+use crate::session::position::{filter_witness_view, is_audible, CharacterPosition, HealthStatus};
 
 /// Stable, collision-free ordering key mapped from the A2 §7 U-shape table.
 ///
@@ -270,7 +270,10 @@ fn lower_cold_start_text(materials: &[ColdStartMaterial]) -> String {
 fn render_character_state(state: &CharacterState) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("Health: {}", state.health));
-    if let Some(pos) = &state.position {
+    //  没有位子的角色**没有**位置行。`Position: //` 不是"不知道"的诚实写法，
+    //  它是一行模型会当成事实读的字；而不写这一行，角色自己会说"我不知道我在
+    //  哪"（#45）。
+    if let Some(pos) = state.position.as_ref().filter(|p| p.is_placed()) {
         lines.push(format!("Position: {pos}"));
     }
     if let Some(species) = state.species.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -289,9 +292,11 @@ fn render_character_state(state: &CharacterState) -> String {
             rel.target_id, rel.summary
         ));
     }
-    if state.position.is_none()
-        && state.relationships.is_empty()
-        && state.emotional_state.is_none()
+    let placed = state
+        .position
+        .as_ref()
+        .is_some_and(|pos| pos.is_placed());
+    if !placed && state.relationships.is_empty() && state.emotional_state.is_none()
         && state.health == HealthStatus::Normal
     {
         return String::new();
@@ -312,14 +317,23 @@ fn push_string(
 
 /// Flatten a `RuntimeInput` into `RenderNode`s in **structural** discovery order.
 ///
-/// Speaker positions map (if provided) enables witness filtering: when the target
-/// character is in a different scene from a speaker, visual content (`*...*`,
-/// `()`, `（）`) is stripped from that speaker's turns.
+/// # Who is believed to have said what
+///
+/// With an `observer`, the conversation window is judged against it: a
+/// character's turn reaches the prompt only when `is_audible` says so — the
+/// three tiers (realm/zone/scene) match, **and** both positions are actually
+/// known. Anything else leaves the window whole, rather than being stripped down
+/// to its dialogue. A turn by the observer itself, or by the user, is not
+/// position-dependent and always stays.
+///
+/// Without an `observer` there is nobody to be in or out of, so nothing is
+/// judged: the window stays the one flat list it was before perspectives existed
+/// and `speaker_positions` is only used for the old action-stripping.
 ///
 /// # Parameters
 /// - `input`: the runtime input scope tree
 /// - `target_position`: position of the character whose prompt is being assembled
-/// - `speaker_positions`: map of character positions (for witness filtering)
+/// - `speaker_positions`: map of character positions (for the presence check)
 pub fn flatten_with_positions(
     input: &RuntimeInput,
     target_position: Option<&CharacterPosition>,
@@ -507,7 +521,6 @@ pub fn flatten_with_positions(
             let eye_position = target_position;
             let mut mine: Vec<(usize, ConversationTurn)> = Vec::new();
             let mut others: Vec<(usize, ConversationTurn)> = Vec::new();
-            let mut dropped = 0usize;
 
             for (i, turn) in rc.node.iter().enumerate() {
                 //  「自己说的」= 说话人就是观察者本人。用户的话**永远**算别人
@@ -523,35 +536,32 @@ pub fn flatten_with_positions(
                     TurnSpeaker::Character { id } => speaker_positions.and_then(|m| m.get(id)),
                     _ => None,
                 };
-                // 跨场景：整段丢掉。用户句不参与这件事 —— 用户就在场，否则
-                // 它不会在跟这个角色说话。
-                if let (Some(pos), Some(op)) = (speaker_pos, eye_position) {
-                    if !pos.shares_scene(op) {
-                        dropped += 1;
-                        continue;
-                    }
+                //  在场判断，一次做完。三支里有两支跟位置无关：
+                //  - 用户句：用户就在场，否则它不会在跟这个角色说话。
+                //  - 自己说的话：角色知道自己说过什么，即使我们说不出它站在
+                //    哪。位置未知就把它自己的台词也丢掉，是让一个角色忘掉自己
+                //    的台词 —— 那是另一种谎。
+                //  其余（别人说的话）交给 `is_audible`：三级对不上、**或者位置
+                //  取不到**，都整段不给。步骤 2 之前"取不到"这一支走的是
+                //  `_ => turn.text.clone()`，于是说不出自己站在哪的说话人反而
+                //  对所有人都听得见 —— 那道泄漏就是这一支。
+                let is_user = matches!(&turn.speaker, TurnSpeaker::User { .. });
+                if !(is_user || own || is_audible(speaker_pos, eye_position)) {
+                    continue;
                 }
-                // 见证者过滤仍要跑：同一个场景里，动作是能看见的；而跨场景
-                // 的已经整段丢掉了，走不到这里。
-                let text = match (speaker_pos, eye_position) {
-                    (Some(sp), Some(op)) => filter_witness_view(&turn.text, sp, op),
-                    _ => turn.text.clone(),
-                };
-                let filtered = ConversationTurn {
+                //  走到这里的人都在同一个场景里（或是用户、或是它自己），而
+                //  `filter_witness_view` 对同场景是恒等 —— 原文照给，不必再剪。
+                //  所以这一份叫 `kept`：它是"决定给"的那一步，不是"剪过"的。
+                let kept = ConversationTurn {
                     speaker: turn.speaker.clone(),
-                    text,
+                    text: turn.text.clone(),
                 };
-                // 「自己说的」= 这个角色自己的 id。observer 是目标角色 ——
-                // 但 `target_position` 只带位置，不带 id，所以这里改用另一种
-                // 判据：只有本角色的台词会被 `inject_role_identity` 之后当作
-                // 「我」。见下方 `own` 的计算。
                 if own {
-                    mine.push((i, filtered));
+                    mine.push((i, kept));
                 } else {
-                    others.push((i, filtered));
+                    others.push((i, kept));
                 }
             }
-            let _ = dropped;
 
             // 块一：你自己说过的。
             if !mine.is_empty() {

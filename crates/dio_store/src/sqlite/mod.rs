@@ -855,6 +855,12 @@ impl SqliteCharacterMemoryRepository {
 
     /// Load a character's state from the database.
     /// Returns (health, position) if a row exists, None otherwise.
+    ///
+    /// Empty tier columns stay empty. They mean the session never recorded
+    /// where this character stands, and [`dio_core::session::position::CharacterPosition::is_placed`]
+    /// is what reads them that way — substituting a placeholder here used to
+    /// hand every unplaced character in every world the same scene, which made
+    /// them mutually audible and let the prompt state a position nobody had.
     pub fn load_character_state(
         &self,
         session: &dio_core::session::SessionId,
@@ -887,9 +893,7 @@ impl SqliteCharacterMemoryRepository {
                     _ => dio_core::session::position::HealthStatus::Normal,
                 };
                 let mut pos = dio_core::session::position::CharacterPosition::new(
-                    if realm.is_empty() { "realm" } else { &realm },
-                    if zone.is_empty() { "zone" } else { &zone },
-                    if scene.is_empty() { "scene" } else { &scene },
+                    realm, zone, scene,
                 );
                 if !detail.is_empty() {
                     pos = pos.with_detail(detail);
@@ -903,9 +907,12 @@ impl SqliteCharacterMemoryRepository {
     /// All persisted character states for one session (feat/llm-tools Phase 1).
     ///
     /// Used by the write lane to build the position map for perspective
-    /// filtering. Characters with no row are simply absent from the result —
-    /// `visible_turns` fails open for them, which keeps single-character
-    /// sessions (which never write a row) on their old all-visible behaviour.
+    /// filtering. Characters with no row are simply absent from the result.
+    /// A row whose tier columns are empty is returned **as it is stored** —
+    /// unplaced, per [`dio_core::session::position::CharacterPosition::is_placed`]
+    /// — because "the session never said where they stand" is a fact the read
+    /// path has to be able to see; the filter that consumes it treats an
+    /// unplaced speaker as absent, exactly as it treats a missing row.
     pub fn all_character_states(
         &self,
         session: &dio_core::session::SessionId,
@@ -953,11 +960,7 @@ impl SqliteCharacterMemoryRepository {
                 "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
                 _ => dio_core::session::position::HealthStatus::Normal,
             };
-            let mut pos = dio_core::session::position::CharacterPosition::new(
-                if realm.is_empty() { "realm" } else { &realm },
-                if zone.is_empty() { "zone" } else { &zone },
-                if scene.is_empty() { "scene" } else { &scene },
-            );
+            let mut pos = dio_core::session::position::CharacterPosition::new(realm, zone, scene);
             if !detail.is_empty() {
                 pos = pos.with_detail(detail);
             }
@@ -1770,10 +1773,9 @@ impl SqliteCharacterMemoryRepository {
     /// judged" and a column that exists for a hypothetical reader is a column
     /// someone will eventually read as authoritative.
     ///
-    /// `full` = same scene, verbatim. `filtered` = cross scene, action and
-    /// narration spans stripped. `own` = the observer is the speaker, which is
-    /// the one case `filter_witness_view` never asks about because a
-    /// character's own line is never filtered for itself.
+    /// The verdict vocabulary is documented with the table (`SCHEMA_V24`):
+    /// `full`, `dropped`, `unknown`, `own`. Nothing here constrains the string
+    /// — the store records the chat loop's judgement, it does not make one.
     ///
     /// # Errors
     ///
@@ -2415,13 +2417,12 @@ pub struct StateHistoryEntry {
 /// One character's stored position, as the four `character_states` columns
 /// hold them.
 ///
-/// Deliberately *not* a [`CharacterPosition`]: that type's constructor
-/// substitutes the placeholder names `"realm"` / `"zone"` / `"scene"` for empty
-/// columns, which is right for a reader that needs a usable position and wrong
-/// for a reader that has to answer "does this character have a location at
-/// all". A hierarchy built over the placeholders would show a real place called
-/// "realm" and count as a location a character is at. Emptiness stays emptiness
-/// here.
+/// Deliberately *not* a [`dio_core::session::position::CharacterPosition`]: that
+/// type's own vocabulary (`is_placed`, and the presence rules built on it) folds
+/// "no location" together with "a location", so a reader that has to answer
+/// "does this character have a location at all" reads the columns instead. A
+/// hierarchy built over a placed-looking value would show a place the world
+/// never named. Emptiness stays emptiness here.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterPlacement {
     pub character: dio_core::session::CharacterId,

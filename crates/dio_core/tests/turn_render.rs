@@ -11,7 +11,9 @@
 
 use dio_core::character_card::{CharacterCard, ExpiryPolicy};
 use dio_core::projection::{DiagnosticSubject, UnresolvedReason};
-use dio_core::turn_render::{render_binding, B5bError, TurnInputs, TurnRender};
+use dio_core::turn_render::{
+    render_binding, render_binding_with_memory_and_role_world, B5bError, TurnInputs, TurnRender,
+};
 use dio_core::{
     CharacterId, LifecycleMode, RuntimeInput, SequentialIds, SessionKernel, SessionPhase,
 };
@@ -382,4 +384,88 @@ fn successful_render_advances_no_turn() {
     assert_eq!(kernel.completed_turns(&ch).unwrap(), 0);
     let _ = prep(&kernel, &ch, &card).expect("render ok");
     assert_eq!(kernel.completed_turns(&ch).unwrap(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// 在场判断走到底：生产渲染路径（chat.rs 用的那一个入口）
+// ---------------------------------------------------------------------------
+
+/// A window carrying exactly the four kinds of line the presence rule tells
+/// apart: mine, the user's, someone I can place in my scene, and someone nobody
+/// can place at all.
+fn window(turns: Vec<dio_core::scope::ConversationTurn>) -> TurnInputs {
+    let mut ti = inputs();
+    ti.conversation = Some(dio_core::scope::ConversationScope {
+        recent_context: Some(dio_core::axes::Annotated::new(
+            turns,
+            dio_core::axes::Priority::Low,
+            dio_core::axes::Compressibility::Compressible,
+        )),
+        conversation_cue: None,
+    });
+    ti
+}
+
+/// #45 步骤 2：位置取不到的说话人，在生产渲染路径上也不许出现。
+///
+/// 这条断言之所以要建在 `render_binding_with_memory_and_role_world` 上，而不是
+/// 只建在 composer 的单元测试上：那是 `chat.rs` 每一轮真正调用的函数，位置从
+/// `SessionKernel` 里读出来，观察者就是渲染目标。**未绑定**不是假想的形状 ——
+/// 角色被删了而它说过的行还在转录里、老数据没写过位置、一次会话的名单比转录
+/// 短，都走到这里。改之前这一支是「原样给出」：说不出自己站在哪的人，反而每个
+/// 人都听得见他。
+#[test]
+fn an_unbound_speaker_does_not_reach_the_prompt() {
+    let me = cid("char_00000001");
+    let present = cid("char_00000006");
+    let unbound = cid("char_00000009");
+    let user = cid("user_00000001");
+
+    let mut ids = SequentialIds::new();
+    let mut kernel = SessionKernel::new("s", &mut ids);
+    bind(&mut kernel, &me, LifecycleMode::AfterTurns(5));
+    bind(&mut kernel, &present, LifecycleMode::AfterTurns(5));
+    kernel.start().expect("start");
+    // `unbound` is deliberately never bound: it has a line in the transcript
+    // and no row anywhere that says where it stands.
+
+    let card = parse_card(CARD_ENABLED);
+    let spoke = |id: CharacterId, text: &str| dio_core::scope::ConversationTurn {
+        speaker: dio_core::scope::TurnSpeaker::Character { id },
+        text: text.to_owned(),
+    };
+    let inputs = window(vec![
+        spoke(me.clone(), "MINE 我说的话"),
+        // 用户行的 `user_` 命名空间就是它自己说的证据（`to_conversation_turn`
+        // 按命名空间分arm），所以它带着一个谁都没绑定的 id 也仍然在场。
+        dio_core::scope::ConversationTurn {
+            speaker: dio_core::scope::TurnSpeaker::User { id: user },
+            text: "USER 用户说的话".to_owned(),
+        },
+        spoke(present, "PRESENT 同场景的人说的话"),
+        spoke(unbound, "UNBOUND 说不出站在哪的人说的话"),
+    ]);
+
+    let out = render_binding_with_memory_and_role_world(
+        &kernel,
+        &me,
+        &card,
+        inputs,
+        Vec::new(),
+        None,
+    )
+    .expect("production render");
+
+    let joined = out
+        .rendered
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(!joined.contains("UNBOUND"), "an unplaceable speaker is absent, not audible: {joined}");
+    assert!(joined.contains("MINE"), "my own lines survive: {joined}");
+    assert!(joined.contains("USER"), "the user is present: {joined}");
+    assert!(joined.contains("PRESENT"), "a co-scene character is heard: {joined}");
 }

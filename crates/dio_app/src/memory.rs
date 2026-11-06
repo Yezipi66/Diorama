@@ -565,9 +565,12 @@ pub(crate) fn kernel_bound_to(
     let (health, position) = if let Some((h, p)) = saved_state {
         (Some(h), p)
     } else {
+        //  没有行 = 这个世界从没说过它站在哪。绑定仍然要一个值，但那个值必须
+        //  是"没有位子"（三级皆空），不是 `realm/zone/scene` —— 后者会让每个
+        //  没被放置过的角色都站在同一个场景里，于是它们互相听得见对方。
         (
             None,
-            dio_core::session::position::CharacterPosition::new("realm", "zone", "scene"),
+            dio_core::session::position::CharacterPosition::new("", "", ""),
         )
     };
 
