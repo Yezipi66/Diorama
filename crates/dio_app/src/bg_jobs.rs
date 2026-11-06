@@ -376,6 +376,48 @@ impl From<Job> for BgJobOutcomeDto {
     }
 }
 
+/// Where a finished job's `@bg-job` line is written.
+///
+/// # Why this exists
+///
+/// The announcement used to be a `println!`, which is correct for a process
+/// whose stdout *is* the protocol and wrong for everything else: a caller that
+/// runs a conversation inside its own process has no stdout of its own to hand
+/// the engine, and a `println!` from a lane thread would bypass the writer the
+/// engine was handed and land wherever the host's standard output happens to
+/// go — which for a GUI host is nowhere. The line still has to arrive, because
+/// the panel that shows background work reads nothing else.
+///
+/// So the destination is passed in rather than assumed. The default is
+/// [`StdoutAnnouncer`], which prints exactly what the `println!` printed, and a
+/// host that collects protocol lines hands over something that appends to its
+/// own collection instead.
+///
+/// # The contract
+///
+/// `line` arrives **without** its newline: an implementation that writes bytes
+/// owns the newline, and one that forwards to a line-based consumer must not
+/// have to strip one. The string itself is byte-for-byte what stdout used to
+/// get: `@bg-job {json}`.
+///
+/// Called from lane threads, so it must be cheap and must not block on the
+/// conversation; it is allowed to fail silently, exactly as the best-effort
+/// `println!` was — the job's outcome is durable on disk either way.
+pub trait Announcer: Send + Sync + 'static {
+    /// Deliver one `@bg-job …` protocol line.
+    fn announce(&self, line: &str);
+}
+
+/// The announcer that prints to this process's stdout — what every caller got
+/// before [`Announcer`] existed, and the default every existing call site keeps.
+pub struct StdoutAnnouncer;
+
+impl Announcer for StdoutAnnouncer {
+    fn announce(&self, line: &str) {
+        println!("{line}");
+    }
+}
+
 /// The in-process queue consumer. Drop it to stop both lane threads
 /// (in-flight jobs finish first; anything left `running` is recovered by the
 /// next `Queue::open`).
@@ -418,7 +460,41 @@ impl Default for QueueBackoff {
 }
 
 impl BgJobRunner {
-    /// Spawn the lane consumers.
+    /// Spawn the lane consumers, announcing every finished job on stdout.
+    ///
+    /// This is [`Self::spawn_with_announcer`] with [`StdoutAnnouncer`] — the
+    /// behaviour every caller here had before the announcement could be
+    /// redirected. A host that does not own this process's stdout (a GUI
+    /// running a conversation in its own process) calls
+    /// [`Self::spawn_with_announcer`] instead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn<X>(
+        queue_path: PathBuf,
+        repo: SqliteCharacterMemoryRepository,
+        writer: Option<X>,
+        state_llm: Option<Box<dyn StateLlm>>,
+        cards: Option<crate::cards::CardLibrary>,
+        poll_interval: Duration,
+        queue_backoff: QueueBackoff,
+        main_session: String,
+    ) -> Self
+    where
+        X: WriteModel + Send + Sync + Clone + 'static,
+    {
+        Self::spawn_with_announcer(
+            queue_path,
+            repo,
+            writer,
+            state_llm,
+            cards,
+            poll_interval,
+            queue_backoff,
+            main_session,
+            Arc::new(StdoutAnnouncer),
+        )
+    }
+
+    /// Spawn the lane consumers, announcing finished jobs through `announcer`.
     ///
     /// `poll_interval` is the write lane's poll; the state lane polls at
     /// half that (soft-real-time). `repo` is cloned per lane (the r2d2 pool
@@ -431,7 +507,14 @@ impl BgJobRunner {
     /// reads *now* — not a copy frozen when the trigger fired. Without a
     /// library there is nothing to evaluate against, and a job left pending on
     /// disk is far better than one evaluated against an invented baseline.
-    pub fn spawn<X>(
+    ///
+    /// `announcer` is where each `@bg-job {json}` line goes. It is a parameter
+    /// rather than a `println!` because a lane thread has no writer in hand —
+    /// the conversation's writer belongs to the thread that runs the loop — and
+    /// a job that finished after that thread's last write still owes its line
+    /// to the same protocol stream the UI reads. See [`Announcer`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_announcer<X>(
         queue_path: PathBuf,
         repo: SqliteCharacterMemoryRepository,
         writer: Option<X>,
@@ -456,6 +539,10 @@ impl BgJobRunner {
         // in rather than derived from the queue path: the path is a filename
         // and parsing one back out would be a second opinion about identity.
         main_session: String,
+        // Where `@bg-job` lines go, cloned per lane before any thread starts:
+        // three lanes announce, and a lane cannot share a `dyn Write` with the
+        // conversation's thread. An `Arc` over a channel is the whole of it.
+        announcer: Arc<dyn Announcer>,
     ) -> Self
     where
         X: WriteModel + Send + Sync + Clone + 'static,
@@ -507,13 +594,14 @@ impl BgJobRunner {
                     let state_repo = repo.clone();
                     let state_tx = result_tx.clone();
                     let state_stop = stop.clone();
+                    let state_announcer = Arc::clone(&announcer);
                     let state_poll = poll_interval / 2;
                     handles.push(std::thread::spawn(move || {
                         while !state_stop.load(std::sync::atomic::Ordering::Relaxed) {
                             match queue.fetch_next_of(JobKind::StateLlm, true) {
                                 Ok(Some(job)) => {
                                     let outcome = handle_state(&job, &state_repo, &state_arc);
-                                    finish(&mut queue, &job, outcome, &state_tx);
+                                    finish(&mut queue, &job, outcome, &state_tx, &*state_announcer);
                                 }
                                 Ok(None) => std::thread::sleep(state_poll),
                                 Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -539,6 +627,7 @@ impl BgJobRunner {
                                 let long_repo = repo.clone();
                                 let long_tx = result_tx.clone();
                                 let long_stop = stop.clone();
+                                let long_announcer = Arc::clone(&announcer);
                                 let long_poll = poll_interval * 5;
                                 handles.push(std::thread::spawn(move || {
                                     while !long_stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -553,7 +642,7 @@ impl BgJobRunner {
                                                 let outcome = handle_long_term(
                                                     &job, &long_repo, &long_arc, &cards,
                                                 );
-                                                finish(&mut queue, &job, outcome, &long_tx);
+                                                finish(&mut queue, &job, outcome, &long_tx, &*long_announcer);
                                             }
                                             Ok(None) => std::thread::sleep(long_poll),
                                             Err(_) => {
@@ -606,6 +695,7 @@ impl BgJobRunner {
                     let write_repo = repo;
                     let write_tx = result_tx;
                     let write_stop = stop.clone();
+                    let write_announcer = Arc::clone(&announcer);
                     let write_cards = write_cards.clone();
                     handles.push(std::thread::spawn(move || {
                         while !write_stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -624,7 +714,7 @@ impl BgJobRunner {
                             match queue.fetch_next_of(JobKind::RoleWorld, false) {
                                 Ok(Some(job)) => {
                                     let outcome = handle_role_world(&job, &write_repo, &w);
-                                    finish(&mut queue, &job, outcome, &write_tx);
+                                    finish(&mut queue, &job, outcome, &write_tx, &*write_announcer);
                                     idle = false;
                                 }
                                 Ok(None) => {}
@@ -642,7 +732,7 @@ impl BgJobRunner {
                                             &w,
                                             write_cards.as_ref(),
                                         );
-                                        finish(&mut queue, &job, outcome, &write_tx);
+                                        finish(&mut queue, &job, outcome, &write_tx, &*write_announcer);
                                     }
                                     Ok(None) => std::thread::sleep(poll_interval),
                                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -832,7 +922,13 @@ type Handled = Result<BgJobOutcome, (BgJobOutcome, String)>;
 /// moment the lane still owns the job: once the outcome is sent, the chat
 /// loop has a set of state changes with no way to ask whether they are still
 /// true.
-fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutcome>) {
+fn finish(
+    queue: &mut Queue,
+    job: &Job,
+    outcome: Handled,
+    tx: &Sender<BgJobOutcome>,
+    announcer: &dyn Announcer,
+) {
     // The premise can disappear while the handler runs. If it did, the
     // result is about a world that is gone.
     if queue.is_superseded(&job.id).unwrap_or(false) {
@@ -844,7 +940,7 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
             job_id: job.id.clone(),
             lane: lane_of(&job.kind),
         };
-        announce(job, &o, false);
+        announce(job, &o, false, announcer);
         let _ = tx.send(o);
         return;
     }
@@ -873,7 +969,7 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
                     let _ = queue.mark_consumed(&job.id);
                 }
             }
-            announce(job, &o, false);
+            announce(job, &o, false, announcer);
             let _ = tx.send(o);
         }
         Err((o, why)) => {
@@ -884,7 +980,7 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
             // Either way the queue recorded one more attempt, so the count the
             // frontend sees is the attempt that just failed, not the one
             // before it.
-            announce(job, &o, parked);
+            announce(job, &o, parked, announcer);
             let _ = tx.send(o);
         }
     }
@@ -903,17 +999,20 @@ fn lane_of(kind: &JobKind) -> &'static str {
     }
 }
 
-/// Write one `@bg-job {json}` line to stdout for the Tauri reader to emit.
+/// Write one `@bg-job {json}` line through the runner's [`Announcer`].
 ///
 /// Best-effort by construction: stdout is already the protocol pipe for
 /// `@turn`/`@tools`/`@speaker`, so a write failure here is the same failure
 /// those already accept. The job's outcome is durable on disk either way.
-fn announce(job: &Job, outcome: &BgJobOutcome, parked: bool) {
+///
+/// The bytes are built here and not at the call site, so that the default
+/// `println!` path and a host-injected sink cannot drift apart on formatting.
+fn announce(job: &Job, outcome: &BgJobOutcome, parked: bool, announcer: &dyn Announcer) {
     let dto = announced_dto(job, outcome, parked);
-    println!(
+    announcer.announce(&format!(
         "@bg-job {}",
         serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string())
-    );
+    ));
 }
 
 /// What one announced line says, as the DTO the Tauri reader parses.

@@ -65,6 +65,10 @@ pub mod cards;
 /// else. The id never travels; it is minted on arrival.
 pub mod char_exchange;
 pub mod chat;
+/// One conversation, driven inside this process: no child, no pipes, no
+/// per-conversation environment. The engine loop is unchanged — this is its
+/// reader, its writer, and the outcome mapping a host can branch on.
+pub mod chat_session;
 pub mod chat_tools;
 pub mod config;
 pub mod director;

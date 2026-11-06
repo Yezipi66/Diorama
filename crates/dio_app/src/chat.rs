@@ -117,6 +117,10 @@
 
 use dio_lorebook::lorebook::LorebookStore;
 use std::io::{BufRead, Write};
+// Shared handle for the background-job [`crate::bg_jobs::Announcer`] that the
+// conversation's driver hands down to the lane threads. `Arc` rather than a
+// `&dyn` because a lane thread outlives every borrow the loop could make.
+use std::sync::Arc;
 
 use dio_core::axes::Annotated;
 use dio_core::divergence::DivergenceField;
@@ -1118,6 +1122,40 @@ where
     L: LineSource + ?Sized,
     W: Write,
 {
+    run_chat_source_announcing(
+        settings,
+        args,
+        source,
+        out,
+        Arc::new(crate::bg_jobs::StdoutAnnouncer),
+    )
+}
+
+/// [`run_chat_source`], with a destination for the `@bg-job` lines.
+///
+///  The one difference is `announcer`: where a background job's finished line
+/// goes. The default (built by [`run_chat_source`]) prints to this process's
+/// stdout, which is what a `diorama chat` process has and what every existing
+/// caller keeps. A host that runs the conversation **inside** its own process
+/// has no stdout to hand over — it collects protocol lines from the `out`
+/// writer instead — and lane threads do not have that writer in hand, so the
+/// destination has to come in as data. See [`crate::bg_jobs::Announcer`].
+///
+///  Deliberately *not* read from the environment, and deliberately not a
+/// thread-local: one conversation's sink is passed to the threads that
+/// announce into it, and nothing about a second conversation can influence the
+/// first.
+pub fn run_chat_source_announcing<L, W>(
+    settings: &Settings,
+    args: &ChatArgs,
+    source: &mut L,
+    out: &mut W,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+{
     if args.characters.len() > 1 {
         let hub: Hub = settings.build_hub()?;
         let role = Role::chat();
@@ -1212,7 +1250,7 @@ where
         #[cfg(not(feature = "llm-http"))]
         let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
 
-        return run_chat_multi_char::<L, W, _, _>(
+        return run_chat_multi_char_announcing::<L, W, _, _>(
             args,
             settings,
             source,
@@ -1223,10 +1261,11 @@ where
             director_llm,
             state_llm,
             all_cards,
+            announcer,
         );
     }
 
-    run_chat_single(settings, args, source, out)
+    run_chat_single(settings, args, source, out, announcer)
 }
 
 /// Run single-character mode (original implementation).
@@ -1235,6 +1274,7 @@ fn run_chat_single<L, W>(
     args: &ChatArgs,
     source: &mut L,
     out: &mut W,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
 ) -> Result<usize, AppError>
 where
     L: LineSource + ?Sized,
@@ -1268,7 +1308,7 @@ where
     #[cfg(not(feature = "llm-http"))]
     let writer = hub.meter(&Role::write(), StubWriteModel::new())?;
 
-    run_chat_extracting(
+    run_chat_extracting_announcing(
         args,
         settings,
         source,
@@ -1276,6 +1316,7 @@ where
         &model,
         hub.resolve(&role)?.base_url(),
         Some(writer),
+        announcer,
     )
 }
 
@@ -1380,6 +1421,41 @@ where
     M: ChatModel,
     X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
 {
+    run_chat_extracting_announcing(
+        args,
+        settings,
+        source,
+        out,
+        model,
+        base_url,
+        writer,
+        Arc::new(crate::bg_jobs::StdoutAnnouncer),
+    )
+}
+
+/// [`run_chat_extracting`], with a destination for the `@bg-job` lines.
+///
+///  Same single difference as [`run_chat_source_announcing`]: the runner this
+/// loop spawns announces through `announcer` instead of printing to stdout.
+/// Every other line still goes to `out`, so a host that owns neither the
+/// process's stdout nor its stdin gets the whole protocol through one stream —
+/// which is the point: two destinations would be two orderings to reconcile.
+pub fn run_chat_extracting_announcing<L, W, M, X>(
+    args: &ChatArgs,
+    settings: &Settings,
+    source: &mut L,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+    writer: Option<X>,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+    M: ChatModel,
+    X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
+{
     // Load the single character's card.
     let library = cards::CardLibrary::load_dir(&args.cards)?;
     let card = library
@@ -1426,7 +1502,7 @@ where
     #[cfg(not(feature = "llm-http"))]
     let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
 
-    run_chat_multi_char::<L, W, _, _>(
+    run_chat_multi_char_announcing::<L, W, _, _>(
         args,
         settings,
         source,
@@ -1437,6 +1513,7 @@ where
         None, // director LLM: no director for single-char
         state_llm,
         one_character,
+        announcer,
     )
 }
 
@@ -1724,8 +1801,56 @@ fn can_speak(kernel: &SessionKernel, id: &CharacterId) -> bool {
 /// 2. Round-robin rotation
 /// 3. Interaction limiter (force user input if characters interact too much)
 #[allow(clippy::too_many_arguments)]
-#[allow(unused_variables)]
 pub fn run_chat_multi_char<L, W, M, X>(
+    args: &ChatArgs,
+    settings: &crate::Settings,
+    source: &mut L,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+    writer: Option<X>,
+    director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
+    state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
+    characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+    M: ChatModel,
+    X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
+{
+    run_chat_multi_char_announcing(
+        args,
+        settings,
+        source,
+        out,
+        model,
+        base_url,
+        writer,
+        director_llm,
+        state_llm,
+        characters,
+        Arc::new(crate::bg_jobs::StdoutAnnouncer),
+    )
+}
+
+/// [`run_chat_multi_char`], with a destination for the `@bg-job` lines.
+///
+///  The loop spawns a [`crate::bg_jobs::BgJobRunner`], whose lane threads
+/// announce finished jobs on the protocol. Those threads have no `out` in hand
+/// — it belongs to this thread — so the destination arrives as data and is
+/// cloned into the runner. With [`crate::bg_jobs::StdoutAnnouncer`] this is
+/// byte-for-byte the `println!` the lanes always did; a host that collects the
+/// protocol through a channel passes an announcer over that same channel, and
+/// `@bg-job` then arrives interleaved with everything else rather than being
+/// lost to a stdout the host never reads.
+///
+///  Everything about a round — the director rotation, the queue, the session
+/// kernel — is identical. Only where one line is delivered differs, and only
+/// when a caller asks.
+#[allow(clippy::too_many_arguments)]
+#[allow(unused_variables)]
+pub fn run_chat_multi_char_announcing<L, W, M, X>(
     args: &ChatArgs,
     settings: &crate::Settings,
     source: &mut L,
@@ -1736,6 +1861,7 @@ pub fn run_chat_multi_char<L, W, M, X>(
     director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
     mut state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
     characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
 ) -> Result<usize, AppError>
 where
     L: LineSource + ?Sized,
@@ -2229,7 +2355,7 @@ where
             bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
             // The runner owns the state LLM from here on (BUG-3: state jobs
             // must be consumed in-process, not by an external binary).
-            bg_runner = Some(crate::bg_jobs::BgJobRunner::spawn(
+            bg_runner = Some(crate::bg_jobs::BgJobRunner::spawn_with_announcer(
                 path,
                 repo.clone(),
                 writer.clone(),
@@ -2255,6 +2381,10 @@ where
                 //  delegation thread must never drain it (its work is the
                 //  lanes'), and it is the world whose quiet the drain measures.
                 resolved.session.as_str().to_owned(),
+                //  Where this loop's `@bg-job` lines go. The conversation's
+                // thread owns the protocol writer; the lanes do not, so the
+                // destination is handed over rather than assumed to be stdout.
+                announcer,
             ));
         }
     }
