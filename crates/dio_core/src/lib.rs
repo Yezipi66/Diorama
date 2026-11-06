@@ -115,6 +115,15 @@
 //! [`memory::NewProposal`] / [`memory::ForceWrite`]. The untrusted Recorder
 //! (`RawProposal`) and knowledge-visibility stay CharacterId-based: they do not
 //! choose the target Session.
+//!
+//! #45 adds [`paths`]: the single resolver for where the user's own files live.
+//! It is the one place in this crate — and, by design, in the workspace — that
+//! reads the environment to answer a filesystem question, and its doc comment
+//! argues why that exception is narrower than it looks: the read is confined to
+//! injected closures, so no test here consults the real process. It replaces the
+//! per-call-site guesses (`HOME.unwrap_or_default()` joins, an unexpanded `~`, a
+//! `.` fallback) that each meant a different answer to "where is my world", and
+//! it refuses to return a relative path at all.
 
 pub mod axes;
 pub mod card_field;
@@ -124,6 +133,7 @@ pub mod character_card;
 pub mod composer;
 pub mod divergence;
 pub mod memory;
+pub mod paths;
 pub mod placeholder;
 pub mod projection;
 pub mod render;

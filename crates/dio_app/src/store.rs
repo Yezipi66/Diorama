@@ -23,16 +23,28 @@ use crate::AppError;
 /// Environment variable naming the memory database.
 pub const ENV_STORE: &str = "DIORAMA_STORE";
 
-/// Path under `$HOME` used when nothing else names a database.
-pub const DEFAULT_STORE_SUFFIX: &str = ".diorama/memory.db";
+/// File name inside the data root when nothing else names a database.
+///
+/// Named in `dio_core::paths` rather than here because that module has to
+/// recognise a legacy install by its contents, and the two answers must not be
+/// free to disagree.
+pub const DEFAULT_STORE_FILE: &str = dio_core::paths::DEFAULT_STORE_FILE;
 
-/// Resolve the database path: `--store`, then [`ENV_STORE`], then `$HOME`.
+/// Resolve the database path: `--store`, then [`ENV_STORE`], then the data root.
+///
+/// The data root is [`dio_core::paths::data_dir`]'s answer, which on a machine
+/// that already holds `~/.diorama` is `~/.diorama` — the same place this function
+/// has always landed — and on a fresh one is the XDG data directory.
 ///
 /// There is deliberately **no** relative fallback such as `./memory.db`. A
 /// store found relative to the working directory would mean `remember` and
 /// `recall` reach different databases depending on which directory each was
 /// run from — and the second one would report an *empty memory* rather than an
-/// error, which is the single most expensive way for this to fail.
+/// error, which is the single most expensive way for this to fail. That is why a
+/// failure to resolve says which variables would have helped
+/// (`DIORAMA_HOME`, `XDG_DATA_HOME`, `HOME`) rather than picking a directory:
+/// a GUI started from a desktop file has no predictable working directory to
+/// fall back into.
 pub fn resolve(explicit: Option<&str>) -> Result<PathBuf, AppError> {
     if let Some(p) = explicit {
         if p.trim().is_empty() {
@@ -45,22 +57,19 @@ pub fn resolve(explicit: Option<&str>) -> Result<PathBuf, AppError> {
             return Ok(PathBuf::from(p));
         }
     }
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .ok_or_else(|| {
-            AppError::Usage(format!(
-                "no memory store: $HOME is unset, so the default path cannot be built. \
-                 Pass --store <PATH> or set {ENV_STORE}."
-            ))
-        })?;
-    Ok(PathBuf::from(home).join(DEFAULT_STORE_SUFFIX))
+    let root = dio_core::paths::data_dir().map_err(|e| {
+        AppError::Usage(format!(
+            "no memory store: {e} Or pass --store <PATH>, or set {ENV_STORE}."
+        ))
+    })?;
+    Ok(root.join(DEFAULT_STORE_FILE))
 }
 
 /// Open (creating if absent) the store at `path`.
 ///
 /// The parent directory is created by the store itself, so a first run on a
 /// machine that has never held a Diorama memory succeeds rather than reporting
-/// a missing `~/.diorama`.
+/// a missing data root.
 pub fn open(path: &Path) -> Result<SqliteCharacterMemoryRepository, AppError> {
     SqliteCharacterMemoryRepository::open(path).map_err(|e| {
         AppError::Memory(format!(
