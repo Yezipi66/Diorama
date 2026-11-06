@@ -2027,7 +2027,9 @@ where
             .map(|(id, _, _, _)| id.clone())
             .collect(),
     )
-    .with_reply_strategy(settings.reply_strategy);
+    .with_reply_strategy(settings.reply_strategy)
+    .with_hard_cap(settings.hard_cap)
+    .with_decay_factor(settings.decay_factor);
     let known: Vec<(CharacterId, String)> = characters
         .iter()
         .map(|(id, card, _, _)| (id.clone(), card.core.name.clone()))

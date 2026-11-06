@@ -71,6 +71,10 @@ pub mod director;
 pub mod director_llm;
 pub mod display;
 pub mod divergence;
+/// `diorama doctor`: ask each configured role endpoint what it actually is. The
+/// only caller of `dio_llm`'s endpoint probe, which by its own contract runs when
+/// a human asks and never on its own.
+pub mod doctor;
 pub mod drain;
 pub mod dump;
 pub mod dump_chat;
@@ -352,19 +356,27 @@ pub fn help_text() -> String {
         [--session <ID>]      default: the story spoken in most recently
         [--new]               start a new story instead of resuming one
         [--window <N>]        past turns shown to the model; default: {win}
-        [--store <PATH>]      default: $HOME/.diorama/memory.db
+        [--store <PATH>]      default: {store}
         [--dump <PATH>]       append what extraction asked and answered
   judge --body <TEXT>   Run the write gate over one candidate memory
         [--session <ID>]      default: {DEFAULT_SESSION}
         --character <ID>      required; whose memory this would become
         [--known <TEXT>]      repeatable; already-recorded bodies
+  doctor                Ask each configured role endpoint to describe itself
+        [--role <NAME>]       write | chat | director | state; default: all four
+        Prints what THIS process resolved — base URL, model, timeout, credential
+        fingerprint — and then whether the endpoint lists models, whether the
+        configured model is one of them, and any context window it volunteered.
+        Reaching an endpoint needs the llm-http feature; without it nothing is
+        probed, and the report says so instead of looking like a clean bill of
+        health.
   remember              Force-write one memory into the store on disk
         --body <TEXT>         required; the memory, in placeholder form
         --character <ID>      required; whose memory this becomes
         --speaker <ID>        required; who said it — provenance, not ownership
         [--session <ID>]      default: {DEFAULT_SESSION}
         [--key <TEXT>]        idempotency key; derived from the write if omitted
-        [--store <PATH>]      default: $HOME/.diorama/memory.db
+        [--store <PATH>]      default: {store}
   lore                  Replay the world's rules into the next turn
         [--session <ID>]      default: {DEFAULT_SESSION}
   lore set              Write a new version of the world
@@ -375,15 +387,19 @@ pub fn help_text() -> String {
   lore revert           Restore an earlier version by appending it
         --to <N>             required; the version to restore (0 is the first)
         [--reason <TEXT>]     why
-        [--store <PATH>]      default: $HOME/.diorama/memory.db
+        [--store <PATH>]      default: {store}
   recall                Retrieve scope-bound candidates and render one turn
         --query <TEXT>        required; what is being asked
         --character <ID>      required; whose memory to search
         --cards <DIR>         required; the cast stored ids are read through
         [--session <ID>]      default: {DEFAULT_SESSION}
-        [--store <PATH>]      default: $HOME/.diorama/memory.db
+        [--store <PATH>]      default: {store}
 
 ENVIRONMENT:
+  every name below is consulted in `<config root>/env.conf` first and then in
+  the process environment, so a value saved in the settings page is what the
+  terminal runs with too. `diorama doctor` prints that file and, per role,
+  which of the two supplied the endpoint.
   {}    default: {}
   {}       default: {}
   {}   optional, whole seconds
@@ -391,9 +407,14 @@ ENVIRONMENT:
   {}        default: {}
   {}    optional, whole seconds
   {}       on|off (default: off)
+  {}   optional; with {}, registers the director role
+  {}     optional; with {}, registers the state role
   DIORAMA_KEY_WRITE          credential for the write role (optional)
   DIORAMA_KEY_CHAT           credential for the chat role (optional)
+  DIORAMA_KEY_DIRECTOR       credential for the director role (optional)
+  DIORAMA_KEY_STATE          credential for the state role (optional)
   DIORAMA_STORE              the memory database; overridden by --store
+  DIORAMA_HOME               the data root the default --store is built from
 
 BUILD:
   the default build answers with the offline stub; build with
@@ -418,9 +439,29 @@ BUILD:
         config::DEFAULT_CHAT_MODEL,
         config::ENV_CHAT_TIMEOUT_SECS,
         config::ENV_CHAT_THINKING,
+        config::ENV_DIRECTOR_ENDPOINT,
+        config::ENV_DIRECTOR_MODEL,
+        config::ENV_STATE_ENDPOINT,
+        config::ENV_STATE_MODEL,
         win = chat::DEFAULT_WINDOW_TURNS,
+        store = store_default_hint(),
     );
     format!("{core}{extra}")
+}
+
+/// The `--store` default, in the form help text prints.
+///
+/// Rendered rather than asserted. `default: $HOME/.diorama/memory.db` was a
+/// guess about the machine, and on one where `DIORAMA_HOME` is set — or where
+/// `HOME` is not — the guess named a database the program would never open.
+/// Help that points at the wrong file is how a user ends up writing a world they
+/// did not mean to, so when there is no default to name the line says which
+/// variables would create one instead of inventing a path.
+fn store_default_hint() -> String {
+    match dio_core::paths::data_dir() {
+        Ok(root) => root.join(store::DEFAULT_STORE_FILE).display().to_string(),
+        Err(e) => e.to_string(),
+    }
 }
 
 /// Dispatch a command line.
@@ -449,6 +490,10 @@ pub fn dispatch(args: &[String]) -> Result<String, AppError> {
                 .to_owned(),
         )),
         Some("judge") => run_judge(&JudgeArgs::parse(&args[1..])?),
+        // The one command here that reaches the network, and the only place
+        // `dio_llm`'s probe is called in production. Kept on this path rather than
+        // intercepted in the CLI shell so the shell stays a shell.
+        Some("doctor") => doctor::run(&doctor::DoctorArgs::parse(&args[1..])?),
         Some("remember") => memory::run_remember(&RememberArgs::parse(&args[1..])?),
         Some("recall") => memory::run_recall(&RecallArgs::parse(&args[1..])?),
         // feat/worldview: the plan's fallback for a conversation that stopped
@@ -572,7 +617,7 @@ fn required(value: Option<String>, what: &str) -> Result<String, AppError> {
 
 /// Execute the `judge` use case and render the result.
 fn run_judge(args: &JudgeArgs) -> Result<String, AppError> {
-    let hub = Settings::from_env().build_hub()?;
+    let hub = Settings::from_files().build_hub()?;
     let scope = judge::scope_of(&args.session, &args.character);
     let known: Vec<&str> = args.known.iter().map(String::as_str).collect();
 
@@ -701,6 +746,21 @@ mod tests {
         assert!(h.contains("hello"), "core commands missing: {h}");
         assert!(h.contains("judge"), "orchestration commands missing: {h}");
         assert!(h.contains("DIORAMA_WRITE_ENDPOINT"), "{h}");
+    }
+
+    /// A command nobody can find is a command that does not exist.
+    ///
+    /// The two director/state names ride along because they are the ones that
+    /// were only ever reachable as string literals, and the settings page and the
+    /// child process have to agree on them character for character.
+    #[test]
+    fn help_lists_the_doctor_command_and_the_roles_it_checks() {
+        let h = help_text();
+        assert!(h.contains("doctor"), "the doctor command is missing: {h}");
+        assert!(h.contains("DIORAMA_DIRECTOR_ENDPOINT"), "{h}");
+        assert!(h.contains("DIORAMA_DIRECTOR_MODEL"), "{h}");
+        assert!(h.contains("DIORAMA_STATE_ENDPOINT"), "{h}");
+        assert!(h.contains("DIORAMA_STATE_MODEL"), "{h}");
     }
 
     #[test]

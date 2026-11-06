@@ -220,6 +220,10 @@ fn fixture() -> Fixture {
 /// 衰减是**概率**（默认 q=0.7：每多一轮有 30% 概率提前收尾），直接跑会让测试
 /// 时好时坏。这里把它设成 1.0 —— 一直继续，直到「本回合能说话的人」空了才收尾，
 /// 而那正是被验的东西。
+///
+/// 设法是往 `Settings` 里写一个数，而不是 `set_var`。那个变量是进程全局的，
+/// 而且 `env.conf` 里的同名行**优先于**进程环境，所以任何一台存过设置的机器都会
+/// 把这里的 1.0 压掉，测试重新变成掷硬币。导演现在由调用方把节奏交进去。
 fn play(
     f: &Fixture,
     director: Option<Box<dyn DirectorLlm>>,
@@ -240,8 +244,6 @@ fn play_with_model<M: dio_llm::ChatModel>(
     script: &str,
     session: &str,
 ) -> String {
-    std::env::set_var("DIORAMA_DECAY_FACTOR", "1.0");
-
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("library loads");
     let members: Vec<_> = f
         .ids()
@@ -264,6 +266,8 @@ fn play_with_model<M: dio_llm::ChatModel>(
         director_max_retries: 3,
         director_retry_base_delay: Duration::from_millis(1),
         reply_strategy: strategy,
+        // 见 `play` 的说明：q=1.0 关掉概率收尾，让回合只由「还能说话的人」结束。
+        decay_factor: 1.0,
         ..dio_app::Settings::default()
     };
     let args = ChatArgs::parse(&[

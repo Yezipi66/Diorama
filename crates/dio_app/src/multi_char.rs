@@ -6,30 +6,26 @@ use crate::config::ReplyStrategy;
 use dio_core::session::position::{filter_witness_view, CharacterPosition};
 use dio_core::session::CharacterId;
 
-/// Hard ceiling: characters may respond at most this many consecutive responses
-/// before the director *must* hand the conversation back to the user.
-const DEFAULT_HARD_CAP: u32 = 8;
+/// Shipped ceiling on how many consecutive responses the characters may hold
+/// the floor before the director *must* hand the conversation back to the user.
+///
+/// [`crate::Settings::hard_cap`] carries the override into
+/// [`MultiCharDirector::new`]'s callers rather than this module reading it.
+/// A ceiling is a taste judgement about pacing — the number differs between a
+/// scene-driven story and a banter one — but the director must not be the one
+/// to go looking for it: a scheduling decision that depends on the ambient
+/// environment is a test that passes or fails by accident.
+pub const DEFAULT_HARD_CAP: u32 = 8;
 
-/// Default decay factor for Geometric decay.
-const DEFAULT_DECAY_FACTOR: f64 = 0.7;
-
-/// Get the hard cap from `DIORAMA_HARD_CAP` env var,
-/// falling back to [`DEFAULT_HARD_CAP`] if absent or unparseable.
-pub fn hard_cap() -> u32 {
-    std::env::var("DIORAMA_HARD_CAP")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_HARD_CAP)
-}
-
-/// Get the decay factor from `DIORAMA_DECAY_FACTOR` env var,
-/// falling back to [`DEFAULT_DECAY_FACTOR`] if absent or unparseable.
-pub fn decay_factor() -> f64 {
-    std::env::var("DIORAMA_DECAY_FACTOR")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_DECAY_FACTOR)
-}
+/// Shipped decay factor for [`DecayFunction::Geometric`].
+///
+/// [`crate::Settings::decay_factor`] carries the override, for the reason
+/// [`DEFAULT_HARD_CAP`] gives. This one is not merely a taste knob: the
+/// geometric rule rolls a random number against `factor^n` whenever a character
+/// has already spoken this turn, so a director that read the factor from its
+/// surroundings was a director whose behaviour a test could only pin by mutating
+/// the whole process's environment.
+pub const DEFAULT_DECAY_FACTOR: f64 = 0.7;
 
 /// Decay function presets for the interaction limiter.
 ///
@@ -95,7 +91,8 @@ impl DecayFunction {
     /// Evaluate the decay function at `n` (consecutive character responses
     /// since last user turn). Returns probability in [0, 1].
     ///
-    /// For `Geometric`, uses `factor` (the configured `DIORAMA_DECAY_FACTOR`).
+    /// For `Geometric`, uses `factor` (the configured
+    /// [`crate::Settings::decay_factor`]).
     pub fn evaluate(&self, n: u32, factor: f64) -> f64 {
         match self {
             Self::Geometric => factor.powi(n as i32),
@@ -153,7 +150,15 @@ pub struct MultiCharDirector {
 }
 
 impl MultiCharDirector {
-    /// Create a new director with the given characters.
+    /// Create a new director with the given characters and the shipped pacing
+    /// defaults.
+    ///
+    /// A caller holding a [`crate::Settings`] — which is every production
+    /// caller — chains [`Self::with_hard_cap`] and [`Self::with_decay_factor`]
+    /// onto this. Nothing here reads an environment variable any more, so a
+    /// director's behaviour is decided entirely by what it was handed: the two
+    /// values the settings page owns used to arrive by a side door, and the
+    /// conversation that ran past them reported nothing.
     pub fn new(characters: Vec<CharacterId>) -> Self {
         Self {
             characters,
@@ -161,9 +166,9 @@ impl MultiCharDirector {
             consecutive_responses: 0,
             round_robin_index: 0,
             decay: DecayFunction::Geometric,
-            hard_cap: hard_cap(),
+            hard_cap: DEFAULT_HARD_CAP,
             step_threshold: 4,
-            decay_factor: decay_factor(),
+            decay_factor: DEFAULT_DECAY_FACTOR,
             reply_strategy: ReplyStrategy::default(),
             speech_counts: HashMap::new(),
         }
@@ -488,26 +493,6 @@ impl Clone for MultiCharDirector {
 
 #[cfg(test)]
 mod tests {
-    /// These four tests set and remove the same two process-global variables.
-    ///
-    /// The test harness runs them on separate threads, and the environment is
-    /// shared by the whole process, so `decay_factor_from_env_var` could read a
-    /// value another test had just removed and fall back to the default — the
-    /// assertion then fails, or passes, depending on the interleaving. It was
-    /// a coin flip rather than a bug in either test.
-    ///
-    /// `std::env::set_var` is process-wide, so there is no way to scope this
-    /// per-test. Holding one mutex across each set/assert/remove is the fix:
-    /// it cannot make the tests wrong, only unable to overlap.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Take the environment lock, run `f`, and release it — including when `f`
-    /// panics, so a failing assertion does not leave every later test blocked.
-    fn with_env_lock(f: impl FnOnce()) {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        f();
-    }
-
     use super::*;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -574,11 +559,6 @@ mod tests {
 
     #[test]
     fn hard_cap_forces_user_input() {
-        // Pin the cap explicitly rather than relying on the env-derived default:
-        // `DIORAMA_HARD_CAP` is process-global, and another test in this module
-        // sets and removes it. This test asserts the cap's *behaviour*, not its
-        // default value (that is `hard_cap_invalid_env_var_uses_default`'s job),
-        // so pinning makes the outcome independent of test interleaving.
         let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")])
             .with_hard_cap(8);
         for _ in 0..10 {
@@ -594,6 +574,21 @@ mod tests {
             responder.is_none(),
             "Should require user input after hard cap"
         );
+    }
+
+    /// A fresh director holds the shipped pacing values and nothing else.
+    ///
+    /// This is the seam that used to be missing: `new()` read
+    /// `DIORAMA_HARD_CAP`/`DIORAMA_DECAY_FACTOR` off the process, so which
+    /// schedule a test got depended on what the machine's environment happened
+    /// to say, and the settings page's copy of both names reached the engine
+    /// only by accident. Both now arrive as data from [`crate::Settings`], and
+    /// the only way a director acquires them is the caller handing them over.
+    #[test]
+    fn a_fresh_director_holds_the_shipped_pacing_and_no_ambient_value() {
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        assert_eq!(d.hard_cap, DEFAULT_HARD_CAP);
+        assert_eq!(d.decay_factor, DEFAULT_DECAY_FACTOR);
     }
 
     #[test]
@@ -625,42 +620,6 @@ mod tests {
         assert!((f.evaluate_with_threshold(2, 3, 0.7) - 1.0).abs() < 0.01);
         assert!((f.evaluate_with_threshold(3, 3, 0.7) - 0.0).abs() < 0.01);
         assert!((f.evaluate_with_threshold(10, 3, 0.7) - 0.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn hard_cap_from_env_var() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_HARD_CAP", "12");
-            assert_eq!(super::hard_cap(), 12);
-            std::env::remove_var("DIORAMA_HARD_CAP");
-        });
-    }
-
-    #[test]
-    fn hard_cap_invalid_env_var_uses_default() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
-            assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
-            std::env::remove_var("DIORAMA_HARD_CAP");
-        });
-    }
-
-    #[test]
-    fn decay_factor_from_env_var() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
-            assert!((super::decay_factor() - 0.5).abs() < 0.001);
-            std::env::remove_var("DIORAMA_DECAY_FACTOR");
-        });
-    }
-
-    #[test]
-    fn decay_factor_invalid_env_var_uses_default() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
-            assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
-            std::env::remove_var("DIORAMA_DECAY_FACTOR");
-        });
     }
 
     #[test]

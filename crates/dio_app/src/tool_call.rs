@@ -45,7 +45,7 @@ use serde_json::Value;
 /// contains tool lines (they are stripped, see [`strip_tool_lines`]).
 ///
 /// Use [`max_tool_iterations`] to read the configured value (env var
-/// `DIORAMA_MAX_TOOL_ITERATIONS` overrides this default).
+/// [`ENV_MAX_TOOL_ITERATIONS`] overrides this default).
 pub const MAX_TOOL_ITERATIONS: usize = 3;
 
 /// How many tool calls survive from one model message.
@@ -54,24 +54,52 @@ pub const MAX_TOOL_ITERATIONS: usize = 3;
 /// which calls were answered, so a dropped call is visible as a missing entry.
 ///
 /// Use [`max_tool_calls_per_iteration`] to read the configured value (env var
-/// `DIORAMA_MAX_TOOL_CALLS` overrides this default).
+/// [`ENV_MAX_TOOL_CALLS`] overrides this default).
 pub const MAX_TOOL_CALLS_PER_ITERATION: usize = 4;
 
-/// Get the max tool iterations from `DIORAMA_MAX_TOOL_ITERATIONS` env var,
+/// Environment variable overriding [`MAX_TOOL_ITERATIONS`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the tool budget
+/// a user sets in the app is the one the next `diorama chat` process spends.
+/// Worth overriding because the shipped number is a guess about a model's
+/// manners, not a law: a provider that queries once per turn wants a longer
+/// leash, and one that loops wants a shorter and cheaper one.
+pub const ENV_MAX_TOOL_ITERATIONS: &str = "DIORAMA_MAX_TOOL_ITERATIONS";
+
+/// Environment variable overriding [`MAX_TOOL_CALLS_PER_ITERATION`].
+///
+/// Present for the same reason [`ENV_MAX_TOOL_ITERATIONS`] is, and settable
+/// from the same place. The cap is what a runaway model hits first, so the
+/// person paying for the calls should own it.
+pub const ENV_MAX_TOOL_CALLS: &str = "DIORAMA_MAX_TOOL_CALLS";
+
+/// Get the max tool iterations from [`ENV_MAX_TOOL_ITERATIONS`],
 /// falling back to [`MAX_TOOL_ITERATIONS`] if absent or unparseable.
 pub fn max_tool_iterations() -> usize {
-    std::env::var("DIORAMA_MAX_TOOL_ITERATIONS")
-        .ok()
-        .and_then(|s| s.parse().ok())
+    parse_max_tool_iterations(crate::config::env_conf_value(ENV_MAX_TOOL_ITERATIONS))
+}
+
+fn parse_max_tool_iterations(raw: Option<String>) -> usize {
+    raw.and_then(|s| s.parse().ok())
         .unwrap_or(MAX_TOOL_ITERATIONS)
 }
 
-/// Get the max tool calls per iteration from `DIORAMA_MAX_TOOL_CALLS` env var,
+/// Get the max tool calls per iteration from [`ENV_MAX_TOOL_CALLS`],
 /// falling back to [`MAX_TOOL_CALLS_PER_ITERATION`] if absent or unparseable.
+///
+/// Read by [`parse_tool_calls`], which is what the chat loop, the director and
+/// the state role call — none of them carries a `Settings` down to that point,
+/// so this is the one pacing knob still resolved from the surroundings rather
+/// than handed over as data. Until that threading happens, the honest
+/// consequence is that a test exercising more calls than the machine's saved
+/// number sees them trimmed; the parse tests above therefore use
+/// [`parse_tool_calls_with_limit`] and pin the constant themselves.
 pub fn max_tool_calls_per_iteration() -> usize {
-    std::env::var("DIORAMA_MAX_TOOL_CALLS")
-        .ok()
-        .and_then(|s| s.parse().ok())
+    parse_max_tool_calls(crate::config::env_conf_value(ENV_MAX_TOOL_CALLS))
+}
+
+fn parse_max_tool_calls(raw: Option<String>) -> usize {
+    raw.and_then(|s| s.parse().ok())
         .unwrap_or(MAX_TOOL_CALLS_PER_ITERATION)
 }
 
@@ -185,7 +213,12 @@ impl ToolSpec {
     }
 }
 
-/// Parse the tool calls out of one model message.
+/// Parse the tool calls out of one model message, with the shipped budget.
+///
+/// The budget is the configured one — [`max_tool_calls_per_iteration`], read
+/// from `env.conf` first and the process environment after. A caller that must
+/// be independent of what the machine happens to have saved uses
+/// [`parse_tool_calls_with_limit`] and hands the number in.
 ///
 /// A line is a tool call when it starts (after whitespace) with `{"tool":`.
 /// Lines that fail to parse are left alone — they are ordinary prose that
@@ -194,11 +227,19 @@ impl ToolSpec {
 ///
 /// At most [`MAX_TOOL_CALLS_PER_ITERATION`] calls are returned; the rest are
 /// dropped.
-/// Parse tool calls from model output text.
-///
-/// At most [`MAX_TOOL_CALLS_PER_ITERATION`] calls are returned; the rest are
-/// dropped.
 pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
+    parse_tool_calls_with_limit(text, max_tool_calls_per_iteration())
+}
+
+/// The same parse with the per-message budget as an argument.
+///
+/// This exists because a test of *parsing* cannot afford the ambient version:
+/// under [`parse_tool_calls`], a machine whose `env.conf` held
+/// `DIORAMA_MAX_TOOL_CALLS="2"` — a number its owner typed into a box on
+/// purpose — turned the assertion that a runaway message yields four calls into
+/// a failure that mentions nothing about the setting behind it. The production
+/// callers below still read the configuration; the tests hand over the constant.
+pub fn parse_tool_calls_with_limit(text: &str, max_calls: usize) -> Vec<ToolCall> {
     let mut calls = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -220,7 +261,7 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
             name: name.to_owned(),
             args,
         });
-        if calls.len() >= max_tool_calls_per_iteration() {
+        if calls.len() >= max_calls {
             break;
         }
     }
@@ -679,8 +720,9 @@ mod tests {
 
     #[test]
     fn parses_one_call() {
-        let calls = parse_tool_calls(
+        let calls = parse_tool_calls_with_limit(
             "前面是台词\n{\"tool\": \"recall_memories\", \"args\": {\"query\": \"那把刀\"}}\n",
+            MAX_TOOL_CALLS_PER_ITERATION,
         );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "recall_memories");
@@ -690,7 +732,7 @@ mod tests {
     #[test]
     fn parses_multiple_calls_across_lines() {
         let text = "{\"tool\": \"a\", \"args\": {}}\n普通文本\n{\"tool\": \"b\", \"args\": {}}";
-        let calls = parse_tool_calls(text);
+        let calls = parse_tool_calls_with_limit(text, MAX_TOOL_CALLS_PER_ITERATION);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "a");
         assert_eq!(calls[1].name, "b");
@@ -698,7 +740,8 @@ mod tests {
 
     #[test]
     fn missing_args_defaults_to_empty() {
-        let calls = parse_tool_calls("{\"tool\": \"perceive_nearby\"}");
+        let calls =
+            parse_tool_calls_with_limit("{\"tool\": \"perceive_nearby\"}", MAX_TOOL_CALLS_PER_ITERATION);
         assert_eq!(calls.len(), 1);
         assert!(calls[0].args.is_empty());
     }
@@ -917,13 +960,25 @@ mod tests {
         assert!(cleaned.contains("真的吗？"), "prose lost: {cleaned}");
     }
 
+    /// The cap trims, and it trims to the number it was handed.
+    ///
+    /// `parse_tool_calls_with_limit`, not `parse_tool_calls`: the wrapper reads
+    /// `DIORAMA_MAX_TOOL_CALLS` from the owner's saved settings, so a test of the
+    /// trimming rule run through it would fail on the machine of whoever set that
+    /// box — and say nothing about why.
     #[test]
     fn budget_caps_calls_per_iteration() {
         let mut text = String::new();
         for i in 0..10 {
             text.push_str(&format!("{{\"tool\": \"t{i}\", \"args\": {{}}}}\n"));
         }
-        assert_eq!(parse_tool_calls(&text).len(), MAX_TOOL_CALLS_PER_ITERATION);
+        assert_eq!(
+            parse_tool_calls_with_limit(&text, MAX_TOOL_CALLS_PER_ITERATION).len(),
+            MAX_TOOL_CALLS_PER_ITERATION
+        );
+        assert_eq!(parse_tool_calls_with_limit(&text, 2).len(), 2);
+        // Fewer calls than the budget: nothing is trimmed, nothing is invented.
+        assert_eq!(parse_tool_calls_with_limit(&text, 99).len(), 10);
     }
 
     #[test]
@@ -987,42 +1042,46 @@ mod tests {
     }
 
     #[test]
-    fn max_tool_iterations_from_env_var() {
-        std::env::set_var("DIORAMA_MAX_TOOL_ITERATIONS", "5");
-        assert_eq!(max_tool_iterations(), 5);
-        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
+    fn max_tool_iterations_parses_the_configured_value() {
+        assert_eq!(parse_max_tool_iterations(Some("5".to_owned())), 5);
     }
 
     #[test]
-    fn max_tool_iterations_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_MAX_TOOL_ITERATIONS", "not_a_number");
-        assert_eq!(max_tool_iterations(), MAX_TOOL_ITERATIONS);
-        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
+    fn max_tool_iterations_invalid_value_uses_default() {
+        assert_eq!(
+            parse_max_tool_iterations(Some("not_a_number".to_owned())),
+            MAX_TOOL_ITERATIONS
+        );
     }
 
     #[test]
-    fn max_tool_calls_from_env_var() {
-        std::env::set_var("DIORAMA_MAX_TOOL_CALLS", "7");
-        assert_eq!(max_tool_calls_per_iteration(), 7);
-        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
+    fn max_tool_calls_parses_the_configured_value() {
+        assert_eq!(parse_max_tool_calls(Some("7".to_owned())), 7);
     }
 
     #[test]
-    fn max_tool_calls_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_MAX_TOOL_CALLS", "xyz");
-        assert_eq!(max_tool_calls_per_iteration(), MAX_TOOL_CALLS_PER_ITERATION);
-        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
+    fn max_tool_calls_invalid_value_uses_default() {
+        assert_eq!(
+            parse_max_tool_calls(Some("xyz".to_owned())),
+            MAX_TOOL_CALLS_PER_ITERATION
+        );
     }
 
     #[test]
-    fn env_var_absent_uses_default_iterations() {
-        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
-        assert_eq!(max_tool_iterations(), MAX_TOOL_ITERATIONS);
+    fn an_absent_knob_uses_default_iterations() {
+        assert_eq!(
+            parse_max_tool_iterations(None),
+            MAX_TOOL_ITERATIONS,
+            "no file line and no exported variable must not mean zero"
+        );
     }
 
     #[test]
-    fn env_var_absent_uses_default_calls() {
-        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
-        assert_eq!(max_tool_calls_per_iteration(), MAX_TOOL_CALLS_PER_ITERATION);
+    fn an_absent_knob_uses_default_calls() {
+        assert_eq!(
+            parse_max_tool_calls(None),
+            MAX_TOOL_CALLS_PER_ITERATION,
+            "no file line and no exported variable must not mean zero"
+        );
     }
 }

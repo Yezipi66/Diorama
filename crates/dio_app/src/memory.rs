@@ -504,7 +504,7 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
         // The owner's word for somebody nobody can name, read from the same
         // `env.conf` the settings page writes. A command that prints names to
         // a person must print the person's word, not a hard-coded one.
-        let unresolved = crate::Settings::from_env().unresolved_name;
+        let unresolved = crate::Settings::from_files().unresolved_name;
         out.push_str("\nas the model would see it (ids are what it resolves against):\n");
         for line in text.lines() {
             out.push_str("  ");
