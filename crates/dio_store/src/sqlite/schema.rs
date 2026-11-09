@@ -36,6 +36,9 @@ use super::StoreError;
 /// proposal or a character's request to move somewhere.
 /// `29` = additive `state_history.at_seq` — the transcript seq a state change
 /// happened at, so a perspective can say "before I got here" without a clock.
+/// `30` = additive per-session card instance on `character_states`
+/// (`instance_card_json`, `instance_base_version`) — a session's own card
+/// snapshot, decoupled from the global revision chain.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -54,7 +57,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -985,6 +988,56 @@ fn apply_v29(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v30 — a session's own card snapshot, on `character_states`.
+///
+/// # Why columns here and not a new table
+///
+/// The instance is one more fact about a `(session, character)` binding, with
+/// the same key and the same lifetime as the health, position and interior
+/// already in this table. A separate table would be a second place a binding's
+/// state lives, and a deletion path that forgets it would leave an instance
+/// behind for a character the world no longer has.
+///
+/// # Why nullable rather than a default
+///
+/// NULL is the truth about every row written before this version: no instance
+/// was ever taken for it. A default card would be inventing a snapshot — and a
+/// `base_version` of 0 would be claiming a provenance nobody established. The
+/// instance is taken lazily, at a session's first dialogue, so "not yet" is a
+/// real state the reader must be able to see.
+///
+/// # Why no hash column
+///
+/// The content hash is derived from the card, and a stored copy could disagree
+/// with the content it claims to describe. The reader recomputes it from
+/// `instance_card_json` on load, so there is exactly one source for it.
+///
+/// Guarded per column rather than per version, the way v28/v29 are: a
+/// `user_version` can be wound back without the table going back with it, and
+/// SQLite has no `ADD COLUMN IF NOT EXISTS` — running a bare batch on a
+/// database that already has one of the columns raises `duplicate column
+/// name`, which is also what a genuinely wrong table raises.
+fn apply_v30(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "character_states")? {
+        return Ok(());
+    }
+    if !column_exists(tx, "character_states", "instance_card_json")? {
+        tx.execute(
+            "ALTER TABLE character_states ADD COLUMN instance_card_json TEXT",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if !column_exists(tx, "character_states", "instance_base_version")? {
+        tx.execute(
+            "ALTER TABLE character_states ADD COLUMN instance_base_version INTEGER",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
 
 
 const SCHEMA_V16: &str = "\
@@ -1733,6 +1786,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v27(&tx)?;
                     apply_v28(&tx)?;
                     apply_v29(&tx)?;
+                    apply_v30(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

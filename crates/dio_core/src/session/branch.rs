@@ -36,7 +36,10 @@ pub struct BranchProvenance {
 ///
 /// Transient output state is intentionally excluded: a branch always starts
 /// with no attempt in flight.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Only `PartialEq`, not `Eq`: the bindings may carry card instances, whose
+/// cards are not `Eq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     /// The session this snapshot was taken from (checked against the parent).
     pub source_session: SessionId,

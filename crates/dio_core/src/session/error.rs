@@ -81,6 +81,14 @@ pub enum SessionError {
         /// The character that was already bound.
         character: CharacterId,
     },
+    /// A card-instance replacement named a binding with no instance yet.
+    ///
+    /// Taking the first snapshot is `initialize_instance`'s job: a replacement
+    /// cannot invent the provenance a snapshot must carry.
+    CardInstanceMissing {
+        /// The bound character that has no card instance.
+        character: CharacterId,
+    },
     /// A manual operation was invalid for the binding.
     InvalidManualOperation {
         /// The character the operation targeted.
@@ -138,6 +146,13 @@ impl fmt::Display for SessionError {
                 write!(
                     f,
                     "character already bound to session: {}",
+                    character.as_str()
+                )
+            }
+            SessionError::CardInstanceMissing { character } => {
+                write!(
+                    f,
+                    "character {} has no card instance to replace",
                     character.as_str()
                 )
             }

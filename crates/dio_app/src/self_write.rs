@@ -32,7 +32,7 @@
 //!
 //! A memory body names its actors by [`CharacterId`], never by name. Names
 //! repeat — the roster may hold two characters called 阿宁 — and they change,
-//! via `commit_card_change`, with nothing in the store updated. A body that
+//! through the global card chain, with nothing in the store updated. A body that
 //! said 「那个背弓的人」 is therefore ambiguous across two characters' worth of
 //! retrieval and silently wrong after a rename. The id has exactly one
 //! referent for the life of the story.

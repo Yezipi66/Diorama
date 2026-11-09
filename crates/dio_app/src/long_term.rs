@@ -805,18 +805,25 @@ pub fn gather_context(
             )
         })?;
 
-    // The baseline is the *head of the version chain* when there is one.
-    //
-    // Phase 8 made a card evolve at runtime without touching the authoring
-    // file, so an evaluation that read the file would compare against a version
-    // that is no longer in force — and every candidate it produced would be
-    // refused as stale, against a baseline the character has already moved past.
-    // Reading the head is also what keeps the two rules in step: `card_version`
-    // is the head's content hash, which is the same string a claim gets pinned
-    // to and the same string the handover re-reads.
-    let card = dio_core::card_revision::current_card(repo, &character, &authored);
-
     let session = SessionId::new(request.session_id.clone());
+
+    // The baseline is this session's card instance when one has been taken.
+    //
+    // The instance is the card the conversation is actually talking to, so an
+    // evaluation compares the character's drift against that snapshot rather
+    // than against a global head the session may never have adopted. A job with
+    // no instance on file falls back to the chain head — the same baseline the
+    // bind would have snapshotted — which keeps evaluations that predate the
+    // bind (or run outside one) meaningful instead of baseline-less.
+    //
+    // `card_version` is the baseline's content hash, the same string a claim is
+    // pinned to and the handover re-reads, so whichever source supplied the
+    // card the two rules stay in step.
+    let card = match repo.load_card_instance(&session, &character)? {
+        Some(instance) => instance.card,
+        None => dio_core::card_revision::current_card(repo, &character, &authored),
+    };
+
     let state = read_state(repo, &session, &character);
     let relationships = repo
         .load_relationships(&session, &character)

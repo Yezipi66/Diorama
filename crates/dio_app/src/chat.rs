@@ -126,7 +126,9 @@ use dio_core::axes::Annotated;
 use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
 use dio_core::scope::{CharacterState, ConversationScope, TurnSpeaker};
-use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
+use dio_core::session::{
+    CardInstance, CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel,
+};
 use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore, TurnId};
 use dio_core::window::{older_turns_for_summary, ConversationWindow, WindowedHistory};
 use dio_core::CharacterCard;
@@ -1863,7 +1865,7 @@ pub fn run_chat_multi_char_announcing<L, W, M, X>(
     writer: Option<X>,
     director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
     mut state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
-    characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
+    mut characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
     announcer: Arc<dyn crate::bg_jobs::Announcer>,
 ) -> Result<usize, AppError>
 where
@@ -1914,7 +1916,15 @@ where
         .start()
         .map_err(|e| AppError::Turn(format!("cannot start the session: {e}")))?;
 
-    // Bind all characters, restoring state from DB if available
+    // Bind all characters, restoring state from DB if available.
+    //
+    // Each character's roster card is swapped for this session's card instance
+    // as it is bound, so every downstream roster reader — the per-round clone,
+    // the prompt identity, the divergence baseline, the tool context — converges
+    // on the snapshot this conversation is actually talking to rather than on
+    // the global chain head. Collected here and applied after the loop because
+    // the loop borrows `characters`.
+    let mut instance_cards: Vec<(CharacterId, CharacterCard)> = Vec::new();
     for (id, card, position, health) in &characters {
         //  Restore state from DB if it exists (persistence across restarts)
         let saved_state = repo
@@ -1985,8 +1995,39 @@ where
         // card's values instead would silently return a moved character to its
         // baseline on restart — zeroing a live divergence streak for a reason
         // that has nothing to do with the character. No stored interior means it
-        // never has, and the card is the only thing that can supply a baseline.
-        let current = dio_core::card_revision::current_card(&repo, id, card);
+        // never has, and the instance card is the only thing that can supply a
+        // baseline.
+        //
+        //  The baseline card is this session's instance, not the chain head. A
+        // stored instance is restored verbatim: re-snapshotting from the head on
+        // restart would move the card back under a conversation already talking
+        // to the old one. No instance means this session — or an old session
+        // predating instances — has never taken one, so snapshot the current
+        // head. That backfills old sessions without touching their evolved
+        // interior or divergence counters, which are restored above regardless.
+        let instance = match repo
+            .load_card_instance(&resolved.session, id)
+            .map_err(|e| AppError::Turn(format!("cannot read the card instance of {id}: {e}")))?
+        {
+            Some(stored) => stored,
+            None => {
+                let now = SqliteCharacterMemoryRepository::card_revision_now_millis();
+                crate::card_apply::seed_baseline(&repo, id, card, now)
+                    .map_err(|e| AppError::Turn(format!("cannot seed the baseline of {id}: {e}")))?;
+                let head = crate::card_apply::head_revision(&repo, id)
+                    .map_err(|e| AppError::Turn(format!("cannot read the head of {id}: {e}")))?;
+                let instance = CardInstance::new(head.version, head.card);
+                if let Err(e) = repo.save_card_instance(&resolved.session, id, &instance) {
+                    eprintln!("⚠ 无法持久化 {id} 的会话卡实例: {e}");
+                }
+                instance
+            }
+        };
+        kernel
+            .initialize_instance(id, instance.clone())
+            .map_err(|e| AppError::Turn(format!("cannot snapshot the instance of {id}: {e}")))?;
+        let current = instance.card.clone();
+        instance_cards.push((id.clone(), instance.card));
         let stored = repo
             .load_evolved_interior(&resolved.session, id)
             .map_err(|e| AppError::Turn(format!("cannot read the interior of {id}: {e}")))?;
@@ -2041,6 +2082,15 @@ where
             Some(health),
         ) {
             eprintln!("⚠ 无法持久化角色状态到数据库: {e}");
+        }
+    }
+
+    //  Converge the roster on the instances just bound. Every reader downstream
+    // takes the card from this vec, so swapping the content here is what makes
+    // the whole session speak to its own snapshot instead of the chain head.
+    for (id, instance_card) in instance_cards {
+        if let Some(entry) = characters.iter_mut().find(|(cid, ..)| *cid == id) {
+            entry.1 = instance_card;
         }
     }
 
@@ -2394,7 +2444,7 @@ where
 
     //  M6: the id → name map for every user-visible string this loop prints.
     // Built once from the roster because the roster is the only place a name
-    // lives, and rebuilt nowhere: a rename goes through `commit_card_change`
+    // lives, and rebuilt nowhere: a rename goes through the global card chain
     // and a new process, so a stale map here costs one process's worth of
     // display and a live rebuild would mean a re-read of the cast on every
     // line printed.
@@ -5976,26 +6026,26 @@ where
                 // aborting a conversation over one would be a worse failure
                 // than the one it prevents.
                 for (id, card, _, _) in &characters {
-                    //  debt-2 phase 2: the state compared here is the *current*
-                    // card's projection, and the baseline is the current card.
+                    //  Both sides of the comparison come from this session's
+                    // instance: the state is projected with the instance's
+                    // identity fields, and the baseline is the instance card
+                    // itself (the roster was converged onto it at bind).
                     //
-                    // Both sides must come from the same version. Comparing a
-                    // state projected from the authored file against a head that
-                    // has since evolved would report drift for a character that
-                    // had merely been revised — and the revision is the thing
-                    // this whole mechanism is supposed to produce. Reading the
-                    // head is also what makes "a new baseline clears the streak"
-                    // true: after the State LLM writes a version, the next
-                    // observation compares the new value against the new
-                    // baseline and matches.
-                    let current = dio_core::card_revision::current_card(&repo, id, card);
+                    // Reading the instance rather than the chain head is what
+                    // keeps a global revision this session has not adopted from
+                    // registering as drift — the character is compared against
+                    // the card this conversation is actually talking to. It also
+                    // keeps "a new baseline clears the streak" true: when the
+                    // instance's card is replaced, the next observation compares
+                    // the new value against the new baseline and matches.
+                    //
                     //  The card-aware read fills in only the four fields
                     // nothing else can write. The three evolvable fields come
                     // from the state, which is what makes this comparison
                     // falsifiable: re-projecting them from the card here is
                     // what made every counter in this loop a mathematical
                     // certainty rather than an observation.
-                    let Ok(state) = kernel.character_state_with_identity(id, &current) else {
+                    let Ok(state) = kernel.character_state_with_identity(id, card) else {
                         continue;
                     };
                     match crate::divergence::observe_divergence(
@@ -6003,7 +6053,7 @@ where
                         queue,
                         &resolved.session,
                         id,
-                        &current,
+                        card,
                         &state,
                         &mut divergence_watcher,
                         &self_written_fields,

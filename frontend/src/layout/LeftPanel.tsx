@@ -1,4 +1,4 @@
-import { Users, User } from "lucide-react";
+import { Layers, Users, User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCharacterAvatar, type SessionRosterEntryDto } from "../api";
 import { judgePresence, type Placement } from "./presence";
@@ -39,6 +39,13 @@ export interface LeftPanelProps {
    * 两个入口都必须存在 —— 只给标题入口的话，用户点角色的第一反应会落空。
    */
   onSelectCharacter?: (id: string) => void;
+  /**
+   * 点击角色行上的「会话卡实例」小图标：打开这一局对该角色的卡实例弹窗。
+   *
+   * 和 `onSelectCharacter` 是两件事 —— 一个进角色管理页（改链上卡），一个看
+   * 这一局持有的副本。只在给了它的时候渲染那颗图标，没给的调用方不受影响。
+   */
+  onOpenSessionInstance?: (id: string) => void;
   /**
    * **这个世界里的人**（名册）。
    *
@@ -117,6 +124,7 @@ export function LeftPanel({
   roster,
   onOpenCharacterManager,
   onSelectCharacter,
+  onOpenSessionInstance,
   cast,
   castLoaded,
   placements,
@@ -189,6 +197,7 @@ export function LeftPanel({
         castLoaded={!!castLoaded}
         onOpenCharacterManager={onOpenCharacterManager}
         onSelectCharacter={onSelectCharacter}
+        onOpenSessionInstance={onOpenSessionInstance}
       />
     </div>
   );
@@ -334,12 +343,14 @@ function RosterLibrary({
   castLoaded,
   onOpenCharacterManager,
   onSelectCharacter,
+  onOpenSessionInstance,
 }: {
   placements?: SessionRosterEntryDto[];
   cast: { id: string; name: string }[];
   castLoaded: boolean;
   onOpenCharacterManager?: () => void;
   onSelectCharacter?: (id: string) => void;
+  onOpenSessionInstance?: (id: string) => void;
 }) {
   const [query, setQuery] = useState("");
 
@@ -442,6 +453,22 @@ function RosterLibrary({
                   <span className="shrink-0 text-right text-[10px] tabular-nums text-muted-foreground/70">
                     {positionText(r)}
                   </span>
+                ) : null}
+                {onOpenSessionInstance ? (
+                  <button
+                    onClick={(e) => {
+                      // 行本身是「进角色管理页」；这颗图标是另一件事，别顺手带过去。
+                      e.stopPropagation();
+                      onOpenSessionInstance(r.id);
+                    }}
+                    className={`shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted/60 hover:text-foreground ${
+                      dimmed ? "opacity-45" : ""
+                    }`}
+                    title="会话卡实例"
+                    aria-label={`会话卡实例：${r.name ?? r.id}`}
+                  >
+                    <Layers className="size-3" />
+                  </button>
                 ) : null}
               </li>
             );

@@ -33,7 +33,7 @@ use std::sync::{Arc, RwLock};
 
 use dio_core::memory::MemoryError;
 use dio_core::scope::EvolvedField;
-use dio_core::session::EvolvedInterior;
+use dio_core::session::{CardInstance, EvolvedInterior};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -822,6 +822,124 @@ impl SqliteCharacterMemoryRepository {
                 session.as_str()
             ))
         })
+    }
+
+    /// Persist one session's card instance for a character.
+    ///
+    /// The two columns are written in one statement: they are one snapshot, and
+    /// two writes would let a reader observe a card from this save beside a
+    /// base version from the last. Narrow for the same reason
+    /// [`Self::save_evolved_interior`] is — the `DO UPDATE` names only the
+    /// columns it owns, so saving an instance can neither move a body nor
+    /// rewrite an interior.
+    ///
+    /// The content hash is deliberately not stored. It is derived from the
+    /// card, and a stored copy could disagree with the content it claims to
+    /// describe; [`Self::load_card_instance`] recomputes it on the way out.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the card cannot be serialized or the write
+    /// fails.
+    pub fn save_card_instance(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        instance: &CardInstance,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let card_json = serde_json::to_string(&instance.card).map_err(|e| {
+            format!(
+                "character_states: cannot serialize the card instance for {character}: {e}"
+            )
+        })?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO character_states (session, character, instance_card_json, \
+             instance_base_version, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               instance_card_json = excluded.instance_card_json, \
+               instance_base_version = excluded.instance_base_version, \
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                card_json,
+                i64::try_from(instance.base_version).unwrap_or(i64::MAX),
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        Ok(())
+    }
+
+    /// Read back one session's card instance for a character, or `None` when
+    /// none has been taken.
+    ///
+    /// `None` covers both "no row" and "a row whose instance columns are NULL":
+    /// a row written before v30, or by a writer that only recorded health or an
+    /// interior, genuinely has no instance, and the bind path's cue is the same
+    /// in both cases.
+    ///
+    /// The instance is reconstructed through [`CardInstance::new`], so the
+    /// content hash is recomputed from the stored card rather than trusted from
+    /// disk — a hash that could rot independently of its card would make the
+    /// version tag a claim nothing verifies.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the stored card cannot be read, or when a card
+    /// is present without its base version — a half-written snapshot the
+    /// single-statement writer cannot produce, and not one to guess at.
+    pub fn load_card_instance(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Option<CardInstance>, String> {
+        let conn = self
+            .conn()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let row: Option<(Option<String>, Option<i64>)> = conn
+            .query_row(
+                "SELECT instance_card_json, instance_base_version FROM character_states \
+                 WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        let Some((card_json, base_version)) = row else {
+            return Ok(None);
+        };
+        let Some(card_json) = card_json else {
+            return Ok(None);
+        };
+        let Some(base_version) = base_version else {
+            return Err(format!(
+                "character_states: {}/{character} holds an instance card without a base version",
+                session.as_str()
+            ));
+        };
+        let base_version = u64::try_from(base_version).map_err(|_| {
+            format!(
+                "character_states: {}/{character} holds a negative instance base version",
+                session.as_str()
+            )
+        })?;
+        let card: dio_core::character_card::CharacterCard =
+            serde_json::from_str(&card_json).map_err(|e| {
+                format!(
+                    "character_states: {}/{character} holds an unreadable instance card: {e}",
+                    session.as_str()
+                )
+            })?;
+        Ok(Some(CardInstance::new(base_version, card)))
     }
 
     /// Read back one character's cold-start lifecycle runtime.

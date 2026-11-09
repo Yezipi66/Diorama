@@ -86,6 +86,7 @@ pub mod extract;
 /// Noticing a Ctrl-C that arrives while a reply is in flight, where the line
 /// editor cannot see it. Always present; it does nothing in a build with no
 /// terminal, which is the behaviour that existed before it.
+pub mod instance_edit;
 pub mod interrupt;
 pub mod judge;
 pub mod long_term;

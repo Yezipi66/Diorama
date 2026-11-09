@@ -1432,7 +1432,10 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
     // The interior is the character's **own** current value, not the card's:
     // it has evolved since the bind-time baseline, and reading the card here
     // would tell a character it had just become something it had not become.
-    // Only the four fields nothing else can write are filled in from the card.
+    // Only the four fields nothing else can write are filled in from the card —
+    // and that card is the roster's, which the bind path converged onto this
+    // session's instance, so the identity a character reads is the one this
+    // conversation is talking to rather than the global chain head.
     let card = ctx
         .roster
         .iter()
@@ -1440,9 +1443,8 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
         .map(|(_, card, ..)| card);
     let state = match card {
         Some(card) => {
-            let current = dio_core::card_revision::current_card(ctx.repo, ctx.self_id, card);
             let mut with_identity = state;
-            with_identity.apply_card_identity(&current);
+            with_identity.apply_card_identity(card);
             with_identity
         }
         None => state,

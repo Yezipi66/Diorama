@@ -32,6 +32,64 @@ export async function editCardField(
   return invoke("edit_card_field", { characterId, field, value });
 }
 
+/**
+ * 会话卡实例 —— 一个会话对某个角色持有的工作副本（后端 `SessionCardInstanceDto`）。
+ *
+ * 和链上角色卡的区别全在 `tag`：内容还和 base 版本一致就是 `v{n}`，漂了
+ * （被这一局改过 / 评估过）就是 `detached`。`base_version` 是它声称的出处，
+ * detached 时只说明「上次对齐到哪」，不是内容的身份。
+ */
+export interface SessionCardInstanceDto {
+  character_id: string;
+  base_version: number;
+  tag: string;
+  card: CharacterCardData;
+  warnings: { field: string; message: string }[];
+}
+
+/**
+ * 读这一局对该角色的卡实例。
+ *
+ * 先发起对话才有实例（bind 路径建它）—— 后端没有实例时报错，界面据此提示，
+ * 不显示一张和这个角色无关的空卡。
+ */
+export async function getSessionCardInstance(characterId: string): Promise<SessionCardInstanceDto> {
+  return invoke<SessionCardInstanceDto>("get_session_card_instance", { characterId });
+}
+
+/**
+ * 把这一局的实例变基到链上某个版本：卡体换成目标版本，`base_version` 移到目标，
+ * `tag` 重新推导。全局链不动 —— 变基只搬这一局的副本。
+ */
+export async function rebaseSessionCardInstance(
+  characterId: string,
+  targetVersion: number,
+): Promise<SessionCardInstanceDto> {
+  return invoke<SessionCardInstanceDto>("rebase_session_card_instance", {
+    characterId,
+    targetVersion,
+  });
+}
+
+/**
+ * 手动改实例的一个字段。
+ *
+ * 和 `editCardField` 是两件事：链不动，只有这一局的副本动，`base_version`
+ * 也不动 —— 于是 `tag` 大概率读成 `detached`。返回的 warnings 是这次改动的
+ * 后果（改身份字段会牵动旧记忆），照原样显示。
+ */
+export async function editSessionCardInstanceField(
+  characterId: string,
+  field: string,
+  value: string,
+): Promise<SessionCardInstanceDto> {
+  return invoke<SessionCardInstanceDto>("edit_session_card_instance_field", {
+    characterId,
+    field,
+    value,
+  });
+}
+
 /** 版本链上的一条 revision（后端 `CardVersionView`，不含卡体）。 */
 export interface CardVersionDto {
   version: number;

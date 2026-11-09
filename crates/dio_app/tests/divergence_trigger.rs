@@ -309,6 +309,58 @@ fn the_counter_is_cleared_after_the_trigger() {
     );
 }
 
+/// The clear at the threshold is durable **before** the job is submitted.
+///
+/// `observe_divergence` persists the counters first and submits second, so a
+/// queue that refuses the job cannot leave the streak running: the interval is
+/// over the moment the threshold is reached, and the worst case is one lost
+/// evaluation rather than a streak that re-fires every round until a submit
+/// finally lands. This drives that ordering over a real store and a real queue
+/// whose write lock is held by another connection.
+#[test]
+fn a_threshold_crossing_clears_the_streak_even_when_the_submit_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir.path().join("story.db"));
+    let queue_path = dir.path().join("story.jobs.db");
+    let mut queue = open_queue(&queue_path);
+    let mut w = watcher(2);
+    let card = card_with_baseline();
+
+    // Hold the queue's write lock from a second connection, so the trigger's
+    // submit fails the way a broken queue would.
+    let lock = rusqlite::Connection::open(&queue_path).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let mut failure = None;
+    for _ in 0..2 {
+        if let Err(e) = observe_divergence(
+            &repo,
+            &mut queue,
+            &session(),
+            &painter(),
+            &card,
+            &diverged_state(),
+            &mut w,
+            &[],
+        ) {
+            failure = Some(e);
+        }
+    }
+    drop(lock);
+
+    assert!(
+        failure.is_some(),
+        "the submit must fail against a queue whose write lock is held"
+    );
+    let counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
+    assert_eq!(
+        counter.get(&painter(), "relationship_state"),
+        0,
+        "the streak was cleared before the submit was attempted"
+    );
+}
+
 /// The clear is scoped to the field that triggered. A character accumulating
 /// streaks in two fields must not lose the untouched one to the other's
 /// trigger.

@@ -31,6 +31,7 @@ pub mod binding;
 pub mod branch;
 pub mod error;
 pub mod ids;
+pub mod instance;
 pub mod lifecycle;
 pub mod output;
 pub mod phase;
@@ -50,6 +51,7 @@ pub use ids::{
     ChapterNodeId, CharacterId, CharacterIdError, IdSource, OutputAttemptId, SequentialIds,
     SessionId,
 };
+pub use instance::{CardInstance, InstanceTag};
 pub use lifecycle::{LifecycleMode, ManualRuntime};
 pub use output::{AttemptRecord, FailureReason, OutputOutcome, OutputState};
 pub use phase::SessionPhase;
@@ -57,7 +59,10 @@ pub use recording::ContinuousRecordingState;
 pub use world_name::next_world_name;
 
 /// The authoritative runtime-state kernel for a single session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Only `PartialEq`, not `Eq`: a binding may carry a card instance, whose card
+/// is not `Eq`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionKernel {
     id: SessionId,
     display_name: String,
@@ -675,6 +680,74 @@ impl SessionKernel {
             .evolved
             .as_ref()
             .map(|e| e.get(field))
+    }
+
+    /// Take this session's card snapshot for a character, once.
+    ///
+    /// Returns whether it wrote. Like [`Self::initialize_evolved`], it writes
+    /// **once**: a binding that already holds a [`CardInstance`] is left alone,
+    /// because re-taking the snapshot would move the session's card back under
+    /// a conversation that has already been talking to the old one. Replacing
+    /// the content is [`Self::replace_instance_card`]'s job, and it reports what
+    /// changed instead of doing it silently.
+    pub fn initialize_instance(
+        &mut self,
+        character: &CharacterId,
+        instance: CardInstance,
+    ) -> SessionResult<bool> {
+        let binding = self.binding_mut(character)?;
+        if binding.instance.is_some() {
+            return Ok(false);
+        }
+        binding.instance = Some(instance);
+        Ok(true)
+    }
+
+    /// This session's card snapshot for a character, if one has been taken.
+    ///
+    /// `Ok(None)` is a bound character that has not been snapshotted yet — a
+    /// different fact from an unbound one, which is the error case.
+    pub fn instance(&self, character: &CharacterId) -> SessionResult<Option<&CardInstance>> {
+        Ok(self.binding(character)?.instance.as_ref())
+    }
+
+    /// Replace the card portion of this session's instance, leaving everything
+    /// else the binding holds alone.
+    ///
+    /// `Some(v)` rebases the instance onto chain version `v`; `None` keeps the
+    /// current base, which is the honest choice for an edit that did not come
+    /// from the chain. The content hash is recomputed from the new card, and
+    /// the changed card field paths are returned so a caller can report the
+    /// edit rather than re-derive it.
+    ///
+    /// The runtime is deliberately out of reach: `evolved`, health, position
+    /// and every other binding field are the character's own state, and a card
+    /// replacement is not a reason to move them. A binding with no instance is
+    /// an error — taking the first snapshot is [`Self::initialize_instance`]'s
+    /// job, because a replacement cannot invent the provenance a snapshot must
+    /// carry.
+    pub fn replace_instance_card(
+        &mut self,
+        character: &CharacterId,
+        card: crate::character_card::CharacterCard,
+        base_version: Option<u64>,
+    ) -> SessionResult<Vec<String>> {
+        let binding = self.binding_mut(character)?;
+        let Some(instance) = binding.instance.as_mut() else {
+            return Err(SessionError::CardInstanceMissing {
+                character: character.clone(),
+            });
+        };
+        let changed = crate::card_field::diff_cards(&instance.card, &card)
+            .into_iter()
+            .map(|d| d.field)
+            .collect();
+        instance.content_hash = crate::card_field::card_content_hash(&card);
+        instance.card = card;
+        if let Some(version) = base_version {
+            instance.base_version = version;
+        }
+        Ok(changed)
     }
 
     /// Record the owner's own emotional state.

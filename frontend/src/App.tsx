@@ -21,6 +21,7 @@ import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
 import { CharacterManager } from "./layout/CharacterManager";
+import { SessionInstanceDialog } from "./character/SessionInstanceDialog";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
 import { enterSession } from "./sessions/enterSession";
@@ -89,6 +90,8 @@ export default function App() {
   const [characterManagerOpen, setCharacterManagerOpen] = useState(false);
   /** 角色管理页当前选中的角色。null = 标题入口进来的「不选人」。 */
   const [characterManagerSelected, setCharacterManagerSelected] = useState<string | null>(null);
+  /** 会话卡实例弹窗当前打开的角色。null = 没开。 */
+  const [sessionInstanceCharacter, setSessionInstanceCharacter] = useState<string | null>(null);
   /**
    * 两个入口共用一个开页动作：标题进来不选人，角色行进来直接是那个人。
    * 选择状态住在这里而不是页面里 —— 页面开着的时候再点左栏另一行，
@@ -97,6 +100,15 @@ export default function App() {
   const openCharacterManager = useCallback((id: string | null) => {
     setCharacterManagerSelected(id);
     setCharacterManagerOpen(true);
+  }, []);
+  /**
+   * 左栏角色行上的「会话卡实例」图标 —— 打开这一局对该角色持有的副本。
+   *
+   * 和 `openCharacterManager` 分开：那个改的是所有会话共用的链上卡，这个看的是
+   * 当前这一局的副本（可变基、可改字段）。
+   */
+  const openSessionInstance = useCallback((id: string) => {
+    setSessionInstanceCharacter(id);
   }, []);
 
   const applyStatus = useCallback((status: ChatStatusDto) => {
@@ -337,6 +349,7 @@ export default function App() {
             speakerId={lastSpeaker}
             onOpenCharacterManager={() => openCharacterManager(null)}
             onSelectCharacter={(id) => openCharacterManager(id)}
+            onOpenSessionInstance={openSessionInstance}
           />
         }
         leftRail={
@@ -399,6 +412,15 @@ export default function App() {
             />
           </div>
         </div>
+      )}
+
+      {/* 会话卡实例：这一局对该角色持有的工作副本（可变基、可改字段）。
+          和上面的角色管理页是两扇门 —— 那扇改链，这扇改这一局。 */}
+      {sessionInstanceCharacter && (
+        <SessionInstanceDialog
+          characterId={sessionInstanceCharacter}
+          onClose={() => setSessionInstanceCharacter(null)}
+        />
       )}
 
       <AlertDialog

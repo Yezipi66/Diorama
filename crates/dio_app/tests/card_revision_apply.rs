@@ -1,5 +1,6 @@
-//! Debt-2 phase 8, end to end: an accepted long-term candidate becomes a card
-//! version, and the version chain can be read, compared and rolled back.
+//! Debt-2 phase 8, end to end: an accepted long-term candidate moves the
+//! session's card instance, and the global version chain can still be read,
+//! compared and rolled back.
 //!
 //! # What this file is for
 //!
@@ -7,8 +8,8 @@
 //! the other half, over the same real machinery: a real `Queue` on a real file,
 //! a real SQLite store, a real card directory, and a scripted model that answers
 //! the long-term prompt with real JSON. Nothing here asserts a conclusion the
-//! mechanism produced about itself — every assertion is about what a card
-//! version says.
+//! mechanism produced about itself — every assertion is about what the
+//! evaluation's application says.
 //!
 //! # The boundary under test
 //!
@@ -17,6 +18,11 @@
 //! changed" would pass just as well if the change had been reasoned about by
 //! hand; these tests check *who* changed it, against which baseline, with what
 //! evidence, and that the things which must never change did not.
+//!
+//! The model's change lands on the session's instance, never on the global
+//! chain: one conversation's conclusion about the card it is talking to is not
+//! a version everybody else is talking to. The chain's own writer — a person's
+//! hand edit — is what the history, compare and rollback tests drive.
 //!
 //! The four refusals worth the most attention are at the bottom: a relationship
 //! field, an undeclared field, a stale baseline, and a claim aimed at another
@@ -29,7 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dio_app::bg_jobs::{BgJobOutcome, BgJobRunner};
-use dio_app::card_apply::{self, AppliedSummary};
+use dio_app::card_apply;
 use dio_app::divergence::LongTermEvaluationRequest;
 use dio_app::long_term::{self, LongTermContext, LongTermEvaluation, LongTermVerdict};
 use dio_app::state_llm::{StateError, StateLlm};
@@ -40,7 +46,7 @@ use dio_core::card_revision::{CardRevision, CardRevisionStore};
 use dio_core::character_card::{
     AdaptiveInterface, CharacterCard, CharacterCore, CARD_SCHEMA_VERSION,
 };
-use dio_core::session::CharacterId;
+use dio_core::session::{CardInstance, CharacterId, InstanceTag, SessionId};
 use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -86,6 +92,22 @@ impl Fixture {
     /// The card file's bytes, so a test can prove nothing wrote it.
     fn card_file(&self) -> Vec<u8> {
         std::fs::read(self.cards.join(format!("{PAINTER}.json"))).expect("card file reads")
+    }
+
+    /// Record the baseline and take the session's instance, so a long-term job
+    /// has an instance to land on. A session that never snapshotted has no card
+    /// portion to move, and the evaluation would answer `applied: None` for the
+    /// wrong reason.
+    fn seed_session(&self) {
+        let repo = self.repo();
+        let painter = CharacterId::new(PAINTER);
+        card_apply::seed_baseline(&repo, &painter, &self.card, 900).expect("baseline recorded");
+        repo.save_card_instance(
+            &SessionId::new("s1"),
+            &painter,
+            &CardInstance::new(0, self.card.clone()),
+        )
+        .expect("the instance is taken");
     }
 }
 
@@ -219,6 +241,7 @@ impl StateLlm for ScriptedStateLlm {
 /// phase 6 already covers the counter; what is under test here starts at the
 /// moment the job is picked up.
 fn run_long_term_raw(f: &Fixture, llm: ScriptedStateLlm) -> BgJobOutcome {
+    f.seed_session();
     let runner = BgJobRunner::spawn(
         f.queue.clone(),
         f.repo(),
@@ -251,16 +274,6 @@ fn run_long_term_raw(f: &Fixture, llm: ScriptedStateLlm) -> BgJobOutcome {
 /// Run one job with a scripted verdict, and take whatever it produced.
 fn run_long_term(f: &Fixture, reply: &str) -> BgJobOutcome {
     run_long_term_raw(f, ScriptedStateLlm::answering(reply))
-}
-
-/// The applied summary of a job that produced a version.
-fn applied_of(outcome: BgJobOutcome) -> AppliedSummary {
-    match outcome {
-        BgJobOutcome::LongTermEvaluated { applied, .. } => {
-            *applied.expect("an accepted candidate becomes a version")
-        }
-        other => panic!("expected a long-term evaluation, got {other:?}"),
-    }
 }
 
 /// A write lane that refuses to do anything.
@@ -349,12 +362,26 @@ fn history_of(f: &Fixture) -> Vec<CardRevision> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn an_accepted_candidate_becomes_a_card_version_with_its_evidence() {
+fn an_accepted_candidate_moves_the_session_instance_with_its_evidence() {
     let f = Fixture::new();
     let before_file = f.card_file();
-    let applied = applied_of(run_long_term(&f, &accepting_verdict()));
+    let (applied, evaluation) = match run_long_term(&f, &accepting_verdict()) {
+        BgJobOutcome::LongTermEvaluated {
+            applied,
+            evaluation,
+            ..
+        } => (
+            applied.expect("an accepted candidate moves the session's instance"),
+            *evaluation,
+        ),
+        other => panic!("expected a long-term evaluation, got {other:?}"),
+    };
+    let applied = *applied;
 
-    assert_eq!(applied.version, 1, "one change is one new version");
+    assert_eq!(
+        applied.version, 0,
+        "the instance is still based on the version it was taken from"
+    );
     assert_eq!(applied.changes.len(), 1);
     assert!(
         applied.changes[0].contains("core.core_personality"),
@@ -367,32 +394,42 @@ fn an_accepted_candidate_becomes_a_card_version_with_its_evidence() {
         "the card's content hash must move with it"
     );
 
-    let history = history_of(&f);
-    assert_eq!(history.len(), 2, "v0 is the authored card, v1 the change");
-    let (v0, v1) = (&history[0], &history[1]);
-    assert_eq!(v0.version, 0);
-    assert_eq!(v0.parent, None);
-    assert_eq!(v0.card, f.card, "v0 is the card as its author wrote it");
+    // The evidence travels with the evaluation, which is the difference between
+    // a change and a mutation.
     assert_eq!(
-        v1.parent,
-        Some(0),
-        "a chain is a line, and this is its shape"
+        evaluation.summary, "五十轮过去，他已经不是作者写下的那个寡言的人",
+        "the evaluator's own words are kept"
     );
-    assert_eq!(v1.character, CharacterId::new(PAINTER));
+    assert_eq!(evaluation.accepted.len(), 1);
     assert_eq!(
-        v1.card.core.core_personality,
-        vec!["寡言".to_string(), "记仇".to_string()]
+        evaluation.accepted[0].candidate.source_turn_ids,
+        vec!["turn_00000001".to_string()]
     );
-    // The evidence travels with the version, which is the difference between a
-    // version and a mutation.
-    assert_eq!(v1.reason, "五十轮过去，他已经不是作者写下的那个寡言的人");
-    assert_eq!(v1.source_turn_ids, vec!["turn_00000001"]);
-    assert!(v1.recorded_at > 0, "a version says when it happened");
-    // And the field-level diff says what changed without pasting two documents.
-    assert_eq!(v1.diff.len(), 1);
-    assert_eq!(v1.diff[0].field, "core.core_personality");
-    assert_eq!(v1.diff[0].before, Some("寡言".to_string()));
-    assert_eq!(v1.diff[0].after, Some("寡言; 记仇".to_string()));
+
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    let instance = repo
+        .load_card_instance(&SessionId::new("s1"), &painter)
+        .expect("the instance reads")
+        .expect("the instance is still there");
+    assert_eq!(
+        instance.card.core.core_personality,
+        vec!["寡言".to_string(), "记仇".to_string()],
+        "the instance holds the model's value"
+    );
+    assert_eq!(instance.base_version, 0, "a model's edit is not a rebase");
+    assert_eq!(
+        dio_app::instance_edit::instance_tag(&repo, &instance),
+        InstanceTag::Detached,
+        "the instance reads detached from the base it claims"
+    );
+    assert_eq!(
+        card_apply::history(&repo, &painter)
+            .expect("the history reads")
+            .len(),
+        1,
+        "the global chain keeps only its baseline: an instance write is not a chain write"
+    );
 
     assert_eq!(
         f.card_file(),
@@ -422,6 +459,16 @@ fn a_no_change_verdict_leaves_the_card_at_version_zero() {
         }
         other => panic!("expected a long-term evaluation, got {other:?}"),
     }
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    let instance = repo
+        .load_card_instance(&SessionId::new("s1"), &painter)
+        .expect("the instance reads")
+        .expect("the instance is still there");
+    assert_eq!(
+        instance.card, f.card,
+        "a conclusion of 'no change' moves neither the chain nor the instance"
+    );
     let history = history_of(&f);
     assert_eq!(history.len(), 1, "only the baseline was recorded");
     assert_eq!(history[0].version, 0);
@@ -434,6 +481,7 @@ fn the_model_is_asked_once_per_evaluation_and_the_rest_is_mechanical() {
     // being asked for twice, which is how a boundary quietly becomes a
     // conversation.
     let f = Fixture::new();
+    f.seed_session();
     let llm = ScriptedStateLlm::answering(&accepting_verdict());
     let calls = Arc::clone(&llm.calls);
     let runner = BgJobRunner::spawn(
@@ -469,30 +517,46 @@ fn the_model_is_asked_once_per_evaluation_and_the_rest_is_mechanical() {
         "exactly one evaluation per scheduled interval: the model is asked once, \
          and everything after that is the mechanism"
     );
-    assert_eq!(history_of(&f).len(), 2);
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    let instance = repo
+        .load_card_instance(&SessionId::new("s1"), &painter)
+        .expect("the instance reads")
+        .expect("the instance is still there");
+    assert_eq!(
+        instance.card.core.core_personality,
+        vec!["寡言".to_string(), "记仇".to_string()],
+        "the one evaluation is enough: the mechanism did the rest"
+    );
+    assert_eq!(
+        card_apply::history(&repo, &painter)
+            .expect("the history reads")
+            .len(),
+        1,
+        "and it wrote no chain version"
+    );
 }
 
 // ---------------------------------------------------------------------------
 // History, compare, rollback
 // ---------------------------------------------------------------------------
 
-/// Three versions: authored, then two changes.
+/// Three versions: authored, then two hand edits. The chain's own writer, not
+/// the model's job — the job moves a session's instance and appends nothing.
 fn three_versions(f: &Fixture) {
-    applied_of(run_long_term(f, &accepting_verdict()));
-    let second = serde_json::json!({
-        "type": "candidate",
-        "summary": "他开始怕人",
-        "candidates": [{
-            "character": PAINTER,
-            "field": "core.core_personality",
-            "before": "寡言; 记仇",
-            "after": "寡言; 记仇; 怕人",
-            "reason": "多段连续对话里他都躲着人",
-            "source_turn_ids": ["turn_00000002"]
-        }]
-    })
-    .to_string();
-    applied_of(run_long_term(f, &second));
+    let repo = f.repo();
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+    card_apply::apply_manual_edit(&repo, &painter, "core.core_personality", "寡言; 记仇", 2_000)
+        .expect("v1");
+    card_apply::apply_manual_edit(
+        &repo,
+        &painter,
+        "core.core_personality",
+        "寡言; 记仇; 怕人",
+        3_000,
+    )
+    .expect("v2");
 }
 
 #[test]
@@ -697,11 +761,17 @@ fn a_claim_aimed_at_another_character_never_reaches_a_card() {
     // Phase 7 refuses this at validation. The handover refuses it again,
     // because the handover is the last function between a proposal and a card
     // and a rule enforced only one layer up is a rule another caller can walk
-    // around. This test drives the handover directly.
+    // around. This test drives the handover directly, against a session's
+    // instance: the claim is aimed at somebody else, so neither the instance
+    // nor the global chain may move.
     let f = Fixture::new();
     let repo = f.repo();
     let painter = CharacterId::new(PAINTER);
     card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline recorded");
+    let session = SessionId::new("s1");
+    let instance = CardInstance::new(0, f.card.clone());
+    repo.save_card_instance(&session, &painter, &instance)
+        .expect("the session holds an instance");
 
     let context = long_term::gather_context(&repo, &request(), &f.library()).expect("context");
     let mut evaluation = long_term::validate(
@@ -738,10 +808,16 @@ fn a_claim_aimed_at_another_character_never_reaches_a_card() {
             base_card_version: card_content_hash(&f.card),
         });
 
-    let outcome =
-        card_apply::apply_evaluation(&repo, &evaluation, 2_000).expect("the handover answers");
+    let outcome = card_apply::apply_evaluation_to_instance(
+        &repo,
+        &session,
+        &painter,
+        &evaluation,
+        2_000,
+    )
+    .expect("the handover answers");
     assert!(
-        !outcome.applied(),
+        outcome.applied.is_none(),
         "a claim about somebody else writes nothing"
     );
     assert_eq!(outcome.refused.len(), 1);
@@ -749,6 +825,13 @@ fn a_claim_aimed_at_another_character_never_reaches_a_card() {
         outcome.refused[0].reason.contains(HEALER),
         "the refusal must name who it aimed at: {}",
         outcome.refused[0].reason
+    );
+    assert_eq!(
+        repo.load_card_instance(&session, &painter)
+            .expect("the instance reads")
+            .expect("the instance is still there"),
+        instance,
+        "a refused claim leaves the session's copy exactly where it was"
     );
     assert_eq!(history_of(&f).len(), 1, "only the baseline exists");
 }
@@ -786,12 +869,13 @@ fn a_claim_against_a_baseline_that_moved_is_refused() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn two_claims_about_the_same_field_produce_one_version_and_say_so() {
+fn two_claims_about_the_same_field_move_the_instance_once_and_say_so() {
     // A model asked for two different values of one field. Applying both in turn
     // would let the second silently overwrite the first; applying neither and
     // calling it a conflict would lose a change that was legal. The rule here:
-    // each claim is checked against the head plus the batch's work so far, so the
-    // one that matches the card survives and the other is refused as stale.
+    // each claim is checked against the instance plus the batch's work so far,
+    // so the one that matches the card survives and the other is refused as
+    // stale. The instance moves once; the global chain does not move at all.
     let f = Fixture::new();
     let verdict = serde_json::json!({
         "type": "candidate",
@@ -818,13 +902,28 @@ fn two_claims_about_the_same_field_produce_one_version_and_say_so() {
     .to_string();
 
     let repo = f.repo();
-    card_apply::seed_baseline(&repo, &CharacterId::new(PAINTER), &f.card, 1_000)
+    let painter = CharacterId::new(PAINTER);
+    card_apply::seed_baseline(&repo, &painter, &f.card, 1_000)
         .expect("the baseline is recorded, so there is something to apply onto");
-    let outcome = card_apply::apply_evaluation(&repo, &evaluation_from(&f, &verdict), 2_000)
-        .expect("the handover answers");
-    assert!(
-        outcome.applied(),
-        "one of the two is legal against the card"
+    let session = SessionId::new("s1");
+    repo.save_card_instance(&session, &painter, &CardInstance::new(0, f.card.clone()))
+        .expect("the session holds an instance");
+
+    let outcome = card_apply::apply_evaluation_to_instance(
+        &repo,
+        &session,
+        &painter,
+        &evaluation_from(&f, &verdict),
+        2_000,
+    )
+    .expect("the handover answers");
+    let applied = outcome
+        .applied
+        .expect("one of the two is legal against the card");
+    assert_eq!(
+        applied.changes.len(),
+        1,
+        "a batch is one move of the instance, not two"
     );
     assert_eq!(outcome.refused.len(), 1);
     assert!(
@@ -832,13 +931,21 @@ fn two_claims_about_the_same_field_produce_one_version_and_say_so() {
         "the loser must be told it lost to the card, not to a rule: {}",
         outcome.refused[0].reason
     );
-    let history = history_of(&f);
-    assert_eq!(history.len(), 2, "a batch is one version, not two");
-    assert_eq!(history[1].diff.len(), 1);
+    let instance = repo
+        .load_card_instance(&session, &painter)
+        .expect("the instance reads")
+        .expect("the instance is still there");
     assert_eq!(
-        history[1].source_turn_ids,
-        vec!["turn_00000001", "turn_00000002"],
-        "the version cites the evidence for what it took"
+        instance.card.core.core_personality,
+        vec!["寡言".to_string(), "记仇".to_string()],
+        "the surviving claim is the one the instance holds"
+    );
+    assert_eq!(
+        card_apply::history(&repo, &painter)
+            .expect("the history reads")
+            .len(),
+        1,
+        "the global chain keeps only its baseline: an instance write is not a chain write"
     );
 }
 
@@ -998,14 +1105,19 @@ fn a_person_cannot_edit_a_relationship_field() {
 }
 
 #[test]
-fn a_person_and_a_model_editing_the_same_field_both_work_and_stay_distinguishable() {
-    // The two writers share one chain, so the audit question is whether the
-    // chain can still say which was which. It can, because the *content* of the
-    // claim differs: the model cites turns, the person cites a marker.
+fn a_person_edits_the_chain_and_a_model_edits_the_instance() {
+    // The two writers no longer share one chain. The person's edit is the global
+    // chain's own new version; the model's evaluation moves only this session's
+    // instance. The audit question is whether the two can still be told apart,
+    // and they can: the chain's new version cites the person's marker, and the
+    // instance reads detached from the base it still claims.
     let f = Fixture::new();
     let repo = f.repo();
     let painter = CharacterId::new(PAINTER);
     card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
+    let session = SessionId::new("s1");
+    repo.save_card_instance(&session, &painter, &CardInstance::new(0, f.card.clone()))
+        .expect("the session holds an instance");
 
     let verdict = serde_json::json!({
         "type": "candidate",
@@ -1020,8 +1132,18 @@ fn a_person_and_a_model_editing_the_same_field_both_work_and_stay_distinguishabl
         }]
     })
     .to_string();
-    card_apply::apply_evaluation(&repo, &evaluation_from(&f, &verdict), 2_000)
-        .expect("the model's change applies");
+    let outcome = card_apply::apply_evaluation_to_instance(
+        &repo,
+        &session,
+        &painter,
+        &evaluation_from(&f, &verdict),
+        2_000,
+    )
+    .expect("the model's change applies to the instance");
+    assert!(
+        outcome.applied.is_some(),
+        "the model's change moved the session's copy"
+    );
 
     card_apply::apply_manual_edit(
         &repo,
@@ -1030,20 +1152,38 @@ fn a_person_and_a_model_editing_the_same_field_both_work_and_stay_distinguishabl
         "寡言; 记仇; 怕人",
         3_000,
     )
-    .expect("then the author corrects it");
+    .expect("then the author corrects the chain");
 
     let history = history_of(&f);
     assert_eq!(
         history.iter().map(|r| r.version).collect::<Vec<_>>(),
-        vec![0, 1, 2],
-        "one line, not two"
+        vec![0, 1],
+        "the chain got exactly its own new version, and the model's change is not on it"
     );
-    assert_eq!(history[1].source_turn_ids, vec!["turn_00000001"]);
-    assert_eq!(history[2].source_turn_ids, vec!["user:manual-edit"]);
+    assert_eq!(history[1].source_turn_ids, vec!["user:manual-edit"]);
     assert_eq!(
-        history[2].card.core.core_personality,
+        history[1].card.core.core_personality,
         vec!["寡言", "记仇", "怕人"],
-        "the author's value is the one in force"
+        "the author's value is the one the chain holds"
+    );
+
+    let instance = repo
+        .load_card_instance(&session, &painter)
+        .expect("the instance reads")
+        .expect("the instance is still there");
+    assert_eq!(
+        instance.card.core.core_personality,
+        vec!["寡言", "记仇"],
+        "the instance holds the model's value, not the author's"
+    );
+    assert_eq!(
+        instance.base_version, 0,
+        "a model's edit is not a rebase: the provenance claim stays where it was"
+    );
+    assert_eq!(
+        dio_app::instance_edit::instance_tag(&repo, &instance),
+        InstanceTag::Detached,
+        "the instance reads detached from the base it claims"
     );
 }
 

@@ -1717,7 +1717,7 @@ pub(crate) fn handle_long_term(
             // outcome, so re-running the model would only produce a second
             // opinion about an interval already judged. The refused claims ride
             // along in the summary instead.
-            let applied = apply_long_term(&repo, &evaluation, &context);
+            let applied = apply_long_term(&repo, &evaluation);
             Ok(BgJobOutcome::LongTermEvaluated {
                 job_id: job.id.clone(),
                 character,
@@ -1736,85 +1736,47 @@ pub(crate) fn handle_long_term(
     }
 }
 
-/// Apply one long-term evaluation to the character's card version chain.
-///
-/// Seeds the baseline first, so "restore the card as authored" is always
-/// expressible: without a v0 there is nothing to roll back *to*.
+/// Apply one long-term evaluation to the session's card instance.
 ///
 /// Never returns an error. An evaluation whose candidates cannot be applied is a
 /// conclusion — "this drift is not a change to the card" — and it is reported
 /// through the summary's refused list. The one thing it will not do is fail the
 /// job, because the job's job is done and re-running it would ask a model the
 /// same question twice.
+///
+/// The global chain is deliberately untouched. The evaluation is this session's
+/// conclusion about the card it is talking to; appending it to the shared
+/// history would make one conversation's drift everybody's baseline. The streak
+/// that scheduled the evaluation was already cleared by the trigger, so a job
+/// that lands, applies nothing, or finds no instance still leaves the counter
+/// honest.
 fn apply_long_term(
     repo: &SqliteCharacterMemoryRepository,
     evaluation: &crate::long_term::LongTermEvaluation,
-    context: &crate::long_term::LongTermContext,
 ) -> Option<Box<crate::card_apply::AppliedSummary>> {
     let recorded_at = SqliteCharacterMemoryRepository::card_revision_now_millis();
-    if let Err(e) =
-        crate::card_apply::seed_baseline(repo, &evaluation.character, &context.card, recorded_at)
-    {
-        eprintln!(
-            "⚠ 记录 {} 的角色卡基线失败，本次评估不写入新版本: {e} / \
-             could not record {}'s card baseline, so this evaluation writes no \
-             new version: {e}",
-            evaluation.character, evaluation.character
-        );
-        return None;
-    }
-    // Through `commit_card_change`, not `apply_evaluation` directly. The
-    // evaluation decided the card was out of date; the version it produces is a
-    // new baseline, and the state's copy of the changed field plus that field's
-    // divergence streak both have to follow it. The streak in particular is the
-    // counter this whole job was scheduled by — routing around the re-base
-    // would let it re-fire on every subsequent round for a field that has just
-    // been agreed with.
-    match crate::card_apply::commit_card_change(
+    match crate::card_apply::apply_evaluation_to_instance(
         repo,
         &evaluation.session,
         &evaluation.character,
-        || {
-            crate::card_apply::apply_evaluation(repo, evaluation, recorded_at).and_then(|outcome| {
-                // A batch that changed nothing has no version, and so nothing
-                // to re-base against. The closure still has to answer, and the
-                // answer is the head that is already in force — re-basing to
-                // it is a no-op, which is exactly right.
-                let revision = outcome
-                    .revision
-                    .clone()
-                    .or_else(|| crate::card_apply::head_revision(repo, &evaluation.character).ok())
-                    .ok_or(dio_core::card_revision::HistoryError::UnknownCharacter {
-                        character: evaluation.character.clone(),
-                    })?;
-                Ok((outcome, revision))
-            })
-        },
+        evaluation,
+        recorded_at,
     ) {
         Ok(outcome) => {
-            if !outcome.refused.is_empty() {
-                for refused in &outcome.refused {
-                    eprintln!(
-                        "⚠ 长期变更候选未被应用（{}）：{} / \
-                         a long-term change candidate was not applied ({}): {}",
-                        refused.field, refused.reason, refused.field, refused.reason
-                    );
-                }
+            for refused in &outcome.refused {
+                eprintln!(
+                    "⚠ 长期变更候选未被应用（{}）：{} / \
+                     a long-term change candidate was not applied ({}): {}",
+                    refused.field, refused.reason, refused.field, refused.reason
+                );
             }
-            crate::card_apply::AppliedSummary::of(&outcome).map(Box::new)
-        }
-        Err(crate::card_apply::CardChangeError::Apply(e)) => {
-            eprintln!(
-                "⚠ 应用长期评估失败，卡片未变: {e} / \
-                 could not apply the long-term evaluation; the card did not move: {e}"
-            );
-            None
+            outcome.applied.map(Box::new)
         }
         Err(e) => {
             eprintln!(
-                "⚠ 长期评估已写入新版本，但状态与计数器未跟随: {e} / \
-                 the evaluation wrote a new card version but the state and the \
-                 counters did not follow it: {e}"
+                "⚠ 应用长期评估失败，会话卡实例未变: {e} / \
+                 could not apply the long-term evaluation; the session's card \
+                 instance did not move: {e}"
             );
             None
         }

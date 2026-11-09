@@ -4604,33 +4604,16 @@ fn edit_card_field(
     value: String,
 ) -> Result<CardEditResult, String> {
     // ⭐ 角色卡是全局作者资产，不依赖某个会话在不在跑。版本链按角色寻址，
-    // `apply_manual_edit` 本身不需要 session。有会话时多走一步 `commit_card_change`
-    // 做 per-session re-base（让漂移计数器等同步到新版本）；没会话就直接落版，
-    // 因为没有运行态要 re-base —— 之前无脑 `session_for(...)?` 导致没开局时改卡直接报错。
+    // `apply_manual_edit` 只写全局链；会话实例是否跟随由用户显式 rebase 决定。
     // 用 read_store_for（有默认库回退）而不是 store_for（无配置即报错）。
     let (repo, _cards_dir) = read_store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id);
     let recorded_at =
         dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    let edit = match session_for(&state) {
-        Ok(sid) => {
-            let session = dio_core::session::SessionId::new(sid);
-            dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
-                let edit = dio_app::card_apply::apply_manual_edit(
-                    &repo, &character, &field, &value, recorded_at,
-                )?;
-                Ok((edit.clone(), edit.revision.clone()))
-            })
-            .map_err(|e| format!("编辑被拒绝: {}", e))?
-        }
-        Err(_) => {
-            // 没有会话：只落版本链，不做 per-session re-base。
-            dio_app::card_apply::apply_manual_edit(
-                &repo, &character, &field, &value, recorded_at,
-            )
-            .map_err(|e| format!("编辑被拒绝: {}", e))?
-        }
-    };
+    let edit = dio_app::card_apply::apply_manual_edit(
+        &repo, &character, &field, &value, recorded_at,
+    )
+    .map_err(|e| format!("编辑被拒绝: {}", e))?;
     Ok(CardEditResult {
         version: edit.revision.version,
         content_hash: edit.revision.content_hash.clone(),
@@ -4645,6 +4628,119 @@ fn edit_card_field(
             })
             .collect(),
     })
+}
+
+/// ⭐ 一个会话对某个角色持有的卡实例，以及它当前对链的自述。
+///
+/// 实例是「这一局正在跟哪个版本的谁说话」，链是角色自己的历史；两者的差就是
+/// `tag`：内容还和 base 版本一致就报那个版本号，漂了就是 `detached`。这个
+/// 差是**推导**出来的，不是存的 —— 所以它永远不会和卡体各说各话。
+///
+/// `warnings` 只由 [`edit_session_card_instance_field`] 填；读和变基不产生后果，
+/// 空列表就是空列表。
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionCardInstanceDto {
+    pub character_id: String,
+    /// 实例声称的出处版本。`detached` 时它只是「上次对齐到哪」，不是内容身份。
+    pub base_version: u64,
+    /// `v{n}` 或 `detached`。
+    pub tag: String,
+    pub card: serde_json::Value,
+    pub warnings: Vec<CardEditWarning>,
+}
+
+/// 把一个实例变成前端能渲染的 DTO，`tag` 在这里推导一次。
+///
+/// 抽出来是因为三个命令都要它，而推导要 store（`instance_tag` 得先查链上那条
+/// revision）—— 写在每个命令里就会有人漏掉一次重算，而那正是这个标签存在的
+/// 理由。
+fn session_instance_dto(
+    repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
+    character_id: String,
+    instance: &dio_core::session::CardInstance,
+    warnings: Vec<CardEditWarning>,
+) -> Result<SessionCardInstanceDto, String> {
+    let tag = match dio_app::instance_edit::instance_tag(repo, instance) {
+        dio_core::session::InstanceTag::Version(n) => format!("v{n}"),
+        dio_core::session::InstanceTag::Detached => "detached".to_string(),
+    };
+    Ok(SessionCardInstanceDto {
+        character_id,
+        base_version: instance.base_version,
+        tag,
+        card: serde_json::to_value(&instance.card)
+            .map_err(|e| format!("Failed to render the instance card: {}", e))?,
+        warnings,
+    })
+}
+
+/// ⭐ 读一个会话对某个角色的卡实例。
+///
+/// 实例是**这一局**的快照，不是链头：先发起对话才有实例（bind 路径建它）。
+/// 没有实例时这是错误而不是空对象 —— 界面据此说「先发起对话」，而不是显示
+/// 一张和这个角色无关的空卡。
+#[tauri::command]
+fn get_session_card_instance(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<SessionCardInstanceDto, String> {
+    let session = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let instance = repo
+        .load_card_instance(&session, &character)?
+        .ok_or_else(|| "该角色在本会话还没有卡实例（先发起对话）".to_string())?;
+    session_instance_dto(&repo, character_id, &instance, Vec::new())
+}
+
+/// ⭐ 把会话实例变基到链上某个版本。
+///
+/// 这是「让这一局跟上角色的某一代」的唯一入口：卡体换成目标版本、base 移到
+/// 目标、`tag` 重新推导。它不动全局链 —— 链是角色自己的，变基只搬这一局的副本。
+#[tauri::command]
+fn rebase_session_card_instance(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    target_version: u64,
+) -> Result<SessionCardInstanceDto, String> {
+    let session = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let (instance, _changed) =
+        dio_app::instance_edit::rebase(&repo, &session, &character, target_version)
+            .map_err(|e| format!("变基被拒绝: {}", e))?;
+    session_instance_dto(&repo, character_id, &instance, Vec::new())
+}
+
+/// ⭐ 手动改会话实例的一个字段。
+///
+/// 和改链上卡（`edit_card_field`）是两件事：链不动，只有这一局的副本动，
+/// `base_version` 也不动 —— 于是 `tag` 大概率读成 `detached`，那正是这次改动的
+/// 代价。警告原样带回：改了身份字段会牵动旧记忆，这件事该让按按钮的人知道。
+#[tauri::command]
+fn edit_session_card_instance_field(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    field: String,
+    value: String,
+) -> Result<SessionCardInstanceDto, String> {
+    let session = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let character = dio_core::session::CharacterId::new(character_id.clone());
+    let reason = format!("会话卡实例手动编辑：{field}");
+    let edit = dio_app::instance_edit::manual_edit(
+        &repo, &session, &character, &field, &value, &reason,
+    )
+    .map_err(|e| format!("编辑被拒绝: {}", e))?;
+    let warnings = edit
+        .warnings
+        .into_iter()
+        .map(|w| CardEditWarning {
+            field: w.field,
+            message: w.message,
+        })
+        .collect();
+    session_instance_dto(&repo, character_id, &edit.instance, warnings)
 }
 
 /// ⭐ What an export or an import produced.
@@ -7209,7 +7305,7 @@ async fn delete_character_relationship(
 ///
 /// 语义要说清：改这里 = **认定他现在就是这样** —— 卡不动，漂移即刻成立
 /// （分歧计数会把它显示出来）。要连卡一起改、重定基线，走「角色卡」tab 的
-/// 字段编辑（\`commit_card_change\` 那条路）。
+/// 字段编辑（全局链那条路；会话实例由用户显式 rebase 跟随）。
 #[tauri::command]
 async fn update_character_interior(
     state: tauri::State<'_, AppState>,
@@ -7446,6 +7542,9 @@ pub fn run() {
             compare_card_versions,
             rollback_card_version,
             edit_card_field,
+            get_session_card_instance,
+            rebase_session_card_instance,
+            edit_session_card_instance_field,
             export_character_char,
             import_character_char,
             import_character_chars,

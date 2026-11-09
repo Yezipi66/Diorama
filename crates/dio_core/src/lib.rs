@@ -196,11 +196,11 @@ pub use scope::{
 };
 pub use self_check::{pre_speech_self_check, PRE_SPEECH_SELF_CHECK_LABEL};
 pub use session::{
-    AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId,
+    AttemptRecord, BranchProvenance, CardInstance, ChapterNodeId, CharacterBinding, CharacterId,
     CharacterIdError, ColdStartFacts, ContinuousRecordingState, EvolvedInterior, FailureReason,
-    IdSource, InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime, OutputAttemptId,
-    OutputOutcome, OutputState, SequentialIds, SessionError, SessionId, SessionKernel,
-    SessionPhase, SessionResult, SessionSnapshot,
+    IdSource, InstanceTag, InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime,
+    OutputAttemptId, OutputOutcome, OutputState, SequentialIds, SessionError, SessionId,
+    SessionKernel, SessionPhase, SessionResult, SessionSnapshot,
 };
 pub use transcript::{
     InMemoryTranscript, NewTurn, ToolCallMeta, TranscriptError, TranscriptResult, TranscriptStore,
