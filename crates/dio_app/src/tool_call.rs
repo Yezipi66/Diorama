@@ -292,18 +292,18 @@ pub fn parse_tool_calls_with_limit(text: &str, max_calls: usize) -> Vec<ToolCall
 /// not ours to dictate.
 ///
 /// So the decision is made on **structure**, not position: scan the whole text
-/// for a JSON object, and cut out the ones that name a tool this build has.
-/// Where the object sat, how it was indented, and whether it shared a line with
+/// for a JSON object, and cut out the ones that are protocol by shape. Where
+/// the object sat, how it was indented, and whether it shared a line with
 /// speech are all irrelevant by construction.
 ///
-/// # Why the evidence rule still applies
+/// # Why the evidence rule is a recognised form, not a position
 ///
-/// A block counts as protocol only when it names a function this build actually
-/// exposes. That is the same rule the foreign-dialect scrubber below uses, and
-/// for the same reason: a character may legitimately talk *about* markup or
-/// about a tool that does not exist here, and eating that would delete
-/// dialogue. The rule fails safe — a name missing from
-/// [`default_known_tool_names`] is treated as the character speaking.
+/// A block counts as protocol only when it carries a machine form this build
+/// can recognise on sight. That holds for the JSON objects below and for the
+/// foreign-dialect tags the next layer handles, and for the same reason: a
+/// character may legitimately talk *about* markup or about a tool, and eating
+/// that would delete dialogue. Anything that is not a recognised machine form
+/// is the character speaking — the rule fails safe.
 ///
 /// # What is deliberately *not* here
 ///
@@ -315,16 +315,17 @@ pub fn parse_tool_calls_with_limit(text: &str, max_calls: usize) -> Vec<ToolCall
 /// transcript guarantee depend on the executor accepting a shape.
 pub fn strip_tool_lines(text: &str) -> String {
     let known = default_known_tool_names();
-    let after_json = strip_json_tool_objects(text, &known);
+    let after_json = strip_json_tool_objects(text);
     strip_foreign_tool_protocol(&after_json, &known)
 }
 
-/// Cut out every embedded JSON object that names a tool in `known`.
+/// Cut out every embedded JSON object that has the **shape of a tool call**.
 ///
 /// Structure-based, so where the object sits in the text is not consulted. An
-/// object is cut only when it **parses** and its `tool` field is a string naming
-/// something this build has: a lookalike that fails to parse, or that names a
-/// tool we do not have, is the character speaking and stays.
+/// object is cut only when it **parses** and carries both a name field and an
+/// arguments field (see [`is_protocol_call_object`]): a lookalike that fails to
+/// parse, or an object with only one of the two, is the character speaking and
+/// stays.
 ///
 /// A cut takes the run of spaces immediately before it with it. Those spaces
 /// were the model's separation between narration and call, and leaving them
@@ -334,7 +335,7 @@ pub fn strip_tool_lines(text: &str) -> String {
 /// A line emptied by a cut is dropped rather than left blank: a leftover empty
 /// line is a paragraph break nobody wrote, and it is one more artifact of the
 /// protocol in the character's voice.
-fn strip_json_tool_objects(text: &str, known: &[String]) -> String {
+fn strip_json_tool_objects(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     // Line indices a cut touched, so the blank-line cleanup can be limited to
     // lines that lost their content to a call and leave authored blank lines —
@@ -356,7 +357,7 @@ fn strip_json_tool_objects(text: &str, known: &[String]) -> String {
                 // resumes one character in, so a real call later in the same
                 // line is still found.
                 if let Ok(value) = serde_json::from_str::<Value>(&text[i..end]) {
-                    if names_a_known_tool(&value, known) {
+                    if is_protocol_call_object(&value) {
                         while out.ends_with(' ') {
                             out.pop();
                         }
@@ -423,12 +424,26 @@ fn json_object_end(text: &str, start: usize) -> Option<usize> {
     None
 }
 
-/// Whether this parsed object is a call to something `known` can execute.
-fn names_a_known_tool(value: &Value, known: &[String]) -> bool {
-    value
-        .get("tool")
-        .and_then(Value::as_str)
-        .is_some_and(|name| known.iter().any(|k| k == name))
+/// Whether this parsed object has the **shape of a tool call**, independent of
+/// whether the named tool is one this build has.
+///
+/// The signature is the pairing, not either key alone: a name field
+/// (`tool`/`function`/`name`) with a string value **and** an arguments field
+/// (`args`/`arguments`/`parameters`). A bare `{"tool": "锤子"}` is a character
+/// writing JSON about a tool; `{"tool": "send_email", "args": {…}}` is a call
+/// to a tool this build may not have. Requiring the pair is what keeps the
+/// first in the transcript while still catching the second.
+fn is_protocol_call_object(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    let names_the_call = ["tool", "function", "name"]
+        .iter()
+        .any(|key| obj.get(*key).and_then(Value::as_str).is_some());
+    let carries_arguments = ["args", "arguments", "parameters"]
+        .iter()
+        .any(|key| obj.contains_key(*key));
+    names_the_call && carries_arguments
 }
 
 /// Drop lines a cut emptied, and trim the tail of the lines it touched.
@@ -764,12 +779,22 @@ mod tests {
     }
 
     #[test]
-    fn lookalike_in_prose_is_not_stripped() {
-        // A character quoting the syntax inside dialogue: parses as JSON but
-        // has no "tool" string → dialogue, kept everywhere.
+    fn a_call_shaped_object_in_prose_is_stripped_though_the_executor_ignores_it() {
+        // A character quoting the syntax inside dialogue: the shape is a call, so
+        // the scrubber cuts it — but the executor still refuses the unknown name,
+        // so nothing was run either. The transcript guarantee does not depend on
+        // the executor accepting the shape.
         let text = "他说：{\"tool\": \"不是真的调用\", \"args\": {}} 然后笑了。";
         assert!(parse_tool_calls(text).is_empty());
-        assert_eq!(strip_tool_lines(text), text);
+        let cleaned = strip_tool_lines(text);
+        assert!(
+            !cleaned.contains("不是真的调用"),
+            "call shape leaked: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("他说：") && cleaned.contains("然后笑了。"),
+            "prose lost: {cleaned}"
+        );
     }
 
     #[test]
@@ -928,12 +953,29 @@ mod tests {
         assert_eq!(strip_tool_lines(text), text);
     }
 
-    /// A well-formed object naming a tool this build does not have is a
-    /// character talking about a tool that does not exist here. Same evidence
-    /// rule as the foreign-dialect scrubber: known name or it is speech.
+    /// A well-formed object with the call shape is stripped even when the tool
+    /// is one this build does not have: the shape, not the name, is the
+    /// evidence. (A character talking about a tool writes prose; a
+    /// `{"tool": …, "args": …}` object is a call.)
     #[test]
-    fn an_embedded_object_naming_an_unknown_tool_is_kept() {
+    fn an_embedded_object_with_call_shape_is_stripped_even_when_the_tool_is_unknown() {
         let text = "她说：{\"tool\": \"send_letter\", \"args\": {\"to\": \"母亲\"}} 然后笑了。";
+        let cleaned = strip_tool_lines(text);
+        assert!(
+            !cleaned.contains("send_letter"),
+            "unknown-tool call shape leaked: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("她说：") && cleaned.contains("然后笑了。"),
+            "prose lost: {cleaned}"
+        );
+    }
+
+    /// The pair is what condemns: a name field alone, with no arguments field,
+    /// is a character writing JSON about a tool, not a call to one.
+    #[test]
+    fn an_object_without_call_shape_is_kept() {
+        let text = "他取出{\"tool\": \"锤子\"}掂了掂。";
         assert_eq!(strip_tool_lines(text), text);
     }
 
