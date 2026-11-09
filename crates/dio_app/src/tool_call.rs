@@ -314,9 +314,8 @@ pub fn parse_tool_calls_with_limit(text: &str, max_calls: usize) -> Vec<ToolCall
 /// keeping protocol out of the transcript, and conflating them would make the
 /// transcript guarantee depend on the executor accepting a shape.
 pub fn strip_tool_lines(text: &str) -> String {
-    let known = default_known_tool_names();
     let after_json = strip_json_tool_objects(text);
-    strip_foreign_tool_protocol(&after_json, &known)
+    strip_foreign_tool_protocol(&after_json)
 }
 
 /// Cut out every embedded JSON object that has the **shape of a tool call**.
@@ -470,37 +469,6 @@ fn drop_emptied_lines(text: &str, cut_lines: &[usize]) -> String {
     kept.join("\n")
 }
 
-/// Tool names this build actually exposes, for the foreign-dialect scrubber.
-///
-/// The one function that decides what counts as "a real tool" for protocol
-/// detection, kept next to the code that uses it. It is deliberately *not* the
-/// full spec list: the scrubber only needs the names, and coupling it to
-/// `chat_tools` (which already imports this module) would be a cycle. When a
-/// tool is added, its name goes here; a name missing from this list is treated
-/// as the character speaking, which fails safe — it leaves text alone rather
-/// than deleting a line of dialogue.
-fn default_known_tool_names() -> Vec<String> {
-    [
-        "perceive_nearby",
-        "observe_target",
-        "get_own_card",
-        "get_own_state",
-        "recall_memories",
-        "mark_for_memory",
-        "listen_to",
-        "set_own_state",
-        "set_own_relationship",
-        "set_own_emotional_state",
-        "set_own_personality",
-        "set_own_principles",
-        "set_own_long_term_goals",
-        crate::self_write::WRITE_OWN_MEMORY,
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
-}
-
 /// Remove tool-call syntax written in a dialect other than ours.
 ///
 /// A model that was trained on some other protocol (OpenAI-style `<tool_call>`,
@@ -511,9 +479,12 @@ fn default_known_tool_names() -> Vec<String> {
 /// nothing in those, and the raw protocol is recorded as the character's line
 /// and later extracted as dialogue — a self-sustaining corruption.
 ///
-/// A block counts as protocol only on evidence: it must name a function in
-/// `known`. Markup in prose, and a block naming a tool this build does not
-/// have, are both speech and are left untouched.
+/// A block counts as protocol on a **machine signature**, independent of
+/// whether the named tool is one this build has: the opener must be
+/// `<tool_call` (a keyword no in-world tag borrows) or `<function=` (the
+/// `key=value` attribute form — a character writing markup writes
+/// `<function>…</function>`, never `function=…`). A bare `<function>` or
+/// `<信件>` is the character speaking and is left untouched.
 /// Drop the invisible characters a model may slip into a tag.
 ///
 /// U+200B (zero-width space) is the one that actually showed up inside
@@ -539,7 +510,7 @@ fn is_invisible(c: char) -> bool {
     )
 }
 
-fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
+fn strip_foreign_tool_protocol(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0;
@@ -580,18 +551,7 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
         // argument block becomes a paragraph of nonsense in the transcript.
         let end = if saw_close { j + 1 } else { lines.len() };
 
-        let block: String = lines[start..end]
-            .iter()
-            .map(|l| strip_invisible(l))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let names_known_tool = known.iter().any(|name| block.contains(name.as_str()));
-
-        if !names_known_tool {
-            // No known tool named: this is the character speaking about markup
-            // or a tool we do not have. Keep it verbatim.
-            out.extend(lines[start..end].iter().map(|l| (*l).to_string()));
-        } else if start + 1 == end {
+        if start + 1 == end {
             // The whole block sat on one line, so the line is not the block.
             //
             // Models do not reserve a line for the call any more than they
@@ -640,14 +600,19 @@ fn cut_inline_block(line: &str) -> String {
         if is_invisible(c) {
             continue;
         }
-        for step in 1..=c.len_utf8() {
+        // `offsets[n]` is where byte `n` of `clean` **starts** in `line`: a
+        // 3-byte hanzi at line byte `at` contributes starts `at, at+1, at+2`.
+        // (Emitting `at+step` instead recorded the *end* of each byte, so a
+        // cut kept the tag's leading `<` whenever the tag followed a
+        // multi-byte character.)
+        for step in 0..c.len_utf8() {
             offsets.push(at + step);
         }
     }
     offsets.push(line.len());
     debug_assert_eq!(offsets.len(), clean.len() + 1);
 
-    let Some(open_at) = clean.find("<tool_call").or_else(|| clean.find("<function")) else {
+    let Some(open_at) = clean.find("<tool_call").or_else(|| clean.find("<function=")) else {
         // No tag in the stripped copy means no tag in the line, so the line is
         // the character's own.
         return line.to_string();
@@ -678,7 +643,9 @@ fn closing_tag_len(s: &str) -> usize {
 }
 
 fn is_protocol_open(line: &str) -> bool {
-    line.contains("<tool_call") || line.contains("<function")
+    // `<function=` (with the `key=value` attribute) is machine syntax; a bare
+    // `<function>` is an in-world noun tag and must survive.
+    line.contains("<tool_call") || line.contains("<function=")
 }
 
 fn is_protocol_close(line: &str) -> bool {
@@ -836,8 +803,8 @@ mod tests {
     ///
     /// The risk in a dialect-agnostic scrubber is over-reach: a model that
     /// *talks about* markup, or a character reading a letter that contains
-    /// angle brackets, must keep its line. Only a block that actually names a
-    /// tool is protocol.
+    /// angle brackets, must keep its line. Only a block carrying a machine
+    /// signature is protocol.
     #[test]
     fn markup_in_prose_is_not_scrubbed() {
         let text = "（他念着信上的字）<信件>父亲大人安好</信件>";
@@ -848,20 +815,22 @@ mod tests {
         );
     }
 
-    /// Angle brackets alone are not enough to condemn a block.
-    ///
-    /// This is the line between the two tests above: the dialect is only
-    /// protocol when it names something the system actually has. A block whose
-    /// function name is not a known tool is a character talking about a tool
-    /// that does not exist here.
+    /// The `function=` attribute is the machine signature, and it condemns the
+    /// block even when the tool is one this build does not have: no in-world
+    /// character writes `function=…` inside a tag, so a hallucinated tool name
+    /// is still protocol, not speech.
     #[test]
-    fn a_block_naming_an_unknown_function_is_kept_as_prose() {
+    fn a_block_with_function_attribute_is_stripped_even_when_the_tool_is_unknown() {
         let text = "（她低声）<function=send_email>寄给远方</function>";
-        assert_eq!(
-            strip_tool_lines(text),
-            text,
-            "we have no send_email; that is the character speaking"
-        );
+        assert_eq!(strip_tool_lines(text), "（她低声）");
+    }
+
+    /// The flip side: a bare `<function>` tag — no `=` attribute — is an
+    /// in-world noun tag, exactly like `<信件>`. It must survive.
+    #[test]
+    fn a_bare_function_tag_without_attribute_is_kept_as_prose() {
+        let text = "（他翻着笔记）<function>解析几何</function>这一章。";
+        assert_eq!(strip_tool_lines(text), text);
     }
 
     #[test]
