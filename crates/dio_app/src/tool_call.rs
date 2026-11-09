@@ -517,7 +517,7 @@ fn strip_foreign_tool_protocol(text: &str) -> String {
 
     while i < lines.len() {
         let clean = strip_invisible(lines[i]);
-        let opens = is_protocol_open(&clean);
+        let opens = count_protocol_opens(&clean) > 0;
 
         if !opens {
             out.push(lines[i].to_string());
@@ -539,8 +539,8 @@ fn strip_foreign_tool_protocol(text: &str) -> String {
         let mut saw_close = false;
         while j < lines.len() {
             let c = strip_invisible(lines[j]);
-            depth += i32::from(is_protocol_open(&c)) - i32::from(is_protocol_close(&c));
-            if depth <= 0 && j > start {
+            depth += count_protocol_opens(&c) - count_protocol_closes(&c);
+            if depth <= 0 {
                 saw_close = true;
                 break;
             }
@@ -642,14 +642,22 @@ fn closing_tag_len(s: &str) -> usize {
     s.find('>').map_or(s.len(), |at| at + 1)
 }
 
-fn is_protocol_open(line: &str) -> bool {
+/// How many protocol **openers** a line carries.
+///
+/// Counted, not merely detected: a line can open a dialect block and close a
+/// nested one (`<tool_call><function=x></function>`), and the depth must see
+/// that difference. A boolean presence test reads such a line as balanced, so
+/// the block boundary lands one line late and the line after a single-line
+/// block is swallowed.
+fn count_protocol_opens(line: &str) -> i32 {
     // `<function=` (with the `key=value` attribute) is machine syntax; a bare
     // `<function>` is an in-world noun tag and must survive.
-    line.contains("<tool_call") || line.contains("<function=")
+    line.matches("<tool_call").count() as i32 + line.matches("<function=").count() as i32
 }
 
-fn is_protocol_close(line: &str) -> bool {
-    line.contains("</tool_call") || line.contains("</function")
+/// How many protocol **closers** a line carries. See [`count_protocol_opens`].
+fn count_protocol_closes(line: &str) -> i32 {
+    line.matches("</tool_call").count() as i32 + line.matches("</function>").count() as i32
 }
 
 /// Render the tools section that gets appended to a prompt.
@@ -831,6 +839,21 @@ mod tests {
     fn a_bare_function_tag_without_attribute_is_kept_as_prose() {
         let text = "（他翻着笔记）<function>解析几何</function>这一章。";
         assert_eq!(strip_tool_lines(text), text);
+    }
+
+    /// A single-line block must not swallow the line after it: its depth hits
+    /// zero on the opening line, and the boundary has to land there.
+    #[test]
+    fn a_single_line_block_does_not_swallow_the_next_line() {
+        let text = "<tool_call>x</tool_call>\n她笑了。";
+        assert_eq!(strip_tool_lines(text), "她笑了。");
+    }
+
+    /// Same for the `function=` dialect, mid-sentence.
+    #[test]
+    fn a_single_line_function_block_does_not_swallow_the_next_line() {
+        let text = "（她低声）<function=send_email>寄给远方</function>\n她笑了。";
+        assert_eq!(strip_tool_lines(text), "（她低声）\n她笑了。");
     }
 
     #[test]
