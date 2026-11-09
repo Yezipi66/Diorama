@@ -562,8 +562,13 @@ fn strip_foreign_tool_protocol(text: &str) -> String {
             // destroyed by protocol rather than protocol recorded as dialogue.
             //
             // Only the tag span goes. What the character said on either side of
-            // it stays, in order.
-            out.push(cut_inline_block(lines[start]));
+            // it stays, in order. A line the cut emptied is dropped; an authored
+            // blank line is a pause and stays — the same rule the JSON layer's
+            // `drop_emptied_lines` follows.
+            let cut = cut_inline_block(lines[start]);
+            if !cut.trim().is_empty() {
+                out.push(cut);
+            }
         } else {
             // A block that owns its lines takes them with it; the character
             // never said them.
@@ -571,7 +576,6 @@ fn strip_foreign_tool_protocol(text: &str) -> String {
         i = end;
     }
 
-    out.retain(|line| !line.trim().is_empty());
     out.join("\n")
 }
 
@@ -854,6 +858,20 @@ mod tests {
     fn a_single_line_function_block_does_not_swallow_the_next_line() {
         let text = "（她低声）<function=send_email>寄给远方</function>\n她笑了。";
         assert_eq!(strip_tool_lines(text), "（她低声）\n她笑了。");
+    }
+
+    /// An authored blank line is a pause, not protocol debris: it survives.
+    #[test]
+    fn an_authored_blank_line_survives() {
+        let text = "第一段\n\n第二段";
+        assert_eq!(strip_tool_lines(text), text);
+    }
+
+    /// The blank lines around a block survive too; only the block's line goes.
+    #[test]
+    fn blank_lines_around_a_block_survive() {
+        let text = "第一段\n\n<tool_call>x</tool_call>\n\n第二段";
+        assert_eq!(strip_tool_lines(text), "第一段\n\n\n第二段");
     }
 
     #[test]
