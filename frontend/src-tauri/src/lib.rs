@@ -1398,6 +1398,52 @@ fn base64_encode(data: &[u8]) -> String {
     result
 }
 
+/// 解码标准 base64（与 [`base64_encode`] 对称，忽略空白与 `=` 填充）。
+/// 出现任何非字母表字符就返回 None，绝不猜。
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn value(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::with_capacity(input.len() / 4 * 3 + 3);
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in input.as_bytes() {
+        if matches!(b, b'=' | 0x00..=0x20) {
+            continue;
+        }
+        let v = value(b)? as u32;
+        buffer = (buffer << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// 把一个 `data:<mime>;base64,....` 拆成（扩展名, 字节）。只认图像 mime。
+fn decode_data_url(url: &str) -> Option<(String, Vec<u8>)> {
+    let (header, payload) = url.split_once(',')?;
+    let mime = header.strip_prefix("data:")?.split(';').next()?;
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpeg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => return None,
+    };
+    let bytes = base64_decode(payload)?;
+    Some((ext.to_string(), bytes))
+}
+
 /// Whether an image path stays inside the cards directory.
 ///
 /// ⭐ Mirrors `entry_is_safe` in `char_exchange.rs`: the same traversal
@@ -4475,25 +4521,32 @@ fn rollback_card_version(
     target_version: u64,
     reason: String,
 ) -> Result<String, String> {
-    let repo = store_for(&state)?;
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir = cards_dir.to_string_lossy().into_owned();
     let character = dio_core::session::CharacterId::new(character_id.clone());
     let recorded_at =
         dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    let session = dio_core::session::SessionId::new(session_for(&state)?);
-    // ⭐ Through `commit_card_change`: a rollback is a card write like any other,
-    // and the state and the divergence counters were both measured against the
-    // version it just replaced.
-    let revision = dio_app::card_apply::commit_card_change(&repo, &session, &character, || {
-        let revision =
-            dio_app::card_apply::rollback(&repo, &character, target_version, &reason, recorded_at)?;
-        // `commit_card_change` hands back the closure's first value; the
-        // caller here wants the version it produced.
-        Ok((revision.clone(), revision))
-    })
-    .map_err(|e| format!("Rollback refused: {}", e))?;
+    // ⭐ 角色卡是全局作者资产，回滚不依托会话：没开局也要能回滚。回滚只写全局
+    // 链；会话实例是否跟随由用户显式 rebase 决定，不是回滚的副作用。
+    // Portrait-aware: the target generation's files are restored from the
+    // archive (or the rollback says so, loudly).
+    let (revision, notes) = dio_app::char_exchange::rollback_preserving_portraits(
+        &repo,
+        &cards_dir,
+        &character,
+        target_version,
+        &reason,
+        recorded_at,
+    )
+    .map_err(|e| format!("Rollback refused: {e}"))?;
+    let notes_text = if notes.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", notes.join("；"))
+    };
     Ok(format!(
-        "{} 已回退到 v{} 的内容（新版本 v{}）: {}",
-        character_id, target_version, revision.version, revision.reason
+        "{} 已回退到 v{} 的内容（新版本 v{}）: {}{}",
+        character_id, target_version, revision.version, revision.reason, notes_text
     ))
 }
 
@@ -4744,6 +4797,24 @@ fn cards_dir_for(state: &AppState) -> Result<String, String> {
         .ok_or("No active chat session")
         .map_err(|e| e.to_string())?;
     Ok(config.cards_dir.clone())
+}
+
+/// 还没开局时卡库的落点：`dio_core::paths` 的数据根 + `cards`。
+///
+/// 这里以前有五个地方各自 `std::env::var("HOME").unwrap_or_default()` 再拼
+/// `.diorama/cards`：`unwrap_or_default` 给出空串时那是一条**相对**路径
+/// `.diorama/cards`，落点随启动目录变；而且 HOME 和 `DIORAMA_HOME`/XDG 谁说了算
+/// 全无定论。收成一个函数，是为了让它们不可能再各说各话 —— 报错也报的是
+/// `paths` 那句「哪个环境变量能把根定下来」。
+fn default_cards_dir() -> Result<PathBuf, String> {
+    dio_core::paths::data_dir()
+        .map(|root| root.join("cards"))
+        .map_err(|e| e.to_string())
+}
+
+/// `ChatConfig::cards_dir` 存的是 `String`，命令们要的也是 `String`。
+fn default_cards_dir_str() -> Result<String, String> {
+    Ok(default_cards_dir()?.to_string_lossy().to_string())
 }
 
 /// 开局前就能问的东西：默认路径、可用的玩家角色、角色列表。
@@ -5510,37 +5581,19 @@ fn read_card_image(cards_dir: String, image_path: String) -> Result<String, Stri
     Ok(base64_encode(&bytes))
 }
 
-/// Get a character's avatar as a base64 data URL for the character bar.
-///
-/// Reads the character card from the cards directory, extracts the
-/// `extensions.profile_image_ref` field, and if present, reads the
-/// referenced image file and returns it as a base64 data URL.
-/// Returns an empty string if no avatar is set.
-#[tauri::command]
-async fn get_character_avatar(
-    state: tauri::State<'_, AppState>,
-    character_id: String,
-) -> Result<String, String> {
-    // Get cards directory from session config, or use default
-    let cards_dir = cards_dir_for(&state).unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        PathBuf::from(home)
-            .join(".diorama/cards")
-            .to_string_lossy()
-            .to_string()
-    });
-
+/// 从角色卡里取出某个 `extensions.*_ref` 指向的图，拼成 data URL。
+/// 卡片没有该 ref、或 ref 为空时返回空串（不是错误）。
+fn character_image_data_url(cards_dir: &str, character_id: &str, ref_key: &str) -> Result<String, String> {
     // Read the character card
-    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    let path = PathBuf::from(cards_dir).join(format!("{}.json", character_id));
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
     let card: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
 
-    // Extract profile_image_ref
     let image_ref = card
         .get("extensions")
-        .and_then(|ext| ext.get("profile_image_ref"))
+        .and_then(|ext| ext.get(ref_key))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
 
@@ -5554,11 +5607,11 @@ async fn get_character_avatar(
     }
 
     // Read the image file
-    let image_path = PathBuf::from(&cards_dir).join(image_ref);
+    let image_path = PathBuf::from(cards_dir).join(image_ref);
     let canonical = image_path
         .canonicalize()
         .map_err(|e| format!("Failed to resolve path: {}", e))?;
-    let cards_canonical = PathBuf::from(&cards_dir)
+    let cards_canonical = PathBuf::from(cards_dir)
         .canonicalize()
         .map_err(|e| format!("Failed to resolve cards dir: {}", e))?;
     if !canonical.starts_with(&cards_canonical) {
@@ -5576,8 +5629,234 @@ async fn get_character_avatar(
         _ => "image/png",
     };
 
-    let b64 = base64_encode(&bytes);
-    Ok(format!("data:{};base64,{}", mime, b64))
+    Ok(format!("data:{};base64,{}", mime, base64_encode(&bytes)))
+}
+
+/// Get a character's avatar as a base64 data URL for the character bar.
+///
+/// Reads the character card from the cards directory, extracts the
+/// `extensions.profile_image_ref` field, and if present, reads the
+/// referenced image file and returns it as a base64 data URL.
+/// Returns an empty string if no avatar is set.
+#[tauri::command]
+async fn get_character_avatar(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<String, String> {
+    // Get cards directory from session config, or use default
+    let cards_dir = match cards_dir_for(&state) {
+        Ok(dir) => dir,
+        Err(_) => default_cards_dir_str()?,
+    };
+    character_image_data_url(&cards_dir, &character_id, "profile_image_ref")
+}
+
+/// The square head-and-shoulders avatar (`extensions.avatar_ref`), as a data URL.
+///
+/// The small avatar chat bubbles, the left rail, and the character list all read
+/// this one so every surface shows the same framed face instead of a first letter.
+/// Empty string when the character has no avatar ref.
+#[tauri::command]
+async fn get_character_avatar_square(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<String, String> {
+    let cards_dir = match cards_dir_for(&state) {
+        Ok(dir) => dir,
+        Err(_) => default_cards_dir_str()?,
+    };
+    character_image_data_url(&cards_dir, &character_id, "avatar_ref")
+}
+
+/// The untouched original upload (`extensions.raw_ref`) as a data URL.
+///
+/// The crop editor always opens on this one: the baked 立绘/头像 are derived
+/// artifacts and are never a valid source for re-cropping. Empty string when
+/// the character has no raw ref.
+#[tauri::command]
+async fn get_character_portrait_raw(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<String, String> {
+    let cards_dir = match cards_dir_for(&state) {
+        Ok(dir) => dir,
+        Err(_) => default_cards_dir_str()?,
+    };
+    character_image_data_url(&cards_dir, &character_id, "raw_ref")
+}
+
+/// 把一个角色的原图 / 立绘 / 方形头像落进角色卡目录，并让卡片的
+/// `extensions.raw_ref` / `profile_image_ref` / `avatar_ref` 指向它们。
+///
+/// 这是 `export_character_chars` 的镜像：导出只搬运卡片已引用的图，从不自己写图。
+/// 图过去只活在浏览器 localStorage 里，于是既无法在别处显示、也不会随 `.char`
+/// 走。落到这里之后它就成了角色文件的正式一部分——磁盘上有一份，cast 里有一份，
+/// 导出时会一并打包，读取方（聊天、列表、面板）读的是同一份。
+///
+/// `raw` / `portrait` / `avatar` 各取三种值：`None` = 保持不动；`Some("")` = 清除；
+/// `Some("data:...;base64,...")` = 写入（新图覆盖旧图）。
+///
+/// 这是一次「改角色」：保存即在版本链上记一笔 revision（`reason` 如
+///「portrait: 保存立绘」），当前一代整体归档进 `{id}_old/v{新版本号}/`。
+/// `portrait_crop` / `avatar_crop` 是该角色的完整取景框状态（`None` = 移除）。
+#[tauri::command]
+fn save_character_portrait(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    raw: Option<String>,
+    portrait: Option<String>,
+    avatar: Option<String>,
+    portrait_crop: Option<serde_json::Value>,
+    avatar_crop: Option<serde_json::Value>,
+    reason: String,
+) -> Result<dio_app::char_exchange::PortraitSaveOutcome, String> {
+    use dio_app::char_exchange::{PortraitImage, PortraitSave, PortraitSlot};
+
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir = cards_dir.to_string_lossy().into_owned();
+
+    let mut images: Vec<PortraitImage> = Vec::new();
+    let mut clear: Vec<PortraitSlot> = Vec::new();
+
+    // 每个槽各取三态：None=不动；Some("")=清除；Some(data)=写入。
+    match raw.as_deref() {
+        None => {}
+        Some(url) if url.is_empty() => clear.push(PortraitSlot::Raw),
+        Some(url) => {
+            let (ext, bytes) =
+                decode_data_url(url).ok_or_else(|| "原图无法解码（应为 base64 图片 data URL）".to_string())?;
+            images.push(PortraitImage { slot: PortraitSlot::Raw, ext, bytes });
+        }
+    }
+    match portrait.as_deref() {
+        None => {}
+        Some(url) if url.is_empty() => clear.push(PortraitSlot::Portrait),
+        Some(url) => {
+            let (ext, bytes) =
+                decode_data_url(url).ok_or_else(|| "立绘图无法解码（应为 base64 图片 data URL）".to_string())?;
+            images.push(PortraitImage { slot: PortraitSlot::Portrait, ext, bytes });
+        }
+    }
+    match avatar.as_deref() {
+        None => {}
+        Some(url) if url.is_empty() => clear.push(PortraitSlot::Avatar),
+        Some(url) => {
+            let (ext, bytes) =
+                decode_data_url(url).ok_or_else(|| "头像图无法解码（应为 base64 图片 data URL）".to_string())?;
+            images.push(PortraitImage { slot: PortraitSlot::Avatar, ext, bytes });
+        }
+    }
+
+    let character = dio_core::session::CharacterId::new(character_id);
+    dio_app::char_exchange::save_portrait_revision(
+        &repo,
+        &cards_dir,
+        &character,
+        PortraitSave {
+            images,
+            clear,
+            portrait_crop,
+            avatar_crop,
+            reason,
+            recorded_at: dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis(),
+        },
+    )
+    .map_err(|e| format!("保存立绘失败: {e}"))
+}
+
+/// 立绘版本链里的一代：该代 raw/立绘/头像的 data URL + 取代它的那条 revision 的信息。
+/// `card_version` / `reason` / `recorded_at` 为 `None` 的是旧实现（无 manifest）归档的代。
+#[derive(Debug, Clone, Serialize)]
+struct PortraitVersionDto {
+    /// 归档目录号 `v{n}`（用于删除）。
+    version: u64,
+    /// 取代这一代的那条 revision 的版本号（用于回滚）；旧归档为 `None`。
+    card_version: Option<u64>,
+    /// 那条 revision 的 reason（如「portrait: 保存立绘」）。
+    reason: Option<String>,
+    /// 那条 revision 的记录时间（毫秒）。
+    recorded_at: Option<i64>,
+    raw: Option<String>,
+    portrait: Option<String>,
+    avatar: Option<String>,
+}
+
+/// 列出某角色的「立绘版本链」：每次保存被归档进 `{id}_old/v{n}/` 的一代。
+/// 每一代带回该代 原图/立绘/头像的 data URL 和取代它的那条 revision 的信息，供
+/// 「版本审计」列表画缩略图；读不出的图归为 `None`（一代没有该槽的文件），而不是
+/// 让整条列表失败。
+#[tauri::command]
+fn list_character_portrait_versions(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<Vec<PortraitVersionDto>, String> {
+    let cards_dir = match cards_dir_for(&state) {
+        Ok(dir) => dir,
+        Err(_) => default_cards_dir_str()?,
+    };
+    let character = dio_core::session::CharacterId::new(character_id);
+    let versions = dio_app::char_exchange::list_portrait_versions(&cards_dir, &character)
+        .map_err(|e| format!("读取立绘版本失败: {e}"))?;
+    Ok(versions
+        .into_iter()
+        .map(|v| PortraitVersionDto {
+            version: v.version,
+            card_version: v.card_version,
+            reason: v.reason.clone(),
+            recorded_at: v.recorded_at,
+            raw: v
+                .raw
+                .as_ref()
+                .and_then(|rel| cast_image_data_url(&cards_dir, rel).ok()),
+            portrait: v
+                .portrait
+                .as_ref()
+                .and_then(|rel| cast_image_data_url(&cards_dir, rel).ok()),
+            avatar: v
+                .avatar
+                .as_ref()
+                .and_then(|rel| cast_image_data_url(&cards_dir, rel).ok()),
+        })
+        .collect())
+}
+
+/// 删掉某一代理绘版本（整个 `{id}_old/v{n}/`）；当前那代不受影响。
+#[tauri::command]
+fn delete_character_portrait_version(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    version: u64,
+) -> Result<(), String> {
+    let cards_dir = match cards_dir_for(&state) {
+        Ok(dir) => dir,
+        Err(_) => default_cards_dir_str()?,
+    };
+    let character = dio_core::session::CharacterId::new(character_id);
+    dio_app::char_exchange::delete_portrait_version(&cards_dir, &character, version)
+        .map_err(|e| format!("删除立绘版本失败: {e}"))
+}
+
+/// 把 cast 目录下一个 cast-相对的图读成 data URL（限在本目录内，越界即拒）。
+/// 立绘版本缩略图用它；读不出/越界时返回 `Err`，让调用方按「没有图」处理。
+fn cast_image_data_url(cards_dir: &str, relative: &str) -> Result<String, String> {
+    let image_path = PathBuf::from(cards_dir).join(relative);
+    let canonical = image_path
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve path: {e}"))?;
+    let cards_canonical = PathBuf::from(cards_dir)
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve cards dir: {e}"))?;
+    if !canonical.starts_with(&cards_canonical) {
+        return Err("Path escapes cards directory".to_string());
+    }
+    let bytes = fs::read(&image_path).map_err(|e| format!("Failed to read image: {e}"))?;
+    let mime = match image_path.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => "image/png",
+    };
+    Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
 }
 
 /// Extract the dominant hue (0-360) from a portrait image.
@@ -7205,6 +7484,11 @@ pub fn run() {
             save_prompt_template,
             reset_prompt_template,
             get_character_avatar,
+            get_character_avatar_square,
+            get_character_portrait_raw,
+            save_character_portrait,
+            list_character_portrait_versions,
+            delete_character_portrait_version,
             get_scene_tree,
             get_session_roster,
             get_story_ruler,

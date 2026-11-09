@@ -8,8 +8,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Edit2, ImagePlus, Palette, Save, Trash2, Upload, User, Download, Crop } from "lucide-react";
-import { CropEditor } from "./CropEditor";
+import { Edit2, ImagePlus, Palette, Save, Settings, Upload, User, Download } from "lucide-react";
 import { CharExchange } from "./CharExchange";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -28,26 +27,23 @@ import {
   updateCharacterInterior,
   createCharacter,
   saveCharacterPortrait,
-  listPortraitVersions,
-  deletePortraitVersion,
   type RuntimeStateDto,
-  type PortraitVersionDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
 import { CARD_FIELDS, DASH } from "../character/types";
 import {
-  importPortraitFile,
+  bakePortraitCrop,
+  DEFAULT_AVATAR_CROP,
   loadPortrait,
   loadPortraitFromCards,
   renderAvatarSquare,
   clearPortrait,
-  bakePortraitCrop,
-  type PortraitAsset,
+  normalizeRectCrop,
   type AvatarCrop,
-  type RectCrop,
 } from "../character/portrait";
 import { AvatarBadge } from "../character/AvatarBadge";
+import { PortraitManagerModal } from "../character/PortraitManagerModal";
 import { useSquareAvatar, invalidateSquareAvatar } from "../character/useSquareAvatar";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
@@ -284,6 +280,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [diff, setDiff] = useState<Array<{ field: string; label: string; before: string; after: string }>>([]);
   const [editing, setEditing] = useState(false);
   const [isDraft, setIsDraft] = useState(false);
+  // 立绘编辑的暂存态在齿轮弹窗里；这里只收「有没有未保存的暂存」和它的保存函数。
+  const [portraitManagerOpen, setPortraitManagerOpen] = useState(false);
+  const [portraitDirty, setPortraitDirty] = useState(false);
+  // 「保存并继续」要在导航之前把暂存落盘，保存函数由弹窗注册进来。
+  const portraitSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+
   // 计算值：直接比 fieldValues 和 cardData，改回原值自动归零——不用布尔 state。
   // 草稿的 cardData 是 draft 对象，fieldValues 从 draft 初始化，所以同一套比较即可。
   const hasUnsavedChanges = useMemo(() => {
@@ -292,34 +294,36 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       (f) => (fieldValues[f.path] ?? readFieldValue(cardData, f)) !== readFieldValue(cardData, f),
     );
   }, [editing, cardData, fieldValues]);
+  // 未保存的东西有两处：卡片字段编辑，和立绘弹窗里的内存暂存。守卫看两者之和。
+  const hasUnsavedWork = hasUnsavedChanges || portraitDirty;
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const saveEditRef = useRef<() => void>(() => {});
   const pendingNavRef = useRef<(() => void) | null>(null);
 
-  // 离开（切换角色 / 返回）前，若有未保存改动，先问用户。
+  // 离开（切换角色 / 返回 / 换页）前，若有未保存的东西（卡字段或立绘暂存），先问用户。
   const requestSelect = useCallback((id: string | null) => {
-    if (hasUnsavedChanges) {
+    if (hasUnsavedWork) {
       pendingNavRef.current = () => onSelect(id);
       setShowConfirmDialog(true);
       return;
     }
     onSelect(id);
-  }, [hasUnsavedChanges, onSelect]);
+  }, [hasUnsavedWork, onSelect]);
 
   const requestClose = useCallback(() => {
-    if (hasUnsavedChanges) {
+    if (hasUnsavedWork) {
       pendingNavRef.current = () => onClose();
       setShowConfirmDialog(true);
       return;
     }
     onClose();
-  }, [hasUnsavedChanges, onClose]);
+  }, [hasUnsavedWork, onClose]);
 
   // 进入角色包管理页同样要过"未保存改动"守卫（否则卡编辑区的内容会被静默丢掉）。
   const requestView = useCallback(
     (v: "library" | "exchange", targetTab?: "import" | "export") => {
       if (v === view && !targetTab) return;
-      if (hasUnsavedChanges) {
+      if (hasUnsavedWork) {
         pendingNavRef.current = () => {
           setView(v);
           if (targetTab) setExchangeTab(targetTab);
@@ -330,7 +334,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       setView(v);
       if (targetTab) setExchangeTab(targetTab);
     },
-    [hasUnsavedChanges, view],
+    [hasUnsavedWork, view],
   );
   const [saving, setSaving] = useState(false);
 
@@ -346,15 +350,26 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   }, []);
 
   // 立绘 / 主题色
-  const [localPortrait, setLocalPortrait] = useState<PortraitAsset | null>(null);
+  // 背景层读 `portraitDataUrl` —— 它永远是**已落盘**的那一张。上传 / 裁剪攒在齿轮
+  // 弹窗的内存里，没保存就放弃，所以页面背景不反映暂存。
   // 取景好的方形头像（卡目录）：头部圆框用它，和列表 / 聊天读的是同一张。
   const squareAvatar = useSquareAvatar(selectedId ?? null);
   const [themeColor, setThemeColor] = useState<string | null>(null);
-  const [portraitBusy, setPortraitBusy] = useState(false);
   // [废案] 白底抠图（阈值算法误伤率高，浅色人物 50%+ 像素被误抠）。
   // 后续改用 flood-fill 版本，写新代码时去掉这些注释。
   // const [stripWhiteBg, setStripWhiteBg] = useState(true);
-  const portraitFileRef = useRef<HTMLInputElement>(null);
+
+  // 卡上现存的取景框：弹窗以它为暂存起点（保存写全量状态，不是补丁）。
+  const loadedPortraitCrop = useMemo(
+    () => normalizeRectCrop(cardData?.extensions?.portrait_crop) ?? null,
+    [cardData],
+  );
+  const loadedAvatarCrop = useMemo<AvatarCrop>(() => {
+    const raw = cardData?.extensions?.avatar_crop as Partial<AvatarCrop> | undefined;
+    return raw && typeof raw.size === "number"
+      ? { x: raw.x ?? 0, y: raw.y ?? 0, size: raw.size }
+      : DEFAULT_AVATAR_CROP;
+  }, [cardData]);
 
   /** 全量运行状态（情绪/关系/内在/冷启动）。只在会话里有意义。 */
   const [runtime, setRuntime] = useState<RuntimeStateDto | null>(null);
@@ -405,20 +420,22 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   }, [reloadRoster]);
 
   // 换人：把上一人的卡片/立绘/编辑状态清掉，加载效果会接着把新的拉进来。
-  //  （选择本身在外部 —— 见 props 注释。）
+  // 弹窗一起关掉 —— 上一个角色的内存暂存不该跟着人走（没保存就是放弃）。
   useEffect(() => {
     setIsDraft(false);
     setCardData(null);
     setPortraitDataUrl(null);
-    setLocalPortrait(null);
     setEditing(false);
     setDiff([]);
     setError(null);
     setNotice(null);
     setActiveTab("state");
+    setPortraitManagerOpen(false);
+    setPortraitDirty(false);
+    portraitSaveRef.current = null;
   }, [selectedId]);
 
-  // 加载选中角色的卡片 + 立绘（先卡片目录，再本机 localStorage）
+  // 加载选中角色的卡片 + 已落盘的立绘（卡目录为主，localStorage 旧副本一次性搬进来）
   useEffect(() => {
     if (!selectedId || !cardsDir) return;
     let cancelled = false;
@@ -433,29 +450,36 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
 
         // 立绘：只认卡目录。没有时把本机旧副本（旧版本存 localStorage 的）一次性
         // 搬进卡目录，搬完清掉——此后立绘 / 头像都只活在角色卡里。
+        // 迁移也是一次「改角色」，所以走同一条保存链路（会记一条 revision）。
         const fromCards = await loadPortraitFromCards(selectedId);
         if (cancelled) return;
         if (fromCards) {
-          setLocalPortrait(fromCards);
           setPortraitDataUrl(fromCards.dataUrl);
           clearPortrait(selectedId);
           invalidateSquareAvatar(selectedId);
         } else {
           const local = loadPortrait(selectedId);
           if (local) {
-            const square = await renderAvatarSquare(local, 512);
+            const baked = await bakePortraitCrop(local, local.crop);
             if (cancelled) return;
             try {
-              await saveCharacterPortrait(selectedId, local.dataUrl, local.dataUrl, square, false);
+              await saveCharacterPortrait(
+                selectedId,
+                local.dataUrl,
+                baked ?? local.dataUrl,
+                await renderAvatarSquare(local, 512),
+                local.crop ?? null,
+                local.avatar,
+                "portrait: 迁移本机立绘",
+              );
               clearPortrait(selectedId);
               invalidateSquareAvatar(selectedId);
+              setPortraitDataUrl(baked ?? local.dataUrl);
             } catch {
               // 迁移失败就保留本机副本，下次打开角色再试，不丢图。
+              setPortraitDataUrl(local.dataUrl);
             }
-            setLocalPortrait(local);
-            setPortraitDataUrl(local.dataUrl);
           } else {
-            setLocalPortrait(null);
             setPortraitDataUrl(null);
           }
         }
@@ -684,140 +708,23 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     [selectedId, sessionId, loadRuntime],
   );
 
-  // ── 立绘 ──────────────────────────────────────────────────────────────
-  // 三张图落角色卡目录（不再存 localStorage）：raw（原图）/ 立绘（烤好的取景）/
-  // 头像（烤好的 1:1 方形）。各槽三态：null=不动、""=清除、dataURL=写入。
-  // 成功后清掉旧本机副本、失效方形头像缓存（列表 / 聊天 / 头部下次读到新图）。
-  const persistPortrait = useCallback(
-    async (
-      id: string,
-      raw: string | null,
-      portrait: string | null,
-      avatar: string | null,
-      archive: boolean,
-    ): Promise<string | null> => {
-      try {
-        await saveCharacterPortrait(id, raw, portrait, avatar, archive);
-        clearPortrait(id);
-        invalidateSquareAvatar(id);
-        return null;
-      } catch (e) {
-        return e instanceof Error ? e.message : String(e);
-      }
-    },
-    [],
-  );
-
-  const pickPortrait = useCallback(
-    async (file: File) => {
-      if (!selectedId) return;
-      setPortraitBusy(true);
-      const result = await importPortraitFile(file);
-      setPortraitBusy(false);
-      if (result.error) {
-        setError(result.error);
-        return;
-      }
-      // 立即存原图（raw）；立绘先等于原图（还没裁剪），头像按默认取景烘出方形。
-      const raw = result.asset.dataUrl;
-      const square = await renderAvatarSquare(result.asset, 512);
-      // 已有一代立绘 → 走版本链：旧一代归档进 {id}_old/v{n}/，不就地覆盖。
-      const archive = localPortrait != null;
-      const problem = await persistPortrait(selectedId, raw, raw, square, archive);
-      if (problem) {
-        setError(`立绘存不下：${problem}`);
-        return;
-      }
-      setLocalPortrait(result.asset);
-      setPortraitDataUrl(raw);
-      setError(null);
-      setNotice("立绘已保存");
-      // 弹裁剪器让用户取景：「跳过」= 立绘维持原图，「确定」= 记录并烤出自由框。
-      setCropTarget("portrait");
-    },
-    [selectedId, persistPortrait, localPortrait],
-  );
-
-  const removePortrait = useCallback(() => {
+  // ── 立绘：编辑都在齿轮弹窗的内存里，这里只管「读盘 + 保存后刷新」─────────
+  // 弹窗落盘 / 回滚 / 删档之后调它：重读卡（取景框就写在 extensions 里）、重读已
+  // 保存的立绘（背景层），并失效方形头像缓存（列表 / 聊天 / 头部下次读到新图）。
+  const reloadPortrait = useCallback(async () => {
     if (!selectedId) return;
-    void (async () => {
-      try {
-        await saveCharacterPortrait(selectedId, "", "", "", false);
-        clearPortrait(selectedId);
-        invalidateSquareAvatar(selectedId);
-        setLocalPortrait(null);
-        setPortraitDataUrl(null);
-        setNotice("立绘已清除");
-      } catch (e) {
-        setError(`清除立绘失败：${e instanceof Error ? e.message : String(e)}`);
-      }
-    })();
-  }, [selectedId]);
-
-  // 立绘版本链：列出已归档的历史代（{id}_old/v{n}/），供用户在 CardTab 里选删。
-  const [portraitVersions, setPortraitVersions] = useState<PortraitVersionDto[]>([]);
-  useEffect(() => {
-    if (!selectedId) { setPortraitVersions([]); return; }
-    let cancelled = false;
-    listPortraitVersions(selectedId)
-      .then((v) => { if (!cancelled) setPortraitVersions(v); })
-      .catch(() => { if (!cancelled) setPortraitVersions([]); });
-    return () => { cancelled = true; };
-  }, [selectedId]);
-
-  const deleteVersion = useCallback(
-    async (version: number) => {
-      if (!selectedId) return;
-      try {
-        await deletePortraitVersion(selectedId, version);
-        setPortraitVersions((prev) => prev.filter((v) => v.version !== version));
-        setNotice(`已删除立绘版本 v${version}`);
-      } catch (e) {
-        setError(`删除立绘版本失败：${e instanceof Error ? e.message : String(e)}`);
-      }
-    },
-    [selectedId],
-  );
-
-  // ── 立绘 / 头像 截取（基于原图烤出，非破坏性）──────────────────
-  // 弹 CropEditor，基于 raw 原图取景。立绘框烤成「立绘」落盘（profile_image_ref）、
-  // 头像框烤成 1:1 方形落盘（avatar_ref）；raw 原图不动 —— 随时能重新裁。
-  // 「跳过」= 不裁：立绘维持原图，什么都不写。
-  const [cropTarget, setCropTarget] = useState<"portrait" | "avatar" | null>(null);
-
-  const commitCrop = useCallback(
-    async (target: "portrait" | "avatar", crop: AvatarCrop | RectCrop) => {
-      setCropTarget(null);
-      if (!localPortrait) return;
-
-      if (target === "portrait") {
-        const next: PortraitAsset = { ...localPortrait, crop: crop as RectCrop };
-        // 立绘 = 原图按 crop 烤出来；jsdom 里 canvas 解不出时回落原图。
-        const baked = await bakePortraitCrop(localPortrait, crop as RectCrop);
-        const portraitUrl = baked ?? localPortrait.dataUrl;
-        const problem = await persistPortrait(selectedId!, null, portraitUrl, null, false);
-        if (problem) {
-          setError(`立绘存不下：${problem}`);
-          return;
-        }
-        setLocalPortrait(next);
-        setPortraitDataUrl(portraitUrl);
-        setNotice("立绘截取已保存");
-      } else {
-        const next: PortraitAsset = { ...localPortrait, avatar: crop as AvatarCrop };
-        // 头像 = 原图按 1:1 框烤出的方形；立绘不动。
-        const square = await renderAvatarSquare(next, 512);
-        const problem = await persistPortrait(selectedId!, null, null, square, false);
-        if (problem) {
-          setError(`头像存不下：${problem}`);
-          return;
-        }
-        setLocalPortrait(next);
-        setNotice("头像截取已保存");
-      }
-    },
-    [localPortrait, selectedId, persistPortrait],
-  );
+    invalidateSquareAvatar(selectedId);
+    try {
+      const [card, fromCards] = await Promise.all([
+        getCharacterCard(selectedId, cardsDir ?? undefined),
+        loadPortraitFromCards(selectedId),
+      ]);
+      setCardData(card);
+      setPortraitDataUrl(fromCards?.dataUrl ?? null);
+    } catch (e) {
+      setError(`刷新立绘失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [selectedId, cardsDir]);
 
   /**
    * 手动退役开场设定。
@@ -1271,18 +1178,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       onCancelEdit={cancelEdit}
                       onSaveEdit={saveEdit}
                       saving={saving}
-                      portraitBusy={portraitBusy}
-                      hasPortrait={!!portraitDataUrl}
-                      isLocalPortrait={localPortrait !== null}
-                      portraitFileRef={portraitFileRef}
-                      onPickPortrait={(f) => void pickPortrait(f)}
-                      onRemovePortrait={removePortrait}
-                      onCropPortrait={() => setCropTarget("portrait")}
-                      onCropAvatar={() => setCropTarget("avatar")}
+                      portraitUrl={portraitDataUrl}
+                      portraitDirty={portraitDirty}
+                      onOpenPortrait={() => setPortraitManagerOpen(true)}
                       themeColor={themeColor}
                       onChooseTheme={chooseTheme}
-                      portraitVersions={portraitVersions}
-                      onDeleteVersion={deleteVersion}
                     />
                   )}
                 </div>
@@ -1292,18 +1192,18 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           </div>
         </div>
         )}
-      {/* 立绘 / 头像 截取器（非破坏性裁剪，原图保留） */}
-      {cropTarget && localPortrait && (
-        <CropEditor
-          src={localPortrait.dataUrl}
-          initial={
-            cropTarget === "avatar"
-              ? localPortrait.avatar
-              : (localPortrait.crop ?? { x: 0, y: 0, w: 1, h: 1 })
-          }
-          square={cropTarget === "avatar"}
-          onConfirm={(crop) => commitCrop(cropTarget, crop)}
-          onCancel={() => setCropTarget(null)}
+      {/* 立绘管理弹窗（齿轮入口）：上传 / 裁剪 / 保存 / 版本审计都收敛在这里 */}
+      {view === "library" && portraitManagerOpen && (
+        <PortraitManagerModal
+          characterId={selectedId ?? ""}
+          name={cardData?.core.name ?? selectedSummary?.name ?? ""}
+          isDraft={isDraft}
+          loadedPortraitCrop={loadedPortraitCrop}
+          loadedAvatarCrop={loadedAvatarCrop}
+          onClose={() => setPortraitManagerOpen(false)}
+          onChanged={() => void reloadPortrait()}
+          onDirtyChange={setPortraitDirty}
+          saveRef={portraitSaveRef}
         />
       )}
 
@@ -1313,7 +1213,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           style={{
             position: "fixed",
             inset: 0,
-            zIndex: 1000,
+            /* 要盖在立绘管理弹窗（1500）之上 —— 弹窗开着时切人才会问到这个确认框 */
+            zIndex: 1800,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -1332,7 +1233,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             }}
           >
             <p style={{ fontSize: 14, marginBottom: 4 }}>检测到有未保存的改动</p>
-            <p style={{ fontSize: 12, color: "var(--cm-fg-muted)", marginBottom: 18 }}>是否保存后再继续？</p>
+            <p style={{ fontSize: 12, color: "var(--cm-fg-muted)", marginBottom: 18 }}>
+              {portraitDirty ? "立绘管理里还有没保存的暂存（不保存就等于放弃这次操作）。" : ""}
+              是否保存后再继续？
+            </p>
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button
                 className="cm-btn"
@@ -1350,6 +1254,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 style={{ padding: "6px 14px", fontSize: 12 }}
                 onClick={() => {
                   // 不保存继续：丢弃改动后执行待定导航（逃生口）
+                  // 立绘暂存按定义就是「没保存 = 放弃」，这里把弹窗连同内存一起关掉。
                   setShowConfirmDialog(false);
                   const pending = pendingNavRef.current;
                   pendingNavRef.current = null;
@@ -1358,6 +1263,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   setFieldValues({});
                   setDiff([]);
                   setEditing(false);
+                  setPortraitManagerOpen(false);
+                  setPortraitDirty(false);
+                  portraitSaveRef.current = null;
                   if (pending) pending();
                 }}
               >
@@ -1367,11 +1275,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 className="cm-btn-accent"
                 style={{ padding: "6px 14px", fontSize: 12 }}
                 onClick={() => {
-                  // 保存并继续：先保存，再执行待定导航
+                  // 保存并继续：先把卡字段和立绘暂存都落盘，再执行待定导航
                   setShowConfirmDialog(false);
                   const pending = pendingNavRef.current;
                   pendingNavRef.current = null;
                   void saveEditRef.current();
+                  void portraitSaveRef.current?.();
                   if (pending) pending();
                 }}
               >
@@ -1629,18 +1538,11 @@ function CardTab({
   onCancelEdit,
   onSaveEdit,
   saving,
-  portraitBusy,
-  hasPortrait,
-  isLocalPortrait,
-  portraitFileRef,
-  onPickPortrait,
-  onRemovePortrait,
-  onCropPortrait,
-  onCropAvatar,
+  portraitUrl,
+  portraitDirty,
+  onOpenPortrait,
   themeColor,
   onChooseTheme,
-  portraitVersions,
-  onDeleteVersion,
 }: {
   card: CharacterCardData | null;
   characterId: string;
@@ -1652,18 +1554,13 @@ function CardTab({
   onCancelEdit: () => void;
   onSaveEdit: () => void;
   saving: boolean;
-  portraitBusy: boolean;
-  hasPortrait: boolean;
-  isLocalPortrait: boolean;
-  portraitFileRef: React.RefObject<HTMLInputElement | null>;
-  onPickPortrait: (file: File) => void;
-  onRemovePortrait: () => void;
-  onCropPortrait: () => void;
-  onCropAvatar: () => void;
+  /** 已落盘的那张立绘（缩略图用）；null = 没有立绘。 */
+  portraitUrl: string | null;
+  /** 齿轮弹窗里有未保存的暂存（这一行只做个提示，编辑全在弹窗里）。 */
+  portraitDirty: boolean;
+  onOpenPortrait: () => void;
   themeColor: string | null;
   onChooseTheme: (hex: string | null) => void;
-  portraitVersions: PortraitVersionDto[];
-  onDeleteVersion: (version: number) => void;
 }) {
   // IME 合成期间绝不触发 React 重渲染（用 ref，不用 state）——
   // webkit2gtk 会在重渲染/受控 value 回写时打断中文输入法合成。
@@ -1773,123 +1670,40 @@ function CardTab({
 
   return (
     <>
-      {/* 立绘 */}
+      {/* 立绘：入口收敛成一颗齿轮 —— 上传 / 裁剪 / 保存 / 版本审计都在弹窗里 */}
       <div>
         <SectionTitle>立绘</SectionTitle>
         <div className="cm-panel" style={{ padding: "10px 14px" }}>
-          {/* 单行：图标 + 状态文字（撑左）+ 按钮组（顶右），Crop 图标+文字同行，高度不变 */}
           <div className="flex items-center gap-3" style={{ flexWrap: "nowrap" }}>
-            <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
-            <span className="flex-1 min-w-0" style={{ fontSize: 12, color: hasPortrait ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
-              {hasPortrait
-                ? isLocalPortrait
-                  ? "已有立绘（本机存储）"
-                  : "已有立绘（卡片目录）"
-                : "无立绘 — 上传 png / jpg / webp"}
-            </span>
-            <input
-              ref={portraitFileRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onPickPortrait(f);
-                e.target.value = "";
-              }}
-            />
-            <button
-              onClick={() => portraitFileRef.current?.click()}
-              disabled={portraitBusy}
-              className="cm-btn shrink-0"
-              style={{ padding: "4px 10px", fontSize: 11, opacity: portraitBusy ? 0.5 : 1 }}
-            >
-              {hasPortrait ? "更换" : "上传"}
-            </button>
-            {hasPortrait && (
-              <>
-                <button
-                  onClick={onCropPortrait}
-                  className="cm-btn shrink-0"
-                  style={{ padding: "4px 10px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}
-                  title="非破坏性裁剪立绘显示区域，原图保留可随时重裁"
-                >
-                  <Crop style={{ width: 12, height: 12 }} /> 截取立绘
-                </button>
-                <button
-                  onClick={onCropAvatar}
-                  className="cm-btn shrink-0"
-                  style={{ padding: "4px 10px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}
-                  title="裁头像，用于列表小圆头像"
-                >
-                  <Crop style={{ width: 12, height: 12 }} /> 截取头像
-                </button>
-                <button
-                  onClick={onRemovePortrait}
-                  className="cm-btn-danger-solid shrink-0"
-                  style={{ padding: "4px 8px", fontSize: 11 }}
-                  title="清除本机立绘"
-                >
-                  <Trash2 className="size-3" style={{ color: "#fff" }} />
-                </button>
-              </>
+            {portraitUrl ? (
+              <img
+                src={portraitUrl}
+                alt=""
+                style={{ width: 36, height: 36, borderRadius: 6, objectFit: "cover", flexShrink: 0 }}
+              />
+            ) : (
+              <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
             )}
+            <span className="flex-1 min-w-0" style={{ fontSize: 12, color: portraitUrl ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
+              {portraitUrl ? "已有立绘（卡片目录）" : "无立绘 — 上传 png / jpg / webp"}
+              {portraitDirty && (
+                <span style={{ color: "var(--cm-dirty)" }}> · 有未保存的暂存</span>
+              )}
+            </span>
+            <button
+              onClick={onOpenPortrait}
+              className="cm-btn shrink-0"
+              style={{ padding: "4px 10px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}
+              title="立绘管理：上传、裁剪、保存与版本审计"
+            >
+              <Settings className="size-3" /> 立绘管理
+            </button>
           </div>
         </div>
+        <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+          上传与裁剪只在内存里，按「保存」才落盘并记一次版本（和角色卡共用版本链）；没保存就关闭等于放弃这次操作。
+        </p>
       </div>
-
-      {/* 立绘历史版本（版本链 B：重传时归档的旧代） */}
-      {portraitVersions.length > 0 && (
-        <div>
-          <SectionTitle>立绘历史版本</SectionTitle>
-          <div className="cm-panel">
-            {portraitVersions.map((v) => (
-              <div key={v.version} className="cm-row">
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  {v.portrait ? (
-                    <img
-                      src={v.portrait}
-                      alt={`v${v.version}`}
-                      style={{ width: 36, height: 36, objectFit: "cover", borderRadius: 4 }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: 4,
-                        background: "var(--cm-bg-raised)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 10,
-                        color: "var(--cm-fg-faint)",
-                      }}
-                    >
-                      无图
-                    </div>
-                  )}
-                  <span style={{ fontSize: 12, color: "var(--cm-fg-muted)" }}>
-                    v{v.version}
-                    {v.portrait ? "" : "（立绘缺失）"}
-                  </span>
-                </div>
-                <button
-                  onClick={() => void onDeleteVersion(v.version)}
-                  className="cm-btn-danger shrink-0"
-                  style={{ padding: "3px 8px", fontSize: 11 }}
-                  title={`永久删除 v${v.version}（整个归档目录）`}
-                >
-                  <Trash2 style={{ width: 12, height: 12 }} /> 删除
-                </button>
-              </div>
-            ))}
-          </div>
-          <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-            删除版本后不可恢复；当前立绘不受影响。
-          </p>
-        </div>
-      )}
 
       {/* 主题色 */}
       <div>

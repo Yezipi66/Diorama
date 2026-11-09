@@ -85,7 +85,7 @@
 //! The image refs the card carries are id-free here — `raw.png`, not
 //! `char_00000001_raw.png` — because the id does not travel (the rule above).
 //! The importer re-attaches the freshly minted id to every reference, and lands
-//! the matching bytes under the per-character names `save_portrait_assets`
+//! the matching bytes under the per-character names `save_portrait_revision`
 //! writes. `old/` is carried whole, unreferenced, so a re-uploaded character
 //! arrives with its full version chain intact.
 //!
@@ -1077,7 +1077,7 @@ fn localize_ref(id: &CharacterId, portable: &str) -> String {
 /// Re-attach the minted id to a card's three image references.
 ///
 /// The package carries them id-free; the card that lands in the cast names
-/// them per character, the way [`save_portrait_assets`] writes them, so that a
+/// them per character, the way [`save_portrait_revision`] writes them, so that a
 /// later re-export reads the same shapes back. A reference that was never set
 /// stays unset.
 fn localize_refs(card: &mut PortableCard, id: &CharacterId) {
@@ -1329,9 +1329,11 @@ impl PortraitSlot {
 /// cast. The extension is carried so a JPEG 立绘 keeps its type instead of
 /// being relabelled `.png`.
 pub struct PortraitImage {
+    /// Which slot this image fills.
     pub slot: PortraitSlot,
     /// File extension without the dot: `png`, `jpeg`, `webp`.
     pub ext: String,
+    /// The image bytes, already decoded from the data URL.
     pub bytes: Vec<u8>,
 }
 
@@ -1344,68 +1346,101 @@ pub struct PortraitSaveSummary {
     pub profile_image_ref: Option<String>,
     /// New value of `avatar_ref`, or `None` when it was cleared.
     pub avatar_ref: Option<String>,
+    /// The version this save became on the character's chain.
+    pub version: u64,
 }
 
-/// Write a character's own artwork into the cast and point the card at it.
+/// One explicit save of a character's artwork.
 ///
-/// Each entry of `images` is written as `{id}_{slot}.{ext}` — not a bare
-/// `portrait.png` — because two characters in the same cast both keep their
-/// own image, and a shared flat name would let a later save clobber an
-/// earlier character's picture. The reference is the exact name written,
-/// resolved against the cast root like every other asset.
+/// 立绘操作是「改角色」：每一次保存都是版本链上一条 revision。`reason` 由调用方给出
+/// （如「portrait: 保存立绘」），chain 的 `source_turn_ids` 标记为人操作。
 ///
-/// The three slots are independent and each is touched only when it appears in
-/// `images` or `clear`: an upload that brings a new 立绘 leaves the raw copy and
-/// the avatar alone, and a clear of one slot reaches for no other.
+/// `images` 是要写入的槽位（出现 = 写入/覆盖），`clear` 是要清空的槽位。取景框是
+/// 该次保存的完整状态：`Some(v)` 写 `extensions.portrait_crop` / `avatar_crop`，
+/// `None` = 移除该字段（全量状态，不是增量补丁）。
+pub struct PortraitSave {
+    /// Slots to write — an entry replaces whatever the slot held.
+    pub images: Vec<PortraitImage>,
+    /// Slots to clear — the ref drops and the referenced file is removed.
+    pub clear: Vec<PortraitSlot>,
+    /// New value for `extensions.portrait_crop`; `None` removes it.
+    pub portrait_crop: Option<serde_json::Value>,
+    /// New value for `extensions.avatar_crop`; `None` removes it.
+    pub avatar_crop: Option<serde_json::Value>,
+    /// Recorded on the revision this save becomes.
+    pub reason: String,
+    /// Milliseconds since the Unix epoch; caller supplies so both writes agree.
+    pub recorded_at: i64,
+}
+
+/// What a save did, for the report.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PortraitSaveOutcome {
+    /// What the save pointed the card's references at.
+    pub summary: PortraitSaveSummary,
+    /// The archive directory the retired generation landed in (`v{n}`), if any.
+    pub archived_into: Option<u64>,
+}
+
+/// Write a save's images into the cast, point the card at them, and record the
+/// change as a revision on the character's chain — one atomic step from the
+/// caller's point of view (disk and chain advance together or the call fails
+/// loudly naming what did land).
 ///
-/// When `archive_previous` is set, the card's *current* trio is moved into a
-/// numbered archive directory before the new one lands, so a re-upload is a
-/// versioned generation rather than an overwrite: `{id}_old/v{n}/{slot}.{ext}`
-/// for the oldest `n` not yet taken. The card's references then point at the
-/// freshly written flat files, and the archive holds the rest. Because the
-/// previous files were just moved, a re-upload starts a **fresh generation**:
-/// a slot this call does not provide is absent from it (its reference drops to
-/// `None`), not carried over from the moved-away file. An ordinary save keeps
-/// every reference it does not mention.
+/// Two writes, two sources of truth, both updated here:
 ///
-/// Every slot in `clear` has its reference dropped; that slot's previously
-/// referenced file is removed too, but only when it still sits under the cast
-/// root and is a plain, safe name — an author's hand-written reference
-/// elsewhere is never touched, and a failed delete is not an error.
+/// - **The revision chain** (`card_revisions` table). The chain is the record
+///   of "what this character was at each version"; the UI reads it for history
+///   and rollback. The new revision is built from the *head* card with the
+///   extensions replaced — field edits made after the last portrait save are
+///   not lost, and the diff this save contributes is the extensions alone.
+/// - **The authored file** (`{id}.json`). The image readers resolve refs from
+///   it (`get_character_avatar` and friends); a chain that knows about the new
+///   refs but an authored file that does not is a portrait that saved
+///   everywhere except where it is read. The file is rewritten
+///   surgically: only the `extensions` object is replaced, everything else —
+///   `core`, `cold_start`, the human-authored prose — is left byte-for-byte.
 ///
-/// The card file is rewritten in place (`card_json_for_disk`), not appended to
-/// the revision chain: extensions are on-disk card data, and no reader of the
-/// references looks anywhere else.
-pub fn save_portrait_assets(
+/// The retired generation moves to `{id}_old/v{n}/` where `n` is the version
+/// this save becomes (or the next free number if that name is taken by a
+/// legacy archive), together with a `manifest.json` recording which revision
+/// retired it and under which refs. Rollback restores the target generation
+/// by matching refs against those manifests.
+///
+/// When the character has no chain yet, the authored card is first recorded as
+/// version 0 (baseline) so that "restore the card as authored" stays
+/// expressible; the save then becomes v1.
+pub fn save_portrait_revision<S: dio_core::card_revision::CardRevisionStore + ?Sized>(
+    store: &S,
     cards_dir: &str,
     character: &CharacterId,
-    images: &[PortraitImage],
-    clear: &[PortraitSlot],
-    archive_previous: bool,
-) -> Result<PortraitSaveSummary, CharError> {
-    use PortraitSlot::{Avatar, Portrait, Raw};
+    save: PortraitSave,
+) -> Result<PortraitSaveOutcome, CharError> {
+    use dio_core::card_field::{card_content_hash, diff_cards};
 
     let dir = Path::new(cards_dir);
     let card_path = dir.join(format!("{character}.{CARD_EXTENSION}"));
-    let mut card = cards::load_card(&card_path).map_err(CharError::CardLoad)?;
+    let authored = cards::load_card(&card_path).map_err(CharError::CardLoad)?;
 
-    // Archive the generation about to be replaced before any new byte lands,
-    // so the move captures exactly what the card pointed at a moment ago.
-    if archive_previous {
-        archive_current_generation(dir, character, &card);
-    }
+    // 立绘保存需要链：没有链的老角色先把「作者写下的卡（含当前资产指针）」记为 v0。
+    crate::card_apply::seed_baseline(store, character, &authored, save.recorded_at)
+        .map_err(|e| CharError::History(format!("{e}")))?;
+    let head = crate::card_apply::head_revision(store, character)
+        .map_err(|e| CharError::History(format!("{e}")))?;
 
-    // In the archiving case the fresh generation is exactly `images`: nothing is
-    // carried over from the previous references, whose files were just moved
-    // into the archive (a carried-over reference would dangle at a flat name
-    // that no longer holds a file). In the ordinary save a slot the call does
-    // not mention keeps the reference it already had.
-    let keep = !archive_previous;
-    let mut raw_ref = if keep { card.extensions.raw_ref.clone() } else { None };
-    let mut profile_ref = if keep { card.extensions.profile_image_ref.clone() } else { None };
-    let mut avatar_ref = if keep { card.extensions.avatar_ref.clone() } else { None };
+    // 读图路径的来源是磁盘 extensions，链上可能是旧值（立绘一直没走链）。
+    // 以磁盘 extensions 为基底，保存后链追上磁盘。
+    let mut ext = authored.extensions.clone();
 
-    for image in images {
+    // 记录 vN+1；归档目录名如有历史冲突，顺延到可用编号，manifest.card_version 如实记录。
+    let version = head.version.saturating_add(1);
+    let archived_into = archive_current_generation(dir, character, &authored, version, &save.reason, save.recorded_at);
+
+    // 写入 flat 文件，引用指向它们。
+    let mut raw_ref = ext.raw_ref.clone();
+    let mut profile_ref = ext.profile_image_ref.clone();
+    let mut avatar_ref = ext.avatar_ref.clone();
+    for image in &save.images {
         let file_name = format!(
             "{character}_{}.{ext}",
             image.slot.label(),
@@ -1417,25 +1452,25 @@ pub fn save_portrait_assets(
             cause: e.to_string(),
         })?;
         match image.slot {
-            Raw => raw_ref = Some(file_name),
-            Portrait => profile_ref = Some(file_name),
-            Avatar => avatar_ref = Some(file_name),
+            PortraitSlot::Raw => raw_ref = Some(file_name),
+            PortraitSlot::Portrait => profile_ref = Some(file_name),
+            PortraitSlot::Avatar => avatar_ref = Some(file_name),
         }
     }
 
-    for slot in clear {
+    for slot in &save.clear {
         match slot {
-            Raw => {
+            PortraitSlot::Raw => {
                 if let Some(reference) = raw_ref.take() {
                     remove_referenced_asset(dir, &reference);
                 }
             }
-            Portrait => {
+            PortraitSlot::Portrait => {
                 if let Some(reference) = profile_ref.take() {
                     remove_referenced_asset(dir, &reference);
                 }
             }
-            Avatar => {
+            PortraitSlot::Avatar => {
                 if let Some(reference) = avatar_ref.take() {
                     remove_referenced_asset(dir, &reference);
                 }
@@ -1443,36 +1478,82 @@ pub fn save_portrait_assets(
         }
     }
 
-    card.extensions.raw_ref = raw_ref.clone();
-    card.extensions.profile_image_ref = profile_ref.clone();
-    card.extensions.avatar_ref = avatar_ref.clone();
+    ext.raw_ref = raw_ref.clone();
+    ext.profile_image_ref = profile_ref.clone();
+    ext.avatar_ref = avatar_ref.clone();
+    ext.portrait_crop = save.portrait_crop.clone();
+    ext.avatar_crop = save.avatar_crop.clone();
 
-    let json = cards::card_json_for_disk(&card).map_err(|cause| CharError::Unwritable {
-        path: card_path.display().to_string(),
-        cause,
-    })?;
-    std::fs::write(&card_path, format!("{json}\n")).map_err(|e| CharError::Unwritable {
-        path: card_path.display().to_string(),
-        cause: e.to_string(),
+    // Surgical disk rewrite: only the `extensions` object is replaced.
+    replace_extensions_on_disk(&card_path, &ext)?;
+
+    // 版本链：以 head 为底，仅 extensions 变化 → diff 如实记录。
+    let new_card = dio_core::character_card::CharacterCard {
+        extensions: ext,
+        ..head.card.clone()
+    };
+    let diff = diff_cards(&head.card, &new_card);
+    if save.images.is_empty() && save.clear.is_empty() && diff.is_empty() {
+        // 没有任何槽位变化也没有裁剪框变化 —— 调用方应避免触发（前端已拦），这里兜底。
+        return Err(CharError::History(
+            "立绘没有任何变化，无需保存".to_string(),
+        ));
+    }
+    let revision = dio_core::card_revision::CardRevision {
+        character: character.clone(),
+        version,
+        parent: Some(head.version),
+        content_hash: card_content_hash(&new_card),
+        card: new_card,
+        diff,
+        reason: save.reason.clone(),
+        source_turn_ids: vec!["user:portrait-save".to_string()],
+        recorded_at: save.recorded_at,
+    };
+    store.insert_card_revision(&revision).map_err(|message| {
+        CharError::History(format!(
+            "立绘已写入磁盘并归档，但链上未能记一笔：{message}。（归档目录：{}）",
+            archived_into.map(|n| format!("v{n}")).unwrap_or_else(|| "无".into())
+        ))
     })?;
 
-    Ok(PortraitSaveSummary {
-        raw_ref,
-        profile_image_ref: profile_ref,
-        avatar_ref,
+    // 孤儿平铺文件：{id}_{slot}.* 里不在新引用中的一律清掉。
+    // 刚才归档的那几代文件已被移走；这里删的都是「从未被引用/已不再引用」的残留。
+    sweep_stale_flat_assets(dir, character, &raw_ref, &profile_ref, &avatar_ref);
+
+    Ok(PortraitSaveOutcome {
+        summary: PortraitSaveSummary { raw_ref, profile_image_ref: profile_ref, avatar_ref, version },
+        archived_into,
     })
 }
 
-/// Move the card's current trio into the next numbered archive directory.
+
+/// Move the card's current trio into an archive directory, and write the
+/// manifest that makes the move auditable.
 ///
 /// Each present reference is relocated — not copied — to
-/// `{id}_old/v{n}/{label}.{ext}`, so the flat file that used to hold it is
-/// exactly what the re-upload replaces. A move that fails leaves the file where
-/// it is; the new write will then overwrite the flat name, and a reference that
-/// simply wasn't set means there was nothing of that slot to keep. Best effort
-/// by design, for the same reason as [`remove_referenced_asset`]: an orphan is
-/// worse than a lost version, not the other way round.
-fn archive_current_generation(dir: &Path, character: &CharacterId, card: &CharacterCard) {
+/// `{id}_old/v{n}/{label}.{ext}` where `n` is the version this save becomes
+/// (or the next free number if that name is taken by a legacy archive). A
+/// move that fails leaves the file where it is; the new write will then
+/// overwrite the flat name, and a reference that simply wasn't set means
+/// there was nothing of that slot to keep. Best effort by design, for the
+/// same reason as [`remove_referenced_asset`]: an orphan is worse than a lost
+/// version, not the other way round.
+///
+/// The manifest records which revision retired this generation and under
+/// which refs — rollback locates the target by matching refs, not by guessing
+/// which `v{n}` the target lived in.
+///
+/// Returns the archive directory number actually used (the caller reports it),
+/// or `None` when there was nothing to archive.
+fn archive_current_generation(
+    dir: &Path,
+    character: &CharacterId,
+    card: &CharacterCard,
+    version: u64,
+    reason: &str,
+    recorded_at: i64,
+) -> Option<u64> {
     let slots: [(PortraitSlot, &Option<String>); 3] = [
         (PortraitSlot::Raw, &card.extensions.raw_ref),
         (PortraitSlot::Portrait, &card.extensions.profile_image_ref),
@@ -1483,38 +1564,317 @@ fn archive_current_generation(dir: &Path, character: &CharacterId, card: &Charac
         .filter_map(|(slot, reference)| reference.as_ref().map(|name| (*slot, name.clone())))
         .collect();
     if present.is_empty() {
-        return;
+        return None;
     }
 
-    let version = next_archive_version(dir, character);
-    let dest_dir = dir.join(archive_dir_name(character)).join(format!("v{version}"));
+    let base = dir.join(archive_dir_name(character));
+    let archive_version = next_free_archive(&base, version);
+    let dest_dir = base.join(format!("v{archive_version}"));
     let _ = std::fs::create_dir_all(&dest_dir);
-    for (slot, reference) in present {
-        let ext = ext_of(&reference);
-        let from = dir.join(&reference);
+
+    let mut refs = serde_json::Map::new();
+    for (slot, reference) in &present {
+        let ext = ext_of(reference);
+        let from = dir.join(reference);
         let to = dest_dir.join(format!("{}.{ext}", slot.label()));
-        let _ = std::fs::rename(&from, &to);
+        if std::fs::rename(&from, &to).is_ok() {
+            refs.insert(
+                slot.label().to_string(),
+                serde_json::Value::String(reference.clone()),
+            );
+        }
+    }
+
+    let manifest = serde_json::json!({
+        "archive": archive_version,
+        "card_version": version,
+        "reason": reason,
+        "recorded_at": recorded_at,
+        "refs": refs,
+    });
+    if let Ok(json) = serde_json::to_string_pretty(&manifest) {
+        let _ = std::fs::write(dest_dir.join("manifest.json"), format!("{json}\n"));
+    }
+    Some(archive_version)
+}
+
+/// Replace the `extensions` object in the authored file on disk, leaving
+/// everything else — `core`, `cold_start`, the human-authored prose — byte-for-byte.
+///
+/// 读图路径（`get_character_avatar` 们）从磁盘解析 ref，链上只有审计/回滚读得到。
+/// 立绘保存必须让磁盘跟上。全文件重写会覆盖作者的散文（card_apply 明确禁止），
+/// 所以只替换 extensions 一个顶层键。
+fn replace_extensions_on_disk(
+    card_path: &Path,
+    extensions: &dio_core::character_card::Extensions,
+) -> Result<(), CharError> {
+    let content = std::fs::read_to_string(card_path).map_err(|e| CharError::Unwritable {
+        path: card_path.display().to_string(),
+        cause: e.to_string(),
+    })?;
+    let mut root: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| CharError::Malformed {
+            name: card_path.display().to_string(),
+            cause: e.to_string(),
+        })?;
+    let ext_value =
+        serde_json::to_value(extensions).map_err(|e| CharError::Malformed {
+            name: card_path.display().to_string(),
+            cause: e.to_string(),
+        })?;
+    let Some(root_object) = root.as_object_mut() else {
+        return Err(CharError::Malformed {
+            name: card_path.display().to_string(),
+            cause: "card is not a JSON object".to_string(),
+        });
+    };
+    root_object.insert("extensions".to_string(), ext_value);
+    let json = serde_json::to_string_pretty(&root).map_err(|e| CharError::Malformed {
+        name: card_path.display().to_string(),
+        cause: e.to_string(),
+    })?;
+    let tmp = card_path.with_extension(format!("{}.tmp", CARD_EXTENSION));
+    std::fs::write(&tmp, format!("{json}\n")).map_err(|e| CharError::Unwritable {
+        path: tmp.display().to_string(),
+        cause: e.to_string(),
+    })?;
+    std::fs::rename(&tmp, card_path).map_err(|e| CharError::Unwritable {
+        path: card_path.display().to_string(),
+        cause: e.to_string(),
+    })?;
+    Ok(())
+}
+
+/// Sweep stale flat `{id}_{slot}.*` files that the (new) card does not reference.
+///
+/// The retired generation's files were moved into the archive, so what remains
+/// flat and unreferenced is residue from earlier builds or failed renames —
+/// the exact class of orphan that used to pile up beside the current refs.
+/// Only `{id}_{label}.*` flat files are touched, and only when a plain safe
+/// name; anything the new card references is skipped by construction.
+fn sweep_stale_flat_assets(
+    dir: &Path,
+    character: &CharacterId,
+    raw_ref: &Option<String>,
+    profile_ref: &Option<String>,
+    avatar_ref: &Option<String>,
+) {
+    use std::collections::HashSet;
+    let keep: HashSet<&str> = [raw_ref, profile_ref, avatar_ref]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(&format!("{character}_")) {
+            continue;
+        }
+        let flat_label = name[format!("{character}_").len()..].split('.').next();
+        if !matches!(flat_label, Some("raw" | "portrait" | "avatar")) {
+            continue;
+        }
+        if keep.contains(name) {
+            continue;
+        }
+        let _ = std::fs::remove_file(entry.path());
     }
 }
 
-/// The next free archive generation number: one past the highest `v{n}` that
-/// already exists, or 1 for a character with no archive yet.
-fn next_archive_version(dir: &Path, character: &CharacterId) -> u32 {
-    let base = dir.join(archive_dir_name(character));
-    let Ok(entries) = std::fs::read_dir(&base) else {
-        return 1;
+/// The smallest archive number at or after `version` that is not taken yet.
+/// 全卡回滚 + 立绘恢复：与现有 `rollback_card_version` 同语义（追加一条新
+/// revision，不抹掉历史），但保证目标版本的立绘回来了。
+///
+/// 为什么需要这条路径：立绘资产被链上的 refs 指着，而回滚会把 refs 写回目标值。
+/// 若中间有人换过立绘，目标世代的文件早已被归档（甚至被删除），回滚后 refs 会
+/// 指向不存在的 flat 名——头像要么显示不出来，要么显示的是别人的世代。
+///
+/// 恢复策略（全程在内存里规划，落盘前失败都不会动链）：
+///
+/// 1. 目标世代在被「目标之后的第一个立绘 revision（reason 以 `portrait` 开头）」
+///    取代时被整体归档，目录由其 manifest 标记 `card_version`。找这个 revision、
+///    取对应归档目录——无歧义，因为中间没有任何立绘变更。
+/// 2. 当前世代（读图源：磁盘 extensions，兜底链上 head）先归档到回滚版本
+///    `v{head+1}/`——与立绘保存同一机制、同一编号，审计一致。
+/// 3. 目标世代的文件 **copy** 成 flat（refs 的名字），归档目录保留原样。
+/// 4. 版本链落地；然后磁盘 extensions 换成目标值——读图路径从磁盘读。
+///    回滚只写全局链：角色卡是全局作者资产，会话实例由用户显式 rebase 决定
+///    是否跟随，回滚不替任何会话做这个决定。
+///
+/// 字段回滚（目标与 head 的立绘一致）直接走纯链回滚，不碰文件。
+///
+/// 返回新 revision + 给人看的说明（恢复了什么、什么没能恢复）。
+pub fn rollback_preserving_portraits<S>(
+    store: &S,
+    cards_dir: &str,
+    character: &CharacterId,
+    target: u64,
+    reason: &str,
+    recorded_at: i64,
+) -> Result<(dio_core::card_revision::CardRevision, Vec<String>), CharError>
+where
+    S: dio_core::card_revision::CardRevisionStore + ?Sized,
+{
+    let mut notes: Vec<String> = Vec::new();
+    let dir = Path::new(cards_dir);
+    let card_path = dir.join(format!("{character}.{CARD_EXTENSION}"));
+
+    // 链上读历史：目标卡（要恢复的 refs）与 head（当前值）。
+    let history = crate::card_apply::history(store, character).map_err(|e| CharError::History(e.to_string()))?;
+    let Some(head) = history.last().cloned() else {
+        return Err(CharError::History("角色没有版本链".to_string()));
     };
-    let mut highest = 0u32;
-    for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else {
-            continue;
+    if target == head.version {
+        // 与 plan_rollback 的无操作拒绝保持同一句式，调用方（Tauri）依赖它识别。
+        return Err(CharError::History(
+            "already reads the proposed value".to_string(),
+        ));
+    }
+    let Some(target_card) = history.iter().find(|r| r.version == target).map(|r| r.card.clone()) else {
+        return Err(CharError::History(format!(
+            "角色没有版本 {target}（现有版本到 v{}）",
+            head.version
+        )));
+    };
+
+    // 读图源 = 磁盘 extensions（历史误差时兜底链上 head）。
+    let disk = cards::load_card(&card_path).ok();
+    let current_ext = disk
+        .as_ref()
+        .map(|c| &c.extensions)
+        .unwrap_or(&head.card.extensions)
+        .clone();
+    let target_ext = target_card.extensions.clone();
+
+    let same_portrait = current_ext.raw_ref == target_ext.raw_ref
+        && current_ext.profile_image_ref == target_ext.profile_image_ref
+        && current_ext.avatar_ref == target_ext.avatar_ref
+        && current_ext.portrait_crop == target_ext.portrait_crop
+        && current_ext.avatar_crop == target_ext.avatar_crop;
+
+    if same_portrait {
+        // 立绘没变 → 纯链回滚。
+        let revision = land_rollback(store, character, target, reason, recorded_at)?;
+        notes.push("立绘与目标版本一致，未动资产文件".to_string());
+        return Ok((revision, notes));
+    }
+
+    // ── 阶段一：文件交换规划（先做完所有文件操作，再落链）────────────────
+    let rollback_version = head.version.saturating_add(1);
+
+    // 归档当前世代到 v{rollback_version}/。
+    if let Some(disk_card) = disk.as_ref() {
+        if let Some(n) = archive_current_generation(dir, character, disk_card, rollback_version, reason, recorded_at) {
+            notes.push(format!("当前立绘已归档为 v{n}"));
+        }
+    } else {
+        // 磁盘不可读时按链上 head 的 refs 归档（平铺文件按 head 的名字找）。
+        let head_view = dio_core::character_card::CharacterCard {
+            extensions: current_ext.clone(),
+            ..head.card.clone()
         };
-        if let Some(number) = name.strip_prefix("v").and_then(|s| s.parse::<u32>().ok()) {
-            highest = highest.max(number);
+        match archive_current_generation(dir, character, &head_view, rollback_version, reason, recorded_at) {
+            Some(n) => notes.push(format!("当前立绘已归档为 v{n}（按链上 head 的 refs）")),
+            None => notes.push("磁盘卡不可读，且链上 head 无立绘 refs，无需归档".to_string()),
         }
     }
-    highest + 1
+
+    // 目标世代：找目标之后的第一个立绘 revision，它取代的就是目标世代。
+    let retiring = history
+        .iter()
+        .find(|r| r.version > target && r.reason.starts_with("portrait"));
+    match retiring {
+        None => {
+            // 目标之后没有立绘变更，平铺文件就是目标世代本身，无需恢复。
+            notes.push("目标之后未发生立绘变更，平铺文件已是目标世代".to_string());
+        }
+        Some(p) => {
+            let archives = list_portrait_versions(cards_dir, character)?;
+            let found = archives
+                .into_iter()
+                .find(|a| a.card_version == Some(p.version));
+            match found {
+                None => {
+                    notes.push(format!(
+                        "v{target} 的立绘资产被删除或从未归档，无法恢复（卡片仍会回滚）"
+                    ));
+                }
+                Some(archive) => {
+                let slots: [(PortraitSlot, &Option<String>, &Option<String>); 3] = [
+                    (PortraitSlot::Raw, &target_ext.raw_ref, &archive.raw),
+                    (PortraitSlot::Portrait, &target_ext.profile_image_ref, &archive.portrait),
+                    (PortraitSlot::Avatar, &target_ext.avatar_ref, &archive.avatar),
+                ];
+                for (_slot, target_ref, archive_file) in slots {
+                    let Some(ref_name) = target_ref else { continue };
+                    if !entry_is_safe(ref_name) {
+                        notes.push(format!("跳过不安全的 ref：{ref_name}"));
+                        continue;
+                    }
+                    let Some(archive_file) = archive_file else {
+                        notes.push(format!("v{target} 的该槽归档里没有文件：{ref_name}"));
+                        continue;
+                    };
+                    let from = dir.join(archive_file);
+                    let to = dir.join(ref_name);
+                    match std::fs::copy(&from, &to) {
+                        Ok(_) => notes.push(format!("已恢复 {ref_name}")),
+                        Err(e) => notes.push(format!(
+                            "恢复 {ref_name} 失败（归档在 {archive_file}）：{e}"
+                        )),
+                    }
+                }
+                }
+            }
+        }
+    }
+
+    // ── 阶段二：版本链落地 ───────────────────────────────────────────────
+    let revision = land_rollback(store, character, target, reason, recorded_at)?;
+
+    // 磁盘 extensions 换成目标值（读图路径从磁盘读），其余字段保持作者文件原样。
+    replace_extensions_on_disk(&card_path, &revision.card.extensions)?;
+    sweep_stale_flat_assets(
+        dir,
+        character,
+        &revision.card.extensions.raw_ref,
+        &revision.card.extensions.profile_image_ref,
+        &revision.card.extensions.avatar_ref,
+    );
+
+    Ok((revision, notes))
+}
+
+/// 回滚落链：追加一条恢复目标内容的新 revision。
+///
+/// 只写全局链。会话实例不在这里被带动——实例是否跟随一次全局回滚是用户的
+/// 显式决定（`instance_edit::rebase`），而不是回滚的副作用。
+fn land_rollback<S>(
+    store: &S,
+    character: &CharacterId,
+    target: u64,
+    reason: &str,
+    recorded_at: i64,
+) -> Result<dio_core::card_revision::CardRevision, CharError>
+where
+    S: dio_core::card_revision::CardRevisionStore + ?Sized,
+{
+    crate::card_apply::rollback(store, character, target, reason, recorded_at)
+        .map_err(|e| CharError::History(format!("{e}")))
+}
+
+fn next_free_archive(base: &Path, version: u64) -> u64 {
+    let mut candidate = version;
+    while base.join(format!("v{candidate}")).exists() {
+        candidate += 1;
+    }
+    candidate
 }
 
 /// Remove a cleared slot's image file.
@@ -1534,22 +1894,40 @@ fn remove_referenced_asset(dir: &Path, reference: &str) {
 // The archive — a character's earlier image generations
 // ---------------------------------------------------------------------------
 
-/// One archived image generation: what a re-upload pushed out of the flat
-/// slot, kept under `{id}_old/v{n}/` so it can be looked at or deleted on its
-/// own.
+/// One archived image generation: what a save retired out of the flat slot,
+/// kept under `{id}_old/v{n}/` so it can be looked at, restored or deleted on
+/// its own.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PortraitVersion {
-    /// Generation number, oldest first.
-    pub version: u32,
+    /// Archive directory number (the `v{n}` in `{id}_old/v{n}/`), oldest first.
+    /// Equal to the retiring revision's version for generations saved after the
+    /// chain-aligned writer landed; legacy archives keep their old numbering.
+    pub version: u64,
+    /// The card revision whose save retired this generation, when the archive
+    /// carries a manifest; `None` for a legacy archive written before the
+    /// manifest existed.
+    pub card_version: Option<u64>,
+    /// The reason recorded on the retiring revision (e.g. `portrait: 保存立绘`).
+    pub reason: Option<String>,
+    /// When that revision was recorded (milliseconds since the Unix epoch).
+    pub recorded_at: Option<i64>,
     /// The archived files, by cast-relative path — `{id}_old/v{n}/{slot}.{ext}`
     /// — or `None` for a slot that generation had no file for.
     pub raw: Option<String>,
+    /// The archived portrait, if any.
     pub portrait: Option<String>,
+    /// The archived avatar, if any.
     pub avatar: Option<String>,
 }
 
 /// Every archived image generation of a character, oldest first, or empty when
-/// it has re-uploaded nothing yet.
+/// nothing has been retired yet.
+///
+/// Reads the manifest first: a manifest tells *which revision* retired the
+/// generation and *why*. A legacy directory with no manifest still lists —
+/// with `card_version`/`reason`/`recorded_at` unknown — rather than being
+/// hidden, because hiding the user's artwork to make the UI tidier is not a
+/// trade that exists.
 pub fn list_portrait_versions(
     cards_dir: &str,
     character: &CharacterId,
@@ -1567,12 +1945,16 @@ pub fn list_portrait_versions(
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        let Some(version) = name.strip_prefix("v").and_then(|s| s.parse::<u32>().ok()) else {
+        let Some(version) = name.strip_prefix("v").and_then(|s| s.parse::<u64>().ok()) else {
             continue;
         };
         let rel_dir = format!("{base_rel}/v{version}");
+        let manifest = read_archive_manifest(dir, &rel_dir);
         out.push(PortraitVersion {
             version,
+            card_version: manifest.as_ref().and_then(|m| m.card_version),
+            reason: manifest.as_ref().and_then(|m| m.reason.clone()),
+            recorded_at: manifest.as_ref().and_then(|m| m.recorded_at),
             raw: slot_file_in(dir, &rel_dir, RAW_LABEL),
             portrait: slot_file_in(dir, &rel_dir, PORTRAIT_LABEL),
             avatar: slot_file_in(dir, &rel_dir, AVATAR_LABEL),
@@ -1582,13 +1964,36 @@ pub fn list_portrait_versions(
     Ok(out)
 }
 
+/// The `manifest.json` an archive directory carries, when it carries one.
+struct ArchiveManifest {
+    card_version: Option<u64>,
+    reason: Option<String>,
+    recorded_at: Option<i64>,
+}
+
+fn read_archive_manifest(cards_dir: &Path, rel_dir: &str) -> Option<ArchiveManifest> {
+    let raw = std::fs::read_to_string(cards_dir.join(rel_dir).join("manifest.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some(ArchiveManifest {
+        card_version: value
+            .get("card_version")
+            .and_then(serde_json::Value::as_u64),
+        reason: value
+            .get("reason")
+            .and_then(|v| v.as_str().map(str::to_owned)),
+        recorded_at: value
+            .get("recorded_at")
+            .and_then(serde_json::Value::as_i64),
+    })
+}
+
 /// Delete one archived generation by number. Deleting something that was never
 /// there is a no-op, not an error: the archive is a convenience, and a stale
 /// delete should not fail a menu item.
 pub fn delete_portrait_version(
     cards_dir: &str,
     character: &CharacterId,
-    version: u32,
+    version: u64,
 ) -> Result<(), CharError> {
     let target = Path::new(cards_dir)
         .join(archive_dir_name(character))

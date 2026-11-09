@@ -306,7 +306,10 @@ impl StateOwnership {
 /// Extensions — references/declarations for future systems only. Never inline
 /// heavy asset bodies (images, audio, plugin implementations, large runtime
 /// configuration).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// 只 PartialEq：`portrait_crop` / `avatar_crop` 存 `serde_json::Value`（前端自由
+/// 矩形/方形框的原样 JSON），`f64` 不是 Eq。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Extensions {
     /// Declarations / hook references for a future rule system.
     #[serde(default)]
@@ -337,9 +340,30 @@ pub struct Extensions {
     /// References to custom modules (declarations only, no runtime objects).
     #[serde(default)]
     pub custom_modules: Vec<String>,
+    /// The crop box the author picked for the 立绘, normalized 0..1
+    /// (`{x, y, w, h}`), stored verbatim from the crop editor.
+    ///
+    /// Optional: cards written before the crop was persisted simply have no
+    /// box, and re-entering the crop editor falls back to the full image.
+    /// Kept in the card (not a sidecar) so every revision in the chain
+    /// snapshots it — 回滚即恢复取景。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_crop: Option<serde_json::Value>,
+    /// The 1:1 crop box the author picked for the avatar, normalized 0..1
+    /// (`{x, y, size}`), stored verbatim from the crop editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_crop: Option<serde_json::Value>,
 }
 
 fn presence(o: &Option<String>) -> &'static str {
+    if o.is_some() {
+        "present"
+    } else {
+        "absent"
+    }
+}
+
+fn presence_v(o: &Option<serde_json::Value>) -> &'static str {
     if o.is_some() {
         "present"
     } else {
@@ -413,12 +437,24 @@ impl CharacterCard {
         let ext = &self.extensions;
         out.push(format!("extensions.rule_hooks: {}", ext.rule_hooks.len()));
         out.push(format!(
+            "extensions.raw_ref: {}",
+            presence(&ext.raw_ref)
+        ));
+        out.push(format!(
             "extensions.profile_image_ref: {}",
             presence(&ext.profile_image_ref)
         ));
         out.push(format!(
             "extensions.avatar_ref: {}",
             presence(&ext.avatar_ref)
+        ));
+        out.push(format!(
+            "extensions.portrait_crop: {}",
+            presence_v(&ext.portrait_crop)
+        ));
+        out.push(format!(
+            "extensions.avatar_crop: {}",
+            presence_v(&ext.avatar_crop)
         ));
         out.push(format!(
             "extensions.tts_profile_ref: {}",

@@ -32,23 +32,44 @@ export async function editCardField(
   return invoke("edit_card_field", { characterId, field, value });
 }
 
-export async function getCardHistory(characterId: string): Promise<unknown[]> {
-  return invoke("get_card_history", { characterId });
+/** 版本链上的一条 revision（后端 `CardVersionView`，不含卡体）。 */
+export interface CardVersionDto {
+  version: number;
+  parent: number | null;
+  content_hash: string;
+  reason: string;
+  source_turn_ids: string[];
+  /** Unix 毫秒。 */
+  recorded_at: number;
+  changes: { field: string; before: string | null; after: string | null }[];
+  is_head: boolean;
+}
+
+export async function getCardHistory(characterId: string): Promise<CardVersionDto[]> {
+  return invoke<CardVersionDto[]>("get_card_history", { characterId });
 }
 
 export async function compareCardVersions(
   characterId: string,
-  v1: number,
-  v2: number,
-): Promise<unknown[]> {
-  return invoke("compare_card_versions", { characterId, v1, v2 });
+  from: number,
+  to: number,
+): Promise<{ field: string; before: string | null; after: string | null }[]> {
+  return invoke("compare_card_versions", { characterId, from, to });
 }
 
+/**
+ * 把卡片回滚到某个版本 —— 追加一条新 revision，不抹历史。
+ *
+ * 立绘感知：目标世代的图会从归档恢复回来（恢复不了会在返回的报告里明说）。
+ * `reason` 决定这条回滚在审计里怎么署名；从立绘管理发起时以 `portrait` 开头，
+ * 后端就靠它定位「目标之后第一条立绘变更」是哪一代归档取代的。
+ */
 export async function rollbackCardVersion(
   characterId: string,
-  version: number,
-): Promise<void> {
-  return invoke<void>("rollback_card_version", { characterId, version });
+  targetVersion: number,
+  reason: string,
+): Promise<string> {
+  return invoke<string>("rollback_card_version", { characterId, targetVersion, reason });
 }
 
 export async function createCharacter(params: {
@@ -79,38 +100,69 @@ export async function getCharacterAvatarSquare(characterId: string): Promise<str
 }
 
 /**
+ * 原图（`extensions.raw_ref`）的 data URL。裁剪器总是对它开：烤好的立绘/头像是
+ * 派生品，不是重裁的合法来源。没有 raw ref 时返回 `null`。
+ */
+export async function getCharacterPortraitRaw(characterId: string): Promise<string | null> {
+  const url = await invoke<string>("get_character_portrait_raw", { characterId });
+  return url === "" ? null : url;
+}
+
+/**
  * 把角色的原图 / 立绘 / 方形头像落进角色卡目录，并让卡片 ref 指向它们。
  *
  * `raw` / `portrait` / `avatar` 各取三态：`null` = 不动；`""` = 清除；
- * `data:...;base64,...` = 写入。落盘后立绘才真正属于这个角色，
- * 才能随 `.char` 导出、在聊天/列表里显示。
+ * `data:...;base64,...` = 写入。这是一次「改角色」：保存即在版本链上记一笔
+ * revision（`reason` 如「portrait: 保存立绘」），被取代的一代整体归档进
+ * `{id}_old/v{n}/`（n = 本次 revision 版本号）。
  *
- * `archivePrevious` = true 时（版本链）：重传前把当前这一代整体归档进
- * `{id}_old/v{n}/`，未提供的槽位在新的一代里清空；默认 false 是就地覆盖。
+ * `portraitCrop` / `avatarCrop` 是该次保存的完整取景框状态（`null` = 移除），
+ * 写进 `extensions.portrait_crop` / `avatar_crop` 并随 revision 快照——回滚即恢复。
  */
 export async function saveCharacterPortrait(
   characterId: string,
   raw: string | null,
   portrait: string | null,
   avatar: string | null,
-  archivePrevious: boolean,
-): Promise<{ raw_ref: string | null; profile_image_ref: string | null; avatar_ref: string | null }> {
+  portraitCrop: unknown | null,
+  avatarCrop: unknown | null,
+  reason: string,
+): Promise<{
+  summary: {
+    raw_ref: string | null;
+    profile_image_ref: string | null;
+    avatar_ref: string | null;
+    version: number;
+  };
+  archived_into: number | null;
+}> {
   return invoke("save_character_portrait", {
     characterId,
     raw,
     portrait,
     avatar,
-    archivePrevious,
+    portraitCrop,
+    avatarCrop,
+    reason,
   });
 }
 
-/** 立绘版本链里的一代：编号 + 该代立绘的 data URL（该代没有立绘时为 null）。 */
+/** 立绘版本链里的一代。`card_version`/`reason`/`recorded_at` 为 null 的是旧实现（无 manifest）归档的。 */
 export interface PortraitVersionDto {
+  /** 归档目录号 `v{n}`（删除用它）。 */
   version: number;
+  /** 取代这一代的那条 revision 版本号（回滚用它）；旧归档为 null。 */
+  card_version: number | null;
+  /** 那条 revision 的 reason。 */
+  reason: string | null;
+  /** 那条 revision 的记录时间（毫秒）。 */
+  recorded_at: number | null;
+  raw: string | null;
   portrait: string | null;
+  avatar: string | null;
 }
 
-/** 列出某角色被归档的立绘版本（每次重传归档的一代），从旧到新。 */
+/** 列出某角色被归档的立绘版本（每次保存归档的一代），从旧到新。 */
 export async function listPortraitVersions(characterId: string): Promise<PortraitVersionDto[]> {
   return invoke<PortraitVersionDto[]>("list_character_portrait_versions", { characterId });
 }

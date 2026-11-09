@@ -33,6 +33,24 @@ use serde::{Deserialize, Serialize};
 use crate::character_card::{CharacterCard, ExpiryPolicy, Gender, CARD_SCHEMA_VERSION};
 use crate::session::CharacterId;
 
+/// The extension paths that participate in the *diff* but are **not** editable
+/// card fields.
+///
+/// 立绘是卡片的一部分（引用在 `extensions` 里），保存它 = 改角色，所以链上必须
+/// 看得见这些变更——否则立绘保存会记成一条「空 diff + 变 hash」的撒谎版本。
+///
+/// 这些路径刻意不进 [`CARD_FIELD_PATHS`]：那张表同时是「人可编辑字段」的白名单
+/// （字段 UI、claim 校验、警告位），立绘引用不该出现在字段编辑器里，也不该被
+/// State LLM 当成候选写入面。它们只用于 diff 的读取渲染，没有写入侧（写入走
+/// 立绘保存操作，直接操作结构体）。
+pub const EXTENSION_FIELD_PATHS: &[&str] = &[
+    "extensions.raw_ref",
+    "extensions.profile_image_ref",
+    "extensions.avatar_ref",
+    "extensions.portrait_crop",
+    "extensions.avatar_crop",
+];
+
 /// Every field path a candidate may be written against, in a fixed order.
 ///
 /// The order is the diff's order, so two diffs of the same pair of cards render
@@ -224,8 +242,18 @@ pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
                 .as_ref()
                 .map_or(ExpiryPolicy::Manual, |c| c.expiry_policy.clone()),
         )),
+        // 立绘引用/取景框，仅读渲染，没有写入侧（见 EXTENSION_FIELD_PATHS）。
+        "extensions.raw_ref" => card.extensions.raw_ref.clone(),
+        "extensions.profile_image_ref" => card.extensions.profile_image_ref.clone(),
+        "extensions.avatar_ref" => card.extensions.avatar_ref.clone(),
+        "extensions.portrait_crop" => card.extensions.portrait_crop.as_ref().map(json_compact),
+        "extensions.avatar_crop" => card.extensions.avatar_crop.as_ref().map(json_compact),
         _ => None,
     }
+}
+
+fn json_compact(v: &serde_json::Value) -> String {
+    serde_json::to_string(v).unwrap_or_default()
 }
 
 /// 一段 cold_start 散文的当前值；没有这一节或没写就是空串。
@@ -523,6 +551,7 @@ impl std::fmt::Display for CardFieldDiff {
 pub fn diff_cards(before: &CharacterCard, after: &CharacterCard) -> Vec<CardFieldDiff> {
     CARD_FIELD_PATHS
         .iter()
+        .chain(EXTENSION_FIELD_PATHS.iter())
         .filter_map(|field| {
             let from = card_field_value(before, field);
             let to = card_field_value(after, field);

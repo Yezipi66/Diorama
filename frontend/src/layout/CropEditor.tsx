@@ -1,32 +1,45 @@
 import { useRef, useState, useCallback, useEffect } from "react";
-import { clampCrop, moveCrop, resizeCrop, type AvatarCrop } from "../character/portrait";
+import {
+  clampCrop,
+  moveCrop,
+  resizeCrop,
+  moveRect,
+  cornerResizeRect,
+  rectForRatio,
+  normalizeRectCrop,
+  type AvatarCrop,
+  type RectCrop,
+} from "../character/portrait";
 
 /**
- * 立绘 / 头像裁剪器（重写版——可拖、可缩放、可预设比例）。
+ * 立绘 / 头像裁剪器（重写版——可拖、可缩放、可预设比例、立绘可自由裁剪）。
  *
- * 非破坏性：只记录一个裁剪框（`AvatarCrop`，比例坐标 0..1），原图 dataUrl 不动。
- * 立绘和头像各用一个框，都存进 `PortraitAsset`——"截取立绘"改 `crop` 框、
- * "截取头像"改 `avatar` 框，都基于同一张原图，随时能重新裁。
+ * 非破坏性：只记录一个裁剪框，原图 dataUrl 不动。立绘和头像各用一个框，都存进
+ * `PortraitAsset`——"截取立绘"改 `crop` 框（自由矩形 `RectCrop`，宽/高独立，
+ * 能裁任意比例）、"截取头像"改 `avatar` 框（1:1 `AvatarCrop`，圆头像必须方形），
+ * 都基于同一张原图，随时能重新裁。
  *
- * 交互（本版重写，修复旧版"不能拖/不能缩"）：
- * - 旧版 pointer capture 挂在裁剪框上、move 又挂最外层遮罩，事件算错 → 拖不动
- * - 新版：pointer capture 统一挂**舞台**，move/up 都在舞台层处理，
- *   dx/dy 按舞台实际宽高（rect）换算成图盒子比例，喂 moveCrop/resizeCrop
- * - 头像强制 1:1；立绘框可任意比例 + 预设比例按钮（1:1 / 3:4 / 2:3 / 4:3 / 16:9）
+ * 交互：
+ * - pointer capture 统一挂**舞台**，move/up 都在舞台层处理，
+ *   dx/dy 按舞台实际宽高（rect）换算成图盒子比例
+ * - 头像（`square`）固定 1:1；立绘（`!square`）自由矩形——右下角句柄水平位移
+ *   改宽、垂直位移改高，互不牵连，拖对角线即可裁出任意 w:h
+ * - 立绘另有预设比例按钮（1:1 / 3:4 / 2:3 / 4:3 / 16:9），点一下把框 snap 到
+ *   该比例（居中、面积不变），之后仍可自由拖
  */
 
 export interface CropEditorProps {
   /** 原图 dataUrl（裁剪基于它，不被裁剪动作改动）。 */
   src: string;
-  /** 初始裁剪框（打开时从它起步）。 */
-  initial: AvatarCrop;
-  /** 固定 1:1（头像用）；立绘可任意比例就传 false。 */
+  /** 初始裁剪框（打开时从它起步）。头像传 `AvatarCrop`，立绘传 `RectCrop`。 */
+  initial: AvatarCrop | RectCrop;
+  /** 固定 1:1（头像用）；立绘自由矩形就传 false。 */
   square: boolean;
   // [废案] 白底转透明（阈值算法误伤率高）——后续 flood-fill 版本恢复。
   // stripWhiteBg: boolean;
   // onToggleStripWhiteBg: () => void;
-  /** 确认裁剪：回传新框。 */
-  onConfirm: (crop: AvatarCrop) => void;
+  /** 确认裁剪：回传新框（类型跟 `square` 一致）。 */
+  onConfirm: (crop: AvatarCrop | RectCrop) => void;
   /** 取消。 */
   onCancel: () => void;
 }
@@ -42,40 +55,24 @@ const PRESETS: { label: string; w: number; h: number }[] = [
 
 const STAGE_W = 480; // 显示阶段宽度（CSS px），高度按原图比例算；旧版 320 太小（用户指出）
 
-/**
- * 按预设宽高比生成一个"贴合 current、居中"的框。
- *
- * 框坐标是图盒子 0..1（x,y,size）。图盒子屏幕宽高比 = imgAspect（naturalWidth/naturalHeight）。
- * 框在屏幕上要"看起来 w:h"，就得：
- *   屏幕像素宽/屏幕像素高 = w/h
- *   屏幕像素宽 = sizeW * STAGE_W ; 屏幕像素高 = sizeH * stageH(=STAGE_W/imgAspect)
- *   → sizeW / (sizeH/imgAspect) = w/h  →  sizeH = sizeW * imgAspect * h / w
- * 面积保持 ≈ current.size²（缩放感），解出 sizeW、sizeH，夹紧到图盒子内。
- */
-function cropForRatio(
-  current: AvatarCrop,
-  w: number,
-  h: number,
-  imgAspect: number,
-): AvatarCrop {
-  const targetArea = current.size * current.size;
-  const sizeW = Math.sqrt((targetArea * w) / (imgAspect * h));
-  const sizeH = sizeW * imgAspect * (h / w);
-  const size = Math.max(0.05, Math.min(1, Math.min(sizeW, sizeH, 1)));
-  const cx = current.x + current.size / 2;
-  const cy = current.y + current.size / 2;
-  return clampCrop({
-    size,
-    x: Math.min(1 - size, Math.max(0, cx - size / 2)),
-    y: Math.min(1 - size, Math.max(0, cy - size / 2)),
-  });
-}
+const FULL_RECT: RectCrop = { x: 0, y: 0, w: 1, h: 1 };
+const FULL_SQUARE: AvatarCrop = { x: 0, y: 0, size: 1 };
 
 export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEditorProps) {
-  const [crop, setCrop] = useState<AvatarCrop>(() => (square ? ensureSquare(initial) : clampCrop(initial)));
+  // 头像走方形框（1:1），立绘走自由矩形框（宽/高独立）。两个 state 各自独立，
+  // 按 `square` 选用其一；互不干扰，类型也各自干净。
+  const [sq, setSq] = useState<AvatarCrop>(() =>
+    square ? (ensureSquare(initial as AvatarCrop) ?? FULL_SQUARE) : FULL_SQUARE,
+  );
+  const [rc, setRc] = useState<RectCrop>(() =>
+    square ? FULL_RECT : (normalizeRectCrop(initial) ?? FULL_RECT),
+  );
   const [stageH, setStageH] = useState(STAGE_W);
   const [imgAspect, setImgAspect] = useState(1);
-  const [drag, setDrag] = useState<{ mode: "move" | "corner"; sx: number; sy: number; base: AvatarCrop } | null>(null);
+  const [
+    drag,
+    setDrag,
+  ] = useState<{ mode: "move" | "corner"; sx: number; sy: number; baseSq: AvatarCrop; baseRc: RectCrop } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
 
@@ -91,9 +88,11 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
     img.src = src;
   }, [src]);
 
-  const boxSize = STAGE_W * crop.size;
-  const boxLeft = STAGE_W * crop.x;
-  const boxTop = stageH * crop.y;
+  // 框在舞台里的几何：头像方形 / 立绘自由矩形。
+  const boxLeft = STAGE_W * (square ? sq.x : rc.x);
+  const boxTop = stageH * (square ? sq.y : rc.y);
+  const boxW = STAGE_W * (square ? sq.size : rc.w);
+  const boxH = stageH * (square ? sq.size : rc.h);
 
   // 按下：在舞台层捕获（框在舞台里，capture 放舞台才能收 move）。
   const onDown = useCallback(
@@ -101,9 +100,9 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
       e.preventDefault();
       e.stopPropagation();
       stageRef.current?.setPointerCapture(e.pointerId);
-      setDrag({ mode, sx: e.clientX, sy: e.clientY, base: crop });
+      setDrag({ mode, sx: e.clientX, sy: e.clientY, baseSq: sq, baseRc: rc });
     },
-    [crop],
+    [sq, rc],
   );
 
   const onMove = useCallback(
@@ -112,22 +111,31 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
       const rect = stageRef.current.getBoundingClientRect();
       const dx = (e.clientX - drag.sx) / rect.width;
       const dy = (e.clientY - drag.sy) / rect.height;
-      if (drag.mode === "move") {
-        setCrop(moveCrop(drag.base, dx, dy));
+      if (square) {
+        if (drag.mode === "move") {
+          setSq(moveCrop(drag.baseSq, dx, dy));
+        } else {
+          // 角点缩放（方形，等比）：向右下拖放大、向左上拖缩小。
+          const factor = 1 + dx * 1.5;
+          const nextSize = Math.max(0.05, Math.min(1, drag.baseSq.size * factor));
+          setSq(resizeCrop(drag.baseSq, nextSize / drag.baseSq.size));
+        }
       } else {
-        // 角点缩放：向右下拖放大（dx>0）、向左上拖缩小（dx<0）
-        const factor = 1 + dx * 1.5;
-        const nextSize = Math.max(0.05, Math.min(1, drag.base.size * factor));
-        setCrop(resizeCrop(drag.base, nextSize / drag.base.size));
+        if (drag.mode === "move") {
+          setRc(moveRect(drag.baseRc, dx, dy));
+        } else {
+          // 自由裁剪核心：水平位移改宽、垂直位移改高，互不牵连。
+          setRc(cornerResizeRect(drag.baseRc, dx, dy));
+        }
       }
     },
-    [drag],
+    [drag, square],
   );
 
   const onUp = useCallback(() => setDrag(null), []);
 
   const applyPreset = (w: number, h: number) => {
-    setCrop((c) => cropForRatio(c, w, h, imgAspect));
+    setRc((c) => rectForRatio(c, w, h, imgAspect));
   };
 
   return (
@@ -154,7 +162,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
         }}
       >
         <div style={{ fontSize: 13, color: "var(--cm-fg, #f0f0f0)", marginBottom: 10, fontWeight: 600 }}>
-          {square ? "截取头像（1:1）" : "截取立绘"}
+          {square ? "截取头像（1:1）" : "截取立绘（可自由裁剪）"}
         </div>
 
         {/* 预设比例（立绘模式） */}
@@ -217,8 +225,8 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
               position: "absolute",
               left: boxLeft,
               top: boxTop,
-              width: boxSize,
-              height: boxSize,
+              width: boxW,
+              height: boxH,
               border: "2px solid var(--cm-accent, #4a9eff)",
               boxShadow: "0 0 0 9999px rgba(0,0,0,0.45)",
               cursor: "move",
@@ -226,7 +234,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
               touchAction: "none",
             }}
           >
-            {/* 角点（右下角拖缩放） */}
+            {/* 角点（右下角拖缩放）：立绘模式水平改宽、垂直改高，可裁任意比例 */}
             <div
               onPointerDown={(e) => onDown(e, "corner")}
               style={{
@@ -281,10 +289,10 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
               cursor: "pointer",
             }}
           >
-            取消
+            {square ? "取消" : "跳过"}
           </button>
           <button
-            onClick={() => onConfirm(crop)}
+            onClick={() => onConfirm(square ? sq : rc)}
             style={{
               padding: "5px 16px",
               fontSize: 12,
@@ -303,8 +311,9 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
   );
 }
 
-/** 头像框强制 1:1：取当前 size 的等比方框，居中到原框中心。 */
-function ensureSquare(c: AvatarCrop): AvatarCrop {
+/** 头像框强制 1:1：取当前 size 的等比方框，居中到原框中心。缺 size 就交回 null。 */
+function ensureSquare(c: AvatarCrop): AvatarCrop | null {
+  if (typeof c?.size !== "number") return null;
   const size = Math.min(c.size, 1);
   const cx = c.x + c.size / 2;
   const cy = c.y + c.size / 2;
