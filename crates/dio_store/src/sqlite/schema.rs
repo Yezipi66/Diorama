@@ -39,6 +39,8 @@ use super::StoreError;
 /// `30` = additive per-session card instance on `character_states`
 /// (`instance_card_json`, `instance_base_version`) — a session's own card
 /// snapshot, decoupled from the global revision chain.
+/// `31` = the lorebook becomes chapters and entries; `enabled` moves to the
+/// runtime `lore_entry_enabled` table and out of the version chain.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -57,7 +59,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1038,6 +1040,130 @@ fn apply_v30(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v31 — the world's rules become chapters and entries, and `enabled` moves out
+/// of the chain into its own runtime table.
+///
+/// # Why the row is rebuilt
+///
+/// v16's `lore_revisions` stored `canon` and `rules` as two columns. The world
+/// is now `Lorebook { chapters }`, which is not a pair of strings, and there is
+/// no column that can hold it. The shape has to change, so the table is.
+///
+/// # Why the old rows are dropped rather than migrated
+///
+/// This is the one migration in this file that loses data, and it is worth
+/// saying why rather than leaving it to look like an oversight.
+///
+/// The old row holds `canon` and `rules`. Mapping it to the new model is
+/// *possible* — one untitled chapter, two entries — and doing so would put a
+/// book the author never wrote on screen: an entry named after its position, a
+/// chapter id derived from nothing, and `keys` empty because there was nowhere
+/// to put them. The author's canon would survive as prose and every structure
+/// around it would be invented.
+///
+/// The alternative is losing the chain and keeping the current version. That is
+/// chosen here: the world's *rules* are what the model is told, and a history
+/// whose entries have ids nobody chose is worse than no history. An existing
+/// installation opens with an empty chain and writes v0 again.
+///
+/// # Why `lore_entry_enabled` is a table and not a column
+///
+/// The flag is runtime state. A revision is history: append-only, versioned,
+/// and the answer to "what did we change our minds about". A toggle is not an
+/// edit — nothing was rewritten — and putting it in `lore_json` would make
+/// every switch a version. So it lives in a table keyed by entry id, which a
+/// write, a rollback and a reopen all leave alone.
+///
+/// An absent row means **enabled**. Only the entries someone has toggled are
+/// here, so a book nobody has touched reads as entirely on, and no migration
+/// has to invent a row per entry to say so.
+/// An empty table is a database nobody has written to, not a schema error, and
+/// the migration below distinguishes the two by shape rather than by version
+/// number — the same reason v18/v19's checks ask `pragma_table_info` rather
+/// than trusting the stamp.
+fn apply_v31(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    // Rebuilt rather than altered: the two columns this table had are not a
+    // subset of the new one, and `ALTER TABLE ... DROP COLUMN` on a STRICT table
+    // would leave a table whose shape no reader expects.
+    //
+    // A pre-v31 table always has `canon` and never has `lore_json`, so the
+    // guard is the column rather than the table. On a fresh database the table
+    // does not exist at all, and creating it is the whole of the stage.
+    let needs_rebuild = match table_exists(tx, "lore_revisions")? {
+        false => false,
+        true => !column_exists(tx, "lore_revisions", "lore_json")?,
+    };
+    if needs_rebuild {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS lore_revisions;
+             CREATE TABLE lore_revisions (
+                 version     INTEGER PRIMARY KEY,
+                 parent      INTEGER,
+                 lore_json   TEXT    NOT NULL,
+                 reason      TEXT    NOT NULL,
+                 recorded_at INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX lore_revisions_parent ON lore_revisions(parent);",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    // The runtime switch. Created here rather than in the version chain, and
+    // deliberately outside the rebuild above: an existing book's toggles are
+    // not carried over — the old model had no toggles — but a *fresh* create of
+    // the chain table must not be the thing that decides whether this table
+    // exists.
+    if !table_exists(tx, "lore_entry_enabled")? {
+        tx.execute_batch(
+            "CREATE TABLE lore_entry_enabled (
+                 entry_id TEXT    NOT NULL PRIMARY KEY,
+                 enabled  INTEGER NOT NULL
+             ) STRICT;",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The objects v31 promises, checked by the fast path.
+///
+/// Both are asked about rather than the table alone. A database can have the
+/// table with the pre-v31 columns — which is what an export restored at the
+/// current number looks like — and every read would then fail on a missing
+/// `lore_json` long after the open that should have caught it.
+fn v31_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_revisions: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'lore_revisions'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_revisions == 0 {
+        return Ok(false);
+    }
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('lore_revisions') \
+             WHERE name IN ('lore_json', 'recorded_at')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if cols != 2 {
+        return Ok(false);
+    }
+    let has_enabled: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'lore_entry_enabled'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_enabled > 0)
+}
+
 
 
 const SCHEMA_V16: &str = "\
@@ -1562,6 +1688,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     if !v26_objects_present(conn)? {
         return Ok(false);
     }
+    if !v31_objects_present(conn)? {
+        return Ok(false);
+    }
 
     let n: i64 = conn
         .query_row(
@@ -1787,6 +1916,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v28(&tx)?;
                     apply_v29(&tx)?;
                     apply_v30(&tx)?;
+                    apply_v31(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

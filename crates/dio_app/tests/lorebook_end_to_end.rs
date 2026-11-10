@@ -20,7 +20,7 @@ use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
 use dio_core::render::RenderedInput;
 use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
-use dio_lorebook::lorebook::{Lorebook, LorebookStore};
+use dio_lorebook::lorebook::{LoreEntry, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
 struct SpyChatModel {
@@ -79,7 +79,7 @@ fn fixture() -> Fixture {
 
 fn write_world(f: &Fixture, canon: &str) {
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store opens");
-    repo.write_lorebook(&Lorebook::new(canon), "as authored", 1_000)
+    repo.write_lorebook(&Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", canon, Vec::new())), "as authored", 1_000)
         .expect("the world is written");
 }
 
@@ -146,28 +146,28 @@ fn the_first_turns_prompt_carries_the_worlds_rules() {
 }
 
 #[test]
-fn a_later_turn_does_not_carry_them_again() {
+fn the_opening_turns_carry_the_world_and_the_sixth_does_not() {
     let f = fixture();
     write_world(&f, "魏国危在旦夕，蜀汉正在北伐。");
 
-    // Three turns in one session. The first prompt is the one that opens the
-    // session; the later ones are mid-conversation and must not re-inject.
-    let prompts = prompts_for(&f, "第一句\n第二句\n第三句\n");
-    assert_eq!(prompts.len(), 3, "three user lines are three turns");
+    // Six turns in one session. The opening window is five of them; the world
+    // is re-sent on each, because it is still on screen and still cheap. The
+    // sixth is past it, and the sliding window carries the rules out on its own.
+    let prompts = prompts_for(&f, "第一句\n第二句\n第三句\n第四句\n第五句\n第六句\n");
+    assert_eq!(prompts.len(), 6, "six user lines are six turns");
 
-    assert!(
-        !world_texts(&prompts[0]).is_empty(),
-        "the opening turn tells the model about the world"
-    );
-    for (i, p) in prompts.iter().enumerate().skip(1) {
+    for (i, p) in prompts.iter().enumerate().take(5) {
         assert!(
-            world_texts(p).is_empty(),
-            "turn {} re-sent the lorebook — the sliding window is supposed to \\
-             carry it out, not a second copy per turn: {:?}",
-            i + 1,
-            world_texts(p)
+            !world_texts(p).is_empty(),
+            "turn {} is inside the opening window and carries the world",
+            i + 1
         );
     }
+    assert!(
+        world_texts(&prompts[5]).is_empty(),
+        "turn 6 is past the opening — the sliding window carries the world out, \
+         not a fresh copy every turn"
+    );
 }
 
 #[test]
@@ -184,25 +184,29 @@ fn a_project_with_no_world_runs_exactly_as_before() {
 }
 
 #[test]
-fn a_resumed_session_does_not_receive_a_second_injection() {
+fn a_resumed_session_reads_the_window_not_a_counter() {
     let f = fixture();
     write_world(&f, "钟楼敲十三下表示宵禁。");
 
     // The failure this pins down: a turn counter that lives in the process
-    // reads zero on a fresh run, so a resumed session looks like a first turn
-    // and the world's rules arrive twice. Deciding on the window — read from
-    // the store every turn — cannot forget that turn one happened.
+    // reads zero on a fresh run, so a resumed session looks like a first turn.
+    // Reading the decision off the window — read from the store every turn —
+    // cannot forget the turns that already happened.
     let first = prompts_for(&f, "第一句\n");
     assert!(
         !world_texts(&first[0]).is_empty(),
         "the session opens with the world"
     );
 
-    // A second process against the same store is a resumed session.
+    // A second process against the same store is a resumed session. The window
+    // holds one turn, which is inside the opening — so the world is sent again,
+    // because the window says the session is still opening, not because a
+    // counter reset and re-armed.
     let second = prompts_for(&f, "接着说\n");
     assert_eq!(second.len(), 1);
     assert!(
-        world_texts(&second[0]).is_empty(),
-        "a resumed session is not a new session — the world was already given"
+        !world_texts(&second[0]).is_empty(),
+        "a resumed session inside the opening window is still opening — the \
+         window read from the store decides, and it holds one turn"
     );
 }

@@ -62,7 +62,7 @@ fn an_author_can_write_a_world() {
     // And it is really there, read back through the store rather than the output.
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     let world = repo.read_lorebook().expect("readable");
-    assert_eq!(world.canon, FIRST);
+    assert_eq!(world.entries().next().unwrap().content, FIRST);
     // The version lives on `LoreRevision`, not on `Lorebook` — the world itself
     // carries no number, because a rollback that rewound the world would then
     // have to invent one. The chain is the only place a version is written down.
@@ -101,11 +101,21 @@ fn a_second_write_appends_a_version_rather_than_replacing() {
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     let world = repo.read_lorebook().expect("readable");
-    assert!(world.canon.contains("十二下"), "the newer text wins");
+    assert!(
+        world
+            .entries()
+            .next()
+            .unwrap()
+            .content
+            .contains("十二下"),
+        "the newer text wins"
+    );
 
     let revisions = repo.load_lore_revisions().expect("revisions");
     assert_eq!(revisions.len(), 2, "both versions are kept");
-    assert!(revisions.iter().any(|r| r.lore.canon.contains("十三下")));
+    assert!(revisions
+        .iter()
+        .any(|r| r.lore.entries().next().unwrap().content.contains("十三下")));
 }
 
 #[test]
@@ -167,10 +177,10 @@ fn a_world_can_be_rolled_back_to_an_earlier_version() {
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     let world = repo.read_lorebook().expect("readable");
+    let restored = world.entries().next().unwrap().content.clone();
     assert!(
-        world.canon.contains("十三下"),
-        "the world should be back to version 1's text: {}",
-        world.canon
+        restored.contains("十三下"),
+        "the world should be back to version 1's text: {restored}"
     );
     // Appended, not rewound: three versions now, and version 2 is still readable.
     let revisions = repo.load_lore_revisions().expect("revisions");
@@ -180,7 +190,7 @@ fn a_world_can_be_rolled_back_to_an_earlier_version() {
         "the revert is the third entry, numbered 2"
     );
     assert!(
-        revisions[1].lore.canon.contains("错得离谱"),
+        revisions[1].lore.entries().next().unwrap().content.contains("错得离谱"),
         "the mistaken version is still readable — a rollback is undoable"
     );
 }

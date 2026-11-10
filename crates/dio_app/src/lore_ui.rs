@@ -29,7 +29,9 @@
 
 use std::path::Path;
 
-use dio_lorebook::lorebook::{LoreRevision, Lorebook, LorebookStore};
+use dio_lorebook::lorebook::{
+    Chapter, EnabledOverrideStore, LoreEntry, LoreRevision, Lorebook, LorebookStore,
+};
 use dio_store::SqliteCharacterMemoryRepository;
 
 // Bilingual-ready: every string here is user-visible in the page, so the
@@ -42,14 +44,64 @@ pub struct WorldVersion {
     pub version: u64,
     /// The version this one replaced. `None` only for version 0.
     pub parent: Option<u64>,
-    /// The canon as it read at this version.
-    pub canon: String,
-    /// Optional detail that is true but not universally held.
-    pub rules: Option<String>,
+    /// The entries as they read at this version, in chapter order.
+    pub chapters: Vec<WorldChapter>,
     /// Why this version exists, in the author's own words.
     pub reason: String,
     /// When it was recorded, in seconds since the epoch.
     pub recorded_at: i64,
+}
+
+/// One chapter of a past version, shaped for a list row.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WorldChapter {
+    /// The chapter's stable id, so a page can address it without its title.
+    pub id: String,
+    /// The chapter's own heading. Empty for an untitled chapter.
+    pub title: String,
+    /// The entries, in the order they were written.
+    pub entries: Vec<WorldEntry>,
+}
+
+/// One entry of a past version.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WorldEntry {
+    /// The entry's stable id, so a page can address it without its name.
+    pub id: String,
+    /// What the rule is called.
+    pub name: String,
+    /// The rule itself.
+    pub content: String,
+    /// The words that should bring it to mind.
+    pub keys: Vec<String>,
+    /// Whether the author has this entry switched on.
+    ///
+    /// A **query** field, reported as stored: it does not filter the list. A
+    /// page that could not see a disabled entry could not offer to turn it back
+    /// on, which is the one action that needs it visible.
+    pub enabled: bool,
+}
+
+impl From<&LoreEntry> for WorldEntry {
+    fn from(e: &LoreEntry) -> Self {
+        Self {
+            id: e.id.clone(),
+            name: e.name.clone(),
+            content: e.content.clone(),
+            keys: e.keys.clone(),
+            enabled: e.enabled,
+        }
+    }
+}
+
+impl From<&Chapter> for WorldChapter {
+    fn from(c: &Chapter) -> Self {
+        Self {
+            id: c.id.clone(),
+            title: c.title.clone(),
+            entries: c.entries.iter().map(WorldEntry::from).collect(),
+        }
+    }
 }
 
 impl From<&LoreRevision> for WorldVersion {
@@ -57,8 +109,7 @@ impl From<&LoreRevision> for WorldVersion {
         Self {
             version: r.version,
             parent: r.parent,
-            canon: r.lore.canon.clone(),
-            rules: r.lore.rules.clone(),
+            chapters: r.lore.chapters.iter().map(WorldChapter::from).collect(),
             reason: r.reason.clone(),
             recorded_at: r.recorded_at,
         }
@@ -68,16 +119,22 @@ impl From<&LoreRevision> for WorldVersion {
 /// The world as a page needs it: what it says now, and how it got here.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorldView {
-    // Reported separately from an empty canon because they are different
+    // Reported separately from an empty book because they are different
     // states with different consequences: "the author has not started" is
     // something a page can offer to fix, while "the author wrote a blank
     // world" is a world. Collapsing them makes the first look like the second.
     /// `false` when no world has been written.
     pub present: bool,
-    /// What every character is told as true. Empty when there is no world.
-    pub canon: String,
-    /// Optional detail that is true but not universally held.
-    pub rules: Option<String>,
+    /// The chapters as they read now, entries included. Empty when there is no
+    /// world.
+    pub chapters: Vec<WorldChapter>,
+    /// The runtime switches, as entry id → enabled.
+    ///
+    /// Kept beside the book rather than folded into it because the two have
+    /// different lifetimes: a chapter is history, a switch is now. A page that
+    /// read `chapters[].entries[].enabled` as the switch would be unable to
+    /// tell "this version had it off" from "the author has it off".
+    pub enabled: std::collections::HashMap<String, bool>,
     /// Newest first, so a page renders the current version at the top without
     /// reversing. Empty when there is no world.
     pub history: Vec<WorldVersion>,
@@ -95,11 +152,14 @@ pub fn view_world(store_path: &Path) -> Result<WorldView, String> {
     // store saying the project has no world yet, so it becomes `present: false`
     // rather than an error the page has to special-case. Anything else is a
     // real failure and stays one.
-    let (canon, rules) = match repo.read_lorebook() {
-        Ok(lore) => (lore.canon, lore.rules),
-        Err(dio_lorebook::lorebook::LoreError::NoLorebook) => (String::new(), None),
+    let lore = match repo.read_lorebook() {
+        Ok(lore) => lore,
+        Err(dio_lorebook::lorebook::LoreError::NoLorebook) => Lorebook::new(),
         Err(e) => return Err(format!("读取设定集失败: {e}")),
     };
+    let enabled = repo
+        .load_entry_enabled()
+        .map_err(|e| format!("读取条目开关失败: {e}"))?;
 
     let history: Vec<WorldVersion> = repo
         .load_lore_revisions()
@@ -111,8 +171,8 @@ pub fn view_world(store_path: &Path) -> Result<WorldView, String> {
 
     Ok(WorldView {
         present: !history.is_empty(),
-        canon,
-        rules,
+        chapters: lore.chapters.iter().map(WorldChapter::from).collect(),
+        enabled,
         history,
     })
 }
@@ -134,9 +194,38 @@ pub fn set_world(
         return Err("设定集不能为空：没有规则的世界不是世界".to_owned());
     }
     let repo = open(store_path)?;
+    // The current entries, so an id survives an edit. A toggle addresses an
+    // entry, and an entry whose id moved would leave the toggle pointing at
+    // nothing — which is the failure the whole runtime-override design avoids.
+    let current: Vec<LoreEntry> = repo
+        .read_lorebook()
+        .ok()
+        .map(|l| l.entries().cloned().collect())
+        .unwrap_or_default();
+    let mut entries = current.clone();
+    if entries.is_empty() {
+        entries.push(LoreEntry::new(next_entry_id(&entries), "设定", canon, Vec::new()));
+    } else {
+        entries[0].content = canon.to_owned();
+    }
+    match rules.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => {
+            if entries.len() > 1 {
+                entries[1].content = r.to_owned();
+            } else {
+                entries.push(LoreEntry::new(next_entry_id(&entries), "细则", r, Vec::new()));
+            }
+        }
+        // A rules field the page left empty means "no rules", which is a world
+        // with one entry — not a world with a blank second one.
+        None => entries.truncate(1),
+    }
     let lore = Lorebook {
-        canon: canon.to_owned(),
-        rules: rules.filter(|r| !r.trim().is_empty()).map(str::to_owned),
+        chapters: vec![Chapter {
+            id: "ch_world".to_owned(),
+            title: String::new(),
+            entries,
+        }],
     };
     let reason = if reason.trim().is_empty() {
         "未说明原因"
@@ -146,6 +235,44 @@ pub fn set_world(
     repo.write_lorebook(&lore, reason, now())
         .map(|r| r.version)
         .map_err(|e| format!("写入设定集失败: {e}"))
+}
+
+/// An id no current entry is using.
+fn next_entry_id(entries: &[LoreEntry]) -> String {
+    let mut n = entries.len() as u64 + 1;
+    loop {
+        let id = format!("lore_{n:04}");
+        if entries.iter().all(|e| e.id != id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+/// Switch one entry on or off, without writing a version.
+///
+/// # Why this is not a write
+///
+/// A toggle is not an edit. Nothing was rewritten, and putting it in the chain
+/// would put "author switched 地理 off" beside "author rewrote 地理" in the one
+/// list that answers "what did we change our minds about" — and it would advance
+/// the version number, so every `revert --to` the author counted would move.
+///
+/// The flag is keyed by entry id and lives in its own table, so it survives a
+/// write and a rollback: a restored version keeps the author's switches. An id
+/// that does not exist is refused rather than stored — a switch for an entry
+/// nobody wrote is a row that can never take effect, and it would read as
+/// "off" for whatever entry later took that id.
+pub fn set_entry_enabled(store_path: &Path, entry_id: &str, enabled: bool) -> Result<(), String> {
+    let repo = open(store_path)?;
+    let lore = repo
+        .read_lorebook()
+        .map_err(|e| format!("读取设定集失败: {e}"))?;
+    if lore.entry(entry_id).is_none() {
+        return Err(format!("设定集里没有条目 {entry_id}"));
+    }
+    repo.write_entry_enabled(entry_id, enabled)
+        .map_err(|e| format!("写入条目开关失败: {e}"))
 }
 
 /// Restore an earlier version, by appending it as a new one.

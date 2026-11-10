@@ -42,7 +42,7 @@ fn a_project_with_no_world_says_so_rather_than_failing() {
     let v: WorldView = view_world(&store()).expect("a fresh project reads");
 
     assert!(!v.present, "nothing has been written, so there is no world");
-    assert!(v.canon.is_empty());
+    assert!(v.chapters.is_empty());
     assert!(
         v.history.is_empty(),
         "no versions, because nothing was written"
@@ -57,8 +57,13 @@ fn writing_a_world_makes_it_present_and_readable() {
     assert_eq!(written, 0, "the first version is 0");
     let v = view_world(&db).expect("read back");
     assert!(v.present);
-    assert_eq!(v.canon, CANON);
-    assert_eq!(v.rules.as_deref(), Some(RULES));
+    let entries: Vec<String> = v
+        .chapters
+        .iter()
+        .flat_map(|c| c.entries.iter().map(|e| e.content.clone()))
+        .collect();
+    assert_eq!(entries[0], CANON);
+    assert_eq!(entries.get(1).map(String::as_str), Some(RULES));
 }
 
 #[test]
@@ -98,7 +103,15 @@ fn each_save_is_a_new_version_and_the_history_is_newest_first() {
         vec![2, 1, 0],
         "newest first, so a page renders the current one at the top unreversed"
     );
-    assert_eq!(v.canon, "第三版", "the current world is the last write");
+    let current: String = v
+        .chapters
+        .iter()
+        .flat_map(|c| c.entries.iter())
+        .next()
+        .unwrap()
+        .content
+        .clone();
+    assert_eq!(current, "第三版", "the current world is the last write");
 }
 
 #[test]
@@ -115,10 +128,23 @@ fn reverting_appends_rather_than_rewinding() {
 
     assert_eq!(reverted_to, 3, "a revert is a new version, not a jump back");
     let v = view_world(&db).expect("read");
-    assert_eq!(v.canon, "原始设定", "the world is back to v0");
+    let restored: String = v
+        .chapters
+        .iter()
+        .flat_map(|c| c.entries.iter())
+        .next()
+        .unwrap()
+        .content
+        .clone();
+    assert_eq!(restored, "原始设定", "the world is back to v0");
     assert_eq!(v.history.len(), 4, "v1 and v2 are still readable");
     assert!(
-        v.history.iter().any(|h| h.canon == "写错了"),
+        v.history.iter().any(|h| {
+            h.chapters
+                .iter()
+                .flat_map(|c| c.entries.iter())
+                .any(|e| e.content == "写错了")
+        }),
         "the mistake that prompted the revert must still be there"
     );
 }
@@ -137,11 +163,16 @@ fn reverting_to_a_version_that_does_not_exist_is_refused() {
         "the message names the version asked for: {err}"
     );
 
-    assert_eq!(
-        view_world(&db).expect("read").canon,
-        CANON,
-        "a refused revert changes nothing"
-    );
+    let after: WorldView = view_world(&db).expect("read");
+    let first: String = after
+        .chapters
+        .iter()
+        .flat_map(|c| c.entries.iter())
+        .next()
+        .unwrap()
+        .content
+        .clone();
+    assert_eq!(first, CANON, "a refused revert changes nothing");
 }
 
 #[test]
