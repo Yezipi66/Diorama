@@ -5341,6 +5341,51 @@ fn arm_world_replay(state: tauri::State<'_, AppState>) -> Result<(), String> {
     dio_app::lore_ui::arm_replay(std::path::Path::new(&config.store), &config.session)
 }
 
+/// Write the whole chapter tree as one new version. Returns the version number
+/// written.
+///
+/// ⭐ The page sends the tree as it should read, not a diff. Ids are carried
+/// over from the current version when the page names them, so a runtime switch
+/// survives the edit; anything new is minted by the store. The reason is the
+/// author's own words and is kept rather than derived, so the chain stays
+/// auditable without diffing the prose.
+#[tauri::command]
+fn save_world_lorebook(
+    state: tauri::State<'_, AppState>,
+    chapters: Vec<dio_app::lore_ui::WorldChapterInput>,
+    reason: String,
+) -> Result<u64, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::save_world(
+        std::path::Path::new(&config.store),
+        &chapters,
+        &reason,
+    )
+}
+
+/// Switch one entry on or off, without writing a version.
+///
+/// ⭐ A toggle is not an edit: nothing was rewritten, and putting it in the
+/// chain would put "author switched 地理 off" beside "author rewrote 地理" in
+/// the one list that answers "what did we change our minds about". The switch
+/// is keyed by entry id and lives in its own table, so it survives a write and
+/// a rollback.
+#[tauri::command]
+fn set_world_entry_enabled(
+    state: tauri::State<'_, AppState>,
+    entry_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
+    dio_app::lore_ui::set_entry_enabled(
+        std::path::Path::new(&config.store),
+        &entry_id,
+        enabled,
+    )
+}
+
 #[tauri::command]
 fn list_pending_changes(
     state: tauri::State<'_, AppState>,
@@ -7517,6 +7562,8 @@ pub fn run() {
             set_world_lorebook,
             revert_world_lorebook,
             arm_world_replay,
+            save_world_lorebook,
+            set_world_entry_enabled,
             stop_chat,
             get_settings,
             save_settings,

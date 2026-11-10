@@ -27,6 +27,7 @@
 //! would be a permission system that checks nothing, and worse than none: the
 //! next reader would take it for one.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use dio_lorebook::lorebook::{
@@ -140,6 +141,55 @@ pub struct WorldView {
     pub history: Vec<WorldVersion>,
 }
 
+/// One chapter as a page sends it to be written.
+///
+/// The write-side twin of [`WorldChapter`], minus the runtime `enabled` flag:
+/// the switch is not part of a version, and a page editing the tree has no
+/// business sending it. That is [`set_entry_enabled`], and mixing the two
+/// would put a present-tense fact into the chain that answers "what did we
+/// change our minds about".
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WorldChapterInput {
+    /// The chapter's stable id, or empty for a chapter the page is adding.
+    ///
+    /// Empty is the signal for "new", and gets an id from the store. A
+    /// non-empty id is kept as sent, so the page's outline addresses the
+    /// chapter it means; a duplicate within the same save is minted instead,
+    /// because two chapters sharing an id would leave the tree with no way to
+    /// address either of them.
+    #[serde(default)]
+    pub id: String,
+    /// The chapter's own heading. Empty for an untitled chapter.
+    #[serde(default)]
+    pub title: String,
+    /// The entries, in the order the author wrote them.
+    #[serde(default)]
+    pub entries: Vec<WorldEntryInput>,
+}
+
+/// One entry as a page sends it to be written.
+///
+/// The write-side twin of [`WorldEntry`], minus `enabled`, for the reason
+/// above.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WorldEntryInput {
+    /// The entry's stable id, or empty for an entry the page is adding.
+    ///
+    /// Empty is the signal for "new", and gets an id from the store. A
+    /// non-empty id is kept as sent, so the runtime switch that addresses the
+    /// entry survives the edit; a duplicate within the same save is minted
+    /// instead, for the same reason as a duplicate chapter id.
+    #[serde(default)]
+    pub id: String,
+    /// What the rule is called.
+    pub name: String,
+    /// The rule itself.
+    pub content: String,
+    /// The words that should bring it to mind.
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
 fn open(store_path: &Path) -> Result<SqliteCharacterMemoryRepository, String> {
     SqliteCharacterMemoryRepository::open(store_path).map_err(|e| format!("无法打开存储: {e}"))
 }
@@ -237,16 +287,146 @@ pub fn set_world(
         .map_err(|e| format!("写入设定集失败: {e}"))
 }
 
-/// An id no current entry is using.
-fn next_entry_id(entries: &[LoreEntry]) -> String {
-    let mut n = entries.len() as u64 + 1;
+/// Write the whole chapter tree as one new version, and return its number.
+///
+/// The page sends the tree as it should read, not a diff: this is a replace,
+/// not a merge. An id the page sends is kept, so the runtime switch that
+/// addresses an entry survives the edit, and a chapter the page collapses and
+/// re-adds is still the chapter it was. An empty id is a row the page is
+/// adding, and gets an id from the same generator the CLI uses
+/// ([`next_entry_id`]), so an id is always the store's to hand out rather than
+/// the page's to invent.
+///
+/// Refuses a book that says nothing, for the same reason [`set_world`] does:
+/// a saved-but-blank world and a world that was never written produce the same
+/// prompt, and the author would have no way to tell the two apart.
+pub fn save_world(
+    store_path: &Path,
+    chapters: &[WorldChapterInput],
+    reason: &str,
+) -> Result<u64, String> {
+    let repo = open(store_path)?;
+    // The current book, so an id survives an edit. `NoLorebook` is the fresh
+    // project, which is an empty current book rather than a failure; any other
+    // error is a real one and stays one.
+    let current = match repo.read_lorebook() {
+        Ok(lore) => lore,
+        Err(dio_lorebook::lorebook::LoreError::NoLorebook) => Lorebook::new(),
+        Err(e) => return Err(format!("读取设定集失败: {e}")),
+    };
+
+    // Every id already spoken for: the current book's, plus anything minted
+    // while building this one.
+    let mut used_chapter_ids: HashSet<String> =
+        current.chapters.iter().map(|c| c.id.clone()).collect();
+    let mut used_entry_ids: HashSet<String> =
+        current.entries().map(|e| e.id.clone()).collect();
+    // The starting point [`next_entry_id_from`] uses: one past the number of
+    // entries already on the chain, which is what the CLI's generator does.
+    // Kept entries do not raise it — they were already counted when the chain
+    // was written, or are new ids the page chose rather than ones we minted.
+    let mut entry_id_count = current.entries().count() as u64 + 1;
+    let mut seen_chapter_ids = HashSet::new();
+    let mut seen_entry_ids = HashSet::new();
+
+    let mut new_chapters = Vec::with_capacity(chapters.len());
+    for input in chapters {
+        // A non-empty id is kept; an empty one is a row the page is adding.
+        // A duplicate is a page bug, and silently writing two chapters with
+        // one id would leave the tree with no way to address either of them.
+        let keep = !input.id.trim().is_empty() && !seen_chapter_ids.contains(&input.id);
+        let chapter_id = if keep {
+            input.id.clone()
+        } else {
+            next_chapter_id(&used_chapter_ids)
+        };
+        seen_chapter_ids.insert(chapter_id.clone());
+        used_chapter_ids.insert(chapter_id.clone());
+
+        let mut entries = Vec::with_capacity(input.entries.len());
+        for entry_input in &input.entries {
+            // Same rule for an entry, and the reason is stronger: a toggle
+            // addresses an entry by id, so an id that moved would leave the
+            // switch pointing at nothing.
+            let keep =
+                !entry_input.id.trim().is_empty() && !seen_entry_ids.contains(&entry_input.id);
+            let entry_id = if keep {
+                entry_input.id.clone()
+            } else {
+                let id = next_entry_id_from(entry_id_count, &used_entry_ids);
+                entry_id_count += 1;
+                id
+            };
+            seen_entry_ids.insert(entry_id.clone());
+            used_entry_ids.insert(entry_id.clone());
+            entries.push(LoreEntry::new(
+                entry_id,
+                entry_input.name.clone(),
+                entry_input.content.clone(),
+                entry_input.keys.clone(),
+            ));
+        }
+
+        new_chapters.push(Chapter {
+            id: chapter_id,
+            title: input.title.clone(),
+            entries,
+        });
+    }
+
+    let lore = Lorebook {
+        chapters: new_chapters,
+    };
+    if lore.is_empty() {
+        return Err("设定集不能为空：没有规则的世界不是世界".to_owned());
+    }
+    let reason = if reason.trim().is_empty() {
+        "未说明原因"
+    } else {
+        reason
+    };
+    repo.write_lorebook(&lore, reason, now())
+        .map(|r| r.version)
+        .map_err(|e| format!("写入设定集失败: {e}"))
+}
+
+/// An id no current or newly written chapter is using.
+///
+/// `ch_` rather than `lore_`: a chapter and an entry are different kinds of
+/// thing, and sharing a namespace would make their ids comparable when they
+/// are not.
+fn next_chapter_id(used: &HashSet<String>) -> String {
+    let mut n = 1u64;
     loop {
-        let id = format!("lore_{n:04}");
-        if entries.iter().all(|e| e.id != id) {
+        let id = format!("ch_{n:04}");
+        if !used.contains(&id) {
             return id;
         }
         n += 1;
     }
+}
+
+/// An id no entry in `used` is using, counting from `n`.
+///
+/// The one generator both writers go through: [`next_entry_id`] for a slice of
+/// entries, and the page's tree save for the set of ids already spoken for.
+/// Keeping the shape in one place means a CLI save and a page save mint the
+/// same `lore_NNNN` ids from the same sequence.
+fn next_entry_id_from(n: u64, used: &HashSet<String>) -> String {
+    let mut n = n;
+    loop {
+        let id = format!("lore_{n:04}");
+        if !used.contains(&id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+/// An id no current entry is using.
+fn next_entry_id(entries: &[LoreEntry]) -> String {
+    let used: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+    next_entry_id_from(entries.len() as u64 + 1, &used)
 }
 
 /// Switch one entry on or off, without writing a version.
@@ -334,3 +514,125 @@ fn now() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh store per test, so no test reads another's world.
+    fn store() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("world.db");
+        (dir, path)
+    }
+
+    fn entry(id: &str, name: &str, content: &str, keys: &[&str]) -> WorldEntryInput {
+        WorldEntryInput {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            content: content.to_owned(),
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        }
+    }
+
+    fn chapter(id: &str, title: &str, entries: Vec<WorldEntryInput>) -> WorldChapterInput {
+        WorldChapterInput {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            entries,
+        }
+    }
+
+    #[test]
+    fn saving_the_tree_round_trips_at_a_new_version() {
+        let (_dir, db) = store();
+        let chapters = vec![
+            chapter(
+                "ch_geo",
+                "地理",
+                vec![
+                    entry("e_mountain", "北境", "北境多山。", &["北境", "山"]),
+                    entry("e_river", "南方", "南方水路纵横。", &["南方"]),
+                ],
+            ),
+            chapter(
+                "ch_power",
+                "势力",
+                vec![entry("e_wei", "魏国", "魏国危在旦夕。", &["魏国"])],
+            ),
+        ];
+
+        let version = save_world(&db, &chapters, "as authored").expect("save");
+        assert_eq!(version, 0, "the first version is 0");
+
+        let v = view_world(&db).expect("read back");
+        assert!(v.present);
+        assert_eq!(v.chapters.len(), 2, "both chapters survive");
+        assert_eq!(v.chapters[0].id, "ch_geo");
+        assert_eq!(v.chapters[0].title, "地理");
+        assert_eq!(v.chapters[0].entries[0].id, "e_mountain");
+        assert_eq!(v.chapters[0].entries[0].name, "北境");
+        assert_eq!(v.chapters[0].entries[0].content, "北境多山。");
+        assert_eq!(v.chapters[0].entries[0].keys, vec!["北境", "山"]);
+        assert_eq!(v.chapters[0].entries[1].id, "e_river");
+        assert_eq!(v.chapters[1].id, "ch_power");
+        assert_eq!(v.chapters[1].entries[0].id, "e_wei");
+
+        // A second save is a new version, and the ids the page named survive it.
+        let version = save_world(&db, &chapters, "改主意了").expect("second save");
+        assert_eq!(version, 1, "each save is a new version");
+        let v = view_world(&db).expect("read");
+        assert_eq!(v.history.len(), 2, "two versions on the chain");
+        assert_eq!(v.history[0].version, 1, "newest first");
+        assert_eq!(v.chapters[0].entries[0].id, "e_mountain");
+    }
+
+    #[test]
+    fn a_switch_changes_only_the_switch() {
+        let (_dir, db) = store();
+        save_world(
+            &db,
+            &[chapter(
+                "ch_geo",
+                "地理",
+                vec![
+                    entry("e_mountain", "北境", "北境多山。", &[]),
+                    entry("e_river", "南方", "南方水路纵横。", &[]),
+                ],
+            )],
+            "v0",
+        )
+        .expect("save");
+
+        set_entry_enabled(&db, "e_mountain", false).expect("switch off");
+
+        let v = view_world(&db).expect("read");
+        assert_eq!(v.enabled.get("e_mountain"), Some(&false));
+        assert_eq!(v.enabled.get("e_river"), None, "untouched reads as on");
+        assert_eq!(v.history.len(), 1, "a switch is not a version");
+        assert!(
+            v.chapters[0].entries.iter().any(|e| e.id == "e_mountain"),
+            "a switch is not a deletion"
+        );
+    }
+
+    #[test]
+    fn a_book_that_says_nothing_is_refused() {
+        let (_dir, db) = store();
+        let err = save_world(&db, &[], "清空").expect_err("no chapters");
+        assert!(err.contains("不能为空"), "the message says why: {err}");
+        let err = save_world(
+            &db,
+            &[chapter(
+                "ch_geo",
+                "地理",
+                vec![entry("", "北境", "   ", &[])],
+            )],
+            "空白",
+        )
+        .expect_err("blank content");
+        assert!(err.contains("不能为空"), "the message says why: {err}");
+        assert!(!view_world(&db).expect("read").present, "nothing was written");
+    }
+}
+
