@@ -1,4 +1,4 @@
-import { Layers, Users, User } from "lucide-react";
+import { BookOpen, Layers, Users, User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCharacterAvatar, type SessionRosterEntryDto } from "../api";
 import { judgePresence, type Placement } from "./presence";
@@ -32,6 +32,13 @@ export interface LeftPanelProps {
   roster?: ReactNode;
   /** 点击「角色库」标题时打开角色管理页面。 */
   onOpenCharacterManager?: () => void;
+  /**
+   * 点击**最上面的「世界设定」**入口时打开世界设定管理页。
+   *
+   * 放在左栏最上面、独立于场景树/角色库：世界设定不属于「这一局」，
+   * 没开局也该能改。没给调用方时仍显示入口（不可点），保持左栏结构稳定。
+   */
+  onOpenLorebook?: () => void;
   /**
    * 点击**具体角色行**时打开角色管理页并选中该角色。
    *
@@ -123,6 +130,7 @@ export function LeftPanel({
   present,
   roster,
   onOpenCharacterManager,
+  onOpenLorebook,
   onSelectCharacter,
   onOpenSessionInstance,
   cast,
@@ -135,6 +143,29 @@ export function LeftPanel({
 
   return (
     <div data-slot="left-panel-content" className="flex h-full flex-col overflow-y-auto">
+      {/*
+        世界设定入口：**左栏最上面**，独立于下面的场景树 / 在场 / 角色库。
+
+        模仿「角色库」那个可点 section label 的样式（图标 + 小标题），
+        但它是这一栏的第一件事 —— 世界设定不属于「这一局」，没开局也该能改。
+      */}
+      <div className="px-3 pt-3">
+        <div
+          onClick={onOpenLorebook}
+          className={`flex items-center gap-2 rounded-md px-2 py-1 ${
+            onOpenLorebook
+              ? "cursor-pointer hover:bg-muted/30"
+              : "cursor-default"
+          }`}
+          data-testid="lorebook-entry"
+        >
+          <BookOpen className="size-3 text-muted-foreground" />
+          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground/70">
+            世界设定
+          </span>
+        </div>
+      </div>
+
       {empty ? (
         <div className="px-3 py-4">
           <SectionLabel>场景</SectionLabel>

@@ -21,6 +21,7 @@ import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
 import { CharacterManager } from "./layout/CharacterManager";
+import { LorebookManager } from "./layout/LorebookManager";
 import { SessionInstanceDialog } from "./character/SessionInstanceDialog";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
@@ -90,6 +91,8 @@ export default function App() {
   const [characterManagerOpen, setCharacterManagerOpen] = useState(false);
   /** 角色管理页当前选中的角色。null = 标题入口进来的「不选人」。 */
   const [characterManagerSelected, setCharacterManagerSelected] = useState<string | null>(null);
+  /** 世界设定管理页开着吗（左栏最上面的入口）。 */
+  const [lorebookManagerOpen, setLorebookManagerOpen] = useState(false);
   /** 会话卡实例弹窗当前打开的角色。null = 没开。 */
   const [sessionInstanceCharacter, setSessionInstanceCharacter] = useState<string | null>(null);
   /**
@@ -100,6 +103,10 @@ export default function App() {
   const openCharacterManager = useCallback((id: string | null) => {
     setCharacterManagerSelected(id);
     setCharacterManagerOpen(true);
+  }, []);
+  /** 打开世界设定管理页（左栏最上面的入口）。 */
+  const openLorebook = useCallback(() => {
+    setLorebookManagerOpen(true);
   }, []);
   /**
    * 左栏角色行上的「会话卡实例」图标 —— 打开这一局对该角色持有的副本。
@@ -348,6 +355,7 @@ export default function App() {
             placements={placements}
             speakerId={lastSpeaker}
             onOpenCharacterManager={() => openCharacterManager(null)}
+            onOpenLorebook={openLorebook}
             onSelectCharacter={(id) => openCharacterManager(id)}
             onOpenSessionInstance={openSessionInstance}
           />
@@ -410,6 +418,28 @@ export default function App() {
               onSelect={setCharacterManagerSelected}
               onClose={() => setCharacterManagerOpen(false)}
             />
+          </div>
+        </div>
+      )}
+
+      {/* 世界设定：横向面板卡（左章节树 + 右详情），和角色管理同一套布局。
+          居中，后面 50% 黑遮罩。设定集读的是运行配置里的 store，不需要会话 id。 */}
+      {lorebookManagerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: "oklch(0 0 0% / 0.5)" }}
+        >
+          <div
+            className="overflow-hidden rounded-xl relative"
+            style={{
+              width: "min(1180px, 94vw)",
+              height: "min(860px, 90vh)",
+              background: "var(--cm-bg-canvas, #09090b)",
+              border: "1px solid rgba(255,255,255,0.08)",
+              boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
+            }}
+          >
+            <LorebookManager onClose={() => setLorebookManagerOpen(false)} />
           </div>
         </div>
       )}

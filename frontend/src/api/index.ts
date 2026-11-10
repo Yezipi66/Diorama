@@ -438,6 +438,94 @@ export async function armWorldReplay(): Promise<void> {
   return invoke<void>("arm_world_replay", {});
 }
 
+// ─── 世界设定（章节树）───
+
+/**
+ * 后端 `WorldEntry`（`lore_ui.rs`）的真实形状。
+ *
+ * `enabled` 是**这一版里**的开关（历史版本里它记的是当时的状态），不是
+ * 运行时开关 —— 运行时开关在 `WorldView.enabled` 里，按 entry id 索引。
+ */
+export interface WorldEntryDto {
+  id: string;
+  name: string;
+  content: string;
+  keys: string[];
+  enabled: boolean;
+}
+
+export interface WorldChapterDto {
+  id: string;
+  title: string;
+  entries: WorldEntryDto[];
+}
+
+/** 后端 `WorldVersion`：一条历史版本（含当时的章节树）。 */
+export interface WorldVersionDto {
+  version: number;
+  parent: number | null;
+  chapters: WorldChapterDto[];
+  reason: string;
+  /** Unix 秒。 */
+  recorded_at: number;
+}
+
+/**
+ * 后端 `WorldView`：现在的世界 + 运行时开关 + 版本链。
+ *
+ * `present` 为 false = 这个世界还没写过（和「写了空世界」不是一回事）。
+ * `enabled` 按 entry id 索引，缺键 = 开（后端默认开）。
+ */
+export interface WorldViewDto {
+  present: boolean;
+  chapters: WorldChapterDto[];
+  enabled: Record<string, boolean>;
+  /** 最新在前。 */
+  history: WorldVersionDto[];
+}
+
+/** 写侧条目：id 为空 = 新增（后端发号），非空 = 沿用（开关才找得到它）。 */
+export interface WorldEntryInputDto {
+  id: string;
+  name: string;
+  content: string;
+  keys: string[];
+}
+
+/** 写侧章节：同 `WorldEntryInputDto` 的 id 规则。 */
+export interface WorldChapterInputDto {
+  id: string;
+  title: string;
+  entries: WorldEntryInputDto[];
+}
+
+/**
+ * 把整棵章节树写成一个新版本（`save_world_lorebook`）。
+ *
+ * 这是**替换**不是合并：页面发的是「应该读成什么样」。空 id 的行后端发号，
+ * 已有 id 原样保留 —— 这样运行时开关（按 entry id 索引）不会在一次编辑后
+ * 指向不存在的条目。返回新版本号。
+ */
+export async function saveWorldLorebook(
+  chapters: WorldChapterInputDto[],
+  reason: string,
+): Promise<number> {
+  return invoke<number>("save_world_lorebook", { chapters, reason });
+}
+
+/**
+ * 开关一个条目（`set_world_entry_enabled`）—— **不写版本**。
+ *
+ * 开关不是编辑：它不进版本链，也不推进版本号；回退不会丢掉它。所以这个
+ * 动作调完就生效，不用「保存」。
+ */
+export async function setWorldEntryEnabled(
+  entryId: string,
+  enabled: boolean,
+): Promise<void> {
+  return invoke<void>("set_world_entry_enabled", { entryId, enabled });
+}
+
 // ─── 叙事 ───
 
 export async function groupTurns(sessionId: string, limit: number): Promise<unknown[]> {
