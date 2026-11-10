@@ -1,11 +1,12 @@
-//! Slice 2: injecting the lorebook into the first turn of a session.
+//! Slice 2: injecting the lorebook into a character's opening rounds.
 //!
 //! # The decision this module makes
 //!
 //! Whether a turn carries the world's rules. It is one question with a narrow
-//! answer: **the first turn of a session, and never another.**
+//! answer: **the first five rounds of the character about to speak, and never a
+//! later one.**
 //!
-//! # Why "the window is empty" is the whole rule
+//! # Why "fewer than five of the character's rounds" is the whole rule
 //!
 //! The obvious implementations are both wrong here.
 //!
@@ -15,26 +16,27 @@
 //!   flag and the window disagree" — which is a question that only exists
 //!   because the flag was introduced.
 //!
-//! `WindowedHistory` answers it from data that is already there: an empty
-//! window means no turn has been recorded in this session yet, and the window
-//! is read from the store every turn, so it survives a restart by construction.
-//! No counter, no column, no migration — and the property being checked is
-//! literally the thing that decides it.
+//! `WindowedHistory` answers it from data that is already there: a window with
+//! fewer than five of the character's rounds means the character is still in
+//! their opening, and the window is read from the store every turn, so it
+//! survives a restart by construction. No counter, no column, no migration —
+//! and the property being checked is literally the thing that decides it.
 //!
-//! # What "first turn" is not
+//! # What "the character's round" is
 //!
-//! It is not "first turn of a *character*". The lorebook is one world's shared
-//! canon, so a second character speaking in the same scene is not a reason to
-//! inject again: the rules were already in the conversation, and re-sending
-//! them would push a second copy into the same window. `should_inject_lorebook`
-//! therefore takes no character, and a test that wanted per-character
-//! behaviour could not express it through this signature.
+//! One complete turn of that character: every tool call and the reply. The
+//! character's own turns in the window are the round count — **not** the user's
+//! turns. A character can be named twice in one user input (two rounds) or not
+//! at all across several, and the world's opening belongs to the character, not
+//! to the person typing.
 //!
-//! # Why the first injection is worth its cost
+//! # Why the opening injections are worth their cost
 //!
-//! Because it is not repeated. The lorebook is rendered into this turn and
-//! nothing does anything to keep it there; as the conversation grows it leaves
-//! the sliding window on its own and stops costing tokens. That is the whole
+//! Because they stop. The lorebook is rendered into these turns and nothing
+//! does anything to keep it there; as the conversation grows it leaves the
+//! sliding window on its own and stops costing tokens. The bound is five
+//! rounds, after which the character is expected to have written their own
+//! reading of the world (the `write_world_setting` tool). That is the whole
 //! mechanism — no summarising, no pinning, no retention. A later pass that
 //! tries to keep it in the window would be a different design and should not
 //! be added quietly.
@@ -64,26 +66,31 @@ pub fn history_is_empty(history: &WindowedHistory) -> bool {
 
 /// Whether this turn is inside the opening window.
 ///
-/// The window is five **rounds**, which is a property of the sliding window
-/// rather than of the lorebook: a conversation that has not filled it yet is
-/// still in its opening, and the rules are still cheap to re-send because they
-/// are still on screen. Past five the rules have begun to leave, and re-sending
-/// them is what the sliding window exists to avoid.
+/// The window is five **rounds of the character about to speak**, which is a
+/// property of the sliding window rather than of the lorebook: a character that
+/// has not yet spoken five times is still in their opening, and the rules are
+/// still cheap to re-send because they are still on screen. Past five the rules
+/// have begun to leave, and re-sending them is what the sliding window exists to
+/// avoid.
 ///
-/// A round is one user input and however many character replies it drew, so the
-/// user turns are the round count. Counting every message would halve the
-/// opening — each round writes two — and the world would stop being sent after
-/// two and a half exchanges.
+/// A round is one complete turn of that character — every tool call and the
+/// reply — so the character's own turns are the round count. It is deliberately
+/// **not** the user's turns: a character can be named twice in one user input
+/// (two rounds) or not at all across several, and the world's opening belongs to
+/// the character, not to the person typing.
 ///
 /// `history_is_empty` is the degenerate case of this — an empty window is the
 /// first round — and is kept beside it because a caller that only wants "is this
 /// the opening turn" should not have to know the window's size.
 #[must_use]
-pub fn should_inject_lorebook(history: &WindowedHistory) -> bool {
+pub fn should_inject_lorebook(
+    history: &WindowedHistory,
+    character: &dio_core::session::CharacterId,
+) -> bool {
     history
         .turns
         .iter()
-        .filter(|t| matches!(t.speaker, dio_core::scope::TurnSpeaker::User { .. }))
+        .filter(|t| matches!(&t.speaker, dio_core::scope::TurnSpeaker::Character { id } if id == character))
         .count()
         < OPENING_WINDOW
 }
@@ -237,8 +244,9 @@ pub fn inject_lorebook(
     inputs: &mut dio_core::turn_render::TurnInputs,
     history: &WindowedHistory,
     db_path: &Path,
+    character: &dio_core::session::CharacterId,
 ) -> bool {
-    inject_lorebook_for(inputs, history, db_path, None)
+    inject_lorebook_for(inputs, history, db_path, None, character)
 }
 
 /// feat/worldview: the same injection, with an explicit replay for one turn.
@@ -258,8 +266,9 @@ pub fn inject_lorebook_for(
     history: &WindowedHistory,
     db_path: &Path,
     replay: Option<Option<String>>,
+    character: &dio_core::session::CharacterId,
 ) -> bool {
-    if !should_inject_lorebook(history) && replay.is_none() {
+    if !should_inject_lorebook(history, character) && replay.is_none() {
         return false;
     }
     // Three states, kept apart. `None` is not armed. `Some(None)` means

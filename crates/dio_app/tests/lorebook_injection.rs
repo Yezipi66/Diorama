@@ -19,12 +19,15 @@ use dio_store::SqliteCharacterMemoryRepository;
 
 /// A window with `n` turns in it. Only the emptiness is load-bearing here, so
 /// this builds the minimum the type needs.
+fn character() -> dio_core::session::CharacterId {
+    dio_core::session::ids::CharacterId::new("char_00000001")
+}
+
+/// A window with `n` completed rounds of [`character`].
 fn window_with(n: usize) -> dio_core::window::WindowedHistory {
     let turns = (0..n)
         .map(|i| dio_core::scope::ConversationTurn {
-            speaker: dio_core::scope::TurnSpeaker::User {
-                id: dio_core::session::ids::CharacterId::new("user_00000001"),
-            },
+            speaker: dio_core::scope::TurnSpeaker::Character { id: character() },
             text: format!("第 {} 句", i + 1),
         })
         .collect();
@@ -60,7 +63,7 @@ fn the_first_turn_carries_the_lorebook() {
 
     let mut inputs = empty_inputs();
     assert!(
-        inject_lorebook(&mut inputs, &window_with(0), &path),
+        inject_lorebook(&mut inputs, &window_with(0), &path, &character()),
         "the first turn of a world is the turn that tells the model about it"
     );
     let world = inputs.world.expect("the world scope is filled");
@@ -78,7 +81,7 @@ fn the_sixth_turn_does_not() {
 
     let mut inputs = empty_inputs();
     assert!(
-        !inject_lorebook(&mut inputs, &window_with(5), &path),
+        !inject_lorebook(&mut inputs, &window_with(5), &path, &character()),
         "the lorebook is not re-sent past the opening — that is what the \\
          sliding window is for"
     );
@@ -94,7 +97,7 @@ fn a_project_with_no_lorebook_still_builds_a_prompt() {
 
     let mut inputs = empty_inputs();
     assert!(
-        !inject_lorebook(&mut inputs, &window_with(0), &path),
+        !inject_lorebook(&mut inputs, &window_with(0), &path, &character()),
         "an unwritten world is a state, not a failure"
     );
     assert!(
@@ -111,27 +114,29 @@ fn a_window_under_five_turns_is_what_decides_it_not_a_counter() {
     // silently doubles the world's rules in a resumed session. Reading the
     // decision off the window has no such second answer: the window is read
     // from the store every turn, so it cannot forget.
-    assert!(should_inject_lorebook(&window_with(0)));
-    assert!(should_inject_lorebook(&window_with(4)));
-    assert!(!should_inject_lorebook(&window_with(5)));
-    assert!(!should_inject_lorebook(&window_with(20)));
+    assert!(should_inject_lorebook(&window_with(0), &character()));
+    assert!(should_inject_lorebook(&window_with(4), &character()));
+    assert!(!should_inject_lorebook(&window_with(5), &character()));
+    assert!(!should_inject_lorebook(&window_with(20), &character()));
 }
 
 #[test]
-fn a_second_character_does_not_cause_a_second_injection() {
-    // The lorebook is one world's shared canon. A second character speaking in
-    // the same scene is not a new session, and the rules are already in the
-    // window from the opening.
+fn a_second_character_gets_their_own_opening() {
+    // The opening belongs to the character, not to the session: a second
+    // character has their own five rounds, and the world is told to them too —
+    // the first character's five rounds say nothing about theirs.
     let dir = tempfile::tempdir().unwrap();
     let path = seeded(dir.path(), "教会是异端。");
 
     let mut first = empty_inputs();
-    assert!(inject_lorebook(&mut first, &window_with(0), &path));
+    assert!(inject_lorebook(&mut first, &window_with(0), &path, &character()));
 
-    // Five turns have happened, so the window is past the opening — and the
-    // second character's turn is decided by that, not by who is speaking.
+    let other = dio_core::session::ids::CharacterId::new("char_00000002");
     let mut second = empty_inputs();
-    assert!(!inject_lorebook(&mut second, &window_with(5), &path));
+    assert!(
+        inject_lorebook(&mut second, &window_with(5), &path, &other),
+        "a different character's opening is their own"
+    );
 }
 
 /// A two-chapter book with two entries, for the tests that need structure.

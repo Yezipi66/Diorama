@@ -4234,6 +4234,7 @@ where
                 // prevent — replay the world and inject nothing are not the
                 // same prompt.
                 lore_replay.clone(),
+                &target_character,
             );
             //  `is_some()` on a clone rather than the moved value: the flag
             // has to stay readable after being handed to the injector, because
