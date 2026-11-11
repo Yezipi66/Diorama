@@ -19,7 +19,7 @@
 use std::path::PathBuf;
 
 use dio_app::lore_ui::{
-    save_world, set_entry_enabled, view_world, WorldChapterInput, WorldEntryInput,
+    revert_world, save_world, set_entry_enabled, view_world, WorldChapterInput, WorldEntryInput,
 };
 use dio_lorebook::lorebook::{EnabledOverrideStore, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
@@ -406,6 +406,76 @@ fn a_switch_for_an_entry_that_does_not_exist_is_refused() {
 
     let err = set_entry_enabled(&db, "nope", false).expect_err("unknown id");
     assert!(err.contains("nope"), "the message names the id: {err}");
+}
+
+#[test]
+fn deleted_ids_are_not_reissued_and_rollback_keeps_the_old_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("world.db");
+    save_world(&db, &[
+        chapter("", "保留", vec![entry("", "山", "山", &[])]),
+        chapter("", "旧章", vec![entry("", "旧条", "旧条", &[])]),
+    ], "初稿").unwrap();
+    let original = view_world(&db).unwrap();
+    let kept_chapter = original.chapters[0].id.clone();
+    let kept_entry = original.chapters[0].entries[0].id.clone();
+    let deleted_chapter = original.chapters[1].id.clone();
+    let deleted_entry = original.chapters[1].entries[0].id.clone();
+    set_entry_enabled(&db, &deleted_entry, false).unwrap();
+    let kept = || chapter(&kept_chapter, "保留", vec![entry(&kept_entry, "山", "山", &[])]);
+    save_world(&db, &[kept()], "删除").unwrap();
+    save_world(&db, &[
+        kept(), chapter("", "新章", vec![entry("", "新条", "新条", &[])]),
+    ], "新增").unwrap();
+    let added = view_world(&db).unwrap();
+    let new_chapter = added.chapters[1].id.clone();
+    let new_entry = added.chapters[1].entries[0].id.clone();
+    assert_ne!(new_chapter, deleted_chapter);
+    assert_ne!(new_entry, deleted_entry);
+    assert_eq!(added.enabled.get(&new_entry), None);
+    assert!(added.chapters[1].entries[0].enabled);
+    assert_eq!(added.enabled.get(&deleted_entry), Some(&false));
+
+    revert_world(&db, 0, "恢复旧条").unwrap();
+    let restored = view_world(&db).unwrap();
+    assert_eq!(restored.chapters[1].entries[0].id, deleted_entry);
+    assert_eq!(restored.enabled.get(&deleted_entry), Some(&false));
+    save_world(&db, &[
+        kept(), chapter("", "再新增", vec![entry("", "再新增", "正文", &[])]),
+    ], "回退后新增").unwrap();
+    let again = view_world(&db).unwrap();
+    assert_ne!(again.chapters[1].id, new_chapter);
+    assert_ne!(again.chapters[1].entries[0].id, new_entry);
+    assert_ne!(again.chapters[1].entries[0].id, deleted_entry);
+}
+
+#[test]
+fn generated_ids_reserve_explicit_ids_later_in_the_same_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("world.db");
+    save_world(&db, &[
+        chapter("", "新章", vec![entry("", "新条", "内容", &[])]),
+        chapter("ch_0001", "已有编号", vec![entry("lore_0001", "已有编号", "正文", &[])]),
+    ], "保存").unwrap();
+    let view = view_world(&db).unwrap();
+    assert_eq!(view.chapters[1].id, "ch_0001");
+    assert_eq!(view.chapters[1].entries[0].id, "lore_0001");
+    assert_ne!(view.chapters[0].id, "ch_0001");
+    assert_ne!(view.chapters[0].entries[0].id, "lore_0001");
+}
+
+#[test]
+fn generated_ids_avoid_runtime_overrides_without_current_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("world.db");
+    let repo = SqliteCharacterMemoryRepository::open(&db).unwrap();
+    repo.write_entry_enabled("lore_0001", false).unwrap();
+    save_world(&db, &[
+        chapter("", "新章", vec![entry("", "新条", "正文", &[])]),
+    ], "保存").unwrap();
+    let view = view_world(&db).unwrap();
+    assert_ne!(view.chapters[0].entries[0].id, "lore_0001");
+    assert!(view.chapters[0].entries[0].enabled);
 }
 
 #[test]

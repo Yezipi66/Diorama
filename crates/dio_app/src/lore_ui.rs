@@ -315,12 +315,27 @@ pub fn save_world(
         Err(e) => return Err(format!("读取设定集失败: {e}")),
     };
 
-    // Every id already spoken for: the current book's, plus anything minted
-    // while building this one.
-    let mut used_chapter_ids: HashSet<String> =
-        current.chapters.iter().map(|c| c.id.clone()).collect();
-    let mut used_entry_ids: HashSet<String> =
-        current.entries().map(|e| e.id.clone()).collect();
+    let revisions = repo
+        .load_lore_revisions()
+        .map_err(|e| format!("读取版本链失败: {e}"))?;
+    // 删除后的 id 仍被历史版本和运行时开关引用，不能发给新条目。
+    let mut used_chapter_ids: HashSet<String> = revisions
+        .iter()
+        .flat_map(|r| &r.lore.chapters)
+        .map(|c| c.id.clone())
+        .chain(chapters.iter().map(|c| c.id.clone()))
+        .collect();
+    let mut used_entry_ids: HashSet<String> = revisions
+        .iter()
+        .flat_map(|r| r.lore.entries())
+        .map(|e| e.id.clone())
+        .chain(chapters.iter().flat_map(|c| &c.entries).map(|e| e.id.clone()))
+        .collect();
+    used_entry_ids.extend(
+        repo.load_entry_enabled()
+            .map_err(|e| format!("读取条目开关失败: {e}"))?
+            .into_keys(),
+    );
     // The starting point [`next_entry_id_from`] uses: one past the number of
     // entries already on the chain, which is what the CLI's generator does.
     // Kept entries do not raise it — they were already counted when the chain
