@@ -1,6 +1,9 @@
 //! 后端 E2E：真实 LLM 多轮对话，检查苏晚是否 OOC。
 //!
-//! 读取 `~/.config/diorama/env.conf` 和 `~/.config/diorama/keys.toml` 中的凭据，
+//! 凭据来自 `dio_core::paths` 的配置根里的 `env.conf` 与 `keys.toml`：默认还是
+//! `~/.config/diorama`，只有当 `DIORAMA_HOME` 指的那个扁平根里已经有这两个文件时
+//! 才换成那个根（`dev.sh` 的 `<repo>/data` 就属于后者）。所以跑这个测试之前，先把
+//! 凭据放到解析器会选中的那一个地方 —— 放错边不会报错，只会读到空密钥。
 //! 直接调用后端 `run_chat_multi_char`，不走前端。
 //!
 //! 默认 `#[ignore]`，需要真实网络。手动运行：

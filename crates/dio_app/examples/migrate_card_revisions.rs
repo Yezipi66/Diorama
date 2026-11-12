@@ -86,12 +86,19 @@ fn main() {
     println!("\n迁移完成：{migrated} 个角色补了 baseline，{skipped} 个已有版本链。");
 }
 
+/// The data root, or a message saying which variable would establish one.
+///
+/// This example rewrites real files, so guessing was never acceptable: the two
+/// defaults used to fall back to `"."` when `HOME` was unset, which pointed a
+/// migration at whatever directory the shell happened to be standing in.
+fn data_root() -> PathBuf {
+    dio_core::paths::data_dir().unwrap_or_else(|e| panic!("no data root: {e}"))
+}
+
 fn default_db_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".diorama/memory.db")
+    data_root().join(dio_core::paths::DEFAULT_STORE_FILE)
 }
 
 fn default_cards_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".diorama/cards")
+    data_root().join(dio_core::paths::DEFAULT_CARDS_DIR)
 }
