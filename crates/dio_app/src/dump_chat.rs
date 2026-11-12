@@ -4,14 +4,67 @@
 //! exactly what the chat model was shown, including character card, memory
 //! candidates, conversation window, and the user's current input. This is the
 //! instrument that makes "is memory injection actually working?" answerable.
+//!
+//! # The file is the conversation, so it is not world-readable
+//!
+//! What lands in here is the whole prompt: every character card, the user's own
+//! turns, and whatever memory injection put in front of the model. Under a fixed
+//! name in a shared `/tmp` at the default mode, that is the user's story readable
+//! by every other account on the machine — not after a bug, but as the ordinary
+//! consequence of the umask of whoever created the file first. So creation asks
+//! for `0600`, and a symlink at the destination is refused rather than followed.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dio_llm::ChatRequest;
 
 use crate::AppError;
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+
+/// Open the dump for appending, creating it privately if it is not there yet.
+///
+/// `0600` is set at **creation** only: this file is appended to across turns, and
+/// re-deciding a mode the user may deliberately have changed on an existing file
+/// is not this function's business. The umask can only take permissions away from
+/// what is asked for, so asking for `0600` is the whole of the guarantee.
+///
+/// The parent directory is created because the default destination is now under
+/// the cache root, which does not exist on a machine that has never run Diorama —
+/// and a debugging instrument that fails because the user's first debug run
+/// needed a `mkdir` first is an instrument nobody debugs with.
+///
+/// A symlink is refused for the reason `FileKeyStore` gives for the same check on
+/// `keys.toml`: the test is on the path itself, not on what it points at, so
+/// whoever placed the link chose the destination — and in a shared directory that
+/// is the entire attack. `/tmp/diorama_ui_dump.txt` is a fixed, guessable name,
+/// so an earlier account can leave a link there and have the next run's whole
+/// conversation appended into a file it owns.
+fn open_append(path: &Path, what: &str) -> Result<File, AppError> {
+    let shown = path.display();
+    if std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(AppError::Io(format!(
+            "refusing to open the {what} at {shown}: it is a symlink, and the file behind \
+             it is not one this run was asked to write"
+        )));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::Io(format!("cannot create {}: {e}", parent.display())))?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options
+        .open(path)
+        .map_err(|e| AppError::Io(format!("cannot open the {what} at {shown}: {e}")))
+}
 
 /// Where chat dumps are appended.
 #[derive(Debug, Clone)]
@@ -78,14 +131,11 @@ impl ChatDump {
             out.push_str("\n\n");
         }
 
-        let shown = self.path.display();
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(|e| AppError::Io(format!("cannot open the chat dump {shown}: {e}")))?;
+        let mut file = open_append(&self.path, "chat dump")?;
         file.write_all(out.as_bytes())
-            .map_err(|e| AppError::Io(format!("cannot write the chat dump {shown}: {e}")))?;
+            .map_err(|e| {
+                AppError::Io(format!("cannot write the chat dump {}: {e}", self.path.display()))
+            })?;
 
         Ok(())
     }
@@ -118,14 +168,11 @@ pub fn append_section(path: &Path, role: &str, body: &str) -> Result<(), AppErro
     }
     out.push('\n');
 
+    let what = format!("{role} dump");
+    let mut file = open_append(path, &what)?;
     let shown = path.display();
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| AppError::Io(format!("cannot open the {shown} dump: {e}")))?;
     file.write_all(out.as_bytes())
-        .map_err(|e| AppError::Io(format!("cannot write the {shown} dump: {e}")))?;
+        .map_err(|e| AppError::Io(format!("cannot write the {shown} {what}: {e}")))?;
 
     Ok(())
 }
@@ -233,5 +280,61 @@ mod tests {
             text.contains("{{char_00000004:吟游诗人}}：迷路？说说，怎么个迷法？"),
             "the character's line must carry its prefix:\n{text}"
         );
+    }
+
+    /// A dump created world-readable in a shared directory is a leak with no bug
+    /// in it: the file is the whole prompt, and the name is guessable.
+    #[cfg(unix)]
+    #[test]
+    fn a_created_dump_is_not_readable_by_anyone_else() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ui-dump.txt");
+
+        append_section(&path, "chat", "body").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "group- or world-accessible dump at {:o}: every other account on the \
+             machine can read the user's conversation",
+            mode & 0o077
+        );
+    }
+
+    /// The destination was chosen by whoever put the link there, so following it
+    /// means writing into a file this run never asked for — and in a shared
+    /// directory the link is somebody else's.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_destination_is_refused_rather_than_written_through() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("someone-else.txt");
+        std::fs::write(&target, "not yours\n").unwrap();
+        let link = dir.path().join("ui-dump.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = append_section(&link, "chat", "the user's whole conversation").unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("symlink"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "not yours\n",
+            "the refusal must be before the write, not after appending to it"
+        );
+    }
+
+    /// The default destination moved under the cache root, which is not there on
+    /// a machine that has never run Diorama. Creating it is the difference
+    /// between a first debug run working and one failing on a missing directory.
+    #[test]
+    fn a_dump_in_a_directory_that_does_not_exist_yet_is_still_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cache").join("diorama").join("ui-dump.txt");
+
+        append_section(&path, "chat", "body").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "==================== chat ====================\nbody\n\n");
     }
 }
