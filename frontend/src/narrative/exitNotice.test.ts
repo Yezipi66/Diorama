@@ -4,7 +4,7 @@ import { exitNotice } from "./exitNotice";
 describe("exitNotice", () => {
   it("报退出码", () => {
     expect(exitNotice({ code: 1, stderr_tail: [] })).toBe(
-      "对话进程已结束（退出码 1）。",
+      "对话已结束（退出码 1）。",
     );
   });
 

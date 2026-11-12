@@ -1,7 +1,7 @@
 import type { ChatExitEvent } from "../types/TauriEvents";
 
 /**
- * 把「子进程结束了」这条事件写成一行给人看的说明。
+ * 把「对话结束了」这条事件写成一行给人看的说明。
  *
  * ⭐ Bilingual-ready：这里的每一句都是用户可见文案，将来要能换语言。
  *
@@ -19,7 +19,7 @@ const TAIL_LINES_SHOWN = 3;
 export function exitNotice(event: ChatExitEvent): string {
   const cause =
     event.code == null ? "被信号终止" : `退出码 ${event.code}`;
-  const head = `对话进程已结束（${cause}）。`;
+  const head = `对话已结束（${cause}）。`;
 
   const tail = (event.stderr_tail ?? []).slice(-TAIL_LINES_SHOWN);
   if (tail.length === 0) return head;

@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.surfacepro7.diorama-ui",
   "build": {
-    "beforeDevCommand": "node ./src-tauri/build-sidecar.cjs && npm run dev",
+    "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "node ./src-tauri/build-sidecar.cjs && npm run build",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -25,11 +25,7 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": "all",
-    "externalBin": [
-      "binaries/diorama"
-    ],
+    "active": false,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

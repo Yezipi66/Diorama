@@ -1,10 +1,12 @@
+use dio_app::chat_session::{
+    CancelReport, ChatEvent, ChatEventStream, ChatOutcome, ChatSession, ChatSessionRequest,
+    ChatSlot, InputError, PANIC_MARKER, SessionChoice, SessionToken,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 
 /// Win11 贴靠布局（自绘标题栏的最大化按钮悬停）。
@@ -156,16 +158,21 @@ pub struct LlmLane {
     pub detail: String,
 }
 
-/// 子进程结束了：退出码 + stderr 尾巴。
+/// 一场对话结束了：退出码 + 结尾的那几句。
 ///
 /// 与 `chat-status` 分开，因为「没有对话在跑」是状态，「它为什么停了」是
 /// 一次性的事实 —— 前者每查一次都会得到（`get_chat_status` 也答），后者只
 /// 存在于这一瞬间，之后的查询再也不会重现它。
+///
+/// 对话搬进本进程之后已经没有进程、也没有退出码了，**这个形状原样留着**：
+/// 前端按它渲染「对话已结束（退出码 2）」这类一句话说明，改字段名等于改界面
+/// 契约。`code` 现在由 [`chat_exit_for`] 从 `ChatOutcome` 映射出来，
+/// 数字仍是子进程时代那几个（见那张表）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatExit {
-    /// 退出码；被信号杀死时为 `None`。
+    /// 原来的退出码；原来被信号杀死的那一支现在是对话被取消。
     pub code: Option<i32>,
-    /// stderr 的最后几行（最多 `STDERR_TAIL_LINES` 行）。
+    /// 结束的原因（最多一行，原来是 stderr 的最后几行）。
     pub stderr_tail: Vec<String>,
 }
 
@@ -887,31 +894,19 @@ impl Default for AppSettings {
 
 // --- State ---
 
-/// stderr 尾巴：`(pid, 行)` —— 每行记住是**哪个进程**写的。
-///
-/// 只看最后 N 行是不够的：重启过的会话里，上一个进程残留的行会在新进程退出
-/// 时被当成「它的最后几行」报给用户 —— 那是一条错误线索，比没有线索更糟。
-/// 所以退出时按 pid 过滤，只取自己的行。
-type StderrTail = Arc<Mutex<VecDeque<(u32, String)>>>;
-
-/// 某个进程的 stderr 尾巴，按写入顺序。纯函数。
-fn stderr_tail_for(tail: &VecDeque<(u32, String)>, pid: u32) -> Vec<String> {
-    tail.iter()
-        .filter(|(writer, _)| *writer == pid)
-        .map(|(_, line)| line.clone())
-        .collect()
-}
-
 pub struct AppState {
-    pub chat_process: Arc<Mutex<Option<Child>>>,
+    /// 现在在跑的那一场对话。原来这里是 `Arc<Mutex<Option<Child>>>`。
+    ///
+    /// 槽位是**唯一权威**：「有没有对话在跑」「刚才结束的那场还是不是我现在
+    /// 拿着的这场」都问它（`current_token` / `is_current` / `take_if_current`），
+    /// 判定规则在 `dio_app::chat_session::ChatSlot` 里，不在这里重写一遍。
+    pub chat_slot: Arc<ChatSlot>,
+    /// 同一场对话的**句柄克隆**，只为发输入而留（见 [`current_chat`]）。
+    /// 内容与 `chat_slot` 一致：装对话的四条命令写它，清对话的三处擦它。
+    pub chat_input: Arc<Mutex<Option<ChatSession>>>,
     pub config: Arc<Mutex<Option<ChatConfig>>>,
     pub llm_statuses: Arc<Mutex<Vec<LLMStatus>>>,
     pub world_state: Arc<Mutex<Option<WorldState>>>,
-    /// 子进程 stderr 的尾巴（最近 `STDERR_TAIL_LINES` 行，带 pid）。
-    ///
-    /// 存在的理由只有一个：子进程死掉时，「为什么」只能从它的 stderr 里读，
-    /// 而那时管道已经关了 —— 没有尾巴，用户看到的就是界面突然不动了。
-    pub stderr_tail: StderrTail,
     /// 导演那条 lane 的最近一次状态（`(state, detail)`）。
     ///
     /// 导演不进出话通道、也不进队列，它的状态只有子进程知道 —— 子进程用
@@ -935,6 +930,89 @@ pub struct DirectorTransition {
 
 /// 迁移史的上限。30 条足够覆盖「最近几次退避 + 几轮选择」，再多没有读者。
 const DIRECTOR_HISTORY_CAP: usize = 30;
+
+// --- 当前对话的槽位 ---
+//
+// 原来这里是 `Arc<Mutex<Option<Child>>>` 加一个按 pid 比对的 `take_if_current`。
+// 判定规则（"只清它自己那一场"）现在住在 `dio_app::chat_session::ChatSlot`
+// 里，本文件只在它上面加两件它不能做的事：给输入用的句柄克隆，和关应用的收尾。
+
+/// 换掉旧对话时给「等它退出」的时间：0。
+///
+/// `child.kill() + child.wait()` 从来不等引擎把一句话说完 —— 信号一到进程就
+/// 没了，等的只是收尸。等价物是「发出停止请求，不等」：`cancel_within(0)`
+/// 把停止标志落下、关掉输入、放开输出队列，然后立刻返回。那一场对话的结局
+/// 仍然会到它自己的读线程手里，由 [`report_exit`] 报出去 —— 槽位已经属于新
+/// 对话了，所以那边只会安静退出，不会把新对话清掉。
+///
+/// 为什么**不能**在这里等：四处开局/重启的调用点此刻都握着 `state.config`
+/// 这把锁（`add_character_to_session` / `set_character_active` /
+/// `restart_chat` 从 `config_guard` 里借 `&ChatConfig`，`delete_character`
+/// 也是），而旧对话的读线程正拿着同一把锁回填横幅。两边不会真死锁（这里的
+/// 等待有界，到点就走），但主线程会白等一个预算，而界面就在那里冻住 ——
+/// 等的东西还未必等得到：引擎正卡在一次模型调用里时，谁都叫不动它。
+const REPLACE_CANCEL_BUDGET: Duration = Duration::ZERO;
+
+/// 用户按「停止」时给对话的时间。
+///
+/// 这一处调用点没有握着 config 锁，可以等一等，让界面报出来的「停了」尽量
+/// 是真的停了；等不到也只是提前承认停止，那一场对话的结局仍会走到它的读线程。
+const STOP_CANCEL_BUDGET: Duration = Duration::from_millis(500);
+
+/// 关应用时等当前这一轮说完的时间（见 [`close_chat_for_exit`]）。
+const EXIT_TURN_BUDGET: Duration = Duration::from_secs(5);
+
+/// 装上一场新对话，并停掉槽里那场旧的。
+///
+/// 两个字段一起改，是因为它们必须一起改：`chat_slot` 是权威，`chat_input` 是
+/// 它当前那一场的一个廉价克隆（`ChatSession` 内部是 `Arc`，克隆不会多起一场
+/// 对话）。分开写就会出现「槽里已经是新对话，输入还往旧的发」这种谎。
+fn install_chat(state: &AppState, session: ChatSession) {
+    let handle = session.clone();
+    // 槽里若是空的，`replace_and_cancel` 只是装上；若不是空的（重启、加角色、
+    // 切换角色都走这里），旧的那一场同时被停掉 —— 原来那段 `kill + wait` 的
+    // 位置。
+    state
+        .chat_slot
+        .replace_and_cancel(session, REPLACE_CANCEL_BUDGET);
+    *state.chat_input.lock().unwrap() = Some(handle);
+}
+
+/// 停掉并清空槽里的对话；槽本来是空的就返回 `None`（`stop_chat` 要分这两种）。
+fn cancel_current_chat(state: &AppState, budget: Duration) -> Option<CancelReport> {
+    let report = state.chat_slot.cancel_current(budget);
+    *state.chat_input.lock().unwrap() = None;
+    report
+}
+
+/// 槽位认为「现在在跑」的那一场对话。
+///
+/// 缓存自己那一票不算数：还要问槽位它还是不是当前那一场。少这一问，重启过的
+/// 会话里 `send_message` 会把字打给上一场已经结束的对话。
+fn current_chat(state: &AppState) -> Option<ChatSession> {
+    let handle = state.chat_input.lock().unwrap().clone()?;
+    state.chat_slot.is_current(handle.token()).then_some(handle)
+}
+
+/// 把一行交给当前对话。`send_message` 与 `summon_character` 共用这一条。
+///
+/// 错误文案沿用子进程时代那两句（「没有对话在跑」/「Failed to write: …」），
+/// 前端显示它们的代码不用改。
+fn send_line_to_current(state: &AppState, text: &str) -> Result<(), String> {
+    let Some(session) = current_chat(state) else {
+        return Err("No active chat session".to_string());
+    };
+    match session.send_line(text) {
+        Ok(()) => Ok(()),
+        // 这一场已经结束/正在结束：与「没有对话在跑」同一句 —— 那正是事实，
+        // 而前端已经会显示这句（原来对应的是写进一个死进程的 stdin 得到的
+        // "Failed to write: Broken pipe"）。
+        Err(InputError::Closed) => Err("No active chat session".to_string()),
+        // 收件箱满了（64 行没人读，引擎正卡在上一轮）。不等待、不重试：
+        // 同步命令跑在主线程，等它就是冻住界面。如实报，让用户再打一次。
+        Err(other) => Err(format!("Failed to write: {other}")),
+    }
+}
 
 // --- Settings (keys.toml) ---
 
@@ -980,8 +1058,8 @@ struct KeysToml {
     state: Option<String>,
 }
 
-fn load_keys() -> KeysToml {
-    load_keys_from(&keys_path())
+fn load_keys() -> Result<KeysToml, String> {
+    Ok(load_keys_from(&keys_path()?))
 }
 
 /// 密钥文件的落点。
@@ -989,8 +1067,14 @@ fn load_keys() -> KeysToml {
 /// 单独一个函数，为了**能被测试指向别处**：Hark #14 第 1 条指出，拿这台机器真实
 /// `keys.toml` 当证据的测试，在干净机器上等于什么都没验（没有文件时循环只验"空串"）。
 /// 真红线要在 tempdir 里造一份带假密钥的文件再断言。
-fn keys_path() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/keys.toml")
+///
+/// 目录由 `dio_core::paths` 给。这里原来自己拼 `$HOME/.config`，而
+/// `dio_llm::hub::keys.rs` 认 `XDG_CONFIG_HOME` —— 一个文件，两个解析器，
+/// 设了那个变量的用户编辑的是进程根本不读的密钥文件，而且没有任何一处会报错。
+fn keys_path() -> Result<PathBuf, String> {
+    dio_core::paths::config_dir()
+        .map(|dir| dir.join("keys.toml"))
+        .map_err(|e| e.to_string())
 }
 
 fn load_keys_from(path: &std::path::Path) -> KeysToml {
@@ -1001,7 +1085,7 @@ fn load_keys_from(path: &std::path::Path) -> KeysToml {
 }
 
 fn save_keys(keys: &KeysToml) -> Result<(), String> {
-    save_keys_to(&keys_path(), keys)
+    save_keys_to(&keys_path()?, keys)
 }
 
 /// 写密钥文件：**先写临时文件再 rename，Unix 下 0600**。
@@ -1076,223 +1160,96 @@ fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
     Ok(())
 }
 
-/// Read ~/.config/diorama/env.conf into key-value pairs.
-fn read_env_conf() -> Vec<(String, String)> {
-    let path =
-        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/env.conf");
-    let mut result = Vec::new();
-    if let Ok(content) = fs::read_to_string(&path) {
-        for line in content.lines() {
-            let line = line.trim();
-            if let Some(line) = line.strip_prefix("export ") {
-                if let Some(eq_pos) = line.find('=') {
-                    let key = line[..eq_pos].trim().to_string();
-                    let value = line[eq_pos + 1..]
-                        .trim()
-                        .trim_matches('"')
-                        .trim_matches('\'')
-                        .to_string();
-                    if !key.is_empty() {
-                        result.push((key, value));
-                    }
-                }
-            }
-        }
-    }
-    result
+// `env.conf` 的落点与解析现在都住在 `dio_app::config::EnvConf`。
+//
+// 原来这两件事在本文件里：一个 `env_conf_path()` 和一个 `read_env_conf()`，
+// 加上 `build_env()` 里那份**手写的名字清单**。清单本身就是缺陷 —— 设置页写
+// 26 个名字，清单只转发 18 个，其余 8 个（含 `DIORAMA_MAX_TOOL_ITERATIONS` /
+// `DIORAMA_MAX_TOOL_CALLS` / `DIORAMA_HARD_CAP` / `DIORAMA_DECAY_FACTOR` 这几
+// 个同进程化之后不再由任何人 export 的）存进盘、显示回框里，运行时按默认值
+// 跑，而且没有任何一处报错。
+//
+// 搬下去之后读它的是**引擎自己**：CLI、`doctor`、界面走同一个 lookup，
+// 「设置页写的那个文件」和「这一场对话用的那套配置」不再是两个问题。
+//
+// 写的一侧还在这里（哪个框对应哪个名字、掩码怎么解，是界面的事），但它调
+// `EnvConf::path()` 拿落点 —— 读它和写它的两处**必须**给出同一个路径。
+
+/// 这一场对话要用的全部配置，作为**数据**。
+///
+/// 优先级：`<config root>/env.conf` 先、进程环境垫底、出厂默认最后。规则本身
+/// 住在 `Settings::from_lookup`，取值的顺序住在 `EnvConf::value`，这里一行都不
+/// 重写。
+///
+/// # 密钥不走这条路
+///
+/// `Settings` 没有密钥字段（引擎用的是 `ChainKeyStore::standard()`，它自己按
+/// 同一条解析去读 `keys.toml` —— 那个路径与本文件的 [`keys_path`] 是同一个）。
+/// 把它们塞进一个 derive 了 `Debug` 的东西里是红线（#11：明文密钥不能有 Debug
+/// 形态），而 `Settings` 与 `ChatSessionRequest` 都 derive 了 `Debug`。原来
+/// `build_env()` 那四条 `DIORAMA_KEY_*` 在这里根本没人读，随清单一起删掉。
+fn chat_settings() -> dio_app::Settings {
+    dio_app::Settings::from_files()
 }
 
-fn build_env() -> Vec<(String, String)> {
-    let mut envs = Vec::new();
-    let keys = load_keys();
-    let env_vars = read_env_conf();
-
-    let get_env = |name: &str| -> Option<String> {
-        env_vars
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .filter(|v| !v.is_empty())
-    };
-
-    // API keys from keys.toml
-    if let Some(key) = keys.chat {
-        envs.push(("DIORAMA_KEY_CHAT".to_string(), key));
-    }
-    if let Some(key) = keys.write {
-        envs.push(("DIORAMA_KEY_WRITE".to_string(), key));
-    }
-    if let Some(key) = keys.director {
-        envs.push(("DIORAMA_KEY_DIRECTOR".to_string(), key));
-    }
-    if let Some(key) = keys.state {
-        envs.push(("DIORAMA_KEY_STATE".to_string(), key));
-    }
-
-    // Endpoints/models (env vars first, then env.conf fallback)
-    for (env_key, prefix) in [
-        ("DIORAMA_CHAT_ENDPOINT", "chat"),
-        ("DIORAMA_CHAT_MODEL", "chat"),
-        ("DIORAMA_WRITE_ENDPOINT", "write"),
-        ("DIORAMA_WRITE_MODEL", "write"),
-        ("DIORAMA_DIRECTOR_ENDPOINT", "director"),
-        ("DIORAMA_DIRECTOR_MODEL", "director"),
-        ("DIORAMA_STATE_ENDPOINT", "state"),
-        ("DIORAMA_STATE_MODEL", "state"),
-    ] {
-        if let Ok(v) = std::env::var(env_key) {
-            if !v.is_empty() {
-                envs.push((env_key.to_string(), v));
-            }
-        } else if let Some(v) = get_env(env_key) {
-            envs.push((env_key.to_string(), v));
-        }
-        let _ = prefix;
-    }
-
-    // Timeouts
-    for env_key in [
-        "DIORAMA_CHAT_TIMEOUT_SECS",
-        "DIORAMA_WRITE_TIMEOUT_SECS",
-        "DIORAMA_DIRECTOR_TIMEOUT_SECS",
-        "DIORAMA_STATE_TIMEOUT_SECS",
-    ] {
-        if let Ok(v) = std::env::var(env_key) {
-            if !v.is_empty() {
-                envs.push((env_key.to_string(), v));
-            }
-        } else if let Some(v) = get_env(env_key) {
-            envs.push((env_key.to_string(), v));
-        }
-    }
-
-    // Retries
-    for env_key in [
-        "DIORAMA_DIRECTOR_MAX_RETRIES",
-        "DIORAMA_STATE_MAX_RETRIES",
-        "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
-        "DIORAMA_STATE_RETRY_DELAY_MS",
-    ] {
-        if let Ok(v) = std::env::var(env_key) {
-            if !v.is_empty() {
-                envs.push((env_key.to_string(), v));
-            }
-        } else if let Some(v) = get_env(env_key) {
-            envs.push((env_key.to_string(), v));
-        }
-    }
-
-    // Thinking
-    if let Ok(v) = std::env::var("DIORAMA_CHAT_THINKING") {
-        if !v.is_empty() {
-            envs.push(("DIORAMA_CHAT_THINKING".to_string(), v));
-        }
-    } else if let Some(v) = get_env("DIORAMA_CHAT_THINKING") {
-        envs.push(("DIORAMA_CHAT_THINKING".to_string(), v));
-    }
-
-    // Tool budget
-    for env_key in [
-        "DIORAMA_MAX_TOOL_ITERATIONS",
-        "DIORAMA_MAX_TOOL_CALLS",
-        "DIORAMA_HARD_CAP",
-        "DIORAMA_DECAY_FACTOR",
-        // ⭐ debt-2 phase 10: the child `diorama chat` process reads the
-        // threshold from here. Without this line the value is saved and never
-        // seen by the runtime that would have used it.
-        "DIORAMA_DIVERGENCE_THRESHOLD",
-    ] {
-        if let Ok(v) = std::env::var(env_key) {
-            if !v.is_empty() {
-                envs.push((env_key.to_string(), v));
-            }
-        } else if let Some(v) = get_env(env_key) {
-            envs.push((env_key.to_string(), v));
-        }
-    }
-
-    envs
+/// 对话全文 dump 的落点：缓存根下的 `ui-dump.txt`。
+///
+/// 原来四处开局/重启都硬写 `/tmp/diorama_ui_dump.txt`。那个文件里是**整个
+/// prompt** —— 角色卡和用户的对话 —— 而 `/tmp` 是共享的、名字是固定的、权限是
+/// 建它那个进程的 umask 决定的：同一台机器上的任何账户都能读，或者先一步把
+/// 这个名字占下来。缓存根是程序自己拥有、别人不会去翻的地方，而且
+/// `dio_app::dump_chat` 现在建它时就要 `0600`、遇到符号链接直接拒绝。
+///
+/// 一个函数，因为四处必须给同一个路径 —— 四处各写一遍正是原来漂走的方式。
+fn ui_dump_path() -> Result<PathBuf, String> {
+    dio_core::paths::cache_dir()
+        .map(|dir| dir.join("ui-dump.txt"))
+        .map_err(|e| e.to_string())
 }
 
-/// 构造 `diorama` CLI 子进程的命令。**四处开局/重启都走这一个函数。**
+/// 把一份 `ChatConfig` 变成引擎要的请求。**四处开局/重启都走这一个函数。**
 ///
-/// # 为什么要有它（修「开局失败，没有那个文件或目录」）
+/// 字段与那四处原来写进 `cmd.args(&[…])` 的值一一对应：`--cards` / `--user` /
+/// `--store` / `--characters` / `--dump-chat` /（有 `window` 时）`--window`，
+/// 故事是 `--new` 还是 `--session ID` 由调用点决定 —— 它们原来就不一样：
+/// 开局按 `config.session` 空不空选，重启那三处总是 `--session`。
+/// `--character` 原来不传，这里也留 `None`（取 `characters` 第一项是 CLI 的
+/// 规矩，不是这里的）。
 ///
-/// 这四处原来各自写 `Command::new("diorama")` —— 从 **PATH** 里找可执行
-/// 文件。而打包配置里根本没有这个二进制（`externalBin` 是空的），装出来的
-/// AppImage / deb / msi 里没有 `diorama`：任何普通用户机器上「开新对话」
-/// 都会失败。所有者本机能跑通是巧合 —— `~/.local/bin/diorama` 那条手工建
-/// 的软链，它今天断过一次，于是这个一直存在的缺陷立刻暴露了。
+/// 位置后缀（`char_x@冥界:渡口:石阶:角落`）**原样透传**：解释它的规则只有
+/// `ChatArgs::parse` 一处，`ChatSession::start` 在起线程之前就走那一处校验，
+/// 所以「CLI 会拒的请求」和「界面开不了的对话」还是同一件事。
 ///
-/// 现在 `tauri.conf.json > bundle.externalBin: ["binaries/diorama"]` 让应用
-/// 自带 CLI（见下面「找的顺序」第 1 条），并且只有这一处决定「CLI 在哪」。
-///
-/// # 找的顺序
-///
-/// 1. **应用自己带的 CLI（sidecar）**：与当前可执行文件同一个目录。
-///
-///    `externalBin` 的路径带 target triple（`binaries/diorama-<triple>`），
-///    Tauri 在两个时刻把它放下来，并且**去掉 triple 后缀**（读的是
-///    `tauri-build-2.6.3` 的 `copy_binaries` 与 `tauri-bundler-2.9.4` 的
-///    `settings::copy_binaries`）：
-///    - **编译期**（`tauri-build` 的 build script）：复制到
-///      `target/{debug,release}/`，跟主程序同目录 —— dev 走的就是这条，
-///      所以 `npm run tauri dev` 时旁边那个 `diorama` 是 `beforeDevCommand`
-///      编出来的 **release CLI**（dev 二进制是 debug，CLI 是 release）。
-///    - **打包时**（bundler）：deb → `/usr/bin/`，AppImage → `usr/bin/`
-///      （主程序也在 `usr/bin`），macOS `.app` → `Contents/MacOS/`，
-///      msi/nsis → 安装目录。都是主程序旁边。
-///
-///    所以「当前可执行文件旁边有没有 `diorama`」这一条，dev 和装好的包
-///    用的是同一个判据。Linux 用 `std::env::current_exe()` 而不是
-///    `tauri::process::current_binary`：后者在 AppImage 里返回的是
-///    `.AppImage` 那个文件本身，而 sidecar 在挂载点里。
-///
-/// 2. **PATH**：留作后路 —— 所有者本机那条手工软链、以及直接在终端里跑
-///    `diorama-ui` 且 CLI 恰好在 PATH 上的情况仍然可用。
-///
-/// # 关于 `Command::new_sidecar`
-///
-/// 任务书提到运行时用 `Command::new_sidecar("diorama")`。**Tauri 2.11.6 的
-/// 核心 crate 里没有这个 API**（`tauri-2.11.6/src/` 全文搜不到 `sidecar`；
-/// 那是 v1 的 `tauri::api::process`）。v2 把它挪进了 `tauri-plugin-shell`
-/// （`app.shell().sidecar(...)`），而本 crate 没有这个依赖 —— 加依赖要改
-/// `Cargo.toml`，不在本轮的文件范围里。所以这里按 bundler 实际的落盘
-/// 约定（上面读过源码的那两条）自己解析路径，语义与 sidecar 一致。
-fn diorama_command() -> Command {
-    if let Some(sidecar) = sidecar_cli_path() {
-        return Command::new(sidecar);
-    }
-    Command::new("diorama")
+/// `dump`（`--dump`，提取记录）原来就不传，保持 `None`。
+fn chat_request(config: &ChatConfig, session: SessionChoice) -> Result<ChatSessionRequest, String> {
+    Ok(ChatSessionRequest {
+        cards_dir: config.cards_dir.clone(),
+        user: config.user.clone(),
+        character: None,
+        characters: config.characters.clone(),
+        store: Some(config.store.clone()),
+        session,
+        window: config.window.map(|w| w as usize),
+        dump: None,
+        dump_chat: Some(ui_dump_path()?.to_string_lossy().into_owned()),
+        settings: chat_settings(),
+    })
 }
 
-/// 主程序旁边的 `diorama`（Windows 上 `diorama.exe`）；不在就 `None`。
-fn sidecar_cli_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let name = if cfg!(target_os = "windows") {
-        "diorama.exe"
-    } else {
-        "diorama"
-    };
-    let candidate = dir.join(name);
-    candidate.is_file().then_some(candidate)
-}
-
-/// 起子进程失败时的错误文本。**带上用的是哪个可执行文件。**
-///
-/// 之前只有 `"Failed to start diorama: 没有那个文件或目录"` —— 看不出是
-/// 「PATH 上没有」还是「sidecar 坏了」，也没法知道它到底找了哪。现在把
-/// `cmd` 里那个程序名原样带出来（sidecar 路径就是全路径），下一次出问题
-/// 一眼能看出它找的是哪。
-fn spawn_error(action: &str, cmd: &Command, e: std::io::Error) -> String {
-    format!(
-        "Failed to {} diorama ({}): {}",
-        action,
-        cmd.get_program().to_string_lossy(),
-        e
-    )
-}
+// 这里原来是 `diorama_command()` / `sidecar_cli_path()` / `spawn_error()`：
+// 一处决定「CLI 可执行文件在哪」（sidecar 在主程序旁边，后路是 PATH —— 那套
+// 解析读过 `tauri-build` 与 `tauri-bundler` 的 `copy_binaries`），以及起进程
+// 失败时把**用的是哪条路径**写进错误文本（"Failed to start diorama (…)"，
+// 看不出是 PATH 上没有还是 sidecar 坏了的那个 bug 就是这么修的）。
+//
+// 对话搬进本进程之后（`dio_app::chat_session`）这三样都没有对象了：没有可
+// 执行文件要找，也没有「起进程失败」这条路 —— 开局失败现在是
+// `ChatSession::start` 返回的错误，文本里带着原因本身（请求被 `ChatArgs::parse`
+// 拒了，或者线程起不来）。
+//
+// sidecar 文件本身还在：`build-sidecar.cjs` 与 `tauri.conf.json` 的
+// `bundle.externalBin` 都没动，终端上的 `diorama` 仍然是命令行入口。
+// 打包是另一轮的事。
 
 // --- Output Parser ---
 
@@ -1475,86 +1432,56 @@ fn is_safe_image_path(name: &str) -> bool {
 ///
 /// `config.characters` 的元素允许带位置后缀，形如
 /// `char_00000003@冥界:渡口:石阶:角落`；不带后缀就是裸 id，位置为空。
-/// 直接透传给 `--characters`，不在这一层重新拼字符串。
+/// 原样交给请求（`ChatSessionRequest` 的 `characters` 就是 argv 的那个形态），
+/// 不在这一层重新拼字符串 —— 位置后缀的解析规则只住在 `ChatArgs::parse`。
 #[tauri::command]
 fn start_chat(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     config: ChatConfig,
 ) -> Result<String, String> {
-    let mut process_guard = state.chat_process.lock().unwrap();
-
-    // Kill existing process if any
-    if let Some(ref mut child) = *process_guard {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    // Build command
-    let mut cmd = diorama_command();
-    cmd.arg("chat")
-        .arg("--cards")
-        .arg(&config.cards_dir)
-        .arg("--user")
-        .arg(&config.user)
-        .arg("--store")
-        .arg(&config.store);
-
-    if config.session.trim().is_empty() {
-        cmd.arg("--new");
+    let session = if config.session.trim().is_empty() {
+        SessionChoice::New
     } else {
-        cmd.arg("--session").arg(&config.session);
-    }
-
-    cmd.arg("--characters")
-        .arg(config.characters.join(","))
-        .arg("--dump-chat")
-        .arg("/tmp/diorama_ui_dump.txt");
-
-    if let Some(w) = config.window {
-        cmd.arg("--window").arg(w.to_string());
-    }
-
-    // Set environment variables from keys.toml + env vars
-    for (key, value) in build_env() {
-        cmd.env(key, value);
-    }
-
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    // Publish the config BEFORE spawning.
+        SessionChoice::Existing(config.session.clone())
+    };
+    // 原来这一段是拼 argv，再把 keys.toml + env 的值 export 进子进程的环境。
+    // 现在是拼一个请求，配置作为数据跟着它走（见 `chat_settings`）。
     //
-    // The child prints its startup banner — `session:    story_00000025` — the
-    // instant it starts, and the reader thread below is what writes that id back
+    // 这一步现在只会因 dump 路径算不出来而失败：配置不再是「读密钥拼一张表」
+    // 拼出来的，它是一次 `Settings::from_files()`，读不到文件就按默认值走。
+    // 与原来不同的一点是 —— 失败时旧对话**还活着**（原来在这里它已经被 kill
+    // 了，然后开不出新的，界面得到一个死进程）。
+    let request = chat_request(&config, session)?;
+
+    // Publish the config BEFORE starting.
+    //
+    // The conversation prints its startup banner — `session:    story_00000025` —
+    // the instant it starts, and the reader thread below is what writes that id back
     // into config (it is the only place the id exists when `--new` is used: we
     // sent an empty one). If config were still None by then, the banner line
     // would find nothing to update and the app would keep reporting
     // `session_id: ""`, so the header read 未开局 and the composer stayed
     // disabled even though the conversation was running.
     //
-    // The command already owns copies of these strings (`Command::arg` takes
-    // `AsRef<OsStr>` and stores an owned value), so moving config here is safe.
+    // `ChatSession::start` spawns the engine thread inside this call, so this is
+    // still a *before*. The request already owns copies of these strings, so
+    // moving config here is safe.
     *state.config.lock().unwrap() = Some(config);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| spawn_error("start", &cmd, e))?;
-
-    // 三条管道接两条，然后 child 归 state；读线程靠 state 里的槽位做收尾
-    // （见 `ChatReaders`）。顺序是：先 take 管道，再放 child —— 反过来的话，
-    // 子进程立即退出时读线程可能追不上这一步。
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let pid = child.id();
-    *process_guard = Some(child);
-    drop(process_guard);
-    ChatReaders::of(&app, &state).attach(stdout, stderr, pid);
+    let (chat, stream) = ChatSession::start(request)
+        .map_err(|e| format!("Failed to start the conversation: {e}"))?;
+    let token = chat.token();
+    // 槽位归这一场，槽里原来那场同时被停掉（原来 `child.kill() + wait()` 的
+    // 位置，见 `REPLACE_CANCEL_BUDGET` 为什么不等它退出）。
+    install_chat(&state, chat);
+    // 接上读线程。原来是"先 take 管道再放 child"，因为管道一旦被拿走就没了；
+    // 现在流的值都排在队列里，接手早晚不丢行。
+    ChatPump::of(&app, &state).attach(token, stream);
 
     // 立即返回，不等横幅。
     //
-    // `--new` 的会话 id 由子进程起，横幅行到达时读线程会把它写回 config
+    // `--new` 的会话 id 由对话起，横幅行到达时读线程会把它写回 config
     // 并 emit `chat-status`，前端监听那个事件 —— 这里等它没有意义，反而因为
     // Tauri 同步命令跑在主线程，会把界面冻结最长 5 秒。
     Ok("Chat started".to_string())
@@ -1562,19 +1489,10 @@ fn start_chat(
 
 #[tauri::command]
 fn send_message(state: tauri::State<'_, AppState>, message: String) -> Result<String, String> {
-    let mut process_guard = state.chat_process.lock().unwrap();
-
-    if let Some(ref mut child) = *process_guard {
-        if let Some(ref mut stdin) = child.stdin {
-            writeln!(stdin, "{}", message).map_err(|e| format!("Failed to write: {}", e))?;
-            stdin
-                .flush()
-                .map_err(|e| format!("Failed to flush: {}", e))?;
-        }
-        Ok("Message sent".to_string())
-    } else {
-        Err("No active chat session".to_string())
-    }
+    // 原来是 `writeln!(child.stdin)` + flush。句柄从槽位那里确认"还是现在这一场"
+    // 才用（见 [`current_chat`]）。
+    send_line_to_current(&state, &message)?;
+    Ok("Message sent".to_string())
 }
 
 #[tauri::command]
@@ -1598,30 +1516,39 @@ fn get_world_state(state: tauri::State<'_, AppState>) -> Result<WorldState, Stri
 
 #[tauri::command]
 fn stop_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<String, String> {
-    let mut process_guard = state.chat_process.lock().unwrap();
-    if let Some(ref mut child) = *process_guard {
-        let _ = child.kill();
-        let _ = child.wait();
-        *process_guard = None;
-        drop(process_guard);
-        // 通知前端：对话没了。少了这条，界面要等到下一次刷新才敢承认。
-        let _ = app.emit(
-            "chat-status",
-            &ChatStatus {
-                running: false,
-                session_id: None,
-                roster: Vec::new(),
-            },
-        );
-        Ok("Chat stopped".to_string())
-    } else {
-        Ok("No active chat session".to_string())
+    // 原来是 `child.kill() + child.wait()`，然后把槽清空。这里把两件事交给
+    // `cancel_current`：取走（= 槽位已经不是它了）并要求它停。
+    //
+    // 取走之后，那一场的读线程再报告结局时会发现槽位已经不是它，于是安静地
+    // 什么都不发 —— 停止是用户按的，不是故障，不该给他一条「对话已结束」。
+    // `STOP_CANCEL_BUDGET` 到点时它可能还在模型调用里收尾；那不影响这里说的
+    // 事实：槽位已经没有对话了。
+    match cancel_current_chat(&state, STOP_CANCEL_BUDGET) {
+        Some(_report) => {
+            // 通知前端：对话没了。少了这条，界面要等到下一次刷新才敢承认。
+            let _ = app.emit(
+                "chat-status",
+                &ChatStatus {
+                    running: false,
+                    session_id: None,
+                    roster: Vec::new(),
+                },
+            );
+            Ok("Chat stopped".to_string())
+        }
+        None => Ok("No active chat session".to_string()),
     }
 }
 
 #[tauri::command]
 fn get_settings() -> Result<AppSettings, String> {
-    Ok(settings_from(load_keys(), read_env_conf()))
+    // 「设置」页显示的是**盘上存的那些值**，不是运行时最终用的值：进程环境和
+    // 出厂默认都不进这张表，否则一个空框会显示成某个数，用户以为自己存过它。
+    // 运行时那条路走同一个 `EnvConf`，顺序在它自己手里。
+    Ok(settings_from(
+        load_keys()?,
+        dio_app::config::EnvConf::load().entries().to_vec(),
+    ))
 }
 
 /// 把「盘上的密钥」+「env.conf 的键值对」拼成前端看到的设置。
@@ -1738,7 +1665,7 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     //
     // 先读盘上的现值：表单交回来的可能是掩码（没改）或空串（不改），两者都必须
     // 落回原值，而不是把密钥写没（`resolve_submitted_key`）。
-    let existing = load_keys();
+    let existing = load_keys()?;
     let keys = KeysToml {
         chat: resolve_submitted_key(&settings.chat_api_key, existing.chat.as_deref()),
         write: resolve_submitted_key(&settings.write_api_key, existing.write.as_deref()),
@@ -1747,9 +1674,8 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     };
     save_keys(&keys)?;
 
-    // Save everything else to env.conf
-    let env_path =
-        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/diorama/env.conf");
+    // Save everything else to env.conf —— 落点向读的一侧要同一个路径。
+    let env_path = dio_app::config::EnvConf::path().map_err(|e| e.to_string())?;
     if let Some(parent) = env_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1920,7 +1846,7 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 /// 静默成功，界面上会显示「已清除」而盘上什么都没变。
 #[tauri::command]
 fn clear_api_key(role: String) -> Result<(), String> {
-    let keys = cleared_key_in(load_keys(), &role)?;
+    let keys = cleared_key_in(load_keys()?, &role)?;
     save_keys(&keys)
 }
 
@@ -2400,7 +2326,7 @@ fn emit_effect(
     }
 }
 
-/// 喂一行给协议解析器，并把结果发出去。三个起进程的地方共用这一条路径。
+/// 喂一行给协议解析器，并把结果发出去。四处起对话的地方共用这一条路径。
 fn handle_protocol_line(
     line: &str,
     protocol: &mut ChatProtocol,
@@ -2439,11 +2365,8 @@ fn flush_pending_chat(protocol: &mut ChatProtocol, app_handle: &tauri::AppHandle
 }
 
 // ---------------------------------------------------------------------------
-// 子进程的管道
+// 一场对话的接线：读它的事件流，并在它结束时报告
 // ---------------------------------------------------------------------------
-
-/// stderr 尾巴保留的行数：够看出「为什么死了」，又不至于把整篇日志塞进一条事件。
-const STDERR_TAIL_LINES: usize = 20;
 
 /// 窗口的**最小**逻辑尺寸，**从配置读**（`tauri.conf.json` 的 `minWidth`/`minHeight`）。
 ///
@@ -2586,29 +2509,37 @@ fn clamp_window_position(
     }
 }
 
-/// 一条 `diorama chat` 子进程的接线。三个起进程的地方（开局 / 加角色 /
-/// 切换角色）共用这一份。
+/// 一场对话的接线：把它的事件流泵进协议解析器，并在它结束时报告。
+/// 四处起对话的地方（开局 / 加角色 / 切换角色 / 删完重启）共用这一份。
 ///
-/// 三处都写了 `Stdio::piped()`，而 **piped 的管道必须有人读**：Linux 上管道
-/// 缓冲写满（约 64KB）之后写的一端会阻塞 —— 子进程卡在自己的 `eprintln!`
-/// 上，故事停在那里不动，界面还显示「工作中」。所以 stderr 也有一条线程在读：
-/// 尾巴留给「子进程死了」那条事件，日志留给在终端里跑 app 的人。
-#[derive(Clone)]
-struct ChatReaders {
+/// 原来这里是**两条**线程：读 stdout 的（逐行喂解析器）和读 stderr 的
+/// （攒「为什么死了」的尾巴，并转印到 app 自己的 stderr）。piped 的管道
+/// 必须有人读：Linux 上缓冲写满（约 64KB）之后写的一端会阻塞 —— 那是
+/// stderr 线程存在的理由，也是尾巴存在的原因。
+///
+/// 现在一条就够：
+/// - 对话的输出一行都不会丢。它们排在 `ChatEventStream` 的有界队列里，
+///   队列满了是引擎等读者（`EventQueue`），不是把故事卡死在 `eprintln!` 上。
+/// - 引擎的 `eprintln!` 直接写到本进程的 stderr：在终端里跑 app 的人照旧
+///   看得见，只是不再有 `[diorama]` 那个前缀，也没有按 pid 过滤的尾巴 ——
+///   「为什么停了」现在由 `ChatOutcome` 带着原因说出来（见 [`chat_exit_for`]）。
+struct ChatPump {
     app: tauri::AppHandle,
     config: Arc<Mutex<Option<ChatConfig>>>,
     llm_statuses: Arc<Mutex<Vec<LLMStatus>>>,
     world_state: Arc<Mutex<Option<WorldState>>>,
-    /// 子进程的槽位。收尾时用它判断「槽里这个还是不是我」，并在退场时清空。
-    chat_process: Arc<Mutex<Option<Child>>>,
-    stderr_tail: StderrTail,
+    /// 对话的槽位。收尾时用它判断「槽里这个还是不是我」，并在退场时清空。
+    chat_slot: Arc<ChatSlot>,
+    /// 槽位当前那场的句柄克隆（见 [`AppState::chat_input`]）：退场时要和
+    /// 槽位一起擦掉，不然下一条消息会打给一场已经结束的对话。
+    chat_input: Arc<Mutex<Option<ChatSession>>>,
     /// 导演那条心跳 lane 的最近状态（见 [`AppState::director_lane`]）。
     director_lane: Arc<Mutex<Option<(String, String)>>>,
     /// 导演 lane 的迁移史（见 [`AppState::director_history`]）。
     director_history: Arc<Mutex<std::collections::VecDeque<DirectorTransition>>>,
 }
 
-impl ChatReaders {
+impl ChatPump {
     /// 从调用点手上的 `AppHandle` + `AppState` 现取一份。
     fn of(app: &tauri::AppHandle, state: &AppState) -> Self {
         Self {
@@ -2616,117 +2547,142 @@ impl ChatReaders {
             config: state.config.clone(),
             llm_statuses: state.llm_statuses.clone(),
             world_state: state.world_state.clone(),
-            chat_process: state.chat_process.clone(),
-            stderr_tail: state.stderr_tail.clone(),
+            chat_slot: state.chat_slot.clone(),
+            chat_input: state.chat_input.clone(),
             director_lane: state.director_lane.clone(),
             director_history: state.director_history.clone(),
         }
     }
 
-    /// 接上 stdout / stderr 两条读线程。stdin 不碰 —— 它属于 `send_message`。
+    /// 接上这条流：起一条读线程。输入不碰 —— 它属于 `send_message`。
     ///
-    /// `pid` 是刚才那个子进程的：stderr 的每一行都带上它，收尾时只取自己的行
-    /// （上个会话残留的行不能当成这个进程的遗言）。
-    fn attach(self, stdout: Option<ChildStdout>, stderr: Option<ChildStderr>, pid: u32) {
-        // 上一个会话的尾巴在这里丢掉：它已经把「为什么停」报给用户了，留着
-        // 只会让这一次的缓冲里混着别人的行。正确性靠 per-pid 过滤（见
-        // `stderr_tail_for`），这里只是不让它无界长大。
-        self.stderr_tail.lock().unwrap().clear();
-
-        if let Some(stderr) = stderr {
-            let tail = self.stderr_tail.clone();
-            std::thread::spawn(move || {
-                for line in BufReader::new(stderr).lines() {
-                    // 读不动就收工：继续转只会变成死循环，而管道关闭（Ok(0)）
-                    // 与读取错误在这里都是「这条流结束了」。
-                    let Ok(text) = line else { break };
-                    let mut tail = tail.lock().unwrap();
-                    if tail.len() >= STDERR_TAIL_LINES {
-                        tail.pop_front();
-                    }
-                    tail.push_back((pid, text.clone()));
-                    drop(tail);
-                    eprintln!("[diorama] {text}");
-                }
-            });
-        }
-
-        if let Some(stdout) = stdout {
-            let app = self.app.clone();
-            let config = self.config.clone();
-            let llm_statuses = self.llm_statuses.clone();
-            let world_state = self.world_state.clone();
-            let chat_process = self.chat_process.clone();
-            let stderr_tail = self.stderr_tail.clone();
-            let director_lane = self.director_lane.clone();
-            let director_history = self.director_history.clone();
-            std::thread::spawn(move || {
-                let mut protocol = ChatProtocol::new();
-                for line in BufReader::new(stdout).lines() {
-                    if let Ok(line) = line {
-                        handle_protocol_line(
-                            &line,
-                            &mut protocol,
-                            &app,
-                            &llm_statuses,
-                            &world_state,
-                            &config,
-                            &director_lane,
-                            &director_history,
-                        );
+    /// `token` 是刚起的那一场对话的身份（原来这里是 `pid`）：这条线程最后要
+    /// 说「我读完了，它停了」，而那句话只有在槽位里仍然是这一场时才可以说 ——
+    /// 判定在 [`report_exit`]。
+    ///
+    /// 顺序上没有原来的顾虑了：原来必须先 `take()` 管道再放 child，因为管道
+    /// 一被拿走就没有第二条线程读得到；现在事件的**值**在队列里，接手早晚都
+    /// 不丢行。
+    fn attach(self, token: SessionToken, mut stream: ChatEventStream) {
+        let Self {
+            app,
+            config,
+            llm_statuses,
+            world_state,
+            chat_slot,
+            chat_input,
+            director_lane,
+            director_history,
+        } = self;
+        std::thread::spawn(move || {
+            let mut protocol = ChatProtocol::new();
+            let mut ended: Option<ChatOutcome> = None;
+            while let Some(event) = stream.next_event() {
+                match event {
+                    ChatEvent::Line(line) => handle_protocol_line(
+                        &line,
+                        &mut protocol,
+                        &app,
+                        &llm_statuses,
+                        &world_state,
+                        &config,
+                        &director_lane,
+                        &director_history,
+                    ),
+                    ChatEvent::Ended(outcome) => {
+                        ended = Some(outcome);
+                        break;
                     }
                 }
-                // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
-                flush_pending_chat(&mut protocol, &app);
-                report_exit(pid, &app, &chat_process, &stderr_tail);
+            }
+            // 流结束时冲出还没发的那条 —— 否则最后一条回复永远不会出现。
+            flush_pending_chat(&mut protocol, &app);
+            let outcome = ended.unwrap_or_else(|| ChatOutcome::Aborted {
+                // 到不了这里：队列是在塞进终局事件**之后**才关闭的。真走到了
+                // 就是驱动自己坏了，而那必须报成"坏了"，不能报成正常结束。
+                message: "the conversation ended without reporting an outcome".to_owned(),
             });
-        }
+            report_exit(token, &outcome, &app, &chat_slot, &chat_input);
+        });
     }
 }
 
-/// 槽里那个进程就是 `pid` 吗？是就取出来，不是就**原样不动**。
+/// 结局 → 前端那条 `chat-exit` 的载荷。
 ///
-/// 抽出来单独测，是因为这是「防重启误清」的关键判定：重启过的会话（加角色 /
-/// 切换角色）槽位上是新的 child，上一个进程的读线程若无条件 `take()`，会把
-/// 新进程从槽里清掉 —— 界面从此以为没有对话，而它明明在跑。
-fn take_if_current(slot: &mut Option<Child>, pid: u32) -> Option<Child> {
-    match slot.as_ref().map(Child::id) {
-        Some(current) if current == pid => slot.take(),
-        _ => None,
+/// 对话搬进本进程之后已经没有进程、没有退出码了，**但线格式留着**：前端按
+/// 它写那一句「对话已结束（…）」。数字用的还是子进程时代那几个，所以老用户
+/// 认得出来的那些含义没有变：
+///
+/// | `ChatOutcome` | 原来用户看到的 | `code` | `stderr_tail` |
+/// |---|---|---|---|
+/// | `Ended { .. }` | 进程正常退出 | `Some(0)` | 空 |
+/// | `Cancelled` | `child.kill()` 是信号，`code` 是 `None` → 界面写「被信号终止」 | `None` | 空 |
+/// | `Aborted`，来自 panic | Rust 的 panic 让进程以 101 退出 | `Some(101)` | 那一条 panic 消息 |
+/// | `Aborted`，来自引擎的 `Err` | CLI 自己 `ExitCode::from(2)` | `Some(2)` | 那条错误 |
+///
+/// # 为什么 `Aborted` 要再分一次
+///
+/// 驱动把「线程 panic」和「引擎返回 Err」都收成 `ChatOutcome::Aborted`，
+/// 而它们上面两行是两个不同的数字 —— 一个是程序坏了，一个是这一局谈不成。
+/// 区分它们的标记由驱动自己发布（`dio_app::chat_session::PANIC_MARKER`），
+/// 不是这里抄一句它的话：那句话一改，这里就会把一次真崩溃安静地报成 2。
+/// 认不出来时按引擎错误（2）报：那是更常见的一支，也不会把一次真崩溃
+/// 说成正常结束。
+fn chat_exit_for(outcome: &ChatOutcome) -> ChatExit {
+    match outcome {
+        ChatOutcome::Ended { .. } => ChatExit {
+            code: Some(0),
+            stderr_tail: Vec::new(),
+        },
+        ChatOutcome::Cancelled => ChatExit {
+            code: None,
+            stderr_tail: Vec::new(),
+        },
+        ChatOutcome::Aborted { message } => ChatExit {
+            code: Some(if message.contains(PANIC_MARKER) {
+                101
+            } else {
+                2
+            }),
+            // 原来这里最多 20 行 stderr；现在原因是驱动说的那一句，就一行。
+            stderr_tail: vec![message.clone()],
+        },
     }
 }
 
-/// 退出码；被信号杀死时 `None` —— 那是事实，不编一个 0。
-fn exit_code(status: &std::process::ExitStatus) -> Option<i32> {
-    status.code()
-}
-
-/// 子进程的 stdout 关了：把它从槽里清掉，并告诉前端它停了、为什么停。
+/// 一场对话结束了：把它从槽里清掉，并告诉前端它停了、为什么停。
 ///
 /// 三件事缺一不可，缺哪一件用户都会看到一件假象：
-/// - 不清 `chat_process`：界面继续显示「对话在跑」、输入框可用，而发送会
-///   写进一个已经死掉的 stdin（或者根本没用）—— 状态与事实脱节。
+/// - 不清槽位：界面继续显示「对话在跑」、输入框可用，而发送会写进一场已经
+///   结束的对话（或者根本没用）—— 状态与事实脱节。
 /// - 不发 `chat-status(running: false)`：输入框要等到下一次刷新才禁用。
-/// - 不发 `chat-exit`：退出码和 stderr 尾巴只存在于这一瞬间，之后再也查不到，
+/// - 不发 `chat-exit`：为什么停只存在于这一瞬间，之后再也查不到，
 ///   用户看到的就是「界面突然不动了」，没有任何线索。
 fn report_exit(
-    pid: u32,
+    token: SessionToken,
+    outcome: &ChatOutcome,
     app: &tauri::AppHandle,
-    chat_process: &Arc<Mutex<Option<Child>>>,
-    stderr_tail: &StderrTail,
+    chat_slot: &Arc<ChatSlot>,
+    chat_input: &Arc<Mutex<Option<ChatSession>>>,
 ) {
-    // 只清**它自己**。重启过的会话里槽位上是新的 child：拿 pid 比一下再动，
-    // 否则上一个进程的线程会把新进程从槽里清掉，界面从此以为没有对话 ——
-    // 而它明明在跑。已经被 `stop_chat` 取走的进程也不在这里收尸（那边自己
-    // kill + wait + 报状态）。
-    let exited = {
-        let mut slot = chat_process.lock().unwrap();
-        take_if_current(&mut slot, pid)
-    };
-    let Some(mut child) = exited else { return };
-
-    // 取出来之后独占，可以 wait：拿退出码。
-    let code = child.wait().ok().as_ref().and_then(exit_code);
+    // 只清**它自己**。重启过的会话里槽位上是新的那一场：拿 token 比一下再动
+    // （判定在 `ChatSlot::take_if_current`，原来这里是本文件的 `take_if_current
+    // (&mut Option<Child>, pid)`），否则上一场的读线程会把新那场从槽里清掉，
+    // 界面从此以为没有对话 —— 而它明明在跑。已经被 `stop_chat` /
+    // `delete_character` / `delete_session` 取走的那场也不在这里收尸：那边自己
+    // 停、自己报状态，而且发过一次 `chat-exit` 会变成两条结束说明。
+    if chat_slot.take_if_current(token).is_none() {
+        return;
+    }
+    // 槽位已经不是它了，输入的缓存也不能留着它。
+    //
+    // 只在槽位这次确实交出了一场对话之后才擦：上面那个 `return` 走过的路里，
+    // 槽位已经是**另一场**对话了，而 `chat_input` 缓存的也正是那一场。
+    let mut input = chat_input.lock().unwrap();
+    if input.as_ref().is_some_and(|held| held.token() == token) {
+        *input = None;
+    }
+    drop(input);
 
     let _ = app.emit(
         "chat-status",
@@ -2736,15 +2692,34 @@ fn report_exit(
             roster: Vec::new(),
         },
     );
-    // 只带**这个进程**写的行：上一个会话残留的行不是它的遗言。
-    let tail = stderr_tail_for(&stderr_tail.lock().unwrap(), pid);
-    let _ = app.emit(
-        "chat-exit",
-        &ChatExit {
-            code,
-            stderr_tail: tail,
-        },
-    );
+    let _ = app.emit("chat-exit", &chat_exit_for(outcome));
+}
+
+/// 关应用之前给还在跑的那场对话一个「输入关了」的信号，并等它把这一轮说完。
+///
+/// 子进程时代不用做这件事：关应用 → 进程没了 → 管道写端关掉 → 子进程读到
+/// stdin 的 EOF，于是它**按自己的规矩结束这一局**（`ChannelLines` 那条
+/// `EndOfInput` 的路，即 [`ChatOutcome::Ended`]，不是 `Cancelled`）。现在
+/// 对话就在本进程的一条线程上，进程一退出它就被人从中间掐死 —— 模型可能
+/// 正在写回复，那一轮的台词就没了。
+///
+/// 所以这里做最接近原来的那件事：`end_input()`（= 原来的 EOF，不要求停止），
+/// 然后有界地等它说完（[`EXIT_TURN_BUDGET`]）。等不到就 cancel ——
+/// 关应用绝不能卡在这里，一个不响应的模型调用不该让窗口关不掉。
+///
+/// 不用等的那一段是安全的：`end_input` 之后引擎到的下一处提示就会发现没输入
+/// 了，而那一条线程正在做的事（写它那一轮的结果）不需要主线程的任何东西。
+fn close_chat_for_exit(state: &AppState) {
+    let Some(session) = current_chat(state) else {
+        return;
+    };
+    // 输入关不上（正在结束 / 队列满）就没有"等它说完"这一说了：直接收工。
+    if session.end_input().is_err() {
+        return;
+    }
+    if !session.wait_until_finished(EXIT_TURN_BUDGET) {
+        session.cancel_within(STOP_CANCEL_BUDGET);
+    }
 }
 
 /// 把一条 `[name] text` 台词行转成 `ChatOutput`，并消费掉待用的 speaker id。
@@ -2835,9 +2810,12 @@ fn session_id_from_banner_line(line: &str) -> Option<String> {
 /// Two decisions worth stating because they change what a caller sees:
 ///
 /// - **A character with no realm has no place, so no node.** An empty column is
-///   not a level; it is the absence of one. `CharacterPosition` would have
-///   answered `"realm"`/`"zone"`/`"scene"` here, and that would put every
-///   placed-but-unlocated character under a realm named `realm`.
+///   not a level; it is the absence of one. `CharacterPosition` used to be
+///   filled in with the placeholder names `realm`/`zone`/`scene` on the way out
+///   of the store, which would have put every unlocated character under a realm
+///   named `realm`; 步骤 3 stopped that, and
+///   [`dio_core::session::position::CharacterPosition::is_placed`] now says the
+///   same thing this reader says.
 /// - **A character stops at whatever level it actually has.** The path is
 ///   truncated at the last non-empty segment, so a character known only to a
 ///   scene becomes a leaf at level 3 instead of an invented level-4 child.
@@ -3434,10 +3412,10 @@ mod session_roster_tests {
     /// 「名册坏了」，是「这台机器上还没有那些数据」。
     #[test]
     fn the_real_library_really_answers_with_a_roster() {
-        if std::env::var("HOME").unwrap_or_default().is_empty() {
-            return;
-        }
-        let (store, cards) = read_paths(None).expect("默认库路径");
+        let (store, cards) = match read_paths(None) {
+            Ok(paths) => paths,
+            Err(_) => return,
+        };
         if !store.exists() {
             return; // 新机器上还没有库，这时「没有名册」才是正确答案
         }
@@ -3627,7 +3605,7 @@ fn read_paths(config: Option<&ChatConfig>) -> Result<(PathBuf, PathBuf), String>
         Some(cfg) => Ok((PathBuf::from(&cfg.store), PathBuf::from(&cfg.cards_dir))),
         None => Ok((
             dio_app::store::resolve(None).map_err(|e| e.to_string())?,
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".diorama/cards"),
+            default_cards_dir()?,
         )),
     }
 }
@@ -3664,27 +3642,27 @@ pub struct RosterEntry {
     pub name: String,
 }
 
-/// `running` 以 `chat_process` 为准，不是以 `config` 为准。
+/// `running` 以 `chat_slot` 为准，不是以 `config` 为准。
 ///
-/// `stop_chat` 杀掉子进程并清 `chat_process`，但**不清 `config`** ——
-/// config 是「上次开局用的参数」，进程才是「现在有没有对话在跑」。
+/// `stop_chat` 停掉当前对话并清槽位，但**不清 `config`** ——
+/// config 是「上次开局用的参数」，槽位才是「现在有没有对话在跑」。
 /// 若按 config 判定，停止对话后这里仍会报 `running: true` + 旧 session_id，
 /// 输入框不禁用，用户又要靠发送失败才发现，正是这个命令要消灭的事。
 ///
-/// 没有进程时 `session_id` 为 `None`：一个已经停掉的会话不是「当前会话」。
+/// 没有对话在跑时 `session_id` 为 `None`：一个已经停掉的会话不是「当前会话」。
 #[tauri::command]
 fn get_chat_status(state: tauri::State<'_, AppState>) -> ChatStatus {
-    let (has_process, config) = {
-        let has_process = state.chat_process.lock().unwrap().is_some();
+    let (has_chat, config) = {
+        let has_chat = state.chat_slot.current_token().is_some();
         let config = state.config.lock().unwrap().clone();
-        (has_process, config)
+        (has_chat, config)
     };
     let session = config.as_ref().map(|c| c.session.clone());
     let roster = config
         .as_ref()
         .map(|c| session_roster(&c.cards_dir, &c.characters))
         .unwrap_or_default();
-    let mut status = chat_status(has_process, session);
+    let mut status = chat_status(has_chat, session);
     status.roster = roster;
     status
 }
@@ -3715,12 +3693,12 @@ fn session_roster_from(config: Option<&ChatConfig>) -> Vec<RosterEntry> {
         .unwrap_or_default()
 }
 
-/// 判定逻辑本身：只有进程在跑才算 running。
+/// 判定逻辑本身：只有槽位里有对话才算 running。
 ///
 /// 抽出来是为了可测 —— `get_chat_status` 要 `tauri::State`，测试里造不出来，
-/// 而这里能直接喂「有进程/没进程」和「config 里记着哪个会话」。
-fn chat_status(has_process: bool, config_session: Option<String>) -> ChatStatus {
-    if !has_process {
+/// 而这里能直接喂「有对话/没对话」和「config 里记着哪个会话」。
+fn chat_status(has_chat: bool, config_session: Option<String>) -> ChatStatus {
+    if !has_chat {
         return ChatStatus {
             running: false,
             session_id: None,
@@ -4060,7 +4038,16 @@ fn get_lane_detail(
                                 .ok()
                                 .flatten();
                             let (health, position) = read
-                                .map(|(h, p)| (format!("{h}"), format!("{p}")))
+                                .map(|(h, p)| {
+                                    //  说不出他在哪就写「未知」，不把空三级排成
+                                    //  `//`：这一栏是跑动中给人看的。
+                                    let position = if p.is_placed() {
+                                        format!("{p}")
+                                    } else {
+                                        "未知".into()
+                                    };
+                                    (format!("{h}"), position)
+                                })
                                 .unwrap_or_else(|| ("未知".into(), "未知".into()));
                             now.push(LaneNow {
                                 name,
@@ -4796,12 +4783,15 @@ fn export_character_char(
     character_id: String,
     out_path: String,
 ) -> Result<CharExchangeResult, String> {
-    let repo = store_for(&state)?;
-    let cards_dir = cards_dir_for(&state)?;
+    // ⭐ 卡级操作不依赖活跃会话：角色卡是项目资产（card.json + 版本链），不在
+    // 任何一条会话里。有活跃会话用那个库，没有就回退到项目的默认库+卡目录
+    // （与 `get_startup_info` 报的路径同一套），写回目标只是用户点的那文件夹。
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
     let name = character_name(std::path::Path::new(&cards_dir), &character_id)
         .unwrap_or_else(|| character_id.clone());
-    let summary = dio_app::char_exchange::export_char(&cards_dir, &repo, &character, &out_path)
+    let summary = dio_app::char_exchange::export_char(&cards_dir_str, &repo, &character, &out_path)
         .map_err(|e| format!("导出失败: {}", e))?;
     Ok(CharExchangeResult {
         character_id: character_id.clone(),
@@ -4839,9 +4829,12 @@ fn import_character_char(
     state: tauri::State<'_, AppState>,
     path: String,
 ) -> Result<CharExchangeResult, String> {
-    let repo = store_for(&state)?;
-    let cards_dir = cards_dir_for(&state)?;
-    let summary = dio_app::char_exchange::import_char(&cards_dir, &repo, &path)
+    // ⭐ 卡级操作不依赖活跃会话：卡是项目资产，不在任何一条会话里。有活跃会
+    // 话用那个库，没有就回退到项目的默认库+卡目录（与 `get_startup_info` 报的路
+    // 径同一套）。读目标文件不需要会话，落盘其实是向同一个项目库写。
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
+    let summary = dio_app::char_exchange::import_char(&cards_dir_str, &repo, &path)
         .map_err(|e| format!("导入被拒绝: {}", e))?;
     // 回执按 note 区分：干净导入 / 同名并存 / 违规 id 忽略 / 两者兼有。
     // ⭐ Bilingual-ready：中文主句 + 英文从句。
@@ -4935,9 +4928,8 @@ pub struct StartupInfo {
 fn get_startup_info() -> Result<StartupInfo, String> {
     use dio_app::cards::CardLibrary;
 
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cards_dir = PathBuf::from(&home).join(".diorama/cards");
-    let store = PathBuf::from(&home).join(".diorama/memory.db");
+    let cards_dir = default_cards_dir()?;
+    let store = dio_app::store::resolve(None).map_err(|e| e.to_string())?;
 
     let library = CardLibrary::load_dir(&cards_dir)
         .map_err(|e| format!("Failed to load cards from {}: {}", cards_dir.display(), e))?;
@@ -5140,11 +5132,12 @@ fn import_character_chars(
     state: tauri::State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<Vec<CharImportRow>, String> {
-    let repo = store_for(&state)?;
-    let cards_dir = cards_dir_for(&state)?;
+    // 批量导入：卡级操作，不依赖活跃会话。
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
     let mut rows: Vec<CharImportRow> = Vec::with_capacity(paths.len());
     for p in &paths {
-        match dio_app::char_exchange::import_char(&cards_dir, &repo, p) {
+        match dio_app::char_exchange::import_char(&cards_dir_str, &repo, p) {
             Ok(summary) => rows.push(CharImportRow {
                 path: p.clone(),
                 ok: true,
@@ -5193,8 +5186,9 @@ fn export_character_chars(
     character_ids: Vec<String>,
     out_dir: String,
 ) -> Result<Vec<CharExportRow>, String> {
-    let repo = store_for(&state)?;
-    let cards_dir = cards_dir_for(&state)?;
+    // 批量导出：卡级操作，不依赖活跃会话。
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
     let out = std::path::Path::new(&out_dir);
     std::fs::create_dir_all(out).map_err(|e| format!("无法创建导出目录 {out_dir}: {e}"))?;
 
@@ -5210,7 +5204,7 @@ fn export_character_chars(
         }
         let out_path = out.join(&file_name);
         let out_path_str = out_path.display().to_string();
-        match dio_app::char_exchange::export_char(&cards_dir, &repo, &character, &out_path_str) {
+        match dio_app::char_exchange::export_char(&cards_dir_str, &repo, &character, &out_path_str) {
             Ok(summary) => rows.push(CharExportRow {
                 character_id: id.clone(),
                 name: name.clone(),
@@ -5522,25 +5516,14 @@ fn summon_character(
     target_zone: String,
     target_scene: String,
 ) -> Result<String, String> {
-    let mut process_guard = state.chat_process.lock().unwrap();
-
-    if let Some(ref mut child) = *process_guard {
-        if let Some(ref mut stdin) = child.stdin {
-            let cmd = format!(
-                "/move {} {}:{}:{}",
-                character_id, target_realm, target_zone, target_scene
-            );
-            writeln!(stdin, "{}", cmd).map_err(|e| format!("Failed to write: {}", e))?;
-            stdin
-                .flush()
-                .map_err(|e| format!("Failed to flush: {}", e))?;
-            Ok(format!(" summon command sent: {}", cmd))
-        } else {
-            Err("No stdin available".to_string())
-        }
-    } else {
-        Err("No active chat session".to_string())
-    }
+    let cmd = format!(
+        "/move {} {}:{}:{}",
+        character_id, target_realm, target_zone, target_scene
+    );
+    // 原来这里往子进程的 stdin 写这行 `/move …`。走的是和 `send_message`
+    // 同一条路（槽位确认"还是现在这一场"才写）。
+    send_line_to_current(&state, &cmd)?;
+    Ok(format!(" summon command sent: {}", cmd))
 }
 
 /// ⭐ One character's card, as the runtime sees it.
@@ -6070,12 +6053,10 @@ fn dominant_hue(img: &image::DynamicImage) -> Option<u32> {
 /// cannot be decoded, or the image is essentially monochrome.
 #[tauri::command]
 async fn get_portrait_hue(character_id: String) -> Result<PortraitHue, String> {
-    // Find the cards directory from the active session config.
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cards_dir = PathBuf::from(&home)
-        .join(".diorama/cards")
-        .to_string_lossy()
-        .to_string();
+    // No session config reaches this command, so the card library is the data
+    // root's default. Resolving it can fail, and that is worth the caller's
+    // error string rather than a relative path built from an absent HOME.
+    let cards_dir = default_cards_dir_str()?;
 
     // Read the character card to get the image reference.
     let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
@@ -6230,53 +6211,23 @@ fn add_character_to_session(
         //
         // 所以这里补一行默认状态：位置留空、健康 `Normal`。位置**故意留空** ——
         // "他在这个世界说过话"是事实，"他在哪"不是这个命令能知道的事，编造一个
-        // 位置比留空更糟（新子进程开局时运行时会按角色卡重新定位）。
+        // 位置比留空更糟（新的一局开局时运行时会按角色卡重新定位）。
         //
         // 写在重启之前：先有册，再有那个可能发言的人。
         ensure_character_is_on_the_roster(&config.store, &config.session, &character_id);
 
         // Restart chat with updated character list
-        if let Some(ref mut child) = *state.chat_process.lock().unwrap() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-
-        let mut cmd = diorama_command();
-        cmd.arg("chat")
-            .arg("--cards")
-            .arg(&config.cards_dir)
-            .arg("--user")
-            .arg(&config.user)
-            .arg("--store")
-            .arg(&config.store)
-            .arg("--session")
-            .arg(&config.session)
-            .arg("--characters")
-            .arg(config.characters.join(","))
-            .arg("--dump-chat")
-            .arg("/tmp/diorama_ui_dump.txt");
-
-        if let Some(w) = config.window {
-            cmd.arg("--window").arg(w.to_string());
-        }
-
-        for (key, value) in build_env() {
-            cmd.env(key, value);
-        }
-
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| spawn_error("restart", &cmd, e))?;
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let pid = child.id();
-        *state.chat_process.lock().unwrap() = Some(child);
-        ChatReaders::of(&app, &state).attach(stdout, stderr, pid);
+        //
+        // 原来这里先 `child.kill() + child.wait()`，再起新进程，再把新进程放进
+        // 槽位。槽位把这三步并作两件：`chat_request` + `ChatSession::start`
+        // 起新的一局，`install_chat` 放它进槽位**并停掉槽里原来那一局**
+        // （为什么不等它退出，见 `REPLACE_CANCEL_BUDGET`）。
+        let request = chat_request(config, SessionChoice::Existing(config.session.clone()))?;
+        let (chat, stream) = ChatSession::start(request)
+            .map_err(|e| format!("Failed to restart the conversation: {e}"))?;
+        let token = chat.token();
+        install_chat(&state, chat);
+        ChatPump::of(&app, &state).attach(token, stream);
 
         Ok(format!(
             "Character {} added, session restarted",
@@ -6441,15 +6392,12 @@ fn delete_character(
             .any(|entry| bare_character_id(entry) == character_id)
     });
     let was_running = if in_running_cast {
-        let mut process = state.chat_process.lock().unwrap();
-        match process.take() {
-            Some(mut child) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                true
-            }
-            None => false,
-        }
+        // 原来：从槽里 `take()` 出 child，`kill() + wait()`。现在
+        // `cancel_current_chat` 一次做完这两件（取走 + 要求它停）。
+        // 预算用替换那一档（0 = 只发停止请求，不等它退出）：这一步握着
+        // `config` 锁，而旧对话的读线程正等同一把锁回填横幅，等它就是把界面
+        // 冻在那里等一个不一定等得到的结果（见 `REPLACE_CANCEL_BUDGET`）。
+        cancel_current_chat(&state, REPLACE_CANCEL_BUDGET).is_some()
     } else {
         false
     };
@@ -6550,11 +6498,12 @@ fn delete_session(
             .is_some_and(|c| c.session == session_id)
     };
     if was_running {
-        let mut process = state.chat_process.lock().unwrap();
-        if let Some(mut child) = process.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        // 原来是 `take()` + `kill() + wait()`：wait 保证进程真的没了才继续删库。
+        // 这里能给的最接近的东西是"取走 + 要求停 + 等一个有界的时间"：这一步
+        // 没有握着 `config` 锁，所以等得起（`STOP_CANCEL_BUDGET`）。
+        // 等不到就只能承认：正卡在一次模型调用里的那一轮，可能在这次事务之后
+        // 才写它那一行 —— 进程时代由 `kill` 消灭的那个窗口，线程时代消灭不了。
+        cancel_current_chat(&state, STOP_CANCEL_BUDGET);
     }
 
     // 3. 事务删库。
@@ -6610,48 +6559,22 @@ fn bare_character_id(entry: &str) -> &str {
     entry.split('@').next().unwrap_or(entry)
 }
 
-/// 按 `config` 重新拉起同一局的对话进程。
+/// 按 `config` 重新拉起同一局的对话。
 ///
 /// 与 `set_character_active` / `add_character_to_session` 里的那段一致（同样的
-/// 参数、同样把 child 放回 state 再接读线程）。那两处还各自抄着一份，没在这个
+/// 参数、同样把新对话放回槽位再接读线程）。那两处还各自抄着一份，没在这个
 /// PR 里一起收：一个 PR 只做一件事。
 fn restart_chat(
     app: &tauri::AppHandle,
     state: &AppState,
     config: &ChatConfig,
 ) -> Result<(), String> {
-    let mut cmd = diorama_command();
-    cmd.arg("chat")
-        .arg("--cards")
-        .arg(&config.cards_dir)
-        .arg("--user")
-        .arg(&config.user)
-        .arg("--store")
-        .arg(&config.store)
-        .arg("--session")
-        .arg(&config.session)
-        .arg("--characters")
-        .arg(config.characters.join(","))
-        .arg("--dump-chat")
-        .arg("/tmp/diorama_ui_dump.txt");
-    if let Some(w) = config.window {
-        cmd.arg("--window").arg(w.to_string());
-    }
-    for (key, value) in build_env() {
-        cmd.env(key, value);
-    }
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| spawn_error("restart", &cmd, e))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let pid = child.id();
-    *state.chat_process.lock().unwrap() = Some(child);
-    ChatReaders::of(app, state).attach(stdout, stderr, pid);
+    let request = chat_request(config, SessionChoice::Existing(config.session.clone()))?;
+    let (chat, stream) = ChatSession::start(request)
+        .map_err(|e| format!("Failed to restart the conversation: {e}"))?;
+    let token = chat.token();
+    install_chat(state, chat);
+    ChatPump::of(app, state).attach(token, stream);
     Ok(())
 }
 
@@ -6697,47 +6620,16 @@ fn set_character_active(
         }
 
         // Restart chat if running
-        if let Some(ref mut child) = *state.chat_process.lock().unwrap() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-
-        let mut cmd = diorama_command();
-        cmd.arg("chat")
-            .arg("--cards")
-            .arg(&config.cards_dir)
-            .arg("--user")
-            .arg(&config.user)
-            .arg("--store")
-            .arg(&config.store)
-            .arg("--session")
-            .arg(&config.session)
-            .arg("--characters")
-            .arg(config.characters.join(","))
-            .arg("--dump-chat")
-            .arg("/tmp/diorama_ui_dump.txt");
-
-        if let Some(w) = config.window {
-            cmd.arg("--window").arg(w.to_string());
-        }
-
-        for (key, value) in build_env() {
-            cmd.env(key, value);
-        }
-
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| spawn_error("restart", &cmd, e))?;
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let pid = child.id();
-        *state.chat_process.lock().unwrap() = Some(child);
-        ChatReaders::of(&app, &state).attach(stdout, stderr, pid);
+        //
+        // 原来是"槽里有 child 就 kill + wait，然后无条件起一个新进程"。
+        // 这里同样无条件起新的一局，而"槽里原来那一局"由 `install_chat`
+        // 放进去的那一刻一起停掉（为什么不等它退出见 `REPLACE_CANCEL_BUDGET`）。
+        let request = chat_request(config, SessionChoice::Existing(config.session.clone()))?;
+        let (chat, stream) = ChatSession::start(request)
+            .map_err(|e| format!("Failed to restart the conversation: {e}"))?;
+        let token = chat.token();
+        install_chat(&state, chat);
+        ChatPump::of(&app, &state).attach(token, stream);
 
         Ok(format!(
             "Character {} {} in session",
@@ -7197,13 +7089,10 @@ fn get_character_runtime_state(
         .map_err(|e| format!("read interior: {e}"))?;
 
     // 关系对象的名字从卡片目录找；目录读不到就只剩 id。
-    let cards_dir = cards_dir_for(&state).unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        PathBuf::from(&home)
-            .join(".diorama/cards")
-            .to_string_lossy()
-            .to_string()
-    });
+    let cards_dir = match cards_dir_for(&state) {
+        Ok(dir) => dir,
+        Err(_) => default_cards_dir_str()?,
+    };
     let names: std::collections::HashMap<String, String> =
         match dio_app::cards::CardLibrary::load_dir(PathBuf::from(&cards_dir)) {
             Ok(lib) => lib
@@ -7437,6 +7326,179 @@ async fn update_character_health(
     Ok(())
 }
 
+// --- Automatic character-card generation (stage 1: text only, no images) ---
+
+/// Manually request a new character card; stages a proposal for approval.
+/// Uses the configured card role; works with or without an active session.
+#[tauri::command]
+fn request_card_generation(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    intent: String,
+    importance: String,
+    name_hint: Option<String>,
+    species_hint: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let importance = serde_json::from_value::<dio_core::card_gen::Importance>(
+        serde_json::Value::String(importance),
+    )
+    .map_err(|e| format!("invalid importance: {e}"))?;
+    let session_id = state
+        .config
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|c| c.session.clone())
+        .filter(|s| !s.is_empty())
+        .map(dio_core::session::SessionId::new);
+    let (repo, _default_cards) = read_store_for(&state)?;
+    let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(repo, &cards_dir);
+    let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
+    let request = dio_app::card_gen_handler::CardGenRequest {
+        intent,
+        importance,
+        caller: dio_app::card_gen::ProposalCaller::User,
+        session_id,
+        source_turn_ids: Vec::new(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        name_hint,
+        species_hint,
+    };
+    let proposal = dio_app::card_gen_handler::generate_card_with_settings(
+        &chat_settings(),
+        &tool,
+        &pending,
+        request,
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+}
+
+/// List staged card proposals, oldest first. No session required.
+#[tauri::command]
+fn list_card_proposals(cards_dir: String) -> Result<Vec<serde_json::Value>, String> {
+    dio_app::card_pending::PendingStore::new(&cards_dir)
+        .list()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|p| serde_json::to_value(p).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// Approve one staged proposal into the card library; returns the new id.
+/// Shared by `approve_card_proposal` and `approve_and_join`.
+fn approve_staged_proposal(
+    state: &AppState,
+    cards_dir: &str,
+    proposal_id: &str,
+    portrait: Option<String>,
+    avatar: Option<String>,
+    portrait_crop: Option<serde_json::Value>,
+    avatar_crop: Option<serde_json::Value>,
+) -> Result<String, String> {
+    let (repo, _) = read_store_for(state)?;
+    let pending = dio_app::card_pending::PendingStore::new(cards_dir);
+    let now = chrono::Utc::now().timestamp_millis();
+    let portrait = portrait
+        .map(|url| {
+            decode_data_url(&url)
+                .map(|(ext, bytes)| dio_app::card_pending::ApprovalImage { bytes, ext })
+                .ok_or_else(|| "立绘图无法解码（仅支持 PNG/JPEG/WebP 的 data URL）".to_string())
+        })
+        .transpose()?;
+    let avatar = avatar
+        .map(|url| {
+            decode_data_url(&url)
+                .map(|(ext, bytes)| dio_app::card_pending::ApprovalImage { bytes, ext })
+                .ok_or_else(|| "头像图无法解码（仅支持 PNG/JPEG/WebP 的 data URL）".to_string())
+        })
+        .transpose()?;
+    let assets = dio_app::card_pending::ApprovalAssets {
+        portrait,
+        avatar,
+        portrait_crop,
+        avatar_crop,
+    };
+    let id = dio_app::card_pending::approve_proposal(&pending, proposal_id, &repo, now, assets)
+        .map_err(|e| e.to_string())?;
+    Ok(id.as_str().to_string())
+}
+
+/// Approve a staged proposal; returns the new character id.
+#[tauri::command]
+fn approve_card_proposal(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    proposal_id: String,
+    portrait: Option<String>,
+    avatar: Option<String>,
+    portrait_crop: Option<serde_json::Value>,
+    avatar_crop: Option<serde_json::Value>,
+) -> Result<String, String> {
+    approve_staged_proposal(
+        &state,
+        &cards_dir,
+        &proposal_id,
+        portrait,
+        avatar,
+        portrait_crop,
+        avatar_crop,
+    )
+}
+
+/// Reject a staged proposal by deleting it.
+#[tauri::command]
+fn reject_card_proposal(cards_dir: String, proposal_id: String) -> Result<(), String> {
+    dio_app::card_pending::PendingStore::new(&cards_dir)
+        .remove(&proposal_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Approve a proposal, then add the new character to the running session.
+/// Reuses `add_character_to_session`, which restarts the chat by design.
+#[tauri::command]
+fn approve_and_join(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    proposal_id: String,
+    portrait: Option<String>,
+    avatar: Option<String>,
+    portrait_crop: Option<serde_json::Value>,
+    avatar_crop: Option<serde_json::Value>,
+) -> Result<String, String> {
+    let id = approve_staged_proposal(
+        &state,
+        &cards_dir,
+        &proposal_id,
+        portrait,
+        avatar,
+        portrait_crop,
+        avatar_crop,
+    )?;
+    add_character_to_session(app, state, cards_dir, id)
+}
+
+/// A staged proposal's raw image as a data URL; empty string when there is none.
+#[tauri::command]
+fn get_card_proposal_raw(cards_dir: String, proposal_id: String) -> Result<String, String> {
+    let path = PathBuf::from(&cards_dir)
+        .join(".pending")
+        .join(&proposal_id)
+        .join("raw.png");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(format!("Failed to read proposal raw image: {}", e)),
+    };
+    let mime = match dio_app::card_pending::sniff_ext(&bytes) {
+        "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => "image/png",
+    };
+    Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
@@ -7465,11 +7527,14 @@ pub fn run() {
     ];
 
     let state = AppState {
-        chat_process: Arc::new(Mutex::new(None)),
+        // 槽位是对话的唯一权威（见 `AppState::chat_slot`）；`chat_input` 只是
+        // 它那一场的一个句柄克隆，两处都由 `install_chat` / `cancel_current_chat`
+        // 写。原来是 `Arc<Mutex<Option<Child>>>` 加一份 stderr 尾巴。
+        chat_slot: Arc::new(ChatSlot::new()),
+        chat_input: Arc::new(Mutex::new(None)),
         config: Arc::new(Mutex::new(None)),
         llm_statuses: Arc::new(Mutex::new(initial_statuses)),
         world_state: Arc::new(Mutex::new(None)),
-        stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
         director_lane: Arc::new(Mutex::new(None)),
         director_history: Arc::new(Mutex::new(std::collections::VecDeque::new())),
     };
@@ -7643,9 +7708,32 @@ pub fn run() {
             get_action_inbox,
             resolve_action,
             snap_layout::show_snap_layout,
+            request_card_generation,
+            list_card_proposals,
+            approve_card_proposal,
+            reject_card_proposal,
+            approve_and_join,
+            get_card_proposal_raw,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        // 关应用前给还在跑的那场对话一个把这一轮说完的机会（见
+        // [`close_chat_for_exit`]）。
+        //
+        // 原来这里不用做这件事：`child.kill()` 之外，进程一没、管道写端关掉，
+        // 子进程读到 stdin 的 EOF 就按自己的规矩收工。现在对话是本进程的一条
+        // 线程，`run()` 一返回主线程就没了，那条线程被人从中间掐死 —— 模型正
+        // 在写的回复、那一轮的台词，全丢。
+        //
+        // `ExitRequested` 而不是 `Exit`：前者还能做事，后者是收尾。有界等待
+        // （[`EXIT_TURN_BUDGET`]），等不到就 cancel —— 一个不响应的模型调用不
+        // 该让窗口关不掉。
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                let state = app_handle.state::<AppState>();
+                close_chat_for_exit(&state);
+            }
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -8062,100 +8150,130 @@ mod chat_protocol_tests {
     }
 }
 
-/// 子进程收尾的判定：pid 比对、退出码、stderr 尾巴按进程过滤。
+/// 一场对话收尾的判定：槽位只交出自己那一场，结局换成前端认得的数字。
 ///
 /// `report_exit` 自己要 `AppHandle`（测不到），所以判定被抽成纯函数放在这里。
 /// Hark 在 #8 指出：pid 比对正是防「重启误清」的关键，不该只靠真机自测。
+/// 对话搬进本进程之后比的不再是 pid，是 `SessionToken`；下面每一条验的还是
+/// 原来那一条规矩，只是把「哪个进程」换成「哪一场对话」。
 #[cfg(test)]
 mod process_slot_tests {
     use super::*;
 
-    /// 起一个真子进程当「槽里的那个进程」—— pid 逻辑必须用真的 pid 验。
-    fn spawned() -> Child {
-        Command::new("true").spawn().expect("spawn true")
+    /// 起一场真对话当「槽里的那一场」—— token 逻辑必须用真 token 验。
+    ///
+    /// 引擎换成立刻收尾的一条，请求不碰磁盘也不碰网络：`start_with` 只要求它
+    /// 过 `ChatArgs::parse`（那正是界面四处开局共用的一条校验），而一个自己跑完
+    /// 的对话留着同一个 token，只是它已经不是「在跑的那一场」了。
+    fn session() -> ChatSession {
+        let (session, _stream) = ChatSession::start_with(
+            ChatSessionRequest {
+                cards_dir: "cast".to_owned(),
+                user: "user_00000001".to_owned(),
+                character: None,
+                characters: vec!["char_00000001@冥界:渡口:石阶".to_owned()],
+                store: None,
+                session: SessionChoice::New,
+                window: None,
+                dump: None,
+                dump_chat: None,
+                settings: dio_app::Settings::default(),
+            },
+            |_, _, _, _, _| -> Result<usize, dio_app::AppError> { Ok(0) },
+        )
+        .expect("a well-formed request starts");
+        session
     }
 
     #[test]
-    fn a_slot_holding_this_pid_is_taken_and_cleared() {
-        let child = spawned();
-        let pid = child.id();
-        let mut slot = Some(child);
+    fn a_slot_holding_this_conversation_is_taken_and_cleared() {
+        let slot = ChatSlot::new();
+        let first = session();
+        let token = first.token();
+        assert!(slot.install(first).is_none(), "空槽装入时没有上一场要交出来");
 
-        let taken = take_if_current(&mut slot, pid);
+        let taken = slot.take_if_current(token);
 
-        assert!(taken.is_some(), "pid 相符就必须取出来");
-        assert!(slot.is_none(), "取出后槽要清空，界面才知道没有对话了");
-        let _ = taken.unwrap().wait();
+        assert!(taken.is_some(), "token 相符就必须取出来");
+        assert!(slot.current_token().is_none(), "取出后槽要清空，界面才知道没有对话了");
     }
 
-    /// 重启过的会话（加角色 / 切换角色）槽位上是**新的** child。上一个进程的
-    /// 读线程结束时若无条件 take，会把新进程清掉，界面从此以为没有对话 ——
-    /// 而它明明在跑。
+    /// 重启过的对话（加角色 / 切换角色）槽位上是**新的**那一场。上一场的读线程
+    /// 收尾时若无条件 take，会把新那场清掉，界面从此以为没有对话 —— 而它明明在跑。
     #[test]
-    fn a_slot_holding_another_pid_is_left_untouched() {
-        let child = spawned();
-        let other_pid = child.id() + 1;
-        let mut slot = Some(child);
+    fn a_slot_holding_another_conversation_is_left_untouched() {
+        let slot = ChatSlot::new();
+        let stale = session();
+        let stale_token = stale.token();
+        let current = session();
+        let current_token = current.token();
+        assert_ne!(stale_token, current_token, "两场对话必须是两个 token");
+        assert!(
+            current_token.generation() > stale_token.generation(),
+            "后起的那一场 generation 一定更大"
+        );
+        assert!(slot.install(current).is_none(), "这里没有上一场装在槽里");
 
         assert!(
-            take_if_current(&mut slot, other_pid).is_none(),
-            "pid 不符时不能取"
+            slot.take_if_current(stale_token).is_none(),
+            "旧对话的 token 不能取走新对话"
         );
-        assert!(slot.is_some(), "pid 不符时槽必须原样不动");
-        if let Some(mut child) = slot.take() {
-            let _ = child.wait();
-        }
+        assert_eq!(slot.current_token(), Some(current_token), "token 不符时槽必须原样不动");
+        assert!(slot.is_current(current_token));
+        assert!(!slot.is_current(stale_token));
+        // 收尾：新那场自己取得走。
+        assert!(slot.take_if_current(current_token).is_some());
     }
 
     #[test]
     fn an_empty_slot_yields_nothing() {
-        let mut slot: Option<Child> = None;
-        assert!(take_if_current(&mut slot, 4242).is_none());
+        let slot = ChatSlot::new();
+        let session = session();
+        assert!(slot.take_if_current(session.token()).is_none());
+        assert!(slot.current_token().is_none());
     }
 
     #[test]
-    fn a_normal_exit_reports_its_code() {
-        let mut child = Command::new("sh")
-            .arg("-c")
-            .arg("exit 3")
-            .spawn()
-            .expect("spawn sh");
-        let status = child.wait().expect("wait");
-        assert_eq!(exit_code(&status), Some(3), "非零退出码要如实报出来");
+    fn a_clean_end_reports_zero() {
+        let exit = chat_exit_for(&ChatOutcome::Ended { recorded: 3 });
+        assert_eq!(exit.code, Some(0), "引擎自己把这一局说完 = 原来的正常退出");
+        assert!(exit.stderr_tail.is_empty(), "说完就走，没有遗言");
     }
 
+    /// 原来那条 `a_killed_process_reports_no_code` 验的是「被信号杀死的进程没有
+    /// 退出码，不许给它编一个 0」。进程没了，同一条规矩由类型接着守：
+    /// 用户按下停止 = `Cancelled` = `None`，前端那一句还是「被信号终止」。
     #[test]
-    fn a_killed_process_reports_no_code() {
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn sleep");
-        child.kill().expect("kill");
-        let status = child.wait().expect("wait");
+    fn a_cancelled_conversation_still_reports_no_code() {
+        let exit = chat_exit_for(&ChatOutcome::Cancelled);
         assert_eq!(
-            exit_code(&status),
-            None,
-            "被信号杀死时 code 是 None —— 不编一个 0"
+            exit.code, None,
+            "被要求停下不是退出码 0 —— 那是把「人按了停止」画成「好好说完了」"
         );
+        assert!(exit.stderr_tail.is_empty(), "停下来不是错，没有原因要说");
     }
 
+    /// 原来这两个数字来自进程本身（Rust 的 panic 让 CLI 以 101 退出、引擎报错是
+    /// `ExitCode::from(2)`），遗言来自它的 stderr 并按 pid 过滤。现在数字由
+    /// [`chat_exit_for`] 复刻、遗言由驱动说的那一句顶替，而「只带这一场自己的话」
+    /// 那条规矩换到了身份上：读线程只可能把 `report_exit` 交给自己那一场
+    /// （见 `a_slot_holding_another_conversation_is_left_untouched`）——
+    /// 已经没有「上一场残留的 stderr 行」这种东西可滤了，所以这里验的是
+    /// 分岔本身：一次真崩溃不能报成 2，一句引擎的拒绝也不能报成 101。
     #[test]
-    fn the_tail_carries_only_the_lines_this_process_wrote() {
-        let mut tail: VecDeque<(u32, String)> = VecDeque::new();
-        tail.push_back((100, "上一个会话的警告".to_string()));
-        tail.push_back((200, "这一轮的第一行".to_string()));
-        tail.push_back((100, "上一个会话的另一行".to_string()));
-        tail.push_back((200, "这一轮的第二行".to_string()));
+    fn a_panic_is_101_and_a_refused_turn_is_2_and_both_carry_their_last_words() {
+        let panic = chat_exit_for(&ChatOutcome::Aborted {
+            message: format!("session#7: {PANIC_MARKER}: 模型把手一挥"),
+        });
+        assert_eq!(panic.code, Some(101), "panic 还是那个 101，别把它降成一局谈不成");
+        assert_eq!(panic.stderr_tail.len(), 1, "原来最多 20 行 stderr，现在是一句原因");
+        assert!(panic.stderr_tail[0].contains(PANIC_MARKER));
 
-        assert_eq!(
-            stderr_tail_for(&tail, 200),
-            vec!["这一轮的第一行".to_string(), "这一轮的第二行".to_string()],
-            "只取自己写的行，顺序按写入顺序"
-        );
-        assert!(
-            stderr_tail_for(&tail, 999).is_empty(),
-            "没写过任何一行的进程没有尾巴"
-        );
+        let refused = chat_exit_for(&ChatOutcome::Aborted {
+            message: "no card for char_00000099 in cast".to_owned(),
+        });
+        assert_eq!(refused.code, Some(2), "认不出 panic 标记就按引擎错误报");
+        assert_eq!(refused.stderr_tail, vec!["no card for char_00000099 in cast".to_string()]);
     }
 }
 
@@ -8828,16 +8946,23 @@ mod roster_tests {
             "新入册的健康是 Normal"
         );
 
-        // 位置的"空"要看**写进去的列**：`all_character_states` 会按它的契约把空列
-        // 替换成 `"realm"`/`"zone"`/`"scene"` 这三个占位名（那是给"需要一个可用位置"
-        // 的读者用的），所以这里走 `character_placements` —— 它保留空，专门回答
-        // "这个人到底有没有位置"。
+        // 位置的"空"要看**写进去的列**。两条读路径现在说的是同一句话：
+        // `all_character_states` 原样返回空列（`CharacterPosition` 三级皆空 =
+        // `is_placed() == false`），`character_placements` 保留空串专门回答
+        // "这个人到底有没有位置"。这里用后者，因为它给的是列本身而不是类型。
         let placements = repo.character_placements(&session).expect("读落位");
         assert_eq!(placements.len(), 1);
         let p = &placements[0];
         assert!(
             p.realm.is_empty() && p.zone.is_empty() && p.scene.is_empty(),
             "位置必须留空 —— 他在这个世界存在是事实，他在哪不是这个命令知道的事，实际 {p:?}"
+        );
+        //  同一件事在类型那一头也不能被读成一个地名：占位名 `realm/zone/scene`
+        //  一旦回到读路径，每个没被放置过的角色都会站在同一个场景里。
+        let (_, _, position) = &rows[0];
+        assert!(
+            !position.is_placed(),
+            "没有位置的行不能读出一个位置，实际 {position}"
         );
     }
 
@@ -8849,7 +8974,7 @@ mod roster_tests {
 
         ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001");
 
-        // 运行时后来把他挪到了某处（模拟新子进程开局时的定位）。
+        // 运行时后来把他挪到了某处（模拟新的一局开局时的定位）。
         let repo = open(dir.path());
         let session = dio_core::session::SessionId::new("story_00000042");
         let id = dio_core::session::CharacterId::new("char_00000001");
@@ -8880,14 +9005,14 @@ mod roster_tests {
     #[test]
     fn the_add_command_actually_calls_the_roster_write() {
         // 上面三条测的是**函数本身**。这条测**接线**：`add_character_to_session`
-        // 真的在重启子进程之前调用了它 —— 函数写对了但没被调用，等于没做。
+        // 真的在重启对话之前调用了它 —— 函数写对了但没被调用，等于没做。
         //
         // 源码级断言，理由是这条命令要一个 `tauri::AppHandle` 才跑得起来，而它要证明
-        // 的事情只有一句："调用发生在 kill 之前"。
+        // 的事情只有一句："调用发生在重启之前"。
         let source = include_str!("lib.rs");
 
-        // **先把这个函数的函数体裁出来**。文件里别处也有杀子进程的地方（停止对话、
-        // 切会话），全文搜索会把它们算进来，断言就退化成"调用点早于某个不相关的 kill"
+        // **先把这个函数的函数体裁出来**。文件里别处也有停对话的地方（停止对话、
+        // 切会话），全文搜索会把它们算进来，断言就退化成"调用点早于某个不相关的停"
         // —— 顺序写反了也照样绿。所以两个位置都必须在**这一个函数体内**找。
         let fn_start = source
             .find("fn add_character_to_session(")
@@ -8900,11 +9025,15 @@ mod roster_tests {
         let call = body
             .find("ensure_character_is_on_the_roster(&config.store, &config.session, &character_id)")
             .expect("加角色时必须补名册行");
-        let kill = body
-            .find("let _ = child.kill();")
-            .expect("这个命令会杀子进程重启");
+        // 子进程时代的"重启"是 `child.kill()`；同进程化之后，新的一场是在
+        // `ChatSession::start` 起线程那一刻开始存在的 —— 它比 `install_chat`（把
+        // 新的一场放进槽位，同时停掉旧的）还**早**。拿更早的那个比，断言只会变严，
+        // 不会变松。
+        let restart = body
+            .find("ChatSession::start(request)")
+            .expect("这个命令会起新的一场对话来替换旧的");
         assert!(
-            call < kill,
+            call < restart,
             "补名册必须发生在重启之前 —— 先有册，再有那个可能发言的人"
         );
     }
@@ -9410,24 +9539,28 @@ mod read_scope_tests {
 
     #[test]
     fn with_no_session_reads_fall_back_to_the_default_library() {
-        if std::env::var("HOME").unwrap_or_default().is_empty() {
-            return; // 没有 HOME 就没有默认路径可言，这条规则在这里无从验证
-        }
+        let root = match dio_core::paths::data_dir() {
+            Ok(root) => root,
+            Err(_) => return, // 定不下根就没有默认落点可言，这条规则在这里无从验证
+        };
         let (store, cards) = read_paths(None).expect("未开局时必须能给出默认落点");
-        assert!(
-            store.ends_with(".diorama/memory.db"),
-            "默认库应当是 ~/.diorama/memory.db，实际 {}",
+        assert_eq!(
+            store,
+            root.join(dio_app::store::DEFAULT_STORE_FILE),
+            "默认库必须是数据根里的那个文件，实际 {}",
             store.display()
         );
-        assert!(
-            cards.ends_with(".diorama/cards"),
-            "默认卡库应当是 ~/.diorama/cards，实际 {}",
+        assert_eq!(
+            cards,
+            root.join(dio_core::paths::DEFAULT_CARDS_DIR),
+            "默认卡库必须是数据根里的那个目录，实际 {}",
             cards.display()
         );
         assert!(
-            store.is_absolute(),
-            "默认库必须是绝对路径，否则它随进程的工作目录漂移：{}",
-            store.display()
+            store.is_absolute() && cards.is_absolute(),
+            "默认落点必须是绝对路径，否则它随进程的工作目录漂移：{} / {}",
+            store.display(),
+            cards.display()
         );
     }
 
@@ -9435,10 +9568,10 @@ mod read_scope_tests {
     fn the_default_library_really_lists_sessions_without_a_running_chat() {
         // 这条不只是"路径算对了"：真的打开默认库、真的列一遍会话 —— 裁决要的是
         // "未开局也能读旧对话"，那就得有一条路真的走通。只读，不改任何东西。
-        if std::env::var("HOME").unwrap_or_default().is_empty() {
-            return;
-        }
-        let (store, _cards) = read_paths(None).unwrap();
+        let (store, _cards) = match read_paths(None) {
+            Ok(paths) => paths,
+            Err(_) => return,
+        };
         if !store.exists() {
             return; // 新机器上还没有库，这时"没有会话"才是正确答案
         }
@@ -9458,13 +9591,26 @@ mod read_scope_tests {
     fn the_default_library_is_the_same_one_startup_reports() {
         // `get_startup_info` 与 `store::resolve` 必须说同一件事，否则界面显示的
         // 路径与实际读写的库不是同一个 —— 这类不一致只在用户换机时才暴露。
-        if std::env::var("HOME").unwrap_or_default().is_empty() {
-            return;
+        // 所以这里真的调那个命令，而不是拿同一套解析函数自己跟自己比。
+        let cards_dir = match default_cards_dir() {
+            Ok(dir) => dir,
+            Err(_) => return,
+        };
+        if !cards_dir.exists() {
+            return; // 还没有卡库，命令会带着加载失败返回，那不是路径不一致
         }
-        let home = PathBuf::from(std::env::var("HOME").unwrap());
-        let (store, cards) = read_paths(None).unwrap();
-        assert_eq!(store, home.join(".diorama/memory.db"));
-        assert_eq!(cards, home.join(".diorama/cards"));
+        let startup = get_startup_info().expect("卡库在，startup 就该答");
+        let (store, cards) = read_paths(None).expect("未开局时必须能给出默认落点");
+        assert_eq!(
+            PathBuf::from(&startup.store),
+            store,
+            "界面显示的库和实际读的库不是同一个"
+        );
+        assert_eq!(
+            PathBuf::from(&startup.cards_dir),
+            cards,
+            "界面显示的卡库和实际读的卡库不是同一个"
+        );
     }
 }
 

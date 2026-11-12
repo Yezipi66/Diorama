@@ -34,9 +34,14 @@ serde_json = "1"
 toml = "0.8"
 dio_store = { path = "../../crates/dio_store" }
 # ⭐ debt-2 phase 10: the audit commands read the *same* store, card-revision
-# and queue types the runtime uses, rather than re-deriving them. `dio_app` is a
-# dependency here for `card_apply` and `divergence` only — no orchestration.
-dio_app = { path = "../../crates/dio_app" }
+# and queue types the runtime uses, rather than re-deriving them.
+#
+# `llm-http` is load-bearing, not a nicety: the conversation engine is compiled
+# behind that switch, and an off build silently substitutes the deterministic
+# stub model. Until the app held its own child process the switch belonged to the
+# sidecar's build (`--features llm-http,rich-input`); now that the conversation
+# runs in this process, this build has to name it.
+dio_app = { path = "../../crates/dio_app", features = ["llm-http"] }
 dio_core = { path = "../../crates/dio_core" }
 # ⭐ feat/worldview: the role-world store trait. `dio_store` implements it, but
 # reading through the store type alone would need the trait in scope, and the
