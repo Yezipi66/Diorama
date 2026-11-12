@@ -155,6 +155,13 @@ impl Fixture {
         }
     }
 
+    /// A shared default configuration, so the `&Settings` the context borrows
+    /// outlives it.
+    fn test_settings() -> &'static dio_app::Settings {
+        static SETTINGS: std::sync::OnceLock<dio_app::Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(dio_app::Settings::default)
+    }
+
     fn ctx(&self) -> ChatToolContext<'_> {
         ChatToolContext {
             session: &self.session,
@@ -167,6 +174,8 @@ impl Fixture {
             // work refuses in-character rather than reporting a success that
             // queued nothing.
             queue: None,
+            cards_dir: "",
+            settings: Self::test_settings(),
         }
     }
 
@@ -644,6 +653,7 @@ fn a_written_emotional_state_is_invisible_to_other_characters() {
         .set_position(&f.healer, CharacterPosition::new("长安", "酒馆", "大厅"))
         .expect("the healer walks in");
 
+    let settings = dio_app::Settings::default();
     let mut ctx = ChatToolContext {
         session: &f.session,
         self_id: &f.healer,
@@ -655,6 +665,8 @@ fn a_written_emotional_state_is_invisible_to_other_characters() {
         // work refuses in-character rather than reporting a success that
         // queued nothing.
         queue: None,
+        cards_dir: "",
+        settings: &settings,
     };
     let (ok, text) = execute_chat_tool(
         &mut ctx,

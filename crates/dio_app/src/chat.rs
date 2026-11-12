@@ -2434,6 +2434,11 @@ where
                 //  delegation thread must never drain it (its work is the
                 //  lanes'), and it is the world whose quiet the drain measures.
                 resolved.session.as_str().to_owned(),
+                //  Stage 1d: the card generation lane. `Some` whenever the
+                //  loop has settings; the lane itself refuses a job whose card
+                //  role is unconfigured, so a caller with no card role simply
+                //  never submits one.
+                Some(settings.clone()),
                 //  Where this loop's `@bg-job` lines go. The conversation's
                 // thread owns the protocol writer; the lanes do not, so the
                 // destination is handed over rather than assumed to be stdout.
@@ -3547,6 +3552,17 @@ where
                         writeln!(out, "…{character} 的世界理解生成失败（将重试）: {error}")
                             .map_err(io_failed)?;
                     }
+                    //  Stage 1d: a card proposal was staged. Reported because
+                    // the character asked for somebody new and the user is
+                    // waiting to approve them; the proposal itself is read from
+                    // the pending store by the approval surface.
+                    crate::bg_jobs::BgJobOutcome::CardGenDone { .. } => {
+                        writeln!(out, "…一张新的角色卡已生成，等待你在「车卡提案」里审批")
+                            .map_err(io_failed)?;
+                    }
+                    crate::bg_jobs::BgJobOutcome::CardGenTrouble { error, .. } => {
+                        writeln!(out, "…车卡生成失败（将重试）: {error}").map_err(io_failed)?;
+                    }
                 }
             }
         }
@@ -3758,7 +3774,24 @@ where
                     //  心跳区：黄色「处理请求中」。写在**每次**尝试之前，所以退避
                     //  之后的重试也会亮回来 —— 那一格该一直亮着，直到这一次有结果。
                     writeln!(out, "{LANE_DIRECTOR} working").map_err(io_failed)?;
-                    let decision = llm.decide(&candidates, &recent_turns, said).and_then(|id| {
+                    //  Stage 1d: the director gets the same card tool as the
+                    // chat LLM, but only when the switch is on and a queue is
+                    // open — otherwise the prompt must not advertise it.
+                    let card_gen = if settings.card_tool_enabled {
+                        bg_queue.as_mut().map(|q| {
+                            crate::director_llm::CardGenSubmitter {
+                                settings: &settings,
+                                cards_dir: args.cards.as_str(),
+                                session: &resolved.session,
+                                queue: q,
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    let decision = llm
+                        .decide(&candidates, &recent_turns, said, card_gen)
+                        .and_then(|id| {
                         if able_ids.contains(&id) {
                             Ok(id)
                         } else {
@@ -4331,13 +4364,16 @@ where
             };
 
             let tool_list = crate::tool_call::render_tools_section(
-                &crate::chat_tools::chat_tool_specs(
+                &crate::chat_tools::chat_tool_specs_gated(
                     //  The turn this reply belongs to. `user_turns_so_far`
                     // counts what is already on disk, and this reply's user turn
                     // is persisted before the model is called, so it is already
                     // included — adding one would skip the tool's first turn.
                     user_turns_so_far,
                     settings.role_anchor_unlock_turn,
+                    //  The card tool is withheld here and in the native list by
+                    // the same predicate, so the prompt and the wire agree.
+                    settings.card_tool_enabled,
                 ),
             );
 
@@ -4616,7 +4652,9 @@ where
                     } else {
                         ChatRequest::new(&rendered)
                             .with_names(&reference_names)
-                            .with_tools(crate::chat_tools::chat_tool_definitions())
+                            .with_tools(crate::chat_tools::chat_tool_definitions_gated(
+                                settings.card_tool_enabled,
+                            ))
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     };
 
@@ -4779,6 +4817,11 @@ where
                         // refuses in-character rather than reporting a success
                         // that queued nothing.
                         queue: bg_queue.as_mut(),
+                        //  The card tool stages proposals here and refuses when
+                        //  its role is not configured; both are configuration
+                        //  the chat loop already holds.
+                        cards_dir: args.cards.as_str(),
+                        settings,
                     };
                     //  One place that records "this call was answered with
                     // this text", because there are six branches below that
@@ -6384,6 +6427,17 @@ where
                                 "…{character} 的世界理解生成失败（将重试）（尾扫）: {error}"
                             )
                             .map_err(io_failed)?;
+                        }
+                        crate::bg_jobs::BgJobOutcome::CardGenDone { .. } => {
+                            writeln!(
+                                out,
+                                "…一张新的角色卡已生成，等待你在「车卡提案」里审批（尾扫）"
+                            )
+                            .map_err(io_failed)?;
+                        }
+                        crate::bg_jobs::BgJobOutcome::CardGenTrouble { error, .. } => {
+                            writeln!(out, "…车卡生成失败（将重试）（尾扫）: {error}")
+                                .map_err(io_failed)?;
                         }
                     },
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,

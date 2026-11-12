@@ -365,6 +365,7 @@ impl dio_app::director_llm::DirectorLlm for CapturingDirector {
         )],
         _recent_turns: &[String],
         user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
         self.inputs
             .lock()
@@ -533,6 +534,7 @@ impl dio_app::director_llm::DirectorLlm for TimedDirector {
         )],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
         self.decisions.lock().unwrap().push(Instant::now());
         candidates

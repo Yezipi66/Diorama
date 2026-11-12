@@ -144,6 +144,13 @@ impl Fixture {
         }
     }
 
+    /// A shared default configuration, so the `&Settings` the context borrows
+    /// outlives it.
+    fn test_settings() -> &'static dio_app::Settings {
+        static SETTINGS: std::sync::OnceLock<dio_app::Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(dio_app::Settings::default)
+    }
+
     fn ctx(&self) -> ChatToolContext<'_> {
         ChatToolContext {
             session: &self.session,
@@ -155,6 +162,8 @@ impl Fixture {
             // A test session has no background queue, so the submit tools
             // refuse in-character rather than pretending to have acted.
             queue: None,
+            cards_dir: "",
+            settings: Self::test_settings(),
         }
     }
 
@@ -554,20 +563,21 @@ fn fx_healer() -> CharacterId {
 // 6. The tool surface
 // ---------------------------------------------------------------------------
 
-/// The surface moved 13 → 14 → 15 → 16. The fourteenth was the role-anchor
-/// writer (gated behind its unlock turn, so this call with `0` sees it) and
-/// the sixteenth is the move writer. Every self-write tool is self-owned
-/// like every other: there is no parameter through which a model could aim
-/// at somebody else, because the owner is the caller.
+/// The surface moved 13 → 14 → 15 → 16 → 18. The fourteenth was the role-anchor
+/// writer (gated behind its unlock turn, so this call with `0` sees it), the
+/// sixteenth is the move writer, and the two lorebook tools are the
+/// world-setting writer and the lorebook reader. Every self-write tool is
+/// self-owned like every other: there is no parameter through which a model
+/// could aim at somebody else, because the owner is the caller.
 ///
 /// The count is a literal on purpose — see the note in
 /// `pre_speech_self_check.rs` about why it is not derived from a constant. A
 /// derived count would be true by construction and could not catch the commit
 /// that adds a tool and forgets that adding a tool is a decision.
 #[test]
-fn the_tool_surface_is_sixteen_and_the_new_one_is_self_owned() {
+fn the_tool_surface_is_eighteen_and_the_new_one_is_self_owned() {
     let specs = dio_app::chat_tools::chat_tool_specs(0, 0);
-    assert_eq!(specs.len(), 16);
+    assert_eq!(specs.len(), 18);
 
     let spec = specs
         .iter()

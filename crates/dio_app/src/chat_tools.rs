@@ -45,6 +45,7 @@ use dio_core::CharacterCard;
 use dio_retrieval::lexical::{prepare_query, score_document};
 use dio_store::SqliteCharacterMemoryRepository;
 
+use crate::config::Settings;
 use crate::tool_call::{ParamKind, ParamSpec, ToolCall, ToolSpec};
 
 /// How many memories `recall_memories` returns at most.
@@ -75,6 +76,17 @@ pub struct ChatToolContext<'a> {
     /// the same store path that fails to open leaves these tools unable to
     /// submit, and they must say so rather than pretend to have acted.
     pub queue: Option<&'a mut dio_bg_queue::Queue>,
+    /// The directory generated card proposals are staged in.
+    ///
+    /// Carried on the context rather than threaded through a special dispatch
+    /// arm: the card tool is one of the tools, and every other tool reaches its
+    /// own dependencies the same way — through the context the chat loop builds
+    /// once per turn.
+    pub cards_dir: &'a str,
+    /// The resolved runtime configuration, for tools whose behaviour is
+    /// configuration-gated. The card tool refuses when its role is not
+    /// configured rather than handing a job to a lane that can only fail.
+    pub settings: &'a Settings,
 }
 
 /// The legal `status` strings, in the order the model is told about them.
@@ -981,6 +993,9 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                 },
             ],
         ),
+        // The card tool lives in its own module; the spec is included here so
+        // the prompt and the wire are rendered from one list.
+        crate::card_gen_tool::spec(),
     ]
     .into_iter()
     // The gate. Below the unlock turn the tool is not in the list at all,
@@ -1010,6 +1025,35 @@ pub fn chat_tool_definitions() -> Vec<dio_llm::ToolDefinition> {
             description: spec.description.clone(),
             parameters: parameters_schema(&spec.params),
         })
+        .collect()
+}
+
+/// Whether a tool survives the card-tool switch.
+///
+/// The one predicate behind [`chat_tool_specs_gated`] and
+/// [`chat_tool_definitions_gated`], so the prompt text and the wire can never
+/// disagree about whether the card tool exists.
+fn card_tool_advertised(card_tool: bool, name: &str) -> bool {
+    card_tool || name != crate::card_gen_tool::TOOL_NAME
+}
+
+/// [`chat_tool_specs`], with the card tool withheld when the switch is off.
+pub fn chat_tool_specs_gated(
+    current_user_turn: u32,
+    unlock_at: u32,
+    card_tool: bool,
+) -> Vec<ToolSpec> {
+    chat_tool_specs(current_user_turn, unlock_at)
+        .into_iter()
+        .filter(|spec| card_tool_advertised(card_tool, spec.name))
+        .collect()
+}
+
+/// [`chat_tool_definitions`], with the card tool withheld when the switch is off.
+pub fn chat_tool_definitions_gated(card_tool: bool) -> Vec<dio_llm::ToolDefinition> {
+    chat_tool_definitions()
+        .into_iter()
+        .filter(|def| card_tool_advertised(card_tool, &def.name))
         .collect()
 }
 
@@ -1150,6 +1194,9 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
         // and not a model round trip, and the character's own reply is not held
         // up by the generation it schedules.
         crate::role_world_tool::TOOL_NAME => reconsider_the_world(ctx, call),
+        // Stage 1d: the card tool submits to its own lane, exactly like the
+        // role-world tool above — the model loop runs in `bg_jobs`, not here.
+        crate::card_gen_tool::TOOL_NAME => crate::card_gen_tool::execute(ctx, call),
         other => (false, format!("未知工具：{other}")),
     }
 }
@@ -2219,6 +2266,13 @@ mod tests {
         (repo, kernel, roster)
     }
 
+    /// A shared default configuration for the fixture. `OnceLock` so the
+    /// `&'static` borrow outlives the `ChatToolContext` built from it.
+    fn test_settings() -> &'static Settings {
+        static SETTINGS: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(Settings::default)
+    }
+
     fn ctx<'a>(
         repo: &'a SqliteCharacterMemoryRepository,
         kernel: &'a SessionKernel,
@@ -2237,6 +2291,10 @@ mod tests {
             // work refuses in-character rather than reporting a success that
             // queued nothing.
             queue: None,
+            // No cards directory is exercised by these tests; the card tool
+            // refuses earlier, on the queue being absent.
+            cards_dir: "",
+            settings: test_settings(),
         }
     }
 
@@ -2485,11 +2543,11 @@ mod tests {
         // counters for personality, principles and long-term goals able to read
         // anything at all: without a writer outside the card, the state's value
         // for those fields was a copy of the baseline it was compared against.
-        // 14 → 15 with the role-anchor writer, 15 → 16 with the move. Literal
-        // on purpose: see `pre_speech_self_check.rs` for why a count derived
-        // from a production constant could not catch the commit that added
-        // this tool.
-        assert_eq!(specs.len(), 16);
+        // 14 → 15 with the role-anchor writer, 15 → 16 with the move, 16 → 17
+        // with `request_card_generation`. Literal on purpose: see
+        // `pre_speech_self_check.rs` for why a count derived from a production
+        // constant could not catch the commit that added this tool.
+        assert_eq!(specs.len(), 17);
         for name in [
             "perceive_nearby",
             "observe_target",

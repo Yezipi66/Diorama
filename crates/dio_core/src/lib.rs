@@ -127,6 +127,7 @@
 
 pub mod axes;
 pub mod card_field;
+pub mod card_gen;
 pub mod card_revision;
 pub mod card_schema;
 pub mod character_card;
@@ -135,6 +136,7 @@ pub mod divergence;
 pub mod memory;
 pub mod paths;
 pub mod placeholder;
+pub mod portrait;
 pub mod projection;
 pub mod render;
 pub mod runtime_input;
@@ -154,6 +156,7 @@ pub use card_field::{
     FieldWriteError, ValueRejected, CARD_FIELD_PATHS, LIST_FIELD_PATHS, LLM_WRITABLE_FIELDS,
     MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS,
 };
+pub use card_gen::{manifest, FieldManifest, Importance};
 pub use card_revision::{
     apply_claim, compare_versions, current_card, ensure_baseline, head_of, history_of,
     plan_rollback, warnings_for, AppliedClaim, ApplyRefusal, ApplyWarning, CardComparison,
@@ -182,6 +185,7 @@ pub use memory::{
 pub use placeholder::{
     reference, CastNames, NameSource, NoNames, Placeholder, PlaceholderError, UNNAMED_DISPLAY,
 };
+pub use portrait::{PortraitError, PortraitProvider, PortraitRequest};
 pub use projection::{
     core_summary, project_character, project_character_state_only, project_character_with_depth,
     ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState, OmitReason,

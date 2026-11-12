@@ -769,6 +769,8 @@ fn a_background_job_announce_arrives_on_the_conversation_stream() {
             Duration::from_millis(10),
             QueueBackoff::default(),
             args.session.clone().unwrap_or_else(|| "s1".to_owned()),
+            // No card generation in this fixture.
+            None,
             announcer,
         );
         // A payload the write lane refuses: it still has to report that it

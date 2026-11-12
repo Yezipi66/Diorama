@@ -1,0 +1,152 @@
+# 自动车卡系统（Card Gen）设计
+
+> 来源：2026-11-10 owner 与 agent 的设计讨论。本文是实施 spec，子 agent 按阶段实现。
+> 代码结构可推导，本文的**意图、边界、等级清单、阶段取舍**不可推导。
+
+## 1. 目标与硬边界
+
+自动车卡系统 = 用 LLM 生成**新角色卡**，用户审批后落盘。
+
+硬边界（不可违反）：
+
+- **只创建，不编辑**：车卡系统只产出新卡，从不修改已有卡。已有卡的编辑走原来的角色管理器 / `editCardField`。
+- **只写卡，不碰状态**：车卡系统只写卡片（authoring asset）和立绘资产。`character_states` / 记忆 / cold-start 生命周期计数器一律不动。卡是 authoring-time asset（见 `crates/dio_core/src/character_card.rs` 模块文档），状态是 runtime，两者分离。
+- **不在回合循环里**：车卡 LLM 不是叙事必须，绝不阻塞对话。失败则故事继续，用户可重试。
+- **用户独占审批**：只有用户能 查看 / 同意 / 拒绝。没有「编辑后同意」，没有模型审批。
+- **不落盘不占空间**：提案只存在 `.pending/`，拒绝即删。
+
+## 2. 两个入口，同一个车卡 LLM
+
+| 入口 | 输入 | 场景/名册上下文 |
+|---|---|---|
+| 手动（角色管理器「生成角色」按钮） | 一句设想 + 重要等级（+ 可选名字/物种） | 有会话就带上 |
+| LLM 调用（chat/director 的工具 `request_card_generation`） | `intent` + `importance` | 必带 |
+
+两个入口调用**同一个**车卡 LLM role（`Role::card()`），走同一条生成 + 暂存 + 审批链路。
+
+## 3. 提案与暂存布局
+
+```
+<cards>/.pending/{proposal_id}/
+  card.json       # 卡体 JSON；**省略** character_id 字段（不是空串，见下）
+  raw.png         # ComfyUI 原图（可选；未配置 ComfyUI 时不存在）
+  meta.json       # 提案元数据（含裁剪框，见 §8）
+```
+
+> **为什么省略而不是空串**：`CharacterId` 的反序列化拒绝空串（那是挡畸形 id
+> 进真卡的闸），空占位符存不回来。所以 `CardProposal.card` 是
+> `serde_json::Value`，卡体不带 `character_id`（`CharacterCard` 的
+> `#[serde(default)]` 收缺省）；审批时 `CardProposal::to_card(id)` 铸 id、盖进
+> 去、才解析成 typed `CharacterCard`。`extensions.*_ref` 不在 to_card 里改，
+> 归审批搬立绘那一步一起改。
+
+`meta.json`：
+
+```jsonc
+{
+  "proposal_id": "…",
+  "session_id": "…",          // 可选；手动入口且无会话时缺省
+  "caller": "user" | "chat" | "director",
+  "importance": "one_shot" | "minor" | "major" | "protagonist",
+  "intent": "一句设想",
+  "created_at": 0,            // Unix 毫秒
+  "source_turn_ids": ["…"]
+}
+```
+
+- **列表**：扫 `.pending/`，不进正式 `list_characters`。
+- **版本水位**：`.pending/` 阶段不碰版本链；只有「同意」落盘时才 `seed_baseline` 记 v0。
+
+## 4. 审批（查看 / 同意 / 拒绝 / 同意并加入世界）
+
+- **查看**：打开 tmp 卡 = 复用新建角色卡的 draft 表单（`frontend/src/layout/CharacterManager.tsx` 的 `saveEdit` 草稿路径），只读 + 裁剪可调。
+- **同意**：前端把派生的 portrait/avatar data URL + 裁剪框交来 → `mint_id(dir, IdNamespace::Cast)` → 写 `<cards>/{id}.json`（`character_id` 与 `extensions.*_ref` 改成真名）→ 三件资产落 `<cards>/{id}_raw.png` / `_portrait.png` / `_avatar.png` → `seed_baseline` 记 v0 → 删 `.pending/`。仅进卡片库。
+- **拒绝**：删 `.pending/`。
+- **同意并加入世界**（可选）：同意 + `add_character_to_session`（`frontend/src-tauri/src/lib.rs`）。注意该命令会**重启当前对话**（`ChatSession::start`），是重动作。
+
+**加入世界 ≠ 登场**：入册（roster）后角色仍不自动出场；出场要导演/用户 @点名（`parse_mentions` / `decide`）。旁白点名**未建**——代码里明确 narrator 无 binding、无 turn、不能是 `CharacterId`（`crates/dio_core/src/session/ids.rs`），是设计边界，不在本轮。
+
+## 5. 车卡 LLM 调用
+
+系统把「重要等级 + 字段清单（必填/选填）+ 一句设想」交给车卡 LLM，并给它：
+
+- 两个只读工具：`scene_snapshot`、`character_roster`（见 §6）
+- 一个输出工具：`write_new_character_card`
+
+车卡 LLM 先读场景/名册，再发 `write_new_character_card`。输出 schema 对齐 `CARD_FIELD_PATHS`（`crates/dio_core/src/card_field.rs`）+ `portrait_prompt`。输出过一遍 `set_card_field_value` 校验（必填项必须非空；可选项为空则跳过），再落 `.pending/`。
+
+结构化输出复用已有的 tool-calling（`ToolDefinition` + `parameters_schema`，`crates/dio_app/src/chat_tools.rs`），**不要**新造 JSON-schema 解码。
+
+## 6. 重要等级 + 字段清单
+
+等级是固定枚举（`request_card_generation` / 手动入口的参数）：
+
+| 等级 | 含义 |
+|---|---|
+| `one_shot` | 出场一次，可能不再出现 |
+| `minor` | 次要，偶尔出现 |
+| `major` | 重要，反复出现 |
+| `protagonist` | 主角，核心 |
+
+字段清单（代码里一张表，告诉车卡 LLM 必填/选填）：
+
+| 字段 | one_shot | minor | major | protagonist |
+|---|---|---|---|---|
+| `core.name` / `core.species` / `core.core_identity` | 必填 | 必填 | 必填 | 必填 |
+| `core.gender` | 选填 | 选填 | 必填 | 必填 |
+| `core.core_personality` | 1–2 条 | 3–5 条 | 必填 | 必填 |
+| `core.role_anchors` | — | 1–2 条 | 必填 | 必填 |
+| `core.core_principles` | — | — | 必填 | 必填 |
+| `core.long_term_goals` | — | — | 选填 | 必填 |
+| `cold_start.*` | — | — | 选填 | 必填 |
+| `adaptive.*` | — | — | — | 选填 |
+| `portrait_prompt` | — | — | 选填 | 必填 |
+
+给车卡 LLM 的引导必须明确写：**角色之间重要程度差别极大，`one_shot` 只填必填项，不要硬凑性格/目标/开场设定**——出场一次的角色填一堆 principles 是浪费 token 且没有意义。
+
+## 7. ComfyUI 接入（真接入，不是 stub）
+
+`PortraitProvider` trait + `ComfyUiProvider` 真实 HTTP 客户端：
+
+- `POST {endpoint}/prompt` 交工作流 → 拿 `prompt_id`
+- 轮询 `GET /history/{prompt_id}` 直到完成
+- `GET /view?filename=…&subfolder=…&type=…` 取图字节
+- 工作流模板可配置：内置最小 txt2img + 用户自定义 JSON；占位符注入 `prompt` / `negative_prompt` / `seed` / 宽高 / init image（SillyTavern 就是这个形状）
+- 本地没 ComfyUI：用 mock HTTP 测协议，端到端等真有 ComfyUI 再跑
+
+`portrait_prompt` 是提案字段（不是卡字段），图生成是独立步骤，失败不影响卡文本。
+
+## 8. 裁剪
+
+- 默认 **portrait = 全画幅**，**avatar = 居中 1:1**（现有裁剪器已支持任意尺寸；默认框见 `frontend/src/character/portrait.ts` 的 `DEFAULT_AVATAR_CROP`）。
+- 提案带 raw + 裁剪框（`meta.json`）；查看时前端套用裁剪框（`CropEditor` 预置，可改）。
+- 同意时前端把派生的 portrait/avatar data URL + 裁剪框交给后端，后端三件一起写，`extensions.portrait_crop` / `avatar_crop` 记框。
+- **后端不做裁剪**：裁剪数学在前端 canvas（`portrait.ts` / `CropEditor.tsx`），沿用即可，别在 Rust 侧重写一份。
+
+## 9. 阶段计划
+
+- **阶段 0（契约，无 LLM）**：`Importance` 枚举 + 字段清单；`CardProposal` 类型；`CardGenTool` trait（scene/roster 只读实现）；`PortraitProvider` trait + `ComfyUiProvider` 客户端；`Role::card()` + 配置。
+- **阶段 1（文本车 + 暂存 + 审批）**：生成 handler（tool call + 校验）；`.pending/` 读写；Tauri 命令（`request_card_generation` / `list_card_proposals` / `approve_card_proposal` / `reject_card_proposal` / `approve_and_join`）；前端提案面板 + 手动入口 + draft 表单复用。
+- **阶段 2（出图 + 裁剪 + 三件落盘）**：把 `PortraitProvider` 接进生成链路；裁剪派生；落盘三件。
+- **阶段 3（可选，MCP transport）**：把 `CardGenTool` 暴露成 MCP server。
+
+阶段 1 与阶段 2 可并行（接口清晰）；阶段 0 是所有阶段的地基，必须先完成。
+
+## 10. 验收标准
+
+每阶段验收：
+
+- 编译通过（`cargo build -p <crate>`），窄过滤测试通过。
+- 阶段 0：tier 清单单测；ComfyUI provider mock HTTP 测试（submit/poll/fetch）；scene/roster 只读实现单测。
+- 阶段 1：mock LLM → 提案落 `.pending/` → 同意落盘 + v0 / 拒绝删除；前端手动入口 + 提案面板走通。
+- 阶段 2：mock ComfyUI → raw → 前端裁剪 → 三件落盘；同意后有 `<cards>/{id}.json` + 三件资产 + v0。
+- 不碰 `character_states` / 记忆 / cold-start 计数器（有测试或代码审查证明）。
+
+## 11. 明确不做
+
+- 不编辑已有卡（只创建）。
+- 不写状态 / 记忆 / cold-start 计数器。
+- 不把车卡 LLM 放进回合循环。
+- 不做 MCP server（只预留 `CardGenTool` trait）。
+- 不做旁白点名（设计边界，单独一轮）。
+- 不抄 SillyTavern 卡 V2 结构（我们已有自己的 `v2` schema）。

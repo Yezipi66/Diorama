@@ -1195,3 +1195,100 @@ export interface ActionItem {
 
 // Re-export types consumers may need
 export type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
+
+// ─── 自动车卡生成（提案暂存 + 审批） ───
+
+/**
+ * 一条待审批的车卡提案（后端 `CardProposal`，snake_case 序列化）。
+ *
+ * 阶段 1 纯文本：`raw` / `portrait_crop` / `avatar_crop` 都是 null。
+ * `card` 是卡体 —— 与 CharacterCardData 同形但没有 character_id（批准时才发号）。
+ */
+export interface CardProposalDto {
+  proposal_id: string;
+  session_id: string | null;
+  caller: "user" | "chat" | "director";
+  importance: "one_shot" | "minor" | "major" | "protagonist";
+  intent: string;
+  created_at: number;
+  source_turn_ids: string[];
+  card: Omit<CharacterCardData, "character_id">;
+  portrait_prompt: string | null;
+  portrait_crop: unknown;
+  avatar_crop: unknown;
+  raw: number[] | null;
+}
+
+/** 按意图生成一条车卡提案（只暂存，不落盘；批准在 approve_card_proposal）。 */
+export async function requestCardGeneration(
+  cardsDir: string,
+  intent: string,
+  importance: CardProposalDto["importance"],
+  nameHint?: string,
+  speciesHint?: string,
+): Promise<CardProposalDto> {
+  return invoke("request_card_generation", { cardsDir, intent, importance, nameHint, speciesHint });
+}
+
+/** 列当前所有待审批的车卡提案。 */
+export async function listCardProposals(cardsDir: string): Promise<CardProposalDto[]> {
+  return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir });
+}
+
+/**
+ * 读提案的原图 data URL（`get_card_proposal_raw`）。
+ *
+ * 返回**空字符串**表示这条提案没有原图（纯文本提案）——不是 null。
+ * 裁剪器只认原图，派生出来的立绘/头像不是重裁的合法来源。
+ */
+export async function getCardProposalRaw(cardsDir: string, proposalId: string): Promise<string> {
+  return invoke<string>("get_card_proposal_raw", { cardsDir, proposalId });
+}
+
+/**
+ * 批准提案：发号落盘，返回新角色 id。
+ *
+ * `portrait` / `avatar` 是烤好的派生图 data URL（没有原图时传 undefined）；
+ * `portraitCrop` / `avatarCrop` 是这次采用的取景框（null = 全图 / 不记）。
+ */
+export async function approveCardProposal(
+  cardsDir: string,
+  proposalId: string,
+  portrait?: string | null,
+  avatar?: string | null,
+  portraitCrop?: unknown | null,
+  avatarCrop?: unknown | null,
+): Promise<string> {
+  return invoke<string>("approve_card_proposal", {
+    cardsDir,
+    proposalId,
+    portrait,
+    avatar,
+    portraitCrop,
+    avatarCrop,
+  });
+}
+
+/** 拒绝提案：丢弃暂存。 */
+export async function rejectCardProposal(cardsDir: string, proposalId: string): Promise<void> {
+  return invoke<void>("reject_card_proposal", { cardsDir, proposalId });
+}
+
+/** 批准并加入世界：批准后用新角色重启对话，返回新角色 id。 */
+export async function approveAndJoin(
+  cardsDir: string,
+  proposalId: string,
+  portrait?: string | null,
+  avatar?: string | null,
+  portraitCrop?: unknown | null,
+  avatarCrop?: unknown | null,
+): Promise<string> {
+  return invoke<string>("approve_and_join", {
+    cardsDir,
+    proposalId,
+    portrait,
+    avatar,
+    portraitCrop,
+    avatarCrop,
+  });
+}

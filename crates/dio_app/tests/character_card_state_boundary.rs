@@ -153,6 +153,13 @@ impl Fixture {
         }
     }
 
+    /// A shared default configuration, so the `&Settings` the context borrows
+    /// outlives it.
+    fn test_settings() -> &'static dio_app::Settings {
+        static SETTINGS: std::sync::OnceLock<dio_app::Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(dio_app::Settings::default)
+    }
+
     /// A context whose observer is the painter, standing in the hall.
     fn ctx(&self) -> ChatToolContext<'_> {
         ChatToolContext {
@@ -165,6 +172,8 @@ impl Fixture {
             // A test session has no background queue, so the submit tools
             // refuse in-character rather than pretending to have acted.
             queue: None,
+            cards_dir: "",
+            settings: Self::test_settings(),
         }
     }
 }

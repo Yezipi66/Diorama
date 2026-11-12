@@ -146,6 +146,13 @@ impl Fixture {
         }
     }
 
+    /// A shared default configuration, so the `&Settings` the context borrows
+    /// outlives it.
+    fn test_settings() -> &'static dio_app::Settings {
+        static SETTINGS: std::sync::OnceLock<dio_app::Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(dio_app::Settings::default)
+    }
+
     fn ctx(&self) -> ChatToolContext<'_> {
         ChatToolContext {
             session: &self.session,
@@ -158,6 +165,8 @@ impl Fixture {
             // work refuses in-character rather than reporting a success that
             // queued nothing.
             queue: None,
+            cards_dir: "",
+            settings: Self::test_settings(),
         }
     }
 }

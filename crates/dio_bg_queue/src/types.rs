@@ -34,6 +34,15 @@ pub enum JobKind {
     /// would move that mismatch to consumption time, where it is a silent
     /// skipped job rather than a refusal at submit time.
     RoleWorld,
+    /// A character-card generation request raised by the chat LLM through
+    /// `request_card_generation`.
+    ///
+    /// Its own kind, and not a write-lane job, because the payload is a
+    /// different shape again (`intent`/`importance`/`cards_dir`) and because
+    /// it runs on its own lane: a card generation is a bounded model loop that
+    /// stages a proposal for the user to approve, so it must not sit behind
+    /// memory extraction on the one model lease the write lane holds.
+    CardGen,
 }
 
 /// Job lifecycle status.
@@ -178,6 +187,7 @@ impl std::str::FromStr for JobKind {
             "state_llm" => Ok(JobKind::StateLlm),
             "state_long_term" => Ok(JobKind::StateLongTerm),
             "role_world" => Ok(JobKind::RoleWorld),
+            "card_gen" => Ok(JobKind::CardGen),
             other => Err(format!("unknown job kind: {other}")),
         }
     }
@@ -194,6 +204,7 @@ impl JobKind {
             JobKind::StateLlm => "state_llm",
             JobKind::StateLongTerm => "state_long_term",
             JobKind::RoleWorld => "role_world",
+            JobKind::CardGen => "card_gen",
         }
     }
 }
@@ -214,7 +225,13 @@ mod tests {
     /// rather than trusted.
     #[test]
     fn every_kind_round_trips_through_its_stored_string() {
-        for kind in [JobKind::WriteLlm, JobKind::StateLlm, JobKind::StateLongTerm] {
+        for kind in [
+            JobKind::WriteLlm,
+            JobKind::StateLlm,
+            JobKind::StateLongTerm,
+            JobKind::RoleWorld,
+            JobKind::CardGen,
+        ] {
             let stored = kind.to_string();
             assert_eq!(
                 stored

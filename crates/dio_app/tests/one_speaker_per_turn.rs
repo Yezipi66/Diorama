@@ -109,6 +109,7 @@ impl DirectorLlm for InsistsOn {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         record(&self.seen, candidates);
         Ok(self.id.clone())
@@ -126,6 +127,7 @@ impl DirectorLlm for FirstCandidate {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         record(&self.seen, candidates);
         candidates
@@ -146,6 +148,7 @@ impl DirectorLlm for AlwaysFails {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         record(&self.seen, candidates);
         Err(DirectorError::LlmFailed("stub: offline".to_owned()))

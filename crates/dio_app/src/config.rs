@@ -104,6 +104,12 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
 
+/// Environment variable overriding [`Settings::card_tool_enabled`].
+///
+/// `true` (the default) advertises the chat LLM's `request_card_generation`
+/// tool; `false` removes it from both the prompt and the native tool list.
+pub const ENV_CARD_TOOL_ENABLED: &str = "DIORAMA_CARD_TOOL_ENABLED";
+
 /// Environment variable overriding [`Settings::divergence_threshold`].
 ///
 /// The name the Tauri settings page writes into `env.conf`, so the value a user
@@ -219,6 +225,49 @@ pub const ENV_STATE_MAX_RETRIES: &str = "DIORAMA_STATE_MAX_RETRIES";
 /// Milliseconds for the same reason [`ENV_DIRECTOR_RETRY_DELAY_MS`] is, and it
 /// doubles on the same schedule.
 pub const ENV_STATE_RETRY_DELAY_MS: &str = "DIORAMA_STATE_RETRY_DELAY_MS";
+
+/// Environment variable overriding [`Settings::card_endpoint`].
+///
+/// The card-generation role: it writes *new* character cards and never edits
+/// one, so it is a role of its own rather than a second use of `write`. Unset
+/// means unregistered, and a manual "generate character" request then fails
+/// with "no card role configured" rather than silently borrowing the chat
+/// model — a card is an authoring artifact, and the model that authors it
+/// should be a choice the operator made.
+pub const ENV_CARD_ENDPOINT: &str = "DIORAMA_CARD_ENDPOINT";
+
+/// Environment variable overriding [`Settings::card_model`].
+///
+/// Registered only together with [`ENV_CARD_ENDPOINT`], for the reason
+/// [`ENV_DIRECTOR_MODEL`] gives: a half-configured role is a feature that
+/// quietly is not there.
+pub const ENV_CARD_MODEL: &str = "DIORAMA_CARD_MODEL";
+
+/// Environment variable overriding [`Settings::card_timeout`], in whole
+/// seconds.
+///
+/// Generous relative to the chat timeout by design: a card is not read in a
+/// turn, so the user is not watching a bubble wait, and a truncated card is
+/// worse than a slow one — the fields the model did not finish are the fields
+/// the character will be missing for the rest of the story.
+pub const ENV_CARD_TIMEOUT_SECS: &str = "DIORAMA_CARD_TIMEOUT_SECS";
+
+/// Environment variable overriding [`Settings::portrait_endpoint`].
+///
+/// The ComfyUI server the portrait step talks to. Unset means
+/// [`dio_core::portrait::PortraitError::Unset`]: no image is generated and
+/// the card text is unaffected, because design §7 makes a failed image
+/// non-fatal rather than a failed card.
+pub const ENV_PORTRAIT_ENDPOINT: &str = "DIORAMA_PORTRAIT_ENDPOINT";
+
+/// Environment variable overriding [`Settings::portrait_workflow`].
+///
+/// Path to a ComfyUI workflow JSON file. `None` selects the provider's
+/// built-in minimal txt2img graph, which is the right default for a first run
+/// and the reason the knob is a path rather than a blob of JSON in
+/// `env.conf` — a workflow is something a user edits in an editor and saves,
+/// not something they type into a settings box.
+pub const ENV_PORTRAIT_WORKFLOW: &str = "DIORAMA_PORTRAIT_WORKFLOW";
 
 /// Reply strategy for multi-character conversations.
 ///
@@ -386,6 +435,12 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// Whether the chat LLM is offered `request_card_generation`.
+    ///
+    /// `true` by default. When `false` the tool is absent from both the text
+    /// tools section and the native `tools` list — never advertised in one and
+    /// withheld from the other.
+    pub card_tool_enabled: bool,
     /// Optional endpoint for the director LLM role. When `Some`, the director
     /// role is registered in the hub and the director LLM decision layer is
     /// available in multi-character mode.
@@ -417,6 +472,28 @@ pub struct Settings {
     /// Base delay for the first retry. Each subsequent retry doubles this value
     /// (capped at 8s, with ±25% jitter).
     pub state_retry_base_delay: Duration,
+    /// Optional endpoint for the card-generation role. When `Some` together
+    /// with [`Self::card_model`], [`Self::build_hub`] registers
+    /// [`Role::card`](dio_llm::Role::card) and both card-generation entry
+    /// points (manual and LLM tool) become usable.
+    ///
+    /// A role of its own rather than a second use of `write`: the write role
+    /// authors *prose*, and a card is a structured artifact whose schema the
+    /// caller validates. Sharing a role would make the choice of model for one
+    /// silently apply to the other.
+    pub card_endpoint: Option<String>,
+    /// Model name for the card role, as the provider spells it.
+    pub card_model: Option<String>,
+    /// Per-request timeout for the card role.
+    pub card_timeout: Option<Duration>,
+    /// Base URL of the ComfyUI server portraits are generated on, e.g.
+    /// `http://127.0.0.1:8188`. `None` means no portrait step: a proposal is
+    /// staged with its text and no `raw.png`, and approval writes a card with
+    /// no portrait assets.
+    pub portrait_endpoint: Option<String>,
+    /// Path to a ComfyUI workflow JSON to submit for each portrait. `None`
+    /// selects the provider's built-in minimal txt2img graph.
+    pub portrait_workflow: Option<PathBuf>,
     /// debt-2 phase 10: how many consecutive divergent observations a
     /// character's field must accumulate before a long-term evaluation is due.
     ///
@@ -534,6 +611,7 @@ impl Default for Settings {
             queue_retry_base_delay: None,
             queue_retry_max_backoff: None,
             chat_thinking: false,
+            card_tool_enabled: true,
             director_endpoint: None,
             director_model: None,
             director_timeout: None,
@@ -544,6 +622,11 @@ impl Default for Settings {
             state_timeout: None,
             state_max_retries: 3,
             state_retry_base_delay: Duration::from_millis(500),
+            card_endpoint: None,
+            card_model: None,
+            card_timeout: None,
+            portrait_endpoint: None,
+            portrait_workflow: None,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
@@ -625,6 +708,11 @@ impl Settings {
             queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: var(ENV_CHAT_THINKING)
                 .is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            // Default true: unset means the tool is offered. Only the exact
+            // word `true` (any case) enables it; `false` — and anything else,
+            // which is treated as a typo'd `false` — withholds it.
+            card_tool_enabled: var(ENV_CARD_TOOL_ENABLED)
+                .map_or(true, |v| v.eq_ignore_ascii_case("true")),
             director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
             director_model: var(ENV_DIRECTOR_MODEL),
             director_timeout: var(ENV_DIRECTOR_TIMEOUT_SECS)
@@ -651,6 +739,14 @@ impl Settings {
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(Duration::from_millis)
                 .unwrap_or(d.state_retry_base_delay),
+            card_endpoint: var(ENV_CARD_ENDPOINT),
+            card_model: var(ENV_CARD_MODEL),
+            card_timeout: var(ENV_CARD_TIMEOUT_SECS)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
+            portrait_endpoint: var(ENV_PORTRAIT_ENDPOINT),
+            portrait_workflow: var(ENV_PORTRAIT_WORKFLOW).map(PathBuf::from),
             // Zero is ignored rather than clamped to 1. Clamping would make
             // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
             // every single round, which looks like a working feature and costs a
@@ -820,6 +916,18 @@ impl Settings {
                 state_ep = state_ep.with_timeout(t);
             }
             hub = hub.register(Role::state(), state_ep);
+        }
+
+        // Optional card-generation role: only when the user configured both
+        // halves. Unset means neither card-generation entry point is available,
+        // and the caller is told so rather than being handed the chat role —
+        // see [`ENV_CARD_ENDPOINT`].
+        if let (Some(endpoint), Some(model)) = (&self.card_endpoint, &self.card_model) {
+            let mut card_ep = Endpoint::new(endpoint.clone(), model.clone());
+            if let Some(t) = self.card_timeout {
+                card_ep = card_ep.with_timeout(t);
+            }
+            hub = hub.register(Role::card(), card_ep);
         }
 
         hub.build()
@@ -1199,6 +1307,32 @@ mod tests {
         );
     }
 
+    /// The card tool is offered unless the owner turns it off.
+    #[test]
+    fn the_card_tool_is_on_by_default() {
+        assert!(
+            Settings::default().card_tool_enabled,
+            "a character asking for somebody new is the feature working"
+        );
+    }
+
+    /// `true`/`false` are read case-insensitively; unset is the default (on).
+    #[test]
+    fn the_card_tool_switch_reads_true_and_false_from_the_lookup() {
+        let on = Settings::from_lookup(&|name| {
+            (name == ENV_CARD_TOOL_ENABLED).then(|| "TRUE".to_owned())
+        });
+        assert!(on.card_tool_enabled);
+
+        let off = Settings::from_lookup(&|name| {
+            (name == ENV_CARD_TOOL_ENABLED).then(|| "false".to_owned())
+        });
+        assert!(!off.card_tool_enabled);
+
+        let unset = Settings::from_lookup(&|_| None);
+        assert_eq!(unset.card_tool_enabled, Settings::default().card_tool_enabled);
+    }
+
     #[test]
     fn the_two_roles_keep_their_own_failure_policies() {
         // Registering both from one place must not make them one thing.
@@ -1314,6 +1448,7 @@ mod tests {
             (ENV_CHAT_MODEL, "DIORAMA_CHAT_MODEL"),
             (ENV_CHAT_TIMEOUT_SECS, "DIORAMA_CHAT_TIMEOUT_SECS"),
             (ENV_CHAT_THINKING, "DIORAMA_CHAT_THINKING"),
+            (ENV_CARD_TOOL_ENABLED, "DIORAMA_CARD_TOOL_ENABLED"),
             (ENV_DIRECTOR_ENDPOINT, "DIORAMA_DIRECTOR_ENDPOINT"),
             (ENV_DIRECTOR_MODEL, "DIORAMA_DIRECTOR_MODEL"),
             (ENV_DIRECTOR_TIMEOUT_SECS, "DIORAMA_DIRECTOR_TIMEOUT_SECS"),
@@ -1553,6 +1688,7 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
             ENV_CHAT_ENDPOINT,
             ENV_CHAT_MODEL,
             ENV_CHAT_THINKING,
+            ENV_CARD_TOOL_ENABLED,
             ENV_DIVERGENCE_THRESHOLD,
             ENV_SELF_WRITE_ROUNDS,
             ENV_ROLE_ANCHOR_UNLOCK_TURN,

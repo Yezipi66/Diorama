@@ -4,10 +4,23 @@
 //! When configured, the director LLM receives a compact scene summary and
 //! picks the most appropriate character to respond next.
 
+use dio_core::card_gen::Importance;
 use dio_core::character_card::CharacterCard;
 use dio_core::session::position::HealthStatus;
-use dio_core::session::CharacterId;
+use dio_core::session::{CharacterId, SessionId};
 use dio_llm::{ChatModel, ChatRequest};
+
+/// What the director needs in order to submit a card-generation request.
+///
+/// The director is a scheduler, not a speaker: it has no turn of its own, so
+/// it borrows the session, the cards directory, the settings and the queue
+/// from the caller for the one tool that enqueues rather than answers.
+pub struct CardGenSubmitter<'a> {
+    pub settings: &'a crate::config::Settings,
+    pub cards_dir: &'a str,
+    pub session: &'a SessionId,
+    pub queue: &'a mut dio_bg_queue::Queue,
+}
 
 /// A director LLM decides which character responds next.
 ///
@@ -25,12 +38,17 @@ pub trait DirectorLlm: Send + Sync {
     /// only truthful input about them is none at all. The director also has no
     /// way to write one.
     ///
+    /// `card_gen` is `Some` only when the card tool is enabled and a queue is
+    /// available; the director may then ask for a new character to be built.
+    /// `None` means the tool is not advertised at all.
+    ///
     /// Returns `Err` on any failure — the caller should fall back to round-robin.
     fn decide(
         &self,
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         recent_turns: &[String],
         user_input: &str,
+        card_gen: Option<CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError>;
 }
 
@@ -68,6 +86,7 @@ impl DirectorLlm for StubDirectorLlm {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         candidates
             .first()
@@ -90,6 +109,7 @@ fn build_director_prompt(
     candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
     recent_turns: &[String],
     user_input: &str,
+    card_tool: bool,
 ) -> (String, String) {
     let mut system = String::new();
 
@@ -158,7 +178,7 @@ fn build_director_prompt(
     system.push_str(&format!(
         "## Available tools (optional, for reference only)\n\
          {}\n",
-        crate::tool_call::render_tools_section(&director_tool_specs())
+        crate::tool_call::render_tools_section(&director_tool_specs(card_tool))
     ));
 
     // The user half: the concrete situation and the question.
@@ -182,9 +202,12 @@ fn build_director_prompt(
 /// tools are answered from data `decide` already receives; they exist so the
 /// model can pull detail on demand instead of a prompt that guesses what it
 /// needs.
-fn director_tool_specs() -> Vec<crate::tool_call::ToolSpec> {
+///
+/// The card tool is appended only when the caller enabled it: advertising a
+/// submit the director cannot perform would be a lie in the prompt.
+fn director_tool_specs(card_tool: bool) -> Vec<crate::tool_call::ToolSpec> {
     use crate::tool_call::{ParamKind, ParamSpec, ToolSpec};
-    vec![
+    let mut specs = vec![
         ToolSpec::no_params(
             "get_participants",
             "列出所有候选角色：ID、名字、健康、已发言次数（发言次数不代表感情深浅）",
@@ -207,7 +230,11 @@ fn director_tool_specs() -> Vec<crate::tool_call::ToolSpec> {
                 kind: ParamKind::String,
             }],
         ),
-    ]
+    ];
+    if card_tool {
+        specs.push(crate::card_gen_tool::spec());
+    }
+    specs
 }
 
 /// Answer one director tool call from the decision context.
@@ -268,6 +295,49 @@ fn execute_director_tool(
     }
 }
 
+/// Handle the director's card-generation call, submitting through the shared
+/// lane. The result is fed back to the model like any other tool answer.
+fn submit_card_request(
+    call: &crate::tool_call::ToolCall,
+    card_gen: Option<&mut CardGenSubmitter<'_>>,
+) -> (bool, String) {
+    let Some(submitter) = card_gen else {
+        // Not advertised without a submitter, so this is a stale call.
+        return (false, "车卡生成暂不可用（未启用车卡工具）".into());
+    };
+    let Some(intent) = call
+        .arg_str("intent")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return (false, "缺少 intent 参数".into());
+    };
+    let Some(raw) = call.arg_str("importance") else {
+        return (false, "缺少 importance 参数".into());
+    };
+    let importance = match serde_json::from_value::<Importance>(serde_json::Value::String(
+        raw.to_owned(),
+    )) {
+        Ok(importance) => importance,
+        Err(_) => return (false, "importance 可选 one_shot/minor/major/protagonist".into()),
+    };
+    match crate::card_gen_tool::submit(
+        submitter.settings,
+        submitter.cards_dir,
+        submitter.session,
+        submitter.queue,
+        intent.to_owned(),
+        importance,
+        Vec::new(),
+    ) {
+        Ok(()) => (
+            true,
+            "已提交车卡请求，生成完成后会在「车卡提案」里等你审批。你可以继续对话。".into(),
+        ),
+        Err(why) => (false, why),
+    }
+}
+
 /// HTTP-backed director LLM using the same ChatModel trait.
 pub struct HttpDirectorLlm<M: ChatModel> {
     model: M,
@@ -286,12 +356,16 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         recent_turns: &[String],
         user_input: &str,
+        mut card_gen: Option<CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         if candidates.is_empty() {
             return Err(DirectorError::NoCandidates);
         }
 
-        let (base_system, base_user) = build_director_prompt(candidates, recent_turns, user_input);
+        // The tool is advertised only when it can actually be performed.
+        let card_tool = card_gen.is_some();
+        let (base_system, base_user) =
+            build_director_prompt(candidates, recent_turns, user_input, card_tool);
 
         // feat/llm-tools Phase 5: the tool loop. The director may query
         // (participants / summary / stats) before deciding. `submit_interaction`
@@ -358,6 +432,17 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
                     return Err(DirectorError::InvalidResponse(text.to_string()));
                 }
                 return Ok(id);
+            }
+
+            // The card tool is a side effect, not an answer: submit it as soon
+            // as it is called, so the request is queued even when the decision
+            // budget runs out on this round.
+            for call in &calls {
+                if call.name == crate::card_gen_tool::TOOL_NAME {
+                    let (ok, result) = submit_card_request(call, card_gen.as_mut());
+                    tool_results.push_str(&crate::tool_call::render_tool_result(call, ok, &result));
+                    tool_results.push('\n');
+                }
             }
 
             if round + 1 >= 1 {
@@ -508,7 +593,7 @@ mod tests {
             2,
         )];
 
-        let (system, user) = build_director_prompt(&candidates, &[], "hello");
+        let (system, user) = build_director_prompt(&candidates, &[], "hello", false);
         assert!(system.contains("画师"));
         assert!(system.contains("char_00000001"));
         assert!(user.contains("hello"));
@@ -572,7 +657,7 @@ mod tests {
             ),
         ];
 
-        let result = director.decide(&candidates, &[], "hello");
+        let result = director.decide(&candidates, &[], "hello", None);
         assert!(result.is_ok());
         assert_eq!(result.unwrap().as_str(), "char_00000002");
     }
@@ -609,7 +694,7 @@ mod tests {
             0,
         )];
 
-        let result = director.decide(&candidates, &[], "hello");
+        let result = director.decide(&candidates, &[], "hello", None);
         assert!(result.is_err());
     }
 
@@ -645,7 +730,7 @@ mod tests {
             0,
         )];
 
-        let result = director.decide(&candidates, &[], "hello");
+        let result = director.decide(&candidates, &[], "hello", None);
         assert!(result.is_err());
     }
 
@@ -713,7 +798,7 @@ mod tests {
             "char_00000001",
         ]);
         let director = HttpDirectorLlm::new(model);
-        let result = director.decide(&one_candidate(), &["user: 你好".into()], "你好");
+        let result = director.decide(&one_candidate(), &["user: 你好".into()], "你好", None);
         assert!(result.is_ok());
         assert_eq!(result.unwrap().as_str(), "char_00000001");
     }
@@ -724,7 +809,7 @@ mod tests {
             "{\"tool\": \"submit_interaction\", \"args\": {\"character_id\": \"char_00000001\"}}",
         ]);
         let director = HttpDirectorLlm::new(model);
-        let result = director.decide(&one_candidate(), &[], "你好");
+        let result = director.decide(&one_candidate(), &[], "你好", None);
         assert!(result.is_ok());
         assert_eq!(result.unwrap().as_str(), "char_00000001");
     }
@@ -737,7 +822,7 @@ mod tests {
             "{\"tool\": \"submit_interaction\", \"args\": {\"character_id\": \"char_00000001\"}}",
         ]);
         let director = HttpDirectorLlm::new(model);
-        let result = director.decide(&one_candidate(), &[], "你好");
+        let result = director.decide(&one_candidate(), &[], "你好", None);
         // The bad id is an InvalidResponse for the round; the loop feeds the
         // error back only for missing ids. An out-of-roster id fails the
         // candidate check immediately — the caller retries.
@@ -761,14 +846,14 @@ mod tests {
         ]);
         let director = HttpDirectorLlm::new(model);
         let candidates = one_candidate();
-        let result = director.decide(&candidates, &[], "你好");
+        let result = director.decide(&candidates, &[], "你好", None);
         assert!(result.is_ok());
         assert_eq!(result.unwrap().as_str(), "char_00000001");
     }
 
     #[test]
     fn director_prompt_carries_the_tools_section() {
-        let (system, _user) = build_director_prompt(&one_candidate(), &[], "hello");
+        let (system, _user) = build_director_prompt(&one_candidate(), &[], "hello", false);
         assert!(system.contains("get_participants"));
         assert!(system.contains("get_dialog_summary"));
         assert!(system.contains("get_interaction_stats"));
@@ -800,5 +885,123 @@ mod tests {
             args: serde_json::Map::new(),
         };
         assert!(execute_director_tool(&submit, &one_candidate(), &[]).is_none());
+    }
+
+    // ── Stage 1d: the director's card tool ────────────────────────────────
+
+    #[test]
+    fn the_card_tool_is_gated_on_the_submitter() {
+        assert!(
+            !director_tool_specs(false)
+                .iter()
+                .any(|s| s.name == crate::card_gen_tool::TOOL_NAME)
+        );
+        assert!(
+            director_tool_specs(true)
+                .iter()
+                .any(|s| s.name == crate::card_gen_tool::TOOL_NAME)
+        );
+    }
+
+    #[test]
+    fn the_card_tool_is_advertised_only_when_a_submitter_exists() {
+        let (with, _) = build_director_prompt(&one_candidate(), &[], "你好", true);
+        assert!(with.contains(crate::card_gen_tool::TOOL_NAME));
+        let (without, _) = build_director_prompt(&one_candidate(), &[], "你好", false);
+        assert!(!without.contains(crate::card_gen_tool::TOOL_NAME));
+    }
+
+    /// A model that records every prompt and answers with a fixed reply.
+    struct PromptSpyModel {
+        response: String,
+        prompts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl ChatModel for PromptSpyModel {
+        fn reply(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
+            let text = request
+                .rendered
+                .segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.prompts.lock().unwrap().push(text);
+            Ok(ChatReply::new(self.response.clone()))
+        }
+        fn metadata(&self) -> &dio_llm::ChatModelMetadata {
+            use std::sync::OnceLock;
+            static META: OnceLock<dio_llm::ChatModelMetadata> = OnceLock::new();
+            META.get_or_init(|| dio_llm::ChatModelMetadata {
+                provider: "spy".into(),
+                model: "test".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn no_submitter_means_the_card_tool_is_never_advertised() {
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let model = PromptSpyModel {
+            response: "char_00000001".into(),
+            prompts: prompts.clone(),
+        };
+        let director = HttpDirectorLlm::new(model);
+        let result = director.decide(&one_candidate(), &[], "你好", None);
+        assert!(result.is_ok());
+        let seen = prompts.lock().unwrap().join("\n");
+        assert!(
+            !seen.contains(crate::card_gen_tool::TOOL_NAME),
+            "the tool must not be advertised without a submitter:\n{seen}"
+        );
+    }
+
+    /// The card tool arm enqueues a real `card_gen` job through the shared lane.
+    #[cfg(feature = "llm-http")]
+    #[test]
+    fn the_director_submits_a_card_request_through_the_shared_lane() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).expect("cards dir");
+        let cards_dir = cards.to_str().expect("utf8").to_owned();
+
+        let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+            db_path: dir.path().join("q.db"),
+            ..Default::default()
+        })
+        .expect("queue opens");
+
+        let mut settings = crate::config::Settings::default();
+        settings.card_endpoint = Some("http://127.0.0.1:1/v1".into());
+        settings.card_model = Some("card-model".into());
+        let session = SessionId::new("s1");
+
+        let model = ScriptedModel::new(vec![
+            "{\"tool\": \"request_card_generation\", \"args\": {\"intent\": \"一个信使\", \"importance\": \"minor\"}}",
+            "char_00000001",
+        ]);
+        let director = HttpDirectorLlm::new(model);
+        let result = director.decide(
+            &one_candidate(),
+            &[],
+            "你好",
+            Some(CardGenSubmitter {
+                settings: &settings,
+                cards_dir: &cards_dir,
+                session: &session,
+                queue: &mut queue,
+            }),
+        );
+        assert!(result.is_ok(), "{result:?}");
+
+        let job = queue
+            .fetch_next_of(dio_bg_queue::JobKind::CardGen, false)
+            .expect("fetch")
+            .expect("the job is queued");
+        assert_eq!(job.kind, dio_bg_queue::JobKind::CardGen);
+        assert_eq!(job.payload["intent"], "一个信使");
+        assert_eq!(job.payload["importance"], "minor");
+        assert_eq!(job.payload["session_id"], "s1");
+        assert_eq!(job.payload["cards_dir"], cards_dir);
     }
 }

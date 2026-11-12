@@ -715,6 +715,8 @@ fn a_settlement_with_no_transcript_in_its_payload_reads_only_the_current_turns()
         // No delegation: these fixtures drive one world explicitly and
         // the runner's own store is a temp file with no sibling queues.
         "s1".to_owned(),
+        // No card generation in this fixture.
+        None,
     );
 
     // Wait for the job to be answered.

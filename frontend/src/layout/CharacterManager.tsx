@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Edit2, ImagePlus, Palette, Save, Settings, Upload, User, Download } from "lucide-react";
+import { Edit2, ImagePlus, Palette, Save, Settings, Sparkles, Upload, User, Download } from "lucide-react";
 import { CharExchange } from "./CharExchange";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -26,6 +26,7 @@ import {
   deleteCharacterRelationship,
   updateCharacterInterior,
   createCharacter,
+  requestCardGeneration,
   saveCharacterPortrait,
   type RuntimeStateDto,
 } from "../api";
@@ -44,6 +45,7 @@ import {
 } from "../character/portrait";
 import { AvatarBadge } from "../character/AvatarBadge";
 import { PortraitManagerModal } from "../character/PortraitManagerModal";
+import { CardProposalPanel } from "../character/CardProposalPanel";
 import { useSquareAvatar, invalidateSquareAvatar } from "../character/useSquareAvatar";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
@@ -242,6 +244,14 @@ const THEME_PRESETS = [
   "#fbbf24", "#fb923c", "#f87171", "#4ade80",
 ];
 
+/** 自动车卡的重要性档位（wire 值，与后端 Importance 一致）。 */
+const GEN_IMPORTANCE_OPTIONS = [
+  { value: "one_shot", label: "一次性" },
+  { value: "minor", label: "次要" },
+  { value: "major", label: "重要" },
+  { value: "protagonist", label: "主角" },
+] as const;
+
 
 function genderLabel(g?: string): string {
   if (!g || g === "unspecified") return "未指定";
@@ -275,6 +285,17 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   const [rosterError, setRosterError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // 自动车卡（阶段 1 纯文本）：内联生成表单 + 提案审批面板。
+  const [genFormOpen, setGenFormOpen] = useState(false);
+  const [genForm, setGenForm] = useState<{
+    intent: string;
+    importance: (typeof GEN_IMPORTANCE_OPTIONS)[number]["value"];
+    nameHint: string;
+    speciesHint: string;
+  }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "" });
+  const [genBusy, setGenBusy] = useState(false);
+  const [proposalPanelOpen, setProposalPanelOpen] = useState(false);
 
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [diff, setDiff] = useState<Array<{ field: string; label: string; before: string; after: string }>>([]);
@@ -348,6 +369,37 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       })
       .catch((e) => setError(`刷新角色列表失败：${e}`));
   }, []);
+
+  // 自动车卡：提交意图 → 后端生成提案（只暂存不落盘），审批在「车卡提案」面板里做。
+  const submitCardGeneration = useCallback(async () => {
+    if (!cardsDir) {
+      setError("角色库目录未就绪，无法生成");
+      return;
+    }
+    const intent = genForm.intent.trim();
+    if (!intent) {
+      setError("请先填写生成意图");
+      return;
+    }
+    setGenBusy(true);
+    setError(null);
+    try {
+      const proposal = await requestCardGeneration(
+        cardsDir,
+        intent,
+        genForm.importance,
+        genForm.nameHint.trim() || undefined,
+        genForm.speciesHint.trim() || undefined,
+      );
+      setNotice(`已生成提案：${proposal.card?.core?.name ?? proposal.proposal_id}，请在「车卡提案」中审批`);
+      setGenFormOpen(false);
+      setProposalPanelOpen(true);
+    } catch (e) {
+      setError(`生成角色失败：${e}`);
+    } finally {
+      setGenBusy(false);
+    }
+  }, [cardsDir, genForm]);
 
   // 立绘 / 主题色
   // 背景层读 `portraitDataUrl` —— 它永远是**已落盘**的那一张。上传 / 裁剪攒在齿轮
@@ -1042,6 +1094,27 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               >
                 + 新建角色
               </button>
+              {/* 自动车卡：和「新建角色」并排的两步 —— 填意图生成提案，提案进审批面板。 */}
+              <button
+                className="w-full rounded-lg transition-colors mt-2 flex items-center justify-center gap-1.5"
+                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+                onClick={() => setGenFormOpen(true)}
+                title="按意图自动生成一张角色卡提案（先暂存，审批后才落盘）"
+              >
+                <Sparkles style={{ width: 12, height: 12 }} /> 生成角色
+              </button>
+              <button
+                className="w-full rounded-lg transition-colors mt-2 flex items-center justify-center gap-1.5"
+                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+                onClick={() => setProposalPanelOpen(true)}
+                title="查看待审批的车卡提案（同意才落盘，拒绝即丢弃）"
+              >
+                车卡提案
+              </button>
             </div>
           </aside>
 
@@ -1287,6 +1360,143 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 保存并继续
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 自动车卡：意图表单（固定浮层，不改现有布局） */}
+      {genFormOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1900,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "oklch(0 0 0 / 0.5)",
+          }}
+        >
+          <div
+            className="cm-panel"
+            style={{
+              background: "var(--cm-bg-raised)",
+              border: "1px solid var(--cm-edge-border)",
+              borderRadius: 12,
+              padding: "18px 20px",
+              width: 420,
+              maxWidth: "92vw",
+              color: "var(--cm-fg)",
+              boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 14, fontWeight: 600 }}>生成角色</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>意图（必填）</label>
+              <textarea
+                value={genForm.intent}
+                onChange={(e) => setGenForm((prev) => ({ ...prev, intent: e.target.value }))}
+                rows={3}
+                placeholder="例：一个沉默的女人，守着一座没人来的驿站"
+                className="cm-input"
+                style={{ padding: "6px 10px", fontSize: 12, resize: "vertical", fontFamily: "var(--cm-serif)" }}
+              />
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+                <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>重要程度</label>
+                <select
+                  value={genForm.importance}
+                  onChange={(e) =>
+                    setGenForm((prev) => ({
+                      ...prev,
+                      importance: e.target.value as typeof prev.importance,
+                    }))
+                  }
+                  className="cm-input cm-select"
+                  style={{ padding: "6px 10px", fontSize: 12 }}
+                >
+                  {GEN_IMPORTANCE_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>{o.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+                <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>名字（可选）</label>
+                <input
+                  value={genForm.nameHint}
+                  onChange={(e) => setGenForm((prev) => ({ ...prev, nameHint: e.target.value }))}
+                  placeholder="不填则自动生成"
+                  className="cm-input"
+                  style={{ padding: "6px 10px", fontSize: 12 }}
+                />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+                <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>物种（可选）</label>
+                <input
+                  value={genForm.speciesHint}
+                  onChange={(e) => setGenForm((prev) => ({ ...prev, speciesHint: e.target.value }))}
+                  placeholder="例：人类 / 狐妖"
+                  className="cm-input"
+                  style={{ padding: "6px 10px", fontSize: 12 }}
+                />
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
+              <button
+                className="cm-btn"
+                style={{ padding: "6px 14px", fontSize: 12 }}
+                onClick={() => setGenFormOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                className="cm-btn-accent"
+                style={{ padding: "6px 14px", fontSize: 12 }}
+                disabled={genBusy || !cardsDir}
+                onClick={() => void submitCardGeneration()}
+              >
+                {genBusy ? "生成中…" : "提交"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 车卡提案审批面板（固定浮层；提案不落盘，同意才发号） */}
+      {proposalPanelOpen && cardsDir && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1700,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "oklch(0 0 0 / 0.5)",
+          }}
+        >
+          <div
+            className="cm-panel"
+            style={{
+              background: "var(--cm-bg-raised)",
+              border: "1px solid var(--cm-edge-border)",
+              borderRadius: 12,
+              width: 560,
+              maxWidth: "94vw",
+              maxHeight: "80vh",
+              overflowY: "auto",
+              boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+            }}
+          >
+            <CardProposalPanel
+              cardsDir={cardsDir}
+              onApproved={(id) => onSelect(id)}
+              onClose={() => setProposalPanelOpen(false)}
+            />
           </div>
         </div>
       )}

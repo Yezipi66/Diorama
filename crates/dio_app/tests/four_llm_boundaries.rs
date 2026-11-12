@@ -184,6 +184,13 @@ impl Fixture {
         }
     }
 
+    /// A shared default configuration, so the `&Settings` the context borrows
+    /// outlives it.
+    fn test_settings() -> &'static dio_app::Settings {
+        static SETTINGS: std::sync::OnceLock<dio_app::Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(dio_app::Settings::default)
+    }
+
     fn ctx(&self) -> ChatToolContext<'_> {
         ChatToolContext {
             session: &self.session,
@@ -196,6 +203,8 @@ impl Fixture {
             // work refuses in-character rather than reporting a success that
             // queued nothing.
             queue: None,
+            cards_dir: "",
+            settings: Self::test_settings(),
         }
     }
 }
@@ -469,7 +478,7 @@ fn the_director_sees_the_roster_but_no_card_secrets_and_no_relationships() {
         ),
     ];
     director
-        .decide(&candidates, &["画师: 我先走了。".to_string()], "路上小心")
+        .decide(&candidates, &["画师: 我先走了。".to_string()], "路上小心", None)
         .expect("the spy answers with an id");
 
     let prompt = model.prompts();
@@ -507,7 +516,7 @@ fn the_directors_tally_is_labelled_as_a_count_and_not_as_a_relationship() {
         7,
     )];
     director
-        .decide(&candidates, &[], "继续")
+        .decide(&candidates, &[], "继续", None)
         .expect("the spy answers with an id");
 
     let prompt = model.prompts();
@@ -553,7 +562,7 @@ fn every_director_tool_answers_only_from_the_decision_context() {
             HealthStatus::Normal,
             1,
         ));
-        let _ = director.decide(&scratch, &["画师: 我先走了。".to_string()], "路上小心");
+        let _ = director.decide(&scratch, &["画师: 我先走了。".to_string()], "路上小心", None);
         // The tool name appears in the advertised tool section; that is the
         // surface being declared, not data crossing it.
         assert!(
@@ -918,6 +927,7 @@ fn the_four_roles_keep_distinct_and_non_overlapping_reach() {
         )],
         &[],
         "走",
+        None,
     );
     let prompt = model.prompts();
     assert!(prompt.contains("画师"), "the director reads the roster");

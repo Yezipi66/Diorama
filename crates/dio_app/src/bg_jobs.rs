@@ -46,9 +46,12 @@ use dio_core::CharacterCard;
 use dio_llm::WriteModel;
 use dio_store::SqliteCharacterMemoryRepository;
 
+use crate::config::Settings;
 use crate::dump::{Dump, DumpObserver};
 use crate::extract::{extract_if_due, Extracted};
 use crate::state_llm::{StateChange, StateLlm};
+#[cfg(feature = "llm-http")]
+use dio_core::card_gen::Importance;
 
 /// What a finished background job reports back to the chat loop.
 ///
@@ -166,6 +169,27 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
+    /// A card generation finished and its proposal was staged.
+    ///
+    /// Carries no proposal: the proposal is on disk under
+    /// `<cards>/.pending/<id>/`, and the approval surface reads it from there.
+    /// This outcome says only "a proposal is waiting", which is what the chat
+    /// loop needs to tell the user; the panel already knows how to list it.
+    CardGenDone {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+    },
+    /// A card generation failed; the queue will retry it.
+    ///
+    /// A separate variant from `CardGenDone`, and not cosmetic: a generation
+    /// that never staged a proposal is work still owed, and reporting it as
+    /// done would tell the user a card was waiting when nothing is.
+    CardGenTrouble {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+        /// User-safe description of the failure.
+        error: String,
+    },
     /// The job's result was **discarded**: the conversation it rested on was
     /// replaced while it ran, so the answer describes a world that no longer
     /// exists.
@@ -260,6 +284,8 @@ impl BgJobOutcome {
             | Self::LongTermTrouble { job_id, .. }
             | Self::RoleWorldSettled { job_id, .. }
             | Self::RoleWorldTrouble { job_id, .. }
+            | Self::CardGenDone { job_id, .. }
+            | Self::CardGenTrouble { job_id, .. }
             | Self::Superseded { job_id, .. } => job_id,
         }
     }
@@ -275,6 +301,8 @@ impl BgJobOutcome {
             Self::LongTermTrouble { .. } => "long_term_trouble",
             Self::RoleWorldSettled { .. } => "role_world_settled",
             Self::RoleWorldTrouble { .. } => "role_world_trouble",
+            Self::CardGenDone { .. } => "card_gen_done",
+            Self::CardGenTrouble { .. } => "card_gen_trouble",
             Self::Superseded { .. } => "superseded",
         }
     }
@@ -296,6 +324,7 @@ impl BgJobOutcome {
                 | Self::StateTrouble { .. }
                 | Self::LongTermTrouble { .. }
                 | Self::RoleWorldTrouble { .. }
+                | Self::CardGenTrouble { .. }
                 | Self::Superseded { .. }
         )
     }
@@ -477,6 +506,7 @@ impl BgJobRunner {
         poll_interval: Duration,
         queue_backoff: QueueBackoff,
         main_session: String,
+        card_settings: Option<crate::config::Settings>,
     ) -> Self
     where
         X: WriteModel + Send + Sync + Clone + 'static,
@@ -490,6 +520,7 @@ impl BgJobRunner {
             poll_interval,
             queue_backoff,
             main_session,
+            card_settings,
             Arc::new(StdoutAnnouncer),
         )
     }
@@ -539,6 +570,11 @@ impl BgJobRunner {
         // in rather than derived from the queue path: the path is a filename
         // and parsing one back out would be a second opinion about identity.
         main_session: String,
+        // The card generation lane's configuration. `None` means the lane is
+        // not spawned at all — the same "nothing to evaluate against" rule the
+        // long-term lane follows, here because a card job with no card role
+        // configured could only ever fail.
+        card_settings: Option<crate::config::Settings>,
         // Where `@bg-job` lines go, cloned per lane before any thread starts:
         // three lanes announce, and a lane cannot share a `dyn Write` with the
         // conversation's thread. An `Arc` over a channel is the whole of it.
@@ -668,6 +704,62 @@ impl BgJobRunner {
                 }
             }
         }
+
+        // Card generation lane (llm-http only). A character asked for somebody
+        // new through `request_card_generation`; the tool only *submits* the
+        // job, and this lane runs the bounded model loop that stages a proposal.
+        //
+        // Its own lane, and not the write lane, because a card generation is a
+        // multi-round model loop that ends in a user-approval panel — work of a
+        // different shape and latency than memory extraction, which must not
+        // have to wait behind it (or hold it up). `strict_order = false`: each
+        // request is independent, and one character's card must not be held
+        // behind another's.
+        #[cfg(feature = "llm-http")]
+        if let Some(card_settings) = card_settings {
+            match Queue::open(QueueConfig {
+                db_path: queue_path.clone(),
+                base_delay: queue_backoff.base_delay,
+                max_backoff: queue_backoff.max_backoff,
+            }) {
+                Ok(mut queue) => {
+                    let card_repo = repo.clone();
+                    let card_tx = result_tx.clone();
+                    let card_stop = stop.clone();
+                    let card_announcer = Arc::clone(&announcer);
+                    let card_poll = poll_interval;
+                    handles.push(std::thread::spawn(move || {
+                        while !card_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            match queue.fetch_next_of(JobKind::CardGen, false) {
+                                Ok(Some(job)) => {
+                                    let outcome =
+                                        handle_card_gen(&job, &card_repo, &card_settings);
+                                    finish(
+                                        &mut queue,
+                                        &job,
+                                        outcome,
+                                        &card_tx,
+                                        &*card_announcer,
+                                    );
+                                }
+                                Ok(None) => std::thread::sleep(card_poll),
+                                Err(_) => {
+                                    std::thread::sleep(Duration::from_millis(200))
+                                }
+                            }
+                        }
+                    }));
+                    any_lane = true;
+                }
+                Err(e) => {
+                    eprintln!("⚠ 后台队列车卡生成道启动失败（任务将保留在队列中）: {e}");
+                }
+            }
+        }
+        // The lane is compiled out offline, so the settings are consumed either
+        // way rather than left as an unused parameter.
+        #[cfg(not(feature = "llm-http"))]
+        let _ = card_settings;
 
         // Write lane: no strict order — the extraction watermark naturally
         // serializes passes (a later pass covers an earlier un-extracted
@@ -851,6 +943,8 @@ impl BgJobRunner {
                 | BgJobOutcome::LongTermTrouble { job_id: id, .. }
                 | BgJobOutcome::RoleWorldSettled { job_id: id, .. }
                 | BgJobOutcome::RoleWorldTrouble { job_id: id, .. }
+                | BgJobOutcome::CardGenDone { job_id: id, .. }
+                | BgJobOutcome::CardGenTrouble { job_id: id, .. }
                 | BgJobOutcome::Superseded { job_id: id, .. } => id == job_id,
             };
             if matches {
@@ -995,6 +1089,7 @@ fn lane_of(kind: &JobKind) -> &'static str {
         JobKind::StateLlm => "state",
         JobKind::StateLongTerm => "long_term",
         JobKind::RoleWorld => "role_world",
+        JobKind::CardGen => "card_gen",
         JobKind::WriteLlm => "write",
     }
 }
@@ -1428,6 +1523,105 @@ fn turn_is_replaced(repo: &SqliteCharacterMemoryRepository, turn_id: &str) -> bo
         Ok(record) => !record.superseded_by.is_empty(),
         Err(_) => true,
     }
+}
+
+/// Process one `CardGen` job: run the bounded card-generation loop and stage
+/// the resulting proposal.
+///
+/// The tool that accepts the request only *submits* it; this is the half that
+/// does the model work. It mirrors the other lanes' failure contract: a
+/// malformed payload and a model/transport failure are both troubles, and the
+/// queue retries with backoff (`max_retries = None` at submit, so LLM work
+/// retries until it lands). A staged proposal is `CardGenDone`; the proposal
+/// itself is on disk under `<cards>/.pending/`, not in the outcome, because the
+/// approval surface reads it from there and the chat loop only needs to know
+/// that one is waiting.
+#[cfg(feature = "llm-http")]
+fn handle_card_gen(
+    job: &Job,
+    repo: &SqliteCharacterMemoryRepository,
+    settings: &Settings,
+) -> Handled {
+    let trouble = |job: &Job, why: String| {
+        Err((
+            BgJobOutcome::CardGenTrouble {
+                job_id: job.id.clone(),
+                error: why.clone(),
+            },
+            why,
+        ))
+    };
+
+    let intent = match job.payload.get("intent").and_then(|v| v.as_str()) {
+        Some(s) => s.to_owned(),
+        None => return trouble(job, "missing intent in job payload".into()),
+    };
+    let importance = match job.payload.get("importance") {
+        Some(value) => match serde_json::from_value::<Importance>(value.clone()) {
+            Ok(importance) => importance,
+            Err(e) => return trouble(job, format!("bad importance: {e}")),
+        },
+        None => return trouble(job, "missing importance in job payload".into()),
+    };
+    let session_id = match job.payload.get("session_id").and_then(|v| v.as_str()) {
+        Some(s) => s.to_owned(),
+        None => return trouble(job, "missing session_id in job payload".into()),
+    };
+    let cards_dir = match job.payload.get("cards_dir").and_then(|v| v.as_str()) {
+        Some(s) => s.to_owned(),
+        None => return trouble(job, "missing cards_dir in job payload".into()),
+    };
+    let source_turn_ids: Vec<String> = job
+        .payload
+        .get("source_turn_ids")
+        .and_then(|v| v.as_array())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let tool = crate::card_gen_tools::SqliteCardGenTool::new(repo.clone(), &cards_dir);
+    let pending = crate::card_pending::PendingStore::new(&cards_dir);
+    let request = crate::card_gen_handler::CardGenRequest {
+        intent,
+        importance,
+        caller: crate::card_gen::ProposalCaller::Chat,
+        session_id: Some(SessionId::new(session_id)),
+        source_turn_ids,
+        created_at: chrono::Utc::now().timestamp_millis(),
+        name_hint: None,
+        species_hint: None,
+    };
+    match crate::card_gen_handler::generate_card_with_settings(settings, &tool, &pending, request) {
+        Ok(_) => Ok(BgJobOutcome::CardGenDone {
+            job_id: job.id.clone(),
+        }),
+        Err(e) => trouble(job, e.to_string()),
+    }
+}
+
+/// The offline stand-in for [`handle_card_gen`].
+///
+/// The card lane is compiled out without `llm-http`, so this exists only so
+/// the lane's call site has one shape to compile against. It can never be
+/// reached in a build that has no lane, and it reports the truth rather than
+/// pretending a card was staged.
+#[cfg(not(feature = "llm-http"))]
+#[allow(dead_code)]
+fn handle_card_gen(
+    job: &Job,
+    _repo: &SqliteCharacterMemoryRepository,
+    _settings: &Settings,
+) -> Handled {
+    Err((
+        BgJobOutcome::CardGenTrouble {
+            job_id: job.id.clone(),
+            error: "card generation needs the llm-http build".into(),
+        },
+        "card generation needs the llm-http build".into(),
+    ))
 }
 
 /// Process one StateLlm job (BUG-7: god's-eye view).
@@ -1967,6 +2161,76 @@ mod tests {
         assert_eq!(dto.kind, "role_world_trouble");
         assert_eq!(dto.status, "trouble");
         assert_eq!(dto.error_redacted.as_deref(), Some("role_world_trouble"));
+    }
+
+    fn card_gen_done_outcome() -> BgJobOutcome {
+        BgJobOutcome::CardGenDone {
+            job_id: "job-009".into(),
+        }
+    }
+
+    fn card_gen_trouble_outcome() -> BgJobOutcome {
+        BgJobOutcome::CardGenTrouble {
+            job_id: "job-010".into(),
+            error: format!("card model endpoint {SENSITIVE_MARKER} failed"),
+        }
+    }
+
+    #[test]
+    fn card_gen_done_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(card_gen_done_outcome());
+        assert_eq!(dto.job_id, "job-009");
+        assert_eq!(dto.kind, "card_gen_done");
+        assert_eq!(dto.status, "done");
+        assert!(dto.error_redacted.is_none());
+    }
+
+    #[test]
+    fn card_gen_trouble_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(card_gen_trouble_outcome());
+        assert_eq!(dto.job_id, "job-010");
+        assert_eq!(dto.kind, "card_gen_trouble");
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.error_redacted.as_deref(), Some("card_gen_trouble"));
+    }
+
+    /// The two accessors every variant must answer: the queue identity is the
+    /// same string the caller submitted, and the trouble half is not a success.
+    #[test]
+    fn card_gen_outcomes_answer_their_own_identity() {
+        let done = card_gen_done_outcome();
+        assert_eq!(done.job_id(), "job-009");
+        assert_eq!(done.kind(), "card_gen_done");
+        assert!(done.succeeded());
+
+        let trouble = card_gen_trouble_outcome();
+        assert_eq!(trouble.job_id(), "job-010");
+        assert_eq!(trouble.kind(), "card_gen_trouble");
+        assert!(!trouble.succeeded());
+    }
+
+    #[cfg(not(feature = "llm-http"))]
+    #[test]
+    fn offline_the_card_handler_reports_a_trouble_rather_than_a_phantom_success() {
+        let job = Job {
+            id: "job-card-offline".into(),
+            kind: JobKind::CardGen,
+            payload: serde_json::json!({}),
+            status: JobStatus::Pending,
+            retry_count: 0,
+            max_retries: None,
+            next_retry_at: None,
+            created_at: 0,
+            updated_at: 0,
+            consumed_at: None,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db"))
+            .expect("repo opens");
+        let (outcome, why) = handle_card_gen(&job, &repo, &Settings::default())
+            .expect_err("offline cannot generate a card");
+        assert!(matches!(outcome, BgJobOutcome::CardGenTrouble { .. }));
+        assert!(why.contains("llm-http"), "{why}");
     }
 
     #[test]

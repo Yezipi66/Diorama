@@ -108,6 +108,7 @@ fn position_of(
 fn a_move_request_carries_the_three_names() {
     let f = fixture();
     let repo = repo(&f);
+    let settings = dio_app::Settings::default();
     let ctx = dio_app::chat_tools::ChatToolContext {
         session: &SessionId::new("s1"),
         self_id: &CharacterId::new(&f.me),
@@ -116,6 +117,8 @@ fn a_move_request_carries_the_three_names() {
         repo: &repo,
         current_seq: 1,
         queue: None,
+        cards_dir: "",
+        settings: &settings,
     };
     let call = dio_app::tool_call::ToolCall {
         name: "set_own_position".to_owned(),
@@ -145,6 +148,7 @@ fn a_move_request_carries_the_three_names() {
 fn a_move_request_without_all_three_names_is_refused() {
     let f = fixture();
     let repo = repo(&f);
+    let settings = dio_app::Settings::default();
     let ctx = dio_app::chat_tools::ChatToolContext {
         session: &SessionId::new("s1"),
         self_id: &CharacterId::new(&f.me),
@@ -153,6 +157,8 @@ fn a_move_request_without_all_three_names_is_refused() {
         repo: &repo,
         current_seq: 1,
         queue: None,
+        cards_dir: "",
+        settings: &settings,
     };
     let call = dio_app::tool_call::ToolCall {
         name: "set_own_position".to_owned(),
