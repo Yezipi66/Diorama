@@ -35,8 +35,9 @@
 //! Because they stop. The lorebook is rendered into these turns and nothing
 //! does anything to keep it there; as the conversation grows it leaves the
 //! sliding window on its own and stops costing tokens. The bound is five
-//! rounds, after which the character is expected to have written their own
-//! reading of the world (the `write_world_setting` tool). That is the whole
+//! rounds, after which the character is expected to have formed their own
+//! reading of the world — the background role-world pass lands on the
+//! fifth round (`role_world_counter::FIRST_INTERVAL`). That is the whole
 //! mechanism — no summarising, no pinning, no retention. A later pass that
 //! tries to keep it in the window would be a different design and should not
 //! be added quietly.

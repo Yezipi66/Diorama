@@ -134,7 +134,7 @@ fn the_acknowledgement_is_a_character_line_and_carries_no_job_id() {
 #[test]
 fn the_counter_survives_a_failed_submit_and_clears_on_a_good_one() {
     // The rule, exercised through the real queue rather than a mock.
-    use dio_app::role_world_counter::{Interval, RoleWorldCounter};
+    use dio_app::role_world_counter::{Interval, RoleWorldCounter, FIRST_INTERVAL};
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bg.db");
@@ -142,7 +142,7 @@ fn the_counter_survives_a_failed_submit_and_clears_on_a_good_one() {
     let me = dio_core::session::CharacterId::new("char_00000001");
     let session = dio_core::session::SessionId::new("s1");
 
-    for _ in 0..20 {
+    for _ in 0..FIRST_INTERVAL {
         counter.observe(&me);
     }
     assert!(counter.is_due(&me, Interval::BeforeFirst));

@@ -7,10 +7,10 @@
 //! That last clause was not true. `store_role_world_count` had exactly one
 //! production caller, and it sat inside the `Ok` branch of `submit_role_world`
 //! — so the count was written at the moment a reading was submitted and at no
-//! other time. A run of nineteen rounds wrote nothing at all.
+//! other time. A run of four rounds wrote nothing at all.
 //!
-//! The visible consequence is that `FIRST_INTERVAL = 20` is unreachable across
-//! a restart: a user who talks for nineteen rounds, closes the app, and comes
+//! The visible consequence is that `FIRST_INTERVAL = 5` is unreachable across
+//! a restart: a user who talks for four rounds, closes the app, and comes
 //! back starts again from zero. Worse, it is invisible — the counter reads
 //! correctly for the life of the process, so nothing anywhere is wrong-looking
 //! until the one moment it matters.
@@ -60,7 +60,7 @@ fn an_observed_round_is_durable_before_anything_is_submitted() {
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
     let sid = session();
 
-    // One round. Far short of the threshold of twenty, and no submit anywhere
+    // One round. Far short of the threshold of five, and no submit anywhere
     // in sight — this is the state the old code never wrote down.
     let count: u32 = 1;
     repo.store_role_world_count(&sid, &chara(), count)
@@ -95,13 +95,13 @@ fn a_count_that_was_never_advanced_has_no_row() {
 }
 
 #[test]
-fn nineteen_rounds_of_persistence_accumulate_across_reopens() {
-    // The shape of the actual bug, in miniature. Nineteen is one short of
+fn four_rounds_of_persistence_accumulate_across_reopens() {
+    // The shape of the actual bug, in miniature. Four is one short of
     // `FIRST_INTERVAL`, which is precisely the state that was being thrown
     // away: the run reached the threshold only if the previous session's counts
     // had survived, and they had not.
     let db = store_path();
-    for _ in 0..19 {
+    for _ in 0..4 {
         let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
         let sid = session();
         let next = repo
@@ -118,8 +118,8 @@ fn nineteen_rounds_of_persistence_accumulate_across_reopens() {
         reopened
             .load_role_world_count(&session(), &chara())
             .expect("load"),
-        Some(19),
-        "nineteen persisted rounds are nineteen, not zero"
+        Some(4),
+        "four persisted rounds are four, not zero"
     );
 }
 
@@ -149,7 +149,7 @@ fn a_role_world_count_never_reads_as_a_character_divergence() {
     // their card. They are read by different code for different decisions.
     //
     // Without a filter, the UI listed an English `role_world` row beside 关系 and
-    // 情绪, climbing toward 20 and 50 — a number about how far a character has
+    // 情绪, climbing toward 5 and 50 — a number about how far a character has
     // wandered that means nothing to the panel that showed it.
     //
     // Filtering by `from_key` rather than by an explicit exclusion list is the

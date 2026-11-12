@@ -38,13 +38,18 @@ use dio_core::session::CharacterId;
 
 /// Rounds before the first reading, and between later ones.
 ///
-/// The first is shorter because a character with no position at all is
-/// visibly wrong — it is rendered as nothing on every turn until the first
-/// generation lands, and that absence is a hole in the character rather than a
-/// gap. Later intervals are longer because a position changes slowly, and
-/// re-asking every 20 rounds would spend a write-llm pass on a reading that has
-/// not moved.
-pub const FIRST_INTERVAL: u32 = 20;
+/// The first is five because that is when the lorebook stops being injected
+/// (`lorebook_inject`'s opening window): the opening rounds tell the character
+/// how the world runs, and the fifth is where it is expected to have worked out
+/// its own reading of them. Forming it earlier would ask a position of a
+/// character that has only just been told the rules; forming it later would
+/// leave the injection window and the reading window disjoint, so the character
+/// spends rounds it was taught the rules without a position of its own.
+///
+/// Later intervals are longer because a position changes slowly, and re-asking
+/// every five rounds would spend a write-llm pass on a reading that has not
+/// moved.
+pub const FIRST_INTERVAL: u32 = 5;
 /// Rounds between later readings.
 pub const RECUR_INTERVAL: u32 = 50;
 
@@ -143,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_reading_comes_at_twenty_rounds_and_later_ones_at_fifty() {
+    fn the_first_reading_comes_at_five_rounds_and_later_ones_at_fifty() {
         let mut c = RoleWorldCounter::default();
         let a = who("char_00000001");
         for round in 0..FIRST_INTERVAL {
@@ -155,7 +160,7 @@ mod tests {
         }
         assert!(
             c.is_due(&a, Interval::BeforeFirst),
-            "the 20th round is the first"
+            "the fifth round is the first"
         );
 
         c.clear_after_submit(&a);
@@ -179,7 +184,7 @@ mod tests {
         // The next turn must therefore still be due.
         let mut c = RoleWorldCounter::default();
         let a = who("char_00000001");
-        for _ in 0..20 {
+        for _ in 0..FIRST_INTERVAL {
             c.observe(&a);
         }
         assert!(c.is_due(&a, Interval::BeforeFirst));
@@ -201,7 +206,7 @@ mod tests {
     fn a_confirmed_submit_ends_the_interval() {
         let mut c = RoleWorldCounter::default();
         let a = who("char_00000001");
-        for _ in 0..20 {
+        for _ in 0..FIRST_INTERVAL {
             c.observe(&a);
         }
         c.clear_after_submit(&a);
@@ -217,7 +222,7 @@ mod tests {
         let mut c = RoleWorldCounter::default();
         let talker = who("char_00000001");
         let listener = who("char_00000002");
-        for _ in 0..20 {
+        for _ in 0..FIRST_INTERVAL {
             c.observe(&talker);
         }
         assert!(c.is_due(&talker, Interval::BeforeFirst));
@@ -229,7 +234,7 @@ mod tests {
     fn a_count_survives_a_restart() {
         let a = who("char_00000001");
         let mut c = RoleWorldCounter::default();
-        for _ in 0..20 {
+        for _ in 0..FIRST_INTERVAL {
             c.observe(&a);
         }
         // Persist, drop the process, restore.
@@ -250,7 +255,7 @@ mod tests {
         // character per turn to record nothing.
         let mut c = RoleWorldCounter::default();
         let a = who("char_00000001");
-        for _ in 0..20 {
+        for _ in 0..FIRST_INTERVAL {
             c.observe(&a);
         }
         c.clear_after_submit(&a);

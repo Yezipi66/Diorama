@@ -6141,8 +6141,8 @@ where
                 // reading is finally submitted.
                 //
                 // Writing it only at submit time made `FIRST_INTERVAL` unreachable
-                // across a restart: nineteen rounds wrote nothing, so a user who
-                // closed the app before the twentieth started again from zero —
+                // across a restart: four rounds wrote nothing, so a user who
+                // closed the app before the fifth started again from zero —
                 // and nothing looked wrong until the one moment it mattered. The
                 // counter's own docs already claimed this count "must survive a
                 // restart", so the code was contradicting its own contract.

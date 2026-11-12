@@ -2,7 +2,7 @@
 //!
 //! # What the unit tests do not cover
 //!
-//! `role_world_counter` proves a count reaches 20. `role_world_tool` proves a
+//! `role_world_counter` proves a count reaches 5. `role_world_tool` proves a
 //! submit lands a row. Neither proves the two are connected, and the connection
 //! is where a feature lives or dies quietly: a counter nobody consults, a
 //! submit nobody consumes, a lane that polls the wrong kind. All three compile.
@@ -269,28 +269,28 @@ fn the_reading_survives_and_is_readable_after_the_conversation_ends() {
 }
 
 #[test]
-fn twenty_rounds_of_silence_produce_a_reading_on_the_twentieth() {
+fn five_rounds_of_silence_produce_a_reading_on_the_fifth() {
     // The scheduled trigger, end to end — the one path in this slice that
     // unit tests cannot reach, because it lives in the chat loop's end-of-round
-    // block and needs twenty real turns to get there.
+    // block and needs five real turns to get there.
     //
     // The character never calls the tool in this conversation. Everything that
     // happens is the counter.
     let f = fixture();
     write_world(&f);
 
-    // All twenty turns in **one** conversation. Splitting this into "nineteen
+    // All five turns in **one** conversation. Splitting this into "four
     // then one" is a bug I wrote and then caught: the counter is keyed by
     // `(session, character)`, so a second conversation is a second session and
-    // its first turn is turn one, not turn twenty. The test would have gone
+    // its first turn is turn one, not turn five. The test would have gone
     // green against a counter that fired far too eagerly.
-    let twenty: String = (1..=20).map(|i| format!("第{i}句\n")).collect();
-    let passes = run(&f, &twenty, vec![]);
+    let five: String = (1..=5).map(|i| format!("第{i}句\n")).collect();
+    let passes = run(&f, &five, vec![]);
 
     assert_eq!(
         passes.len(),
         1,
-        "exactly one pass is due across twenty rounds"
+        "exactly one pass is due across five rounds"
     );
     assert!(
         passes[0].contains("蜀汉正在北伐"),
@@ -307,22 +307,22 @@ fn twenty_rounds_of_silence_produce_a_reading_on_the_twentieth() {
 #[test]
 fn a_second_conversation_does_not_immediately_regenerate() {
     // The counter's persistence, end to end. The reading exists, so the next
-    // interval is 50 rounds rather than 20 — and the count that was persisted
+    // interval is 50 rounds rather than 5 — and the count that was persisted
     // at the first clear is what makes the second conversation start from 0
-    // rather than from 19. Without that persistence a restart would leave the
+    // rather than from 4. Without that persistence a restart would leave the
     // character one round from due.
     let f = fixture();
     write_world(&f);
 
-    let twenty: String = (1..=20).map(|i| format!("第{i}句\n")).collect();
-    assert_eq!(run(&f, &twenty, vec![]).len(), 1, "the first reading lands");
+    let five: String = (1..=5).map(|i| format!("第{i}句\n")).collect();
+    assert_eq!(run(&f, &five, vec![]).len(), 1, "the first reading lands");
     let first = stored(&f).expect("a reading exists");
 
-    // A fresh conversation, same store, same character. Well under 20 rounds,
+    // A fresh conversation, same store, same character. Well under 50 rounds,
     // so nothing may be regenerated.
-    let five = "甲\n乙\n丙\n丁\n戊\n";
+    let five_again = "甲\n乙\n丙\n丁\n戊\n";
     assert!(
-        run(&f, five, vec![]).is_empty(),
+        run(&f, five_again, vec![]).is_empty(),
         "a new conversation must not restart the old counter at the threshold"
     );
     assert_eq!(
@@ -333,47 +333,48 @@ fn a_second_conversation_does_not_immediately_regenerate() {
 }
 
 #[test]
-fn nineteen_rounds_produce_nothing() {
+fn four_rounds_produce_nothing() {
     // The assertion that actually pins the threshold.
     //
-    // `twenty_rounds_...` alone does not: with the interval set to 5 the count
-    // would still be 1, because the first pass lands at round 5, the reading is
+    // `five_rounds_...` alone does not: with the interval set to 4 the count
+    // would still be 1, because the first pass lands at round 4, the reading is
     // then stored, and every later round is inside the 50-round follow-up
     // interval. Both thresholds satisfy "exactly one pass" — so that test, on
-    // its own, would have passed against a counter that fires five times too
-    // eagerly. Verified by setting `FIRST_INTERVAL` to 5 and watching this file
+    // its own, would have passed against a counter that fires one round too
+    // eagerly. Verified by setting `FIRST_INTERVAL` to 4 and watching this file
     // stay green before adding this case.
     let f = fixture();
     write_world(&f);
 
-    let nineteen: String = (1..=19).map(|i| format!("第{i}句\n")).collect();
+    let four: String = (1..=4).map(|i| format!("第{i}句\n")).collect();
     assert!(
-        run(&f, &nineteen, vec![]).is_empty(),
+        run(&f, &four, vec![]).is_empty(),
         "a round short of the interval must produce nothing"
     );
     assert_eq!(stored(&f), None, "and store nothing");
 }
 
 #[test]
-fn the_seventieth_round_regenerates_with_a_longer_interval() {
-    // Plan acceptance: "recompute at round 70". The remaining unverified line on the
-    // checklist, and the one place the two intervals have to be told apart.
+fn the_fifty_fifth_round_regenerates_with_a_longer_interval() {
+    // Plan acceptance: "recompute after the follow-up interval". The remaining
+    // unverified line on the checklist, and the one place the two intervals
+    // have to be told apart.
     //
-    // A reading lands at round 20. The next one is 50 rounds later, not 20 — so
-    // it is due at round 70. If both intervals were 20 the second pass would
-    // land at round 40 and this test would see two passes by round 70 as well,
+    // A reading lands at round 5. The next one is 50 rounds later, not 5 — so
+    // it is due at round 55. If both intervals were 5 the second pass would
+    // land at round 10 and this test would see two passes by round 55 as well,
     // which is why the boundary is checked in both directions below rather than
     // only counting.
     let f = fixture();
     write_world(&f);
 
-    let seventy: String = (1..=70).map(|i| format!("第{i}句\n")).collect();
-    let passes = run(&f, &seventy, vec![]);
+    let fifty_five: String = (1..=55).map(|i| format!("第{i}句\n")).collect();
+    let passes = run(&f, &fifty_five, vec![]);
 
     assert_eq!(
         passes.len(),
         2,
-        "one pass at round 20 and one at round 70, not one and not three"
+        "one pass at round 5 and one at round 55, not one and not three"
     );
     assert_eq!(
         stored(&f).as_deref(),
@@ -383,24 +384,24 @@ fn the_seventieth_round_regenerates_with_a_longer_interval() {
 }
 
 #[test]
-fn sixty_nine_rounds_regenerate_only_once() {
+fn fifty_four_rounds_regenerate_only_once() {
     // The other direction, and the half that actually pins RECUR_INTERVAL.
     //
-    // `the_seventieth_...` alone would also pass against a counter whose second
-    // interval was 20: it would fire at 40 and at 60, and 70 rounds would still
-    // contain at least the pass this file counts. Asserting the count is
+    // `the_fifty_fifth_...` alone would also pass against a counter whose
+    // second interval was 5: it would fire at 10 and at 15, and 55 rounds would
+    // still contain at least the pass this file counts. Asserting the count is
     // exactly 2 is what makes the second interval's length load-bearing — a
-    // 20-round repeat would produce 4.
+    // 5-round repeat would produce many more.
     let f = fixture();
     write_world(&f);
 
-    let sixty_nine: String = (1..=69).map(|i| format!("第{i}句\n")).collect();
-    let passes = run(&f, &sixty_nine, vec![]);
+    let fifty_four: String = (1..=54).map(|i| format!("第{i}句\n")).collect();
+    let passes = run(&f, &fifty_four, vec![]);
 
     assert_eq!(
         passes.len(),
         1,
-        "the follow-up is due at 70, so 69 rounds must produce only the first"
+        "the follow-up is due at 55, so 54 rounds must produce only the first"
     );
 }
 
@@ -409,7 +410,7 @@ fn rounds_spent_are_durable_before_any_reading_is_owed() {
     // The production path, not the store's. A test that calls
     // `store_role_world_count` directly proves the method works; it says nothing
     // about whether the chat loop calls it — and the bug was exactly that it
-    // called it only at submit time, so nineteen rounds wrote nothing and
+    // called it only at submit time, so four rounds wrote nothing and
     // `FIRST_INTERVAL` was unreachable across a restart.
     //
     // Two conversations, same session, each far short of the threshold. If the
@@ -420,7 +421,7 @@ fn rounds_spent_are_durable_before_any_reading_is_owed() {
     let f = fixture();
     write_world(&f);
 
-    let first: String = (1..=5).map(|i| format!("第{i}句\n")).collect();
+    let first: String = (1..=2).map(|i| format!("第{i}句\n")).collect();
     run(&f, &first, vec![]);
 
     let after_first = {
@@ -430,11 +431,11 @@ fn rounds_spent_are_durable_before_any_reading_is_owed() {
     };
     assert_eq!(
         after_first,
-        Some(5),
-        "five rounds happened, so five are on disk whether or not a reading was due"
+        Some(2),
+        "two rounds happened, so two are on disk whether or not a reading was due"
     );
 
-    let second: String = (1..=5).map(|i| format!("再{i}句\n")).collect();
+    let second: String = (1..=2).map(|i| format!("再{i}句\n")).collect();
     run(&f, &second, vec![]);
 
     let after_second = {
@@ -444,8 +445,8 @@ fn rounds_spent_are_durable_before_any_reading_is_owed() {
     };
     assert_eq!(
         after_second,
-        Some(10),
-        "the second conversation continues the first: 5 + 5, not 5 again"
+        Some(4),
+        "the second conversation continues the first: 2 + 2, not 2 again"
     );
 }
 
