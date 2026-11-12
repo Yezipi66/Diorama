@@ -565,10 +565,13 @@ fn fx_healer() -> CharacterId {
 
 /// The surface moved 13 → 14 → 15 → 16 → 18. The fourteenth was the role-anchor
 /// writer (gated behind its unlock turn, so this call with `0` sees it), the
-/// sixteenth is the move writer, and the two lorebook tools are the
-/// world-setting writer and the lorebook reader. Every self-write tool is
-/// self-owned like every other: there is no parameter through which a model
-/// could aim at somebody else, because the owner is the caller.
+/// sixteenth is the move writer, and the eighteenth is the lorebook reader —
+/// `recall_world_lorebook`, which reads the character's own reading of the world
+/// back. Its writer half (`write_world_setting`) is deliberately **not** a tool:
+/// the owner moved that to a background lane, so the surface carries the read
+/// and not the write. Every self-write tool is self-owned like every other:
+/// there is no parameter through which a model could aim at somebody else,
+/// because the owner is the caller.
 ///
 /// The count is a literal on purpose — see the note in
 /// `pre_speech_self_check.rs` about why it is not derived from a constant. A
