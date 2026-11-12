@@ -138,7 +138,7 @@ fn the_world_and_its_counter_do_not_collide() {
     let lore = repo
         .read_lorebook()
         .expect("the world survived counter writes");
-    assert!(!lore.canon.trim().is_empty());
+    assert!(!lore.entries().next().unwrap().content.trim().is_empty());
 }
 
 #[test]

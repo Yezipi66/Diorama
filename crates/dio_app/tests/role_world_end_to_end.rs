@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
 use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
-use dio_lorebook::lorebook::{Lorebook, LorebookStore};
+use dio_lorebook::lorebook::{LoreEntry, Lorebook, LorebookStore};
 use dio_lorebook::roleworld::RoleWorldStore;
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -131,7 +131,7 @@ fn fixture() -> Fixture {
 fn write_world(f: &Fixture) {
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     repo.write_lorebook(
-        &Lorebook::new("蜀汉正在北伐，魏国危在旦夕。"),
+        &Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "蜀汉正在北伐，魏国危在旦夕。", Vec::new())),
         "as authored",
         1_000,
     )

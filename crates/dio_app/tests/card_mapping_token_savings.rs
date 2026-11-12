@@ -11,7 +11,7 @@ use dio_core::character_card::{
 };
 use dio_core::scope::CharacterState;
 use dio_core::session::{CharacterId, SessionId};
-use dio_lorebook::lorebook::{Lorebook, LorebookStore};
+use dio_lorebook::lorebook::{LoreEntry, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
 const PAINTER: &str = "char_00000101";
@@ -70,7 +70,7 @@ fn role_world_prompt_uses_core_summary_not_raw_fields() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("story.db");
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store opens");
-    repo.write_lorebook(&Lorebook::new("test canon"), "as authored", 1_000)
+    repo.write_lorebook(&Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "test canon", Vec::new())), "as authored", 1_000)
         .expect("lorebook written");
 
     let session = SessionId::new("s1");

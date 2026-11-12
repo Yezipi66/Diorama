@@ -343,10 +343,10 @@ fn apply_enabled(db_path: &Path, mut lore: Lorebook) -> Lorebook {
     let Ok(overrides) = repo.load_entry_enabled() else {
         return lore;
     };
-    for (id, on) in overrides {
-        if !on {
-            lore.set_enabled(&id, false);
-        }
+    for chapter in &mut lore.chapters {
+        chapter
+            .entries
+            .retain(|entry| overrides.get(&entry.id).copied().unwrap_or(true));
     }
     lore
 }

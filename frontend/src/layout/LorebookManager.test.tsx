@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { LorebookManager } from "./LorebookManager";
-import { getWorldLorebook, saveWorldLorebook, setWorldEntryEnabled, type WorldViewDto } from "../api";
+import { armWorldReplay, getWorldLorebook, revertWorldLorebook, saveWorldLorebook, setWorldEntryEnabled, type WorldViewDto } from "../api";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
@@ -17,6 +17,8 @@ vi.mock("../api", async (importOriginal) => {
     getWorldLorebook: vi.fn(),
     saveWorldLorebook: vi.fn(),
     setWorldEntryEnabled: vi.fn(),
+    revertWorldLorebook: vi.fn(),
+    armWorldReplay: vi.fn(),
   };
 });
 
@@ -62,24 +64,61 @@ const VIEW: WorldViewDto = {
   ],
 };
 
+const HISTORY_VIEW: WorldViewDto = structuredClone(VIEW);
+HISTORY_VIEW.chapters[0].entries[0].enabled = true;
+const originalChapters = structuredClone(HISTORY_VIEW.chapters);
+originalChapters[0].title = "旧时地理";
+originalChapters[0].entries[0].content = "苍山旧称白岭。\n古道仍在。";
+originalChapters[0].entries[0].keys = ["白岭", " 旧\n词 ", ""];
+originalChapters[1].entries[0].enabled = false;
+HISTORY_VIEW.history = [
+  { version: 1, parent: 0, chapters: structuredClone(HISTORY_VIEW.chapters), reason: "修订山川", recorded_at: 1700000000 },
+  { version: 0, parent: null, chapters: originalChapters, reason: "", recorded_at: 1690000000 },
+];
+let stored: WorldViewDto;
+
+function appendVersion(chapters: WorldViewDto["chapters"], reason: string) {
+  const parent = stored.history[0]?.version ?? null;
+  const version = (parent ?? 0) + 1;
+  stored = { ...stored, present: true, chapters: structuredClone(chapters), history: [
+    { version, parent, chapters: structuredClone(chapters), reason, recorded_at: 1700000000 + version },
+    ...stored.history,
+  ] };
+  return version;
+}
+
 function mount() {
   render(<LorebookManager onClose={() => {}} />);
 }
 
+function browseVersionZero() {
+  fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+  fireEvent.click(screen.getByRole("button", { name: "版本 0" }));
+}
+
+function editDraft() {
+  fireEvent.click(screen.getAllByTestId("lorebook-entry")[0]);
+  fireEvent.change(screen.getByLabelText("内容"), { target: { value: "尚未保存的草稿" } });
+  fireEvent.change(screen.getByLabelText("修改说明（选填）"), { target: { value: "草稿修改说明" } });
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
-  let stored = structuredClone(VIEW);
+  stored = structuredClone(VIEW);
   vi.mocked(getWorldLorebook).mockImplementation(async () => structuredClone(stored));
-  vi.mocked(saveWorldLorebook).mockImplementation(async (chapters) => {
-    stored = { ...stored, present: true, chapters: chapters.map((ch, i) => ({
-      ...ch, id: ch.id || `saved_ch_${i}`,
-      entries: ch.entries.map((entry, j) => ({ ...entry, id: entry.id || `saved_entry_${i}_${j}`, enabled: true })),
-    })) };
-    return 1;
-  });
+  vi.mocked(saveWorldLorebook).mockImplementation(async (chapters, reason) => appendVersion(chapters.map((ch, i) => ({
+    ...ch, id: ch.id || `saved_ch_${i}`,
+    entries: ch.entries.map((entry, j) => ({ ...entry, id: entry.id || `saved_entry_${i}_${j}`, enabled: true })),
+  })), reason));
   vi.mocked(setWorldEntryEnabled).mockImplementation(async (id, enabled) => {
     stored.enabled[id] = enabled;
   });
+  vi.mocked(revertWorldLorebook).mockImplementation(async (to, reason) => {
+    const target = stored.history.find((item) => item.version === to);
+    if (!target) throw new Error(`版本 ${to} 不存在`);
+    return appendVersion(target.chapters, reason || `回退到版本 ${to}`);
+  });
+  vi.mocked(armWorldReplay).mockResolvedValue(undefined);
 });
 
 describe("世界设定管理页", () => {
@@ -330,5 +369,379 @@ describe("世界设定管理页", () => {
     fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
     await screen.findByText("苍山");
     expect(screen.getByRole("button", { name: "新增章节" })).toBeEnabled();
+  });
+});
+
+describe("世界设定版本历史与回退", () => {
+  beforeEach(() => { stored = structuredClone(HISTORY_VIEW); });
+
+  it("按最新在前展示含版本 0 的列表、父版本 0、Unix 秒时间及只读历史快照", async () => {
+    mount();
+    await screen.findByText("苍山");
+    fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+    const rows = screen.getAllByTestId("lorebook-version");
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["版本 1（当前）", "版本 0"]);
+    expect(rows[0]).toHaveAttribute("aria-pressed", "true");
+    expect(within(rows[0]).getByText("父版本：0")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("说明：修订山川")).toBeInTheDocument();
+    const timestamp = rows[0].querySelector("time")!;
+    expect(timestamp).toHaveAttribute("datetime", new Date(1700000000 * 1000).toISOString());
+    expect(timestamp.textContent).toBe(new Date(1700000000 * 1000).toLocaleString());
+    expect(screen.queryByRole("button", { name: /回退到版本/ })).not.toBeInTheDocument();
+    fireEvent.click(rows[1]);
+    expect(rows[1]).toHaveAttribute("aria-pressed", "true");
+    expect(within(rows[1]).getByText("父版本：无")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("说明：")).toBeInTheDocument();
+    const preview = within(screen.getByRole("region", { name: "历史版本预览" }));
+    expect(preview.getByRole("heading", { name: "旧时地理" })).toBeInTheDocument();
+    const mountain = within(preview.getByRole("article", { name: "苍山" }));
+    expect(mountain.getByText(/苍山旧称白岭/).textContent).toBe("苍山旧称白岭。\n古道仍在。");
+    expect(mountain.getAllByRole("listitem").map((key) => key.textContent)).toEqual(["白岭", " 旧\n词 ", ""]);
+    expect(mountain.getByText("历史启用快照：已启用")).toBeInTheDocument();
+    expect(mountain.getByText("当前运行时开关：已停用")).toBeInTheDocument();
+    expect(mountain.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(mountain.queryByRole("switch")).not.toBeInTheDocument();
+    const night = within(preview.getByRole("article", { name: "夜行禁" }));
+    expect(night.getByText("历史启用快照：已停用")).toBeInTheDocument();
+    expect(night.getByText("当前运行时开关：已启用")).toBeInTheDocument();
+    expect(night.getByText("关键词：无关键词")).toBeInTheDocument();
+    expect(getWorldLorebook).toHaveBeenCalledTimes(1);
+    expect(saveWorldLorebook).not.toHaveBeenCalled();
+    expect(revertWorldLorebook).not.toHaveBeenCalled();
+    expect(setWorldEntryEnabled).not.toHaveBeenCalled();
+    expect(armWorldReplay).not.toHaveBeenCalled();
+  });
+
+  it("浏览往返保留草稿、两种说明、编辑选择和折叠状态，历史模式禁用隐藏草稿操作", async () => {
+    mount();
+    await screen.findByText("苍山");
+    editDraft();
+    fireEvent.click(screen.getByRole("button", { name: "折叠 地理" }));
+    browseVersionZero();
+    fireEvent.change(screen.getByLabelText("回退说明（选填）"), { target: { value: "回退说明草稿" } });
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "放弃修改" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "当前设定" }));
+    expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
+    expect(screen.getByLabelText("修改说明（选填）")).toHaveValue("草稿修改说明");
+    expect(screen.getByRole("button", { name: "展开 地理" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "展开 地理" }));
+    expect(screen.getAllByTestId("lorebook-entry")[0]).toHaveAttribute("data-active", "true");
+    fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+    expect(screen.getByRole("button", { name: "版本 0" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("回退说明（选填）")).toHaveValue("回退说明草稿");
+    expect(getWorldLorebook).toHaveBeenCalledOnce();
+    expect(saveWorldLorebook).not.toHaveBeenCalled();
+    expect(revertWorldLorebook).not.toHaveBeenCalled();
+  });
+
+  it("空历史不捏造版本或回退入口", async () => {
+    stored.history = [];
+    mount();
+    await screen.findByText("苍山");
+    fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+    expect(screen.getByText("暂无版本历史。")).toBeInTheDocument();
+    expect(screen.getByText("没有可预览的历史版本")).toBeInTheDocument();
+    expect(screen.queryByTestId("lorebook-version")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /回退到版本/ })).not.toBeInTheDocument();
+    // 已创建的空历史世界仍是 present；重播不依赖前端是否拿到版本列表。
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeEnabled();
+  });
+
+  it("版本 0 可作为最新版本，无条目的章节预览有真实空态", async () => {
+    stored.history = [structuredClone(HISTORY_VIEW.history[1])];
+    stored.history[0].chapters = [{ id: "empty", title: "空章", entries: [] }];
+    stored.chapters = stored.history[0].chapters;
+    mount();
+    await screen.findByText("空章");
+    fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+    expect(screen.getByRole("button", { name: "版本 0（当前）" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("heading", { name: "版本 0 · 只读预览" })).toBeInTheDocument();
+    expect(screen.getByText("这一章还没有条目。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /回退到版本/ })).not.toBeInTheDocument();
+  });
+
+  it("回退数字 0 追加新版本而非删历史，读回替换草稿并保留停用开关和原始关键词", async () => {
+    mount();
+    await screen.findByText("苍山");
+    editDraft();
+    fireEvent.click(screen.getByRole("button", { name: "折叠 地理" }));
+    browseVersionZero();
+    fireEvent.click(screen.getByRole("button", { name: "回退到版本 0" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    await screen.findByText("已回退到版本 0，并追加为版本 2");
+    await waitFor(() => expect(screen.getByRole("button", { name: "当前设定" })).toHaveAttribute("aria-pressed", "true"));
+    expect(revertWorldLorebook).toHaveBeenCalledExactlyOnceWith(0, "");
+    expect(stored.history.map((item) => item.version)).toEqual([2, 1, 0]);
+    expect(stored.history[0].parent).toBe(1);
+    expect(stored.history.slice(1)).toEqual(HISTORY_VIEW.history);
+    expect(stored.enabled).toEqual(HISTORY_VIEW.enabled);
+    expect(stored.chapters).toEqual(HISTORY_VIEW.history[1].chapters);
+    expect(getWorldLorebook).toHaveBeenCalledTimes(2);
+    expect(saveWorldLorebook).not.toHaveBeenCalled();
+    expect(setWorldEntryEnabled).not.toHaveBeenCalled();
+    expect(screen.getByText("选择一个章节或条目，或新增章节")).toBeInTheDocument();
+    expect(screen.getAllByTestId("lorebook-entry")).toHaveLength(3);
+    expect(screen.getByLabelText("修改说明（选填）")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    fireEvent.click(screen.getAllByTestId("lorebook-entry")[0]);
+    expect(screen.getByLabelText("内容")).toHaveValue("苍山旧称白岭。\n古道仍在。");
+    expect(screen.getByLabelText("关键词（每行一个）")).toHaveValue("白岭\n 旧\n词 \n");
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getAllByTestId("lorebook-entry")[2]);
+    expect(stored.chapters[1].entries[0].enabled).toBe(false);
+    expect(stored.enabled.entry_night).toBeUndefined();
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("switch"));
+    await waitFor(() => expect(setWorldEntryEnabled).toHaveBeenCalledExactlyOnceWith("entry_night", false));
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+    expect(screen.getAllByTestId("lorebook-version").map((row) => row.getAttribute("aria-label"))).toEqual(["版本 2（当前）", "版本 1", "版本 0"]);
+    expect(screen.queryByRole("button", { name: "回退到版本 2" })).not.toBeInTheDocument();
+  });
+
+  it("回退确认明示追加、保留历史开关及脏草稿后果，取消回退和历史中返回均保留草稿", async () => {
+    const onClose = vi.fn();
+    render(<LorebookManager onClose={onClose} />);
+    await screen.findByText("苍山");
+    editDraft();
+    browseVersionZero();
+    fireEvent.change(screen.getByLabelText("回退说明（选填）"), { target: { value: "暂不回退" } });
+    fireEvent.click(screen.getByRole("button", { name: "回退到版本 0" }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("追加为一个新版本");
+    expect(dialog).toHaveTextContent("保留全部历史和当前运行时开关");
+    expect(dialog).toHaveTextContent("回退成功后将替换未保存的草稿");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.getByLabelText("回退说明（选填）")).toHaveValue("暂不回退");
+    fireEvent.click(screen.getByRole("button", { name: "← 返回" }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("放弃未保存的内容修改并返回");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(revertWorldLorebook).not.toHaveBeenCalled();
+    expect(getWorldLorebook).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "当前设定" }));
+    expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
+    expect(screen.getByLabelText("修改说明（选填）")).toHaveValue("草稿修改说明");
+  });
+
+  it("回退写入失败保留草稿、选择与回退说明，不读回也不显示成功", async () => {
+    vi.mocked(revertWorldLorebook).mockRejectedValueOnce("版本不存在");
+    mount();
+    await screen.findByText("苍山");
+    editDraft();
+    browseVersionZero();
+    fireEvent.change(screen.getByLabelText("回退说明（选填）"), { target: { value: "恢复旧称" } });
+    fireEvent.click(screen.getByRole("button", { name: "回退到版本 0" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("回退失败：版本不存在");
+    expect(revertWorldLorebook).toHaveBeenCalledExactlyOnceWith(0, "恢复旧称");
+    expect(getWorldLorebook).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/已回退到版本/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("回退说明（选填）")).toHaveValue("恢复旧称");
+    expect(screen.getByRole("button", { name: "回退到版本 0" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "版本 0" })).toHaveAttribute("aria-pressed", "true");
+    expect(stored).toEqual(HISTORY_VIEW);
+    fireEvent.click(screen.getByRole("button", { name: "当前设定" }));
+    expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
+    expect(screen.getByLabelText("修改说明（选填）")).toHaveValue("草稿修改说明");
+  });
+
+  it("回退等待中同步防双击，锁定所有写入、模式、版本选择和返回", async () => {
+    let release!: () => void;
+    const commit = vi.mocked(revertWorldLorebook).getMockImplementation()!;
+    vi.mocked(revertWorldLorebook).mockImplementationOnce(async (to, reason) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return commit(to, reason);
+    });
+    mount();
+    await screen.findByText("苍山");
+    editDraft();
+    browseVersionZero();
+    fireEvent.click(screen.getByRole("button", { name: "回退到版本 0" }));
+    const confirmButton = screen.getByRole("button", { name: "确认" });
+    act(() => { fireEvent.click(confirmButton); fireEvent.click(confirmButton); });
+    expect(revertWorldLorebook).toHaveBeenCalledOnce();
+    for (const name of ["回退到版本 0", "重播世界设定", "保存", "放弃修改", "当前设定", "版本历史", "版本 1（当前）", "← 返回"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+    expect(screen.getByLabelText("回退说明（选填）")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "回退到版本 0" }));
+    fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
+    expect(revertWorldLorebook).toHaveBeenCalledOnce();
+    expect(armWorldReplay).not.toHaveBeenCalled();
+    expect(getWorldLorebook).toHaveBeenCalledOnce();
+    await act(async () => release());
+    await screen.findByText("已回退到版本 0，并追加为版本 2");
+    expect(screen.getByRole("button", { name: "版本历史" })).toBeEnabled();
+    expect(revertWorldLorebook).toHaveBeenCalledOnce();
+  });
+
+  it("回退提交后读失败禁止再回退、重播及保存，重复读取只读不重提，恢复后返回当前设定", async () => {
+    mount();
+    await screen.findByText("苍山");
+    editDraft();
+    browseVersionZero();
+    vi.mocked(getWorldLorebook).mockRejectedValueOnce("读回失败");
+    fireEvent.click(screen.getByRole("button", { name: "回退到版本 0" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    await screen.findByText(/回退已成功，但重新读取失败/);
+    expect(screen.getByText("已回退到版本 0，并追加为版本 2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "回退到版本 0" })).toBeDisabled();
+    expect(screen.getByLabelText("回退说明（选填）")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "回退到版本 0" }));
+    fireEvent.click(screen.getByRole("button", { name: "当前设定" }));
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "新增章节" })).toBeDisabled();
+    expect(screen.getByRole("switch")).toBeDisabled();
+    expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
+    browseVersionZero();
+    vi.mocked(getWorldLorebook).mockRejectedValueOnce("仍无法读取");
+    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    await screen.findByText(/读取世界设定失败：仍无法读取/);
+    expect(screen.getByRole("button", { name: "回退到版本 0" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "当前设定" })).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByRole("button", { name: "新增章节" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重新读取" })).not.toBeInTheDocument();
+    expect(revertWorldLorebook).toHaveBeenCalledExactlyOnceWith(0, "");
+    expect(saveWorldLorebook).not.toHaveBeenCalled();
+    expect(armWorldReplay).not.toHaveBeenCalled();
+    expect(stored.history.map((item) => item.version)).toEqual([2, 1, 0]);
+    fireEvent.click(screen.getAllByTestId("lorebook-entry")[0]);
+    expect(screen.getByLabelText("内容")).toHaveValue("苍山旧称白岭。\n古道仍在。");
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+  });
+});
+
+describe("世界设定重播", () => {
+  beforeEach(() => { stored = structuredClone(HISTORY_VIEW); });
+
+  it("首次读取等待中禁止重播，读取成功后可用", async () => {
+    let resolve!: (view: WorldViewDto) => void;
+    vi.mocked(getWorldLorebook).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    mount();
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    await act(async () => resolve(HISTORY_VIEW));
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeEnabled();
+    expect(armWorldReplay).not.toHaveBeenCalled();
+  });
+
+  it("未创建世界的空态禁用重播，未保存的新章节也不使其可用", async () => {
+    stored = { present: false, chapters: [], history: [], enabled: {} };
+    mount();
+    await screen.findByText(/这个世界还没有设定/);
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "新增章节" }));
+    fireEvent.change(screen.getByLabelText("章节标题"), { target: { value: "尚未创建" } });
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+    expect(screen.getByText("暂无版本历史。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
+    expect(armWorldReplay).not.toHaveBeenCalled();
+  });
+
+  it("读取失败不冒充空历史，重新读取后才允许重播", async () => {
+    vi.mocked(getWorldLorebook).mockRejectedValueOnce("无活跃会话");
+    mount();
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "版本历史" }));
+    expect(screen.getByText("无法读取版本历史。")).toBeInTheDocument();
+    expect(screen.queryByText("暂无版本历史。")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "重播世界设定" })).toBeEnabled());
+    expect(armWorldReplay).not.toHaveBeenCalled();
+  });
+
+  it("历史预览中确认重播只安排已保存当前内容，不传会话参数、不读回、不保存草稿", async () => {
+    mount();
+    await screen.findByText("苍山");
+    editDraft();
+    browseVersionZero();
+    fireEvent.change(screen.getByLabelText("回退说明（选填）"), { target: { value: "保留回退原因" } });
+    fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("由后续一个角色回合消费，不是全员广播");
+    expect(dialog).toHaveTextContent("仅使用执行时已保存的当前内容和运行时开关");
+    expect(dialog).toHaveTextContent("不包含未保存草稿或正在预览的历史版本");
+    expect(dialog).toHaveTextContent("不会立即执行一轮");
+    expect(dialog).toHaveTextContent("当前有未保存修改");
+    expect(armWorldReplay).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(armWorldReplay).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    await screen.findByText("已安排当前会话一次重播，由后续一个角色回合消费（实际注入以执行时已保存内容和开关为准）");
+    expect(armWorldReplay).toHaveBeenCalledExactlyOnceWith();
+    expect(getWorldLorebook).toHaveBeenCalledOnce();
+    expect(saveWorldLorebook).not.toHaveBeenCalled();
+    expect(setWorldEntryEnabled).not.toHaveBeenCalled();
+    expect(revertWorldLorebook).not.toHaveBeenCalled();
+    expect(stored).toEqual(HISTORY_VIEW);
+    expect(screen.queryByText(/模型已读取|重播完成/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "版本 0" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("回退说明（选填）")).toHaveValue("保留回退原因");
+    fireEvent.click(screen.getByRole("button", { name: "当前设定" }));
+    expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
+    expect(screen.getByLabelText("修改说明（选填）")).toHaveValue("草稿修改说明");
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+  });
+
+  it.each(["current", "history"])("重播在 %s 等待时防双击并锁定操作，失败可重试且草稿与说明不变", async (mode) => {
+    let reject!: (reason: string) => void;
+    vi.mocked(armWorldReplay).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    mount();
+    await screen.findByText("苍山");
+    editDraft();
+    if (mode === "history") {
+      browseVersionZero();
+      fireEvent.change(screen.getByLabelText("回退说明（选填）"), { target: { value: "保留回退说明" } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
+    const confirmButton = screen.getByRole("button", { name: "确认" });
+    act(() => { fireEvent.click(confirmButton); fireEvent.click(confirmButton); });
+    expect(armWorldReplay).toHaveBeenCalledExactlyOnceWith();
+    for (const name of ["重播世界设定", "保存", "放弃修改", "当前设定", "版本历史", "← 返回"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+    if (mode === "history") {
+      expect(screen.getByRole("button", { name: "回退到版本 0" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "版本 1（当前）" })).toBeDisabled();
+      expect(screen.getByLabelText("回退说明（选填）")).toBeDisabled();
+    } else {
+      expect(screen.getByRole("switch")).toBeDisabled();
+      expect(screen.getByRole("button", { name: "新增章节" })).toBeDisabled();
+      expect(screen.getByLabelText("内容")).toBeDisabled();
+      expect(screen.getByLabelText("修改说明（选填）")).toBeDisabled();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
+    expect(armWorldReplay).toHaveBeenCalledOnce();
+    await act(async () => reject("安排失败"));
+    expect(screen.getByRole("alert")).toHaveTextContent("安排重播失败：安排失败");
+    expect(screen.queryByText(/已安排当前会话|模型已读取|重播完成/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重播世界设定" })).toBeEnabled();
+    if (mode === "history") expect(screen.getByLabelText("回退说明（选填）")).toHaveValue("保留回退说明");
+    fireEvent.click(screen.getByRole("button", { name: "当前设定" }));
+    expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
+    expect(screen.getByLabelText("修改说明（选填）")).toHaveValue("草稿修改说明");
+    fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    await screen.findByText("已安排当前会话一次重播，由后续一个角色回合消费（实际注入以执行时已保存内容和开关为准）");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
+    expect(vi.mocked(armWorldReplay).mock.calls).toEqual([[], []]);
+    expect(getWorldLorebook).toHaveBeenCalledOnce();
+    expect(saveWorldLorebook).not.toHaveBeenCalled();
+    expect(revertWorldLorebook).not.toHaveBeenCalled();
+    expect(setWorldEntryEnabled).not.toHaveBeenCalled();
   });
 });

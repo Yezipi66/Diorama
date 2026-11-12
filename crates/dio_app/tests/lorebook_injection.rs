@@ -13,8 +13,10 @@
 //! - Does a project with no lorebook still build a prompt?
 //! - Does a second character in the same scene cause a second injection?
 
-use dio_app::lorebook_inject::{current_world, inject_lorebook, should_inject_lorebook, world_scope};
-use dio_lorebook::lorebook::{LoreEntry, Lorebook, LorebookStore};
+use dio_app::lorebook_inject::{
+    current_world, inject_lorebook, inject_lorebook_for, should_inject_lorebook, world_scope,
+};
+use dio_lorebook::lorebook::{EnabledOverrideStore, LoreEntry, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
 /// A window with `n` turns in it. Only the emptiness is load-bearing here, so
@@ -164,6 +166,137 @@ fn two_chapters() -> Lorebook {
                 )],
             },
         ],
+    }
+}
+
+#[test]
+fn runtime_disabled_entries_are_excluded_from_opening_and_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
+    let book = two_chapters();
+    let mut previous = book.clone();
+    previous.chapters[0].entries[0].content = "旧钟楼。".to_owned();
+    let revisions = vec![
+        repo.write_lorebook(&previous, "as authored", 1_000).unwrap(),
+        repo.write_lorebook(&book, "updated", 2_000).unwrap(),
+    ];
+    repo.write_entry_enabled("e_2", false).unwrap();
+    let overrides = repo.load_entry_enabled().unwrap();
+
+    for (rounds, replay) in [(0, None), (5, Some(None))] {
+        let mut inputs = empty_inputs();
+        assert!(inject_lorebook_for(
+            &mut inputs,
+            &window_with(rounds),
+            &path,
+            replay,
+            &character(),
+        ));
+        let scope = inputs.world.unwrap();
+        assert_eq!(scope.world_canon.node, "【钟楼】钟楼敲十三下表示宵禁。");
+        assert_eq!(scope.world_rules.unwrap().node, "钟楼：钟楼");
+        assert_eq!(current_world(&path).unwrap(), book);
+        assert_eq!(repo.load_lore_revisions().unwrap(), revisions);
+        assert_eq!(repo.load_entry_enabled().unwrap(), overrides);
+    }
+}
+
+#[test]
+fn all_runtime_entries_disabled_leave_no_world_in_opening_or_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
+    repo.write_lorebook(&two_chapters(), "as authored", 1_000)
+        .unwrap();
+    for id in ["e_1", "e_2"] {
+        repo.write_entry_enabled(id, false).unwrap();
+    }
+
+    for (rounds, replay) in [(0, None), (5, Some(None))] {
+        let mut inputs = empty_inputs();
+        assert!(!inject_lorebook_for(
+            &mut inputs,
+            &window_with(rounds),
+            &path,
+            replay,
+            &character(),
+        ));
+        assert!(inputs.world.is_none());
+    }
+}
+
+#[test]
+fn runtime_overrides_take_effect_next_injection_not_historical_enabled_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
+    let mut book = two_chapters();
+    book.set_enabled("e_1", false);
+    book.set_enabled("e_2", false);
+    let revision = repo.write_lorebook(&book, "historical flags", 1_000).unwrap();
+    assert!(repo.load_entry_enabled().unwrap().is_empty());
+
+    for enabled in [None, Some(false), Some(true)] {
+        if let Some(enabled) = enabled {
+            repo.write_entry_enabled("e_2", enabled).unwrap();
+        }
+        let overrides = repo.load_entry_enabled().unwrap();
+        for (rounds, replay) in [(0, None), (5, Some(None))] {
+            let mut inputs = empty_inputs();
+            assert!(inject_lorebook_for(
+                &mut inputs,
+                &window_with(rounds),
+                &path,
+                replay,
+                &character(),
+            ));
+            let scope = inputs.world.unwrap();
+            let (canon, keys) = if enabled == Some(false) {
+                ("【钟楼】钟楼敲十三下表示宵禁。", "钟楼：钟楼")
+            } else {
+                (
+                    "【钟楼】钟楼敲十三下表示宵禁。\n【雨夜】雨夜不敲，因为听不清。",
+                    "钟楼：钟楼\n雨夜：雨夜",
+                )
+            };
+            assert_eq!(scope.world_canon.node, canon);
+            assert_eq!(scope.world_rules.unwrap().node, keys);
+            assert_eq!(current_world(&path).unwrap(), book);
+            assert_eq!(repo.load_lore_revisions().unwrap(), vec![revision.clone()]);
+            assert_eq!(repo.load_entry_enabled().unwrap(), overrides);
+        }
+    }
+}
+
+#[test]
+fn explicit_replay_payload_bypasses_runtime_disabled_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
+    let book = two_chapters();
+    let revision = repo.write_lorebook(&book, "as authored", 1_000).unwrap();
+    for id in ["e_1", "e_2", "*replay*"] {
+        repo.write_entry_enabled(id, false).unwrap();
+    }
+    let overrides = repo.load_entry_enabled().unwrap();
+    let payload = "这一次，城门已经打开。";
+
+    for rounds in [0, 5] {
+        let mut inputs = empty_inputs();
+        assert!(inject_lorebook_for(
+            &mut inputs,
+            &window_with(rounds),
+            &path,
+            Some(Some(payload.to_owned())),
+            &character(),
+        ));
+        let scope = inputs.world.unwrap();
+        assert_eq!(scope.world_canon.node, payload);
+        assert!(scope.world_rules.is_none());
+        assert_eq!(current_world(&path).unwrap(), book);
+        assert_eq!(repo.load_lore_revisions().unwrap(), vec![revision.clone()]);
+        assert_eq!(repo.load_entry_enabled().unwrap(), overrides);
     }
 }
 

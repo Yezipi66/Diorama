@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, ChevronDown, ChevronRight, FileText, Plus, Save } from "lucide-react";
 import { AlertDialog } from "radix-ui";
-import { getWorldLorebook, saveWorldLorebook, setWorldEntryEnabled,
+import { armWorldReplay, getWorldLorebook, revertWorldLorebook, saveWorldLorebook, setWorldEntryEnabled,
   type WorldChapterInputDto, type WorldViewDto } from "../api";
 
 export interface LorebookManagerProps { onClose: () => void; }
@@ -33,6 +33,7 @@ const CSS_VARS = `
   color: var(--cm-fg-muted); background: var(--cm-bg-overlay); font-size: 11px;
 }
 .lb-button:hover:not(:disabled) { color: var(--cm-fg); background: var(--cm-bg-raised); }
+.lb-button[aria-pressed="true"] { color: var(--cm-accent); border-color: var(--cm-accent); }
 .lb-field { display: flex; flex-direction: column; gap: 7px; color: var(--cm-fg-muted); }
 .lb-input {
   width: 100%; padding: 9px 12px; border: 1px solid var(--cm-edge-border); border-radius: 8px;
@@ -83,6 +84,9 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const [mode, setMode] = useState<"current" | "history">("current");
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [revertReason, setRevertReason] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [selection, setSelection] = useState<Selection>(null);
   const [confirmation, setConfirmation] = useState<{ message: string; action: () => void } | null>(null);
@@ -90,6 +94,8 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   const locked = loading || busy || !view || needsReload;
   const chapter = draft.find((item) => item.key === selection?.chapterKey);
   const entry = chapter?.entries.find((item) => item.key === selection?.entryKey);
+  const latestVersion = view?.history[0]?.version;
+  const historical = view?.history.find((item) => item.version === selectedVersion) ?? view?.history[0];
 
   const acceptView = (next: WorldViewDto) => {
     const nextDraft = makeDraft(next);
@@ -132,6 +138,9 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
       acceptView(await getWorldLorebook() as WorldViewDto);
       setSelection(null);
       setCollapsed(new Set());
+      setMode("current");
+      setSelectedVersion(null);
+      setRevertReason("");
     } catch (e) { setError(`读取世界设定失败：${e}`); }
     finally { endWrite(); }
   };
@@ -161,9 +170,36 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
     finally { endWrite(); }
   };
 
-  const enabled = (item: DraftEntry) => view?.enabled[item.id]
-    ?? view?.chapters.flatMap((ch) => ch.entries).find((e) => e.id === item.id)?.enabled
-    ?? true;
+  const revert = async (to: number) => {
+    if (locked || !view?.present || to === latestVersion || !beginWrite()) return;
+    try {
+      const version = await revertWorldLorebook(to, revertReason);
+      setNotice(`已回退到版本 ${to}，并追加为版本 ${version}`);
+      setNeedsReload(true);
+      try {
+        acceptView(await getWorldLorebook() as WorldViewDto);
+        setSelection(null);
+        setCollapsed(new Set());
+        setSelectedVersion(null);
+        setRevertReason("");
+        setMode("current");
+      } catch (e) {
+        setError(`回退已成功，但重新读取失败：${e}。请重新读取后继续编辑。`);
+      }
+    } catch (e) { setError(`回退失败：${e}`); }
+    finally { endWrite(); }
+  };
+
+  const replay = async () => {
+    if (locked || !view?.present || !beginWrite()) return;
+    try {
+      await armWorldReplay();
+      setNotice("已安排当前会话一次重播，由后续一个角色回合消费（实际注入以执行时已保存内容和开关为准）");
+    } catch (e) { setError(`安排重播失败：${e}`); }
+    finally { endWrite(); }
+  };
+
+  const enabled = (item: DraftEntry) => view?.enabled[item.id] ?? true;
 
   const toggleEntry = async (item: DraftEntry) => {
     if (locked || !item.id || !beginWrite()) return;
@@ -215,14 +251,68 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
           <span role="status" style={{ marginLeft: "auto", color: dirty && !needsReload ? "var(--cm-dirty)" : "var(--cm-fg-faint)", fontSize: 11 }}>
             {busy ? "正在处理…" : needsReload ? "已保存，等待读回" : dirty ? "未保存" : view ? "无未保存修改" : ""}
           </span>
-          <button className="lb-button" disabled={locked || !dirty} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
-          <button className="lb-button" disabled={locked || !dirty} onClick={() => void save()}><Save className="size-3" />保存</button>
+          <button className="lb-button" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
+          <button className="lb-button" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
         </header>
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2" style={{ borderColor: "var(--cm-edge-hairline)" }}>
+          <button className="lb-button" aria-pressed={mode === "current"} disabled={busy} onClick={() => setMode("current")}>当前设定</button>
+          <button className="lb-button" aria-pressed={mode === "history"} disabled={busy} onClick={() => setMode("history")}>版本历史</button>
+          <button className="lb-button" disabled={locked || !view?.present} onClick={() => confirm(
+            `安排当前会话一次世界设定重播？由后续一个角色回合消费，不是全员广播；仅使用执行时已保存的当前内容和运行时开关，不包含未保存草稿或正在预览的历史版本；不会立即执行一轮。${dirty ? "当前有未保存修改，重播不会保存或替换草稿。" : ""}`,
+            () => void replay(),
+          )}>重播世界设定</button>
+          <span style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>后续一个角色回合重播已保存设定；重复安排不会叠加。</span>
+        </div>
         {error && <div role="alert" className="px-4 py-2" style={{ color: "var(--cm-degraded)", background: "oklch(0.78 0.14 80 / 0.12)" }}>{error}</div>}
         {notice && <div role="status" className="px-4 py-2" style={{ color: "var(--cm-fg-muted)" }}>{notice}</div>}
         {!loading && (!view || needsReload) && <div className="px-4 py-2"><button className="lb-button" disabled={busy} onClick={() => void reload()}>重新读取</button></div>}
 
         <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
+          {mode === "history" ? <>
+            <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-edge-hairline)" }}>
+              <div className="px-3 py-3" style={{ color: "var(--cm-fg-faint)" }}>版本历史 · 最新在前</div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {loading ? <p className="px-4 py-4">正在读取版本历史…</p> : !view ? <p className="px-4 py-4">无法读取版本历史。</p> : view.history.length === 0 ? (
+                  <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)" }}>暂无版本历史。</p>
+                ) : view.history.map((item) => <button key={item.version} data-testid="lorebook-version" aria-label={`版本 ${item.version}${item.version === latestVersion ? "（当前）" : ""}`}
+                  aria-pressed={historical?.version === item.version} disabled={busy} onClick={() => setSelectedVersion(item.version)}
+                  className="lb-tree-row flex w-full flex-col gap-2 px-3 py-3 text-left" data-active={historical?.version === item.version}>
+                  <span>版本 {item.version}{item.version === latestVersion && <span style={{ color: "var(--cm-accent)" }}> · 当前</span>}</span>
+                  <time dateTime={new Date(item.recorded_at * 1000).toISOString()} style={{ color: "var(--cm-fg-muted)" }}>{new Date(item.recorded_at * 1000).toLocaleString()}</time>
+                  <span style={{ color: "var(--cm-fg-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>说明：{item.reason}</span>
+                  <span style={{ color: "var(--cm-fg-faint)" }}>父版本：{item.parent === null ? "无" : item.parent}</span>
+                </button>)}
+              </div>
+            </aside>
+            <section aria-label="历史版本预览" className="flex min-w-0 flex-col overflow-hidden">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
+                {historical ? <>
+                  <h2 style={{ fontWeight: 600, fontSize: 14 }}>版本 {historical.version} · 只读预览</h2>
+                  <p style={{ color: "var(--cm-fg-muted)", lineHeight: 1.7 }}>历史启用快照仅记录该版本当时的状态，不代表当前运行时开关；回退不会更改运行时开关。</p>
+                  {historical.chapters.length === 0 ? <p>此版本没有章节。</p> : historical.chapters.map((ch) => <div key={ch.id} className="space-y-3">
+                    <h3 style={{ fontWeight: 600, fontSize: 14 }}>{ch.title || "（未命名章节）"}</h3>
+                    {ch.entries.length === 0 ? <p style={{ color: "var(--cm-fg-faint)" }}>这一章还没有条目。</p> : ch.entries.map((item) => <article key={item.id} aria-label={item.name || "（未命名条目）"}
+                      className="space-y-3 rounded-lg border p-4" style={{ borderColor: "var(--cm-edge-border)", background: "var(--cm-bg-rail)", overflowWrap: "anywhere" }}>
+                      <h4 style={{ fontWeight: 600 }}>{item.name || "（未命名条目）"}</h4>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1" style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>
+                        <span>历史启用快照：{item.enabled ? "已启用" : "已停用"}</span>
+                        <span>当前运行时开关：{(view?.enabled[item.id] ?? true) ? "已启用" : "已停用"}</span>
+                      </div>
+                      <div style={{ color: "var(--cm-fg-muted)" }}>关键词：{item.keys.length === 0 ? "无关键词" : <ul className="list-inside list-disc">{item.keys.map((key, index) => <li key={index} style={{ whiteSpace: "pre-wrap" }}>{key}</li>)}</ul>}</div>
+                      <p style={{ whiteSpace: "pre-wrap", lineHeight: 1.8, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }}>{item.content}</p>
+                    </article>)}
+                  </div>)}
+                </> : <p style={{ color: "var(--cm-fg-muted)" }}>{loading ? "正在读取版本历史…" : !view ? "读取成功后可查看版本历史" : "没有可预览的历史版本"}</p>}
+              </div>
+              {historical && historical.version !== latestVersion && <div className="shrink-0 space-y-3 border-t px-6 py-3" style={{ borderColor: "var(--cm-edge-hairline)" }}>
+                <label className="lb-field">回退说明（选填）<input className="lb-input" disabled={locked || !view?.present} value={revertReason} onChange={(e) => setRevertReason(e.target.value)} /></label>
+                <button className="lb-button" disabled={locked || !view?.present} onClick={() => confirm(
+                  `回退到版本 ${historical.version}？这会将该版本的内容追加为一个新版本，保留全部历史和当前运行时开关。${dirty ? "回退成功后将替换未保存的草稿；取消或回退失败会保留草稿。" : ""}`,
+                  () => void revert(historical.version),
+                )}>回退到版本 {historical.version}</button>
+              </div>}
+            </section>
+          </> : <>
           <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-edge-hairline)" }}>
             <div className="flex items-center justify-between px-3 py-3" style={{ color: "var(--cm-fg-faint)" }}>
               <span>章节</span><button className="lb-button" disabled={locked} onClick={addChapter}><Plus className="size-3" />新增章节</button>
@@ -290,6 +380,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
               <label className="lb-field">修改说明（选填）<input className="lb-input" disabled={locked} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="这次修改了什么" /></label>
             </div>
           </section>
+          </>}
         </div>
         <AlertDialog.Root open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
           <AlertDialog.Overlay className="absolute inset-0 z-10 flex items-center justify-center p-6" style={{ background: "oklch(0 0 0 / .6)" }}>

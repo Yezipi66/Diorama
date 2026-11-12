@@ -61,7 +61,7 @@ use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
 use dio_core::transcript::TranscriptStore;
 use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
-use dio_lorebook::lorebook::LorebookStore;
+use dio_lorebook::lorebook::{LoreEntry, LorebookStore};
 use dio_lorebook::roleworld::RoleWorldCounterStore;
 
 struct Fixture {
@@ -237,7 +237,7 @@ fn write_world(f: &Fixture) {
     let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     store
         .write_lorebook(
-            &dio_lorebook::lorebook::Lorebook::new("灯塔已经很多年没人来看了。"),
+            &dio_lorebook::lorebook::Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "灯塔已经很多年没人来看了。", Vec::new())),
             "as authored",
             1_000,
         )
@@ -608,10 +608,14 @@ fn a_payload_becomes_the_world_and_the_lorebook_is_not_read() {
     let f = fixture();
     write_world(&f); // a lorebook exists, and is *not* what should be injected
 
-    let scope = dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook {
-        canon: "钟楼敲十三下是城破的信号。".to_owned(),
-        rules: None,
-    })
+    let scope = dio_app::lorebook_inject::world_scope(
+        &dio_lorebook::lorebook::Lorebook::with_entry(LoreEntry::new(
+            "lore_0001",
+            "钟楼",
+            "钟楼敲十三下是城破的信号。",
+            Vec::new(),
+        )),
+    )
     .expect("a world is built");
 
     let rendered = format!("{scope:?}");
@@ -625,11 +629,10 @@ fn a_payload_becomes_the_world_and_the_lorebook_is_not_read() {
 fn a_payload_alone_makes_a_world() {
     // `world_scope` refuses an empty lorebook, so "the payload was stored and
     // handed over" is not enough — it has to survive the same validation the
-    // author's own canon does.
-    let empty = dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook {
-        canon: String::new(),
-        rules: None,
-    });
+    // author's own world does.
+    let empty = dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook::with_entry(
+        LoreEntry::new("lore_0001", "钟楼", String::new(), Vec::new()),
+    ));
     assert!(empty.is_none(), "an empty lorebook must not become a world");
 }
 

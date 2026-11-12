@@ -239,7 +239,7 @@ pub fn assemble_prompt(
     use dio_lorebook::lorebook::LorebookStore;
 
     let lorebook = repo.read_lorebook().ok()?;
-    if lorebook.canon.trim().is_empty() && lorebook.rules.is_none() {
+    if lorebook.is_empty() {
         return None;
     }
 
@@ -259,11 +259,21 @@ pub fn assemble_prompt(
         None => prompt.push_str("（你没有留下任何个人设定）\n"),
     }
 
+    // Every entry, one line each. The reading is formed from the world as it
+    // stands, and dropping all but a canon/rules pair would make the number of
+    // chapters a silent limit on what a character can be said to understand.
     prompt.push_str("\n【这个世界的规则】\n");
-    prompt.push_str(lorebook.canon.as_str());
-    prompt.push('\n');
-    if let Some(rules) = lorebook.rules.as_deref() {
-        prompt.push_str(rules);
+    for entry in lorebook.entries() {
+        let content = entry.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let name = entry.name.trim();
+        if name.is_empty() {
+            prompt.push_str(content);
+        } else {
+            prompt.push_str(&format!("【{name}】{content}"));
+        }
         prompt.push('\n');
     }
 

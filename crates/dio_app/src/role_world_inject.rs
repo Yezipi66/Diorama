@@ -3,13 +3,13 @@
 //!
 //! # Why this is not [`crate::lorebook_inject`]
 //!
-//! The lorebook goes in on the first turn of a session and then rides the
+//! The lorebook goes in on the session's first five turns and then rides the
 //! sliding window out on its own. A role-world cannot, and the asymmetry is the
 //! design rather than an oversight:
 //!
-//! - The lorebook is an **event**. It is written into one turn, becomes part of
-//!   the history, and leaves when the history moves past it. After that it costs
-//!   nothing, and "not repeated" is a consequence rather than a rule.
+//! - The lorebook is an **event**. It is written into the opening turns, becomes
+//!   part of the history, and leaves when the history moves past it. After that
+//!   it costs nothing, and "not repeated" is a consequence rather than a rule.
 //! - A role-world is **standing state**. The window sliding forward does not
 //!   carry it away — and it must not, because a character that worked out how
 //!   the world runs and then cannot see that conclusion is not the character
