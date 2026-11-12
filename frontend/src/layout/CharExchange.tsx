@@ -69,6 +69,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
   const [selectedImport, setSelectedImport] = useState<Set<string>>(new Set());
   const [allImportSelected, setAllImportSelected] = useState(false);
 
+  // 操作（导入/导出）的失败回执：任何来自后端的 reject 都展示出来，
+  // 绝不允许 "点了没反应"。
+  const [importError, setImportError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
   const pickFolder = useCallback(async () => {
     const dir = await openCharFolderDialog();
     if (!dir) return;
@@ -107,10 +112,13 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
   const doBatchImport = useCallback(async () => {
     if (selectedImport.size === 0) return;
     setImporting(true);
+    setImportError(null);
     try {
       const rows = await importCharacterChars(Array.from(selectedImport));
       setImportRows(rows);
       if (rows.some((r) => r.ok)) onCastChanged();
+    } catch (e: any) {
+      setImportError(`批量导入失败：${e?.reason ?? e?.message ?? String(e)}`);
     } finally {
       setImporting(false);
     }
@@ -148,11 +156,21 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
   }, []);
 
   const doBatchExport = useCallback(async () => {
-    if (selectedExport.size === 0 || !outDir) return;
+    if (selectedExport.size === 0) {
+      setExportError("没有选中任何角色：点一行角色或左上角「全选」后再点「导出选中」");
+      return;
+    }
+    if (!outDir) {
+      setExportError("未选择导出目录：先点「选择导出目录」，再点「导出选中」");
+      return;
+    }
     setExporting(true);
+    setExportError(null);
     try {
       const rows = await exportCharacterChars(Array.from(selectedExport), outDir);
       setExportRows(rows);
+    } catch (e: any) {
+      setExportError(`导出失败：${e?.reason ?? e?.message ?? String(e)}`);
     } finally {
       setExporting(false);
     }
@@ -192,6 +210,10 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
         {tab === "import" ? (
           /* ── 批量导入面板 ── */
           <div>
+            {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
+            <p style={{ margin: "0 0 12px", fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.5 }}>
+              角色包只包含角色卡 + 版本链，不含运行时状态。
+            </p>
             {/* 文件夹选择行 */}
             <button
               onClick={() => void pickFolder()}
@@ -331,6 +353,20 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
               </button>
             </div>
 
+            {/* 导入的错误回执 / 未选文件夹提示：点击不会被静默吞掉 */}
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+              {!folder && (
+                <div style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>
+                  未选择文件夹：点「选择文件夹」后，「导入选中」才可用。
+                </div>
+              )}
+              {importError && (
+                <div style={{ fontSize: 11, color: "var(--cm-degraded)", lineHeight: 1.4 }}>
+                  {importError}
+                </div>
+              )}
+            </div>
+
             {importRows && (
               <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
                 <div style={{ fontSize: 11, color: "var(--cm-fg-muted)", marginBottom: 4 }}>
@@ -367,6 +403,10 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
         ) : (
           /* ── 批量导出面板 ── */
           <div>
+            {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
+            <p style={{ margin: "0 0 12px", fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.5 }}>
+              角色包只包含角色卡 + 版本链，不含运行时状态。
+            </p>
             {/* 角色清单 */}
             {characters.length === 0 ? (
               <p style={hintStyle}>角色库里还没有角色。</p>
@@ -478,6 +518,20 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
               >
                 {exporting ? "导出中…" : `导出选中（${selectedExport.size}）`}
               </button>
+            </div>
+
+            {/* 导出的错误回执 / 未选目录提示：点击不会被静默吞掉 */}
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+              {!outDir && (
+                <div style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>
+                  未选择导出目录
+                </div>
+              )}
+              {exportError && (
+                <div style={{ fontSize: 11, color: "var(--cm-degraded)", lineHeight: 1.4 }}>
+                  {exportError}
+                </div>
+              )}
             </div>
 
             {/* 导出回执 */}

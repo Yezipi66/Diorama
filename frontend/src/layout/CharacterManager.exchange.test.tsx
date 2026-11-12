@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { CharacterManager } from "./CharacterManager";
+import { invoke } from "@tauri-apps/api/core";
 import type { CharacterSummaryDto } from "../api";
 
 /** 前端测试不碰后端：把调后端的 API 全部换成哑函数。 */
@@ -133,5 +134,118 @@ describe("角色包管理入口", () => {
     const allCheckbox = allRow ? (allRow.querySelector("input") as HTMLInputElement) : null;
     expect(allCheckbox).not.toBeNull();
     expect(allCheckbox?.checked).toBe(false);
+  });
+});
+
+describe("角色包管理：导出 tab 的反馈", () => {
+  beforeEach(() => {
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  });
+
+  it("没选导出目录时 → 先显示“未选择导出目录”，且按钮不可点", async () => {
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getByText("角色管理")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("导出角色"));
+    await waitFor(() => {
+      expect(screen.getByText("角色包管理")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("角色导出"));
+
+    // 还没选目录时，提示已经挂在那里。
+    await waitFor(() => {
+      expect(screen.getByText("未选择导出目录")).toBeTruthy();
+    });
+
+    // 按钮是灰的（不能导）。
+    const btn = screen.getByText("导出选中（1）");
+    expect(btn.getAttribute("disabled")).not.toBeNull();
+  });
+
+  it("选了导出目录后点【导出选中】 → 正确调 invoke export_character_chars（按选中 ID 和目录）", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "open_char_folder_dialog") return Promise.resolve("/tmp/export-out");
+      if (cmd === "export_character_chars")
+        return Promise.resolve([
+          { character_id: "char_001", name: "苏晚", ok: true, path: "/tmp/export-out/苏晚.char" },
+        ]);
+      return Promise.resolve(undefined);
+    });
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getByText("角色管理")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("导出角色"));
+    await waitFor(() => {
+      expect(screen.getByText("角色包管理")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("角色导出"));
+    fireEvent.click(screen.getByText("选择导出目录"));
+
+    await waitFor(() => {
+      expect(screen.getByText("导出选中（1）")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("导出选中（1）"));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("export_character_chars", {
+        characterIds: ["char_001"],
+        outDir: "/tmp/export-out",
+      });
+    });
+  });
+
+  it("【导出选中】的 invoke 失败时 → 显示失败原因", async () => {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "open_char_folder_dialog") return Promise.resolve("/tmp/export-out");
+      if (cmd === "export_character_chars")
+        return Promise.reject(new Error("导出角色包失败: 目录不可写"));
+      return Promise.resolve(undefined);
+    });
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getByText("角色管理")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("导出角色"));
+    await waitFor(() => {
+      expect(screen.getByText("角色包管理")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("角色导出"));
+    fireEvent.click(screen.getByText("选择导出目录"));
+
+    await waitFor(() => {
+      expect(screen.getByText("导出选中（1）")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("导出选中（1）"));
+    await waitFor(() => {
+      expect(screen.getByText("导出失败：导出角色包失败: 目录不可写")).toBeTruthy();
+    });
+  });
+
+  it("两个 tab 都写明“包里不进不出运行时状态”（状态只属于某局对话，卡里没地方承接）", async () => {
+    mountManager();
+    await waitFor(() => {
+      expect(screen.getByText("角色管理")).toBeTruthy();
+    });
+
+    // 左下角「导入角色」 → 角色包管理，角色导入 tab。
+    fireEvent.click(screen.getByText("导入角色"));
+    await waitFor(() => {
+      expect(screen.getByText("角色包管理")).toBeTruthy();
+    });
+
+    // 角色包只包含角色卡 + 版本链，不含运行时状态。
+    await waitFor(() => {
+      expect(screen.getByText("角色包只包含角色卡 + 版本链，不含运行时状态。")).toBeTruthy();
+    });
+
+    // 点「角色导出」tab。
+    fireEvent.click(screen.getByText("角色导出"));
+    await waitFor(() => {
+      expect(screen.getByText("角色导出")).toBeTruthy();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("角色包只包含角色卡 + 版本链，不含运行时状态。")).toBeTruthy();
+    });
   });
 });
