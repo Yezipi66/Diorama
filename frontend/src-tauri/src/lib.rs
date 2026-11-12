@@ -5237,7 +5237,9 @@ fn export_character_chars(
 /// different from another character's in the same room.
 ///
 /// `None` means no reading has been formed, which is the normal state for the
-/// first ~20 turns. It is reported as a null rather than an empty string so the
+/// first ~5 rounds (`role_world_counter::FIRST_INTERVAL` -- the opening
+/// lorebook window is the same length, so the reading lands on the turn the
+/// injection stops). It is reported as a null rather than an empty string so the
 /// page can say "not yet" instead of rendering a blank under a heading.
 #[tauri::command]
 fn get_role_world(

@@ -28,6 +28,7 @@ import {
   createCharacter,
   requestCardGeneration,
   saveCharacterPortrait,
+  getRoleWorld,
   type RuntimeStateDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
@@ -1701,6 +1702,12 @@ function StateTab({
           就是这样；卡不动，漂移即刻成立。要连卡一起改（重定基线）去角色卡 tab。 */}
       <InteriorSection runtime={runtime} onSave={onSaveInterior} />
 
+      {/* 角色立场：他对这个世界的理解。角色自己形成，主人只读 —— 与情绪、关系
+          同一性质，但既不在这里改，也不在卡上：它属于这个故事，不属于卡。 */}
+      {entry?.character_id && (
+        <RoleWorldSection characterId={entry.character_id} />
+      )}
+
       {/* 开场设定的「运行状态」—— 本世界专属。作者配置/全局默认在「角色卡」tab。 */}
       {runtime?.cold_start && (
         <div>
@@ -1733,6 +1740,87 @@ function StateTab({
         </div>
       )}
     </>
+  );
+}
+
+// ── 角色立场（他怎么看这个世界）──────────────────────────────────────────
+/**
+ * ⭐ This character's own reading of the world's rules.
+ *
+ * A block of prose rather than a row, because it is a paragraph and not a value:
+ * a reading runs to a few sentences, and a grid cell would show a fragment of an
+ * opinion and present it as the whole of it.
+ *
+ * Its own section, below the interior, for the reason the page already draws
+ * elsewhere — everything above is facts an observer in the room would agree on,
+ * and this is one character's conclusion, which may be wrong and may differ from
+ * a second character's in the same room. The heading says which.
+ *
+ * Three states, all distinguished: formed, not yet, and unreadable. "Not yet" is
+ * the ordinary case for roughly the first five rounds and is not a defect, so it
+ * is not styled as one. Unreadable is separate because it is a different fact —
+ * a character with no reading and a store that would not answer are not the same,
+ * and the second is the difference between a character being new and this panel
+ * being broken.
+ *
+ * Read once per character, not on a timer: a reading changes every fifty rounds,
+ * so polling would poll far faster than it can change, and this panel has no
+ * notification when one lands. The honest shape is a fetch when the character
+ * changes; if a later pass wants it live, that wants an event from the write
+ * lane, not a tighter interval.
+ */
+function RoleWorldSection({ characterId }: { characterId: string }) {
+  const [reading, setReading] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    // Reset before fetching, so switching from a character who has a reading to
+    // one who does not shows "not yet" immediately rather than the previous
+    // character's opinion for as long as the fetch takes — the stale value would
+    // otherwise be on screen under a different name.
+    setReading(null);
+    setFailed(false);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const value = await getRoleWorld(characterId);
+        if (!cancelled) setReading(value);
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [characterId]);
+
+  return (
+    <div>
+      <SectionTitle>角色立场（他怎么看这个世界）</SectionTitle>
+      <div className="cm-panel" style={{ padding: "12px 14px" }}>
+        {failed ? (
+          <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
+            读取失败 — 存储没有回答。这与「尚未形成」不同。
+          </p>
+        ) : reading === null ? (
+          <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
+            尚未形成 — 约五轮后由后台生成，也可在对话中由角色自己要求重想。
+          </p>
+        ) : (
+          <p
+            style={{
+              fontSize: 12,
+              color: "var(--cm-fg)",
+              lineHeight: 1.8,
+              wordBreak: "break-word",
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {reading}
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 
