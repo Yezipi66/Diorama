@@ -293,6 +293,19 @@ pub struct Job {
 #[derive(Debug, Clone)]
 pub struct QueueConfig {
     /// Path to the SQLite database file.
+    ///
+    /// **Never guessed by this crate.** The queue belongs beside the world it
+    /// serves — in the interactive app that is
+    /// `<store-dir>/<stem>.jobs/<session>.db`, built by
+    /// `dio_app::store::resolve_bg_queue_path_for`, one file per session so that
+    /// a process opening its own world's queue cannot touch another's. Where the
+    /// file goes is therefore the caller's decision, and this layer's answer to
+    /// "where" used to be the string `"~/.diorama/background_jobs.db"` — an
+    /// unexpanded tilde, which any caller that trusted it would have created as a
+    /// directory named `~` inside the working directory it happened to have.
+    /// `Default` hands back an empty path instead: opening it fails loudly at the
+    /// call site that forgot to set it, rather than quietly making a database in
+    /// the wrong place.
     pub db_path: PathBuf,
     /// Maximum backoff delay (default: 5 minutes).
     pub max_backoff: Duration,
@@ -303,7 +316,7 @@ pub struct QueueConfig {
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
-            db_path: PathBuf::from("~/.diorama/background_jobs.db"),
+            db_path: PathBuf::new(),
             max_backoff: Duration::from_secs(300), // 5 minutes
             base_delay: Duration::from_millis(500),
         }
