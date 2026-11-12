@@ -275,8 +275,9 @@ fn a_character_alone_is_not_asked_to_check_itself() {
 /// count the surface; a count is a tripwire that fires on the next feature and
 /// invites somebody to bump the number without reading this. It asserts the
 /// thing that was actually decided, which is that no callable exists for
-/// checking — and that the surface is otherwise exactly the thirteen that
-/// shipped, plus the self-write and the card-generation tool.
+/// checking — and that the surface is otherwise exactly the fifteen that
+/// shipped, plus the world-recall read, the self-write and the card-generation
+/// tool.
 ///
 /// The count is written as a literal rather than derived from a constant in
 /// production code. A constant would make the assertion true by construction:
@@ -313,10 +314,15 @@ fn the_self_check_added_no_tool() {
         .collect();
     assert_eq!(
         extra,
-        vec!["write_own_memory", "request_card_generation"],
+        vec![
+            "recall_world_lorebook",
+            "write_own_memory",
+            "request_card_generation"
+        ],
         "S2 is a prompt line, not a tool; the additions to the tools that \
-         shipped are the self-write and the card-generation tool, and \
-         anything else is a check that became a call: {names:?}"
+         shipped are the world-understanding read, the self-write and the \
+         card-generation tool, and anything else is a check that became a \
+         call: {names:?}"
     );
     assert!(
         !names

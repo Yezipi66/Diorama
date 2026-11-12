@@ -42,6 +42,7 @@ use dio_core::scope::EvolvedField;
 use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId, SessionKernel};
 use dio_core::CharacterCard;
+use dio_lorebook::roleworld::RoleWorldStore;
 use dio_retrieval::lexical::{prepare_query, score_document};
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -751,6 +752,18 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                 },
             ],
         ),
+        // The design intent's second lorebook tool: after the opening window
+        // stops injecting the world's rules, this is how a character reads its
+        // own understanding of them back. It reads the **role-world** — the
+        // state slot the background lane fills at the fifth round — not the
+        // lorebook, and that split is the whole reason the two are separate
+        // stores: the rules are the world's, the understanding is the
+        // character's, and a tool that returned the first would be a second
+        // injection path for something the opening window already said.
+        ToolSpec::no_params(
+            "recall_world_lorebook",
+            "读回你自己对世界的理解（你在这个故事里形成的立场与结论；还没有形成时它会直说）",
+        ),
         ToolSpec::with_params(
             "mark_for_memory",
             "标记当前对话中值得记住的内容（是否真正入记忆由记忆系统判断）",
@@ -1116,6 +1129,7 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             Some(q) => recall_memories(ctx, q, call.arg_usize("limit")),
             None => (false, "缺少 query 参数".into()),
         },
+        "recall_world_lorebook" => recall_world_lorebook(ctx),
         "mark_for_memory" => match (call.arg_str("text"), call.arg_str("reason")) {
             (Some(text), Some(reason)) => mark_for_memory(ctx, text, reason),
             _ => (false, "缺少 text 或 reason 参数".into()),
@@ -1596,6 +1610,57 @@ fn recall_memories(ctx: &ChatToolContext<'_>, query: &str, limit: Option<usize>)
         .collect();
     (true, lines.join("\n"))
 }
+
+/// Read the observer's own current understanding of the world.
+///
+/// The design intent's second lorebook tool: after the opening window stops
+/// injecting the world's rules (`lorebook_inject`), this is how a character
+/// reads its own understanding of them back. It reads the **role-world** — the
+/// state slot the background lane fills at `role_world_counter::FIRST_INTERVAL`
+/// — and not the lorebook, which is the world's rules rather than the
+/// character's reading of them.
+///
+/// # Why this is not redundant with the per-turn injection
+///
+/// `role_world_inject` renders the reading into every turn, so a character that
+/// is paying attention already holds it. What the tool adds is the *active*
+/// half: a character can ask for its own position on purpose — to quote it, to
+/// reason from it explicitly, to check whether it still holds — rather than
+/// only ever receiving it as context. The design intent asks for exactly that
+/// channel ("角色可经 recall_world_lorebook 工具返回来读"), and the cost of
+/// offering it is one line in the tool list.
+///
+/// # Why it takes no target
+///
+/// Self-owned like every other read of the character's own interior
+/// (`get_own_card`, `get_own_state`, `recall_memories`): the owner is the
+/// caller, and a parameter would be a way to aim at somebody else. The
+/// role-world is keyed by `(session, character)`, so there is no second
+/// character's reading to reach even by accident.
+///
+/// Absent is not blank. A character that has not formed a view is told so,
+/// because "has no position" and "holds a position that says nothing" are
+/// different states and only the first is one a caller can act on — the same
+/// distinction `RoleWorld::is_empty` draws.
+fn recall_world_lorebook(ctx: &ChatToolContext<'_>) -> (bool, String) {
+    match ctx.repo.read_role_world(ctx.session, ctx.self_id) {
+        Ok(Some(reading)) => {
+            let text = reading.content.trim();
+            if text.is_empty() {
+                (true, NO_READING.into())
+            } else {
+                (true, format!("你对这个世界的理解：\n{text}"))
+            }
+        }
+        Ok(None) => (true, NO_READING.into()),
+        Err(e) => (false, format!("读取失败：{e}")),
+    }
+}
+
+/// What a character is told when it has not formed a view of the world yet.
+///
+/// Bilingual-ready: the string reaches the model through the tool result.
+const NO_READING: &str = "你还没有对这个世界形成自己的看法。";
 
 /// Drop a hint for the write LLM. Never writes a memory directly.
 fn mark_for_memory(ctx: &ChatToolContext<'_>, text: &str, reason: &str) -> (bool, String) {
