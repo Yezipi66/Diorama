@@ -278,9 +278,12 @@ impl KeyStore for EnvKeyStore {
 ///
 /// # Location
 ///
-/// [`FileKeyStore::default_path`] resolves to
-/// `$XDG_CONFIG_HOME/diorama/keys.toml`, falling back to
-/// `$HOME/.config/diorama/keys.toml`.
+/// [`FileKeyStore::default_path`] resolves to `dio_core::paths`' config root plus
+/// `keys.toml` — `$XDG_CONFIG_HOME/diorama/keys.toml`, falling back to
+/// `$HOME/.config/diorama/keys.toml`, and the flat `DIORAMA_HOME` root itself once
+/// that root holds a key or env file. The same root the settings page writes: two
+/// answers to "where is the key file" is how a user ends up editing one the running
+/// process never opens.
 ///
 /// Deliberately outside the project directory. The most common way an API key
 /// leaks is being committed, and a file that never lives under the working tree
@@ -302,19 +305,15 @@ pub struct FileKeyStore {
 }
 
 impl FileKeyStore {
-    /// The conventional key-file path, if a home/config directory can be found.
+    /// The conventional key-file path, if a config root can be resolved.
+    ///
+    /// The root is `dio_core::paths`' single answer, not a second one written
+    /// here: the Tauri settings page reads and writes *this* file, and while two
+    /// resolvers disagreed about it — one honouring `XDG_CONFIG_HOME`, one
+    /// reading `HOME` — a user who sets that variable was editing a key file the
+    /// running process never opened, with no error anywhere to say so.
     pub fn default_path() -> Option<PathBuf> {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("diorama").join("keys.toml"));
-            }
-        }
-        std::env::var_os("HOME").map(|home| {
-            PathBuf::from(home)
-                .join(".config")
-                .join("diorama")
-                .join("keys.toml")
-        })
+        Some(dio_core::paths::config_dir().ok()?.join("keys.toml"))
     }
 
     /// Load a key file.

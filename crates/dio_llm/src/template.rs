@@ -385,12 +385,12 @@ pub fn render(spec: &TemplateSpec, values: &[(&str, &str)]) -> String {
     fill(&active(spec).0, values)
 }
 
-/// Where the owner's rewrites live: `~/.config/diorama/prompts/`.
+/// Where the owner's rewrites live: the config root's `prompts/`.
 ///
-/// Beside `env.conf` and `keys.toml`, and derived from `HOME` the same way
-/// the settings page derives those, so the page that saves a rewrite and the
-/// chat that reads it cannot disagree about where it is. There is no
-/// `env.conf` key for it for the same reason.
+/// Beside `env.conf` and `keys.toml`, and derived from the config root the
+/// settings page derives those from — `dio_core::paths` — so the page that saves
+/// a rewrite and the chat that reads it cannot disagree about where it is. There
+/// is no `env.conf` key for it for the same reason.
 ///
 /// `DIORAMA_PROMPT_DIR` overrides it, for tests only; the settings page does
 /// not offer it. `None` when neither is set: no directory, no rewrites, the
@@ -399,8 +399,7 @@ pub fn default_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("DIORAMA_PROMPT_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".config/diorama/prompts"))
+    Some(dio_core::paths::config_dir().ok()?.join("prompts"))
 }
 
 #[cfg(test)]

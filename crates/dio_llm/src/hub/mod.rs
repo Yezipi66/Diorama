@@ -184,6 +184,13 @@ impl Role {
         Role::new("state")
     }
 
+    /// The card-generation role. Produces a *new* character card from a prompt
+    /// and a scene/roster snapshot; never edits an existing card, and never
+    /// blocks a conversation turn (the design's hard boundary).
+    pub fn card() -> Self {
+        Role::new("card")
+    }
+
     /// The role name as configured.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -959,6 +966,19 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(hub.resolve(&Role::write()).unwrap().max_concurrency(), None);
+    }
+
+    #[test]
+    fn the_card_role_is_named_and_degrades_on_failure() {
+        assert_eq!(Role::card().as_str(), "card");
+        // Card generation is user-triggered and off the turn loop: it gets no
+        // concurrency suggestion (it is not a background daemon) and a failure
+        // degrades rather than surfacing, because the story continues without it.
+        assert_eq!(Role::card().default_concurrency(), None);
+        assert_eq!(
+            Role::card().default_failure_policy(),
+            FailurePolicy::Degrade
+        );
     }
 
     #[test]
