@@ -269,32 +269,32 @@ fn a_character_with_no_reading_carries_none() {
         readings_in(&prompts[0]).is_empty(),
         "no reading may be invented for a character that has none"
     );
-    // And the world is not collateral damage. It was in the **world scope** on
-    // turn 1 and is in the **history** on turn 2 — that is the whole point of
-    // slice 2: the lorebook says itself once and then rides the window, so
-    // "absent from the world scope on turn 2" is correct and "absent from the
-    // prompt entirely" would be the bug.
+    // And the world is still there, which is the other half of "no reading was
+    // invented". An implementation that dropped the world would pass the
+    // assertion above for entirely the wrong reason.
     //
-    // This distinction is the reason the two features need separate tests. A
-    // reading that vanished from the scope would lose the character an opinion;
-    // a world that leaves the scope has simply changed rooms.
-    // Absent from the world scope on turn 2, and absent from the prompt
-    // entirely. Verified rather than assumed: a separate run of this file
-    // printed the segment list for turns 1 and 2 and found the world in turn
-    // 1's scope and in no segment of turn 2.
+    // Turn 2 carries it in the **world scope**, not in the history: the opening
+    // window is five of this character's rounds (`lorebook_inject::
+    // OPENING_WINDOW`), so turns 1-5 are all re-sent and the lorebook starts
+    // riding the sliding window only from turn 6. This assertion used to say the
+    // opposite — that the world was gone from turn 2 entirely — because it was
+    // written when the window was the opening turn alone. `5924bc1` changed the
+    // rule and left this file at the old one, so the test asserted behaviour
+    // the code had deliberately stopped having.
     //
-    // That is stronger than "it left the scope". It is gone from the prompt,
-    // and a window that does not carry it back means the world is not
-    // recoverable by later turns at all.
+    // Reading it back from the prompt rather than asserting on a stored
+    // `enabled` flag is deliberate: what matters here is what the model is
+    // shown, and a scope that was built but not rendered would pass a flag
+    // check while showing nothing.
     assert!(
-        !prompts[0]
+        prompts[0]
             .segments
             .iter()
             .any(|s| s.text.contains("魏国危在旦夕")),
-        "The world is absent from turn 2 entirely, not merely relocated. If the \
-         window carried it, it would appear in a history segment. This assertion \
-         documents observed behaviour, and the file's header explains why it is \
-         the behaviour slice 5 has to work around."
+        "the world must still reach turn 2 — the opening window is five of this \
+         character's rounds, and dropping the world here would be the bug this \
+         file's sibling `lorebook_injection::the_first_turn_carries_the_lorebook` \
+         pins from the other side"
     );
 }
 

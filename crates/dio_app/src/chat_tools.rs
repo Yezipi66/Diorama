@@ -2609,10 +2609,12 @@ mod tests {
         // anything at all: without a writer outside the card, the state's value
         // for those fields was a copy of the baseline it was compared against.
         // 14 → 15 with the role-anchor writer, 15 → 16 with the move, 16 → 17
-        // with `request_card_generation`. Literal on purpose: see
-        // `pre_speech_self_check.rs` for why a count derived from a production
-        // constant could not catch the commit that added this tool.
-        assert_eq!(specs.len(), 17);
+        // with `request_card_generation`, 17 → 18 with `recall_world_lorebook`
+        // (the read-back channel for the stance a character wrote itself — a
+        // writer with no reader is a memory nobody consults). Literal on
+        // purpose: see `pre_speech_self_check.rs` for why a count derived from a
+        // production constant could not catch the commit that added this tool.
+        assert_eq!(specs.len(), 18);
         for name in [
             "perceive_nearby",
             "observe_target",
