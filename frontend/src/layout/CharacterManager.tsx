@@ -234,9 +234,9 @@ const COLD_PATHS = [
 const ADAPTIVE_PATHS = ["adaptive.default_emotional_state"];
 /// 三问是一件事的三个角度 —— 界面上装进**一行**，里面三个子项（所有者裁决）。
 const COLD_PROSE = [
-  { path: "cold_start.relationship_premise", sub: "关系前提", hint: "你们开场时已经是什么关系？" },
-  { path: "cold_start.first_meeting_context", sub: "相遇情境", hint: "何时何地、怎么碰上的？" },
-  { path: "cold_start.initial_user_assumption", sub: "我的预设", hint: "你以为我是谁 / 来做什么？" },
+  { path: "cold_start.relationship_premise", sub: "关系前提", hint: "开场时的双方关系" },
+  { path: "cold_start.first_meeting_context", sub: "相遇情境", hint: "相遇的时间与地点" },
+  { path: "cold_start.initial_user_assumption", sub: "玩家预设", hint: "角色对玩家的身份假设" },
 ];
 
 /** 主题色预设（冷色 → 暖色，覆盖常见立绘色）。 */
@@ -379,7 +379,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
     const intent = genForm.intent.trim();
     if (!intent) {
-      setError("请先填写生成意图");
+      setError("生成意图不可为空");
       return;
     }
     setGenBusy(true);
@@ -392,7 +392,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         genForm.nameHint.trim() || undefined,
         genForm.speciesHint.trim() || undefined,
       );
-      setNotice(`已生成提案：${proposal.card?.core?.name ?? proposal.proposal_id}，请在「车卡提案」中审批`);
+      setNotice(`已生成提案：${proposal.card?.core?.name ?? proposal.proposal_id}，请在「角色卡提案」中审批`);
       setGenFormOpen(false);
       setProposalPanelOpen(true);
     } catch (e) {
@@ -648,7 +648,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       setEditing(false);
       setFieldValues({});
       setDiff([]);
-      setNotice(`已保存 ${changed.length} 项（版本链可回溯）`);
+      setNotice(`已保存 ${changed.length} 项（历史可回溯）`);
     } catch (e) {
       setError(`保存失败：${e}`);
     } finally {
@@ -1102,7 +1102,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
                 onClick={() => setGenFormOpen(true)}
-                title="按意图自动生成一张角色卡提案（先暂存，审批后才落盘）"
+                title="按意图自动生成一张角色卡提案（先暂存，批准后写入角色卡）"
               >
                 <Sparkles style={{ width: 12, height: 12 }} /> 生成角色
               </button>
@@ -1112,9 +1112,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
                 onClick={() => setProposalPanelOpen(true)}
-                title="查看待审批的车卡提案（同意才落盘，拒绝即丢弃）"
+                title="查看待审批的角色卡提案（批准后写入角色卡，拒绝即丢弃）"
               >
-                车卡提案
+                角色卡提案
               </button>
             </div>
           </aside>
@@ -1178,7 +1178,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     </div>
                     {isDraft && (
                       <div style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginTop: 2 }}>
-                        新角色 ID 为临时随机值 · 保存后才分配真实 ID 并落盘
+                        新角色 ID 为临时随机值 · 保存后分配真实 ID 并写入磁盘
                       </div>
                     )}
                   </div>
@@ -1196,7 +1196,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       }}
                       onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg)"; }}
                       onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
-                      title="导出为 .char（含全版本链 + 立绘，可分享给别人）— 点这里进入「角色包管理」页"
+                      title="导出为 .char（含全部历史版本与立绘，可分享）。角色包管理需从角色列表进入"
                     >
                       <Download style={{ width: 12, height: 12 }} /> 导出角色
                     </button>
@@ -1587,7 +1587,7 @@ function StateTab({
         <User className="size-8" style={{ color: "var(--cm-fg-faint)", opacity: 0.4 }} />
         <p style={{ fontSize: 13, color: "var(--cm-fg-muted)" }}>角色状态只在会话里有意义</p>
         <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
-          健康、位置、情绪、关系、内在的当前值 ——
+          健康、位置、情绪、关系、内在的当前值
           <br />
           全部存在某个世界的名册里。先进入一个会话，再回来看。
         </p>
@@ -1672,7 +1672,7 @@ function StateTab({
           <input
             value={emotional}
             onChange={(e) => setEmotional(e.target.value)}
-            placeholder="例：隐忍 / 悲恸 / 如释重负 —— 他自己的话"
+            placeholder="例：隐忍、悲恸、如释重负（角色原话）"
             className="cm-input flex-1"
             style={{ padding: "6px 10px", fontSize: 12 }}
           />
@@ -1685,7 +1685,7 @@ function StateTab({
           </button>
         </div>
         <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-          平时由角色自己写下（用他自己的话，不告诉任何人）；这里是主人的改道。清空 = 「还没说过」。
+          此项通常由角色在发言时自动更新；此处可手动改写。清空表示角色尚未形成相关记录。
         </p>
       </div>
 
@@ -1730,7 +1730,7 @@ function StateTab({
               style={{ padding: "3px 10px", fontSize: 11 }}
               title={
                 runtime.cold_start.is_active
-                  ? "让这段开场不再注入提示（不删作者写的内容）"
+                  ? "停止将这段开场写入提示词（作者原文保留）"
                   : "开场设定不在生效中，无需退役"
               }
             >
@@ -1796,7 +1796,7 @@ function RoleWorldSection({ characterId }: { characterId: string }) {
 
   return (
     <div>
-      <SectionTitle>角色立场（他怎么看这个世界）</SectionTitle>
+      <SectionTitle>角色立场</SectionTitle>
       <div className="cm-panel" style={{ padding: "12px 14px" }}>
         {failed ? (
           <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
@@ -1804,7 +1804,7 @@ function RoleWorldSection({ characterId }: { characterId: string }) {
           </p>
         ) : reading === null ? (
           <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
-            尚未形成 — 约五轮后由后台生成，也可在对话中由角色自己要求重想。
+            尚未形成 · 约五个用户回合后由后台生成，也可在对话中由角色要求重新考虑。
           </p>
         ) : (
           <p
@@ -1999,7 +1999,7 @@ function CardTab({
           </div>
         </div>
         <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-          上传与裁剪只在内存里，按「保存」才落盘并记一次版本（和角色卡共用版本链）；没保存就关闭等于放弃这次操作。
+          上传与裁剪仅暂存于内存，保存后写入磁盘并生成一条版本记录（与角色卡共用历史）。未保存即关闭将放弃本次修改。
         </p>
       </div>
 
@@ -2099,7 +2099,7 @@ function CardTab({
               );
             })}
             <p style={{ marginTop: 2, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-              系统按「关系前提 → 相遇情境 → 我的预设」顺序拼成一段完整提示词。
+              系统按「关系前提 → 相遇情境 → 玩家预设」顺序拼成一段完整提示词。
             </p>
           </div>
         </div>
@@ -2141,7 +2141,7 @@ function CardTab({
         </button>
       )}
       <p style={{ fontSize: 10, color: "var(--cm-fg-faint)", textAlign: "center" }}>
-        {characterId} · 每次编辑都会写入版本链，可在历史中回溯
+        {characterId} · 每次编辑生成一条版本记录，可在历史中回溯
       </p>
     </>
   );
@@ -2292,7 +2292,7 @@ function RelationshipsSection({
                       onClick={() => void onDelete(r.target_id)}
                       className="cm-btn-danger shrink-0"
                       style={{ padding: "3px 9px", fontSize: 11 }}
-                      title="删掉这条感觉"
+                      title="移除这条关系"
                     >
                       删除
                     </button>
@@ -2321,7 +2321,7 @@ function RelationshipsSection({
           <input
             value={addSummary}
             onChange={(e) => setAddSummary(e.target.value)}
-            placeholder="我对他的感觉，用我的话"
+            placeholder="角色对该对象的关系描述"
             className="cm-input flex-1"
             style={{ padding: "5px 8px", fontSize: 12 }}
           />
@@ -2341,7 +2341,7 @@ function RelationshipsSection({
         </div>
       </div>
       <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-        平时由角色自己写下（他对别人的感觉，对方怎么想与他无关）；这里是主人的改道。每条一个方向 —— A→B 与 B→A 是两行。
+        此项通常由角色在发言时自动更新；此处可手动改写。每条关系按方向分别记录，A 对 B 与 B 对 A 为两条。
       </p>
     </div>
   );
@@ -2456,7 +2456,7 @@ function ExpiryEditor({
         style={{ padding: "4px 8px", fontSize: 11 }}
       >
         <option value="manual">手动（不自动退役）</option>
-        <option value="after_turns">N 轮后退役</option>
+        <option value="after_turns">指定用户回合数后退役</option>
         <option value="on_first_relationship_memory">首次关系记忆后退役</option>
       </select>
       {mode === "after_turns" && (
@@ -2472,7 +2472,7 @@ function ExpiryEditor({
           }}
           className="cm-input"
           style={{ width: 64, padding: "4px 8px", fontSize: 11 }}
-          title="多少轮之后退役（从会话开始算）"
+          title="从会话开始算，经过多少用户回合后退役"
         />
       )}
     </div>

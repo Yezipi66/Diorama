@@ -263,9 +263,9 @@ function PromptEditor({
       <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>恢复「{template.title}」的默认提示词？</AlertDialogTitle>
+            <AlertDialogTitle>恢复「{template.title}」的默认提示词</AlertDialogTitle>
             <AlertDialogDescription>
-              你的修改将被删除，无法恢复（
+              对该提示词的修改将被删除，无法恢复（
               <code>~/.config/diorama/prompts/{template.id}.txt</code>
               ）。其他提示词不受影响。从下一次开始新故事或切换会话起使用默认版本。
             </AlertDialogDescription>

@@ -440,11 +440,11 @@ function RosterLibrary({
       />
       {!castLoaded ? (
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          正在读这个世界的人…
+          正在读取角色名册…
         </p>
       ) : visible.length === 0 ? (
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          {query ? "没有匹配的角色。" : "这个世界里还没有人。"}
+          {query ? "没有匹配的角色。" : "该世界尚无角色。"}
         </p>
       ) : (
         <ul className="flex flex-col gap-1">

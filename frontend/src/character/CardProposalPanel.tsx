@@ -182,7 +182,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
       style={{ background: "var(--cm-bg-raised)", border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg)" }}
     >
       <div className="cm-row">
-        <span style={{ fontSize: 13, fontWeight: 600 }}>车卡提案</span>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>角色卡提案</span>
         <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
           <button
             className="cm-btn"

@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Layers, RotateCcw, Save, X } from "lucide-react";
+import { INSTANCE_DETACHED_HINT, INSTANCE_IN_SYNC_HINT } from "./instanceLabels";
 import {
   editSessionCardInstanceField,
   getCardHistory,
@@ -65,9 +66,7 @@ function tagText(tag: string, baseVersion: number): string {
 }
 
 function tagHint(tag: string): string {
-  return tag === "detached"
-    ? "内容已偏离 base 版本 —— 这一局改过 / 评估过，不再等于链上任何一代"
-    : "内容与链上这一版一致";
+  return tag === "detached" ? INSTANCE_DETACHED_HINT : INSTANCE_IN_SYNC_HINT;
 }
 
 /**
@@ -161,7 +160,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
         setDto(next);
         setDrafts(readAll(next.card));
         setWarnings(next.warnings);
-        setNotice(`已保存「${labelFor(path)}」—— 链上卡未动，只改这一局`);
+        setNotice(`已保存「${labelFor(path)}」。共用角色卡未改动，仅更新本次会话的实例。`);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -183,7 +182,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
       setDrafts(readAll(next.card));
       setWarnings(next.warnings);
       setSelectedVersion(null);
-      setNotice(`已变基到 v${selectedVersion} —— 这一局跟上链上的这一版`);
+      setNotice(`已变基到 v${selectedVersion}。本次会话的角色卡已更新为该版本。`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -261,7 +260,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                         disabled={busy || !changed}
                         aria-label={`保存${f.label}`}
                         className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-40"
-                        title={changed ? "把这一字段写进这一局的实例（链上卡不动）" : "没有改动"}
+                        title={changed ? "仅更新本次会话的此项，共用角色卡不变" : "没有改动"}
                       >
                         <Save className="size-3" />
                         保存

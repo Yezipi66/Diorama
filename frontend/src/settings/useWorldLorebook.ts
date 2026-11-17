@@ -53,7 +53,7 @@ export function useWorldLorebook() {
 
   const save = async () => {
     if (!canon.trim() && !rules.trim()) {
-      setError("设定集不能为空：没有规则的世界不是世界");
+      setError("设定集不可为空。规则内容为必填项。");
       return;
     }
     const reason = window.prompt("这次改动的说明（会记录在版本历史里）：");
@@ -81,10 +81,10 @@ export function useWorldLorebook() {
     const target = world?.history.find((h) => h.version === selected);
     if (!target) return;
     const reason = window.prompt(
-      `把世界回退到 v${selected}？\n\n` +
-        "回退是追加一个新版本，不是删除后面的版本——\n" +
-        "写错的那一版仍然在历史里，这次回退本身也可以再回退。\n\n" +
-        "请说明原因：",
+      `将世界回退到 v${selected}？\n\n` +
+        "回退将追加一个新版本，不删除后续版本。\n" +
+        "原有版本保留在历史中，本次回退操作可再次回退。\n\n" +
+        "版本说明：",
     );
     if (reason === null) return;
     setBusy(true);
@@ -106,7 +106,7 @@ export function useWorldLorebook() {
     setError(null);
     try {
       await armWorldReplay();
-      setNotice("已设定：下一轮会重新注入设定集");
+      setNotice("已设定：下一个用户回合重新加载设定集");
     } catch (e) {
       setError(String(e));
     } finally {

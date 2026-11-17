@@ -89,7 +89,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
         <div className="min-w-0">
           <div className="truncate font-serif text-sm">{session.title}</div>
           <div className="text-[10px] text-muted-foreground">
-            {session.session_id} · {session.turn_count} 轮 · 只读预览
+            {session.session_id} · {session.turn_count} 个用户回合 · 只读预览
           </div>
         </div>
         {onEnter ? (
@@ -98,7 +98,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
             size="sm"
             onClick={() => onEnter(session)}
           >
-            进入这个会话
+            进入会话
           </Button>
         ) : null}
       </div>
@@ -118,7 +118,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
 
           {!loading && !error && sections.length === 0 ? (
             <p className="py-2 text-xs text-muted-foreground italic">
-              这个世界还没有说过话。
+              该世界尚无发言记录。
             </p>
           ) : null}
 

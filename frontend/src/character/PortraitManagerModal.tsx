@@ -169,7 +169,7 @@ export function PortraitManagerModal({
       avatarBaked: square,
       cleared: false,
     });
-    setNotice("新原图已进内存 —— 保存才会落盘");
+    setNotice("新原图已暂存于内存。保存后写入磁盘。");
   }, []);
 
   const confirmCrop = useCallback(
@@ -185,12 +185,12 @@ export function PortraitManagerModal({
           rc,
         );
         stage((s) => ({ ...s, portraitCrop: rc, portraitBaked: baked, cleared: false }));
-        setNotice("立绘已在内存里烤好 —— 保存才会落盘");
+        setNotice("立绘已暂存于内存。保存后写入磁盘。");
       } else {
         const ac = value as AvatarCrop;
         const square = await renderAvatarSquare({ dataUrl: src, avatar: ac }, 512);
         stage((s) => ({ ...s, avatarCrop: ac, avatarBaked: square }));
-        setNotice("头像已在内存里烤好 —— 保存才会落盘");
+        setNotice("头像已暂存于内存。保存后写入磁盘。");
       }
     },
     [crop, editSource, stage],
@@ -290,7 +290,7 @@ export function PortraitManagerModal({
     if (staged) {
       setPending({
         title: "内存里有未保存的立绘暂存",
-        detail: "关掉即放弃这次操作：磁盘与版本链都不会动。",
+        detail: "关闭后暂存内容丢弃，磁盘文件与历史记录均不改变。",
         action: "放弃并关闭",
         run: async () => onClose(),
       });
@@ -349,7 +349,7 @@ export function PortraitManagerModal({
 
         {isDraft && (
           <p style={{ fontSize: 12, color: "var(--cm-degraded)", marginBottom: 12 }}>
-            草稿角色还没落盘，立绘要等角色创建之后才能保存。
+            草稿角色尚未写入磁盘。立绘需待角色创建完成后保存。
           </p>
         )}
 
@@ -456,7 +456,7 @@ export function PortraitManagerModal({
                 onClick={() =>
                   setPending({
                     title: "清除当前立绘",
-                    detail: "原图 / 立绘 / 头像三个槽一起清空，并在版本链上记一条「portrait: 清除立绘」。已归档的世代不受影响。",
+                    detail: "原图、立绘、头像三项一并清空，并生成一条版本记录。已归档的世代不受影响。",
                     action: "清除并保存",
                     run: async () => {
                       const clearing: Staging = { ...base(), cleared: true };
@@ -486,7 +486,7 @@ export function PortraitManagerModal({
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>版本审计</div>
           {audit.length === 0 ? (
             <p style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>
-              还没有关于立绘的保存记录 —— 版本号与角色卡共用，没有另一套。
+              尚无立绘保存记录。版本号与角色卡共用。
             </p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -591,7 +591,7 @@ export function PortraitManagerModal({
                     onClick={() =>
                       setPending({
                         title: `删除归档 v${a.version}`,
-                        detail: "永久删掉这一代的整个归档目录。当前立绘不受影响，但回滚到它之前的那些版本时，这一代的图就再也恢复不回来了。",
+                        detail: "永久删除该世代的归档目录，操作不可撤销。当前立绘不受影响；回滚到更早版本时，该世代的图片无法恢复。",
                         action: "删除",
                         run: async () => deleteArchive(a.version),
                       })

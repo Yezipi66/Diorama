@@ -149,7 +149,7 @@ export async function enterSession(
     // 并在结果里说明这次是兜底 —— 静悄悄地开一个空世界更糟。
     const first = info.characters[0];
     if (!first) {
-      return { ok: false, message: "磁盘上没有可用的角色卡，无法开启这个会话。" };
+      return { ok: false, message: "角色卡目录中没有可用角色卡，无法开启会话。" };
     }
     cast = [first.character_id];
     castSource = "fallback";
@@ -159,7 +159,7 @@ export async function enterSession(
   if (!userId) {
     return {
       ok: false,
-      message: "没有玩家角色卡（user_ 前缀），无法以玩家身份进入这个会话。",
+      message: "未找到玩家角色卡（user_ 前缀），无法以玩家身份进入会话。",
     };
   }
 
@@ -183,7 +183,7 @@ export async function enterSession(
   if (castSource === "fallback") {
     return {
       ok: true,
-      message: `已进入「${session.title}」。这个会话没查到名册，只带了 ${who}。`,
+      message: `已进入「${session.title}」。未读取到角色名册，本次带入：${who}。`,
       castNames: names,
       castSource,
     };
@@ -191,14 +191,14 @@ export async function enterSession(
   if (castSource === "speakers") {
     return {
       ok: true,
-      message: `已进入「${session.title}」，同场：${who}。（名册读不到，这份名单来自发言记录，不一定齐。）`,
+      message: `已进入「${session.title}」，同场角色：${who}。（名册读取失败，名单来自发言记录，可能不完整。）`,
       castNames: names,
       castSource,
     };
   }
   return {
     ok: true,
-    message: `已进入「${session.title}」，同场：${who}。`,
+    message: `已进入「${session.title}」，同场角色：${who}。`,
     castNames: names,
     castSource,
   };

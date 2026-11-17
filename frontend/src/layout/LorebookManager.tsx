@@ -194,7 +194,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
     if (locked || !view?.present || !beginWrite()) return;
     try {
       await armWorldReplay();
-      setNotice("已安排当前会话一次重播，由后续一个角色回合消费（实际注入以执行时已保存内容和开关为准）");
+      setNotice("已安排本次会话重播一次设定集，将在下一个角色回合生效。生效时使用届时已保存的内容与开关状态。");
     } catch (e) { setError(`安排重播失败：${e}`); }
     finally { endWrite(); }
   };
@@ -258,7 +258,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
           <button className="lb-button" aria-pressed={mode === "current"} disabled={busy} onClick={() => setMode("current")}>当前设定</button>
           <button className="lb-button" aria-pressed={mode === "history"} disabled={busy} onClick={() => setMode("history")}>版本历史</button>
           <button className="lb-button" disabled={locked || !view?.present} onClick={() => confirm(
-            `安排当前会话一次世界设定重播？由后续一个角色回合消费，不是全员广播；仅使用执行时已保存的当前内容和运行时开关，不包含未保存草稿或正在预览的历史版本；不会立即执行一轮。${dirty ? "当前有未保存修改，重播不会保存或替换草稿。" : ""}`,
+            `重播当前会话的世界设定？将在下一个角色回合生效，按届时已保存的内容和开关状态读取，不包含未保存草稿或预览中的历史版本。${dirty ? "当前有未保存修改，重播不会保存或替换草稿。" : ""}`,
             () => void replay(),
           )}>重播世界设定</button>
           <span style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>后续一个角色回合重播已保存设定；重复安排不会叠加。</span>
@@ -319,7 +319,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
               {loading ? <p className="px-4 py-4">正在读取世界设定…</p> : !view ? <p className="px-4 py-4">无法读取世界设定。</p> : draft.length === 0 ? (
-                <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)", lineHeight: 1.7 }}>{view.present ? "设定集是空的。" : "这个世界还没有设定。"}<br />从新增章节开始。</p>
+                <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)", lineHeight: 1.7 }}>{view.present ? "设定集尚无章节。" : "该世界尚无设定。"}<br />从新增章节开始。</p>
               ) : draft.map((ch) => {
                 const isCollapsed = collapsed.has(ch.key);
                 const label = ch.title || "（未命名章节）";
@@ -359,7 +359,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
                   <label className="lb-field">条目名称<input className="lb-input" value={entry.name} onChange={(e) => updateEntry({ ...entry, name: e.target.value })} /></label>
                   <div className="flex flex-wrap items-center gap-3">
                     <button className="lb-button" role="switch" aria-label="条目启用" aria-checked={enabled(entry)} disabled={locked || !entry.id} onClick={() => void toggleEntry(entry)}>{enabled(entry) ? "已启用" : "已停用"}</button>
-                    <span style={{ color: "var(--cm-fg-faint)", fontSize: 11 }}>{entry.id ? "开关即时生效，只影响注入，不产生版本。" : "新条目默认启用，保存后可切换。"}</span>
+                    <span style={{ color: "var(--cm-fg-faint)", fontSize: 11 }}>{entry.id ? "开关保存后立即生效，仅影响设定集的读取，不生成版本记录。" : "新条目默认启用，保存后可切换。"}</span>
                   </div>
                   <label className="lb-field">关键词（每行一个）<textarea className="lb-input" rows={3} value={entry.keysText} onChange={(e) => updateEntry({ ...entry, keysText: e.target.value })} /></label>
                   <label className="lb-field">内容<textarea className="lb-input" style={{ minHeight: 220, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }} rows={9} value={entry.content} onChange={(e) => updateEntry({ ...entry, content: e.target.value })} /></label>

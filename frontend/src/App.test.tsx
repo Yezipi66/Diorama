@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 
 /**
- * 「进入这个会话」的二次确认。
+ * 「进入会话」的二次确认。
  *
  * 裁决（#11 第 2 条）：**仅在角色正在生成回复时**二次确认。
  *
@@ -117,7 +117,7 @@ describe("App：进入会话的二次确认", () => {
     fireEvent.click(trigger);
     const row = await screen.findByText("云隐剑冢");
     fireEvent.click(row);
-    await waitFor(() => expect(screen.getByText("进入这个会话")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("进入会话")).toBeTruthy());
   }
 
   it("空闲时进入会话：不问，直接切", async () => {
@@ -125,7 +125,7 @@ describe("App：进入会话的二次确认", () => {
     await waitFor(() => expect(screen.getByLabelText("切换世界")).toBeTruthy());
     await openPreview();
 
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入会话"));
 
     await waitFor(() => expect(enterSessionMock).toHaveBeenCalledTimes(1));
     // 没有确认框：不该问。
@@ -144,7 +144,7 @@ describe("App：进入会话的二次确认", () => {
     });
 
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入会话"));
 
     // 确认框出现了，而且**还没有**切。
     expect(
@@ -159,7 +159,7 @@ describe("App：进入会话的二次确认", () => {
 
     emit("speaker-change", { character_id: "char_001", thought: null });
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入会话"));
 
     const confirm = await screen.findByText("切过去");
     fireEvent.click(confirm);
@@ -174,7 +174,7 @@ describe("App：进入会话的二次确认", () => {
 
     emit("speaker-change", { character_id: "char_001", thought: null });
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入会话"));
 
     const cancel = await screen.findByText("先说完");
     fireEvent.click(cancel);
@@ -198,7 +198,7 @@ describe("App：进入会话的二次确认", () => {
     });
 
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入会话"));
 
     await waitFor(() => expect(enterSessionMock).toHaveBeenCalledTimes(1));
     expect(screen.queryByText("现在切过去会打断正在生成的回答")).toBeNull();

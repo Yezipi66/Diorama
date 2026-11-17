@@ -19,6 +19,10 @@ import {
   type SessionSummaryDto,
 } from "../api";
 import {
+  DELETE_MEMORIES_LABEL,
+  SESSION_SECTION_TITLE,
+} from "../settings/sessionLabels";
+import {
   filterSessions,
   formatLastActive,
   lastActiveAt,
@@ -58,6 +62,13 @@ export interface SessionPickerProps {
    * 界面必须知道，否则用户眼前的输入框会连着一个已经不存在的世界。
    */
   onDeleted?: (sessionId: string) => void;
+  /**
+   * 打开设置页的「删除对话」一节。
+   *
+   * 读不到记忆删除开关时，弹窗告诉用户去哪里改——给一个按钮直接跳过去，
+   * 不写死路径文字。设置页那一节改名时，按钮和跳转都不受影响。
+   */
+  onOpenMemorySetting?: () => void;
 }
 
 export function SessionPicker({
@@ -65,6 +76,7 @@ export function SessionPicker({
   onSelect,
   currentSessionId,
   onDeleted,
+  onOpenMemorySetting,
 }: SessionPickerProps) {
   const [sessions, setSessions] = useState<SessionSummaryDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -275,7 +287,7 @@ export function SessionPicker({
                     ) : null}
                   </span>
                   <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                    {session.turn_count} 轮 ·{" "}
+                    {session.turn_count} 个用户回合 ·{" "}
                     {formatLastActive(lastActiveAt(session))}
                   </span>
                 </span>
@@ -352,36 +364,42 @@ export function SessionPicker({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              删除世界「{pendingDelete?.title ?? ""}」？
+              删除世界「{pendingDelete?.title ?? ""}」
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2 text-sm">
                 {deleteMemories === null ? (
-                  <p className="text-destructive">
-                    读不到「删除对话时一并删除记忆」这个设置，暂时不能删除。
-                    请到设置页确认一下再回来。
-                  </p>
+                  <>
+                    <p className="text-destructive">
+                      {`「${DELETE_MEMORIES_LABEL}」的设置状态读取失败，因此删除操作暂不可用。`}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setPendingDelete(null);
+                        onOpenMemorySetting?.();
+                      }}
+                    >
+                      打开删除设置
+                    </Button>
+                  </>
                 ) : deleteMemories ? (
                   <p>
-                    这会删除该世界的<b>会话和记忆</b>（台词、角色状态、记忆与
-                    修订、待写提案，以及这个世界的后台任务）。
+                    本次删除将移除该世界在列表中的条目及其发言记录、角色状态、记忆、修订与待写提案。
                   </p>
                 ) : (
                   <p>
-                    设置里关掉了「删除对话时一并删除该世界的记忆」，所以这次
-                    <b>只删掉这个世界在列表里的名字</b>；台词和记忆都留着。
+                    本次删除<b>仅移除该世界在列表中的条目</b>；发言记录、角色状态、记忆、修订与待写提案保留。设置页「{SESSION_SECTION_TITLE}」一节的「{DELETE_MEMORIES_LABEL}」未启用；启用后，删除世界将一并删除记忆。
                   </p>
                 )}
                 <p className="text-muted-foreground">
-                  角色卡不受影响（角色卡跨世界共享），世界设定也不受影响。
+                  角色卡与世界设定不受影响。
                 </p>
-                <p className="text-muted-foreground">
-                  {deleteMemories === null
-                    ? ""
-                    : deleteMemories
-                      ? "删除后无法撤销。"
-                      : "想连记忆一起删，请先在设置里打开那个开关。"}
-                </p>
+                {deleteMemories === true ? (
+                  <p className="text-muted-foreground">删除后无法撤销。</p>
+                ) : null}
                 {deleteError ? (
                   <p className="text-destructive">{deleteError}</p>
                 ) : null}

@@ -210,7 +210,7 @@ describe("世界设定管理页", () => {
   it("从未创建的世界新增多章多条目，空 id 交后端分配并读回", async () => {
     vi.mocked(getWorldLorebook).mockResolvedValueOnce({ present: false, chapters: [], enabled: {}, history: [] });
     mount();
-    await screen.findByText(/这个世界还没有设定/);
+    await screen.findByText(/该世界尚无设定/);
     fireEvent.click(screen.getByRole("button", { name: "新增章节" }));
     fireEvent.change(screen.getByLabelText("章节标题"), { target: { value: "第一章" } });
     fireEvent.click(screen.getByRole("button", { name: "新增条目" }));
@@ -365,7 +365,7 @@ describe("世界设定管理页", () => {
     mount();
     await screen.findByRole("alert");
     expect(screen.getByRole("button", { name: "新增章节" })).toBeDisabled();
-    expect(screen.queryByText(/这个世界还没有设定/)).toBeNull();
+    expect(screen.queryByText(/该世界尚无设定/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
     await screen.findByText("苍山");
     expect(screen.getByRole("button", { name: "新增章节" })).toBeEnabled();
@@ -638,7 +638,7 @@ describe("世界设定重播", () => {
   it("未创建世界的空态禁用重播，未保存的新章节也不使其可用", async () => {
     stored = { present: false, chapters: [], history: [], enabled: {} };
     mount();
-    await screen.findByText(/这个世界还没有设定/);
+    await screen.findByText(/该世界尚无设定/);
     expect(screen.getByRole("button", { name: "重播世界设定" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "新增章节" }));
     fireEvent.change(screen.getByLabelText("章节标题"), { target: { value: "尚未创建" } });
@@ -670,17 +670,16 @@ describe("世界设定重播", () => {
     fireEvent.change(screen.getByLabelText("回退说明（选填）"), { target: { value: "保留回退原因" } });
     fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog).toHaveTextContent("由后续一个角色回合消费，不是全员广播");
-    expect(dialog).toHaveTextContent("仅使用执行时已保存的当前内容和运行时开关");
-    expect(dialog).toHaveTextContent("不包含未保存草稿或正在预览的历史版本");
-    expect(dialog).toHaveTextContent("不会立即执行一轮");
+    expect(dialog).toHaveTextContent("将在下一个角色回合生效");
+    expect(dialog).toHaveTextContent("按届时已保存的内容和开关状态读取");
+    expect(dialog).toHaveTextContent("不包含未保存草稿或预览中的历史版本");
     expect(dialog).toHaveTextContent("当前有未保存修改");
     expect(armWorldReplay).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(armWorldReplay).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
     fireEvent.click(screen.getByRole("button", { name: "确认" }));
-    await screen.findByText("已安排当前会话一次重播，由后续一个角色回合消费（实际注入以执行时已保存内容和开关为准）");
+    await screen.findByText(/已安排本次会话重播一次设定集/);
     expect(armWorldReplay).toHaveBeenCalledExactlyOnceWith();
     expect(getWorldLorebook).toHaveBeenCalledOnce();
     expect(saveWorldLorebook).not.toHaveBeenCalled();
@@ -735,7 +734,7 @@ describe("世界设定重播", () => {
     expect(screen.getByLabelText("修改说明（选填）")).toHaveValue("草稿修改说明");
     fireEvent.click(screen.getByRole("button", { name: "重播世界设定" }));
     fireEvent.click(screen.getByRole("button", { name: "确认" }));
-    await screen.findByText("已安排当前会话一次重播，由后续一个角色回合消费（实际注入以执行时已保存内容和开关为准）");
+    await screen.findByText(/已安排本次会话重播一次设定集/);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByLabelText("内容")).toHaveValue("尚未保存的草稿");
     expect(vi.mocked(armWorldReplay).mock.calls).toEqual([[], []]);

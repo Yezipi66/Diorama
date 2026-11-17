@@ -48,7 +48,7 @@ describe("SessionPicker", () => {
     render(<SessionPicker />);
 
     await waitFor(() => expect(screen.getByText("云隐剑冢")).toBeTruthy());
-    expect(screen.getByText(/12 轮/)).toBeTruthy();
+    expect(screen.getByText(/12 个用户回合/)).toBeTruthy();
   });
 
   it("按最后活跃倒序：新的在前", async () => {

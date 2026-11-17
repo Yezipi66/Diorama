@@ -255,7 +255,7 @@ export function Composer({
             disabled={!canSend}
             aria-label={showSpinner ? "等待回复" : "发送"}
             // 回答中按下是排队，不是插队 —— 提示语按这个说法写。
-            title={generating && hasText ? "排队到这一轮之后发送" : undefined}
+            title={generating && hasText ? "当前回复结束后发送" : undefined}
           >
             {showSpinner ? (
               <LoaderCircle

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { SessionPicker } from "./SessionPicker";
+import { DELETE_MEMORIES_LABEL } from "../settings/sessionLabels";
 
 /**
  * 删世界的入口（issue #54）。
@@ -74,8 +75,8 @@ describe("删世界的入口", () => {
     await askToDelete("江湖");
 
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog.textContent).toContain("会话和记忆");
-    expect(dialog.textContent).toContain("角色卡不受影响");
+    expect(dialog.textContent).toContain("发言记录、角色状态、记忆、修订与待写提案");
+    expect(dialog.textContent).toContain("角色卡与世界设定不受影响");
     // 终态动作要说明白，否则用户以为能撤销。
     expect(dialog.textContent).toContain("无法撤销");
   });
@@ -104,8 +105,8 @@ describe("删世界的入口", () => {
     await askToDelete("江湖");
 
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog.textContent).toContain("会话和记忆");
-    expect(dialog.textContent).not.toContain("只删掉这个世界在列表里的名字");
+    expect(dialog.textContent).toContain("发言记录、角色状态、记忆、修订与待写提案");
+    expect(dialog.textContent).not.toContain("仅移除该世界在列表中的条目");
   });
 
   it("with the switch off the dialog says only the name goes", async () => {
@@ -113,26 +114,41 @@ describe("删世界的入口", () => {
     await askToDelete("江湖");
 
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog.textContent).toContain("只删掉这个世界在列表里的名字");
-    // 不能说「删记忆」——用户看到的就是他不会丢记忆。
-    expect(dialog.textContent).not.toContain("会话和记忆");
+    expect(dialog.textContent).toContain("仅移除该世界在列表中的条目");
+    // 不能给出会一并删除记忆的印象——用户看到的就是他不会丢记忆。
+    expect(dialog.textContent).not.toContain("本次删除将移除");
+    // 设置项名字取自设置页常量，改名不会只改到这一半。
+    expect(dialog.textContent).toContain(`「${DELETE_MEMORIES_LABEL}」未启用`);
 
     // 而且提交的是 false，不是猜的 true。
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() => expect(deleteSession).toHaveBeenCalledWith("world_a", false));
   });
 
-  it("when the switch cannot be read the dialog refuses to guess", async () => {
+  it("when the switch cannot be read the dialog refuses to guess and offers a jump", async () => {
     getSettings.mockRejectedValue(new Error("boom"));
-    await askToDelete("江湖");
+    const onOpenMemorySetting = vi.fn();
+    render(<SessionPicker onOpenMemorySetting={onOpenMemorySetting} />);
+    await screen.findByText("江湖");
+    fireEvent.click(screen.getByLabelText("删除世界 江湖"));
+    await screen.findByRole("alertdialog");
 
     const dialog = screen.getByRole("alertdialog");
-    // 猜一个值等于在用户不知情时删掉（或留下）记忆。
-    expect(dialog.textContent).toContain("读不到");
+    // 猜一个值等于在用户不知情时删掉（或留下）记忆。错误句里的设置项名字
+    // 必须取自设置页的标签常量——写死的话改名就分叉。
+    expect(dialog.textContent).toContain(
+      `「${DELETE_MEMORIES_LABEL}」的设置状态读取失败，因此删除操作暂不可用`,
+    );
     // **不用 jest-dom 的 `toBeDisabled`** —— 仓库里没有引它的 setup，
     // 所以断言直接看 DOM 属性（与 KeySection.test.tsx 同一做法）。
     const confirm = screen.getByRole("button", { name: "删除" }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
+
+    // 跳转按钮：点它关掉确认弹窗并调用回调。按钮文字不写死节名——
+    // 设置页那一节改名时，文案不会跟着分叉。
+    fireEvent.click(screen.getByRole("button", { name: "打开删除设置" }));
+    expect(onOpenMemorySetting).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(deleteSession).not.toHaveBeenCalled();
   });
 

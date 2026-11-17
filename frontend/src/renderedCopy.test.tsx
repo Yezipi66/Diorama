@@ -1,0 +1,102 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { RENDERED_RULES, kindsOf } from "./copyRules";
+
+/**
+ * 渲染后可见文案门禁。
+ *
+ * copyguard.test.ts 扫的是源码字符串，不等于用户看到的文字——动态拼接、
+ * 条件渲染、组件属性都可能绕过它。这个测试渲染真实组件，dump 文本节点，
+ * 再跑一遍同样的规则。两者互为补充：
+ * - 源码门禁：覆盖所有分支（包括没被渲染到的）
+ * - 渲染门禁：证明「用户此刻看到的」确实干净
+ */
+
+const getSettings = vi.fn();
+const listPromptTemplates = vi.fn();
+const listSessions = vi.fn();
+const deleteSession = vi.fn();
+
+vi.mock("./api", () => ({
+  getSettings: () => getSettings(),
+  listPromptTemplates: () => listPromptTemplates(),
+  listSessions: () => listSessions(),
+  deleteSession: (id: string, memories: boolean) => deleteSession(id, memories),
+  saveSettings: () => Promise.resolve(),
+  clearApiKey: () => Promise.resolve(),
+}));
+
+beforeEach(() => {
+  getSettings.mockReset();
+  getSettings.mockResolvedValue({
+    chat_api_key: "",
+    write_api_key: "",
+    director_api_key: "",
+    state_api_key: "",
+    card_api_key: "",
+    history_window: 20,
+    history_records_per_turn: 10,
+    delete_memories_with_session: false,
+  });
+  listPromptTemplates.mockReset();
+  listPromptTemplates.mockResolvedValue([]);
+  listSessions.mockReset();
+  listSessions.mockResolvedValue([
+    {
+      session_id: "world_a",
+      title: "江湖",
+      turn_count: 12,
+      last_user_message_at: 1_700_000_000_000,
+      last_reply_at: 1_700_000_000_000,
+    },
+  ]);
+  deleteSession.mockReset();
+});
+
+// 规则表只有一份，在 copyRules.ts。这一层唯一的不同是：只查可见文字，
+// 并跳过只对源码有意义的规则（`JSX内裸模板`）——过滤在 RENDERED_RULES 里做。
+
+/** dump 一个容器里所有可见文本节点（跳过 script/style）。 */
+function visibleText(root: HTMLElement): string[] {
+  const out: string[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    const parent = node.parentElement;
+    if (!parent) continue;
+    const tag = parent.tagName.toLowerCase();
+    if (tag === "script" || tag === "style") continue;
+    const text = node.textContent?.trim() ?? "";
+    if (text.length >= 2 && /[\u4e00-\u9fff]/.test(text)) out.push(text);
+  }
+  return out;
+}
+
+function violations(texts: string[]): string[] {
+  return texts.flatMap((text) =>
+    kindsOf(text, RENDERED_RULES).map((name) => `${name}: ${text}`),
+  );
+}
+
+describe("渲染后可见文案", () => {
+  it("设置页四节的可见文字无违规", async () => {
+    const { SettingsDialog } = await import("./settings/SettingsDialog");
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    await screen.findByText("删除对话");
+    const dialog = screen.getByRole("dialog");
+    expect(visibleText(dialog).length).toBeGreaterThan(10);
+    expect(violations(visibleText(dialog))).toEqual([]);
+  });
+
+  it("删除确认弹窗的可见文字无违规", async () => {
+    const { SessionPicker } = await import("./sessions/SessionPicker");
+    // 单独渲染确认弹窗的触发者，避免依赖 App 的全套 mock。
+    render(<SessionPicker />);
+    await screen.findByText("江湖");
+    fireEvent.click(screen.getByLabelText("删除世界 江湖"));
+    await screen.findByRole("alertdialog");
+    const dialog = screen.getByRole("alertdialog");
+    expect(visibleText(dialog).length).toBeGreaterThan(5);
+    expect(violations(visibleText(dialog))).toEqual([]);
+  });
+});

@@ -87,6 +87,8 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   /** 设置页开着吗（清单第 11 项）。顶栏 ⚙️ 打开它。 */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 设置页打开时定位到哪一节。顶栏入口不定位，删除弹窗的入口定位到「删除对话」。 */
+  const [settingsFocus, setSettingsFocus] = useState<"session" | null>(null);
   /** 角色管理页开着吗。开启时中栏显示角色管理页面。 */
   const [characterManagerOpen, setCharacterManagerOpen] = useState(false);
   /** 角色管理页当前选中的角色。null = 标题入口进来的「不选人」。 */
@@ -277,6 +279,14 @@ export default function App() {
    * 设置只有两节，用不着一条会丢掉背后世界状态的路由。
    */
   const openSettings = useCallback(() => {
+    setSettingsFocus(null);
+    setSettingsOpen(true);
+  }, []);
+
+  /** 从删除确认弹窗跳到「删除对话」那一节。 */
+  const openMemorySetting = useCallback(() => {
+    setMenuOpen(false);
+    setSettingsFocus("session");
     setSettingsOpen(true);
   }, []);
 
@@ -311,6 +321,7 @@ export default function App() {
             }}
             currentSessionId={sessionId}
             onNewStory={openNewStory}
+            onOpenMemorySetting={openMemorySetting}
             /*
               一个世界被删掉之后（issue #54）。
 
@@ -484,7 +495,11 @@ export default function App() {
 
       <SettingsDialog
         open={settingsOpen}
-        onOpenChange={setSettingsOpen}
+        onOpenChange={(next) => {
+          setSettingsOpen(next);
+          if (!next) setSettingsFocus(null);
+        }}
+        focusSection={settingsFocus ?? undefined}
       />
 
       <Toaster />

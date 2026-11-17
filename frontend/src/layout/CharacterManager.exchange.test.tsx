@@ -236,7 +236,7 @@ describe("角色包管理：导出 tab 的反馈", () => {
 
     // 角色包只包含角色卡 + 版本链，不含运行时状态。
     await waitFor(() => {
-      expect(screen.getByText("角色包只包含角色卡 + 版本链，不含运行时状态。")).toBeTruthy();
+      expect(screen.getByText("角色包包含角色卡及其历史版本，不含运行时状态。")).toBeTruthy();
     });
 
     // 点「角色导出」tab。
@@ -245,7 +245,7 @@ describe("角色包管理：导出 tab 的反馈", () => {
       expect(screen.getByText("角色导出")).toBeTruthy();
     });
     await waitFor(() => {
-      expect(screen.getByText("角色包只包含角色卡 + 版本链，不含运行时状态。")).toBeTruthy();
+      expect(screen.getByText("角色包包含角色卡及其历史版本，不含运行时状态。")).toBeTruthy();
     });
   });
 });

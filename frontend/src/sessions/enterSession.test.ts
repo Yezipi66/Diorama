@@ -189,7 +189,7 @@ describe("enterSession", () => {
     expect(result.ok).toBe(true);
     expect(deps.calls).toContain("speakerStats");
     expect(result.castSource).toBe("speakers");
-    expect(result.message).toContain("不一定齐");
+    expect(result.message).toContain("可能不完整");
   });
 
   /** 名册和发言统计都空 → 兜底：带磁盘上第一个卡，并**说明**。 */
@@ -203,7 +203,7 @@ describe("enterSession", () => {
     expect(result.ok).toBe(true);
     expect(deps.started[0].characters).toEqual(["char_00000001"]);
     expect(result.castSource).toBe("fallback");
-    expect(result.message).toContain("没查到名册");
+    expect(result.message).toContain("未读取到角色名册");
   });
 
   it("停不掉当前对话就不起新会话", async () => {

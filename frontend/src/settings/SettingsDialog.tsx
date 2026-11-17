@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -30,6 +30,7 @@ import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { KeySection, KEY_ROLES } from "./KeySection";
 import { PromptSection } from "./PromptSection";
 import { SessionSection } from "./SessionSection";
+import { DELETE_MEMORIES_LABEL } from "./sessionLabels";
 
 /**
  * 设置页：密钥、上下文窗口、删除对话、Prompt 模板。
@@ -55,6 +56,14 @@ import { SessionSection } from "./SessionSection";
 export interface SettingsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * 打开时把哪一节滚入视野。
+   *
+   * 从删除确认弹窗跳转过来时用「session」——用户要改的是那一个开关，
+   * 不能让他自己在一屏设置里找。定位按 `data-slot` 查，不按标题文字，
+   * 标题改名不会让跳转失效。
+   */
+  focusSection?: "session";
 }
 
 const EMPTY_DRAFTS: Record<ApiKeyRole, string> = {
@@ -74,7 +83,8 @@ function draftsFrom(settings: AppSettingsDto): Record<ApiKeyRole, string> {
   return out;
 }
 
-export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
+export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDialogProps) {
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const [settings, setSettings] = useState<AppSettingsDto | null>(null);
   const [drafts, setDrafts] = useState<Record<ApiKeyRole, string>>(EMPTY_DRAFTS);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
@@ -111,6 +121,17 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     if (!open) return;
     void reload();
   }, [open, reload]);
+
+  // 从别处跳转过来时定位到指定分区。等 loading 结束再滚：设置项在读到之前
+  // 不渲染（ContextSection / SessionSection 都先显示「正在读取设置…」），
+  // 早滚会停在还没长出来的位置。
+  useEffect(() => {
+    if (!open || !focusSection || loading) return;
+    const target = contentRef.current?.querySelector<HTMLElement>(
+      `[data-slot="settings-${focusSection}"]`,
+    );
+    target?.scrollIntoView({ block: "center" });
+  }, [open, focusSection, loading]);
 
   const handleSaveKeys = useCallback(async () => {
     if (!settings) return;
@@ -165,7 +186,11 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       void saveSettings({ ...settings, delete_memories_with_session: next })
         .then(() => {
           setSettings({ ...settings, delete_memories_with_session: next });
-          toast.success(next ? "已打开：删对话时一并删除记忆" : "已关闭：删对话时只删名字");
+          toast.success(
+            next
+              ? `已启用「${DELETE_MEMORIES_LABEL}」。`
+              : `已停用「${DELETE_MEMORIES_LABEL}」。`,
+          );
         })
         .catch((e) => setSessionError(String(e)))
         .finally(() => setSavingSession(false));
@@ -213,7 +238,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="grid max-h-[85vh] gap-6 overflow-y-auto sm:max-w-2xl">
+        <DialogContent ref={contentRef} className="grid max-h-[85vh] gap-6 overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>设置</DialogTitle>
             <DialogDescription>
@@ -270,7 +295,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>清除「{clearingLabel}」密钥？</AlertDialogTitle>
+            <AlertDialogTitle>清除「{clearingLabel}」密钥</AlertDialogTitle>
             <AlertDialogDescription>
               此密钥将从本机删除，无法恢复。从下一次开始新故事或切换会话起，
               「{clearingLabel}」相关的模型调用会失败，直到重新填写。

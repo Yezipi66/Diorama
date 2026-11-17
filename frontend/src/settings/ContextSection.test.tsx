@@ -107,13 +107,13 @@ describe("报错报的是哪一个框", () => {
   it("清空窗口时说的是窗口，不是倍数", () => {
     renderSection();
     fireEvent.change(windowInput(), { target: { value: "" } });
-    expect(screen.getByRole("alert").textContent).toContain("窗口不能为空。");
+    expect(screen.getByRole("alert").textContent).toContain("窗口须填写数值。");
   });
 
   it("清空倍数时说的是倍数", () => {
     renderSection();
     fireEvent.change(multiplierInput(), { target: { value: "  " } });
-    expect(screen.getByRole("alert").textContent).toContain("倍数不能为空。");
+    expect(screen.getByRole("alert").textContent).toContain("倍数须填写数值。");
   });
 
   it("后端的话原样显示，不改写成「操作失败」", () => {

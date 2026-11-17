@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "../components/ui/button";
+import { DELETE_MEMORIES_LABEL, SESSION_SECTION_TITLE } from "./sessionLabels";
 
 /**
  * 设置页第三节：删除对话时要不要连该世界的记忆一起删（issue #54）。
@@ -47,9 +48,9 @@ export function SessionSection({
   return (
     <section data-slot="settings-session" className="space-y-3">
       <div>
-        <h3 className="text-sm font-medium">删除对话</h3>
+        <h3 className="text-sm font-medium">{SESSION_SECTION_TITLE}</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          删掉一个世界时，默认连它记得的东西一起删。
+          删除世界时，默认一并清除该世界的记忆。
         </p>
       </div>
 
@@ -66,13 +67,11 @@ export function SessionSection({
               onChange={(e) => setDraft(e.target.checked)}
             />
             <span className="min-w-0">
-              <span className="block text-sm">
-                删除对话时一并删除该世界的记忆
-              </span>
+              <span className="block text-sm">{DELETE_MEMORIES_LABEL}</span>
               <span className="mt-0.5 block text-xs text-muted-foreground">
                 {shown
-                  ? "删掉世界时，它会连自己的台词、角色状态、记忆和修订、待写提案一起消失。角色卡不受影响。"
-                  : "删掉世界时只摘掉它在列表里的名字；台词和记忆都留着。想彻底清掉请打开这个开关。"}
+                  ? "删除世界将一并清除该世界的发言记录、角色状态、记忆、修订与待写提案。角色卡不受影响。"
+                  : "删除世界仅移除该世界在列表中的条目；发言记录与记忆保留。启用该设置后，删除世界将一并清除记忆。"}
               </span>
             </span>
           </label>

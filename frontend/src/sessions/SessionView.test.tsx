@@ -92,11 +92,11 @@ describe("SessionView", () => {
     await waitFor(() => expect(screen.getByText("酒馆 › 大厅")).toBeTruthy());
   });
 
-  it("有「进入这个会话」按钮，回调带那个会话", async () => {
+  it("有「进入会话」按钮，回调带那个会话", async () => {
     const onEnter = vi.fn();
     render(<SessionView session={SESSION} onEnter={onEnter} />);
 
-    const button = await screen.findByText("进入这个会话");
+    const button = await screen.findByText("进入会话");
     button.click();
     expect(onEnter).toHaveBeenCalledTimes(1);
     expect(onEnter.mock.calls[0][0].session_id).toBe("story_00000042");
@@ -114,7 +114,7 @@ describe("SessionView", () => {
     groupTurnsMock.mockResolvedValue([]);
     render(<SessionView session={SESSION} />);
     await waitFor(() =>
-      expect(screen.getByText("这个世界还没有说过话。")).toBeTruthy(),
+      expect(screen.getByText("该世界尚无发言记录。")).toBeTruthy(),
     );
   });
 

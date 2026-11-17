@@ -226,7 +226,7 @@ export const CARD_FIELDS: CardFieldSpec[] = [
     write: (v) => v,
   },
   {
-    label: "开场·我的预设",
+    label: "开场·玩家预设",
     path: "cold_start.initial_user_assumption",
     counterKey: null,
     read: (c) => c.cold_start?.initial_user_assumption ?? "",

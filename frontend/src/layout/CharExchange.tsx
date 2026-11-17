@@ -212,7 +212,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
           <div>
             {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
             <p style={{ margin: "0 0 12px", fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.5 }}>
-              角色包只包含角色卡 + 版本链，不含运行时状态。
+              角色包包含角色卡及其历史版本，不含运行时状态。
             </p>
             {/* 文件夹选择行 */}
             <button
@@ -330,7 +330,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             )}
 
             {packages && packages.length === 0 && !listing && (
-              <p style={hintStyle}>这个文件夹里没有 .char 包。</p>
+              <p style={hintStyle}>所选文件夹中没有 .char 角色包。</p>
             )}
 
             {/* 导入按钮 + 回执 */}
@@ -405,7 +405,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
           <div>
             {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
             <p style={{ margin: "0 0 12px", fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.5 }}>
-              角色包只包含角色卡 + 版本链，不含运行时状态。
+              角色包包含角色卡及其历史版本，不含运行时状态。
             </p>
             {/* 角色清单 */}
             {characters.length === 0 ? (

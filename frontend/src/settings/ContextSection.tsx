@@ -87,11 +87,11 @@ export function ContextSection({
   // 哪个框错了就说哪个，不合并成一句「输入有误」。
   const problem =
     windowText.trim() === ""
-      ? "窗口不能为空。"
+      ? "窗口须填写数值。"
       : window === null
         ? "窗口须为不小于 0 的整数。"
         : multiplierText.trim() === ""
-          ? "倍数不能为空。"
+          ? "倍数须填写数值。"
           : multiplier === null
             ? "倍数须为不小于 1 的整数。"
             : null;
@@ -152,7 +152,7 @@ export function ContextSection({
             aria-describedby="context-multiplier-hint"
           />
           <p id="context-multiplier-hint" className="text-[11px] text-muted-foreground">
-            前两个上限按用户回合计算，用户回合本身不决定发送量：同样 20 个用户回合，用户与一个角色在场时是 40 条记录，一轮有 16 条发言时是 320 条。这一项是实际发送量的上限。不能填 0：0 会乘出空窗口，后端按默认值 10 处理。
+            前两个上限按用户回合计算，用户回合本身不决定发送量：20 个用户回合，在用户与一个角色在场时对应 40 条记录，在一个角色回合有 16 条发言时对应 320 条。消息上限倍数决定实际发送量的上限。该值取 1 及以上整数；填写 0 时按 10 计算。
           </p>
         </li>
       </ul>

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { SessionInstanceDialog } from "./SessionInstanceDialog";
+import { INSTANCE_DETACHED_HINT, INSTANCE_IN_SYNC_HINT } from "./instanceLabels";
 import type { CharacterCardData } from "./types";
 import {
   editSessionCardInstanceField,
@@ -94,7 +95,7 @@ describe("会话卡实例弹窗", () => {
     await waitFor(() =>
       expect(screen.getByTestId("session-instance-tag").textContent).toBe("v3"),
     );
-    expect(screen.getByText("内容与链上这一版一致")).not.toBeNull();
+    expect(screen.getByText(INSTANCE_IN_SYNC_HINT)).not.toBeNull();
     expect(screen.getByDisplayValue("苏晚")).not.toBeNull();
     expect(screen.getByDisplayValue("渡口摆渡人")).not.toBeNull();
     expect(screen.getByDisplayValue("沉静; 护短")).not.toBeNull();
@@ -106,7 +107,7 @@ describe("会话卡实例弹窗", () => {
     await waitFor(() =>
       expect(screen.getByTestId("session-instance-tag").textContent).toBe("detached · 基于 v3"),
     );
-    expect(screen.getByText(/内容已偏离 base 版本/)).not.toBeNull();
+    expect(screen.getByText(INSTANCE_DETACHED_HINT)).not.toBeNull();
   });
 
   it("没有实例时如实说明，不显示一张空卡", async () => {
