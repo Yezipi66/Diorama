@@ -187,7 +187,11 @@ fn a_fresh_database_migrates_to_v30_with_nullable_instance_columns() {
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
     open(&db);
-    assert_eq!(user_version(&db), 30);
+    // Head, not 30: stages are cumulative and one open runs every one of them,
+    // so a literal here would pass only while 30 happened to *be* head — and
+    // then go on asserting a version the store stopped producing. Same trap the
+    // v10 migration test calls out by name.
+    assert_eq!(user_version(&db), SCHEMA_VERSION);
 
     let conn = raw(&db);
     let mut stmt = conn
@@ -242,7 +246,9 @@ fn a_v29_database_migrates_forward_with_its_rows_null() {
     drop(conn);
 
     let repo = open(&db);
-    assert_eq!(user_version(&db), 30);
+    // The rewind is to 29; the open goes to head. See the note on the fresh
+    // database case above.
+    assert_eq!(user_version(&db), SCHEMA_VERSION);
     assert_eq!(
         repo.load_card_instance(&s1(), &painter()).expect("load"),
         None,

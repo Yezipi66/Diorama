@@ -493,6 +493,12 @@ mod tests {
             superseded_by: String::new(),
             created_at: None,
             tool_calls: Vec::new(),
+            //  Place and round counters are not what these cases are about.
+            //  Zero is the column's own "not recorded" — the value every row
+            //  written before v32 carries — not a stand-in for a real one.
+            scene_id: String::new(),
+            user_round: 0,
+            actor_round: 0,
         }
     }
 

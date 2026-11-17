@@ -1238,10 +1238,22 @@ fn apply_v32(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     // The predicate's own index: "this session's lines in this scene, in order".
     // Declared with `IF NOT EXISTS` because the stage is re-run on databases
     // that already have the columns.
-    tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_turns_scene ON turns(session, scene_id, seq);",
-    )
-    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    //
+    // Guarded on `seq`, which this stage does **not** add and therefore cannot
+    // assume: it arrives in v5, twenty-seven versions back. A `turns` table
+    // from before it — and every fixture that reconstructs one, `v10_relationships`
+    // being the one that caught this — has no such column, and `CREATE INDEX`
+    // naming it fails with "no such column", taking the whole open down with
+    // it. v26 meets the same wall for its `MIN(seq)` backfill and answers it
+    // the same way: do what can be done here, do not invent what cannot be
+    // done. A database in that state is unreadable for turns either way; the
+    // place to say so is the read that needs the column, not the open.
+    if column_exists(tx, "turns", "seq")? {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_turns_scene ON turns(session, scene_id, seq);",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -1269,6 +1281,23 @@ fn v32_objects_present(conn: &Connection) -> Result<bool, StoreError> {
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
     if cols != 3 {
         return Ok(false);
+    }
+    // No `seq`, no index to promise. The stage above declines to build it on a
+    // table that has no such column, so demanding it here would report "not up
+    // to date" on every single open — which is not merely slow: it takes a
+    // write transaction each time and contends with the caller's own writer,
+    // which is the deadlock this whole fast path exists to avoid. Nothing is
+    // being hidden by answering `true`: what v32 can promise on that table, it
+    // has delivered.
+    let has_seq: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'seq'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_seq == 0 {
+        return Ok(true);
     }
     let idx: i64 = conn
         .query_row(
