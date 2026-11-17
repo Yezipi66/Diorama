@@ -85,7 +85,7 @@ export function SessionSection({
                 if (draft !== null) onSave(draft);
               }}
             >
-              {saving ? "正在保存…" : "保存"}
+              {saving ? "保存中…" : "保存"}
             </Button>
             {dirty ? (
               <span className="text-xs text-muted-foreground">

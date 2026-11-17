@@ -24,10 +24,12 @@ function settings(overrides: Partial<AppSettingsDto> = {}): AppSettingsDto {
     write_api_key: "••••••••",
     director_api_key: "",
     state_api_key: "",
+    card_api_key: "",
     chat_key_set: true,
     write_key_set: true,
     director_key_set: false,
     state_key_set: false,
+    card_key_set: false,
     chat_endpoint: "https://example.invalid/v1",
     chat_model: "m",
     write_endpoint: "https://example.invalid/v1",
@@ -36,10 +38,13 @@ function settings(overrides: Partial<AppSettingsDto> = {}): AppSettingsDto {
     director_model: "m",
     state_endpoint: "https://example.invalid/v1",
     state_model: "m",
+    card_endpoint: "",
+    card_model: "",
     chat_timeout_secs: null,
     write_timeout_secs: null,
     director_timeout_secs: null,
     state_timeout_secs: null,
+    card_timeout_secs: null,
     director_max_retries: 3,
     state_max_retries: 3,
     director_retry_delay_ms: 1000,
@@ -51,6 +56,8 @@ function settings(overrides: Partial<AppSettingsDto> = {}): AppSettingsDto {
     decay_factor: 0.5,
     divergence_threshold: 0.3,
     role_anchor_unlock_turn: 5,
+    history_window: 20,
+    history_records_per_turn: 10,
     reply_order: "round-robin",
     unresolved_name: "佚名者",
     world_name: "",
@@ -65,7 +72,7 @@ describe("密钥一节：留空 ≠ 清空", () => {
     render(
       <KeySection
         settings={settings()}
-        drafts={{ chat: "", write: "", director: "", state: "" }}
+        drafts={{ chat: "", write: "", director: "", state: "", card: "" }}
         onDraft={() => {}}
         onClearRequest={() => {}}
         onSave={() => {}}
@@ -82,11 +89,11 @@ describe("密钥一节：留空 ≠ 清空", () => {
     expect(text).toContain("清除");
   });
 
-  it("四路各有一个「清除」按钮，且已设置的那两路可点", () => {
+  it("每路各有一个「清除」按钮，且只有已设置的可以点", () => {
     render(
       <KeySection
         settings={settings()}
-        drafts={{ chat: "", write: "", director: "", state: "" }}
+        drafts={{ chat: "", write: "", director: "", state: "", card: "" }}
         onDraft={() => {}}
         onClearRequest={() => {}}
         onSave={() => {}}
@@ -98,12 +105,15 @@ describe("密钥一节：留空 ≠ 清空", () => {
     const clears = screen.getAllByRole("button", { name: "清除" });
     expect(clears).toHaveLength(KEY_ROLES.length);
 
-    // chat / write 已设置 → 可点；director / state 未设置 → 不可点
+    // chat / write 已设置 → 可点；director / state / card 未设置 → 不可点
     //（点一个没配的密钥的「清除」是没有意义的）。
     // **不用 jest-dom 的 `toBeDisabled`** —— 仓库里没有引它的 setup，
     // 所以断言直接看 DOM 属性（`disabled` 在按钮上就是那个属性）。
+    //
+    // 这个字面量列表是刻意的：一路密钥加进来时，这里必须跟着改一次，否则
+    // 「界面上的路数」和「后端认得的路数」可以悄悄不一致。
     const disabled = clears.map((b) => (b as HTMLButtonElement).disabled);
-    expect(disabled).toEqual([false, false, true, true]);
+    expect(disabled).toEqual([false, false, true, true, true]);
   });
 
   it("点「清除」报的是**哪一路**，不是直接清除", () => {
@@ -113,7 +123,7 @@ describe("密钥一节：留空 ≠ 清空", () => {
     render(
       <KeySection
         settings={settings()}
-        drafts={{ chat: "", write: "", director: "", state: "" }}
+        drafts={{ chat: "", write: "", director: "", state: "", card: "" }}
         onDraft={() => {}}
         onClearRequest={onClearRequest}
         onSave={() => {}}
@@ -132,7 +142,7 @@ describe("密钥一节：留空 ≠ 清空", () => {
     render(
       <KeySection
         settings={settings()}
-        drafts={{ chat: "••••••••", write: "••••••••", director: "", state: "" }}
+        drafts={{ chat: "••••••••", write: "••••••••", director: "", state: "", card: "" }}
         onDraft={() => {}}
         onClearRequest={() => {}}
         onSave={() => {}}
@@ -155,7 +165,7 @@ describe("密钥一节：留空 ≠ 清空", () => {
     render(
       <KeySection
         settings={settings()}
-        drafts={{ chat: "••••••••", write: "", director: "", state: "" }}
+        drafts={{ chat: "••••••••", write: "", director: "", state: "", card: "" }}
         onDraft={() => {}}
         onClearRequest={() => {}}
         onSave={() => {}}
@@ -174,7 +184,7 @@ describe("密钥一节：留空 ≠ 清空", () => {
     render(
       <KeySection
         settings={settings()}
-        drafts={{ chat: "", write: "", director: "", state: "" }}
+        drafts={{ chat: "", write: "", director: "", state: "", card: "" }}
         onDraft={() => {}}
         onClearRequest={() => {}}
         onSave={() => {}}

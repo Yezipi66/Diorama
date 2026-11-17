@@ -123,7 +123,9 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
         user: userId,
         characters: chosenIds.map((id) => characterSpec(id, selected[id])),
         cards_dir: info.cardsDir,
-        window: 20,
+        // 不传 window：这个数只有一个来源（设置 › 对话 › 上下文窗口 /
+        // DIORAMA_HISTORY_WINDOW）。写死 20 在这里，等于把设置页那个控件
+        // 变成摆设 —— 后端优先用命令行给的值，`Some(20)` 会盖住设置。
       });
       toast.success("对话已开始");
       setOpen(false);

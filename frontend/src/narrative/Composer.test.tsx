@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { Composer } from "./Composer";
 
 /**
@@ -84,5 +84,63 @@ describe("Composer", () => {
     render(<Composer onSend={async () => {}} />);
     expect(spinner()).toBeNull();
     expect(arrow()).toBeTruthy();
+  });
+
+  // ── IME 组字（fcitx5 + Linux + Tauri / WebKit2GTK）──────────────────────
+  // 中文输入法确认候选词的那颗 Enter 不能把拼音半成品发出去，也不能清空输入框。
+
+  it("组字中 isComposing=true 的 Enter 不发送", () => {
+    const onSend = vi.fn(async () => {});
+    render(<Composer onSend={onSend} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "nihao" } });
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box.value).toBe("nihao");
+  });
+
+  it("WebKit 提前发出的 keyCode=229 Enter 不发送", () => {
+    const onSend = vi.fn(async () => {});
+    render(<Composer onSend={onSend} />);
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "nihao" } });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("compositionend 同一轮里的 Enter 仍被拦住（WebKit 事件顺序相反）", () => {
+    const onSend = vi.fn(async () => {});
+    render(<Composer onSend={onSend} />);
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "nihao" } });
+    fireEvent.compositionStart(box);
+    // 清标志被推迟到 setTimeout(0)，同步栈里这颗 Enter 仍算组字中。
+    fireEvent.compositionEnd(box);
+    fireEvent.keyDown(box, { key: "Enter", isComposing: false });
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("组字中途失焦会复位标志，之后的 Enter 正常发送", async () => {
+    const onSend = vi.fn(async () => {});
+    render(<Composer onSend={onSend} />);
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "你好" } });
+    fireEvent.compositionStart(box);
+    fireEvent.focusOut(box);
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(onSend).toHaveBeenCalledWith("你好");
+  });
+
+  it("普通 Enter 依旧发送（守卫不误伤正常输入）", async () => {
+    const onSend = vi.fn(async () => {});
+    render(<Composer onSend={onSend} />);
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "一句话" } });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(onSend).toHaveBeenCalledWith("一句话");
   });
 });

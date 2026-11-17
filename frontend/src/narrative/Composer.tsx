@@ -54,6 +54,12 @@ export function Composer({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  /**
+   * IME 组字标志（fcitx5 / ibus 等，Linux + Tauri 走 WebKit2GTK）。
+   * 中文输入法确认候选词的那颗 Enter 也会到达 onKeyDown；若不拦住，拼音
+   * 半成品会被当成消息发出去，输入框还会被清空。详见 onKeyDown 处的守卫。
+   */
+  const composingRef = useRef(false);
 
   // ── slash 命令补全菜单 ────────────────────────────────────────────
   // 读后端单一事实源（dio_app::slash::all()），加新命令前端自动跟上。
@@ -194,6 +200,24 @@ export function Composer({
               else setMenuOpen(false);
             }}
             onKeyDown={(e) => {
+              // ── IME 组字守卫 ──────────────────────────────────────────
+              // 中/日/韩输入法在 composition 期间按 Enter 是「确认候选词」，
+              // 不是「发送消息」。三个信号都要看，缺一不可：
+              //  1. isComposing —— Chromium 上确认候选的那颗 Enter 仍带 true；
+              //  2. keyCode === 229 —— WebKit（Tauri Linux 的 WebKit2GTK）会在
+              //     React 能观察到 isComposing 之前就发出 229 的 Enter keydown；
+              //  3. composingRef —— WebKit/Safari 的事件顺序相反：compositionend
+              //     先到，随后的 Enter 已经 isComposing=false。标志延后到下一个
+              //     宏任务再清，才能把这颗 Enter 也拦住。
+              // 只靠 229 会在部分移动端键盘上误伤普通 Enter，只靠 isComposing
+              // 会在 WebKit 上漏；三者组合在两端都安全。
+              if (
+                e.nativeEvent.isComposing ||
+                composingRef.current ||
+                e.nativeEvent.keyCode === 229
+              ) {
+                return;
+              }
               if (menuOpen && e.key === "Tab") {
                 // Tab 补全首条匹配
                 e.preventDefault();
@@ -204,6 +228,21 @@ export function Composer({
                 e.preventDefault();
                 void submit();
               }
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              // compositionend 与「确认候选的 Enter」常排在同一轮事件里；
+              // 立刻清标志会让那颗 Enter 漏出去，推迟到下一轮再清。
+              window.setTimeout(() => {
+                composingRef.current = false;
+              }, 0);
+            }}
+            onBlur={() => {
+              // 组字中途失焦（切输入法 / 切窗口）可能收不到 compositionend，
+              // 不复位会让之后的 Enter 一直发不出去。
+              composingRef.current = false;
             }}
             disabled={disabled || sending}
             placeholder={disabled ? "当前没有进行中的对话" : "输入消息，Enter 发送 · Shift+Enter 换行"}

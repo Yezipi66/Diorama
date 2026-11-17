@@ -18,6 +18,24 @@
 //! `Compressibility` axis to select on. Summarisation is a **later** stage that
 //! acts on what this window drops, not a replacement for it.
 //!
+//! ## Two windows: whole-conversation and per-observer
+//!
+//! [`ConversationWindow::apply`] keeps the newest *records*, for readers that
+//! answer "what does the transcript look like" (summary, audit). The chat loop
+//! uses [`ConversationWindow::apply_for_observer`], which counts **that
+//! character's own turns** and aligns the boundary to a user round, because the
+//! prompt is assembled once per speaker: the same record count covers ten user
+//! rounds with one character on stage and five with three, and a window that
+//! shrinks as the cast grows is not a window.
+//!
+//! Counting own turns alone is not a bound, though: a round is several records,
+//! so a budget spent long ago reaches back over every round since. The observer
+//! window is therefore the tightest of three boundaries — its turn budget, a cap
+//! in rounds, and a cap in records — and each of those bottoms out somewhere that
+//! keeps a silent character's window useful instead of costly: ten rounds, and
+//! ten records per configured turn. See
+//! [`ConversationWindow::apply_for_observer`].
+//!
 //! ## The window counts turns, not exchanges
 //!
 //! One unit is one [`TurnRecord`] — one utterance. Counting "exchanges"
@@ -41,7 +59,7 @@
 
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::scope::ConversationTurn;
-use crate::session::SessionId;
+use crate::session::{CharacterId, SessionId};
 use crate::transcript::{TranscriptResult, TranscriptStore, TurnRecord};
 
 /// The `Priority` the static Composer table (A2 §7 row 11) assigns to
@@ -66,15 +84,27 @@ pub const RECENT_CONTEXT_COMPRESSIBILITY: Compressibility = Compressibility::Com
 /// of bug that ships.
 const SUPERSEDED_SLACK: usize = 8;
 
+/// Ceiling on [`ConversationWindow::fetch_span`].
+///
+/// A roster is data that came from cards, and a card is data that came from
+/// somewhere else. Without a ceiling, a session with an absurd cast turns one
+/// reply into a full-table scan; with it, the worst case is a read whose size is
+/// still chosen by this module rather than by the roster.
+const MAX_FETCH_SPAN: usize = 4096;
+
 /// How many of the most recent turns reach the prompt.
 ///
 /// A plain count, deliberately: this is the cheap, deterministic bound that
 /// exists *before* any tokenizer does. It is not a token budget and does not
 /// pretend to be one — two windows of the same size can carry very different
-/// amounts of text.
+/// amounts of text, which is the whole reason `records_per_turn` sits beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ConversationWindow {
     max_turns: usize,
+    /// See [`RECORDS_PER_WINDOW_TURN`]. Carried rather than read from the
+    /// constant so that the number can come from `Settings`; a policy this
+    /// module owns but a value it does not.
+    records_per_turn: usize,
 }
 
 impl ConversationWindow {
@@ -83,9 +113,40 @@ impl ConversationWindow {
     /// `0` is legal and means "no history at all". It is not an error case but a
     /// useful one: it is the control arm for measuring what the history is
     /// actually buying, and it is what a deliberately stateless session wants.
+    ///
+    /// The message ceiling starts at [`RECORDS_PER_WINDOW_TURN`] and is moved by
+    /// [`Self::with_records_per_turn`].
     #[must_use]
     pub const fn new(max_turns: usize) -> Self {
-        Self { max_turns }
+        Self {
+            max_turns,
+            records_per_turn: RECORDS_PER_WINDOW_TURN,
+        }
+    }
+
+    /// Move the message ceiling to `records_per_turn` records per kept turn.
+    ///
+    /// Clamped at one rather than rejected: a multiplier of zero multiplies the
+    /// window to nothing, which reads as "no history" while the setting still
+    /// says twenty — a mistyped box, and the one value here that cannot mean what
+    /// it says. One record per turn is the smallest ceiling that still lets a
+    /// window exist.
+    #[must_use]
+    pub const fn with_records_per_turn(self, records_per_turn: usize) -> Self {
+        Self {
+            max_turns: self.max_turns,
+            records_per_turn: if records_per_turn == 0 {
+                1
+            } else {
+                records_per_turn
+            },
+        }
+    }
+
+    /// How many records per kept turn this window allows.
+    #[must_use]
+    pub const fn records_per_turn(self) -> usize {
+        self.records_per_turn
     }
 
     /// How many turns this window keeps at most.
@@ -113,6 +174,57 @@ impl ConversationWindow {
         // error, and only on sessions where a replacement has happened.
         // Over-fetching costs a few rows and cannot produce a short window.
         self.max_turns.saturating_add(1)
+    }
+
+    /// How many rows to read so that an **observer** window has its own turns
+    /// in hand.
+    ///
+    /// [`fetch_limit`](Self::fetch_limit) answers this question for
+    /// [`apply`](Self::apply): `max_turns` records plus one probe. It is the
+    /// wrong answer for [`apply_for_observer`](Self::apply_for_observer), and
+    /// the reason is arithmetic rather than caution — between two of this
+    /// character's turns, every other participant may speak once. Twenty of its
+    /// turns therefore occupy anywhere between twenty and
+    /// twenty-times-the-cast records. Read twenty and a scene with three others
+    /// on stage hands it the last five of its own lines and cuts the
+    /// conversation back to five rounds, which is the exact failure this window
+    /// was reshaped to remove.
+    ///
+    /// `participants` is how many voices can take a slot in a round: the user
+    /// plus every character on the roster.
+    ///
+    /// The message cap puts a floor under this that no cast can lower: the window
+    /// may now hold [`RECORDS_PER_WINDOW_TURN`] records per turn, so reading
+    /// "one per participant" would truncate it before the cap it is supposed to
+    /// enforce ever applied. `max(participants, RECORDS_PER_WINDOW_TURN)` is the
+    /// larger of the two answers, which is why a cast of four and a cast of one
+    /// now read the same number of rows — at ten records per turn the cast stops
+    /// mattering until there are more than ten voices in a round.
+    ///
+    /// This is a bound, not a proof: a scene where one character speaks twice
+    /// between two of this character's turns overflows it. What it cannot do is
+    /// corrupt the window — the surplus rows are dropped like any other, no turn
+    /// is ever shown out of order, and no turn from before the observer arrived
+    /// gets in. Making it exact means anchoring on a seq in SQL; that is
+    /// recorded as the follow-up in
+    /// `data/e2e/context_window/SCENE_AWARE_WINDOW.md` §8.4.
+    #[must_use]
+    pub const fn fetch_span(self, participants: usize) -> usize {
+        let per_round = if participants > self.records_per_turn {
+            participants
+        } else {
+            self.records_per_turn
+        };
+        let span = self
+            .max_turns
+            .saturating_mul(per_round)
+            .saturating_add(1)
+            .saturating_add(SUPERSEDED_SLACK);
+        if span > MAX_FETCH_SPAN {
+            MAX_FETCH_SPAN
+        } else {
+            span
+        }
     }
 
     /// Apply the window to turns fetched **oldest first**.
@@ -151,6 +263,269 @@ impl ConversationWindow {
             summary: None,
         }
     }
+
+    /// The window for **one observer**, measured in that observer's own turns.
+    ///
+    /// # Why this exists beside [`Self::apply`]
+    ///
+    /// `apply` counts records. A record is one utterance and a user message is
+    /// one of them, so the same `20` covers ten user rounds with one character
+    /// on stage and five with three — the window silently halves as the cast
+    /// grows. This method counts what the scene is actually made of: **how many
+    /// times *this* character has spoken.** Twenty of those is the same amount
+    /// of this character's presence no matter who else is present.
+    ///
+    /// # Why the boundary is pulled back to a user turn
+    ///
+    /// A window that starts on a character's line opens with a reply whose
+    /// prompt is missing — the user asked something and the question was cut.
+    /// The anchor is therefore moved back to the user message that opened its
+    /// round, so the window is a whole number of rounds. The cost is that it
+    /// may hold more than `keep` of this character's turns; the benefit is that
+    /// every kept turn reads in order without a missing antecedent.
+    ///
+    /// # Why silence costs turns
+    ///
+    /// 2026-11-17 owner: `窗口 = 20 - (静默轮数 // 20)`. A character that has
+    /// not spoken for sixty rounds is not what the recent conversation is
+    /// carrying; giving it the full twenty turns reaches back past the point
+    /// where it was last relevant and costs the most for the least. The penalty
+    /// shaves one turn per [`SILENCE_ROUNDS_PER_TURN`] rounds of silence, never
+    /// below one.
+    ///
+    /// # Why the budget is not the whole story
+    ///
+    /// A budget of one turn spent four hundred rounds ago is not a one-turn
+    /// window — it is a four-hundred-round one, because the boundary is a
+    /// round, not a line. Shrinking the budget therefore used to *enlarge* the
+    /// reach, which is the opposite of what a penalty is for; owner found it:
+    /// "380 轮没有说过话，按算法，他也获得了这 380 轮的上下文". The window is
+    /// consequently bounded in rounds as well and takes the tighter boundary —
+    /// where the budget reaches, and no further than
+    /// `max(keep, MIN_WINDOW_ROUNDS)` rounds back. That is the whole of
+    /// [`observer_window_start`].
+    #[must_use]
+    pub fn apply_for_observer(self, fetched: &[TurnRecord], observer: &CharacterId) -> WindowedHistory {
+        let current: Vec<&TurnRecord> = fetched
+            .iter()
+            .filter(|t| t.superseded_by.is_empty())
+            .collect();
+        let start = observer_window_start(
+            &current,
+            observer,
+            self.max_turns,
+            self.records_per_turn,
+        );
+        let turns = current[start..]
+            .iter()
+            .map(|t| (*t).to_conversation_turn())
+            .collect();
+        WindowedHistory {
+            turns,
+            more_before: start > 0,
+            first_seq: current.get(start).map(|t| t.seq),
+            summary: None,
+        }
+    }
+}
+
+/// How many rounds of silence cost one turn of the window.
+///
+/// Chosen so that a character silent for a whole window (20 rounds) loses
+/// exactly one turn — the penalty is a slow shave, not a cliff.
+pub const SILENCE_ROUNDS_PER_TURN: usize = 20;
+
+/// The fewest user rounds any observer's window may carry.
+///
+/// The bottom of the round boundary (see [`observer_window_start`]). A character
+/// silent for four hundred rounds is down to a budget of one turn, but one turn
+/// is not a place in the story — without a floor the window would either reach
+/// four hundred rounds back (what the budget spends to) or stop at a single
+/// round (what the cap would allow). Ten rounds is enough to know who is present
+/// and what is being discussed, and it is the reason a silent character still
+/// answers about the current scene instead of a scene four hundred rounds old.
+pub const MIN_WINDOW_ROUNDS: usize = 10;
+
+/// Most records one window may carry, **per configured turn** — the shipped
+/// default for [`ConversationWindow::with_records_per_turn`].
+///
+/// The first two boundaries count rounds, and rounds are not a cost: twenty
+/// rounds is eighty records with three other people on stage and three hundred
+/// and twenty with fifteen. Both windows are "twenty rounds" and one of them
+/// costs four times as much to send. This is the boundary that counts the thing
+/// that is actually paid for.
+///
+/// Ten records per turn is owner's number (2026-11-17: "最多 200 条消息，默认
+/// 是轮数 10 倍"). It is derived from the configured window rather than fixed at
+/// two hundred so that the two numbers cannot disagree: raising the window to
+/// forty rounds raises the message ceiling to four hundred, which is what
+/// somebody who raised it meant. At the default window of twenty it is exactly
+/// the two hundred he asked for.
+///
+/// Owner, same day: "默认是倍数而不是写死的 200，当然你完全应该开放给用户修改".
+/// So it is a constant here and a setting in `dio_app::config` — the default this
+/// module ships, not the value a session necessarily runs with.
+pub const RECORDS_PER_WINDOW_TURN: usize = 10;
+
+/// The number of that character's own turns the window may keep.
+///
+/// `base` is the configured window. `silent_rounds` is how many user rounds
+/// have passed since the character last spoke. The result never drops below
+/// one: a window of zero would mean "this character gets no history at all",
+/// which is a different feature (and a different setting) than a penalty.
+///
+/// This is the **budget**, not the boundary. It says how many of its own lines
+/// the character may keep; where that reaches back to is decided by
+/// [`observer_window_start`], which caps the reach in rounds as well — a budget
+/// of one turn, spent four hundred rounds ago, used to mean "read four hundred
+/// rounds".
+#[must_use]
+pub fn effective_turns(base: usize, silent_rounds: usize) -> usize {
+    if base == 0 {
+        return 0;
+    }
+    let penalty = silent_rounds / SILENCE_ROUNDS_PER_TURN;
+    base.saturating_sub(penalty).max(1)
+}
+
+/// Where one observer's window starts, as an index into `current`.
+///
+/// `current` must already have superseded turns removed and be oldest-first.
+/// Returns `current.len()` for an empty window, which only happens when the
+/// configured base is zero.
+///
+/// # Three boundaries, and the latest one wins
+///
+/// The window is the tightest of:
+///
+/// 1. **the turn budget** — back to the user round holding this character's
+///    `keep`-th-from-last line;
+/// 2. **the round cap** — back `max(keep, MIN_WINDOW_ROUNDS)` user rounds;
+/// 3. **the message cap** — back `base × records_per_turn` records.
+///
+/// None alone is enough, and each on its own fails a case the others catch.
+///
+/// The budget alone is not a bound on *span*. A character that has not spoken
+/// for four hundred rounds still has a budget, and spending it reaches back to
+/// where it last spoke — so the window would carry four hundred rounds of other
+/// people's conversation for a character that has been furniture for most of
+/// the story. Worse, the smaller the budget the further back it reaches, so the
+/// penalty pointed the wrong way: the longer the silence, the more context.
+///
+/// The first two both count *rounds*, and a round is not a unit of cost: twenty
+/// rounds is eighty records with three other people on stage and three hundred
+/// and twenty with fifteen. Both of those windows are "twenty rounds" and one of
+/// them is four times the prompt. The message cap is the one that counts what is
+/// actually sent.
+///
+/// And the message cap alone is not a bound on *coherence*: two hundred records
+/// can start halfway through a reply, which is why the boundary is pushed
+/// forward to the next user message rather than taken where the arithmetic lands.
+///
+/// # Why the floor is ten rounds and not one
+///
+/// The round cap has to bottom out somewhere, or a character silent for four
+/// hundred rounds gets a single round and answers about nothing.
+fn observer_window_start(
+    current: &[&TurnRecord],
+    observer: &CharacterId,
+    base: usize,
+    records_per_turn: usize,
+) -> usize {
+    let keep = effective_turns(base, silent_rounds_after_last_turn(current, observer));
+    if keep == 0 {
+        return current.len();
+    }
+    let by_rounds = rounds_back_start(current, keep.max(MIN_WINDOW_ROUNDS));
+    let by_records = records_cap_start(current, base.saturating_mul(records_per_turn));
+    let ceiling = by_rounds.max(by_records);
+    let mine: Vec<usize> = current
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| &t.speaker == observer)
+        .map(|(i, _)| i)
+        .collect();
+    // Fewer of this character's own turns than the budget: the turn rule has
+    // nothing to cut, so the round and message caps are the only things that can
+    // shorten the window — and for a character that has just arrived they
+    // usually will not, because there is less history than either allows.
+    if mine.len() <= keep {
+        return ceiling;
+    }
+    // The anchor is the `keep`-th turn **from the end**, i.e. the boundary is
+    // inclusive: at exactly `keep` turns nothing is dropped, at `keep + 1` the
+    // oldest one goes.
+    let anchor = mine[mine.len() - keep];
+    round_start(current, anchor).max(ceiling)
+}
+
+/// The index the message cap allows, moved forward to a user message.
+///
+/// Straight arithmetic gives `len - cap`, which lands wherever it lands — often
+/// on the third line of a reply whose question was cut off. Cutting there is
+/// cheaper and worse: the model completes a sentence it never saw the start of.
+/// The boundary is therefore pushed **forward** to the next user message, which
+/// can only shorten the window further and so cannot break the cap.
+///
+/// A slice with no user message at or after the boundary keeps the raw index.
+/// That cannot happen in a real session — rounds are opened by user messages, so
+/// a run that long would need twenty-five consecutive rounds without one — and
+/// preferring the cap to the invariant is the right way to be wrong: an
+/// over-long prompt is a cost, a dangling reply is a wrong answer.
+fn records_cap_start(current: &[&TurnRecord], cap: usize) -> usize {
+    if current.len() <= cap {
+        return 0;
+    }
+    let raw = current.len() - cap;
+    current[raw..]
+        .iter()
+        .position(|t| t.is_from_user())
+        .map_or(raw, |off| raw + off)
+}
+
+/// The index of the user message that opened the `rounds`-th-from-last round.
+///
+/// One round is one user message plus every reply it drew, so counting rounds is
+/// counting user messages. Fewer rounds than asked for means the history starts
+/// later than the cap, and the whole of it is inside.
+fn rounds_back_start(current: &[&TurnRecord], rounds: usize) -> usize {
+    let opens: Vec<usize> = current
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_from_user())
+        .map(|(i, _)| i)
+        .collect();
+    match opens.len().checked_sub(rounds) {
+        Some(at) => opens[at],
+        None => 0,
+    }
+}
+
+/// How many user rounds have passed since the observer last spoke.
+fn silent_rounds_after_last_turn(current: &[&TurnRecord], observer: &CharacterId) -> usize {
+    let user_rounds = current.iter().filter(|t| t.is_from_user()).count();
+    match current.iter().rposition(|t| &t.speaker == observer) {
+        Some(last) => current[last + 1..].iter().filter(|t| t.is_from_user()).count(),
+        // Never spoke: the whole history is silence, but there is also no
+        // anchor to pull back to. The caller returns the full window.
+        None => user_rounds,
+    }
+}
+
+/// The index of the user message that opened the round containing `index`.
+///
+/// Walks back because the anchor may be any turn in a round — a character that
+/// speaks twice will land the anchor on its second line, and cutting there
+/// would hand the model a reply with no question in front of it.
+fn round_start(current: &[&TurnRecord], index: usize) -> usize {
+    let mut i = index;
+    while i > 0 {
+        if current[i].is_from_user() {
+            return i;
+        }
+        i -= 1;
+    }
+    0
 }
 
 /// The result of windowing: what reaches the prompt, and whether anything did
@@ -325,6 +700,506 @@ mod tests {
         (0..n)
             .map(|i| record(i, i % 2 == 0, &format!("t{i}")))
             .collect()
+    }
+
+    const USER: &str = "user_00000001";
+    const A: &str = "char_00000002";
+    const B: &str = "char_00000003";
+
+    /// A transcript written as a list of speakers, `seq` assigned in order.
+    ///
+    /// A script rather than a loop, because the shape of the scene *is* the
+    /// thing under test: two rounds where A speaks twice, three of B alone, and
+    /// forty rounds of silence are all easier to read off a list than to infer
+    /// from nested counters. `user_` prefix decides the kind, exactly as
+    /// [`CharacterId::is_user`] does in production.
+    fn script(steps: &[&str]) -> Vec<TurnRecord> {
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, speaker)| {
+                let seq = i as u64;
+                let speaker = CharacterId::new(*speaker);
+                let from_user = speaker.is_user();
+                TurnRecord {
+                    id: TurnId::new(format!("turn_{seq:08}")),
+                    session: SessionId::new("s1"),
+                    speaker,
+                    kind: if from_user {
+                        SourceType::UserMessage
+                    } else {
+                        SourceType::CharacterMessage
+                    },
+                    body: format!("s{seq}"),
+                    attempt: None,
+                    seq,
+                    created_at: None,
+                    superseded_by: String::new(),
+                    tool_calls: vec![],
+                }
+            })
+            .collect()
+    }
+
+    /// `rounds` user rounds in which only `speaker` gets a line.
+    fn solo_rounds<'a>(rounds: usize, speaker: &'a str) -> Vec<&'a str> {
+        (0..rounds).flat_map(|_| [USER, speaker]).collect()
+    }
+
+    /// Character ids that exist only to fill a round.
+    ///
+    /// Written as numbers rather than listed, because the tests that need them
+    /// are about *counts* — fourteen extra voices — and a literal array of
+    /// fourteen ids would make the count something the reader has to recount.
+    fn filler(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("char_{:08}", 20 + i)).collect()
+    }
+
+    /// `rounds` rounds of the user, A, and every voice in `cast`, in order.
+    ///
+    /// The scene that makes records-per-round a variable: with `cast` empty it is
+    /// a solo scene, with fourteen it is sixteen records a round and the message
+    /// cap is the only boundary that has anything to say.
+    fn chorus(rounds: usize, cast: &[String]) -> Vec<TurnRecord> {
+        let mut steps: Vec<String> = Vec::new();
+        for _ in 0..rounds {
+            steps.push(USER.to_owned());
+            steps.push(A.to_owned());
+            steps.extend_from_slice(cast);
+        }
+        let refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+        script(&refs)
+    }
+
+    fn observer(id: &str) -> CharacterId {
+        CharacterId::new(id)
+    }
+
+    #[test]
+    fn the_window_counts_the_observers_own_turns_not_records() {
+        // Twenty-one rounds with one character on stage. `apply` would keep the
+        // newest twenty *records* — ten rounds — and the character would watch
+        // its own memory halve the moment a second character walked in. The
+        // observer window keeps twenty of A's lines, which here is twenty rounds
+        // minus one: 40 records, because the dropped round takes the user
+        // message with it.
+        let records = script(&solo_rounds(21, A));
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+
+        assert_eq!(
+            seen.first_seq,
+            Some(2),
+            "drops the first whole round, not the first line"
+        );
+        assert!(seen.more_before);
+        assert_eq!(seen.len(), 40, "20 of A's lines + the 20 questions");
+    }
+
+    #[test]
+    fn a_character_that_has_spoken_exactly_the_window_is_not_truncated() {
+        // The boundary is inclusive on purpose. If "at the window" and "past the
+        // window" were the same case, the window would really be nineteen and
+        // nobody would notice until a scene needed the twentieth.
+        let records = script(&solo_rounds(20, A));
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+
+        assert_eq!(seen.first_seq, Some(0));
+        assert!(!seen.more_before, "twenty lines is full, not overflowing");
+        assert_eq!(seen.len(), 40);
+    }
+
+    #[test]
+    fn two_characters_read_the_same_records_differently() {
+        // Twenty rounds of `user, A, A, B`: both characters are present the whole
+        // time, so the only thing that separates their windows is how much they
+        // said. A spoke forty times and has a budget of twenty, which is ten
+        // rounds; B spoke twenty times and fits inside the round cap, so it keeps
+        // all twenty rounds. `apply` hands both the same twenty records — five
+        // rounds — which is the bug this method exists to not have.
+        let mut steps = Vec::new();
+        for _ in 0..20 {
+            steps.extend([USER, A, A, B]);
+        }
+        let records = script(&steps);
+        let own = |history: &WindowedHistory, who: &str| {
+            history
+                .turns
+                .iter()
+                .filter(|t| t.speaker == TurnSpeaker::Character { id: observer(who) })
+                .count()
+        };
+
+        let a = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+        let b = ConversationWindow::new(20).apply_for_observer(&records, &observer(B));
+        let by_records = ConversationWindow::new(20).apply(&records);
+
+        assert_eq!(a.first_seq, Some(40), "A drops its first ten rounds");
+        assert_eq!(a.len(), 40, "ten rounds of four records");
+        assert_eq!(own(&a, A), 20, "and keeps exactly its budget");
+        assert_eq!(b.first_seq, Some(0), "B fits in twenty rounds; nothing to drop");
+        assert_eq!(b.len(), 80);
+        assert_eq!(own(&b, B), 20);
+        assert!(a.len() < b.len(), "one window, two honest answers");
+        assert_eq!(by_records.len(), 20, "the record window cannot tell them apart");
+    }
+
+    #[test]
+    fn four_hundred_rounds_of_silence_gets_ten_rounds_not_four_hundred() {
+        // owner, 2026-11-17: "380 轮没有说过话，按算法，他也获得了这 380 轮的上下文".
+        // Exactly right, and the penalty made it worse: a budget of one turn
+        // spent four hundred rounds ago reaches back four hundred rounds, because
+        // the boundary is a round. The window is now capped in rounds, and the cap
+        // bottoms out at `MIN_WINDOW_ROUNDS`.
+        let mut steps = solo_rounds(20, A);
+        steps.extend(solo_rounds(400, B));
+        let records = script(&steps);
+
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+
+        assert_eq!(
+            seen.first_seq,
+            Some(820),
+            "the last ten rounds, not the last four hundred"
+        );
+        assert_eq!(seen.len(), 20, "ten rounds, two records each");
+        let own = seen
+            .turns
+            .iter()
+            .filter(|t| t.speaker == TurnSpeaker::Character { id: observer(A) })
+            .count();
+        assert_eq!(
+            own, 0,
+            "it sees the scene it is standing in and none of its own lines — \
+             which is what being absent for four hundred rounds means"
+        );
+    }
+
+    #[test]
+    fn the_round_cap_never_expands_a_talkative_window() {
+        // The cap is a ceiling, not a quota: four lines per round already fit in
+        // five rounds, and handing that character twenty rounds would give it
+        // eighty of its own lines against a budget of twenty.
+        let mut steps = Vec::new();
+        for _ in 0..10 {
+            steps.extend([USER, A, A, A, A]);
+        }
+        let records = script(&steps);
+
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+        let own = seen
+            .turns
+            .iter()
+            .filter(|t| t.speaker == TurnSpeaker::Character { id: observer(A) })
+            .count();
+
+        assert_eq!(seen.first_seq, Some(25), "five rounds back, not ten");
+        assert_eq!(seen.len(), 25);
+        assert_eq!(own, 20, "the budget, not the cap");
+    }
+
+    #[test]
+    fn a_character_that_has_never_spoken_is_capped_in_rounds_not_given_the_story() {
+        // A newcomer has no anchor, so the turn budget has nothing to shave —
+        // but "nothing to shave" is not "everything that exists". Forty rounds of
+        // other people talking is not this character's context; what it was
+        // actually present for is `arrived_at_seq`'s business, and the cap is
+        // this module's. Neither one may be replaced by "the whole table".
+        let records = script(&solo_rounds(40, B));
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+
+        assert_eq!(
+            seen.first_seq,
+            Some(44),
+            "eighteen rounds: the budget after forty rounds of silence"
+        );
+        assert_eq!(seen.len(), 36);
+        assert!(seen.more_before, "and it says the rest exists");
+    }
+
+    #[test]
+    fn the_fetch_span_covers_the_message_cap_not_just_the_cast() {
+        // `fetch_limit` is enough for `apply` and a fifth of enough here. The
+        // span is per kept turn per voice — floored at the message cap, because
+        // reading fewer rows than the cap allows would truncate the window
+        // before the cap it is meant to enforce ever applied. Above ten voices a
+        // round the cast takes over again, which is the only place it still
+        // matters.
+        assert_eq!(
+            ConversationWindow::new(20).fetch_span(1),
+            209,
+            "20 × 10 records + probe + slack"
+        );
+        assert_eq!(ConversationWindow::new(20).fetch_span(4), 209, "ten dominates");
+        assert_eq!(
+            ConversationWindow::new(20).fetch_span(15),
+            309,
+            "fifteen voices a round outgrow the message cap"
+        );
+        assert_eq!(ConversationWindow::new(0).fetch_span(4), 9, "still probes");
+        assert_eq!(
+            ConversationWindow::new(1000).fetch_span(100),
+            MAX_FETCH_SPAN,
+            "an absurd cast must not turn one reply into a full scan"
+        );
+        assert!(
+            ConversationWindow::new(20).fetch_span(4) > ConversationWindow::new(20).fetch_limit(),
+            "the point: an observer window needs far more rows than a record window"
+        );
+    }
+
+    #[test]
+    fn two_hundred_messages_is_the_ceiling_whatever_the_cast() {
+        // Twenty rounds of sixteen voices: 320 records. Both round boundaries say
+        // "all twenty rounds" and that is 320 records of prompt — the cap is the
+        // only rule that notices. It cuts at 200 and then backs up to the next
+        // user message, because a window that opens on the second half of a reply
+        // is cheaper and worse.
+        let records = chorus(20, &filler(14));
+        assert_eq!(records.len(), 320);
+
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+
+        assert_eq!(seen.len(), 192, "≤ 200 records, and a whole number of rounds");
+        assert_eq!(seen.first_seq, Some(128), "backed up to round eight");
+        assert_eq!(
+            seen.turns[0].speaker,
+            TurnSpeaker::User {
+                id: CharacterId::new(USER)
+            },
+            "the cap may cut, but not mid-reply"
+        );
+    }
+
+    #[test]
+    fn the_message_cap_scales_with_the_window() {
+        // The cap is derived, not fixed: `base × 10`. Raising the window to forty
+        // rounds raises the ceiling to four hundred records, which is what
+        // somebody raising it meant. Here the same twenty-five rounds are read
+        // twice at two window sizes, and each run stops inside its own ceiling.
+        let records = chorus(25, &filler(9));
+        assert_eq!(records.len(), 275);
+
+        let wide = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+        let narrow = ConversationWindow::new(10).apply_for_observer(&records, &observer(A));
+
+        assert_eq!(wide.len(), 198, "≤ 200, opened on round seven");
+        assert_eq!(wide.first_seq, Some(77));
+        assert_eq!(narrow.len(), 99, "≤ 100, opened on round sixteen");
+        assert_eq!(narrow.first_seq, Some(176));
+        assert!(
+            narrow.len() < wide.len(),
+            "a smaller window must not send a bigger prompt"
+        );
+    }
+
+    #[test]
+    fn a_configured_multiplier_moves_the_message_ceiling() {
+        // The multiplier is a setting, not this module's opinion: `dio_app`
+        // reads it from `Settings` and hands it over through the builder. Four
+        // records per turn on the same scene cuts at eighty instead of two
+        // hundred, which is the whole point of exposing it — the person paying
+        // for the prompt decides how much text a turn is worth.
+        let records = chorus(25, &filler(9));
+
+        let tight = ConversationWindow::new(20)
+            .with_records_per_turn(4)
+            .apply_for_observer(&records, &observer(A));
+
+        assert_eq!(tight.len(), 77, "≤ 80 records, opened on round eighteen");
+        assert!(tight.len() <= 20 * 4);
+        assert_eq!(ConversationWindow::new(20).records_per_turn(), 10);
+    }
+
+    #[test]
+    fn a_zero_multiplier_is_clamped_rather_than_emptying_the_window() {
+        // Zero would multiply the window to nothing while the configured window
+        // still reads twenty — a mistyped box, not a request. `dio_app` treats it
+        // as unset; this is the second guard, for callers that build a window
+        // without going through `Settings` at all.
+        let window = ConversationWindow::new(20).with_records_per_turn(0);
+        assert_eq!(window.records_per_turn(), 1);
+
+        let records = script(&solo_rounds(3, A));
+        let seen = window.apply_for_observer(&records, &observer(A));
+        assert!(!seen.is_empty(), "one record per turn still leaves a window");
+    }
+
+    #[test]
+    fn a_cast_of_four_exhausts_the_record_bound_and_the_span_covers_it() {
+        // The failure the span exists to prevent, measured. Four voices take a
+        // slot per round, so a twenty-record window is five rounds and five of
+        // A's twenty lines: the character would be handed a fifth of the memory
+        // it was configured with, and nothing would say so.
+        const C: &str = "char_00000004";
+        let mut steps = Vec::new();
+        for _ in 0..21 {
+            steps.extend([USER, A, B, C]);
+        }
+        let records = script(&steps);
+        assert_eq!(records.len(), 84);
+        let window = ConversationWindow::new(20);
+        let own = |history: &WindowedHistory| {
+            history
+                .turns
+                .iter()
+                .filter(|t| t.speaker == TurnSpeaker::Character { id: observer(A) })
+                .count()
+        };
+
+        let short = window.apply(&records[records.len() - (window.fetch_limit() + 8)..]);
+        assert_eq!(
+            own(&short),
+            5,
+            "twenty kept records of a four-voice scene is five of A's lines"
+        );
+
+        let seen = window.apply_for_observer(&records, &observer(A));
+        assert_eq!(own(&seen), 20, "the span reaches all twenty");
+        assert_eq!(seen.len(), 80, "twenty rounds, whole");
+        assert_eq!(seen.first_seq, Some(4), "and it opens on a user message");
+        assert!(
+            window.fetch_span(4) >= records.len(),
+            "the span has to be big enough to hold the scene it was sized for"
+        );
+    }
+
+    #[test]
+    fn silence_shaves_one_turn_per_twenty_rounds() {
+        // owner's formula: `window = 20 - (silence // 20)`. Sixty to
+        // seventy-nine rounds of silence cost three turns, so the character
+        // remembers seventeen — still in the scene, no longer paid for as if it
+        // were still on stage.
+        assert_eq!(effective_turns(20, 0), 20);
+        assert_eq!(effective_turns(20, 19), 20, "not yet a full twenty");
+        assert_eq!(effective_turns(20, 20), 19);
+        assert_eq!(effective_turns(20, 60), 17);
+        assert_eq!(effective_turns(20, 79), 17);
+        assert_eq!(effective_turns(20, 80), 16);
+    }
+
+    #[test]
+    fn a_long_silence_never_takes_the_window_to_zero() {
+        // Zero means "no history at all" and is a deliberate setting, not
+        // something a penalty can reach by accident. A character gone for ten
+        // thousand rounds still gets the last round it can see.
+        assert_eq!(effective_turns(20, 10_000), 1);
+        assert_eq!(effective_turns(1, 10_000), 1);
+        // And zero stays zero: the switch is not a value the formula may lift.
+        assert_eq!(effective_turns(0, 10_000), 0);
+    }
+
+    #[test]
+    fn silence_shortens_the_window_in_rounds_not_just_in_lines() {
+        // The formula on its own proves nothing; this drives it through the
+        // window. Twenty rounds with A, then sixty without it: the budget drops
+        // to 17, and because the budget is spent in rounds the window is
+        // seventeen rounds — *fewer* records than the character had when it was
+        // speaking every round, which is the penalty actually landing.
+        let mut steps = solo_rounds(20, A);
+        steps.extend(solo_rounds(60, B));
+        let records = script(&steps);
+
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+        let unpenalised = ConversationWindow::new(20)
+            .apply_for_observer(&script(&solo_rounds(20, A)), &observer(A));
+
+        assert_eq!(seen.first_seq, Some(126), "80 - 17 rounds, two records each");
+        assert_eq!(seen.len(), 34);
+        assert!(
+            seen.len() < unpenalised.len(),
+            "silence costs: 34 records against the 40 it would have had"
+        );
+        assert!(seen.more_before);
+    }
+
+    #[test]
+    fn the_kept_window_always_opens_on_a_user_message() {
+        // An anchor can land on any of a character's lines — a character that
+        // speaks twice in a round lands on its second — and cutting there hands
+        // the model a reply whose question was never shown. The window is pulled
+        // back to the user message that opened the round, whatever the anchor.
+        let shapes: [&[&str]; 4] = [
+            // A speaks twice per round
+            &[
+                USER, A, A, USER, A, A, USER, A, A, USER, A, A, USER, A, A, USER, A, A,
+            ],
+            // two characters alternating
+            &[USER, A, USER, B, USER, A, USER, B, USER, A, USER, B, USER, A],
+            // the user sends two in a row
+            &[USER, USER, A, USER, USER, A, USER, USER, A, USER, USER, A],
+            // a round where nobody but the user spoke at all
+            &[USER, A, USER, USER, USER, A, USER, USER, A, USER, A],
+        ];
+
+        for steps in shapes {
+            let records = script(steps);
+            for keep in [1usize, 2, 3] {
+                let seen = ConversationWindow::new(keep).apply_for_observer(&records, &observer(A));
+                if seen.is_empty() {
+                    continue;
+                }
+                assert_eq!(
+                    seen.turns[0].speaker,
+                    TurnSpeaker::User {
+                        id: CharacterId::new(USER)
+                    },
+                    "window {keep} over {steps:?} opened on {:?}",
+                    seen.turns[0].speaker
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_replaced_line_is_not_counted_as_one_of_the_observers_turns() {
+        // `/retry` leaves the original row behind and it never reaches the
+        // model, so it must not spend a unit of the window either. Counting it
+        // would mean a character that retried twenty times remembers less than
+        // one that never did — for a reason invisible in the prompt.
+        //
+        // Fifteen rounds of two lines each, with the newest line replaced: the
+        // budget of twenty buys eleven rounds (it is spent by live lines only),
+        // and the boundary is pulled back to the round that opened the eleventh.
+        // Counting the dead line would move the boundary one round later, which
+        // is what the start index below pins down.
+        let mut records = script(&{
+            let mut steps = Vec::new();
+            for _ in 0..15 {
+                steps.extend([USER, A, A]);
+            }
+            steps
+        });
+        let dead = records.len() - 1;
+        records[dead].superseded_by = "turn_99999999".to_owned();
+
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+        let own = seen
+            .turns
+            .iter()
+            .filter(|t| t.speaker == TurnSpeaker::Character { id: observer(A) })
+            .count();
+
+        assert_eq!(
+            seen.first_seq,
+            Some(12),
+            "eleven rounds back — the dead line bought no round"
+        );
+        assert_eq!(own, 21, "20 live lines plus the half-round alignment gives");
+        assert!(
+            !seen.turns.iter().any(|t| t.text == format!("s{dead}")),
+            "and the replaced row is not in the window at all"
+        );
+    }
+
+    #[test]
+    fn a_zero_window_keeps_nothing_for_any_observer() {
+        let records = script(&solo_rounds(10, A));
+        let seen = ConversationWindow::new(0).apply_for_observer(&records, &observer(A));
+
+        assert!(seen.is_empty());
+        assert!(seen.more_before, "a zero window drops, it does not start empty");
+        assert_eq!(seen.first_seq, None);
+        assert_eq!(seen.recent_context(), None);
     }
 
     #[test]

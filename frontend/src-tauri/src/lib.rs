@@ -769,6 +769,18 @@ pub struct AppSettings {
     pub write_api_key: String,
     pub director_api_key: String,
     pub state_api_key: String,
+    /// ⭐ 车卡（自动生成角色卡）这一路的密钥。
+    ///
+    /// 独立一路而不是复用 chat：车卡的提示词是「读一遍世界设定 + 人物花名册，
+    /// 产出一个 JSON 卡体」，和对话演出是两种活；共用一个模型时，长提示词会
+    /// 挤在同一个配额上，而且换车卡模型就得连对话一起换。`build_hub` 只在
+    /// endpoint + model + 密钥都齐时才注册 `Role::card()`，缺了不会悄悄回退到
+    /// chat —— 回退会让「我配了车卡模型」这句话变成假的。
+    ///
+    /// `#[serde(default)]`：老的前端载荷里没有这个字段，缺它时按空串收，
+    /// 而不是让整份保存失败。
+    #[serde(default)]
+    pub card_api_key: String,
     /// ⭐ 该角色是否已配好密钥（真实值在 `~/.config/diorama/keys.toml`）。
     /// `serde(default)`：老的前端载荷没有这几个字段时仍然能提交。
     #[serde(default)]
@@ -779,6 +791,8 @@ pub struct AppSettings {
     pub director_key_set: bool,
     #[serde(default)]
     pub state_key_set: bool,
+    #[serde(default)]
+    pub card_key_set: bool,
     // Endpoints & models
     pub chat_endpoint: String,
     pub chat_model: String,
@@ -788,11 +802,24 @@ pub struct AppSettings {
     pub director_model: String,
     pub state_endpoint: String,
     pub state_model: String,
+    /// 车卡的端点与模型。空串 = 没配，`build_hub` 便不注册 card 角色。
+    ///
+    /// `serde(default)` 同上：老载荷缺字段时按「没配」收，而不是解析失败。
+    #[serde(default)]
+    pub card_endpoint: String,
+    #[serde(default)]
+    pub card_model: String,
     // Timeouts (seconds, None = default)
     pub chat_timeout_secs: Option<u64>,
     pub write_timeout_secs: Option<u64>,
     pub director_timeout_secs: Option<u64>,
     pub state_timeout_secs: Option<u64>,
+    /// 车卡的超时。`None` = 用默认值。
+    ///
+    /// 车卡是**用户主动等待**的一次生成（点「生成角色」之后盯着面板），
+    /// 和对话回合的节奏不同，所以单独一个超时而不是共用 chat 的。
+    #[serde(default)]
+    pub card_timeout_secs: Option<u64>,
     // Retries
     pub director_max_retries: u32,
     pub state_max_retries: u32,
@@ -818,6 +845,35 @@ pub struct AppSettings {
     /// resolves it from the env file this command writes, so a value typed here
     /// is the value the next `diorama chat` reads.
     pub role_anchor_unlock_turn: u32,
+    /// How many of a character's own utterances its context window keeps.
+    ///
+    /// The window is the **tightest** of three boundaries, and this is the
+    /// number the other two are derived from: this many of the character's own
+    /// lines, `max(this, 10)` user rounds, and a record ceiling of
+    /// `this × history_records_per_turn`.
+    ///
+    /// Written to env.conf as DIORAMA_HISTORY_WINDOW, unguarded — zero is a
+    /// legal value there ("no history at all", the control arm for measuring
+    /// what history buys), and guarding it would turn a choice the runtime
+    /// honours into a number the box shows and the next launch ignores.
+    ///
+    /// `serde(default = …)` rather than a bare `serde(default)`: a payload from
+    /// an older front end has no such field, and the bare default would read as
+    /// zero — silently emptying every prompt's history on one save. Same
+    /// reasoning as `delete_memories_with_session`.
+    #[serde(default = "default_history_window")]
+    pub history_window: u32,
+    /// How many records one window turn may carry — the message ceiling, as a
+    /// multiplier. Shipped as ten, so the shipped window of twenty caps at two
+    /// hundred records.
+    ///
+    /// Written to env.conf as DIORAMA_HISTORY_RECORDS_PER_TURN, **guarded** at
+    /// zero: the runtime refuses zero here (it would multiply the window to
+    /// nothing while the box still showed twenty), so persisting it would save a
+    /// value the next launch ignores. Same reasoning as `divergence_threshold`,
+    /// opposite of `history_window` right above.
+    #[serde(default = "default_history_records_per_turn")]
+    pub history_records_per_turn: u32,
     /// Reply strategy: "natural" (default), "list", or "auto".
     /// Written to env.conf as DIORAMA_REPLY_STRATEGY.
     pub reply_order: String,
@@ -849,6 +905,19 @@ fn default_true() -> bool {
     true
 }
 
+/// `serde` 的默认值函数：见 `AppSettings::history_window`。
+///
+/// 与 `default_true` 同一类：老载荷里没有这个字段，而「没有字段」不能读成
+/// 「零」——零是「不要历史」，会被运行时当真执行。
+fn default_history_window() -> u32 {
+    dio_app::config::DEFAULT_HISTORY_WINDOW as u32
+}
+
+/// `serde` 的默认值函数：见 `AppSettings::history_records_per_turn`。
+fn default_history_records_per_turn() -> u32 {
+    dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -856,10 +925,12 @@ impl Default for AppSettings {
             write_api_key: String::new(),
             director_api_key: String::new(),
             state_api_key: String::new(),
+            card_api_key: String::new(),
             chat_key_set: false,
             write_key_set: false,
             director_key_set: false,
             state_key_set: false,
+            card_key_set: false,
             chat_endpoint: String::new(),
             chat_model: String::new(),
             write_endpoint: String::new(),
@@ -868,10 +939,13 @@ impl Default for AppSettings {
             director_model: String::new(),
             state_endpoint: String::new(),
             state_model: String::new(),
+            card_endpoint: String::new(),
+            card_model: String::new(),
             chat_timeout_secs: Some(120),
             write_timeout_secs: None,
             director_timeout_secs: None,
             state_timeout_secs: None,
+            card_timeout_secs: None,
             director_max_retries: 3,
             state_max_retries: 3,
             director_retry_delay_ms: 500,
@@ -883,6 +957,8 @@ impl Default for AppSettings {
             decay_factor: 0.7,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
+            history_window: dio_app::config::DEFAULT_HISTORY_WINDOW as u32,
+            history_records_per_turn: dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32,
             reply_order: "natural".to_string(),
             world_name: String::new(),
             unresolved_name: dio_app::display::UNRESOLVED.to_owned(),
@@ -1056,6 +1132,17 @@ struct KeysToml {
     write: Option<String>,
     director: Option<String>,
     state: Option<String>,
+    /// 车卡（自动生成角色卡）这一路。
+    ///
+    /// `#[serde(default)]` 不是可选的保险，是必须的：这个字段是后加的，
+    /// 磁盘上已有的 `keys.toml` 里没有它，而 `KeysToml` 用 `toml::from_str`
+    /// 解析——缺一个**没有默认值**的 `Option` 字段仍然算缺字段，整个文件会
+    /// 解析失败并落成 `default()`，把用户已经存好的四路密钥一起读没。
+    ///
+    /// 写成 `Option<String>` + `default` 之后，老文件解析出 `card: None`，
+    /// 四路照旧。
+    #[serde(default)]
+    card: Option<String>,
 }
 
 fn load_keys() -> Result<KeysToml, String> {
@@ -1113,6 +1200,9 @@ fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
     }
     if let Some(ref state) = keys.state {
         content.push_str(&format!("state = {:?}\n", state));
+    }
+    if let Some(ref card) = keys.card {
+        content.push_str(&format!("card = {:?}\n", card));
     }
 
     // 同目录下的临时文件，rename 才是原子的（跨文件系统会退化成拷贝）。
@@ -1582,21 +1672,25 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
     let write_timeout_str = get_env("DIORAMA_WRITE_TIMEOUT_SECS");
     let director_timeout_str = get_env("DIORAMA_DIRECTOR_TIMEOUT_SECS");
     let state_timeout_str = get_env("DIORAMA_STATE_TIMEOUT_SECS");
+    let card_timeout_str = get_env("DIORAMA_CARD_TIMEOUT_SECS");
 
     let chat_set = keys.chat.as_deref().is_some_and(|k| !k.is_empty());
     let write_set = keys.write.as_deref().is_some_and(|k| !k.is_empty());
     let director_set = keys.director.as_deref().is_some_and(|k| !k.is_empty());
     let state_set = keys.state.as_deref().is_some_and(|k| !k.is_empty());
+    let card_set = keys.card.as_deref().is_some_and(|k| !k.is_empty());
 
     AppSettings {
         chat_api_key: masked_key(keys.chat.as_deref()),
         write_api_key: masked_key(keys.write.as_deref()),
         director_api_key: masked_key(keys.director.as_deref()),
         state_api_key: masked_key(keys.state.as_deref()),
+        card_api_key: masked_key(keys.card.as_deref()),
         chat_key_set: chat_set,
         write_key_set: write_set,
         director_key_set: director_set,
         state_key_set: state_set,
+        card_key_set: card_set,
 
         chat_endpoint: get_env("DIORAMA_CHAT_ENDPOINT"),
         chat_model: get_env("DIORAMA_CHAT_MODEL"),
@@ -1606,11 +1700,14 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         director_model: get_env("DIORAMA_DIRECTOR_MODEL"),
         state_endpoint: get_env("DIORAMA_STATE_ENDPOINT"),
         state_model: get_env("DIORAMA_STATE_MODEL"),
+        card_endpoint: get_env("DIORAMA_CARD_ENDPOINT"),
+        card_model: get_env("DIORAMA_CARD_MODEL"),
 
         chat_timeout_secs: parse_u64(&chat_timeout_str),
         write_timeout_secs: parse_u64(&write_timeout_str),
         director_timeout_secs: parse_u64(&director_timeout_str),
         state_timeout_secs: parse_u64(&state_timeout_str),
+        card_timeout_secs: parse_u64(&card_timeout_str),
 
         director_max_retries: parse_u32(&get_env("DIORAMA_DIRECTOR_MAX_RETRIES")),
         state_max_retries: parse_u32(&get_env("DIORAMA_STATE_MAX_RETRIES")),
@@ -1641,6 +1738,23 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .parse::<u32>()
             .ok()
             .unwrap_or(dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN),
+        // ⭐ No `filter(|n| *n > 0)` here, matching `role_anchor_unlock_turn`
+        // above and `Settings::from_lookup`: a window of zero is the control arm
+        // for measuring what history buys, and the box must show the number the
+        // runtime would actually use.
+        history_window: get_env("DIORAMA_HISTORY_WINDOW")
+            .parse::<u32>()
+            .ok()
+            .unwrap_or(dio_app::config::DEFAULT_HISTORY_WINDOW as u32),
+        // ⭐ Filtered at zero, matching `divergence_threshold` above: a
+        // multiplier of zero multiplies the window to nothing, so it is a
+        // mistyped box rather than a request. Showing 0 here would be a lie the
+        // user could not act on — the next launch ignores it.
+        history_records_per_turn: get_env("DIORAMA_HISTORY_RECORDS_PER_TURN")
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32),
         reply_order: {
             let v = get_env("DIORAMA_REPLY_STRATEGY");
             match dio_app::config::ReplyStrategy::from_str(&v) {
@@ -1671,6 +1785,7 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         write: resolve_submitted_key(&settings.write_api_key, existing.write.as_deref()),
         director: resolve_submitted_key(&settings.director_api_key, existing.director.as_deref()),
         state: resolve_submitted_key(&settings.state_api_key, existing.state.as_deref()),
+        card: resolve_submitted_key(&settings.card_api_key, existing.card.as_deref()),
     };
     save_keys(&keys)?;
 
@@ -1713,6 +1828,8 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         &settings.state_endpoint,
     );
     push(&mut lines, "DIORAMA_STATE_MODEL", &settings.state_model);
+    push(&mut lines, "DIORAMA_CARD_ENDPOINT", &settings.card_endpoint);
+    push(&mut lines, "DIORAMA_CARD_MODEL", &settings.card_model);
 
     // Timeouts
     if let Some(v) = settings.chat_timeout_secs {
@@ -1726,6 +1843,9 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     }
     if let Some(v) = settings.state_timeout_secs {
         push(&mut lines, "DIORAMA_STATE_TIMEOUT_SECS", &v.to_string());
+    }
+    if let Some(v) = settings.card_timeout_secs {
+        push(&mut lines, "DIORAMA_CARD_TIMEOUT_SECS", &v.to_string());
     }
 
     // Retries
@@ -1798,6 +1918,27 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         &settings.role_anchor_unlock_turn.to_string(),
     );
 
+    // ⭐ Written unguarded, like the unlock turn above: zero is the control arm
+    // ("no history"), the runtime honours it, and the box must be able to ask
+    // for it.
+    push(
+        &mut lines,
+        "DIORAMA_HISTORY_WINDOW",
+        &settings.history_window.to_string(),
+    );
+
+    // ⭐ Guarded at zero, like the divergence threshold above and unlike the
+    // window right above it: the runtime refuses `records_per_turn: 0`, so
+    // persisting it would leave a number in the file that the next launch
+    // ignores — the box showing 0 while prompts are built with 10.
+    if settings.history_records_per_turn > 0 {
+        push(
+            &mut lines,
+            "DIORAMA_HISTORY_RECORDS_PER_TURN",
+            &settings.history_records_per_turn.to_string(),
+        );
+    }
+
     // Reply strategy
     push(&mut lines, "DIORAMA_REPLY_STRATEGY", &settings.reply_order);
 
@@ -1858,6 +1999,7 @@ fn cleared_key_in(mut keys: KeysToml, role: &str) -> Result<KeysToml, String> {
         "write" => keys.write = None,
         "director" => keys.director = None,
         "state" => keys.state = None,
+        "card" => keys.card = None,
         other => return Err(format!("没有这一路密钥：{other}")),
     }
     Ok(keys)
@@ -9066,6 +9208,7 @@ mod key_file_tests {
             write: Some("sk-write-假的-0002".to_string()),
             director: None,
             state: None,
+            card: None,
         }
     }
 
@@ -9216,6 +9359,7 @@ mod settings_secret_tests {
             write: Some("sk-write-真实的假密钥-0002".to_string()),
             director: Some("sk-director-真实的假密钥-0003".to_string()),
             state: Some("sk-state-真实的假密钥-0004".to_string()),
+            card: Some("sk-card-真实的假密钥-0005".to_string()),
         };
         save_keys_to(&path, &keys).expect("写入临时 keys.toml");
         path
@@ -9236,6 +9380,7 @@ mod settings_secret_tests {
             ("write", &settings.write_api_key, settings.write_key_set),
             ("director", &settings.director_api_key, settings.director_key_set),
             ("state", &settings.state_api_key, settings.state_key_set),
+            ("card", &settings.card_api_key, settings.card_key_set),
         ] {
             assert_eq!(value, MASKED_KEY, "{label} 配好了就必须回掩码");
             assert!(is_set, "{label} 的 *_key_set 必须为真");
@@ -9244,6 +9389,88 @@ mod settings_secret_tests {
                 "{label} 的字段里不能有真值的任何片段"
             );
         }
+    }
+
+    /// 车卡这一路：存进去、读回来、并且走的是跟其他四路一样的掩码规则。
+    ///
+    /// 这条测试存在的理由是它**曾经不成立**：`KeysToml` 只有四路时，界面上
+    /// 就算加出「车卡」输入框，那一行也写不进 `keys.toml`，而 `build_hub`
+    /// 会以「card role not configured」拒绝一切车卡请求 —— 用户在设置页
+    /// 填完一切、点保存、看到成功，功能仍然不可用。
+    #[test]
+    fn the_card_route_survives_a_round_trip_to_disk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("keys.toml");
+        save_keys_to(
+            &path,
+            &KeysToml {
+                card: Some("sk-card-往返".to_string()),
+                ..KeysToml::default()
+            },
+        )
+        .expect("写入");
+
+        let on_disk = std::fs::read_to_string(&path).expect("读回");
+        assert!(
+            on_disk.contains("card = "),
+            "keys.toml 里必须有 card 这一行，否则 FileKeyStore 查不到它"
+        );
+
+        let back = load_keys_from(&path);
+        assert_eq!(back.card.as_deref(), Some("sk-card-往返"));
+
+        let settings = settings_from(back, Vec::new());
+        assert_eq!(settings.card_api_key, MASKED_KEY, "读回设置时必须是掩码");
+        assert!(settings.card_key_set, "配好了就要说配好了");
+    }
+
+    /// 老的 `keys.toml`（没有 `card` 这一行）必须仍然能读出其他四路。
+    ///
+    /// 这是加字段时最容易踩的坑：`toml::from_str` 遇到缺字段会整个文件解析
+    /// 失败，而 `load_keys_from` 的失败分支是 `unwrap_or_default()` ——
+    /// 用户四路密钥**全部读成未配置**，界面上看起来像「密钥被清空了」。
+    #[test]
+    fn an_old_key_file_without_the_card_route_still_yields_the_other_four() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("keys.toml");
+        std::fs::write(
+            &path,
+            "chat = \"sk-chat-old\"\nwrite = \"sk-write-old\"\ndirector = \"sk-director-old\"\nstate = \"sk-state-old\"\n",
+        )
+        .expect("写入老格式");
+
+        let keys = load_keys_from(&path);
+        assert_eq!(keys.chat.as_deref(), Some("sk-chat-old"), "老的四路不能丢");
+        assert_eq!(keys.write.as_deref(), Some("sk-write-old"));
+        assert_eq!(keys.director.as_deref(), Some("sk-director-old"));
+        assert_eq!(keys.state.as_deref(), Some("sk-state-old"));
+        assert_eq!(keys.card, None, "缺的那一路读成未配置");
+
+        let settings = settings_from(keys, Vec::new());
+        assert!(settings.chat_key_set && settings.write_key_set);
+        assert!(!settings.card_key_set, "没配就是没配，不能装成配了");
+    }
+
+    /// 「清除」认得 car　这一路。
+    ///
+    /// 不认的话，界面上的清除按钮会走到 `other =>` 分支，用户看到
+    /// 「没有这一路密钥：card」—— 一个他自己无法解决的错误。
+    #[test]
+    fn clearing_the_card_route_removes_only_that_line() {
+        let keys = KeysToml {
+            chat: Some("sk-chat".to_string()),
+            card: Some("sk-card".to_string()),
+            ..KeysToml::default()
+        };
+
+        let after = cleared_key_in(keys, "card").expect("车卡这一路必须认得");
+
+        assert_eq!(after.card, None, "车卡被清掉");
+        assert_eq!(
+            after.chat.as_deref(),
+            Some("sk-chat"),
+            "清一路不能顺手清掉别的"
+        );
     }
 
     #[test]
@@ -9271,6 +9498,7 @@ mod settings_secret_tests {
             ("write", &settings.write_api_key, settings.write_key_set),
             ("director", &settings.director_api_key, settings.director_key_set),
             ("state", &settings.state_api_key, settings.state_key_set),
+            ("card", &settings.card_api_key, settings.card_key_set),
         ] {
             assert!(
                 value.is_empty() || value == MASKED_KEY,
@@ -9426,6 +9654,8 @@ mod settings_secret_tests {
             ("DIORAMA_DECAY_FACTOR".into(), "0.25".into()),
             ("DIORAMA_DIVERGENCE_THRESHOLD".into(), "6".into()),
             ("DIORAMA_ROLE_ANCHOR_UNLOCK_TURN".into(), "11".into()),
+            ("DIORAMA_HISTORY_WINDOW".into(), "18".into()),
+            ("DIORAMA_HISTORY_RECORDS_PER_TURN".into(), "7".into()),
             ("DIORAMA_REPLY_STRATEGY".into(), "natural".into()),
             ("DIORAMA_WORLD_NAME".into(), "云隐剑冢".into()),
         ];
@@ -9443,6 +9673,8 @@ mod settings_secret_tests {
         assert_eq!(settings.decay_factor, 0.25);
         assert_eq!(settings.divergence_threshold, 6);
         assert_eq!(settings.role_anchor_unlock_turn, 11);
+        assert_eq!(settings.history_window, 18);
+        assert_eq!(settings.history_records_per_turn, 7);
         assert_eq!(settings.reply_order, "natural");
         assert_eq!(settings.world_name, "云隐剑冢");
     }
@@ -9509,6 +9741,36 @@ mod settings_secret_tests {
             )],
         );
         assert!(!off.delete_memories_with_session, "显式 false 要读成关");
+    }
+
+    /// ⭐ 相邻两个键，同一个数字 0，读回两种结果。
+    ///
+    /// `history_window: 0` 是真实选择（「不要历史」，用来量历史到底买到了什么），
+    /// 运行时照办，所以界面上填 0 就必须读回 0。
+    /// `history_records_per_turn: 0` 是把窗口乘成零，会得到「设置页写着 20、
+    /// 每条提示词却一条历史都没有」，所以它是打字错误，运行时拒绝，读回默认。
+    ///
+    /// 这两条规则在 `config.rs` 的 `from_lookup` 里各带一段理由，这里断言的是
+    /// 前端这一侧**没有**在复制粘贴时把两者统一掉。
+    #[test]
+    fn a_zero_window_is_a_choice_but_a_zero_multiplier_is_a_typo() {
+        let settings = settings_from(
+            KeysToml::default(),
+            vec![
+                ("DIORAMA_HISTORY_WINDOW".to_string(), "0".to_string()),
+                (
+                    "DIORAMA_HISTORY_RECORDS_PER_TURN".to_string(),
+                    "0".to_string(),
+                ),
+            ],
+        );
+
+        assert_eq!(settings.history_window, 0, "窗口为零是选择，必须原样读回");
+        assert_eq!(
+            settings.history_records_per_turn,
+            dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32,
+            "倍数为零是打字错误，必须回落到默认"
+        );
     }
 }
 

@@ -156,54 +156,58 @@ use crate::{cards, memory, store, AppError, Settings};
 use crate::slash::{self, CmdError};
 use dio_core::session::position::{is_audible, CharacterPosition, HealthStatus};
 
-/// How many past turns reach the prompt when `--window` is not given.
+/// How many past turns reach the prompt when neither `--window` nor
+/// [`crate::Settings::history_window`] says otherwise.
 ///
-/// A turn count, not a token budget — see [`ConversationWindow`], which is
-/// explicit that the two are not the same thing. Twenty is enough for a scene
-/// to hold together and small enough that the default cannot quietly become
-/// expensive; `--window` exists for anyone who disagrees, and the choice is not
-/// recorded anywhere, so disagreeing costs nothing later.
-pub const DEFAULT_WINDOW_TURNS: usize = 20;
+/// An alias, not a second number: the window is a setting now, and two constants
+/// that are both `20` would agree until one of them was edited. The doc that
+/// explains the value — three boundaries, why twenty, what it costs — is
+/// [`crate::config::DEFAULT_HISTORY_WINDOW`]'s.
+pub const DEFAULT_WINDOW_TURNS: usize = crate::config::DEFAULT_HISTORY_WINDOW;
 
 /// The prefix minted story ids carry.
 pub const SESSION_PREFIX: &str = "story_";
 
-/// How many rows beyond the window the chat loop fetches when it needs the
-/// turn **records** back rather than only the prompt-side turns.
-///
-/// A mirror of `dio_core`'s private `SUPERSEDED_SLACK`. It exists because
-/// `ConversationTurn` refuses to carry an id, so recording a visibility
-/// verdict means re-deriving the window from the records the window was built
-/// from — and a bound chosen here would otherwise be a second, independent
-/// truncation policy. `kept_records` is what turns the mirror into an
-/// assertion: the caller compares the two lengths, and a window that keeps a
-/// different number of turns than this bound accounts for records no verdicts —
-/// it does not widen what the character may see.
-const VISIBILITY_WINDOW_SLACK: usize = 8;
-
 /// The subset of `fetched` the window keeps, oldest first — the same turns
-/// [`dio_core::window::ConversationWindow::apply`] keeps, in the same order.
+/// [`dio_core::window::ConversationWindow::apply_for_observer`] keeps, in the
+/// same order.
 ///
 /// The pairing this enables is the whole reason the function exists:
 /// `ConversationTurn` deliberately carries no id, so a verdict recorded
 /// against a turn has to be matched to a record by something. The match is the
-/// slice — this applies the same superseded filter and the same bound as
-/// `apply`, so the two sequences are index-aligned by construction and only
-/// their **counts** have to agree. The ids themselves never enter the pairing.
+/// slice — this filters by the same superseded rule and the same boundary the
+/// window reported, so the two sequences are index-aligned by construction and
+/// only their **counts** have to agree. The ids themselves never enter the
+/// pairing.
+///
+/// It used to re-derive the boundary by repeating the window's arithmetic
+/// (`len - max_turns`). That stopped being possible when the boundary became
+/// per observer — the answer now depends on one character's own turns and on
+/// how long it has been silent — and repeating *that* arithmetic here would
+/// have been a second copy of the policy, which is the drift this codebase has
+/// already paid for once. So the window reports where it cut (`first_seq`) and
+/// this reads the records from there. The length check is still worth keeping:
+/// it catches a store that returns a seq out of order, which is the one way the
+/// two sequences can come apart.
 ///
 /// A caller whose two counts disagree records nothing — and must not read that
 /// as "the filter has nothing to do". In the chat loop the pairing gates the
 /// audit row, not what the character is shown.
 fn kept_records<'a>(
     fetched: &'a [dio_core::transcript::TurnRecord],
-    window: ConversationWindow,
+    history: &dio_core::window::WindowedHistory,
 ) -> Vec<&'a dio_core::transcript::TurnRecord> {
-    let current: Vec<&dio_core::transcript::TurnRecord> = fetched
+    let Some(first_seq) = history.first_seq else {
+        return Vec::new();
+    };
+    fetched
         .iter()
-        .filter(|t| t.superseded_by.is_empty())
-        .collect();
-    let start = current.len().saturating_sub(window.max_turns());
-    current[start..].to_vec()
+        .filter(|t| t.superseded_by.is_empty() && t.seq >= first_seq)
+        // `first_seq` is the boundary, the length is the window's own count:
+        // both have to agree, and `take` is what makes a disagreement show up
+        // in the length comparison downstream instead of being papered over.
+        .take(history.len())
+        .collect()
 }
 
 /// What the user types to leave.
@@ -426,8 +430,15 @@ pub struct ChatArgs {
     pub session: Option<String>,
     /// Start a new story instead of resuming.
     pub new_story: bool,
-    /// How many past turns reach the prompt.
-    pub window: usize,
+    /// How many past turns reach the prompt, or `None` to take
+    /// [`crate::Settings::history_window`].
+    ///
+    /// `Option` rather than a resolved number because the two answers are not
+    /// interchangeable: an explicit `--window 20` and no flag at all mean
+    /// different things once the setting exists, and collapsing them at parse
+    /// time is exactly how a stored preference gets silently ignored. The flag
+    /// wins — it is an override for one process, which is what a flag is for.
+    pub window: Option<usize>,
     /// Database path override.
     pub store: Option<String>,
     /// Where to append a readable record of every extraction, if anywhere.
@@ -622,12 +633,12 @@ impl ChatArgs {
         }
 
         let window = match window {
-            None => DEFAULT_WINDOW_TURNS,
-            Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
+            None => None,
+            Some(raw) => Some(raw.trim().parse::<usize>().map_err(|_| {
                 AppError::Usage(format!(
                     "--window takes a whole number of turns, not '{raw}'"
                 ))
-            })?,
+            })?),
         };
 
         Ok(ChatArgs {
@@ -2196,7 +2207,9 @@ where
         }
     }
 
-    let window = ConversationWindow::new(args.window);
+    let window_turns = args.window.unwrap_or(settings.history_window);
+    let window = ConversationWindow::new(window_turns)
+        .with_records_per_turn(settings.history_records_per_turn);
     let dump = args.dump.as_deref().map(crate::dump::Dump::new);
 
     let mut director = MultiCharDirector::new(
@@ -2252,8 +2265,8 @@ where
             card_name,
             args.user,
             persona_name,
-            args.window,
-            if args.window == 1 { "" } else { "s" },
+            window_turns,
+            if window_turns == 1 { "" } else { "s" },
             note,
             QUIT_COMMAND,
         )
@@ -2279,7 +2292,7 @@ where
                 .join(", "),
             args.user,
             persona_name,
-            args.window,
+            window_turns,
             if director_llm.is_some() {
                 "llm"
             } else {
@@ -3991,20 +4004,37 @@ where
             // `windowed_history` does exactly two things — `recent_turns` with
             // the window's bound, then `window.apply` — so doing them here
             // instead of calling it yields the *same* `WindowedHistory` with
-            // the records still in hand. `apply` decides everything from what
+            // the records still in hand. The window decides everything from what
             // it is given, so the two paths cannot disagree about which turns
             // are kept.
             //
             // # The bound
             //
-            // `fetch_limit` is public (`max_turns + 1`); the window's second
-            // over-fetch — `SUPERSEDED_SLACK`, covering the rows `/retry` and
-            // `/edit` leave behind — is private to `dio_core` and cannot be
-            // named from here. It is mirrored by `VISIBILITY_WINDOW_SLACK`
-            // below, and `kept_records` is the assertion that the mirror
-            // still holds: it returns `None` rather than a silently short or
-            // long pairing, which would attribute a verdict to the wrong
-            // turn and read as truth.
+            // The window is per **observer** (`apply_for_observer`): it counts
+            // this character's own lines, because a record count covers ten
+            // rounds with one character on stage and five with three. That makes
+            // the bound a different number from `fetch_limit`'s — twenty of one
+            // character's lines are spread across as many records as the other
+            // participants fill in between. `fetch_span(participants)` is
+            // `dio_core`'s answer, not one chosen here, and it is the reason
+            // this call no longer needs a slack constant of its own to mirror:
+            // the window owns the whole bound, so there is nothing local left to
+            // drift from it.
+            //
+            // It also does not have to bound the *rounds* or the *records*:
+            // `apply_for_observer` takes the tightest of three boundaries — the
+            // turn budget, a cap in rounds, and a cap in records — so a character
+            // that has been silent for hundreds of rounds cannot spend its one
+            // remaining turn on a window that reaches back to where it last
+            // spoke, and a scene with sixteen voices a round cannot turn twenty
+            // rounds into three hundred records of prompt. `fetch_span` already
+            // includes the record cap in its own arithmetic, which is why adding
+            // that cap needed no new number here.
+            //
+            // `participants` counts the user plus everyone on the roster, not
+            // just who is in this scene: the roster is the larger number, so the
+            // span errs long, and the surplus rows are dropped by the window
+            // like any other.
             //
             // # Why the write is batched
             //
@@ -4016,11 +4046,11 @@ where
             let fetched = repo
                 .recent_turns(
                     &resolved.session,
-                    window.fetch_limit() + VISIBILITY_WINDOW_SLACK,
+                    window.fetch_span(characters.len().saturating_add(1)),
                 )
                 .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
-            let history = window.apply(&fetched);
-            let records = kept_records(&fetched, window);
+            let history = window.apply_for_observer(&fetched, &target_character);
+            let records = kept_records(&fetched, &history);
             // Asserted, not assumed: if the two disagree the pairing is
             // meaningless, and a silently short `zip` would attribute the
             // last verdict to whichever turn happened to line up.
@@ -8585,9 +8615,18 @@ mod tests {
     }
 
     #[test]
-    fn the_window_defaults_rather_than_being_unbounded() {
+    fn an_absent_window_flag_is_not_the_same_as_the_default_value() {
+        // The flag and the setting are two different answers, and collapsing
+        // them here is how a stored preference gets silently ignored: `--window
+        // 20` must stay distinguishable from no flag at all, because only the
+        // second one may fall back to `Settings::history_window`.
         let parsed = ChatArgs::parse(&ok_args()).expect("parses");
-        assert_eq!(parsed.window, DEFAULT_WINDOW_TURNS);
+        assert_eq!(parsed.window, None, "no flag, so the setting decides");
+        assert_eq!(
+            crate::Settings::default().history_window,
+            DEFAULT_WINDOW_TURNS,
+            "and the setting's default is the documented number"
+        );
     }
 
     #[test]
@@ -8595,7 +8634,7 @@ mod tests {
         let mut args = ok_args();
         args.push("--window".to_owned());
         args.push("0".to_owned());
-        assert_eq!(ChatArgs::parse(&args).expect("parses").window, 0);
+        assert_eq!(ChatArgs::parse(&args).expect("parses").window, Some(0));
     }
 
     #[test]

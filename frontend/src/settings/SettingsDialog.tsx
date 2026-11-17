@@ -26,14 +26,15 @@ import {
   type AppSettingsDto,
   type PromptTemplate,
 } from "../api";
+import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { KeySection, KEY_ROLES } from "./KeySection";
 import { PromptSection } from "./PromptSection";
 import { SessionSection } from "./SessionSection";
 
 /**
- * 设置页（清单第 11 项）：密钥「留空 ≠ 清空」+ Prompt 模板可编辑。
+ * 设置页：密钥、上下文窗口、删除对话、Prompt 模板。
  *
- * 顶栏 ⚙️ 打开的就是它。**只做这两件事** —— 端点、模型、超时那些设置还没做，
+ * 顶栏 ⚙️ 打开的就是它。**只有这四节** —— 端点、模型、超时那些设置还没做，
  * 这里不假装有（一个显示出来却存不下去的输入框比没有更糟）。
  *
  * # 打开时才读盘
@@ -45,12 +46,11 @@ import { SessionSection } from "./SessionSection";
  *
  * # 保存的粒度
  *
- * 「保存密钥」只交密钥那四个字段 —— 但**整个 `AppSettings` 原样交回**
- * （`getSettings` 拿到什么就交回什么，只覆盖那四个字段）。原因在
- * `AppSettingsDto` 的注释里：后端反序列化缺一个字段就整体失败。
- * 「Prompt 模板」不走这个保存按钮：每条模板自己有「保存改写」，
- * 因为改写是**立刻落盘**的（`~/.config/diorama/prompts/<id>.txt`），
- * 跟密钥那个「攒着一起存」的表单是两种生命周期。
+ * 每一节有**自己的**保存按钮（Prompt 模板是每条自己的「保存改写」），因为它们
+ * 改的是不同生命周期的东西：改密钥不该顺手把窗口也存了。三种保存都走
+ * `saveSettings` 的整包回传 —— `getSettings` 拿到什么就交回什么，只覆盖本节
+ * 那几个字段。原因在 `AppSettingsDto` 的注释里：后端反序列化缺一个字段就
+ * 整体失败。
  */
 export interface SettingsDialogProps {
   open: boolean;
@@ -62,6 +62,7 @@ const EMPTY_DRAFTS: Record<ApiKeyRole, string> = {
   write: "",
   director: "",
   state: "",
+  card: "",
 };
 
 /** 掩码之外的输入一律当作新密钥；掩码本身和空串都表示「没改」。 */
@@ -80,7 +81,9 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const [loading, setLoading] = useState(false);
   const [savingKeys, setSavingKeys] = useState(false);
   const [savingSession, setSavingSession] = useState(false);
+  const [savingContext, setSavingContext] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [contextError, setContextError] = useState<string | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   /** 待确认的清除（点「清除」之后、真正调后端之前）。 */
   const [pendingClear, setPendingClear] = useState<ApiKeyRole | null>(null);
@@ -120,6 +123,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
         write_api_key: drafts.write,
         director_api_key: drafts.director,
         state_api_key: drafts.state,
+        card_api_key: drafts.card,
       });
       toast.success("密钥已保存，从下一次开始新故事或切换会话起生效。");
       await reload();
@@ -169,6 +173,43 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     [settings],
   );
 
+  /**
+   * 保存上下文窗口与消息上限倍数。
+   *
+   * 两个字段一起交，因为它们是**同一个**上限的两个因式（见 `ContextSection`
+   * 的注释）：只存窗口会让「记得更多」被旧的倍数截断，而截断之后界面上没有
+   * 任何地方看得出这件事。
+   *
+   * 同样走整包回传 —— 只覆盖这两个字段。
+   */
+  const saveContext = useCallback(
+    (next: ContextWindowValue) => {
+      if (!settings) return;
+      setSavingContext(true);
+      setContextError(null);
+      void saveSettings({
+        ...settings,
+        history_window: next.window,
+        history_records_per_turn: next.multiplier,
+      })
+        .then(() => {
+          setSettings({
+            ...settings,
+            history_window: next.window,
+            history_records_per_turn: next.multiplier,
+          });
+          toast.success(
+            next.window === 0
+              ? "已保存：不携带历史发言。"
+              : `已保存：每个角色保留 ${next.window} 条自身发言，最多 ${next.window * next.multiplier} 条消息。`,
+          );
+        })
+        .catch((e) => setContextError(String(e)))
+        .finally(() => setSavingContext(false));
+    },
+    [settings],
+  );
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -176,7 +217,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
           <DialogHeader>
             <DialogTitle>设置</DialogTitle>
             <DialogDescription>
-              API 密钥与提示词模板，均保存在本机 <code>~/.config/diorama/</code>。
+              以下设置均保存在本机 <code>~/.config/diorama/</code>。
             </DialogDescription>
           </DialogHeader>
 
@@ -188,6 +229,20 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
             onSave={() => void handleSaveKeys()}
             saving={savingKeys}
             error={keyError}
+          />
+
+          <ContextSection
+            value={
+              settings
+                ? {
+                    window: settings.history_window,
+                    multiplier: settings.history_records_per_turn,
+                  }
+                : null
+            }
+            onSave={saveContext}
+            saving={savingContext}
+            error={contextError}
           />
 
           <SessionSection

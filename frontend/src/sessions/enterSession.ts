@@ -170,7 +170,9 @@ export async function enterSession(
       user: userId,
       characters: cast,
       cards_dir: info.cards_dir,
-      window: 20,
+      // 不传 window：窗口是设置项（设置 › 对话 › 上下文窗口），后端读
+      // `Settings.history_window`。写死 20 在这里会让设置页那个控件对
+      // 「进入会话」这条路径完全失效，只对 CLI 有效。
     });
   } catch (e) {
     return { ok: false, message: `进入会话失败：${String(e)}` };

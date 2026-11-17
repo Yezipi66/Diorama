@@ -790,11 +790,19 @@ export interface AppSettingsDto {
   write_api_key: string;
   director_api_key: string;
   state_api_key: string;
+  /**
+   * 车卡（自动生成角色卡）这一路的密钥。
+   *
+   * 与 chat 分开的一路：车卡的提示词形状和对话演出完全不同（读世界设定 +
+   * 花名册，产出 JSON 卡体），共用一个模型意味着换车卡模型要连对话一起换。
+   */
+  card_api_key: string;
   /** 这一路是否已配好密钥（界面据此显示「已设置 / 未设置」，不必解析掩码）。 */
   chat_key_set: boolean;
   write_key_set: boolean;
   director_key_set: boolean;
   state_key_set: boolean;
+  card_key_set: boolean;
   // 端点与模型
   chat_endpoint: string;
   chat_model: string;
@@ -804,11 +812,15 @@ export interface AppSettingsDto {
   director_model: string;
   state_endpoint: string;
   state_model: string;
+  /** 车卡的端点与模型。两条都空 = 没配，后端不注册 card 角色（不回退到 chat）。 */
+  card_endpoint: string;
+  card_model: string;
   // 超时（秒；null = 后端默认）
   chat_timeout_secs: number | null;
   write_timeout_secs: number | null;
   director_timeout_secs: number | null;
   state_timeout_secs: number | null;
+  card_timeout_secs: number | null;
   // 重试
   director_max_retries: number;
   state_max_retries: number;
@@ -822,6 +834,26 @@ export interface AppSettingsDto {
   decay_factor: number;
   divergence_threshold: number;
   role_anchor_unlock_turn: number;
+  /**
+   * 每个角色的上下文窗口保留自己多少条发言（角色回合）。
+   *
+   * 窗口取三个上限里最紧的一个：这个数目的自身发言所在回合、同样数目的
+   * 用户回合（不低于 10）、以及 `这个数 × history_records_per_turn` 条消息。
+   * 默认为 20，即 200 条消息的上限。
+   *
+   * 0 是合法值（「不要历史」），后端照办，不是打字错误。
+   */
+  history_window: number;
+  /**
+   * 一个窗口回合最多携带多少条记录 —— 消息上限的倍数。
+   *
+   * 前两个上限数的是「回合」，而回合不是代价单位：同样 20 个用户回合，
+   * 用户与一个角色在场时是 40 条，一轮有 16 条发言时是 320 条。这个数才是
+   * 唯一衡量真实发送量的。
+   *
+   * 0 会被后端拒绝并回落到默认值（它会乘出空窗口）。
+   */
+  history_records_per_turn: number;
   reply_order: string;
   unresolved_name: string;
   world_name: string;
@@ -867,8 +899,8 @@ export async function saveSettings(settings: AppSettingsDto): Promise<void> {
   await invoke<void>("save_settings", { settings });
 }
 
-/** 密钥的四路名字，与后端 `clear_api_key` 的 `role` 一致。 */
-export type ApiKeyRole = "chat" | "write" | "director" | "state";
+/** 密钥的五路名字，与后端 `clear_api_key` 的 `role` 一致。 */
+export type ApiKeyRole = "chat" | "write" | "director" | "state" | "card";
 
 /**
  * 清掉某一路密钥（`keys.toml` 里那一行整个删掉）。

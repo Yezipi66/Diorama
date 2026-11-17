@@ -123,22 +123,30 @@ describe("TitleBar", () => {
     expect(labels).toEqual(["设置", "最小化", "最大化", "关闭"]);
   });
 
-  /** 设置页还没做 —— 按它必须**说出来**，不能什么都不发生。 */
-  it("设置页还没做时，点设置会说明它还没做", () => {
+  /**
+   * 没接上动作时按钮是**禁用**的，不是「点了弹一句说明」。
+   *
+   * 原来这里挂的是一句「设置页还没做（切片 2 第三批）」。设置页落地之后那句话
+   * 就变成假话 —— 而它恰恰只在「有人忘了接动作」时才会显示，也就是最需要说
+   * 真话的时候。禁用的按钮不解释、也不撒谎。
+   */
+  it("没人接上动作时，设置按钮是禁用的，且不解释理由", () => {
     render(<TitleBar worldName="世界1" />);
-    fireEvent.click(screen.getByLabelText("设置"));
-    expect(screen.getByText(/设置页还没做/)).toBeTruthy();
+    const button = screen.getByLabelText("设置") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.queryByText(/还没做/)).toBeNull();
   });
 
-  /** 有人接上动作时，就走那条路，不显示「还没做」。 */
-  it("给了 onSettingsClick 时，点设置调它，而不是显示「还没做」", () => {
+  /** 有人接上动作时，就走那条路。 */
+  it("给了 onSettingsClick 时，点设置调它一次", () => {
     const onSettingsClick = vi.fn();
     render(<TitleBar worldName="世界1" onSettingsClick={onSettingsClick} />);
 
-    fireEvent.click(screen.getByLabelText("设置"));
+    const button = screen.getByLabelText("设置") as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
 
     expect(onSettingsClick).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/设置页还没做/)).toBeNull();
   });
 
   describe("Win11 贴靠布局（悬停最大化按钮）", () => {

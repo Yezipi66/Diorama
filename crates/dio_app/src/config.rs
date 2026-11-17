@@ -141,6 +141,35 @@ pub const ENV_ROLE_ANCHOR_UNLOCK_TURN: &str = "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN";
 /// early is one it then defends for the rest of the session.
 pub const DEFAULT_ROLE_ANCHOR_UNLOCK_TURN: u32 = 50;
 
+/// Environment variable overriding [`Settings::history_window`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the window a
+/// user types in the app is the window the next `diorama chat` process reads.
+/// `--window` still wins on the command line: an override for one process is
+/// what a flag is for, and a stored value that silently beat it would make the
+/// flag a lie.
+pub const ENV_HISTORY_WINDOW: &str = "DIORAMA_HISTORY_WINDOW";
+
+/// Environment variable overriding [`Settings::history_records_per_turn`].
+///
+/// The multiplier behind the message ceiling — `history_window × this` records.
+/// Separate from the window because the two answer different questions (how many
+/// of my own lines do I remember, versus how much text am I willing to pay for)
+/// and a single value cannot hold both once the cast changes size.
+pub const ENV_HISTORY_RECORDS_PER_TURN: &str = "DIORAMA_HISTORY_RECORDS_PER_TURN";
+
+/// The shipped default for [`Settings::history_window`].
+///
+/// Twenty of the character's own utterances, capped at twenty user rounds and
+/// two hundred records. See [`dio_core::window`] for why all three exist.
+pub const DEFAULT_HISTORY_WINDOW: usize = 20;
+
+/// The shipped default for [`Settings::history_records_per_turn`].
+///
+/// Ten records per window turn, so the shipped window of twenty is a message
+/// ceiling of two hundred — owner's number (2026-11-17).
+pub const DEFAULT_HISTORY_RECORDS_PER_TURN: usize = 10;
+
 /// Environment variable overriding [`Settings::director_endpoint`].
 ///
 /// The name the Tauri settings page writes into `env.conf`, so the gateway a
@@ -533,6 +562,32 @@ pub struct Settings {
     ///
     /// Defaults to [`DEFAULT_ROLE_ANCHOR_UNLOCK_TURN`].
     pub role_anchor_unlock_turn: u32,
+    /// How many of a character's own utterances its context window keeps.
+    ///
+    /// The window is the **tightest** of three boundaries — this many of the
+    /// character's own lines, the same number of user rounds, and a ceiling in
+    /// records derived from [`Self::history_records_per_turn`] — and this is the
+    /// number the other two are derived from.
+    ///
+    /// Zero is legal and means "no history at all": it is the control arm for
+    /// measuring what the history actually buys, which is why it is not filtered
+    /// out the way a zero threshold is.
+    ///
+    /// Defaults to [`DEFAULT_HISTORY_WINDOW`].
+    pub history_window: usize,
+    /// How many records one window turn may carry — the message ceiling, as a
+    /// multiplier.
+    ///
+    /// The first two boundaries count rounds, and a round is not a unit of cost:
+    /// twenty rounds is forty records in a solo scene and three hundred and
+    /// twenty with fifteen characters on stage. Both of those windows are
+    /// "twenty rounds" and one of them is four times the prompt. This is the only
+    /// one of the three that measures what is actually sent, which is why it is
+    /// a separate number rather than a constant folded into the window.
+    ///
+    /// Defaults to [`DEFAULT_HISTORY_RECORDS_PER_TURN`] — ten, so the shipped
+    /// window of twenty is a ceiling of two hundred records.
+    pub history_records_per_turn: usize,
     /// How many consecutive character responses the director may allow before
     /// it *must* hand the conversation back to the user.
     ///
@@ -629,6 +684,8 @@ impl Default for Settings {
             portrait_workflow: None,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
+            history_window: DEFAULT_HISTORY_WINDOW,
+            history_records_per_turn: DEFAULT_HISTORY_RECORDS_PER_TURN,
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
             hard_cap: crate::multi_char::DEFAULT_HARD_CAP,
             decay_factor: crate::multi_char::DEFAULT_DECAY_FACTOR,
@@ -773,6 +830,23 @@ impl Settings {
             role_anchor_unlock_turn: var(ENV_ROLE_ANCHOR_UNLOCK_TURN)
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(d.role_anchor_unlock_turn),
+            // Zero is honoured, for the reason the field doc gives: a window of
+            // zero is the control arm, not a broken session. A zero here is also
+            // the only way to ask "what would it look like with no history",
+            // which is a question worth being able to ask.
+            history_window: var(ENV_HISTORY_WINDOW)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(d.history_window),
+            // Zero falls back rather than being honoured. `records_per_turn: 0`
+            // multiplies the window to nothing, so every prompt would arrive with
+            // no history at all while the setting page still showed a window of
+            // twenty — a mistyped box, not a request. `ConversationWindow` clamps
+            // to one as well; the two guards are in different crates and neither
+            // can see the other's caller.
+            history_records_per_turn: var(ENV_HISTORY_RECORDS_PER_TURN)
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(d.history_records_per_turn),
             // Zero falls back rather than being honoured: `hard_cap: 0` is "no
             // character may ever speak", which is what a mistyped box produces
             // and not what anyone means when they type it. The policy is the
@@ -1172,6 +1246,55 @@ mod tests {
         assert_eq!(s.divergence_config().threshold(), s.divergence_threshold);
     }
 
+    /// The window and its multiplier ship as the two numbers the window module
+    /// documents: twenty turns, ten records per turn — two hundred records.
+    ///
+    /// Pinned against `dio_core` rather than against a literal, because the
+    /// constant that says "ten" is the one the window's own tests are written
+    /// against. A default restated in two crates is a default that disagrees in
+    /// one of them the day somebody tunes the other.
+    #[test]
+    fn the_window_defaults_to_twenty_turns_and_two_hundred_records() {
+        let s = Settings::default();
+        assert_eq!(s.history_window, DEFAULT_HISTORY_WINDOW);
+        assert_eq!(s.history_window, 20);
+        assert_eq!(
+            s.history_records_per_turn,
+            dio_core::window::RECORDS_PER_WINDOW_TURN
+        );
+        assert_eq!(
+            s.history_window * s.history_records_per_turn,
+            200,
+            "the shipped pair is owner's two hundred messages"
+        );
+    }
+
+    /// A multiplier of zero falls back instead of blanking every prompt.
+    ///
+    /// Unlike the window itself — where zero is a real choice — zero here
+    /// multiplies the window to nothing while the settings page still shows a
+    /// window of twenty. That is a mistyped box, so it reads as the default.
+    #[test]
+    fn a_zero_multiplier_is_a_typo_rather_than_a_demand_for_no_history() {
+        let s = Settings::from_lookup(&|name| match name {
+            ENV_HISTORY_RECORDS_PER_TURN => Some("0".to_owned()),
+            _ => None,
+        });
+        assert_eq!(
+            s.history_records_per_turn, DEFAULT_HISTORY_RECORDS_PER_TURN,
+            "zero is the one value this knob cannot mean what it says"
+        );
+
+        let zero_window = Settings::from_lookup(&|name| match name {
+            ENV_HISTORY_WINDOW => Some("0".to_owned()),
+            _ => None,
+        });
+        assert_eq!(
+            zero_window.history_window, 0,
+            "but a zero window is the control arm and is honoured"
+        );
+    }
+
     /// M2: the shipped default is the named constant, for the same reason
     /// the divergence default above is — a literal restated in two places is a
     /// number that changes in one of them.
@@ -1462,6 +1585,11 @@ mod tests {
             (ENV_DIVERGENCE_THRESHOLD, "DIORAMA_DIVERGENCE_THRESHOLD"),
             (ENV_SELF_WRITE_ROUNDS, "DIORAMA_SELF_WRITE_ROUNDS"),
             (ENV_ROLE_ANCHOR_UNLOCK_TURN, "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN"),
+            (ENV_HISTORY_WINDOW, "DIORAMA_HISTORY_WINDOW"),
+            (
+                ENV_HISTORY_RECORDS_PER_TURN,
+                "DIORAMA_HISTORY_RECORDS_PER_TURN",
+            ),
             (ENV_HARD_CAP, "DIORAMA_HARD_CAP"),
             (ENV_DECAY_FACTOR, "DIORAMA_DECAY_FACTOR"),
             (ENV_REPLY_STRATEGY, "DIORAMA_REPLY_STRATEGY"),
@@ -1692,6 +1820,8 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
             ENV_DIVERGENCE_THRESHOLD,
             ENV_SELF_WRITE_ROUNDS,
             ENV_ROLE_ANCHOR_UNLOCK_TURN,
+            ENV_HISTORY_WINDOW,
+            ENV_HISTORY_RECORDS_PER_TURN,
             ENV_HARD_CAP,
             ENV_DECAY_FACTOR,
             ENV_DIRECTOR_ENDPOINT,
