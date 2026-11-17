@@ -313,6 +313,12 @@ impl TurnRecord {
     /// documentation refuses those on purpose, so carrying them across would
     /// create the "second, competing history" it warns about.
     ///
+    /// `scene_id` is carried across, and it is the one exception worth stating:
+    /// it is not a second history, it is the place the line was said, and the
+    /// prompt needs it to tell "I said that in the alley" from "I said that
+    /// here". Dropping it was the reason a character could not explain why it
+    /// had missed something said in another room.
+    ///
     /// The speaker collapses from a namespaced [`CharacterId`] to the two-armed
     /// [`TurnSpeaker`] because a prompt only needs to know which side spoke;
     /// the namespace is exactly the information that decides the arm, so no
@@ -330,6 +336,7 @@ impl TurnRecord {
                 }
             },
             text: self.body.clone(),
+            scene: self.scene_id.clone(),
         }
     }
 }
@@ -456,6 +463,7 @@ mod tests {
             ConversationTurn {
                 speaker: TurnSpeaker::User { id: user() },
                 text: "你好".into(),
+                scene: String::new(),
             }
         );
     }
@@ -467,6 +475,7 @@ mod tests {
             ConversationTurn {
                 speaker: TurnSpeaker::Character { id: character() },
                 text: "我在".into(),
+                scene: String::new(),
             }
         );
     }

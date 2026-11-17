@@ -99,6 +99,17 @@ fn turn(speaker: TurnSpeaker, text: &str) -> ConversationTurn {
     ConversationTurn {
         speaker,
         text: text.to_owned(),
+        scene: String::new(),
+    }
+}
+
+/// A line with a recorded place — for the tests about telling "I said that in
+/// the alley" from "I said that here".
+fn turn_at(speaker: TurnSpeaker, text: &str, scene: &str) -> ConversationTurn {
+    ConversationTurn {
+        speaker,
+        text: text.to_owned(),
+        scene: scene.to_owned(),
     }
 }
 
@@ -361,5 +372,148 @@ fn without_an_observer_the_window_stays_one_flat_list() {
     assert!(
         !labels.iter().any(|l| l.contains("own_turns")),
         "and it is not split: {labels:?}"
+    );
+}
+
+// ─── where a line was said ──────────────────────────────────────────────────
+//
+// 自己的话按「说话人就是观察者」整条放行，与它当时站在哪无关，所以这一块里
+// 可能混着几个地点的句子。段头只在换地方时插一次；`Position:` 行说的是「现在
+// 在哪」，回答不了「这句是刚才在这里说的，还是上个月在别处说的」。
+
+#[test]
+fn a_line_from_another_room_is_stamped_with_that_room() {
+    let r = render_for_ghost(
+        vec![
+            turn_at(TurnSpeaker::Character { id: ghost() }, "我在岸边说的。", "冥界/渡口/岸边"),
+            turn_at(TurnSpeaker::Character { id: ghost() }, "我在石阶说的。", "冥界/渡口/石阶"),
+        ],
+        positions(),
+    );
+
+    let labels = labels(&r);
+    assert!(
+        labels.iter().any(|l| l == "conversation.own_turns.scene[0]"),
+        "the first line was said elsewhere, so it carries a stamp: {labels:?}"
+    );
+    let stamp = texts(&r)
+        .into_iter()
+        .find(|t| t.contains("冥界/渡口/岸边"))
+        .expect("the stamp names the room the line was said in");
+    assert_eq!(stamp, "（以下是在 冥界/渡口/岸边 说的）");
+}
+
+#[test]
+fn a_line_said_here_carries_no_stamp() {
+    let r = render_for_ghost(
+        vec![
+            turn_at(TurnSpeaker::Character { id: ghost() }, "我在石阶说的。", "冥界/渡口/石阶"),
+            turn_at(TurnSpeaker::Character { id: ghost() }, "还是石阶。", "冥界/渡口/石阶"),
+        ],
+        positions(),
+    );
+
+    let labels = labels(&r);
+    assert!(
+        !labels.iter().any(|l| l.contains("own_turns.scene[")),
+        "the observer is standing here, so nothing needs saying: {labels:?}"
+    );
+}
+
+/// 「别人说的话」那一块的地名。
+///
+/// 观察者站在石阶，琴师**现在**也站在石阶 —— `is_audible` 只问现在，所以
+/// 两句都会进 `other_turns`。但两句话是在两个地方说过的，两处都要标：不标
+/// 第一处，模型读到的是「他刚才在这儿说的」；不标第二处，第二句会被读成还在
+/// 桥头。
+#[test]
+fn another_persons_line_from_a_third_room_is_stamped_too() {
+    let r = render_for_ghost(
+        vec![
+            turn_at(
+                TurnSpeaker::Character { id: minstrel() },
+                "我在桥头说的。",
+                "冥界/忘川/桥头",
+            ),
+            turn_at(
+                TurnSpeaker::Character { id: minstrel() },
+                "我在这儿说的。",
+                "冥界/渡口/石阶",
+            ),
+        ],
+        positions(),
+    );
+
+    let pairs: Vec<(String, String)> = r
+        .segments
+        .iter()
+        .map(|s| (s.label.clone(), s.text.clone()))
+        .collect();
+    let at = |want: &str| {
+        pairs
+            .iter()
+            .position(|(label, _)| label.as_str() == want)
+    };
+
+    let header = at("conversation.other_turns.header").expect("the block has a header");
+    let stamp = at("conversation.other_turns.scene[0]").expect("the far line is stamped");
+    assert!(
+        header < stamp,
+        "the stamp belongs inside the block, below its header: {pairs:?}"
+    );
+    assert_eq!(pairs[stamp].1, "（以下是在 冥界/忘川/桥头 说的）");
+    //  回到观察者所在的这间屋子，照样要标一次。段头不是「这里不是你现在
+    //  站的地方」的通知，是**换场**的分界：上一句刚说了桥头，这一句不标，
+    //  读下去就是「他还在桥头说的」。
+    let back = at("conversation.other_turns.scene[1]")
+        .expect("coming back is a move like any other");
+    assert_eq!(pairs[back].1, "（以下是在 冥界/渡口/石阶 说的）");
+}
+
+#[test]
+fn an_unrecorded_place_is_not_stamped() {
+    // Empty is "nobody recorded a place", not "somewhere else". Writing
+    // 「（以下是在  说的话）」 would be a sentence the model reads as fact.
+    let r = render_for_ghost(
+        vec![turn(TurnSpeaker::Character { id: ghost() }, "我在一个没记下来的地方说的。")],
+        positions(),
+    );
+
+    let labels = labels(&r);
+    assert!(
+        !labels.iter().any(|l| l.contains("own_turns.scene[")),
+        "an unknown place gets no stamp: {labels:?}"
+    );
+    let all = texts(&r).join("\n");
+    assert!(
+        !all.contains("（以下是在"),
+        "no half-built sentence anywhere: {all}"
+    );
+}
+
+#[test]
+fn coming_back_here_after_another_room_is_stamped_again() {
+    // A → B → A is two moves, so two stamps. Stamping only the lines that
+    // differ from "here" would silently claim the third line was said here all
+    // along, and the trajectory would be unrecoverable.
+    let r = render_for_ghost(
+        vec![
+            turn_at(TurnSpeaker::Character { id: ghost() }, "岸边一。", "冥界/渡口/岸边"),
+            turn_at(TurnSpeaker::Character { id: ghost() }, "石阶一。", "冥界/渡口/石阶"),
+        ],
+        positions(),
+    );
+
+    let stamps: Vec<String> = texts(&r)
+        .into_iter()
+        .filter(|t| t.starts_with("（以下是在"))
+        .collect();
+    assert_eq!(
+        stamps,
+        vec![
+            "（以下是在 冥界/渡口/岸边 说的）".to_string(),
+            "（以下是在 冥界/渡口/石阶 说的）".to_string(),
+        ],
+        "one stamp per move, including the way back"
     );
 }

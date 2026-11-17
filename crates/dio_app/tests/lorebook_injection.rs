@@ -31,6 +31,9 @@ fn window_with(n: usize) -> dio_core::window::WindowedHistory {
         .map(|i| dio_core::scope::ConversationTurn {
             speaker: dio_core::scope::TurnSpeaker::Character { id: character() },
             text: format!("第 {} 句", i + 1),
+            //  This file is about which lines the lorebook rides along with;
+            //  nobody is placed, so no line carries a room.
+            scene: String::new(),
         })
         .collect();
     dio_core::window::WindowedHistory {

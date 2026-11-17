@@ -233,6 +233,76 @@ fn push_turn<T>(
     Ok(())
 }
 
+/// Push one block of the conversation window — an optional scene stamp
+/// wherever the line's room differs, then the line itself.
+///
+/// # Why a stamp exists at all
+///
+/// Neither block is guaranteed to hold lines from one room. `own_turns` is
+/// everything the observer said, wherever it stood — the visibility rule lets
+/// its own words through regardless of place. `other_turns` is worse: it is
+/// filtered by `is_audible` against the observer's **current** position, so a
+/// line said three rooms ago by somebody who has since walked back in reads
+/// exactly like a line said here a minute ago. Without a stamp the model takes
+/// 「我在后巷说的那句」 for 「我在这里刚说的」 and continues from it.
+///
+/// # Why once per change, not once per line
+///
+/// * Per line, one place name repeats a dozen times inside a single exchange —
+///   noise that competes with the words themselves.
+/// * Never, the reader cannot rebuild the path: a line in 甲, then one in 乙,
+///   then back to 甲 reads as three consecutive sentences in one room.
+/// * One banner at the top saying 「你现在在 X」 answers a different question. It
+///   cannot say whether *this* line was said here just now or elsewhere last
+///   month, which is the only thing that matters about an old line.
+///
+/// # The seed, and what it does not cover
+///
+/// `here` is the observer's current scene, and it seeds `shown` so the
+/// **opening** run needs no stamp: `Position:` in the character-state block has
+/// already said where the character is. That is the whole reach of the seed.
+/// Every later change of room is stamped, including a change that comes back to
+/// `here` — the stamp marks the boundary between runs, and suppressing the
+/// return would leave the reader in the room the previous run named. A → B → A
+/// is therefore two stamps, not one.
+///
+/// An empty `scene` never stamps. Being unable to name a place is not the same
+/// as being somewhere else, and 「（以下是在 说的）」 is worse than silence.
+fn push_turn_block<T>(
+    nodes: &mut Vec<RenderNode>,
+    slot: u16,
+    path_prefix: &str,
+    turns: &[(usize, ConversationTurn)],
+    here: &str,
+    start: usize,
+    annotated: &Annotated<T>,
+) -> Result<(), ComposeError> {
+    let (priority, compressibility) = static_annotation(slot);
+    let mut cursor = start;
+    let mut shown = here.to_string();
+    for (i, turn) in turns {
+        if !turn.scene.is_empty() && turn.scene != shown {
+            nodes.push(RenderNode {
+                sort_key: SortKey {
+                    slot,
+                    sub_index: cursor,
+                },
+                path: format!("{path_prefix}.scene[{i}]"),
+                text: format!("（以下是在 {} 说的）", turn.scene),
+                priority,
+                compressibility,
+                speaker: None,
+            });
+            cursor += 1;
+            shown = turn.scene.clone();
+        }
+        let path = format!("{path_prefix}[{i}]");
+        push_turn(nodes, slot, cursor, &path, turn, annotated)?;
+        cursor += 1;
+    }
+    Ok(())
+}
+
 /// Lower a cold-start projection's materials into a single rendered text body.
 ///
 /// B4 renders only [`ColdStartMaterial::Text`]. Future/unknown materials fall
@@ -529,6 +599,7 @@ pub fn flatten_with_positions(
                     let filtered = ConversationTurn {
                         speaker: turn.speaker.clone(),
                         text,
+                        scene: turn.scene.clone(),
                     };
                     push_turn(&mut nodes, 110, i, &path, &filtered, rc)?;
                 }
@@ -570,6 +641,7 @@ pub fn flatten_with_positions(
                 let kept = ConversationTurn {
                     speaker: turn.speaker.clone(),
                     text: turn.text.clone(),
+                    scene: turn.scene.clone(),
                 };
                 if own {
                     mine.push((i, kept));
@@ -593,10 +665,10 @@ pub fn flatten_with_positions(
                     compressibility: Compressibility::Compressible,
                     speaker: None,
                 });
-                for (n, (i, turn)) in mine.iter().enumerate() {
-                    let path = format!("conversation.own_turns[{i}]");
-                    push_turn(&mut nodes, 109, n, &path, turn, rc)?;
-                }
+                //  自己的话可能是在别处说的 —— 可见性判定把「自己说的」整条
+                //  放行，与它当时站在哪无关。段头的规则见 `push_turn_block`。
+                let here = eye_position.map(|p| p.scene_path()).unwrap_or_default();
+                push_turn_block(&mut nodes, 109, "conversation.own_turns", &mine, &here, 0, rc)?;
             }
 
             // 块二：在场的其他人说过的。
@@ -615,12 +687,23 @@ pub fn flatten_with_positions(
                     compressibility: Compressibility::Compressible,
                     speaker: None,
                 });
-                for (n, (i, turn)) in others.iter().enumerate() {
-                    let path = format!("conversation.other_turns[{i}]");
-                    //  110 与 header 同一个 slot，sub_index 从 1 起，让 header
-                    //  排在自己的行前面。
-                    push_turn(&mut nodes, 110, n + 1, &path, turn, rc)?;
-                }
+                //  这一块同样会在几个地点之间跳。`is_audible` 判的是说话人
+                //  **现在**站在哪，不是这句话当时说在哪 —— 三句之前离开了这间
+                //  屋子、后来又走回来的人，它早先那些话照样在这里，不标地点就
+                //  读成「刚才在这儿说的」。规则与 `own_turns` 同一份，见
+                //  `push_turn_block`。
+                //  110 与 header 同一个 slot，sub_index 从 1 起，让 header
+                //  排在自己的行前面。
+                let here = eye_position.map(|p| p.scene_path()).unwrap_or_default();
+                push_turn_block(
+                    &mut nodes,
+                    110,
+                    "conversation.other_turns",
+                    &others,
+                    &here,
+                    1,
+                    rc,
+                )?;
             }
             }
         }

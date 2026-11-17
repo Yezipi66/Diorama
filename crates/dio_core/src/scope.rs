@@ -857,6 +857,25 @@ pub struct ConversationTurn {
     pub speaker: TurnSpeaker,
     /// What they said, verbatim.
     pub text: String,
+    /// Where it was said, `realm/zone/scene` — empty when nobody recorded a
+    /// place for the speaker at that moment.
+    ///
+    /// It rides beside `text` rather than inside it because `text` is verbatim:
+    /// prefixing a place onto what somebody said would make the transcript a
+    /// paraphrase, and every later reader (the model included) would treat the
+    /// prefix as part of the line.
+    ///
+    /// Empty is not "here": the same convention as `turns.scene_id`, where an
+    /// unplaced speaker gets no place at all. A reader must not fill the gap
+    /// with the current scene — that is exactly the substitution this field
+    /// exists to stop.
+    ///
+    /// It does **not** decide visibility. That judgement runs before a turn
+    /// reaches this struct, against the scene stored on the record; by the time
+    /// a turn is here it has already been decided. This is the evidence shown to
+    /// the model, not the test applied to it.
+    #[serde(default)]
+    pub scene: String,
 }
 
 /// Conversation Scope — MVP minimal.
