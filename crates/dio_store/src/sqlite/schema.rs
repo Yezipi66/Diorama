@@ -41,6 +41,11 @@ use super::StoreError;
 /// snapshot, decoupled from the global revision chain.
 /// `31` = the lorebook becomes chapters and entries; `enabled` moves to the
 /// runtime `lore_entry_enabled` table and out of the version chain.
+/// `32` = additive `turns.scene_id` (the speaker's own position, rendered
+/// `realm/zone/scene`) plus `turns.user_round` and `turns.actor_round` — the
+/// three frozen coordinates that turn perspective filtering into a predicate.
+/// Written once at append time; see [`apply_v32`] for why they are frozen and
+/// why the scene is a name path rather than a map node id.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -59,7 +64,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1166,6 +1171,116 @@ fn v31_objects_present(conn: &Connection) -> Result<bool, StoreError> {
 
 
 
+/// v32 — every turn records the scene it was said in, and its round numbers.
+///
+/// Three columns, all written **once, at append time**, and never recomputed:
+///
+/// * `scene_id` — the speaker's own position at that moment, rendered
+///   `realm/zone/scene`, the same string [`CharacterPosition`]'s `Display`
+///   produces and the same three tiers `character_states` holds in three
+///   columns. A node id (`map_s1`) was the alternative; it was declined because
+///   nothing in this store has ever persisted one, `map_path::ensure_named_path`
+///   is find-or-create so a name path is already stable within a session, and a
+///   name path needs no join to be read by a human in a `sqlite3` shell. If a
+///   rename ever lands, adding a node-id column is *adding* a column, not
+///   changing this one.
+/// * `user_round` / `actor_round` — the count of user turns in the session, and
+///   of this speaker's own turns, **including this one, at the moment it was
+///   written**.
+///
+/// # Why the round numbers are frozen rather than counted on read
+///
+/// Counting on read answers a different question than the one being asked.
+/// `/retry` and `/edit` mark the old row `superseded_by` and append a new one;
+/// a count taken today therefore shifts every later round down by one, so the
+/// same line reports "round 7" before an edit and "round 6" after it. Interface
+/// wants the current view; a record of what was said needs the number it had
+/// when it was said. Two questions, two numbers — `turn_groups.round_index`
+/// stays the current view, these columns are the frozen coordinate.
+///
+/// # What the columns are for
+///
+/// `scene_id` is what makes perspective filtering a predicate instead of a
+/// table: a character sees a line when the line's scene equals the character's
+/// own scene at that seq (or when the character said it). Without it, the only
+/// available filter is "compare every line against where the speaker stands
+/// *now*", which re-judges the past by the present — a character who moves has
+/// its older lines re-read as if it had always been in the new room.
+///
+/// `user_round` is the axis the two readers meet on: the window counts user
+/// rounds, and a scene question is asked "where was X at round r". `actor_round`
+/// is the per-character ordinal, so a model can be told "this is your third
+/// line" without the reader counting the whole transcript.
+///
+/// An empty `scene_id` means **recorded before this column existed**, not "no
+/// scene". Nothing reads that as agreement: absence is not presence anywhere
+/// else in this store, and it is not here either.
+fn apply_v32(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    // A database that has not got `turns` yet has nothing to widen, and
+    // `ALTER TABLE` on it would be the error rather than the migration. Same
+    // guard as v29's, for the same reason.
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    // Guarded per column rather than per version, the same way v18/v19/v32's
+    // neighbours are: an export restored at the current stamp can be missing
+    // one of the three, and a whole-stage guard would then skip all three.
+    for (name, decl) in [
+        ("scene_id", "TEXT NOT NULL DEFAULT ''"),
+        ("user_round", "INTEGER NOT NULL DEFAULT 0"),
+        ("actor_round", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !column_exists(tx, "turns", name)? {
+            tx.execute_batch(&format!("ALTER TABLE turns ADD COLUMN {name} {decl}"))
+                .map_err(|e| StoreError::Migration(e.to_string()))?;
+        }
+    }
+    // The predicate's own index: "this session's lines in this scene, in order".
+    // Declared with `IF NOT EXISTS` because the stage is re-run on databases
+    // that already have the columns.
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_turns_scene ON turns(session, scene_id, seq);",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// The objects v32 promises, checked by the fast path.
+fn v32_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    // No `turns` table, nothing promised — the same convention the caller
+    // already uses for that table (`has_turns == 0 -> up to date`).
+    let has_turns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_turns == 0 {
+        return Ok(true);
+    }
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') \
+             WHERE name IN ('scene_id', 'user_round', 'actor_round')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if cols != 3 {
+        return Ok(false);
+    }
+    let idx: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'index' AND name = 'idx_turns_scene'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(idx > 0)
+}
+
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
     version     INTEGER PRIMARY KEY,
@@ -1691,6 +1806,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     if !v31_objects_present(conn)? {
         return Ok(false);
     }
+    if !v32_objects_present(conn)? {
+        return Ok(false);
+    }
 
     let n: i64 = conn
         .query_row(
@@ -1917,6 +2035,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v29(&tx)?;
                     apply_v30(&tx)?;
                     apply_v31(&tx)?;
+                    apply_v32(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

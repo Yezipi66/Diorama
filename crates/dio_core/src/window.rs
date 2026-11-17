@@ -692,6 +692,13 @@ mod tests {
             created_at: None,
             superseded_by: String::new(),
             tool_calls: vec![],
+            // The window never reads the three frozen coordinates: perspective
+            // filtering runs before `apply_for_observer`, and the store is the
+            // only thing that can write them. Zero here is "not a record the
+            // store made", which is what these fixtures are.
+            scene_id: String::new(),
+            user_round: 0,
+            actor_round: 0,
         }
     }
 
@@ -736,6 +743,9 @@ mod tests {
                     created_at: None,
                     superseded_by: String::new(),
                     tool_calls: vec![],
+                    scene_id: String::new(),
+                    user_round: 0,
+                    actor_round: 0,
                 }
             })
             .collect()

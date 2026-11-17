@@ -326,7 +326,13 @@ pub fn apply_own_health_change(
         eprintln!("⚠ failed to persist health state: {e}");
     }
     if let Ok(pos) = kernel.position(character) {
-        if let Err(e) = repo.append_state_history(session, character, health, &pos, reason) {
+        //  Stamped with the transcript's "now", like every other state row.
+        //  `0` is reserved for "this change happened before the first line" —
+        //  which is only ever true of a character placed at session start.
+        let at_seq = repo.latest_turn_seq(session).unwrap_or(0);
+        if let Err(e) =
+            repo.append_state_history_at(session, character, health, &pos, reason, at_seq)
+        {
             eprintln!("⚠ failed to append state history: {e}");
         }
     }
@@ -431,12 +437,19 @@ pub fn apply_state_changes(
                             eprintln!("⚠ failed to persist position state: {e}");
                         }
                         if let Ok(health) = kernel.health(&character) {
-                            if let Err(e) = repo.append_state_history(
+                            //  The one that matters most: the state model
+                            //  moving somebody mid-story is exactly the case
+                            //  `at_seq = 0` used to disguise as "was always
+                            //  there", letting it inherit everything said in
+                            //  the room before it walked in.
+                            let at_seq = repo.latest_turn_seq(session).unwrap_or(0);
+                            if let Err(e) = repo.append_state_history_at(
                                 session,
                                 &character,
                                 health,
                                 &pos,
                                 "state_llm 判定（位置）",
+                                at_seq,
                             ) {
                                 eprintln!("⚠ failed to append state history: {e}");
                             }

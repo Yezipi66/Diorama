@@ -157,6 +157,21 @@ impl CharacterPosition {
             && !self.scene.as_str().is_empty()
     }
 
+    /// The place as `realm/zone/scene`, or `""` when this is not a place.
+    ///
+    /// The same string `turns.scene_id` freezes and the same one
+    /// `character_states`' three columns render to, so a comparison between
+    /// them is one string equality rather than three. `Display` is not reused
+    /// because it prints the tiers even when they are empty (`//`), and a place
+    /// made of nothing must not read as agreement — see [`Self::shares_scene`].
+    #[must_use]
+    pub fn scene_path(&self) -> String {
+        if !self.is_placed() {
+            return String::new();
+        }
+        format!("{}/{}/{}", self.realm, self.zone, self.scene)
+    }
+
     /// Whether two positions name the same scene.
     ///
     /// Two characters nobody can place do **not** share a scene: `""` equals

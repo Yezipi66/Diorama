@@ -1253,6 +1253,27 @@ pub(crate) fn handle_write<X: WriteModel>(
         }
     }
 
+    // Where this character stood over time, for the perspective filter.
+    //
+    // The filter used to compare every line against where its *speaker* stands
+    // now, which re-judged the past by the present. It now asks "was this
+    // listener in that room, at that seq" — a question `state_history.at_seq`
+    // can answer and `turns.scene_id` can be compared against. Only the
+    // observer's trail is needed: the speaker's scene is frozen on the row.
+    //
+    // A failed read is an empty trail, which reads as "never placed" and hides
+    // everyone else's lines rather than showing them. That is the same
+    // direction [`dio_core::session::position::is_audible`] takes, and it is the
+    // recoverable one: nothing was written, so the next pass can still be right.
+    let trail = {
+        let stops = repo.scene_trail(&session, &character).unwrap_or_default();
+        let present = positions
+            .get(&character)
+            .map(|pos| pos.scene_path())
+            .unwrap_or_default();
+        dio_core::memory::SceneTrail::new(stops, present)
+    };
+
     // The cast this job may name, on the two lanes: this world's roster and
     // the player. The card the job carries is the fresher truth about the
     // character it writes for, so it wins over the card on disk.
@@ -1304,7 +1325,7 @@ pub(crate) fn handle_write<X: WriteModel>(
             obs,
             card.as_ref(),
             &names,
-            &positions,
+            &trail,
             &marks,
             dump_chat_path.as_deref(),
         );
@@ -1337,7 +1358,7 @@ pub(crate) fn handle_write<X: WriteModel>(
             &mut (),
             card.as_ref(),
             &names,
-            &positions,
+            &trail,
             &marks,
             None,
         );

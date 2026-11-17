@@ -269,6 +269,32 @@ pub struct TurnRecord {
     /// Empty for user turns and turns with no tool use. Serialized as JSON
     /// in the SQLite store.
     pub tool_calls: Vec<ToolCallMeta>,
+    /// Where the **speaker** stood when it said this, as `realm/zone/scene`.
+    ///
+    /// The speaker's own scene, not the player's: a line belongs to whoever
+    /// said it, and in a scene where nobody can hear the player the player is
+    /// not speaking to anybody. Empty when the speaker had no position on
+    /// record — a character that was never bound to the session, or a row
+    /// written before v32 existed. **Empty is not "everywhere"**: absence is
+    /// not presence, and no reader may treat it as agreement.
+    ///
+    /// Frozen at append time. A character that moves does not move its past.
+    #[serde(default)]
+    pub scene_id: String,
+    /// How many user turns the session had, **including this one if it is a
+    /// user turn**, at the moment this was written.
+    ///
+    /// The window's own unit, and the axis a scene question is asked on. Frozen
+    /// for the same reason `superseded_by` marks rather than deletes: a
+    /// transcript records what happened, so `/retry` must not renumber the
+    /// rounds that already happened. The *current* round is a different number,
+    /// counted on read (`turn_groups.round_index`).
+    #[serde(default)]
+    pub user_round: u64,
+    /// How many turns this speaker had, including this one, when it was
+    /// written. `1` is the speaker's first line in the session.
+    #[serde(default)]
+    pub actor_round: u64,
 }
 
 impl TurnRecord {
@@ -398,6 +424,9 @@ mod tests {
             created_at: None,
             superseded_by: String::new(),
             tool_calls: vec![],
+            scene_id: String::new(),
+            user_round: 1,
+            actor_round: 1,
         };
         assert!(rec.is_from_user());
     }
@@ -414,6 +443,9 @@ mod tests {
             created_at: None,
             superseded_by: String::new(),
             tool_calls: vec![],
+            scene_id: String::new(),
+            user_round: 1,
+            actor_round: 1,
         }
     }
 

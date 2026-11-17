@@ -1840,42 +1840,84 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
-    /// The seq at which a character last arrived where it is now standing.
+    /// The transcript's own "now" for `session`: the `seq` of the newest turn
+    /// still in the current version of the conversation, or `0` when nothing
+    /// has been said yet.
     ///
-    /// `None` when the character has never moved in this session — which is
-    /// not the same as "arrived at seq 0": a character that has not moved was
-    /// there from the beginning, so a caller that gets `None` should treat the
-    /// whole window as visible rather than nothing.
+    /// This is the anchor every state change is stamped with. A wall-clock
+    /// timestamp cannot serve: `turns.created_at` is in-world time and is
+    /// usually absent by design, while `state_history.changed_at` is
+    /// milliseconds — two coordinate systems, no shared axis. `seq` is the one
+    /// ordering both tables can agree on.
     ///
-    /// The answer is the `at_seq` of the newest history row whose position is
-    /// the one the character is standing in, and `0` for a row written before
-    /// v29 recorded the seq — the threshold then degrades to "the beginning of
-    /// the transcript", which shows more than it should rather than less.
-    pub fn arrived_at_seq(
+    /// `superseded_by = ''` for the same reason [`Self::recent_turns`] uses it:
+    /// a withdrawn line is not part of what the conversation *is*, so it cannot
+    /// be the moment a move happened in.
+    pub fn latest_turn_seq(
         &self,
         session: &dio_core::session::SessionId,
-        character: &dio_core::session::CharacterId,
-        position: &dio_core::session::position::CharacterPosition,
-    ) -> Result<Option<u64>, StoreError> {
+    ) -> Result<u64, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let row: Option<i64> = conn
+        let seq: Option<i64> = conn
             .query_row(
-                "SELECT at_seq FROM state_history \
-                 WHERE session = ?1 AND character = ?2 \
-                   AND realm = ?3 AND zone = ?4 AND scene = ?5 \
-                 ORDER BY id DESC LIMIT 1",
-                params![
-                    session.as_str(),
-                    character.as_str(),
-                    position.realm.as_str(),
-                    position.zone.as_str(),
-                    position.scene.as_str()
-                ],
+                "SELECT MAX(seq) FROM turns WHERE session = ?1 AND superseded_by = ''",
+                params![session.as_str()],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(row.map(|v| v.max(0) as u64))
+        Ok(seq.map(|v| v.max(0) as u64).unwrap_or(0))
+    }
+
+    /// Every recorded stop on `character`'s trail through `session`, oldest
+    /// first, as `(at_seq, scene)` where `scene` is `realm/zone/scene`.
+    ///
+    /// The reader half of [`Self::append_state_history_at`], and what
+    /// [`dio_core::memory::SceneTrail`] is built from. A move wrote the seq of
+    /// the newest turn at the time, so a stop is directly comparable with
+    /// `TurnRecord::seq` — which is the whole reason `at_seq` exists.
+    ///
+    /// Ordered by `id` rather than by `at_seq`: two changes can share a seq (a
+    /// rough on the same turn), and the row written later must win. `id` is the
+    /// insertion order, `at_seq` is not.
+    ///
+    /// A row whose position has an empty tier renders as `""` — "not placed",
+    /// the same value a turn's `scene_id` carries when its speaker had no
+    /// position. Empty is absence, not agreement.
+    ///
+    /// No limit. A session's moves are counted in moves, not in turns, and a
+    /// cap would silently misreport every seq older than the oldest stop kept.
+    pub fn scene_trail(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<Vec<(u64, String)>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT at_seq, realm, zone, scene FROM state_history \
+                 WHERE session = ?1 AND character = ?2 ORDER BY id ASC",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str(), character.as_str()], |r| {
+                let at_seq: i64 = r.get(0)?;
+                let realm: String = r.get(1)?;
+                let zone: String = r.get(2)?;
+                let scene: String = r.get(3)?;
+                let placed = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
+                    String::new()
+                } else {
+                    format!("{realm}/{zone}/{scene}")
+                };
+                Ok((at_seq.max(0) as u64, placed))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
     }
 
     /// Record what one character could see of one turn when it was rendered.

@@ -154,7 +154,7 @@ use crate::extract::Extracted;
 use crate::multi_char::MultiCharDirector;
 use crate::{cards, memory, store, AppError, Settings};
 use crate::slash::{self, CmdError};
-use dio_core::session::position::{is_audible, CharacterPosition, HealthStatus};
+use dio_core::session::position::{CharacterPosition, HealthStatus};
 
 /// How many past turns reach the prompt when neither `--window` nor
 /// [`crate::Settings::history_window`] says otherwise.
@@ -2094,6 +2094,34 @@ where
         ) {
             eprintln!("⚠ 无法持久化角色状态到数据库: {e}");
         }
+        //  v32：把「开场时它在这里」也记进历史。
+        //
+        //  `character_states` 只有**现在**。没有这一行，一个角色的路线里第一
+        //  站就是它第一次移动 —— 而站在那之前的位置谁都没记过，于是可见性
+        //  判定只能把它当成「一开始就在新地方」，让它继承走进这间屋子之前
+        //  的所有对话。
+        //
+        //  只在一条历史都没有时写。重复进同一个会话不该每次都追加一行；
+        //  开场时 `latest_turn_seq` 是 0，这一行因此读作「从第一句起就在」，
+        //  正是它对的意思。中途被拉进会话的角色拿到的是当时的 seq，也对。
+        if repo
+            .state_history_for(&resolved.session, id, 1)
+            .is_ok_and(|rows| rows.is_empty())
+        {
+            if let Ok(position) = kernel.position(id) {
+                let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+                if let Err(e) = repo.append_state_history_at(
+                    &resolved.session,
+                    id,
+                    health,
+                    &position,
+                    "开场位置",
+                    at_seq,
+                ) {
+                    eprintln!("⚠ 无法记录开场位置: {e}");
+                }
+            }
+        }
     }
 
     //  Converge the roster on the instances just bound. Every reader downstream
@@ -2130,6 +2158,19 @@ where
             Some(dio_core::session::position::HealthStatus::Normal),
         ) {
             eprintln!("⚠ 无法为用户写入位置行: {e}");
+        }
+        //  v32：同一条种子行进历史。用户也是说话人，它说的话按它所在的场景
+        //  判断 —— 没有这一行，用户的路线是空的，可见性判定只能一律当它
+        //  「不在任何地方」。
+        if let Err(e) = repo.append_state_history_at(
+            &resolved.session,
+            &args.user,
+            dio_core::session::position::HealthStatus::Normal,
+            &seed,
+            "开场位置",
+            repo.latest_turn_seq(&resolved.session).unwrap_or(0),
+        ) {
+            eprintln!("⚠ 无法记录用户的出场位置: {e}");
         }
     }
 
@@ -2568,12 +2609,18 @@ where
             } else {
                 HealthStatus::Normal
             };
-            repo.append_state_history(
+            //  Stamp the move with the transcript's own "now". Without it the
+            //  row says `at_seq = 0`, which is the value a character that was
+            //  here since the first line also has — and the perspective filter
+            //  cannot tell "walked in at round 12" from "was always here".
+            let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+            repo.append_state_history_at(
                 &resolved.session,
                 target,
                 health,
                 &pos,
                 "手动 /move",
+                at_seq,
             )
             .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
             writeln!(out, "→ {target} 移动成功").map_err(io_failed)?;
@@ -2601,12 +2648,18 @@ where
             repo.save_character_state(&resolved.session, target, None, Some(health))
                 .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
             if let Ok(pos) = kernel.position(target) {
-                repo.append_state_history(
+                //  A heal does not move anybody, but the row it writes is the
+                //  one a later reader will read the position from — so it
+                //  carries the seq like any other. `0` here would claim the
+                //  change happened before the story started.
+                let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+                repo.append_state_history_at(
                     &resolved.session,
                     target,
                     health,
                     &pos,
                     "手动 /heal",
+                    at_seq,
                 )
                 .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
             }
@@ -2659,12 +2712,14 @@ where
                         eprintln!("⚠ 无法持久化状态到数据库: {e}");
                     }
                     if let Ok(pos) = kernel.position(&target) {
-                        if let Err(e) = repo.append_state_history(
+                        let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+                        if let Err(e) = repo.append_state_history_at(
                             &resolved.session,
                             &target,
                             health,
                             &pos,
                             "手动 /set",
+                            at_seq,
                         ) {
                             eprintln!("⚠ 无法记录状态历史: {e}");
                         }
@@ -4049,147 +4104,63 @@ where
                     window.fetch_span(characters.len().saturating_add(1)),
                 )
                 .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
-            let history = window.apply_for_observer(&fetched, &target_character);
-            let records = kept_records(&fetched, &history);
-            // Asserted, not assumed: if the two disagree the pairing is
-            // meaningless, and a silently short `zip` would attribute the
-            // last verdict to whichever turn happened to line up.
+            //  # 先过滤，再切窗（v32）
             //
-            // # 视角的起点（#45）
+            //  两个边界都数**当前这一份**里的东西：`apply_for_observer` 数
+            //  这个角色自己的发言，`rounds_back_start` / `records_cap_start`
+            //  数它拿到手的那一串。所以看不见的行必须先拿掉 —— 否则别人在
+            //  另一间屋子说的话照样占掉「最近十个用户回合」和「最近 N 条
+            //  消息」的名额，这个角色对自己亲耳听过的事反而记得更少。
             //
-            // 一个人在走进这个场景之前发生的事，它不知道。现在这条**没有**
-            // 兑现：`recent_turns` 只按 session 读，不按观察者读 —— 第三个人
-            // 中途进场，会把前两个人聊过的几十轮整段收下，然后对着用户说
-            // 出一句「这把琴啊」，而用户刚刚才问过一遍。
-            //
-            // `state_history.at_seq` 是这条规矩的原料：一次位置变更记住了它
-            // 发生在哪一轮之后。本角色**现在站的地方**是它最后一次到达的地
-            // 方，那次到达的 seq 就是它的视角起点 —— 比它更早的轮次，它不在
-            // 场，不该看见。
-            //
-            // 两个不截断的情形，都是"不知道就不假装知道"：
-            // - `arrived_at_seq` 是 `None`：这个角色从来没移动过，它从一开始
-            //   就在，整个窗口都是它的。
-            // - 到达 seq 是 `0`：那一行写在 v29 之前，没人记过它属于哪一轮。
-            //   这时宁可多给（整个窗口），因为少给会让角色失去它确实看过的
-            //   上下文，而多给只是让它多知道一点。
-            let started_at = kernel
-                .position(&target_character)
-                .ok()
-                .and_then(|pos| {
-                    repo.arrived_at_seq(&resolved.session, &target_character, &pos)
-                        .ok()
-                        .flatten()
-                })
-                .filter(|seq| *seq > 0);
-            let visible_count = match started_at {
-                //  The pairing below is `turns` with `records`, so a filter
-                //  that shortens one has to shorten the other by the same
-                //  prefix. `seq` is monotonic, so the turns before the arrival
-                //  are exactly a prefix of the window.
-                Some(started_at) => records
-                    .iter()
-                    .position(|r| r.seq > started_at)
-                    .unwrap_or(records.len()),
-                None => 0,
+            //  过滤放在切窗之前还有一个副作用，是好事：只有一串记录，不再
+            //  有「窗口与记录两条列表必须等长」这种配对问题。以前那套前缀
+            //  裁剪（`arrived_at_seq` + `visible_count`）也随之删掉 —— 它问的
+            //  是「最后一次到达这个场景是哪一轮」，会把「离开又回来」之前
+            //  确实听过的话一并抹掉。
+            let trail = {
+                let stops = repo
+                    .scene_trail(&resolved.session, &target_character)
+                    .unwrap_or_default();
+                let present = kernel
+                    .position(&target_character)
+                    .map(|p| p.scene_path())
+                    .unwrap_or_default();
+                dio_core::memory::SceneTrail::new(stops, present)
             };
-            let history = if visible_count > 0 {
-                let kept = visible_count.min(history.turns.len());
-                dio_core::window::WindowedHistory {
-                    //  The turns before this character arrived are dropped from
-                    //  its view. `more_before` stays as the window computed it:
-                    //  it answers "is there transcript older than this window"
-                    //  (a fact about the conversation), not "is there anything
-                    //  this character remembers" (a fact about the character).
-                    //  Conflating them would make the rolling summary claim to
-                    //  summarise turns the character never saw.
-                    turns: history.turns[kept..].to_vec(),
-                    ..history
-                }
-            } else {
-                history
-            };
-            let records = &records[visible_count.min(records.len())..];
+            let judged = dio_core::memory::judge_turns(&target_character, &fetched, &trail);
+            let mut verdict_of: std::collections::HashMap<&str, &'static str> =
+                std::collections::HashMap::new();
+            for (record, verdict) in &judged {
+                verdict_of.insert(record.id.as_str(), verdict.as_str());
+            }
+            let visible: Vec<dio_core::transcript::TurnRecord> = judged
+                .iter()
+                .filter(|(_, verdict)| verdict.is_visible())
+                .map(|(record, _)| (*record).clone())
+                .collect();
+            let history = window.apply_for_observer(&visible, &target_character);
+            let records = kept_records(&visible, &history);
             //  配对只决定**审计写给哪一行**，不决定**给不给看**。
             //
             //  长度不一致以前走 `history.turns.clone()`：判不出行 id 就等于
             //  这一窗口的每一行对每个观察者都可看可给 —— 那是"不知道就当作
             //  在场"的同一个形状，而且比它更大。现在两条各管各的：视角过滤照
             //  做，审计在配不上的那一轮不写（写错 id 比不写更糟）。
-            let paired = records.len() == history.turns.len();
-            let turns = history
-                .turns
-                .iter()
-                .enumerate()
-                .filter_map(|(i, turn)| {
-                    let record = paired.then(|| records.get(i)).flatten();
-                    match &turn.speaker {
-                        TurnSpeaker::User { .. } => Some(turn.clone()),
-                        TurnSpeaker::Character { id } => {
-                            if id == &target_character {
-                                // 自己的话不依赖位置：角色知道自己说过什么，
-                                // 即使我们说不出它站在哪。这条判定在手里，所以
-                                // 在这里记 —— 过滤器从来不问这一对。
-                                if let Some(record) = record {
-                                    visibility_verdicts.push((
-                                        record.id.as_str().to_string(),
-                                        target_character.as_str().to_string(),
-                                        "own",
-                                    ));
-                                }
-                                return Some(turn.clone());
-                            }
-                            //  两个位子都得**是位子**。没绑定（取不到）和绑定了
-                            //  但三级皆空（加载器以前给补出一个地名）是同一种不
-                            //  知道，所以都在这里一起被 `is_placed` 挡掉。
-                            let sp = kernel
-                                .character_positions()
-                                .get(id)
-                                .cloned()
-                                .filter(|pos| pos.is_placed());
-                            let op = kernel
-                                .position(&target_character)
-                                .ok()
-                                .filter(|pos| pos.is_placed());
-                            if !is_audible(sp.as_ref(), op.as_ref()) {
-                                //  不进提示。两种"不进"是两个事实，审计里必须
-                                //  分开写：
-                                //  - `unknown`：说不出说话人或观察者站在哪。
-                                //  - `dropped`：两边都说得出，且在三个层级上有
-                                //    一级不同 —— 整段不给。
-                                //  这一步之前记的是 `filtered`，那句话声称做过
-                                //  一次裁剪。裁剪没有发生：步骤 2 起，跨场景的
-                                //  话连一个字都不进提示。
-                                let verdict = if sp.is_none() || op.is_none() {
-                                    "unknown"
-                                } else {
-                                    "dropped"
-                                };
-                                if let Some(record) = record {
-                                    visibility_verdicts.push((
-                                        record.id.as_str().to_string(),
-                                        target_character.as_str().to_string(),
-                                        verdict,
-                                    ));
-                                }
-                                return None;
-                            }
-                            if let Some(record) = record {
-                                visibility_verdicts.push((
-                                    record.id.as_str().to_string(),
-                                    target_character.as_str().to_string(),
-                                    "full",
-                                ));
-                            }
-                            //  同场景 = 三级全等，`filter_witness_view` 对这一
-                            //  对是恒等函数，所以不必再剪一遍：剪了反而在审计里
-                            //  留下一个"处理过"的痕迹，而什么都没处理。
-                            Some(turn.clone())
-                        }
-                    }
-                })
-                .collect();
-            let history = WindowedHistory { turns, ..history };
+            //  审计只记录，不再判定。
+            //
+            //  以前这里逐条调 `is_audible`：那是在切窗**之后**用「现在站在
+            //  哪」重判一遍历史。判定已经在上面的 `judge_turns` 里做过，用
+            //  的是这条记录自己的场景；这里再判一次，等于给同一个问题留两
+            //  个答案。配不上的行不写 —— 写错 turn id 比不写更糟。
+            for record in &records {
+                if let Some(verdict) = verdict_of.get(record.id.as_str()) {
+                    visibility_verdicts.push((
+                        record.id.as_str().to_string(),
+                        target_character.as_str().to_string(),
+                        verdict,
+                    ));
+                }
+            }
 
             if !visibility_verdicts.is_empty() {
                 if let Err(e) =
@@ -5776,13 +5747,20 @@ where
                             }
                         } else {
                             // Fallback: spawn thread if queue unavailable.
-                            //  feat/llm-tools Phase 1: positions snapshot for
-                            // perspective filtering, built from the kernel.
-                            let positions: std::collections::HashMap<_, _> = kernel
-                                .character_positions()
-                                .iter()
-                                .map(|(id, p)| (id.clone(), p.clone()))
-                                .collect();
+                            //  Perspective filtering needs this character's own
+                            //  trail through the session plus where it stands
+                            //  now — not everybody's position, because the
+                            //  speaker's scene is already on the turn.
+                            let trail = {
+                                let stops = repo
+                                    .scene_trail(&resolved.session, &character)
+                                    .unwrap_or_default();
+                                let present = kernel
+                                    .position(&character)
+                                    .map(|p| p.scene_path())
+                                    .unwrap_or_default();
+                                dio_core::memory::SceneTrail::new(stops, present)
+                            };
                             let repo_clone = repo.clone();
                             let session = resolved.session.clone();
                             let character = character.clone();
@@ -5816,7 +5794,7 @@ where
                                     &mut observer,
                                     Some(&card_clone),
                                     &bg_names,
-                                    &positions,
+                                    &trail,
                                     &marks,
                                     bg_dump_chat.as_deref().map(std::path::Path::new),
                                 );
@@ -6197,10 +6175,13 @@ where
                 ) {
                     eprintln!("⚠ 无法持久化 {id} 的世界观轮次计数: {e}");
                 }
-                // Whether a reading exists decides the interval: 20 rounds to
+                // Whether a reading exists decides the interval: 5 rounds to
                 // the first, 50 between later ones. Read per character, not
-                // once for the round — two characters at 19 and 41 rounds are
-                // in different intervals.
+                // once for the round — two characters at 4 and 41 rounds are
+                // in different intervals. The threshold is named in
+                // `role_world_counter::FIRST_INTERVAL` rather than repeated
+                // here, because this comment said "20" for a week after the
+                // constant moved to 5 and nothing failed.
                 let interval = match repo.read_role_world(&resolved.session, &id) {
                     Ok(Some(_)) => RoleWorldInterval::BetweenReadings,
                     _ => RoleWorldInterval::BeforeFirst,

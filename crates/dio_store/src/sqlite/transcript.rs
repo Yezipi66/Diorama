@@ -20,8 +20,8 @@ use rusqlite::{params, Row, TransactionBehavior};
 
 use super::{ids, SqliteCharacterMemoryRepository};
 
-const TURN_COLS: &str =
-    "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, tool_calls";
+const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, \
+                         tool_calls, scene_id, user_round, actor_round";
 
 fn bk<E: std::fmt::Display>(e: E) -> TranscriptError {
     TranscriptError::Backend(e.to_string())
@@ -41,6 +41,9 @@ struct TurnRaw {
     created_at: String,
     superseded_by: String,
     tool_calls: String,
+    scene_id: String,
+    user_round: i64,
+    actor_round: i64,
 }
 
 fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
@@ -55,6 +58,9 @@ fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
         created_at: row.get("created_at")?,
         superseded_by: row.get("superseded_by")?,
         tool_calls: row.get("tool_calls")?,
+        scene_id: row.get("scene_id")?,
+        user_round: row.get("user_round")?,
+        actor_round: row.get("actor_round")?,
     })
 }
 
@@ -91,6 +97,13 @@ fn build_turn(raw: TurnRaw) -> TranscriptResult<TurnRecord> {
         created_at,
         superseded_by: raw.superseded_by,
         tool_calls,
+        scene_id: raw.scene_id,
+        // A negative count cannot come from `COUNT(*)`, so this is a corrupt
+        // row rather than an honest zero — but the three columns are advisory
+        // coordinates, and refusing to read a turn over them would lose the
+        // line itself. Clamped instead, and the clamp is visible in the value.
+        user_round: raw.user_round.max(0) as u64,
+        actor_round: raw.actor_round.max(0) as u64,
     })
 }
 
@@ -590,9 +603,12 @@ impl SqliteCharacterMemoryRepository {
     ) -> TranscriptResult<()> {
         let tool_calls_json = serde_json::to_string(&turn.tool_calls)
             .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
+        let (scene_id, user_round, actor_round) = Self::snapshot_coordinates(tx, turn)?;
         tx.execute(
-            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO turns \
+             (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls, \
+              scene_id, user_round, actor_round) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id.as_str(),
                 turn.session.as_str(),
@@ -606,10 +622,75 @@ impl SqliteCharacterMemoryRepository {
                 seq,
                 GameTime::to_storage(turn.created_at.as_ref()),
                 tool_calls_json,
+                scene_id,
+                user_round,
+                actor_round,
             ],
         )
         .map_err(bk)?;
         Ok(())
     }
 
+    /// The three frozen coordinates of a turn about to be written.
+    ///
+    /// Read inside the caller's transaction, so the counts cannot see a
+    /// concurrent append and mint a duplicate round number.
+    ///
+    /// # The scene
+    ///
+    /// The **speaker's** position, rendered `realm/zone/scene` — the same
+    /// string `CharacterPosition`'s `Display` produces and the same three tiers
+    /// `character_states` holds. A position with any empty tier is not a place
+    /// (`is_placed` says so), and writing `//` for it would read as agreement;
+    /// the column gets `''` instead, which every reader treats as "no scene on
+    /// record".
+    ///
+    /// # The rounds
+    ///
+    /// `superseded_by = ''` because these are the numbers "as of now": a
+    /// withdrawn line did not open a round that the next line counts. Whatever
+    /// `/retry` does afterwards must not move these numbers — that is the whole
+    /// reason they are stored instead of counted on read.
+    fn snapshot_coordinates(
+        tx: &rusqlite::Transaction<'_>,
+        turn: &NewTurn,
+    ) -> TranscriptResult<(String, i64, i64)> {
+        let placed: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT realm, zone, scene FROM character_states \
+                 WHERE session = ?1 AND character = ?2",
+                params![turn.session.as_str(), turn.speaker.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(bk)?;
+        let scene_id = match placed {
+            Some((realm, zone, scene))
+                if !realm.is_empty() && !zone.is_empty() && !scene.is_empty() =>
+            {
+                format!("{realm}/{zone}/{scene}")
+            }
+            _ => String::new(),
+        };
+
+        let user_turns: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM turns \
+                 WHERE session = ?1 AND superseded_by = '' AND kind = 'UserMessage'",
+                params![turn.session.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(bk)?;
+        let own_turns: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM turns \
+                 WHERE session = ?1 AND superseded_by = '' AND speaker = ?2",
+                params![turn.session.as_str(), turn.speaker.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(bk)?;
+
+        let opens_round = i64::from(turn.kind == SourceType::UserMessage);
+        Ok((scene_id, user_turns + opens_round, own_turns + 1))
+    }
 }

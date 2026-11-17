@@ -891,21 +891,28 @@ fn off_scene_turns_are_not_extracted_into_the_observers_memory() {
         m
     };
     let a_id = CharacterId::try_new(&f.a).unwrap();
-    let visible = dio_core::memory::extraction::visible_turns(&a_id, &turns, &positions);
+    // SuWan never moves in this fixture, so her trail is "no stops, standing
+    // where `character_states` says". The filter is asked with that trail, and
+    // then every line it hands back is checked against the **stored** position
+    // rather than against the filter itself — otherwise the assertion would be
+    // a tautology.
+    let a_scene = positions
+        .get(&a_id)
+        .map(|p| p.scene_path())
+        .unwrap_or_default();
+    let trail = dio_core::memory::SceneTrail::new(
+        repo.scene_trail(&session, &a_id).expect("trail"),
+        a_scene.clone(),
+    );
+    let visible = dio_core::memory::visible_turns(&a_id, &turns, &trail);
     for t in &visible {
         if t.speaker != a_id && t.speaker.as_str().starts_with("char_") {
-            // Another character's line reached SuWan's memory window: it must
-            // be because they are audible to her — the same rule the seam uses,
-            // not a second copy of it written against `shares_scene` here.
-            let audible = dio_core::session::position::is_audible(
-                positions.get(&t.speaker),
-                positions.get(&a_id),
-            );
-            assert!(
-                audible || t.speaker.as_str() == f.me,
+            // Another character's line reached SuWan's window: it must have
+            // been said in the room she is standing in.
+            assert_eq!(
+                t.scene_id, a_scene,
                 "LinYue's off-scene line leaked into SuWan's memory: {} said {}",
-                t.speaker,
-                t.body
+                t.speaker, t.body
             );
         }
     }

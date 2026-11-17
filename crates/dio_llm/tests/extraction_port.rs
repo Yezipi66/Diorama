@@ -55,6 +55,9 @@ fn turn(seq: u64, speaker: &str, body: &str) -> TurnRecord {
         superseded_by: String::new(),
         created_at: None,
         tool_calls: Vec::new(),
+        scene_id: String::new(),
+        user_round: 0,
+        actor_round: 0,
     }
 }
 

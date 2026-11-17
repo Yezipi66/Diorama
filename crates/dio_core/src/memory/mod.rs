@@ -52,6 +52,7 @@ pub mod revision;
 pub mod scope;
 pub mod source;
 pub mod subject;
+pub mod visibility;
 pub mod write;
 
 pub use authority::{RecipientAuthority, WriteAuthority};
@@ -61,9 +62,9 @@ pub use change::{ChangeCursor, MemoryChangeEvent};
 pub use content::MemoryContent;
 pub use error::{MemoryError, MemoryResult};
 pub use extraction::{
-    arrears, bind_proposal, visible_turns, ExtractionArrears, ExtractionPass, ExtractionReceipt,
-    TurnSeq,
+    arrears, bind_proposal, ExtractionArrears, ExtractionPass, ExtractionReceipt, TurnSeq,
 };
+pub use visibility::{judge_turns, visible_turns, SceneTrail, Verdict};
 pub use head_source::{ActiveMemoryHead, ActiveMemoryHeadSource};
 pub use ids::{
     BatchIdempotencyKey, ForceWriteIdempotencyKey, MemoryId, MemoryIdSource, MemoryProposalId,
