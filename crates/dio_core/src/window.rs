@@ -502,14 +502,44 @@ fn rounds_back_start(current: &[&TurnRecord], rounds: usize) -> usize {
 }
 
 /// How many user rounds have passed since the observer last spoke.
+///
+/// **Read from `user_round`, not by counting rows.** Counting `is_from_user()`
+/// answers the same question only while the slice reaches back to the
+/// observer's last line. The slice has a span ceiling
+/// ([`ConversationWindow::fetch_span`]) and is capped at
+/// [`MAX_FETCH_SPAN`]; once it truncates, the rows in hand are fewer than the
+/// rounds that actually passed, and the count comes out **small** — which is
+/// the wrong direction for a penalty. A character silent for a hundred rounds
+/// would read as silent for twenty and keep a window it did not earn.
+///
+/// The frozen column cannot truncate: it is the round number the store wrote
+/// when the line went in. `end_round − last_own_round` is the same answer as
+/// counting rows when everything is present, and the right answer when it is
+/// not.
 fn silent_rounds_after_last_turn(current: &[&TurnRecord], observer: &CharacterId) -> usize {
-    let user_rounds = current.iter().filter(|t| t.is_from_user()).count();
-    match current.iter().rposition(|t| &t.speaker == observer) {
-        Some(last) => current[last + 1..].iter().filter(|t| t.is_from_user()).count(),
-        // Never spoke: the whole history is silence, but there is also no
-        // anchor to pull back to. The caller returns the full window.
-        None => user_rounds,
+    let end_round = current.iter().map(|t| t.user_round).max().unwrap_or(0);
+    if end_round == 0 {
+        // No round numbers on these rows: either a cold start with no user
+        // line yet, or rows written before v32. Both fall back to counting,
+        // which is what this function always did.
+        let user_rounds = current.iter().filter(|t| t.is_from_user()).count();
+        return match current.iter().rposition(|t| &t.speaker == observer) {
+            Some(last) => current[last + 1..].iter().filter(|t| t.is_from_user()).count(),
+            None => user_rounds,
+        };
     }
+    let silent = match current.iter().rposition(|t| &t.speaker == observer) {
+        Some(last) => end_round.saturating_sub(current[last].user_round),
+        // The observer has not spoken inside the slice. Its last line is
+        // somewhere before it, so the true gap is larger than what is on
+        // hand; `end_round` is the honest lower bound and it errs toward the
+        // penalty rather than away from it.
+        None => end_round,
+    };
+    // A round number beyond `usize` — nine quintillion user turns — is not a
+    // case to design for; saturating keeps the arithmetic total rather than
+    // wrapping into a small window.
+    usize::try_from(silent).unwrap_or(usize::MAX)
 }
 
 /// The index of the user message that opened the round containing `index`.
@@ -755,6 +785,13 @@ mod tests {
     /// from nested counters. `user_` prefix decides the kind, exactly as
     /// [`CharacterId::is_user`] does in production.
     fn script(steps: &[&str]) -> Vec<TurnRecord> {
+        // The two round columns are filled the way the store fills them: a
+        // running count, including the line being written. Leaving them at zero
+        // would send every silence test down the pre-v32 fallback and leave the
+        // branch that actually ships untested.
+        let mut user_round = 0u64;
+        let mut actor_round: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
         steps
             .iter()
             .enumerate()
@@ -762,6 +799,13 @@ mod tests {
                 let seq = i as u64;
                 let speaker = CharacterId::new(*speaker);
                 let from_user = speaker.is_user();
+                if from_user {
+                    user_round += 1;
+                }
+                let own = actor_round
+                    .entry(speaker.as_str().to_string())
+                    .or_insert(0);
+                *own += 1;
                 TurnRecord {
                     id: TurnId::new(format!("turn_{seq:08}")),
                     session: SessionId::new("s1"),
@@ -778,8 +822,8 @@ mod tests {
                     superseded_by: String::new(),
                     tool_calls: vec![],
                     scene_id: String::new(),
-                    user_round: 0,
-                    actor_round: 0,
+                    user_round,
+                    actor_round: *own,
                 }
             })
             .collect()
@@ -1154,6 +1198,39 @@ mod tests {
             "silence costs: 34 records against the 40 it would have had"
         );
         assert!(seen.more_before);
+    }
+
+    #[test]
+    fn a_truncated_slice_still_counts_the_rounds_that_passed() {
+        // 只读到最近 21 个用户回合，观察者在这段里一句话没说 —— 它上一句在
+        // 切片之外。数行数只能数到 21；冻结的轮号说这一段结束在第 121 轮，
+        // 于是静默 121 轮、惩罚按 6 折。少算的那部分是惩罚的分子，少算就等于
+        // 把窗口还给了已经不在场的角色。
+        let mut records = script(&solo_rounds(21, B));
+        for record in records.iter_mut() {
+            if record.user_round > 0 {
+                record.user_round += 100;
+            }
+        }
+
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+        assert_eq!(seen.turns.len(), 28, "twenty minus 121//20 keeps fourteen rounds");
+        assert_eq!(seen.first_seq, Some(14), "and it opens on a user message");
+        assert!(seen.more_before);
+    }
+
+    #[test]
+    fn with_the_last_line_in_view_rounds_and_rows_agree() {
+        // A speaks for three rounds, then B keeps the floor for forty. The
+        // column and the row count are the same answer here — which is what
+        // makes the truncation case above a difference in the *data*, not in
+        // the rule.
+        let mut steps = solo_rounds(3, A);
+        steps.extend(solo_rounds(40, B));
+        let records = script(&steps);
+
+        let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
+        assert_eq!(seen.turns.len(), 36, "forty rounds of silence cost two turns");
     }
 
     #[test]

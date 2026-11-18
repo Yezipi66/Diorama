@@ -1382,7 +1382,7 @@ impl SqliteCharacterMemoryRepository {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, seq, kind, speaker, superseded_by FROM turns \
+                "SELECT id, seq, kind, speaker, superseded_by, scene_id FROM turns \
                  WHERE session = ?1 ORDER BY seq ASC",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -1394,6 +1394,7 @@ impl SqliteCharacterMemoryRepository {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
                 ))
             })
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -1403,7 +1404,7 @@ impl SqliteCharacterMemoryRepository {
         let mut round: u32 = 0;
 
         for row in rows {
-            let (id, seq, kind, speaker, superseded_by) =
+            let (id, seq, kind, speaker, superseded_by, scene_id) =
                 row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
             let is_user = kind == "UserMessage";
 
@@ -1442,7 +1443,11 @@ impl SqliteCharacterMemoryRepository {
                     group_id: format!("g_{seq}"),
                     user_turn_id: Some(id),
                     turn_ids: vec![],
-                    scene_at_start: String::new(),
+                    // 这一组从哪个场景开始：开组那一行自己的场景。用户是
+                    // 说话人，所以这是玩家当时站的地方 —— 也正是读者在分组
+                    // 头上期望看到的那一间。空串是「当时没有人被记录位置」，
+                    // 不是错误。
+                    scene_at_start: scene_id,
                     reply_count: 0,
                     round_index: round,
                 });
@@ -1466,7 +1471,7 @@ impl SqliteCharacterMemoryRepository {
                     group_id: format!("g_{seq}"),
                     user_turn_id: None,
                     turn_ids: vec![id],
-                    scene_at_start: String::new(),
+                    scene_at_start: scene_id,
                     reply_count: 1,
                     round_index: 0,
                 });
