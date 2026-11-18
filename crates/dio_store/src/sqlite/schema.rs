@@ -64,7 +64,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1302,6 +1302,11 @@ fn apply_v33(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
 /// Runs once per database: a store that already has clusters is left alone, so
 /// re-opening a migrated file does not renumber anything.
 fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    //  没有 turns 就没有「消息属于哪一段」这回事。调用方各有各的 guard，
+    //  这里再挡一次：漏一个 guard 的代价是 open 直接失败（v18 那条用例就这样红过）。
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
     let already: i64 = tx
         .query_row("SELECT COUNT(*) FROM clusters", [], |row| row.get(0))
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -1374,11 +1379,11 @@ fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             .collect::<Result<Vec<_>, StoreError>>()?
         };
 
-        for (index, span) in dio_core::cluster::derive_spans(&turns, &events)
-            .iter()
-            .enumerate()
-        {
-            let id = format!("{session}#c{}", index + 1);
+        for span in dio_core::cluster::derive_spans(&turns, &events).iter() {
+            //  `C-{since_seq}`：seq 是**全库**递增的，所以这个 id 在整张表里
+            //  唯一，不需要会话前缀（`T-{seq}` 也没有）。同一个数字空间还带来
+            //  一个方便：`T-12` 是第 12 条消息，`C-12` 是从第 12 条开始的那段。
+            let id = format!("C-{}", span.since_seq);
             tx.execute(
                 "INSERT OR REPLACE INTO clusters (id, session, path, since_seq, until_seq) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1417,6 +1422,30 @@ CREATE TABLE IF NOT EXISTS clusters (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_clusters_session ON clusters(session, since_seq);
 ";
+
+/// v34 — 簇的 id 改成由 seq 派生（`C-12` = 从第 12 条开始的那一段）。
+///
+/// v33 用的是 `{session}#c{n}`（第几段）。三个问题：编号不可复现（回填按序号、
+/// 运行时按「已有几条 + 1」）、删过行会撞主键、字符串排序也不对（`#c10` 排在
+/// `#c9` 前面）。`seq` 是全库递增的，由它派生的 id 天然唯一、可复现、可排序。
+///
+/// 重建而不是改名：编号与顺序绑定，改名要逐行映射；而这段数据完全可以从
+/// `state_history` + `turns` 重推出来，重推一遍就是最干净的迁移。
+fn apply_v34(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "clusters")? {
+        return Ok(());
+    }
+    tx.execute_batch("DELETE FROM clusters")
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    if table_exists(tx, "turns")? && column_exists(tx, "turns", "cluster_id")? {
+        tx.execute("UPDATE turns SET cluster_id = ''", [])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    }
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    backfill_clusters(tx)
+}
 
 /// The objects v33 promises, checked by the fast path.
 fn v33_objects_present(conn: &Connection) -> Result<bool, StoreError> {
@@ -2260,6 +2289,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v31(&tx)?;
                     apply_v32(&tx)?;
                     apply_v33(&tx)?;
+                    apply_v34(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

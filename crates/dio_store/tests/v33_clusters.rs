@@ -203,8 +203,21 @@ fn a_new_turn_lands_in_the_cluster_that_is_open() {
             (2, "c1".to_string()),
             (3, "c2".to_string()),
         ],
-        "新消息必须带簇，且换人之后落在新的一段"
+        "新消息必须带簇，且换人之后落在新一段"
     );
+
+    //  id 由 seq 派生：`C-1` = 从第 1 条开始，`C-3` = 从第 3 条开始。
+    //  全库唯一的 seq 让前缀（会话）变得多余，排序也天然对。
+    let conn = rusqlite::Connection::open(&path).expect("raw open");
+    let mut stmt = conn
+        .prepare("SELECT id FROM clusters ORDER BY since_seq ASC")
+        .expect("prepare");
+    let ids: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("query")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("rows");
+    assert_eq!(ids, vec!["C-1".to_string(), "C-3".to_string()]);
 }
 
 /// 闸门：两条不变量成立，「同簇」与「旧判定」就必然一致。

@@ -695,14 +695,10 @@ impl SqliteCharacterMemoryRepository {
             .map_err(bk)?;
         }
 
-        let count: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM clusters WHERE session = ?1",
-                params![session.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(bk)?;
-        let id = format!("{}#c{}", session.as_str(), count + 1);
+        //  由 seq 派生：`seq` 是全库递增的，同一个 seq 只可能开一段，所以这个
+        //  id 天然唯一、可复现（回填与运行时同一个公式），而且按它排序就是按
+        //  时间排序。不要用「已有多条 + 1」——删过行就会撞主键。
+        let id = format!("C-{seq}");
         tx.execute(
             "INSERT INTO clusters (id, session, path, since_seq, until_seq) \
              VALUES (?1, ?2, ?3, ?4, NULL)",
