@@ -604,11 +604,14 @@ impl SqliteCharacterMemoryRepository {
         let tool_calls_json = serde_json::to_string(&turn.tool_calls)
             .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
         let (scene_id, user_round, actor_round) = Self::snapshot_coordinates(tx, turn)?;
+        //  它属于哪一段。**在同一个事务里解析**：簇的边界与这条消息要么一起
+        //  落库，要么一起不落 —— 否则会出现「有消息、没归属」的行。
+        let cluster_id = Self::resolve_cluster(tx, &turn.session, seq, &scene_id)?;
         tx.execute(
             "INSERT INTO turns \
              (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls, \
-              scene_id, user_round, actor_round) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+              scene_id, user_round, actor_round, cluster_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id.as_str(),
                 turn.session.as_str(),
@@ -625,10 +628,127 @@ impl SqliteCharacterMemoryRepository {
                 scene_id,
                 user_round,
                 actor_round,
+                cluster_id,
             ],
         )
         .map_err(bk)?;
         Ok(())
+    }
+
+    /// Which stretch this turn belongs to, opening a new one when the room
+    /// changed since the stretch began.
+    ///
+    /// # What counts as a change
+    ///
+    /// The user's place, or the set of people standing in it. Everything else —
+    /// a wound, a heal, a mood — writes `state_history` too but leaves the
+    /// occupancy alone, and must not open a new cluster.
+    ///
+    /// # Why the comparison is against the open cluster's start
+    ///
+    /// Because the question is "has anything changed *since this stretch
+    /// began*". Comparing with the previous turn would miss a change that
+    /// happened between the last line and this one but produced no line of its
+    /// own — exactly the case this whole thing exists for (A leaves, nobody
+    /// speaks, A comes back, someone speaks).
+    fn resolve_cluster(
+        tx: &rusqlite::Transaction<'_>,
+        session: &SessionId,
+        seq: i64,
+        own_path: &str,
+    ) -> TranscriptResult<String> {
+        let events = Self::presence_events(tx, session)?;
+        let user = events
+            .iter()
+            .map(|event| event.character.clone())
+            .find(|character| character.is_user());
+
+        let open: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT id, since_seq FROM clusters \
+                 WHERE session = ?1 AND until_seq IS NULL \
+                 ORDER BY since_seq DESC LIMIT 1",
+                params![session.as_str()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(bk)?;
+
+        let seq_u64 = seq.max(0) as u64;
+        let now = dio_core::cluster::occupancy_at(&events, user.as_ref(), own_path, seq_u64);
+
+        if let Some((id, since_seq)) = &open {
+            let began = dio_core::cluster::occupancy_at(
+                &events,
+                user.as_ref(),
+                own_path,
+                (*since_seq).max(0) as u64,
+            );
+            if began == now {
+                return Ok(id.clone());
+            }
+            //  换段：旧的收在**这一条之前**。
+            tx.execute(
+                "UPDATE clusters SET until_seq = ?1 WHERE id = ?2",
+                params![seq_u64.saturating_sub(1) as i64, id],
+            )
+            .map_err(bk)?;
+        }
+
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM clusters WHERE session = ?1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(bk)?;
+        let id = format!("{}#c{}", session.as_str(), count + 1);
+        tx.execute(
+            "INSERT INTO clusters (id, session, path, since_seq, until_seq) \
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![id, session.as_str(), now.0, seq],
+        )
+        .map_err(bk)?;
+        Ok(id)
+    }
+
+    /// Every recorded move in this session, oldest first.
+    fn presence_events(
+        tx: &rusqlite::Transaction<'_>,
+        session: &SessionId,
+    ) -> TranscriptResult<Vec<dio_core::cluster::PresenceEvent>> {
+        let mut stmt = tx
+            .prepare(
+                "SELECT at_seq, character, realm, zone, scene FROM state_history \
+                 WHERE session = ?1 ORDER BY at_seq ASC, id ASC",
+            )
+            .map_err(bk)?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(bk)?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (at_seq, character, realm, zone, scene) = row.map_err(bk)?;
+            let path = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
+                String::new()
+            } else {
+                format!("{realm}/{zone}/{scene}")
+            };
+            events.push(dio_core::cluster::PresenceEvent {
+                at_seq: at_seq.max(0) as u64,
+                character: dio_core::session::CharacterId::new(character),
+                path,
+            });
+        }
+        Ok(events)
     }
 
     /// The three frozen coordinates of a turn about to be written.

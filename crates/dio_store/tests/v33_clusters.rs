@@ -177,3 +177,32 @@ fn a_session_with_no_moves_is_one_cluster() {
         "没有事件就没有新段"
     );
 }
+
+/// 运行时写入：每条新消息都有自己的簇，换人时换段。
+///
+/// 这条不走回填——它是新库，簇由 `insert_turn` 在同一事务里解析出来。
+#[test]
+fn a_new_turn_lands_in_the_cluster_that_is_open() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("story.db");
+    {
+        let mut repo = open(&path);
+        place(&repo, USER, "冥界", "渡口", "石阶", 0);
+        place(&repo, A, "冥界", "渡口", "石阶", 0);
+        say(&mut repo, USER, "一");
+        say(&mut repo, A, "二");
+        //  A 走开：从下一条起是新的一段。
+        place(&repo, A, "冥界", "渡口", "岸边", latest_seq(&repo));
+        say(&mut repo, USER, "三");
+    }
+
+    assert_eq!(
+        cluster_of(&path),
+        vec![
+            (1, "c1".to_string()),
+            (2, "c1".to_string()),
+            (3, "c2".to_string()),
+        ],
+        "新消息必须带簇，且换人之后落在新的一段"
+    );
+}

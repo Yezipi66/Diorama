@@ -69,6 +69,55 @@ struct Occupancy {
     members: Vec<CharacterId>,
 }
 
+/// 某一刻的占用：用户在哪、那处有谁。
+///
+/// 推导（`derive_spans`）和写入路径都用它 —— 两处必须同一句话，否则「回填出来
+/// 的边界」和「运行时画的边界」会不一样，而那种不一致没有任何地方会报错。
+///
+/// `at_seq` 用严格小于：`PresenceEvent.at_seq` 说的是「变化发生在这一条之后」，
+/// 所以第 `seq` 条看到的是 `at_seq < seq` 的最后一次。
+#[must_use]
+pub fn occupancy_at(
+    events: &[PresenceEvent],
+    user: Option<&CharacterId>,
+    own_path: &str,
+    seq: u64,
+) -> (String, Vec<CharacterId>) {
+    let mut positions: HashMap<CharacterId, String> = HashMap::new();
+    for event in events.iter().filter(|event| event.at_seq < seq) {
+        positions.insert(event.character.clone(), event.path.clone());
+    }
+    shape(&positions, user, own_path)
+}
+
+/// 「谁在哪」这张表在某一刻长什么样：路径 + 那处的人。
+///
+/// 推导与写入路径共用这一份，两处只有一处可以改。
+fn shape(
+    positions: &HashMap<CharacterId, String>,
+    user: Option<&CharacterId>,
+    own_path: &str,
+) -> (String, Vec<CharacterId>) {
+    let path = match user {
+        Some(user) => positions.get(user).cloned().unwrap_or_default(),
+        //  没有用户（测试夹具、只有角色的会话）：这一条说在哪，这一段就在哪。
+        None => own_path.to_string(),
+    };
+    let mut members: Vec<CharacterId> = positions
+        .iter()
+        .filter(|(_, at)| **at == path)
+        .map(|(character, _)| character.clone())
+        .collect();
+    //  用户没落过位时仍算在场：它是说话的一方，不是旁观者。
+    if let Some(user) = user {
+        if !members.contains(user) && path.is_empty() && positions.get(user).is_none() {
+            members.push(user.clone());
+        }
+    }
+    members.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    (path, members)
+}
+
 /// 从「每条消息说在哪」和「谁从第几条起在哪」推出簇。
 ///
 /// `turns` 按 seq 升序，元素是 `(seq, 这条消息的 scene_id)`；`events` 按
@@ -97,25 +146,7 @@ pub fn derive_spans(turns: &[(u64, String)], events: &[PresenceEvent]) -> Vec<Sp
             next_event += 1;
         }
 
-        let path = match &user {
-            Some(user) => positions.get(user).cloned().unwrap_or_default(),
-            //  没有用户：这一条说在哪，这一簇就在哪。
-            None => own_path.clone(),
-        };
-        let mut members: Vec<CharacterId> = positions
-            .iter()
-            .filter(|(_, at)| **at == path)
-            .map(|(character, _)| character.clone())
-            .collect();
-        //  用户也算成员：它在 `positions` 里的话已经在上面被收进来了；不在的话
-        //  （没落过位）仍属于这一簇——它是说话的一方。
-        if let Some(user) = &user {
-            if !members.contains(user) && path.is_empty() && positions.get(user).is_none() {
-                members.push(user.clone());
-            }
-        }
-        members.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-
+        let (path, members) = shape(&positions, user.as_ref(), own_path);
         let occupancy = Occupancy { path, members };
         match &mut spans.last_mut() {
             Some(last) if current.as_ref() == Some(&occupancy) => {
