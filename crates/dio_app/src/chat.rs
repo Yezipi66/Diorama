@@ -3710,9 +3710,30 @@ where
             //  **会话累计**发言次数（`replies`），它没有「本回合」这个视角，因此
             //  没有依据知道自己刚刚点过谁 —— owner 实测到鬼差连答三条、内容几乎
             //  逐字重复。规则给确定性；提示词将来可以再加自然度。
+            //  候选 = 本回合没说过 ∧ 状态能开口 ∧ **此刻听得见玩家**。
+            //
+            //  第三条以前没有，于是站在桥头的人可以被选中去回答石阶上的那句
+            //  话 —— 它其实听不见，提示里的历史又全被场景过滤掉了，结果它只能
+            //  接着自己上一句往下说。判据与判定层同源：两侧都没位置（没有地图
+            //  的会话）按「一屋」算，否则没地图的会话谁都接不了话。
+            //  玩家的位置不在 kernel 里（注释见 `chat.rs` 种子那段：*不进
+            //  kernel*，绑定了会牵动轮转与结算的候选面）。所以这里从仓库读
+            //  它自己那一行 —— 和写入 `turns.scene_id` 的那段用的是同一张表，
+            //  不存在第二个真相。
+            let player_pos = repo
+                .load_character_state(&resolved.session, &args.user)
+                .ok()
+                .flatten()
+                .map(|(_, pos)| pos);
             let still_able: Vec<(CharacterId, String)> = known
                 .iter()
-                .filter(|(id, _)| !spoken_this_turn.contains(id) && can_speak(&kernel, id))
+                .filter(|(id, _)| {
+                    if spoken_this_turn.contains(id) || !can_speak(&kernel, id) {
+                        return false;
+                    }
+                    let listener = kernel.position(id).ok();
+                    dio_core::session::position::hears_now(player_pos.as_ref(), listener.as_ref())
+                })
                 .cloned()
                 .collect();
             if still_able.is_empty() {

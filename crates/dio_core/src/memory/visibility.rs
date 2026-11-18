@@ -126,6 +126,18 @@ impl SceneTrail {
     pub fn is_unmoved(&self) -> bool {
         self.stops.is_empty()
     }
+
+    /// 这个角色**在任何时刻**有过位置吗。
+    ///
+    /// 「一屋」只留给这个会话根本没有地点可言的情形：谁都没被落过位。一个人
+    /// 有过去的站位、只是这一刻还没到场，不算一屋 —— 那是「入场之前」，对它
+    /// 来说那些话不存在。
+    #[must_use]
+    pub fn was_never_placed(&self) -> bool {
+        //  fallback 也算：一个没搬过家的人，它的「现在」就是它的全部过去。
+        //  只看 stops 会把它当成从没落过位，于是别人的话全按「一屋」放进来。
+        self.fallback.is_empty() && self.stops.iter().all(|(_, scene)| scene.is_empty())
+    }
 }
 
 /// Why one line was or was not shown to one character.
@@ -189,7 +201,7 @@ pub fn judge_turns<'a>(
                 return (t, Verdict::Own);
             }
             let here = trail.scene_at(t.seq);
-            if t.scene_id.is_empty() && here.is_empty() {
+            if t.scene_id.is_empty() && trail.was_never_placed() {
                 // Neither side is placed: this session has no places at all, so
                 // there is nowhere else the line could have been said. That is
                 // not "unknown is agreement" — it is the one-room case, and it
@@ -389,6 +401,16 @@ mod tests {
             3,
             "one room: the user, the other character, and B itself"
         );
+    }
+
+    #[test]
+    fn an_unplaced_line_is_not_one_room_for_somebody_who_has_not_arrived() {
+        //  说话人那一行没有坐标、听者还没到场。这不是「一屋」：会话说得出位置
+        //  （听者后来落了位），所以这一刻属于「入场之前 + 说不清」，两句都不
+        //  成立，一句都不给。
+        let turns = vec![turn(1, A, "")];
+        let trail = SceneTrail::new(vec![(2, "world/tavern/hall".to_string())], "");
+        assert!(visible_turns(&id(B), &turns, &trail).is_empty());
     }
 
     #[test]

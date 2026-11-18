@@ -234,14 +234,20 @@ fn play(f: &Fixture) {
 }
 
 #[test]
-fn a_dropped_line_leaves_a_verdict_behind() {
-    // The whole contract in one sentence: the judgement was made at render
-    // time, and the store can be asked about it afterwards.
+fn only_the_characters_that_can_hear_the_player_answer() {
+    // 一条用例钉两件事：
     //
-    // Before it, the filter ran and nothing was written — the verdict existed
-    // only as the text the model was shown. The only way to know what A saw
-    // of B's line was to re-derive the positions of that moment, and those
-    // are gone because characters move.
+    // 一、**判定留下了记录** —— 这张表不是空的，前端「视角」才有东西可标。
+    // 二、**不在场的人不会被叫起来回答** —— B 在后院，玩家在（种子位置给的）
+    //     大厅，所以 B 从头到尾没被选中，它的判定一行也没有。
+    //
+    // 第二件以前是坏的：候选池只看「能不能说话」，不看「听不听得见」，于是
+    // 后院的人会去回答大厅里的那句话。它的提示里又没有那句（历史按场景过滤
+    // 掉了），它只能接着自己上一句往下说。以前这条用例里那些跨场景的
+    // `dropped` 行就是这么来的 —— 那不是判定正确，那是问了不该问的人。
+    //
+    // `dropped` 能不能被写下来，由 `dio_store` 的 `v24_turn_visibility` 覆盖
+    // （四种判定都验了存与读）。
     let f = fixture();
     play(&f);
 
@@ -272,9 +278,16 @@ fn a_dropped_line_leaves_a_verdict_behind() {
     // 只认 `dropped`，不认「`dropped` 或 `full`」：名册被拆在两个场景里，每一
     // 条跨观察者的行都该走到这一支。一列只会说 `full` 的记录，就是本文件开头
     // 说的那个「换成常量也照样过」的东西。
+    //  A 在大厅，听得见玩家，它该在表里。
     assert!(
-        matrix.iter().any(|(_, _, v)| v == "dropped"),
-        "no cross-scene observer was judged `dropped`: {matrix:?}"
+        matrix.iter().any(|(_, observer, _)| observer == &f.a),
+        "大厅里的人没有被判过 —— 表是空的，视角没东西可标：{matrix:?}"
+    );
+    //  B 在后院。它听不见大厅这句话，所以它根本不该被叫起来回答；
+    //  一旦它出现在表里，说明候选池又只看健康、不看在场了。
+    assert!(
+        !matrix.iter().any(|(_, observer, _)| observer == &f.b),
+        "后院里的人被叫起来回答了大厅的问题：{matrix:?}"
     );
 
     // `unknown` 是「我们说不出这个人站在哪」，不是「跨场景」。这个名册两个人

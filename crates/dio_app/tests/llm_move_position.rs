@@ -744,6 +744,37 @@ fn say_with_cast(
     )
 }
 
+/// 把这些人放在石阶，并写「开场位置」行 —— 「一开始就在这里」的那种会话。
+///
+/// 不写这一行，绑定会在**第一句之后**才落位，那属于「中途走进来」：按 tag
+/// 语义，它看不到标记之前的话。夹具要的是「从开场就在」，就得有这一行。
+fn place_from_the_start(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    who: &[&str],
+) {
+    let place = CharacterPosition::new("冥界", "渡口", "石阶");
+    for id in who {
+        let id = CharacterId::new(*id);
+        repo.save_character_state(
+            session,
+            &id,
+            Some(&place),
+            Some(dio_core::session::position::HealthStatus::Normal),
+        )
+        .expect("the character is placed");
+        repo.append_state_history_at(
+            session,
+            &id,
+            dio_core::session::position::HealthStatus::Normal,
+            &place,
+            "开场位置",
+            0,
+        )
+        .expect("the opening position is recorded");
+    }
+}
+
 /// 一段真实对话：吟游诗人先说了两句，鬼差才走进石阶，之后吟游又说了一句。
 ///
 /// 鬼差开口那一轮，它的提示里**不该**有前两句 —— 它不在场。第三句之后它才
@@ -759,6 +790,11 @@ fn a_character_that_walks_in_does_not_see_what_was_said_before_it_arrived() {
         seed_map(&repo);
         repo.insert_map_state("s1", 3, "map_s1", Some("map_z1"), "石阶", None, "tmpl")
             .expect("the scene is written");
+
+        //  吟游诗人从开场就在石阶 —— 它那两句话因此带「石阶」这个坐标。
+        //  不落位的话它们 scene_id 是空的，判出来是「说不清」，测的就不是
+        //  「鬼差没到场」而是「没人知道谁站在哪」。
+        place_from_the_start(&repo, &session, &[f.other.as_str()]);
 
         //  Two lines spoken while the ghost is somewhere else.
         for body in ["BEFORE_ONE（拨了个音）这琴啊…", "BEFORE_TWO（笑了笑）不是干坐。"] {
@@ -843,6 +879,9 @@ fn a_character_that_never_moved_sees_the_whole_window() {
         let mut repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
         ensure_world(&mut repo, "s1");
         seed_map(&repo);
+        //  两个人都从开场就在石阶：鬼差没有移动记录，也不该因此丢掉窗前的
+        //  对话。
+        place_from_the_start(&repo, &session, &[f.me.as_str(), f.other.as_str()]);
         repo.append_turn(dio_core::transcript::NewTurn {
             session: session.clone(),
             speaker: CharacterId::new(&f.other),

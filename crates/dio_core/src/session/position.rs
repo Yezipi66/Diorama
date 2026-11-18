@@ -228,6 +228,29 @@ pub fn is_audible(
     matches!((speaker_pos, observer_pos), (Some(s), Some(o)) if s.shares_scene(o))
 }
 
+/// 此刻听得见吗 —— 「现在」这一半的判据。
+///
+/// 判定历史用的是一条记录自己的场景（`memory::judge_turns`）：那问的是「那会
+/// 儿在不在同一处」。这里问的是「现在能不能接话」，所以两侧都取当前位置。
+///
+/// 三支，和判定层同一套：
+/// - 两侧都落了地：三级全等；
+/// - 两侧都没落地：**一屋**。没有地图的会话里所有人本来就在一起；判成听不见
+///   会让谁都接不了话，整个对话就锁死了；
+/// - 只有一侧落地：听不见。说不出自己在哪的人不能冒充在场。
+#[must_use]
+pub fn hears_now(
+    speaker_pos: Option<&CharacterPosition>,
+    listener_pos: Option<&CharacterPosition>,
+) -> bool {
+    match (speaker_pos, listener_pos) {
+        (Some(s), Some(l)) => s.shares_scene(l),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether an observer can hear a speaker at all — the presence rule (#45).
 pub fn filter_witness_view(
     text: &str,
     speaker_pos: &CharacterPosition,
@@ -333,6 +356,24 @@ mod tests {
         assert_eq!(format!("{}", HealthStatus::Normal), "正常");
         assert_eq!(format!("{}", HealthStatus::Injured), "受伤");
         assert_eq!(format!("{}", HealthStatus::Dead), "死亡");
+    }
+
+    #[test]
+    fn hears_now_is_the_same_rule_judged_at_the_present_moment() {
+        let hall = CharacterPosition::new("长安", "酒馆", "大厅");
+        let yard = CharacterPosition::new("长安", "酒馆", "后院");
+        //  两侧都落了地：三级全等才听得见。
+        assert!(hears_now(Some(&hall), Some(&hall)));
+        assert!(!hears_now(Some(&hall), Some(&yard)));
+        //  两侧都没落地：一屋。没有地图的会话里所有人本来就在一起，判成听不见
+        //  会让谁都接不了话。
+        assert!(hears_now(None, None));
+        //  只有一侧落地：听不见。说不出自己在哪的人不能冒充在场。
+        assert!(!hears_now(Some(&hall), None));
+        assert!(!hears_now(None, Some(&yard)));
+        //  有行但三级是空的，等于没落地 —— `shares_scene` 自己不认。
+        let unplaced = CharacterPosition::new("", "", "");
+        assert!(!hears_now(Some(&hall), Some(&unplaced)));
     }
 
     #[test]
