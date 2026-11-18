@@ -39,6 +39,58 @@ pub struct PresenceEvent {
     pub path: String,
 }
 
+/// 这一簇是**因为什么**开起来的——与上一簇相比变了什么。
+///
+/// 三种变化正是簇的所有边界成因：成员变了、场景变了、两者都变。第一种簇没有
+/// 上一簇，记 `Start`。
+///
+/// 它有两个用处，都不是装饰：
+/// - **拼接上下文时要按它决定插哪种标记**（只换地点 / 你不在的那段略过 /
+///   有人进出），不必每次拿两段现算差异；
+/// - **按它筛簇**：「只要场景没变的相邻段」之类的问题变成一个条件，而不是
+///   一次全表重算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenedBy {
+    /// 第一条簇，没有上一簇可比。
+    Start,
+    /// 人变了，地方没变。
+    Cast,
+    /// 地方变了，人没变。
+    Scene,
+    /// 两样都变了。
+    Both,
+}
+
+impl OpenedBy {
+    /// 两组占用之间变了什么。推导与写入路径都调它——两处只有一处可以改。
+    #[must_use]
+    pub fn between(from: (&str, &[CharacterId]), to: (&str, &[CharacterId])) -> Self {
+        match (from.0 == to.0, from.1 == to.1) {
+            //  没变就不该开新段；这个分支只是兜底，不承担语义。
+            (true, true) => Self::Start,
+            (true, false) => Self::Cast,
+            (false, true) => Self::Scene,
+            (false, false) => Self::Both,
+        }
+    }
+
+    /// 存进 `clusters.opened_by` 的词。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Cast => "cast",
+            Self::Scene => "scene",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// 一组占用相比另一组变了什么。
+fn transition(from: &Occupancy, to: &Occupancy) -> OpenedBy {
+    OpenedBy::between((&from.path, &from.members), (&to.path, &to.members))
+}
+
 /// 一段簇。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
@@ -50,6 +102,8 @@ pub struct Span {
     pub path: String,
     /// 当时在这一处的人（含用户）。排序稳定，便于比较。
     pub members: Vec<CharacterId>,
+    /// 这一簇是**因为什么**开起来的。
+    pub opened_by: OpenedBy,
 }
 
 impl Span {
@@ -170,11 +224,16 @@ pub fn derive_spans(
                         last.until_seq = Some(seq.saturating_sub(1));
                     }
                 }
+                let opened_by = match &current {
+                    Some(previous) => transition(previous, &occupancy),
+                    None => OpenedBy::Start,
+                };
                 spans.push(Span {
                     since_seq: *seq,
                     until_seq: None,
                     path: occupancy.path.clone(),
                     members: occupancy.members.clone(),
+                    opened_by,
                 });
                 current = Some(occupancy);
             }

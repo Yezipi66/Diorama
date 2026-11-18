@@ -677,6 +677,8 @@ impl SqliteCharacterMemoryRepository {
         let seq_u64 = seq.max(0) as u64;
         let now = dio_core::cluster::occupancy_at(&events, user.as_ref(), own_path, seq_u64);
 
+        //  这一簇因何开出来：第一条记 `start`，之后是「成员变 / 场景变 / 都变」。
+        let mut opened_by = dio_core::cluster::OpenedBy::Start.as_str();
         if let Some((id, since_seq)) = &open {
             let began = dio_core::cluster::occupancy_at(
                 &events,
@@ -687,6 +689,11 @@ impl SqliteCharacterMemoryRepository {
             if began == now {
                 return Ok(id.clone());
             }
+            opened_by = dio_core::cluster::OpenedBy::between(
+                (&began.0, &began.1),
+                (&now.0, &now.1),
+            )
+            .as_str();
             //  换段：旧的收在**这一条之前**。
             tx.execute(
                 "UPDATE clusters SET until_seq = ?1 WHERE id = ?2",
@@ -700,9 +707,9 @@ impl SqliteCharacterMemoryRepository {
         //  时间排序。不要用「已有多条 + 1」——删过行就会撞主键。
         let id = format!("C-{seq}");
         tx.execute(
-            "INSERT INTO clusters (id, session, path, since_seq, until_seq) \
-             VALUES (?1, ?2, ?3, ?4, NULL)",
-            params![id, session.as_str(), now.0, seq],
+            "INSERT INTO clusters (id, session, path, since_seq, until_seq, opened_by) \
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+            params![id, session.as_str(), now.0, seq, opened_by],
         )
         .map_err(bk)?;
         Ok(id)

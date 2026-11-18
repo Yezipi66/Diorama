@@ -64,7 +64,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 36;
+pub const SCHEMA_VERSION: i64 = 37;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1385,14 +1385,16 @@ fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             //  一个方便：`T-12` 是第 12 条消息，`C-12` 是从第 12 条开始的那段。
             let id = format!("C-{}", span.since_seq);
             tx.execute(
-                "INSERT OR REPLACE INTO clusters (id, session, path, since_seq, until_seq) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR REPLACE INTO clusters \
+                 (id, session, path, since_seq, until_seq, opened_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     id,
                     session.as_str(),
                     span.path,
                     span.since_seq as i64,
                     span.until_seq.map(|until| until as i64),
+                    span.opened_by.as_str(),
                 ],
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -1418,7 +1420,10 @@ CREATE TABLE IF NOT EXISTS clusters (
     session   TEXT    NOT NULL,
     path      TEXT    NOT NULL,
     since_seq INTEGER NOT NULL,
-    until_seq INTEGER
+    until_seq INTEGER,
+    --  v37 补的：因何开出来（start / cast / scene / both）。放在 v33 的建表
+    --  语句里，回填才有一个完整的表可写；已经有表的库由 v37 重建。
+    opened_by TEXT    NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_clusters_session ON clusters(session, since_seq);
 ";
@@ -1497,6 +1502,43 @@ fn apply_v36(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
     Ok(())
+}
+
+/// v37 — 每条簇记下「因何开出来」：成员变 / 场景变 / 都变 / 第一条。
+///
+/// 三种变化本来就是簇的全部边界成因，只是从前要靠两段现算。记下来之后，拼接
+/// 上下文时按它选标记，筛簇时也变成一个条件。
+///
+/// 重建而不是加列：`opened_by` 要靠「两段的成员集合」比出来，而成员不落库
+/// （它是轨迹的投影）。加一列却算不出历史值，只能把边界重推一遍——重推本来就是
+/// 这份数据的来源。
+fn apply_v37(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS clusters; \
+         CREATE TABLE clusters ( \
+             id        TEXT    NOT NULL PRIMARY KEY, \
+             session   TEXT    NOT NULL, \
+             path      TEXT    NOT NULL, \
+             since_seq INTEGER NOT NULL, \
+             until_seq INTEGER, \
+             opened_by TEXT    NOT NULL DEFAULT '' \
+         ) STRICT; \
+         CREATE INDEX IF NOT EXISTS idx_clusters_session ON clusters(session, since_seq); \
+         CREATE INDEX IF NOT EXISTS idx_clusters_open \
+             ON clusters(session) WHERE until_seq IS NULL;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    if column_exists(tx, "turns", "cluster_id")? {
+        tx.execute("UPDATE turns SET cluster_id = ''", [])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    }
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    backfill_clusters(tx)
 }
 
 /// The objects v35 promises, checked by the fast path.
@@ -2393,6 +2435,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v34(&tx)?;
                     apply_v35(&tx)?;
                     apply_v36(&tx)?;
+                    apply_v37(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

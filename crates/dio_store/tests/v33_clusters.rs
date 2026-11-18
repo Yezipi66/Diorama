@@ -100,6 +100,19 @@ fn user_version(path: &std::path::Path) -> i64 {
         .expect("version")
 }
 
+
+/// 每条簇的「因何开出来」，按起点排。
+fn opened_by(path: &std::path::Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(path).expect("raw open");
+    let mut stmt = conn
+        .prepare("SELECT opened_by FROM clusters ORDER BY since_seq ASC")
+        .expect("prepare");
+    stmt.query_map([], |row| row.get::<_, String>(0))
+        .expect("query")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("rows")
+}
+
 fn build(path: &std::path::Path) {
     let mut repo = open(path);
     place(&repo, USER, "冥界", "渡口", "石阶", 0);
@@ -149,6 +162,12 @@ fn turns_are_grouped_by_the_events_that_changed_the_room() {
             (4, "c3".to_string()),
         ],
         "簇的边界落在事件之后的第一条消息上"
+    );
+    //  A 走开一次、又回来一次：两次都是「人变了、地方没变」。
+    assert_eq!(
+        opened_by(&path),
+        vec!["start".to_string(), "cast".to_string(), "cast".to_string()],
+        "两簇都是「成员变化」开出来的"
     );
 }
 
@@ -287,4 +306,55 @@ fn the_cluster_carries_where_the_user_stood_and_the_line_was_said_there() {
             turn.seq, turn.scene_id, cluster_path
         );
     }
+}
+
+/// 一起走：地方变了、人没变 → `scene`。
+#[test]
+fn moving_together_opens_a_scene_change() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("story.db");
+    {
+        let mut repo = open(&path);
+        place(&repo, USER, "冥界", "渡口", "石阶", 0);
+        place(&repo, A, "冥界", "渡口", "石阶", 0);
+        say(&mut repo, USER, "一");
+        //  两个人一起挪到岸边：同一条簇的人没变，只是地方变了。
+        let at = latest_seq(&repo);
+        place(&repo, USER, "冥界", "渡口", "岸边", at);
+        place(&repo, A, "冥界", "渡口", "岸边", at);
+        say(&mut repo, A, "二");
+    }
+
+    assert_eq!(
+        opened_by(&path),
+        vec!["start".to_string(), "scene".to_string()],
+        "第二簇是「场景变化」开出来的"
+    );
+    assert_eq!(
+        cluster_of(&path),
+        vec![(1, "c1".to_string()), (2, "c2".to_string())],
+        "而且它确实是新的一段"
+    );
+}
+
+/// 一个人走：地方变了、跟着的人也变了 → `both`。
+#[test]
+fn leaving_the_others_behind_opens_a_both_change() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("story.db");
+    {
+        let mut repo = open(&path);
+        place(&repo, USER, "冥界", "渡口", "石阶", 0);
+        place(&repo, A, "冥界", "渡口", "石阶", 0);
+        say(&mut repo, USER, "一");
+        //  用户自己走到岸边，A 留在石阶：地方变了，同行的人也变了。
+        place(&repo, USER, "冥界", "渡口", "岸边", latest_seq(&repo));
+        say(&mut repo, USER, "二");
+    }
+
+    assert_eq!(
+        opened_by(&path),
+        vec!["start".to_string(), "both".to_string()],
+        "第二簇是「两者都变」开出来的"
+    );
 }
