@@ -206,3 +206,69 @@ fn a_new_turn_lands_in_the_cluster_that_is_open() {
         "新消息必须带簇，且换人之后落在新的一段"
     );
 }
+
+/// 闸门：两条不变量成立，「同簇」与「旧判定」就必然一致。
+///
+/// 旧判定问的是「这条消息的场景 == 观察者当时的位置」。新判定问的是「这条消息
+/// 与观察者在同一簇」。两者等价，当且仅当：
+///
+/// 1. **每条消息的场景 == 它所属簇的路径**（消息没有说在别处）；
+/// 2. **簇的路径 == 用户当时所在处**（簇跟着用户）。
+///
+/// 1 由候选池保证——听不见用户的人不会被选中说话；2 由 `derive_spans` 保证。
+/// 这条用例把两件事都钉住，任何一边漂了都会红。
+#[test]
+fn the_cluster_carries_where_the_user_stood_and_the_line_was_said_there() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("story.db");
+    {
+        let mut repo = open(&path);
+        place(&repo, USER, "冥界", "渡口", "石阶", 0);
+        place(&repo, A, "冥界", "渡口", "石阶", 0);
+        say(&mut repo, USER, "一");
+        say(&mut repo, A, "二");
+        place(&repo, A, "冥界", "渡口", "岸边", latest_seq(&repo));
+        say(&mut repo, USER, "三");
+        place(&repo, A, "冥界", "渡口", "石阶", latest_seq(&repo));
+        say(&mut repo, A, "四");
+    }
+
+    let repo = open(&path);
+    let session = SessionId::new(SESSION);
+    let turns = repo.recent_turns(&session, 100).expect("it reads");
+    let user_trail = dio_core::memory::SceneTrail::new(
+        repo.scene_trail(&session, &CharacterId::new(USER))
+            .expect("it reads"),
+        "",
+    );
+
+    let conn = rusqlite::Connection::open(&path).expect("raw open");
+    for turn in &turns {
+        let (cluster_path, since_seq, until_seq): (String, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT c.path, c.since_seq, c.until_seq FROM turns t \
+                 JOIN clusters c ON c.id = t.cluster_id WHERE t.id = ?1",
+                [turn.id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("every turn joins a cluster");
+        assert!(
+            since_seq as u64 <= turn.seq && until_seq.map_or(true, |until| turn.seq <= until as u64),
+            "第 {} 条落在簇的区间之外：{}..{:?}",
+            turn.seq,
+            since_seq,
+            until_seq
+        );
+        assert_eq!(
+            cluster_path,
+            user_trail.scene_at(turn.seq),
+            "簇的路径必须是用户在第 {} 条时所在处",
+            turn.seq
+        );
+        assert_eq!(
+            turn.scene_id, cluster_path,
+            "第 {} 条说在 {:?}，却落在路径为 {:?} 的簇里 —— 消息说在了别处",
+            turn.seq, turn.scene_id, cluster_path
+        );
+    }
+}
