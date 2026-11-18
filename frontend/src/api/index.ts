@@ -307,6 +307,8 @@ export interface ChatOutputDto {
   character_name: string | null;
   turn_id: string | null;
   speaker_id: string | null;
+  /** 这条消息落下时记录的地点，形如「冥界/渡口/石阶」；空串 = 当时没人记录位置。 */
+  scene: string;
 }
 
 /** 后端 `get_chat_status` 的返回。 */
@@ -350,6 +352,8 @@ export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message 
     text: dto.text,
     character_id: dto.speaker_id,
     characterName: dto.character_name ?? undefined,
+    // 空串当没有：没有地点就不参与换场判断，不能拿「空」去比另一处。
+    scene: dto.scene === "" ? undefined : dto.scene,
     timestamp: 0,
   };
 }

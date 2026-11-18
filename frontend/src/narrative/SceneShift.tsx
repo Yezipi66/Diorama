@@ -20,10 +20,29 @@ export const SCENE_SHIFT_CLASS =
 /** 路径本身加重一档，让地名从说明句里跳出来。 */
 const PATH_CLASS = "font-semibold text-foreground/80";
 
+/** 一对「从哪到哪」—— 两侧都要有地点且不同才算换场。 */
+export interface SceneShiftPair {
+  from: string;
+  to: string;
+}
+
+/**
+ * 相邻两条消息之间是否要插一行换场。空地点一律不算：说不出地点不是换场。
+ *
+ * 渲染层与分组层共用这一条判断，免得两处对「什么算换场」各说各话。
+ */
+export function sceneShiftBetween(
+  from: string | null | undefined,
+  to: string | null | undefined,
+): SceneShiftPair | null {
+  if (!from || !to || from === to) return null;
+  return { from, to };
+}
+
 export function SceneShift({ from, to }: { from: string; to: string }) {
   //  同一处不算切换：调用方按簇判断，不该把「没变」递进来；这里再挡一次，
   //  免得界面上出现一行「由石阶切换至石阶」。
-  if (!from || !to || from === to) return null;
+  if (!sceneShiftBetween(from, to)) return null;
   return (
     <div className={SCENE_SHIFT_CLASS}>
       场景由 <span className={PATH_CLASS}>{from}</span> 切换至{" "}

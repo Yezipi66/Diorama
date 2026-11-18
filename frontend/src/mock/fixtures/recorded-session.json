@@ -5,19 +5,22 @@
       "text": "这是哪?唔...（捂住头）头好痛",
       "character_name": null,
       "turn_id": "T-1777",
-      "speaker_id": null
+      "speaker_id": null,
+      "scene": ""
     },
     {
       "text": "*海风卷着潮气扑进来，铁门吱呀一声晃了两下。*\n（我提着灯快步走过去，把罩子压低，光落在你脸上）\n灯塔镇，镇口的值班小屋。\n（伸手探你额上温度，指尖凉）能起来吗？",
       "character_name": "苏晚",
       "turn_id": "T-1778",
-      "speaker_id": "char_00000001"
+      "speaker_id": "char_00000001",
+      "scene": ""
     },
     {
       "text": "（我把提灯放低了些，光落到你脸上）\n灯塔底下，靠北的廊子。\n（蹲下来，指尖按了按你的太阳穴，又收回去）\n醒多久了？记不记得自己怎么倒在这儿的。\n*海风从门缝挤进来，吹得灯焰晃了一晃。*",
       "character_name": "苏晚",
       "turn_id": "T-1779",
-      "speaker_id": "char_00000001"
+      "speaker_id": "char_00000001",
+      "scene": ""
     }
   ],
   "groups": [

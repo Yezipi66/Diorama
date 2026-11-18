@@ -29,6 +29,7 @@ describe("chatOutputToMessage", () => {
         character_name: "剑修",
         turn_id: "turn_7",
         speaker_id: "char_001",
+        scene: "",
       },
       0,
     )!;
@@ -39,9 +40,35 @@ describe("chatOutputToMessage", () => {
     expect(msg.id).toBe("turn_7");
   });
 
+  it("地点带过来；空串按没有处理", () => {
+    const withScene = chatOutputToMessage(
+      {
+        text: "石阶上风大。",
+        character_name: "剑修",
+        turn_id: "turn_8",
+        speaker_id: "char_001",
+        scene: "冥界/渡口/石阶",
+      },
+      0,
+    )!;
+    expect(withScene.scene).toBe("冥界/渡口/石阶");
+
+    const emptyScene = chatOutputToMessage(
+      {
+        text: "无妨。",
+        character_name: "剑修",
+        turn_id: "turn_9",
+        speaker_id: "char_001",
+        scene: "",
+      },
+      1,
+    )!;
+    expect(emptyScene.scene).toBeUndefined();
+  });
+
   it("没有 speaker_id 和名字的行是用户发言", () => {
     const msg = chatOutputToMessage(
-      { text: "这雨停得急。", character_name: null, turn_id: "turn_6", speaker_id: null },
+      { text: "这雨停得急。", character_name: null, turn_id: "turn_6", speaker_id: null, scene: "" },
       1,
     )!;
     expect(msg.role).toBe("user");
@@ -51,11 +78,11 @@ describe("chatOutputToMessage", () => {
 
   it("turn_id 缺失时用下标兜底，id 不会全是 undefined", () => {
     const a = chatOutputToMessage(
-      { text: "一", character_name: "云锦", turn_id: null, speaker_id: "char_002" },
+      { text: "一", character_name: "云锦", turn_id: null, speaker_id: "char_002", scene: "" },
       0,
     );
     const b = chatOutputToMessage(
-      { text: "二", character_name: "狐妖", turn_id: null, speaker_id: "char_003" },
+      { text: "二", character_name: "狐妖", turn_id: null, speaker_id: "char_003", scene: "" },
       1,
     );
     expect(a!.id).not.toBe(b!.id);
@@ -67,7 +94,7 @@ describe("chatOutputToMessage", () => {
    */
   it("协议占位符 [role_reply] 不产出消息", () => {
     const msg = chatOutputToMessage(
-      { text: "[role_reply]", character_name: "char_00000100", turn_id: "T-2", speaker_id: "char_00000100" },
+      { text: "[role_reply]", character_name: "char_00000100", turn_id: "T-2", speaker_id: "char_00000100", scene: "" },
       0,
     );
     expect(msg).toBeNull();
@@ -81,7 +108,7 @@ describe("chatOutputToMessage", () => {
   it("角色台词里的方括号叙事不是占位符", () => {
     expect(isPlaceholderLine("[鬼差不语]")).toBe(false);
     const msg = chatOutputToMessage(
-      { text: "[鬼差不语]", character_name: "鬼差", turn_id: "T-9", speaker_id: "char_00000100" },
+      { text: "[鬼差不语]", character_name: "鬼差", turn_id: "T-9", speaker_id: "char_00000100", scene: "" },
       0,
     );
     expect(msg).not.toBeNull();
@@ -93,7 +120,7 @@ describe("chatOutputToMessage", () => {
    */
   it("名字缺失但有 speaker_id 的行仍是角色台词", () => {
     const msg = chatOutputToMessage(
-      { text: "无妨。", character_name: null, turn_id: "T-2", speaker_id: "char_00000100" },
+      { text: "无妨。", character_name: null, turn_id: "T-2", speaker_id: "char_00000100", scene: "" },
       0,
     );
     expect(msg!.role).toBe("character");
@@ -107,8 +134,8 @@ describe("getSessionHistory", () => {
 
   it("把后端的 snake_case 数组转成 Message[]", async () => {
     invokeMock.mockResolvedValueOnce([
-      { text: "这雨停得急。", character_name: null, turn_id: "t1", speaker_id: null },
-      { text: "无妨。", character_name: "剑修", turn_id: "t2", speaker_id: "char_001" },
+      { text: "这雨停得急。", character_name: null, turn_id: "t1", speaker_id: null, scene: "" },
+      { text: "无妨。", character_name: "剑修", turn_id: "t2", speaker_id: "char_001", scene: "" },
     ]);
     const out = await getSessionHistory("s1");
     expect(out).toHaveLength(2);
@@ -128,9 +155,9 @@ describe("getSessionHistory", () => {
    */
   it("过滤掉占位符行，其余照常返回", async () => {
     invokeMock.mockResolvedValueOnce([
-      { text: "哎哟，这大半夜的……", character_name: null, turn_id: "T-1", speaker_id: null },
-      { text: "[role_reply]", character_name: null, turn_id: "T-2", speaker_id: "char_00000100" },
-      { text: "哟，这位朋友，好眼力。", character_name: "吟游诗人", turn_id: "T-4", speaker_id: "char_00000106" },
+      { text: "哎哟，这大半夜的……", character_name: null, turn_id: "T-1", speaker_id: null, scene: "" },
+      { text: "[role_reply]", character_name: null, turn_id: "T-2", speaker_id: "char_00000100", scene: "" },
+      { text: "哟，这位朋友，好眼力。", character_name: "吟游诗人", turn_id: "T-4", speaker_id: "char_00000106", scene: "" },
     ]);
     const out = await getSessionHistory("story_00000001");
     expect(out).toHaveLength(2);

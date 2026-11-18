@@ -24,6 +24,8 @@ export interface ChatOutputEvent {
     turn_id: string | null;
     /** 说话角色 id（char_xxx）；用户发言为 null。 */
     speaker_id: string | null;
+    /** 这条消息落下时记录的地点；空串 = 当时没人记录位置。 */
+    scene: string;
 }
 
 // LLM status event payload (mirrors LLMStatus from Rust)

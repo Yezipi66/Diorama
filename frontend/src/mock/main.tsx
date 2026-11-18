@@ -26,6 +26,7 @@ interface Fixture {
     character_name: string | null;
     turn_id: string;
     speaker_id: string | null;
+    scene: string;
   }[];
   groups: {
     group_id: string;

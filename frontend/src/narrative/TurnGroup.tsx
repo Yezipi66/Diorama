@@ -1,4 +1,6 @@
+import { Fragment } from "react";
 import { NarrativeMessage } from "./NarrativeMessage";
+import { SceneShift, sceneShiftBetween, type SceneShiftPair } from "./SceneShift";
 import type { SpeakerRun } from "./mergeSpeakerRuns";
 
 /**
@@ -16,6 +18,11 @@ import type { SpeakerRun } from "./mergeSpeakerRuns";
 export interface TurnGroupProps {
   /** 场景路径，形如「酒馆 › 大厅」；空字符串则不显示组头。 */
   sceneAtStart: string;
+  /**
+   * 本节第一条消息之前要显示的换场行 —— 上一组的末尾与本节的开头地点不同
+   * 时由 `buildStreamSections` 算好。它让分组边界不吞掉换场。
+   */
+  sceneShiftAtStart?: SceneShiftPair | null;
   /** 发言容器，按顺序。 */
   runs: SpeakerRun[];
   /** 视角选中的角色 id。 */
@@ -32,6 +39,7 @@ export interface TurnGroupProps {
 
 export function TurnGroup({
   sceneAtStart,
+  sceneShiftAtStart = null,
   runs,
   perspectiveCharacterId,
   visibilityMap,
@@ -39,6 +47,21 @@ export function TurnGroup({
   avatars,
   positions,
 }: TurnGroupProps) {
+  //  换场行是**显示元素**，不往消息数组里塞假消息：消息 id、视角高亮、
+  //  删除都按真实消息算，多一条就会被算进去。
+  //
+  //  这里只管本节内部的相邻两条；跨节的由 `sceneShiftAtStart` 承载。
+  //  两侧任一为空都不插：说不出地点不是换场。
+  let previousScene: string | undefined;
+  const blocks = runs.map((run) => ({
+    run,
+    items: run.messages.map((message) => {
+      const shift = sceneShiftBetween(previousScene, message.scene);
+      previousScene = message.scene;
+      return { message, shift };
+    }),
+  }));
+
   return (
     <section className="w-full max-w-[680px] relative pl-[18px]">
       {/* cue rail：左侧 2px 竖条 */}
@@ -46,6 +69,10 @@ export function TurnGroup({
 
       {sceneAtStart ? (
         <div className="text-[10px] text-muted-foreground mb-2">{sceneAtStart}</div>
+      ) : null}
+
+      {sceneShiftAtStart ? (
+        <SceneShift from={sceneShiftAtStart.from} to={sceneShiftAtStart.to} />
       ) : null}
 
       {/*
@@ -60,9 +87,9 @@ export function TurnGroup({
         连续的话，本来就该连着读。
       */}
       <div className="space-y-3">
-        {runs.map((run) => (
+        {blocks.map(({ run, items }) => (
           <div key={run.key}>
-            {run.messages.map((m, index) => {
+            {items.map(({ message: m, shift }, index) => {
               const speakerId = m.character_id ?? null;
               // 视角变暗：当前视角看不到这条。
               let dimmed = false;
@@ -79,19 +106,21 @@ export function TurnGroup({
               }
 
               return (
-                <NarrativeMessage
-                  key={m.id}
-                  text={m.text}
-                  characterName={m.characterName ?? null}
-                  speakerId={speakerId}
-                  position={speakerId ? positions?.[speakerId] ?? null : null}
-                  avatarUrl={speakerId ? avatars?.[speakerId] ?? null : null}
-                  perspectiveCharacterId={perspectiveCharacterId}
-                  dimmed={dimmed}
-                  speaking={speakerId != null && speakerId === activeSpeakerId}
-                  // 一个容器一个名牌：同一角色的后续发言不再重复画头。
-                  showHeader={index === 0}
-                />
+                <Fragment key={m.id}>
+                  {shift ? <SceneShift from={shift.from} to={shift.to} /> : null}
+                  <NarrativeMessage
+                    text={m.text}
+                    characterName={m.characterName ?? null}
+                    speakerId={speakerId}
+                    position={speakerId ? positions?.[speakerId] ?? null : null}
+                    avatarUrl={speakerId ? avatars?.[speakerId] ?? null : null}
+                    perspectiveCharacterId={perspectiveCharacterId}
+                    dimmed={dimmed}
+                    speaking={speakerId != null && speakerId === activeSpeakerId}
+                    // 一个容器一个名牌：同一角色的后续发言不再重复画头。
+                    showHeader={index === 0}
+                  />
+                </Fragment>
               );
             })}
           </div>

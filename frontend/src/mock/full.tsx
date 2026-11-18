@@ -26,6 +26,7 @@ interface Fixture {
     character_name: string | null;
     turn_id: string;
     speaker_id: string | null;
+    scene: string;
   }[];
   groups: {
     group_id: string;
@@ -229,6 +230,7 @@ function simulateReply() {
       character_name: FIRST.name,
       turn_id: null,
       speaker_id: FIRST.character_id,
+      scene: "",
     });
     replyIndex += 1;
     emit("chat-busy", { busy: false });

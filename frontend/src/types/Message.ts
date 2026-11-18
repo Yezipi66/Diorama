@@ -12,5 +12,11 @@ export interface Message {
   character_id?: string | null;
   /** 说话角色名，形如「云锦 (char_001)」；用户消息为 null。 */
   characterName?: string;
+  /**
+   * 这条消息落下时记录的地点，形如「冥界/渡口/石阶」。
+   *
+   * 空串在转换时变成 undefined：说不出地点不是「地点为空」，不该参与换场判断。
+   */
+  scene?: string;
   timestamp: number;
 }

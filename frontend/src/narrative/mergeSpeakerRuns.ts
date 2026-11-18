@@ -1,4 +1,5 @@
 import type { Message } from "../types/Message";
+import { sceneShiftBetween, type SceneShiftPair } from "./SceneShift";
 
 /**
  * 把「同一个角色的连续发言」并成一个容器。
@@ -51,6 +52,13 @@ export interface StreamSection {
   key: string;
   /** 场景路径；空字符串则不显示组头。 */
   sceneAtStart: string;
+  /**
+   * 本节第一条消息之前要显示的换场行，形如「由 A 切换至 B」。
+   *
+   * `null` = 不显示。跨轮组的那一处由它承载：一组的最后一条与下一组的
+   * 第一条相邻，分组边界不该把地点变化吞掉。
+   */
+  sceneShiftAtStart: SceneShiftPair | null;
   runs: SpeakerRun[];
 }
 
@@ -91,8 +99,22 @@ export function buildStreamSections(
     sections.push({
       key: group.groupId,
       sceneAtStart: group.sceneAtStart,
+      sceneShiftAtStart: null,
       runs,
     });
+  }
+
+  // 跨轮组的换场：按**渲染顺序**取上一节的最后一条与本节的第一条比较。
+  // 空节（整节都被并进上一节）没有消息，跳过并沿用再上一条 —— 否则一次
+  // 合并就会让后面的变化失去参照。
+  let previousScene: string | undefined;
+  for (const section of sections) {
+    const first = section.runs[0]?.messages[0];
+    section.sceneShiftAtStart = sceneShiftBetween(previousScene, first?.scene);
+
+    const lastRun = section.runs[section.runs.length - 1];
+    const last = lastRun?.messages[lastRun.messages.length - 1];
+    if (last) previousScene = last.scene;
   }
 
   return sections;

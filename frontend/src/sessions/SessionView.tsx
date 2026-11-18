@@ -126,6 +126,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
             <TurnGroup
               key={section.key}
               sceneAtStart={section.sceneAtStart}
+              sceneShiftAtStart={section.sceneShiftAtStart}
               runs={section.runs}
             />
           ))}

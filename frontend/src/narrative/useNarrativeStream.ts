@@ -124,7 +124,13 @@ export function useNarrativeStream(
 
   // ── 收到新消息（chat-output 事件）──
   const appendOutput = useCallback(
-    (characterName: string, text: string, turnId: string | null, speakerId: string | null) => {
+    (
+      characterName: string,
+      text: string,
+      turnId: string | null,
+      speakerId: string | null,
+      scene?: string,
+    ) => {
       nextIdRef.current += 1;
       const id = `live_${nextIdRef.current}`;
       setMessages((prev) => [
@@ -136,6 +142,8 @@ export function useNarrativeStream(
           text,
           character_id: speakerId,
           characterName,
+          // 空串当没有：没有地点就不参与换场判断。
+          scene: scene ? scene : undefined,
           timestamp: Date.now(),
         },
       ]);

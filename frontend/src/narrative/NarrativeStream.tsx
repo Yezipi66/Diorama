@@ -53,6 +53,7 @@ export function NarrativeStream({
       event.text,
       event.turn_id ?? null,
       event.speaker_id ?? null,
+      event.scene,
     );
   });
   useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
@@ -111,6 +112,7 @@ export function NarrativeStream({
             <TurnGroup
               key={section.key}
               sceneAtStart={section.sceneAtStart}
+              sceneShiftAtStart={section.sceneShiftAtStart}
               runs={section.runs}
               perspectiveCharacterId={perspective.selected}
               visibilityMap={visibility.map}
