@@ -64,7 +64,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 34;
+pub const SCHEMA_VERSION: i64 = 35;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1447,6 +1447,68 @@ fn apply_v34(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     backfill_clusters(tx)
 }
 
+/// v35 — 簇的两条查询索引。
+///
+/// 簇会一直堆积：每次有人进出、每次用户换地方都是一条。行很小（id + 会话 +
+/// 路径 + 两个整数），一万条不到一兆，所以「堆积」本身不是问题；**没有索引的
+/// 查询**才是。
+///
+/// 两个真正会跑热的形状：
+///
+/// * **这一段里有哪些消息** —— `WHERE cluster_id = ?`。窗口按簇取之后每次组装
+///   都要走它。`turns` 上没有这个索引，就是全表扫。
+/// * **现在开着的是哪一段** —— `WHERE session = ? AND until_seq IS NULL`。
+///   每次写入都要问一次。部分索引（只索引还开着的那几行）比全表索引更小，
+///   而且正好只服务这一种问法。
+fn apply_v35(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if table_exists(tx, "turns")? {
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_turns_cluster ON turns(cluster_id);")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if table_exists(tx, "clusters")? {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_clusters_open \
+             ON clusters(session) WHERE until_seq IS NULL;",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The objects v35 promises, checked by the fast path.
+fn v35_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let count = |name: &str| -> Result<i64, StoreError> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))
+    };
+    //  没有对应的表就没有对应的索引：只查表存在时的那一个。
+    let has_turns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_turns > 0 && count("idx_turns_cluster")? == 0 {
+        return Ok(false);
+    }
+    let has_clusters: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'clusters'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_clusters > 0 && count("idx_clusters_open")? == 0 {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 /// The objects v33 promises, checked by the fast path.
 fn v33_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     //  Raw lookups, the same shape as v32's: the `table_exists` helpers take a
@@ -2061,6 +2123,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     if !v33_objects_present(conn)? {
         return Ok(false);
     }
+    if !v35_objects_present(conn)? {
+        return Ok(false);
+    }
 
     let n: i64 = conn
         .query_row(
@@ -2290,6 +2355,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v32(&tx)?;
                     apply_v33(&tx)?;
                     apply_v34(&tx)?;
+                    apply_v35(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

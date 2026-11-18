@@ -124,7 +124,8 @@ fn turns_are_grouped_by_the_events_that_changed_the_room() {
     {
         let conn = rusqlite::Connection::open(&path).expect("raw open");
         conn.execute_batch(
-            "DROP TABLE clusters; ALTER TABLE turns DROP COLUMN cluster_id;",
+            //  先把引用这一列的索引丢掉，否则 SQLite 拒绝删列。
+            "DROP INDEX IF EXISTS idx_turns_cluster; DROP INDEX IF EXISTS idx_clusters_open; DROP TABLE clusters; ALTER TABLE turns DROP COLUMN cluster_id;",
         )
         .expect("the v33 objects are gone");
         conn.pragma_update(None, "user_version", 32)
@@ -164,7 +165,9 @@ fn a_session_with_no_moves_is_one_cluster() {
     }
     {
         let conn = rusqlite::Connection::open(&path).expect("raw open");
-        conn.execute_batch("DROP TABLE clusters; ALTER TABLE turns DROP COLUMN cluster_id;")
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_turns_cluster; DROP INDEX IF EXISTS idx_clusters_open; DROP TABLE clusters; ALTER TABLE turns DROP COLUMN cluster_id;",
+        )
             .expect("the v33 objects are gone");
         conn.pragma_update(None, "user_version", 32)
             .expect("the stamp is rewound");
