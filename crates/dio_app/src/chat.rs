@@ -3727,8 +3727,24 @@ where
                 .map(|(_, pos)| pos);
             let still_able: Vec<(CharacterId, String)> = known
                 .iter()
-                .filter(|(id, _)| {
-                    if spoken_this_turn.contains(id) || !can_speak(&kernel, id) {
+                .filter(|(id, name)| {
+                    //  「一次说完」对 @ 也成立：说过的人不再开口。
+                    if spoken_this_turn.contains(id) {
+                        return false;
+                    }
+                    //  @ 点名强拉（owner 2026-11-18）：「哪怕不在场，哪怕昏迷，都要
+                    //  强答」。它绕过的是导演与候选池，所以这里必须**先放行**，
+                    //  否则池子被过滤空之后循环在下面直接 break，@ 永远走不到。
+                    //  窗口照常按簇组装 —— 强拉只决定谁开口，不改变它听见了什么。
+                    //
+                    //  `@` 后面写的可能是 id，也可能是卡上的名字，两样都认。
+                    if current_mentions
+                        .iter()
+                        .any(|mention| mention.name == id.as_str() || mention.name == name.as_str())
+                    {
+                        return true;
+                    }
+                    if !can_speak(&kernel, id) {
                         return false;
                     }
                     let listener = kernel.position(id).ok();
