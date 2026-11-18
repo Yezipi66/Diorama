@@ -387,6 +387,18 @@ pub const ENV_WORLD_NAME: &str = "DIORAMA_WORLD_NAME";
 /// put nothing where a person should be.
 pub const ENV_UNRESOLVED_NAME: &str = "DIORAMA_UNRESOLVED_NAME";
 
+/// 一轮里没有任何角色回应时，写给玩家的那一行系统提示。
+///
+/// **空串是有效值**：它关掉这条提示。这与本文件里其它字符串旋钮的
+/// 「空 = 未设置」不同 —— 一个池子空了却没人开口的回合，玩家有权选择
+/// 不被一句系统话安慰。
+pub const ENV_NO_REPLY_NOTICE: &str = "DIORAMA_NO_REPLY_NOTICE";
+
+/// [`Settings::no_reply_notice`] 的默认值。
+///
+/// 一句话，不是协议标记：它走 `@note` 通道，前端把它渲染成一行独立的小字。
+pub const DEFAULT_NO_REPLY_NOTICE: &str = "啊咧，好像没有得到任何回应。";
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -651,6 +663,11 @@ pub struct Settings {
     /// (`dio_core::placeholder::UNNAMED_DISPLAY`): a model is told a *state*,
     /// a person is shown a *word for a person*.
     pub unresolved_name: String,
+    /// 这一轮一个角色都没说话（因为候选池为空）时，写给玩家看的一行系统提示。
+    ///
+    /// 空串 = 不显示。它不是任何角色说的话，所以走 `@note` 通道；默认那句话
+    /// 只描述事实，不假装是剧情的一部分。
+    pub no_reply_notice: String,
 }
 
 impl Default for Settings {
@@ -692,6 +709,7 @@ impl Default for Settings {
             reply_strategy: ReplyStrategy::default(),
             world_name: String::new(),
             unresolved_name: crate::display::UNRESOLVED.to_owned(),
+            no_reply_notice: DEFAULT_NO_REPLY_NOTICE.to_owned(),
         }
     }
 }
@@ -875,6 +893,13 @@ impl Settings {
             // staring at nothing where a name should be.
             unresolved_name: var(ENV_UNRESOLVED_NAME)
                 .unwrap_or_else(|| crate::display::UNRESOLVED.to_owned()),
+            // 这里**不**走 `var` 的「空 = 未设置」规则：空串是关掉提示的
+            // 有效方式，只有 lookup 完全没给值时才落到默认。`from_env` 的
+            // `std::env::var` 对 `DIORAMA_NO_REPLY_NOTICE=` 返回 `Some("")`，
+            // 所以带等号的空值确实能把它关掉。
+            no_reply_notice: lookup(ENV_NO_REPLY_NOTICE)
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_else(|| d.no_reply_notice.clone()),
         }
     }
 
@@ -1595,6 +1620,7 @@ mod tests {
             (ENV_REPLY_STRATEGY, "DIORAMA_REPLY_STRATEGY"),
             (ENV_WORLD_NAME, "DIORAMA_WORLD_NAME"),
             (ENV_UNRESOLVED_NAME, "DIORAMA_UNRESOLVED_NAME"),
+            (ENV_NO_REPLY_NOTICE, "DIORAMA_NO_REPLY_NOTICE"),
             (
                 crate::tool_call::ENV_MAX_TOOL_ITERATIONS,
                 "DIORAMA_MAX_TOOL_ITERATIONS",
@@ -1607,6 +1633,27 @@ mod tests {
         for (named, on_the_wire) in pinned {
             assert_eq!(named, on_the_wire, "env name drifted: {named}");
         }
+    }
+
+    /// 默认那句话在场，而且空串确实能把它关掉 —— 后者是本项与其它字符串
+    /// 旋钮唯一不同的规则，必须被钉住。
+    #[test]
+    fn the_no_reply_notice_defaults_to_a_sentence_and_empty_turns_it_off() {
+        assert_eq!(
+            Settings::default().no_reply_notice,
+            DEFAULT_NO_REPLY_NOTICE
+        );
+        assert!(!DEFAULT_NO_REPLY_NOTICE.is_empty());
+
+        let off = Settings::from_lookup(&|name| {
+            (name == ENV_NO_REPLY_NOTICE).then(|| String::new())
+        });
+        assert_eq!(off.no_reply_notice, "", "空串是「不显示」，不是「用默认」");
+
+        let custom = Settings::from_lookup(&|name| {
+            (name == ENV_NO_REPLY_NOTICE).then(|| "  没人应声。  ".to_owned())
+        });
+        assert_eq!(custom.no_reply_notice, "没人应声。", "字符串旋钮照常 trim");
     }
 
     /// The host's composed pairs must win exactly like the same name/value

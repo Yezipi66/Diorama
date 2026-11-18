@@ -84,6 +84,12 @@ pub struct ChatOutput {
     /// 判断「自己的视角看自己的内心想法」。名字不带 id 后缀（历史里的
     /// 名字来自角色卡），所以不能从名字反推。
     pub speaker_id: Option<String>,
+    /// 这句话说在哪（`realm/zone/scene`）。空串 = 当时没人记录位置。
+    ///
+    /// 值来自 `TurnRecord.scene_id`。历史走 `get_session_history`，实时走
+    /// `@scene` 协议行 —— 后端在 `@turn` 之后写它，解析器把它交给下一条
+    /// `[name]` 台词，随后清空，避免上一句的地点漏到这一句上。
+    pub scene: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2153,6 +2159,11 @@ struct ChatProtocol {
     last_turn_id: Option<String>,
     /// 待用的说话人 id，由紧随其后的那一条 `[name]` 消费。
     last_speaker_id: Option<String>,
+    /// 待用的地点（`@scene <realm/zone/scene>`），同样由下一条 `[name]` 消费。
+    ///
+    /// `Option` 而不是 `String`，是为了让「这句没有 @scene」表达成 `None`
+    /// 并被 `take()` 清空 —— 否则上一句的地点会漏到下一句上。
+    last_scene: Option<String>,
     /// 攒着还没发的那条回复。
     pending: Option<ChatOutput>,
 }
@@ -2184,6 +2195,14 @@ impl ChatProtocol {
 
         if let Some(rest) = line.strip_prefix("@turn ") {
             self.last_turn_id = Some(rest.trim().to_string());
+            return effects;
+        }
+
+        // `@scene <realm/zone/scene>` —— 这句话说在哪。后端在 `@turn` 之后写，
+        // 空串也是一次有效值（当时没人记录位置），所以这里不拒绝空 tail：
+        // 拒绝它会让上一句的地点被下一条台词继承。
+        if let Some(rest) = line.strip_prefix("@scene ") {
+            self.last_scene = Some(rest.trim().to_string());
             return effects;
         }
 
@@ -2320,6 +2339,7 @@ impl ChatProtocol {
                 line,
                 &self.last_turn_id,
                 &mut self.last_speaker_id,
+                self.last_scene.take(),
                 resolve_name,
             ) {
                 self.pending = Some(output);
@@ -2889,6 +2909,7 @@ fn parse_chat_output_line(
     line: &str,
     last_turn_id: &Option<String>,
     last_speaker_id: &mut Option<String>,
+    scene: Option<String>,
     resolve_name: &dyn Fn(&str) -> Option<String>,
 ) -> Option<ChatOutput> {
     if !line.starts_with('[') {
@@ -2911,6 +2932,7 @@ fn parse_chat_output_line(
         character_name: Some(name),
         turn_id: last_turn_id.clone(),
         speaker_id,
+        scene: scene.unwrap_or_default(),
     })
 }
 
@@ -6923,6 +6945,7 @@ fn get_session_history(
                 } else {
                     Some(turn.speaker.as_str().to_string())
                 },
+                scene: turn.scene_id,
             }
         })
         .collect())
@@ -7907,7 +7930,7 @@ mod chat_output_line_tests {
         let mut pending = Some("char_001".to_string());
         let turn = Some("turn_7".to_string());
 
-        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, &card_name)
+        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, None, &card_name)
             .expect("a bracketed line is a chat output");
         assert_eq!(first.speaker_id.as_deref(), Some("char_001"));
         assert_eq!(first.character_name.as_deref(), Some("剑修"));
@@ -7922,12 +7945,12 @@ mod chat_output_line_tests {
         let mut pending = Some("char_001".to_string());
         let turn = None;
 
-        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, &card_name).unwrap();
+        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, None, &card_name).unwrap();
         assert_eq!(first.speaker_id.as_deref(), Some("char_001"));
 
         // 紧接着一条没有 `@speaker` 的台词：必须是 None，不能是 char_001。
         let second =
-            parse_chat_output_line("[云锦] （由你代演）他的伤我来。", &turn, &mut pending, &card_name)
+            parse_chat_output_line("[云锦] （由你代演）他的伤我来。", &turn, &mut pending, None, &card_name)
                 .expect("still a chat output");
         assert_eq!(
             second.speaker_id, None,
@@ -7944,7 +7967,7 @@ mod chat_output_line_tests {
         let turn = None;
 
         // 待用的 id 是剑修，台词却是云锦说的 —— 不能归给剑修。
-        let out = parse_chat_output_line("[云锦] 他的伤我来。", &turn, &mut pending, &card_name)
+        let out = parse_chat_output_line("[云锦] 他的伤我来。", &turn, &mut pending, None, &card_name)
             .expect("still a chat output");
         assert_eq!(
             out.speaker_id, None,
@@ -7958,7 +7981,7 @@ mod chat_output_line_tests {
     #[test]
     fn an_unknown_card_keeps_the_id() {
         let mut pending = Some("char_999".to_string());
-        let out = parse_chat_output_line("[无名] 谁？", &None, &mut pending, &card_name).unwrap();
+        let out = parse_chat_output_line("[无名] 谁？", &None, &mut pending, None, &card_name).unwrap();
         assert_eq!(out.speaker_id.as_deref(), Some("char_999"));
     }
 
@@ -7971,14 +7994,14 @@ mod chat_output_line_tests {
 
         for line in ["@turn turn_9", "⚠ 导演 LLM 不可用", "=== 角色状态 ===", ""] {
             assert!(
-                parse_chat_output_line(line, &turn, &mut pending, &card_name).is_none(),
+                parse_chat_output_line(line, &turn, &mut pending, None, &card_name).is_none(),
                 "{line:?} is not a chat output"
             );
         }
         assert_eq!(pending.as_deref(), Some("char_002"), "still waiting");
 
         let out =
-            parse_chat_output_line("[云锦] 檐角也塌了一角。", &turn, &mut pending, &card_name).unwrap();
+            parse_chat_output_line("[云锦] 檐角也塌了一角。", &turn, &mut pending, None, &card_name).unwrap();
         assert_eq!(out.speaker_id.as_deref(), Some("char_002"));
     }
 
@@ -7987,9 +8010,9 @@ mod chat_output_line_tests {
     fn only_a_leading_bracket_marks_a_line() {
         let mut pending = None;
         let turn = None;
-        assert!(parse_chat_output_line("他说 [这样] 不对", &turn, &mut pending, &card_name).is_none());
+        assert!(parse_chat_output_line("他说 [这样] 不对", &turn, &mut pending, None, &card_name).is_none());
         // 行首有 '[' 但没有 ']' 时不 panic，也不产出。
-        assert!(parse_chat_output_line("[没有闭合", &turn, &mut pending, &card_name).is_none());
+        assert!(parse_chat_output_line("[没有闭合", &turn, &mut pending, None, &card_name).is_none());
     }
 
     /// Hark 阻塞项 #1：start → stop → status。
@@ -8135,6 +8158,33 @@ mod chat_protocol_tests {
             flushed[0].turn_id.as_deref(),
             Some("T-1778"),
             "回复属于 `@turn` 报出的那条 turn，不是下一个"
+        );
+    }
+
+    /// `@scene` 属于紧随其后的那一条台词，而且只属于它：下一条没有
+    /// `@scene` 的台词必须得到空串，不能继承上一句的地点。
+    #[test]
+    fn a_scene_belongs_to_the_next_reply_and_is_consumed() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(
+            &mut protocol,
+            &[
+                "@turn T-1",
+                "@scene 冥界/渡口/石阶",
+                "@speaker char_001",
+                "[苏晚] 无妨。",
+                "@turn T-2",
+                "@speaker char_001",
+                "[苏晚] 走吧。",
+            ],
+        );
+
+        let flushed = replies(&effects);
+        assert_eq!(flushed.len(), 2, "one reply per line, not per marker");
+        assert_eq!(flushed[0].scene, "冥界/渡口/石阶");
+        assert_eq!(
+            flushed[1].scene, "",
+            "没有 @scene 的台词不能继承上一句的地点"
         );
     }
 

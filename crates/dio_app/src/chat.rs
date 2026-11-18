@@ -1741,15 +1741,70 @@ fn latest_user_turn_id(
     repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
     session: &SessionId,
 ) -> Option<String> {
-    // Bounded, not "the whole transcript": the newest user line is at the end,
-    // and `recent_turns` stops after its LIMIT. A window large enough to span
-    // a long round of replies between two user lines is enough.
+    latest_user_turn_record(repo, session).map(|turn| turn.id.as_str().to_string())
+}
+
+/// The newest user line, as a record rather than just an id.
+///
+/// A candidate's audibility is judged against **the moment the user said the
+/// line**, and that question needs the record's `seq` and `scene_id`, not its
+/// id. `recent_turns` already excludes superseded rows, so the last
+/// `UserMessage` in this window is the line the current round is answering.
+///
+/// Bounded for the same reason [`latest_user_turn_id`] was: the newest user
+/// line is at the end, and the window only has to span the replies since the
+/// previous one.
+fn latest_user_turn_record(
+    repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Option<dio_core::transcript::TurnRecord> {
     let turns = repo.recent_turns(session, 64).ok()?;
     turns
-        .iter()
+        .into_iter()
         .rev()
-        .find(|turn| matches!(turn.kind, SourceType::UserMessage) && turn.superseded_by.is_empty())
-        .map(|turn| turn.id.as_str().to_string())
+        .find(|turn| matches!(turn.kind, SourceType::UserMessage))
+}
+
+/// Whether `character` heard `user_turn` **when it was said**.
+///
+/// The trail answers where the character stood at the user line's `seq`, which
+/// is the whole point: `hears_now` compares *current* positions, so somebody
+/// who left and came back is audible again even though the line was said while
+/// it was away. Falling back to `hears_now` is deliberate — a missing user
+/// record or a trail that could not be read must not empty the pool.
+fn heard_when_user_spoke(
+    character: &CharacterId,
+    user_turn: Option<&dio_core::transcript::TurnRecord>,
+    trail: Option<&dio_core::memory::SceneTrail>,
+    player_pos: Option<&CharacterPosition>,
+    listener: Option<&CharacterPosition>,
+) -> bool {
+    match (user_turn, trail) {
+        (Some(record), Some(trail)) => {
+            dio_core::memory::judge_turns(character, std::slice::from_ref(record), trail)
+                .iter()
+                .any(|(_, verdict)| verdict.is_visible())
+        }
+        // No user line to judge against, or no trail for this character:
+        // keep the old "can it hear the player now" rule rather than
+        // silently emptying the candidate pool.
+        _ => dio_core::session::position::hears_now(player_pos, listener),
+    }
+}
+
+/// The `@note` text for a round nobody answered, if that round ended because
+/// the candidate pool was empty and the user asked for the notice.
+///
+/// `None` for every other reason a round can be silent — a model error, decay,
+/// `/quit`, or a normal end after somebody spoke — so the notice cannot be
+/// mistaken for an error report. An empty setting also yields `None`.
+fn no_reply_notice(
+    settings: &Settings,
+    pool_was_empty: bool,
+    somebody_spoke: bool,
+) -> Option<&str> {
+    let text = settings.no_reply_notice.trim();
+    (pool_was_empty && !somebody_spoke && !text.is_empty()).then_some(text)
 }
 
 /// 这个角色现在能不能说话（可交流）。
@@ -3681,6 +3736,10 @@ where
         let initial_mentions = crate::director::resolvable_mentions(said, &known);
         let mut mentions = initial_mentions;
         let mut round_counted = false;
+        //  This round ended because the candidate pool ran out, not because
+        //  decay/model failure stopped it. Only that case gets the no-reply
+        //  notice below.
+        let mut pool_was_empty = false;
         // A `timing=now` action cancels only the current character. The
         // following loop iteration must get one fresh selection opportunity;
         // normal probabilistic decay still controls all other turns.
@@ -3692,6 +3751,47 @@ where
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
+
+        //  The line this round is answering, and where each candidate stood
+        //  **when it was said**. Both are read once per user turn, not once per
+        //  selection: the trail is a history query, and repeating it inside the
+        //  loop would put a store read between every attempt to pick a speaker.
+        //
+        //  `None` in either place falls back to the old "hear the player now"
+        //  rule. A missing user row or an unreadable trail is a reason to be
+        //  conservative, not a reason to empty the pool.
+        let user_echo = latest_user_turn_record(&repo, &resolved.session);
+        let listening_trails: std::collections::HashMap<CharacterId, dio_core::memory::SceneTrail> =
+            match user_echo.as_ref() {
+                Some(_) => known
+                    .iter()
+                    .filter_map(|(id, _)| match repo.scene_trail(&resolved.session, id) {
+                        Ok(stops) => {
+                            let present = kernel
+                                .position(id)
+                                .ok()
+                                .map(|p| p.scene_path())
+                                .unwrap_or_default();
+                            Some((id.clone(), dio_core::memory::SceneTrail::new(stops, present)))
+                        }
+                        Err(e) => {
+                            eprintln!("⚠ 无法读取 {id} 的场景轨迹，本回合对它退回「此刻」判据: {e}");
+                            None
+                        }
+                    })
+                    .collect(),
+                None => std::collections::HashMap::new(),
+            };
+        //  玩家的位置不在 kernel 里（注释见 `chat.rs` 种子那段：*不进
+        //  kernel*，绑定了会牵动轮转与结算的候选面）。所以这里从仓库读
+        //  它自己那一行 —— 和写入 `turns.scene_id` 的那段用的是同一张表，
+        //  不存在第二个真相。它只用于「找不到用户那条消息 / 没有轨迹」时的
+        //  旧判据兜底；正常情况下判的是那句话说出时的站位。
+        let player_pos = repo
+            .load_character_state(&resolved.session, &args.user)
+            .ok()
+            .flatten()
+            .map(|(_, pos)| pos);
         loop {
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
@@ -3710,21 +3810,15 @@ where
             //  **会话累计**发言次数（`replies`），它没有「本回合」这个视角，因此
             //  没有依据知道自己刚刚点过谁 —— owner 实测到鬼差连答三条、内容几乎
             //  逐字重复。规则给确定性；提示词将来可以再加自然度。
-            //  候选 = 本回合没说过 ∧ 状态能开口 ∧ **此刻听得见玩家**。
+            //  候选 = 本回合没说过 ∧ 状态能开口 ∧ **用户那句话说出时听得见**。
             //
-            //  第三条以前没有，于是站在桥头的人可以被选中去回答石阶上的那句
-            //  话 —— 它其实听不见，提示里的历史又全被场景过滤掉了，结果它只能
-            //  接着自己上一句往下说。判据与判定层同源：两侧都没位置（没有地图
-            //  的会话）按「一屋」算，否则没地图的会话谁都接不了话。
-            //  玩家的位置不在 kernel 里（注释见 `chat.rs` 种子那段：*不进
-            //  kernel*，绑定了会牵动轮转与结算的候选面）。所以这里从仓库读
-            //  它自己那一行 —— 和写入 `turns.scene_id` 的那段用的是同一张表，
-            //  不存在第二个真相。
-            let player_pos = repo
-                .load_character_state(&resolved.session, &args.user)
-                .ok()
-                .flatten()
-                .map(|(_, pos)| pos);
+            //  第三条以前判的是「此刻」：站在桥头的人可以被选中去回答石阶上的
+            //  那句话 —— 它其实听不见，提示里的历史又全被场景过滤掉了，结果
+            //  它只能接着自己上一句往下说。更隐蔽的一种是**离开又回来**的人：
+            //  此刻它听得见，但用户那句话是在它不在场时说的，于是它被叫起来
+            //  回答一句它没听见的话。判据改为那条用户消息的 `seq` 上的站位，
+            //  与 `judge_turns` 同源；两侧都没位置（没有地图的会话）按「一屋」
+            //  算，否则没地图的会话谁都接不了话。
             let still_able: Vec<(CharacterId, String)> = known
                 .iter()
                 .filter(|(id, name)| {
@@ -3748,11 +3842,18 @@ where
                         return false;
                     }
                     let listener = kernel.position(id).ok();
-                    dio_core::session::position::hears_now(player_pos.as_ref(), listener.as_ref())
+                    heard_when_user_spoke(
+                        id,
+                        user_echo.as_ref(),
+                        listening_trails.get(id),
+                        player_pos.as_ref(),
+                        listener.as_ref(),
+                    )
                 })
                 .cloned()
                 .collect();
             if still_able.is_empty() {
+                pool_was_empty = true;
                 break;
             }
             let able_ids: Vec<CharacterId> = still_able.iter().map(|(id, _)| id.clone()).collect();
@@ -5389,6 +5490,13 @@ where
             let character_turn_id = repo
                 .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            //  这句话说在哪。从刚写下的行里读回，而不是拿 kernel 再算一遍：
+            //  `append_turn` 里的 `snapshot_coordinates` 是唯一写入点，第二个
+            //  公式就是第二个真相。空串照原样下发 —— 没有位置不是「到处都是」。
+            let reply_scene = repo
+                .turn(&character_turn_id)
+                .map(|turn| turn.scene_id)
+                .unwrap_or_default();
             //  一次说完（owner 裁决）：这句话已经落库，这个角色在本回合里说完了 ——
             //  之后不再进候选。放在落库之后而不是选中之后：模型没产出台词的那条
             //  路径不算“说过话”，不该因此把这个人从本回合里划掉。
@@ -5400,6 +5508,10 @@ where
             // with the prompt.
             writeln!(out).map_err(io_failed)?;
             writeln!(out, "@turn {}", character_turn_id.as_str()).map_err(io_failed)?;
+            //  地点跟着 `@turn` 走，且**总是**写：空串也是一次显式重置，
+            //  前端按「上一条 @scene 属于下一条台词」消费，缺行会让上一句的
+            //  地点漏到这一句上。`@` 开头，所以它同时是上一条回复的结束信号。
+            writeln!(out, "@scene {}", reply_scene).map_err(io_failed)?;
             // Signal only: stdout is the *user-visible* channel, and the tool
             // protocol must never be echoed into it (that is the whole contract
             // `tool_rounds_are_hidden_and_results_reach_the_model` asserts).
@@ -5862,6 +5974,27 @@ where
                 break;
             }
         } // end inner director loop
+
+        //  A round where nobody could hear the user ends silently as far as the
+        //  transcript is concerned — the line is stored, no reply is. That is
+        //  correct (there is nobody to answer), but the player is left looking
+        //  at a prompt with no indication anything happened. This is the one
+        //  visible acknowledgement, and it says so in the runtime-note channel
+        //  rather than in a character's mouth.
+        //
+        //  Only the empty-pool path qualifies: a model error, decay, or `/quit`
+        //  already produce their own signals, and a notice there would read as
+        //  a second, contradictory error report.
+        if let Some(notice) = no_reply_notice(settings, pool_was_empty, round_counted) {
+            //  Close the prompt line first. `> ` is written by `next_line`
+            //  without a trailing newline, and the redo path does not pass
+            //  through the `@busy` write that closes it on a fresh turn. Without
+            //  this the note becomes `> @note …` and the Tauri parser — which
+            //  matches with `strip_prefix("@note ")` — reads it as a
+            //  continuation of the previous reply.
+            writeln!(out).map_err(io_failed)?;
+            writeln!(out, "@note {notice}").map_err(io_failed)?;
+        }
 
         // State LLM settlement runs once after every completed user round.
         // It is deliberately independent of keyword matching: the complete
@@ -8809,5 +8942,125 @@ mod tests {
                 Spoken::Line(_) => {}
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    //  候选池：判的是「用户那句话说出时」，不是「此刻」。
+    // -----------------------------------------------------------------------
+
+    fn a_user_line(seq: u64, scene: &str) -> dio_core::transcript::TurnRecord {
+        dio_core::transcript::TurnRecord {
+            id: TurnId::new(format!("T-{seq}")),
+            session: SessionId::new("story_00000001"),
+            speaker: CharacterId::new("user_00000001"),
+            kind: SourceType::UserMessage,
+            body: "你刚才在吗？".to_owned(),
+            attempt: None,
+            seq,
+            created_at: None,
+            superseded_by: String::new(),
+            tool_calls: Vec::new(),
+            scene_id: scene.to_owned(),
+            user_round: 1,
+            actor_round: 1,
+        }
+    }
+
+    /// 离开又回来的人：此刻在石阶上，但用户说那句话时它在岸边。
+    /// 旧的 `hears_now` 只看「此刻」，会把它叫起来回答一句它没听见的话。
+    #[test]
+    fn a_character_that_left_and_came_back_did_not_hear_the_line_said_while_away() {
+        let character = CharacterId::new("char_00000002");
+        let record = a_user_line(10, "冥界/渡口/石阶");
+        let trail = dio_core::memory::SceneTrail::new(
+            vec![
+                (2, "冥界/渡口/石阶".to_owned()),
+                (8, "冥界/渡口/岸边".to_owned()),
+                // 第 12 条时才回到石阶 —— 用户那句话在第 10 条。
+                (12, "冥界/渡口/石阶".to_owned()),
+            ],
+            "",
+        );
+
+        assert!(
+            !heard_when_user_spoke(&character, Some(&record), Some(&trail), None, None),
+            "此刻在场不等于那句话说出时在场"
+        );
+    }
+
+    /// 反过来：那句话说出时在场，之后走开也不影响它听见了。
+    #[test]
+    fn a_character_present_when_the_line_was_said_still_hears_it_after_leaving() {
+        let character = CharacterId::new("char_00000002");
+        let record = a_user_line(10, "冥界/渡口/石阶");
+        let trail = dio_core::memory::SceneTrail::new(
+            vec![
+                (2, "冥界/渡口/石阶".to_owned()),
+                (12, "冥界/渡口/岸边".to_owned()),
+            ],
+            "",
+        );
+
+        assert!(
+            heard_when_user_spoke(&character, Some(&record), Some(&trail), None, None),
+            "听见了就是听见了，后来的移动不能改写这一点"
+        );
+    }
+
+    /// 没有用户那条消息、或没有轨迹：退回旧判据，不整池清空。
+    #[test]
+    fn a_missing_user_line_or_trail_falls_back_to_the_hear_now_rule() {
+        let character = CharacterId::new("char_00000002");
+        let here = CharacterPosition::new("冥界", "渡口", "石阶");
+        let record = a_user_line(10, "冥界/渡口/石阶");
+
+        assert!(
+            heard_when_user_spoke(&character, None, None, Some(&here), Some(&here)),
+            "找不到用户那条消息 → 旧判据说此刻听得见"
+        );
+        assert!(
+            heard_when_user_spoke(&character, Some(&record), None, Some(&here), Some(&here)),
+            "没有轨迹 → 旧判据说此刻听得见"
+        );
+        let elsewhere = CharacterPosition::new("冥界", "渡口", "岸边");
+        assert!(
+            !heard_when_user_spoke(&character, None, None, Some(&here), Some(&elsewhere)),
+            "旧判据仍然区分两个场景"
+        );
+    }
+
+    /// 系统提示只属于「池子空且没人说话」这一种沉默。
+    #[test]
+    fn the_no_reply_notice_is_only_for_an_empty_pool_with_no_speaker() {
+        let mut settings = Settings::default();
+        let default = settings.no_reply_notice.clone();
+        assert_eq!(
+            no_reply_notice(&settings, true, false),
+            Some(default.as_str()),
+            "空池 + 没人说话 → 显示默认那句"
+        );
+        assert_eq!(
+            no_reply_notice(&settings, true, true),
+            None,
+            "有人说过话就不是「没有回应」"
+        );
+        assert_eq!(
+            no_reply_notice(&settings, false, false),
+            None,
+            "模型报错 / 衰减 / 正常结束不走这条提示"
+        );
+
+        settings.no_reply_notice = String::new();
+        assert_eq!(
+            no_reply_notice(&settings, true, false),
+            None,
+            "空串 = 不显示"
+        );
+        settings.no_reply_notice = "   ".to_owned();
+        assert_eq!(
+            no_reply_notice(&settings, true, false),
+            None,
+            "只有空白也等于不显示"
+        );
     }
 }
