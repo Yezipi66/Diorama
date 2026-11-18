@@ -316,13 +316,29 @@ fn a_map_proposal_has_no_author() {
     assert!(pending[0].requested_by.is_empty());
 }
 
-/// A fresh directory that removes itself.
+/// A directory no other run is using.
+///
+/// `pid + counter` alone does not give that: the counter restarts at zero in
+/// every process, and a process id is reused. A rerun that happened to land on
+/// the same pid found the previous run's `m.db` still there and counted two
+/// pending proposals where the test expected one — `a_map_proposal_has_no_author`
+/// red for a reason that has nothing to do with map proposals.
+///
+/// The nanosecond stamp makes the name unique across runs; the `remove_dir_all`
+/// is belt and braces, because a stale directory under the same name would
+/// still be a silent wrong answer rather than an error.
 fn tempdir() -> std::path::PathBuf {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let base = std::env::temp_dir().join(format!(
-        "diorama_map_path_{}_{}",
+        "diorama_map_path_{}_{}_{}",
         std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        nonce,
     ));
+    let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("the directory is created");
     base
 }
