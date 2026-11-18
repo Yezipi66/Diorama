@@ -210,9 +210,18 @@ fn script() -> &'static str {
 fn play(f: &Fixture) {
     let members = roster(f);
     let mut out: Vec<u8> = Vec::new();
+    //  `decay_factor = 1.0`：不衰减，每个在场角色都会接一次。
+    //
+    //  这条用例要的是「被挡掉的那句话留下了判定」，而那位观察者在另一个
+    //  场景、只有轮到它说话时才会判到别人的句子。默认的 0.7 是掷硬币：
+    //  同一份脚本三次里红两次，而每次红都在讲同一个故事 —— 它想测的东西
+    //  根本没发生（本文件开头的注释也承认这一点，只是低估了频率）。
+    //  把抽签关掉，测的就只剩判定本身。
+    let mut settings = dio_app::Settings::default();
+    settings.decay_factor = 1.0;
     let _turns = run_chat_multi_char(
         &args(f),
-        &dio_app::Settings::default(),
+        &settings,
         &mut PipedLines::new(script().as_bytes()),
         &mut out,
         &ActionChat,

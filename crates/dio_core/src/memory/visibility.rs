@@ -66,19 +66,21 @@ pub struct SceneTrail {
     stops: Vec<(u64, String)>,
     /// Where the character was before the first recorded stop.
     ///
-    /// Two cases, and the caller supplies the right one:
+    /// Two cases, and they are not the same question:
     ///
     /// * **No stops at all** — the character never moved, so its present
     ///   position is also its whole past. This is the common case: the opening
     ///   cast is placed once and stays put.
-    /// * **Stops exist** — the earliest stop is the best available answer for
-    ///   the time before it. That gap is closed at the binding path rather than
-    ///   here: `chat.rs` writes an 「开场位置」 row at the seq that was current
-    ///   when the character was bound, so a bound character has a stop at the
-    ///   moment it entered the story. A character whose *first* recorded change
-    ///   is a move into a room — no seed row, e.g. data from before v32 — will
-    ///   still appear to have been in that room all along until a row exists;
-    ///   that is the residual approximation, and it is named rather than hidden.
+    /// * **Stops exist** — before the earliest stop the character **was not
+    ///   anywhere yet**. It entered the story there, and the lines said before
+    ///   it walked in are not its memory, even when they were said in the room
+    ///   it entered. Answering with the earliest stop's scene instead — which
+    ///   this used to do — hands a newcomer everything said in that room before
+    ///   it arrived, which is the inheritance the whole module exists to stop.
+    ///
+    /// Read it as a branch: a scene is a line of history, a turn is a commit on
+    /// it, a move is a checkout, and being bound mid-story is a tag at that
+    /// point. A commit before your tag is on the branch, but it is not yours.
     fallback: String,
 }
 
@@ -94,7 +96,10 @@ impl SceneTrail {
         // sort preserves the store's insertion order for equals.
         stops.sort_by_key(|(at, _)| *at);
         let fallback = match stops.first() {
-            Some((_, earliest)) => earliest.clone(),
+            //  Entered mid-story: nothing before the tag is its memory. Empty
+            //  is "not on any branch yet", which `judge_turns` reads as
+            //  `Verdict::Unknown` — not heard, and not a lie about why.
+            Some(_) => String::new(),
             None => present.into(),
         };
         Self { stops, fallback }
@@ -316,22 +321,41 @@ mod tests {
 
     #[test]
     fn a_newcomer_does_not_inherit_what_was_said_before_it_arrived() {
+        // B is bound to the hall after the third line: a tag on that branch,
+        // not a checkout of its whole history. The three hall lines come
+        // before the tag and are not B's memory — saying otherwise is the
+        // inheritance this module exists to stop, and it is the case the
+        // retracted `arrived` term was reaching for.
         let turns = vec![
             turn(1, A, "world/tavern/hall"),
             turn(2, A, "world/tavern/hall"),
             turn(3, A, "world/tavern/hall"),
+            turn(4, A, "world/tavern/hall"),
         ];
-        // B arrives in the hall on the third turn.
         let trail = SceneTrail::new(vec![(3, "world/tavern/hall".to_string())], "");
         assert_eq!(
             trail.scene_at(1),
-            "world/tavern/hall",
-            "the earliest stop also answers for the time before it — the named approximation"
+            "",
+            "before the tag it is on no branch at all"
         );
-        // With the approximation, all three are heard; the honest version needs
-        // a stop at the moment B was bound. Assert today's behaviour so the
-        // approximation cannot change silently.
-        assert_eq!(visible_turns(&id(B), &turns, &trail).len(), 3);
+        assert_eq!(
+            trail.scene_at(3),
+            "",
+            "and the line the tag was stamped after is still before it"
+        );
+        assert_eq!(
+            trail.scene_at(4),
+            "world/tavern/hall",
+            "from the next line on it is here"
+        );
+        assert_eq!(
+            visible_turns(&id(B), &turns, &trail)
+                .iter()
+                .map(|t| t.seq)
+                .collect::<Vec<_>>(),
+            vec![4],
+            "only what was said after it walked in"
+        );
     }
 
     #[test]

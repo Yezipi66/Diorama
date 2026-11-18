@@ -168,48 +168,6 @@ pub const DEFAULT_WINDOW_TURNS: usize = crate::config::DEFAULT_HISTORY_WINDOW;
 /// The prefix minted story ids carry.
 pub const SESSION_PREFIX: &str = "story_";
 
-/// The subset of `fetched` the window keeps, oldest first — the same turns
-/// [`dio_core::window::ConversationWindow::apply_for_observer`] keeps, in the
-/// same order.
-///
-/// The pairing this enables is the whole reason the function exists:
-/// `ConversationTurn` deliberately carries no id, so a verdict recorded
-/// against a turn has to be matched to a record by something. The match is the
-/// slice — this filters by the same superseded rule and the same boundary the
-/// window reported, so the two sequences are index-aligned by construction and
-/// only their **counts** have to agree. The ids themselves never enter the
-/// pairing.
-///
-/// It used to re-derive the boundary by repeating the window's arithmetic
-/// (`len - max_turns`). That stopped being possible when the boundary became
-/// per observer — the answer now depends on one character's own turns and on
-/// how long it has been silent — and repeating *that* arithmetic here would
-/// have been a second copy of the policy, which is the drift this codebase has
-/// already paid for once. So the window reports where it cut (`first_seq`) and
-/// this reads the records from there. The length check is still worth keeping:
-/// it catches a store that returns a seq out of order, which is the one way the
-/// two sequences can come apart.
-///
-/// A caller whose two counts disagree records nothing — and must not read that
-/// as "the filter has nothing to do". In the chat loop the pairing gates the
-/// audit row, not what the character is shown.
-fn kept_records<'a>(
-    fetched: &'a [dio_core::transcript::TurnRecord],
-    history: &dio_core::window::WindowedHistory,
-) -> Vec<&'a dio_core::transcript::TurnRecord> {
-    let Some(first_seq) = history.first_seq else {
-        return Vec::new();
-    };
-    fetched
-        .iter()
-        .filter(|t| t.superseded_by.is_empty() && t.seq >= first_seq)
-        // `first_seq` is the boundary, the length is the window's own count:
-        // both have to agree, and `take` is what makes a disagreement show up
-        // in the length comparison downstream instead of being papered over.
-        .take(history.len())
-        .collect()
-}
-
 /// What the user types to leave.
 pub const QUIT_COMMAND: &str = "/quit";
 
@@ -1616,8 +1574,8 @@ fn persist_retrieval_attributions(
 /// # Why only current turns are in it
 ///
 /// A superseded turn is **history**, not "now this version of the
-/// conversation". The window skips it ([`kept_records`],
-/// [`dio_core::window`]), so the settlement must skip it too — otherwise the
+/// conversation". The window skips it ([`dio_core::window`] drops
+/// `superseded_by` rows), so the settlement must skip it too — otherwise the
 /// model is shown the same sentence twice, in two versions, and the
 /// settlement is about a world that no longer exists.
 ///
@@ -4098,25 +4056,6 @@ where
             // time — and one synchronous INSERT per pair would put a lock
             // acquire and a disk sync on every one of them.
             let mut visibility_verdicts: Vec<(String, String, &str)> = Vec::new();
-            let fetched = repo
-                .recent_turns(
-                    &resolved.session,
-                    window.fetch_span(characters.len().saturating_add(1)),
-                )
-                .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
-            //  # 先过滤，再切窗（v32）
-            //
-            //  两个边界都数**当前这一份**里的东西：`apply_for_observer` 数
-            //  这个角色自己的发言，`rounds_back_start` / `records_cap_start`
-            //  数它拿到手的那一串。所以看不见的行必须先拿掉 —— 否则别人在
-            //  另一间屋子说的话照样占掉「最近十个用户回合」和「最近 N 条
-            //  消息」的名额，这个角色对自己亲耳听过的事反而记得更少。
-            //
-            //  过滤放在切窗之前还有一个副作用，是好事：只有一串记录，不再
-            //  有「窗口与记录两条列表必须等长」这种配对问题。以前那套前缀
-            //  裁剪（`arrived_at_seq` + `visible_count`）也随之删掉 —— 它问的
-            //  是「最后一次到达这个场景是哪一轮」，会把「离开又回来」之前
-            //  确实听过的话一并抹掉。
             let trail = {
                 let stops = repo
                     .scene_trail(&resolved.session, &target_character)
@@ -4127,31 +4066,62 @@ where
                     .unwrap_or_default();
                 dio_core::memory::SceneTrail::new(stops, present)
             };
-            let judged = dio_core::memory::judge_turns(&target_character, &fetched, &trail);
-            let mut verdict_of: std::collections::HashMap<&str, &'static str> =
-                std::collections::HashMap::new();
-            for (record, verdict) in &judged {
-                verdict_of.insert(record.id.as_str(), verdict.as_str());
-            }
-            let visible: Vec<dio_core::transcript::TurnRecord> = judged
-                .iter()
-                .filter(|(_, verdict)| verdict.is_visible())
-                .map(|(record, _)| (*record).clone())
-                .collect();
-            let history = window.apply_for_observer(&visible, &target_character);
-            let records = kept_records(&visible, &history);
-            //  配对只决定**审计写给哪一行**，不决定**给不给看**。
+            //  # 读多少行：按需要读，不按我估的固定跨度
             //
-            //  长度不一致以前走 `history.turns.clone()`：判不出行 id 就等于
-            //  这一窗口的每一行对每个观察者都可看可给 —— 那是"不知道就当作
-            //  在场"的同一个形状，而且比它更大。现在两条各管各的：视角过滤照
-            //  做，审计在配不上的那一轮不写（写错 id 比不写更糟）。
-            //  审计只记录，不再判定。
+            //  以前一次读 `fetch_span(人数)` 行，读回什么算什么。那个数是
+            //  「一次读够、别每轮多次查库」的估计，v32 之前成立 —— 每一行都
+            //  能用。加上可见性过滤之后不成立了：一个大部分时间不在场的
+            //  角色，一页里只挑得出几句，窗口永远填不满，而填不满的原因不是
+            //  「他没听过」，是「没读到」。
             //
-            //  以前这里逐条调 `is_audible`：那是在切窗**之后**用「现在站在
-            //  哪」重判一遍历史。判定已经在上面的 `judge_turns` 里做过，用
-            //  的是这条记录自己的场景；这里再判一次，等于给同一个问题留两
-            //  个答案。配不上的行不写 —— 写错 turn id 比不写更糟。
+            //  改成往回读：看得见的装不满预算，就再往前读一页；读到会话开头
+            //  就停。界是历史本身，不是某个常数。
+            let mut span = window.fetch_span(characters.len().saturating_add(1));
+            let (visible, history, verdict_of, records) = loop {
+                let fetched = repo
+                    .recent_turns(&resolved.session, span)
+                    .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
+                //  读回来的行数少于要的，只有一种解释：已经读到会话开头。
+                //  这是唯一可靠的「到底了」信号 —— 下面那个 `more_before` 说
+                //  的是「窗口在切片里砍掉了东西」，不是「前面没有东西」。
+                let reached_start = fetched.len() < span;
+                let judged = dio_core::memory::judge_turns(&target_character, &fetched, &trail);
+                let verdicts: std::collections::HashMap<String, &'static str> = judged
+                    .iter()
+                    .map(|(record, verdict)| (record.id.as_str().to_string(), verdict.as_str()))
+                    .collect();
+                let visible: Vec<dio_core::transcript::TurnRecord> = judged
+                    .iter()
+                    .filter(|(_, verdict)| verdict.is_visible())
+                    .map(|(record, _)| (*record).clone())
+                    .collect();
+                let history = window.apply_for_observer(&visible, &target_character);
+                //  审计写的是「这个窗口跨过的那一段里的每一条」，不是「给出去
+                //  的那些」。只记给出去的，表里永远不会有一条 `dropped` —— 而
+                //  「谁没听到什么」正是这张表要回答的问题，开发者视图和事后
+                //  审计都靠它。`unknown` 同样要记：它说的是缺数据，不是跨场景。
+                let records: Vec<dio_core::transcript::TurnRecord> = match history.first_seq {
+                    Some(first_seq) => fetched
+                        .iter()
+                        .filter(|t| t.superseded_by.is_empty() && t.seq >= first_seq)
+                        .cloned()
+                        .collect(),
+                    None => Vec::new(),
+                };
+                //  预算用满了（窗口砍掉了东西）就没有再读的必要；没用满且
+                //  还没到底，说明前面还有没读到的，一页一页往前翻。
+                if reached_start || history.more_before {
+                    break (visible, history, verdicts, records);
+                }
+                span = span.saturating_mul(2);
+            };
+            //  切窗之前先过滤：两个边界都数**当前这一份**里的东西，所以看不见
+            //  的行必须先拿掉 —— 否则别人在另一间屋子说的话照样占掉「最近
+            //  十个用户回合」和「最近 N 条消息」的名额。
+            //
+            //  审计与视角在这里分开：`records` 是窗口跨过的那一段（含被挡掉
+            //  的），只用来写审计；`visible` 决定模型看到什么。两者不再互相
+            //  决定 —— 以前审计跟着可见行走，于是"没听到"永远没有记录。
             for record in &records {
                 if let Some(verdict) = verdict_of.get(record.id.as_str()) {
                     visibility_verdicts.push((
@@ -5867,7 +5837,7 @@ where
                 //  it, or asked for it again, and the row stays on disk as the
                 //  evidence of what was said. It is not part of "now this
                 //  version of the conversation", and the conversation window
-                //  already skips it (see `kept_records`), so the settlement
+                //  already skips it (see `dio_core::window`), so the settlement
                 //  must skip the same rows: a state LLM shown two versions of
                 //  one sentence is reading a conversation that never
                 //  happened.
@@ -7477,8 +7447,7 @@ fn is_removal_marker(marker: &str) -> bool {
 ///
 /// A superseded turn is history: the user edited it, deleted it, or asked for
 /// it again, and the row survives as the evidence of what was said. The
-/// conversation *window* already skips those rows (see [`kept_records`] and
-/// [`dio_core::window`]), and the settlement has to skip exactly the same
+/// conversation *window* already skips those rows (see [`dio_core::window`]), and the settlement has to skip exactly the same
 /// ones — the settlement is the state LLM reading the conversation, and a
 /// reader that shows two versions of one sentence is reading a conversation
 /// that never happened.
