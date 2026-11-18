@@ -69,8 +69,7 @@ export function PromptSection({ templates, loading, onReload }: PromptSectionPro
 
       <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed">
         <AlertTriangle className="mr-1 inline size-3.5 text-amber-600" />
-        <strong className="text-foreground">请谨慎修改。</strong>
-        提示词直接决定模型如何判断、如何说话。改错了<strong className="text-foreground">不会报错</strong>，
+        <strong className="text-foreground">提示词直接决定模型如何判断、如何说话。</strong>改错了<strong className="text-foreground">不会报错</strong>，
         只会让故事逐渐偏离。保存不会被拦截；如果修改后缺少 {"{%变量%}"}，下方会立即提示。保存后
         <strong className="text-foreground">从下一次开始新故事或切换会话起生效</strong>
         ，当前对话仍使用开局时的版本。

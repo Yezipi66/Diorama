@@ -1178,7 +1178,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     </div>
                     {isDraft && (
                       <div style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginTop: 2 }}>
-                        新角色 ID 为临时随机值 · 保存后分配真实 ID 并写入磁盘
+                        新角色 ID 为临时随机值 · 保存后分配正式 ID
                       </div>
                     )}
                   </div>
@@ -1730,7 +1730,7 @@ function StateTab({
               style={{ padding: "3px 10px", fontSize: 11 }}
               title={
                 runtime.cold_start.is_active
-                  ? "停止将这段开场写入提示词（作者原文保留）"
+                  ? "停止把这段开场放进提示词（作者原文保留）"
                   : "开场设定不在生效中，无需退役"
               }
             >
@@ -1879,7 +1879,7 @@ function CardTab({
     // 「启用开场设定」那一行右侧挂一句边界说明，和按钮同一行、不换行。
     const rightHint =
       f.path === "cold_start.enabled"
-        ? "改某个世界的状态请去该世界的「角色状态」"
+        ? "改某个世界的状态，入口是该世界的「角色状态」"
         : null;
 
     return (
@@ -1999,7 +1999,7 @@ function CardTab({
           </div>
         </div>
         <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
-          上传与裁剪仅暂存于内存，保存后写入磁盘并生成一条版本记录（与角色卡共用历史）。未保存即关闭将放弃本次修改。
+          上传与裁剪仅暂存，保存后生成一条版本记录（与角色卡共用历史）。未保存即关闭将放弃本次修改。
         </p>
       </div>
 
@@ -2292,7 +2292,7 @@ function RelationshipsSection({
                       onClick={() => void onDelete(r.target_id)}
                       className="cm-btn-danger shrink-0"
                       style={{ padding: "3px 9px", fontSize: 11 }}
-                      title="移除这条关系"
+                      title="从名册中删除关系"
                     >
                       删除
                     </button>
@@ -2472,7 +2472,7 @@ function ExpiryEditor({
           }}
           className="cm-input"
           style={{ width: 64, padding: "4px 8px", fontSize: 11 }}
-          title="从会话开始算，经过多少用户回合后退役"
+          title="退役前的用户回合数，从会话开始计算"
         />
       )}
     </div>

@@ -169,7 +169,7 @@ export function PortraitManagerModal({
       avatarBaked: square,
       cleared: false,
     });
-    setNotice("新原图已暂存于内存。保存后写入磁盘。");
+    setNotice("新原图已暂存。保存后才会保留。");
   }, []);
 
   const confirmCrop = useCallback(
@@ -185,12 +185,12 @@ export function PortraitManagerModal({
           rc,
         );
         stage((s) => ({ ...s, portraitCrop: rc, portraitBaked: baked, cleared: false }));
-        setNotice("立绘已暂存于内存。保存后写入磁盘。");
+        setNotice("立绘已暂存。保存后才会保留。");
       } else {
         const ac = value as AvatarCrop;
         const square = await renderAvatarSquare({ dataUrl: src, avatar: ac }, 512);
         stage((s) => ({ ...s, avatarCrop: ac, avatarBaked: square }));
-        setNotice("头像已暂存于内存。保存后写入磁盘。");
+        setNotice("头像已暂存。保存后才会保留。");
       }
     },
     [crop, editSource, stage],
@@ -290,7 +290,7 @@ export function PortraitManagerModal({
     if (staged) {
       setPending({
         title: "内存里有未保存的立绘暂存",
-        detail: "关闭后暂存内容丢弃，磁盘文件与历史记录均不改变。",
+        detail: "关闭后暂存内容丢弃，已有文件与历史记录均不改变。",
         action: "放弃并关闭",
         run: async () => onClose(),
       });
@@ -349,7 +349,7 @@ export function PortraitManagerModal({
 
         {isDraft && (
           <p style={{ fontSize: 12, color: "var(--cm-degraded)", marginBottom: 12 }}>
-            草稿角色尚未写入磁盘。立绘需待角色创建完成后保存。
+            角色尚未保存。立绘需待角色创建完成后保存。
           </p>
         )}
 

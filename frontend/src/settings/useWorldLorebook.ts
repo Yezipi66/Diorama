@@ -66,7 +66,7 @@ export function useWorldLorebook() {
         rules: rules.trim() ? rules : null,
         reason,
       });
-      setNotice(`已写入版本 v${version}`);
+      setNotice(`已保存为版本 v${version}`);
       setSelected(null);
       await load();
     } catch (e) {
@@ -91,7 +91,7 @@ export function useWorldLorebook() {
     setError(null);
     try {
       const version = await revertWorldLorebook(selected, reason);
-      setNotice(`已回退到 v${selected} 的内容（写入新版本 v${version}）`);
+      setNotice(`已回退到 v${selected} 的内容（新版本 v${version}）`);
       setSelected(null);
       await load();
     } catch (e) {

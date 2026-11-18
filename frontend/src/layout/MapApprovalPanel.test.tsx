@@ -49,14 +49,14 @@ describe("MapApprovalPanel", () => {
     mockedList.mockResolvedValue([]);
     render(<MapApprovalPanel hasSession />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(await screen.findByText("暂时没有要你处理的事。")).toBeTruthy();
+    expect(await screen.findByText("当前没有待处理事项。")).toBeTruthy();
   });
 
   it("says the story has not started, which is not an error", async () => {
     mockedList.mockResolvedValue([]);
     render(<MapApprovalPanel hasSession={false} />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(await screen.findByText("未开局，没有待处理的事。")).toBeTruthy();
+    expect(await screen.findByText("未开局，没有待处理事项。")).toBeTruthy();
   });
 
   it("names the character who asked, and where it wants to go", async () => {
@@ -113,6 +113,6 @@ describe("MapApprovalPanel", () => {
     mockedList.mockRejectedValue("No active chat session");
     render(<MapApprovalPanel hasSession={false} />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(await screen.findByText("未开局，没有待处理的事。")).toBeTruthy();
+    expect(await screen.findByText("未开局，没有待处理事项。")).toBeTruthy();
   });
 });

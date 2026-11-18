@@ -164,7 +164,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
         } : null);
         setCollapsed(new Set());
       } catch (e) {
-        setError(`保存已成功，但重新读取失败：${e}。请重新读取后继续编辑。`);
+        setError(`保存已成功，但重新读取失败：${e}。重新读取后可继续编辑。`);
       }
     } catch (e) { setError(`保存失败：${e}`); }
     finally { endWrite(); }
@@ -184,7 +184,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
         setRevertReason("");
         setMode("current");
       } catch (e) {
-        setError(`回退已成功，但重新读取失败：${e}。请重新读取后继续编辑。`);
+        setError(`回退已成功，但重新读取失败：${e}。重新读取后可继续编辑。`);
       }
     } catch (e) { setError(`回退失败：${e}`); }
     finally { endWrite(); }

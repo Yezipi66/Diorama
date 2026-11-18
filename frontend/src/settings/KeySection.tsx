@@ -118,7 +118,7 @@ export function KeySection({
       <p className="text-xs leading-relaxed text-muted-foreground">
         <strong className="text-foreground">输入框留空不会清除原有密钥。</strong>
         留空后保存，原来的密钥保持不变。框里的圆点只是遮挡显示，不是真实密钥，不改动也不会影响原密钥。
-        要删除密钥，请点右侧的「清除」，确认后才会删除，删除后需要重新填写。
+        要删除密钥，用右侧的「清除」，确认后才会删除，删除后需要重新填写。
       </p>
       <p className="text-xs text-muted-foreground">
         密钥保存在本机 <code>~/.config/diorama/keys.toml</code>，仅当前用户可读。保存或清除后，
