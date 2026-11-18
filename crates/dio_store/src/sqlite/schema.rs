@@ -64,7 +64,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 35;
+pub const SCHEMA_VERSION: i64 = 36;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1475,6 +1475,30 @@ fn apply_v35(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v36 — `idx_turns_cluster` 带上 `seq`，把排序也吃掉。
+///
+/// 量出来的：一万条消息、一百条簇，`WHERE cluster_id = ? ORDER BY seq` 在单列
+/// 索引下要 `USE TEMP B-TREE FOR ORDER BY`（0.224 ms），换成 `(cluster_id, seq)`
+/// 之后那一行消失（0.165 ms）。取一段话必然要按顺序读，索引就该按顺序存。
+///
+/// 重建而不是并存：旧索引完全被新索引覆盖（同一个前缀），留着只是多一份写入
+/// 成本。
+fn apply_v36(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    tx.execute_batch("DROP INDEX IF EXISTS idx_turns_cluster;")
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    //  两条列都要在。`seq` 属 v5、`cluster_id` 属 v33：更早的 `turns` 表可能
+    //  一条都没有（`v10_relationships` 的夹具就是），索引建不起来 —— 与 v32
+    //  的 `idx_turns_scene` 同一面墙，同一个处理：能建就建，建不了不编。
+    if column_exists(tx, "turns", "cluster_id")? && column_exists(tx, "turns", "seq")? {
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_turns_cluster ON turns(cluster_id, seq);")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// The objects v35 promises, checked by the fast path.
 fn v35_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     let count = |name: &str| -> Result<i64, StoreError> {
@@ -1493,8 +1517,20 @@ fn v35_objects_present(conn: &Connection) -> Result<bool, StoreError> {
             |row| row.get(0),
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-    if has_turns > 0 && count("idx_turns_cluster")? == 0 {
-        return Ok(false);
+    if has_turns > 0 {
+        //  没有 `cluster_id` / `seq` 就建不了这个索引，也就不该在这里要它 ——
+        //  否则每次 open 都判「未就绪」、每次开写事务，那正是快路径要避开的自锁。
+        let columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('turns') \
+                 WHERE name IN ('cluster_id', 'seq')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if columns == 2 && count("idx_turns_cluster")? == 0 {
+            return Ok(false);
+        }
     }
     let has_clusters: i64 = conn
         .query_row(
@@ -2356,6 +2392,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v33(&tx)?;
                     apply_v34(&tx)?;
                     apply_v35(&tx)?;
+                    apply_v36(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
