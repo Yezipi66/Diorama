@@ -72,11 +72,13 @@ pub struct SceneTrail {
     ///   position is also its whole past. This is the common case: the opening
     ///   cast is placed once and stays put.
     /// * **Stops exist** — the earliest stop is the best available answer for
-    ///   the time before it. That is an approximation and it is named here
-    ///   rather than hidden: a character whose first recorded change is a move
-    ///   *into* a room will appear to have been in that room all along until a
-    ///   row is written at the moment it enters. Seeding a stop when a
-    ///   character is bound closes it; it is not done yet.
+    ///   the time before it. That gap is closed at the binding path rather than
+    ///   here: `chat.rs` writes an 「开场位置」 row at the seq that was current
+    ///   when the character was bound, so a bound character has a stop at the
+    ///   moment it entered the story. A character whose *first* recorded change
+    ///   is a move into a room — no seed row, e.g. data from before v32 — will
+    ///   still appear to have been in that room all along until a row exists;
+    ///   that is the residual approximation, and it is named rather than hidden.
     fallback: String,
 }
 

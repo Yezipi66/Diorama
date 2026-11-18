@@ -239,29 +239,36 @@ fn the_two_blocks_carry_headers_that_say_what_they_are() {
 }
 
 // ─── the scene that is not mine ─────────────────────────────────────────────
+//
+// 这一组以前断言「组装器把不在同一场景的话删掉」。那个职责已经交回上游：
+// `judge_turns` 按**每条记录自己的场景**判，`chat.rs` 先过滤再切窗，交到组装器
+// 手里的已经是这个角色听得见的那一串。组装器再按「现在站在哪」判一次，是两个
+// 答案 —— 而且后一个会把听过的忘掉（人搬走之后）、会让没有地图的会话整块丢掉
+// 其他角色的台词（两侧都没位置 → `is_audible` 一律 false）。
+//
+// 所以这一组改测**组装器不判**：给什么就摆什么，只分块。判定本身的用例在
+// `dio_core::memory::visibility`、`dio_store/tests/scene_visibility.rs` 和
+// `dio_app/tests/visibility_recording_e2e.rs`。
 
 #[test]
-fn a_line_from_a_scene_i_am_not_in_does_not_appear_at_all() {
+fn a_line_from_another_room_is_rendered_as_given_not_rejudged() {
+    // 琴师现在站在岸边，观察者站在石阶。上游已经判过这句话该不该来；组装器
+    // 不该拿「现在站在哪」再判一遍。
     let mut ps = positions();
     ps.insert(minstrel(), elsewhere());
 
     let r = render_for_ghost(
         vec![turn(
             TurnSpeaker::Character { id: minstrel() },
-            "SECRET（我从岸边说的话）",
+            "我从岸边说的话",
         )],
         ps,
     );
 
     let joined = texts(&r).join("\n");
     assert!(
-        !joined.contains("SECRET"),
-        "a line said where I was not does not reach me: {joined}"
-    );
-    // 整段不给 —— 不是删剩对白。对白本身是内容。
-    assert!(
-        !joined.contains("我从岸边说的话"),
-        "not even the dialogue survives: {joined}"
+        joined.contains("我从岸边说的话"),
+        "the composer places what it is handed: {joined}"
     );
 }
 
@@ -278,41 +285,40 @@ fn a_line_from_my_own_scene_does_appear() {
     assert!(joined.contains("HERE"), "{joined}");
 }
 
-/// 步骤 2 的泄漏通道：位置表里**没有**这个说话人。
+/// 位置表里**没有**这个说话人。
 ///
 /// 这不是假想的形状 —— 角色被删掉而它说过的行还在转录里、老数据没写过位置、
-/// 一次会话的名单比转录短，都会走到这里。以前这一支是「原样给出」，于是说不
-/// 出自己在哪的人反而对每个人都听得见，连上面那条「不在场就整段不给」都一起
-/// 绕过了。现在取不到位置 = 不在场。
+/// 一次会话的名单比转录短，都会走到这里。组装器不因此删它：说不出谁站在哪，
+/// 是「没有地图的会话只有一间屋子」，而 `judge_turns` 对两侧都没位置的情形正是
+/// 这么判的。删在这里，就是同一个问题两个答案，而且删掉的是已经判过该给的。
 #[test]
-fn a_speaker_nobody_can_place_does_not_appear_at_all() {
+fn a_speaker_nobody_can_place_is_still_rendered() {
     let mut ps = HashMap::new();
     ps.insert(ghost(), trade()); // 只有我在；琴师的位置没人知道
 
     let r = render_for_ghost(
         vec![turn(
             TurnSpeaker::Character { id: minstrel() },
-            "SECRET（没人知道我在哪，所以谁都听得见我）",
+            "没人知道我在哪",
         )],
         ps,
     );
 
     let joined = texts(&r).join("\n");
     assert!(
-        !joined.contains("SECRET"),
-        "an unplaceable speaker is not everyone's to hear: {joined}"
+        joined.contains("没人知道我在哪"),
+        "no position on record is not a reason for the composer to drop a line: {joined}"
     );
 }
 
-/// 取不到位置的另一半：连**观察者自己**站在哪都说不出时，它自己的话和用户的
-/// 话仍然要在，别人的话一句不给。
+/// 没有地图的会话：连**观察者自己**站在哪都说不出。
 ///
-/// 这两支不依赖位置：把它们也一起丢掉，等于让一个角色忘掉自己说过的话、再把
-/// 跟它说话的人当成陌生人 —— 那是用一个泄漏换了另一个谎。而别人的话不能给：
-/// 我们不知道观察者站在哪，就没有任何一间场景是它「在」的，而把整间场景的话
-/// 都算给它，正是这一步要关掉的那道口子。
+/// 三句都要在，而且要分对块。这正是「组装器不判」最要紧的一格：`is_audible`
+/// 对两个 `None` 一律返回 false，若组装器还留着那道闸，一整局没有地图的会话里
+/// 其他角色的台词会**全部消失** —— 只剩用户的话和它自己的话，而 `judge_turns`
+/// 对这种会话判的是「一屋，都听得见」。两句判据打架时，输的总是听得见那句话。
 #[test]
-fn my_own_words_and_the_users_stay_when_i_cannot_be_placed() {
+fn nothing_is_dropped_when_the_observer_cannot_be_placed() {
     let r = render_for_ghost_at(
         vec![
             turn(TurnSpeaker::Character { id: ghost() }, "MINE（我说的话）"),
@@ -327,8 +333,28 @@ fn my_own_words_and_the_users_stay_when_i_cannot_be_placed() {
     assert!(joined.contains("MINE"), "my own lines are mine to keep: {joined}");
     assert!(joined.contains("USER"), "the user is present: {joined}");
     assert!(
-        !joined.contains("OTHER"),
-        "an observer nobody can place hears nobody else: {joined}"
+        joined.contains("OTHER"),
+        "one room, no map: the others' lines are heard too: {joined}"
+    );
+
+    // 而且分块照旧：自己的进 own，用户与别人的进 other。
+    let pairs: Vec<(String, String)> = r
+        .segments
+        .iter()
+        .map(|s| (s.label.clone(), s.text.clone()))
+        .collect();
+    let own = pairs
+        .iter()
+        .position(|(l, _)| l.starts_with("conversation.own_turns["))
+        .expect("own block");
+    assert!(pairs[own].1.contains("MINE"), "{pairs:?}");
+    assert!(
+        pairs
+            .iter()
+            .filter(|(l, _)| l.starts_with("conversation.other_turns["))
+            .count()
+            == 2,
+        "the user's line and the other character's line: {pairs:?}"
     );
 }
 

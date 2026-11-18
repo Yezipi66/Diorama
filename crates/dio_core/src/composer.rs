@@ -32,7 +32,7 @@ use std::fmt;
 use crate::axes::{Annotated, Compressibility, Priority};
 use crate::runtime_input::RuntimeInput;
 use crate::scope::{CharacterState, ColdStartMaterial, ConversationTurn, TurnSpeaker};
-use crate::session::position::{filter_witness_view, is_audible, CharacterPosition, HealthStatus};
+use crate::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
 
 /// Stable, collision-free ordering key mapped from the A2 §7 U-shape table.
 ///
@@ -239,12 +239,12 @@ fn push_turn<T>(
 /// # Why a stamp exists at all
 ///
 /// Neither block is guaranteed to hold lines from one room. `own_turns` is
-/// everything the observer said, wherever it stood — the visibility rule lets
-/// its own words through regardless of place. `other_turns` is worse: it is
-/// filtered by `is_audible` against the observer's **current** position, so a
-/// line said three rooms ago by somebody who has since walked back in reads
-/// exactly like a line said here a minute ago. Without a stamp the model takes
-/// 「我在后巷说的那句」 for 「我在这里刚说的」 and continues from it.
+/// everything the observer said, wherever it stood — every one of its own lines
+/// is visible to it, by rule. `other_turns` is the rest of a window that was
+/// filtered upstream by scene, which guarantees each line was *heard* — not that
+/// it was said where the observer stands now, and not that all of them were said
+/// in one place. Without a stamp the model takes 「我在后巷说的那句」 for
+/// 「我在这里刚说的」 and continues from it.
 ///
 /// # Why once per change, not once per line
 ///
@@ -404,21 +404,22 @@ fn push_string(
 ///
 /// # Who is believed to have said what
 ///
-/// With an `observer`, the conversation window is judged against it: a
-/// character's turn reaches the prompt only when `is_audible` says so — the
-/// three tiers (realm/zone/scene) match, **and** both positions are actually
-/// known. Anything else leaves the window whole, rather than being stripped down
-/// to its dialogue. A turn by the observer itself, or by the user, is not
-/// position-dependent and always stays.
+/// The composer does not decide that. With an `observer`, it splits the window
+/// into "what I said" and "what everyone else said" — a labelling job, not a
+/// judgement, because visibility has already been settled upstream by
+/// [`crate::memory::judge_turns`]: that rule reads each turn's own frozen scene
+/// against where the listener stood *at that seq*. Re-judging here, against
+/// where the speaker stands **now**, gave every question two answers — see the
+/// note at the split below for what it cost.
 ///
-/// Without an `observer` there is nobody to be in or out of, so nothing is
-/// judged: the window stays the one flat list it was before perspectives existed
-/// and `speaker_positions` is only used for the old action-stripping.
+/// Without an `observer` there is nobody to split for, so the window stays the
+/// one flat list it was before perspectives existed, and `speaker_positions` is
+/// only used for the old action-stripping.
 ///
 /// # Parameters
 /// - `input`: the runtime input scope tree
 /// - `target_position`: position of the character whose prompt is being assembled
-/// - `speaker_positions`: map of character positions (for the presence check)
+/// - `speaker_positions`: map of character positions (for the witness view)
 pub fn flatten_with_positions(
     input: &RuntimeInput,
     target_position: Option<&CharacterPosition>,
@@ -617,27 +618,25 @@ pub fn flatten_with_positions(
                     (TurnSpeaker::Character { id }, Some(obs)) => id == obs,
                     _ => false,
                 };
-                // 谁的台词：用户句永远算「别人」——它不是这个角色说的。
-                let speaker_pos = match &turn.speaker {
-                    TurnSpeaker::Character { id } => speaker_positions.and_then(|m| m.get(id)),
-                    _ => None,
-                };
-                //  在场判断，一次做完。三支里有两支跟位置无关：
-                //  - 用户句：用户就在场，否则它不会在跟这个角色说话。
-                //  - 自己说的话：角色知道自己说过什么，即使我们说不出它站在
-                //    哪。位置未知就把它自己的台词也丢掉，是让一个角色忘掉自己
-                //    的台词 —— 那是另一种谎。
-                //  其余（别人说的话）交给 `is_audible`：三级对不上、**或者位置
-                //  取不到**，都整段不给。步骤 2 之前"取不到"这一支走的是
-                //  `_ => turn.text.clone()`，于是说不出自己站在哪的说话人反而
-                //  对所有人都听得见 —— 那道泄漏就是这一支。
-                let is_user = matches!(&turn.speaker, TurnSpeaker::User { .. });
-                if !(is_user || own || is_audible(speaker_pos, eye_position)) {
-                    continue;
-                }
-                //  走到这里的人都在同一个场景里（或是用户、或是它自己），而
-                //  `filter_witness_view` 对同场景是恒等 —— 原文照给，不必再剪。
-                //  所以这一份叫 `kept`：它是"决定给"的那一步，不是"剪过"的。
+                //  # 这里**不再**判可见性
+                //
+                //  旧代码在这里还有一道 `is_audible(说话人现在的位置, 观察者现在
+                //  的位置)`。它和上游 `judge_turns` 是两个答案，而且都算不上同
+                //  一个问题：上游按**每条记录自己的场景**判「那会儿在不在同一间
+                //  屋子」，这里按**现在站在哪**重判一遍。后果两个方向都有：
+                //
+                //  - 有人搬走之后，它在这间屋子里说过的话从提示里消失；
+                //  - 没有地图的会话（两侧都说不出位置）在 `is_audible` 里一律不
+                //    可见，于是**其他角色的台词整块不见**，只剩用户的话和它自己
+                //    的话 —— 而 `judge_turns` 专门为这个情形写了「一屋」豁免。
+                //
+                //  可见性是上游的事：`chat.rs` 先用 `judge_turns` 过滤，再切窗，
+                //  交到这里的一串已经只是这个角色听得见的。组装器再判一次，只
+                //  会让它把听过的话忘掉 —— 那是比听见不该听的更难查的错，因为
+                //  提示里只是"少了一句"。
+                //
+                //  这里只做一件事：分块。自己说的进 `mine`，其余（包括用户的
+                //  话）进 `others`。
                 let kept = ConversationTurn {
                     speaker: turn.speaker.clone(),
                     text: turn.text.clone(),
@@ -687,11 +686,10 @@ pub fn flatten_with_positions(
                     compressibility: Compressibility::Compressible,
                     speaker: None,
                 });
-                //  这一块同样会在几个地点之间跳。`is_audible` 判的是说话人
-                //  **现在**站在哪，不是这句话当时说在哪 —— 三句之前离开了这间
-                //  屋子、后来又走回来的人，它早先那些话照样在这里，不标地点就
-                //  读成「刚才在这儿说的」。规则与 `own_turns` 同一份，见
-                //  `push_turn_block`。
+                //  这一块同样会在几个地点之间跳：上游按「当时在同一间屋子」
+                //  过滤，不是按「现在在同一间屋子」—— 走了又回来的人，早先
+                //  那些话照样在这里。不标地点就读成「刚才在这儿说的」。
+                //  规则与 `own_turns` 同一份，见 `push_turn_block`。
                 //  110 与 header 同一个 slot，sub_index 从 1 起，让 header
                 //  排在自己的行前面。
                 let here = eye_position.map(|p| p.scene_path()).unwrap_or_default();

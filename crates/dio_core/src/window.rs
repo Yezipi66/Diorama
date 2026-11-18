@@ -663,6 +663,40 @@ where
     store.turns_before(session, before_seq, limit)
 }
 
+/// The turns before the window that `character` could actually hear.
+///
+/// The window itself is filtered by scene before it is cut (see
+/// `ChatEngine`), but the rows *outside* the window used to be handed to the
+/// summariser raw. The summary lands in the conversation cue, which the model
+/// reads as something it knows — so an unfiltered summary puts lines it never
+/// heard back into the prompt, through the one door nobody watches. The two
+/// failures point opposite ways and both are silent: filtering the window too
+/// aggressively makes it forget, summarising too loosely makes it confabulate.
+///
+/// Same trail, same rule, both sides of the window boundary. A window that
+/// judged by one rule and a summary that judged by another would answer
+/// 「窗口里的他不记得，窗口外的他记得」.
+///
+/// An empty result is a real answer: nothing older was heard, so there is
+/// nothing to summarise and the caller should not spend a model call.
+pub fn audible_turns_before<S>(
+    store: &S,
+    session: &SessionId,
+    character: &crate::session::CharacterId,
+    before_seq: u64,
+    limit: usize,
+    trail: &crate::memory::SceneTrail,
+) -> TranscriptResult<Vec<TurnRecord>>
+where
+    S: TranscriptStore + ?Sized,
+{
+    let older = older_turns_for_summary(store, session, before_seq, limit)?;
+    Ok(crate::memory::visible_turns(character, &older, trail)
+        .into_iter()
+        .cloned()
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

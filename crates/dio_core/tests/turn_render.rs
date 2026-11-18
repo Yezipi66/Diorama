@@ -406,16 +406,23 @@ fn window(turns: Vec<dio_core::scope::ConversationTurn>) -> TurnInputs {
     ti
 }
 
-/// #45 步骤 2：位置取不到的说话人，在生产渲染路径上也不许出现。
+/// #45 的防线在上游，不在渲染器里。
 ///
-/// 这条断言之所以要建在 `render_binding_with_memory_and_role_world` 上，而不是
-/// 只建在 composer 的单元测试上：那是 `chat.rs` 每一轮真正调用的函数，位置从
-/// `SessionKernel` 里读出来，观察者就是渲染目标。**未绑定**不是假想的形状 ——
-/// 角色被删了而它说过的行还在转录里、老数据没写过位置、一次会话的名单比转录
-/// 短，都走到这里。改之前这一支是「原样给出」：说不出自己站在哪的人，反而每个
-/// 人都听得见他。
+/// 这条用例以前断言 `render_binding` 会删掉「说不清站在哪的人」那句话。现在它
+/// 不删：可见性由 `judge_turns` 按**每条记录自己的场景**判定，`chat.rs` 判完再
+/// 切窗，交到渲染器的已经是这个角色听得见的那一串。渲染器再判一次（按「现在
+/// 站在哪」），是两个答案 —— 而且会让没有地图的会话整块丢掉别人的台词。
+///
+/// 所以这里断言的是**边界**：渲染器给什么摆什么。至于未绑定的说话人在生产
+/// 路径上确实进不来，那由 `dio_core::memory::visibility` 的单元测试
+/// （`an_unplaced_character_hears_nothing_from_others` 等）和
+/// `dio_app/tests/visibility_recording_e2e.rs` 证明，不在这里。
+///
+/// 建在 `render_binding_with_memory_and_role_world` 上仍有意义：那是 `chat.rs`
+/// 每轮真正调用的函数，位置从 `SessionKernel` 读出来。要验证的是「渲染器不再
+/// 偷偷加一道判据」——把它建在 composer 的单元测试上，就漏掉了这条装配路径。
 #[test]
-fn an_unbound_speaker_does_not_reach_the_prompt() {
+fn an_unbound_speaker_is_rendered_as_given() {
     let me = cid("char_00000001");
     let present = cid("char_00000006");
     let unbound = cid("char_00000009");
@@ -466,7 +473,10 @@ fn an_unbound_speaker_does_not_reach_the_prompt() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(!joined.contains("UNBOUND"), "an unplaceable speaker is absent, not audible: {joined}");
+    assert!(
+        joined.contains("UNBOUND"),
+        "the renderer places what it is handed; the caller decided what was heard: {joined}"
+    );
     assert!(joined.contains("MINE"), "my own lines survive: {joined}");
     assert!(joined.contains("USER"), "the user is present: {joined}");
     assert!(joined.contains("PRESENT"), "a co-scene character is heard: {joined}");

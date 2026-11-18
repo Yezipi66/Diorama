@@ -130,7 +130,7 @@ use dio_core::session::{
     CardInstance, CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel,
 };
 use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore, TurnId};
-use dio_core::window::{older_turns_for_summary, ConversationWindow, WindowedHistory};
+use dio_core::window::{ConversationWindow, WindowedHistory};
 use dio_core::CharacterCard;
 use dio_llm::{ChatModel, ChatModelMetadata, ChatRequest, Hub, Role};
 use dio_retrieval::{retrieve_and_render, RetrievalAttribution, RetrievalQuery};
@@ -4177,10 +4177,31 @@ where
             let history = if let Some(writer) = writer.as_ref() {
                 if history.more_before && history.summary.is_none() {
                     let before_seq = history.first_seq.unwrap_or(0);
-                    match older_turns_for_summary(&repo, &resolved.session, before_seq, 20) {
-                        Ok(older_turns) => {
-                            let summary = writer.summarize(&older_turns).ok();
-                            WindowedHistory { summary, ..history }
+                    //  # 总结读的是这个角色听过的，不是这场对话发生过的
+                    //
+                    //  窗口那一段已经按 `judge_turns` 过滤了，窗外的旧行一直是
+                    //  原样交给总结器的。总结进 120 槽（对话提示），于是没听过
+                    //  的内容经摘要重新渗回提示 —— 和窗口那一道正好相反方向：
+                    //  那边丢，这边渗，两边都不报错，只是模型记错了自己知道
+                    //  什么。判据用同一条 `trail`，窗内窗外一个规则。
+                    match dio_core::window::audible_turns_before(
+                        &repo,
+                        &resolved.session,
+                        &target_character,
+                        before_seq,
+                        20,
+                        &trail,
+                    ) {
+                        Ok(heard) => {
+                            if heard.is_empty() {
+                                //  窗外没有一句是他听过的。不调模型：没有内容可
+                                //  总结，而一句「摘要：无」进提示只会让模型以为
+                                //  自己漏了什么。窗口就是他听过的全部。
+                                history
+                            } else {
+                                let summary = writer.summarize(&heard).ok();
+                                WindowedHistory { summary, ..history }
+                            }
                         }
                         Err(_) => history,
                     }

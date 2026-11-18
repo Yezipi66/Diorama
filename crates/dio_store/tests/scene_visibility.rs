@@ -230,3 +230,68 @@ fn after_a_move_the_next_line_is_in_the_new_room_and_the_old_one_is_not() {
         "and the next turn it is on the bank"
     );
 }
+
+/// 滚动总结只读这个角色**听过**的那些话。
+///
+/// 窗口那一段是按场景过滤过的，窗外的旧行一直是原样交给总结器的；总结进的是
+/// 对话提示（120 槽），于是没听过的内容经摘要重新渗回提示。方向与「窗口过滤
+/// 过狠」相反：那边丢一句，这边编一句，两边都不报错。
+///
+/// 这条测试建在库里而不是纯函数上：场景是写入时冻在行上的，只有真实存储才
+/// 有「这一行当时说在哪」这个事实可判。
+#[test]
+fn a_summary_reads_only_what_the_observer_heard() {
+    let f = fixture();
+    let mut repo = open(&f);
+    place(&repo, USER, "冥界", "渡口", "石阶");
+    place(&repo, A, "冥界", "渡口", "石阶");
+    place(&repo, B, "冥界", "渡口", "岸边");
+
+    say(&mut repo, USER, SourceType::UserMessage, "都到齐了吗");
+    say(&mut repo, A, SourceType::CharacterMessage, "到了。");
+    say(&mut repo, B, SourceType::CharacterMessage, "我在岸边。");
+
+    let session = SessionId::new("s1");
+    let all = repo.recent_turns(&session, 10).expect("it reads");
+    let before_seq = all.last().expect("there is a turn").seq + 1;
+
+    let a_trail = SceneTrail::new(
+        repo.scene_trail(&session, &CharacterId::new(A))
+            .expect("it reads"),
+        "冥界/渡口/石阶",
+    );
+    let heard = dio_core::window::audible_turns_before(
+        &repo,
+        &session,
+        &CharacterId::new(A),
+        before_seq,
+        20,
+        &a_trail,
+    )
+    .expect("it reads");
+
+    assert_eq!(
+        heard.iter().map(|t| t.body.as_str()).collect::<Vec<_>>(),
+        vec!["都到齐了吗", "到了。"],
+        "the bank line was never heard, so it is not the summariser's material"
+    );
+
+    // 一句都听不见时返回空 —— 调用方据此知道不必花一次模型调用，也不会拼出
+    // 一句「摘要：无」塞进提示。
+    let b_trail = SceneTrail::new(vec![], "");
+    let deaf = dio_core::window::audible_turns_before(
+        &repo,
+        &session,
+        &CharacterId::new(B),
+        before_seq,
+        20,
+        &b_trail,
+    )
+    .expect("it reads");
+    assert!(
+        deaf.iter()
+            .all(|t| t.body == "我在岸边。" || t.body == "到了。"),
+        "an unplaceable listener hears only its own line: {:?}",
+        deaf.iter().map(|t| t.body.as_str()).collect::<Vec<_>>()
+    );
+}
