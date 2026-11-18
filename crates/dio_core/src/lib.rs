@@ -131,6 +131,7 @@ pub mod card_gen;
 pub mod card_revision;
 pub mod card_schema;
 pub mod character_card;
+pub mod cluster;
 pub mod composer;
 pub mod divergence;
 pub mod memory;

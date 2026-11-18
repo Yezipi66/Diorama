@@ -64,7 +64,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1257,6 +1257,197 @@ fn apply_v32(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v33 — the clusters: one place, one set of people, one stretch of time.
+///
+/// The definition lives in `dio_core::cluster`; this stage only gives it a home
+/// and fills in the history. A **cluster** starts and ends at an *event* — the
+/// user moves, somebody enters the user's place, somebody leaves — never at a
+/// length and never at a round. Two speakers in one cluster hear each other;
+/// that is the whole rule.
+///
+/// # Why the column is denormalised onto `turns`
+///
+/// A turn belongs to exactly one cluster, and every reader that asks "was this
+/// heard" asks it per turn. Storing the id on the row keeps that a column read
+/// instead of a range query per turn. `path` stays on the turn as well: it is
+/// what was written at the time, and a rename of the place must not rewrite
+/// history.
+///
+/// # Why the backfill is allowed to guess
+///
+/// The history was written before clusters existed, so the borders have to be
+/// re-derived from `state_history` (who moved when) and `turns.scene_id` (where
+/// each line was said). That is exactly the function the runtime uses, so the
+/// backfilled borders are the borders the runtime would have drawn. Nothing is
+/// invented: a database with no moves gets one cluster, which is the truth
+/// about it.
+fn apply_v33(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(SCHEMA_V33)
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    if !column_exists(tx, "turns", "cluster_id")? {
+        tx.execute_batch("ALTER TABLE turns ADD COLUMN cluster_id TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    backfill_clusters(tx)
+}
+
+/// Re-derive the borders for every session that has turns but no clusters.
+///
+/// Runs once per database: a store that already has clusters is left alone, so
+/// re-opening a migrated file does not renumber anything.
+fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    let already: i64 = tx
+        .query_row("SELECT COUNT(*) FROM clusters", [], |row| row.get(0))
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if already > 0 {
+        return Ok(());
+    }
+
+    let sessions: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT DISTINCT session FROM turns ORDER BY session ASC")
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?
+    };
+
+    for session in sessions {
+        let turns: Vec<(u64, String)> = {
+            let mut stmt = tx
+                .prepare("SELECT seq, scene_id FROM turns WHERE session = ?1 ORDER BY seq ASC")
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![session.as_str()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            rows.map(|row| {
+                let (seq, scene) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                Ok((seq.max(0) as u64, scene))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?
+        };
+        if turns.is_empty() {
+            continue;
+        }
+        let events: Vec<dio_core::cluster::PresenceEvent> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT at_seq, character, realm, zone, scene FROM state_history \
+                     WHERE session = ?1 ORDER BY at_seq ASC, id ASC",
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![session.as_str()], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            rows.map(|row| {
+                let (at_seq, character, realm, zone, scene) =
+                    row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                let path = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
+                    String::new()
+                } else {
+                    format!("{realm}/{zone}/{scene}")
+                };
+                Ok(dio_core::cluster::PresenceEvent {
+                    at_seq: at_seq.max(0) as u64,
+                    character: dio_core::session::CharacterId::new(character),
+                    path,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?
+        };
+
+        for (index, span) in dio_core::cluster::derive_spans(&turns, &events)
+            .iter()
+            .enumerate()
+        {
+            let id = format!("{session}#c{}", index + 1);
+            tx.execute(
+                "INSERT OR REPLACE INTO clusters (id, session, path, since_seq, until_seq) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id,
+                    session.as_str(),
+                    span.path,
+                    span.since_seq as i64,
+                    span.until_seq.map(|until| until as i64),
+                ],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            tx.execute(
+                "UPDATE turns SET cluster_id = ?1 \
+                 WHERE session = ?2 AND seq >= ?3 AND seq <= ?4",
+                params![
+                    id,
+                    session.as_str(),
+                    span.since_seq as i64,
+                    span.until_seq.unwrap_or(span.since_seq) as i64,
+                ],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+const SCHEMA_V33: &str = "\
+CREATE TABLE IF NOT EXISTS clusters (
+    id        TEXT    NOT NULL PRIMARY KEY,
+    session   TEXT    NOT NULL,
+    path      TEXT    NOT NULL,
+    since_seq INTEGER NOT NULL,
+    until_seq INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_clusters_session ON clusters(session, since_seq);
+";
+
+/// The objects v33 promises, checked by the fast path.
+fn v33_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    //  Raw lookups, the same shape as v32's: the `table_exists` helpers take a
+    //  transaction, and the fast path deliberately runs outside one.
+    let table = |name: &str| -> Result<i64, StoreError> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))
+    };
+    if table("clusters")? == 0 {
+        return Ok(false);
+    }
+    if table("turns")? > 0 {
+        let columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'cluster_id'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if columns == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The objects v32 promises, checked by the fast path.
 fn v32_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     // No `turns` table, nothing promised — the same convention the caller
@@ -1838,6 +2029,9 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     if !v32_objects_present(conn)? {
         return Ok(false);
     }
+    if !v33_objects_present(conn)? {
+        return Ok(false);
+    }
 
     let n: i64 = conn
         .query_row(
@@ -2065,6 +2259,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v30(&tx)?;
                     apply_v31(&tx)?;
                     apply_v32(&tx)?;
+                    apply_v33(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }
