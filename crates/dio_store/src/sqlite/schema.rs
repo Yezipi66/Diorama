@@ -1379,7 +1379,7 @@ fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             .collect::<Result<Vec<_>, StoreError>>()?
         };
 
-        for span in dio_core::cluster::derive_spans(&turns, &events).iter() {
+        for span in dio_core::cluster::derive_spans(&turns, &events, None).iter() {
             //  `C-{since_seq}`：seq 是**全库**递增的，所以这个 id 在整张表里
             //  唯一，不需要会话前缀（`T-{seq}` 也没有）。同一个数字空间还带来
             //  一个方便：`T-12` 是第 12 条消息，`C-12` 是从第 12 条开始的那段。

@@ -123,14 +123,25 @@ fn shape(
 /// `turns` 按 seq 升序，元素是 `(seq, 这条消息的 scene_id)`；`events` 按
 /// `at_seq` 升序。返回的段按时间排列，覆盖所有 turn，且互不重叠。
 ///
+/// `follow` 是「这条线跟着谁走」：`None` 时退回「找会话里的用户」。
+///
 /// 没有用户（测试夹具、只有角色的会话）时，段的路径取**这条消息自己的场景**，
 /// 成员取当时在那处的人——退化成「按场景分段」，仍然是可用的。
 #[must_use]
-pub fn derive_spans(turns: &[(u64, String)], events: &[PresenceEvent]) -> Vec<Span> {
-    let user = events
-        .iter()
-        .map(|event| event.character.clone())
-        .find(|character| character.is_user());
+pub fn derive_spans(
+    turns: &[(u64, String)],
+    events: &[PresenceEvent],
+    follow: Option<&CharacterId>,
+) -> Vec<Span> {
+    //  簇跟着谁走，是**参数**而不是写死的「用户」。现在只有一条主线（玩家），
+    //  将来分饰多角、线上跑团会有多条并行的线，那时传进来的是那条线的所有者，
+    //  这里一行都不用改。
+    let user = follow.cloned().or_else(|| {
+        events
+            .iter()
+            .map(|event| event.character.clone())
+            .find(|character| character.is_user())
+    });
 
     let mut positions: HashMap<CharacterId, String> = HashMap::new();
     let mut next_event = 0usize;
@@ -207,7 +218,7 @@ mod tests {
     #[test]
     fn nothing_happens_one_span_covers_everything() {
         let events = vec![event(0, user(), "冥界/渡口/石阶")];
-        let spans = derive_spans(&turns(&[1, 2, 3]), &events);
+        let spans = derive_spans(&turns(&[1, 2, 3]), &events, None);
         assert_eq!(spans.len(), 1, "没有事件就没有新段：{spans:?}");
         assert_eq!(spans[0].since_seq, 1);
         assert_eq!(spans[0].until_seq, Some(3));
@@ -222,7 +233,7 @@ mod tests {
             event(2, a(), "冥界/渡口/岸边"),
             event(4, a(), "冥界/渡口/石阶"),
         ];
-        let spans = derive_spans(&turns(&[1, 2, 3, 4, 5]), &events);
+        let spans = derive_spans(&turns(&[1, 2, 3, 4, 5]), &events, None);
         assert_eq!(spans.len(), 3, "{spans:?}");
         assert!(spans[0].members.contains(&a()), "第一段 A 在");
         assert!(!spans[1].members.contains(&a()), "第二段 A 不在");
@@ -240,7 +251,7 @@ mod tests {
             //  B 在第 3 条之后走进来 —— 从第 4 条起它才在。
             event(3, b(), "冥界/渡口/石阶"),
         ];
-        let spans = derive_spans(&turns(&[1, 2, 3, 4]), &events);
+        let spans = derive_spans(&turns(&[1, 2, 3, 4]), &events, None);
         assert_eq!(spans.len(), 2, "{spans:?}");
         assert!(!spans[0].members.contains(&b()), "进来之前那段没有 B");
         assert!(spans[1].members.contains(&b()), "进来之后有");
@@ -254,7 +265,7 @@ mod tests {
             event(0, a(), "冥界/渡口/石阶"),
             event(2, user(), "冥界/渡口/岸边"),
         ];
-        let spans = derive_spans(&turns(&[1, 2, 3]), &events);
+        let spans = derive_spans(&turns(&[1, 2, 3]), &events, None);
         assert_eq!(spans.len(), 2, "{spans:?}");
         assert_eq!(spans[0].path, "冥界/渡口/石阶");
         assert_eq!(spans[1].path, "冥界/渡口/岸边");
@@ -265,8 +276,24 @@ mod tests {
     }
 
     #[test]
+    fn the_follower_can_be_somebody_other_than_the_player() {
+        //  分饰多角、线上跑团是后期的事，但「这条线跟着谁」现在就必须是参数：
+        //  写死成「用户」，到那天要改簇的定义。
+        let events = vec![
+            event(0, user(), "冥界/渡口/石阶"),
+            event(0, a(), "冥界/渡口/岸边"),
+        ];
+        let spans = derive_spans(&turns(&[1, 2]), &events, Some(&a()));
+        assert_eq!(spans[0].path, "冥界/渡口/岸边", "跟着 A 走，段就在岸边");
+        assert!(spans[0].members.contains(&a()));
+
+        let by_default = derive_spans(&turns(&[1, 2]), &events, None);
+        assert_eq!(by_default[0].path, "冥界/渡口/石阶", "不传就跟用户");
+    }
+
+    #[test]
     fn a_span_knows_which_turns_are_in_it() {
-        let spans = derive_spans(&turns(&[1, 2, 3]), &[event(0, user(), "冥界/渡口/石阶")]);
+        let spans = derive_spans(&turns(&[1, 2, 3]), &[event(0, user(), "冥界/渡口/石阶")], None);
         assert!(spans[0].contains(1));
         assert!(spans[0].contains(3));
         assert!(!spans[0].contains(4));
