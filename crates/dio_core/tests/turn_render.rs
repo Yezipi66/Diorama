@@ -441,6 +441,8 @@ fn an_unbound_speaker_is_rendered_as_given() {
         speaker: dio_core::scope::TurnSpeaker::Character { id },
         text: text.to_owned(),
         scene: String::new(),
+        scene_opened_by: String::new(),
+        cluster_id: String::new(),
     };
     let inputs = window(vec![
         spoke(me.clone(), "MINE 我说的话"),
@@ -450,6 +452,8 @@ fn an_unbound_speaker_is_rendered_as_given() {
             speaker: dio_core::scope::TurnSpeaker::User { id: user },
             text: "USER 用户说的话".to_owned(),
             scene: String::new(),
+            scene_opened_by: String::new(),
+            cluster_id: String::new(),
         },
         spoke(present, "PRESENT 同场景的人说的话"),
         spoke(unbound, "UNBOUND 说不出站在哪的人说的话"),

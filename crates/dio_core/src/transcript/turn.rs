@@ -337,6 +337,8 @@ impl TurnRecord {
             },
             text: self.body.clone(),
             scene: self.scene_id.clone(),
+            scene_opened_by: String::new(),
+            cluster_id: String::new(),
         }
     }
 }
@@ -464,6 +466,8 @@ mod tests {
                 speaker: TurnSpeaker::User { id: user() },
                 text: "你好".into(),
                 scene: String::new(),
+                scene_opened_by: String::new(),
+                cluster_id: String::new(),
             }
         );
     }
@@ -476,6 +480,8 @@ mod tests {
                 speaker: TurnSpeaker::Character { id: character() },
                 text: "我在".into(),
                 scene: String::new(),
+                scene_opened_by: String::new(),
+                cluster_id: String::new(),
             }
         );
     }

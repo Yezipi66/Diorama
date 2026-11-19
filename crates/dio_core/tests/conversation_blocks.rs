@@ -1,19 +1,21 @@
-//! 对话窗口的两块：自己说的，和在场的别人说的。
+//! 对话区：一条按时间排列的列表。
 //!
 //! #45 的现场里，鬼差把别人说的「我是鬼差」和自己说的「我是收簿子的」混成
-//! 一团，然后从那一团里推出了一个错的身份。分块治的就是这个：提示本身告诉
-//! 它哪些话是它自己说的。
+//! 一团，然后从那一团里推出了一个错的身份。分块治过这个，但两块打乱了时间：
+//! 一段对白被拆成「我说过的」和「别人说过的」，模型读到的先后已经不是事情
+//! 发生的先后。现在改成一条列表，靠标签保留归属（加粗=用户，斜体=自己，其余
+//! =别人），并在换簇处插一行 `---`。
 //!
-//! 第三个作用同样是必须的：**它不在场时别人说的话，整段不出现**。不是删成
-//! 只剩对白 —— 对白本身就是内容，留着它等于把不在场时听到的传言递给它，却
-//! 把说话的场合拿掉。
+//! 可见性仍是**上游**的事：`judge_turns` 按每条记录自己的场景判，`chat.rs`
+//! 先过滤再切窗，交到组装器手里的已经是这个角色听得见的那一串。组装器不判，
+//! 只排版。
 
+use dio_core::axes::{Annotated, Compressibility, Priority};
 use dio_core::composer::flatten_with_positions;
 use dio_core::runtime_input::RuntimeInput;
 use dio_core::scope::{ConversationScope, ConversationTurn, TurnSpeaker};
 use dio_core::session::ids::CharacterId;
 use dio_core::session::position::CharacterPosition;
-use dio_core::axes::{Annotated, Compressibility, Priority};
 use std::collections::HashMap;
 
 fn ghost() -> CharacterId {
@@ -22,6 +24,10 @@ fn ghost() -> CharacterId {
 
 fn minstrel() -> CharacterId {
     CharacterId::new("char_00000004")
+}
+
+fn user() -> CharacterId {
+    CharacterId::new("user_00000002")
 }
 
 fn trade() -> CharacterPosition {
@@ -100,6 +106,8 @@ fn turn(speaker: TurnSpeaker, text: &str) -> ConversationTurn {
         speaker,
         text: text.to_owned(),
         scene: String::new(),
+        scene_opened_by: String::new(),
+        cluster_id: String::new(),
     }
 }
 
@@ -110,7 +118,16 @@ fn turn_at(speaker: TurnSpeaker, text: &str, scene: &str) -> ConversationTurn {
         speaker,
         text: text.to_owned(),
         scene: scene.to_owned(),
+        scene_opened_by: String::new(),
+        cluster_id: String::new(),
     }
+}
+
+/// Say which segment this line belongs to, and why that segment opened.
+fn in_cluster(mut turn: ConversationTurn, cluster: &str, opened_by: &str) -> ConversationTurn {
+    turn.cluster_id = cluster.to_owned();
+    turn.scene_opened_by = opened_by.to_owned();
+    turn
 }
 
 fn positions() -> HashMap<CharacterId, CharacterPosition> {
@@ -121,7 +138,10 @@ fn positions() -> HashMap<CharacterId, CharacterPosition> {
 }
 
 /// Render with the ghost as the observer.
-fn render_for_ghost(turns: Vec<ConversationTurn>, speaker_positions: HashMap<CharacterId, CharacterPosition>) -> dio_core::render::RenderedInput {
+fn render_for_ghost(
+    turns: Vec<ConversationTurn>,
+    speaker_positions: HashMap<CharacterId, CharacterPosition>,
+) -> dio_core::render::RenderedInput {
     render_for_ghost_at(turns, speaker_positions, Some(&trade()))
 }
 
@@ -147,16 +167,36 @@ fn labels(rendered: &dio_core::render::RenderedInput) -> Vec<String> {
     rendered.segments.iter().map(|s| s.label.clone()).collect()
 }
 
-// ─── the two blocks ─────────────────────────────────────────────────────────
+/// The conversation column as a single string (legend + every line).
+fn conversation(rendered: &dio_core::render::RenderedInput) -> String {
+    rendered
+        .segments
+        .iter()
+        .find(|s| s.label == "conversation.recent_context")
+        .map(|s| s.text.clone())
+        .expect("the observer path renders one conversation column")
+}
+
+/// The conversation lines without the legend.
+fn column_lines(rendered: &dio_core::render::RenderedInput) -> Vec<String> {
+    conversation(rendered)
+        .lines()
+        .skip(1)
+        .map(str::to_owned)
+        .collect()
+}
+
+// ─── one column, not two blocks ─────────────────────────────────────────────
 
 #[test]
-fn what_i_said_and_what_others_said_are_two_blocks() {
+fn one_column_in_time_order_with_a_label_on_every_line() {
     let r = render_for_ghost(
         vec![
             turn(
                 TurnSpeaker::Character { id: ghost() },
                 "这儿是渡口。我是收簿子的。",
             ),
+            turn(TurnSpeaker::User { id: user() }, "船什么时候来"),
             turn(
                 TurnSpeaker::Character { id: minstrel() },
                 "我，是这里的琴师。",
@@ -167,75 +207,42 @@ fn what_i_said_and_what_others_said_are_two_blocks() {
 
     let labels = labels(&r);
     assert!(
-        labels.iter().any(|l| l == "conversation.own_turns.header"),
-        "there is a block for my own lines: {labels:?}"
+        labels.iter().any(|l| l == "conversation.recent_context"),
+        "the window is one column: {labels:?}"
     );
     assert!(
-        labels.iter().any(|l| l == "conversation.other_turns.header"),
-        "and a block for other people's: {labels:?}"
+        !labels
+            .iter()
+            .any(|l| l.contains("own_turns") || l.contains("other_turns")),
+        "the old two-block structure is gone: {labels:?}"
     );
 
-    // Mine is mine, theirs is theirs — and they are not in the same block.
-    let pairs: Vec<(String, String)> = r
-        .segments
-        .iter()
-        .map(|s| (s.label.clone(), s.text.clone()))
-        .collect();
-
-    let own_line = pairs
-        .iter()
-        .find(|(l, _)| l.starts_with("conversation.own_turns["))
-        .expect("my line is in the own block");
-    let other_line = pairs
-        .iter()
-        .find(|(l, _)| l.starts_with("conversation.other_turns["))
-        .expect("their line is in the other block");
-
-    assert!(own_line.1.contains("我是收簿子的"), "{pairs:?}");
-    assert!(other_line.1.contains("这里的琴师"), "{pairs:?}");
-
-    // And the own block comes first: its header precedes theirs.
-    let own_header = pairs
-        .iter()
-        .position(|(l, _)| l == "conversation.own_turns.header")
-        .expect("the own header is there");
-    let other_header = pairs
-        .iter()
-        .position(|(l, _)| l == "conversation.other_turns.header")
-        .expect("the other header is there");
-    assert!(
-        own_header < other_header,
-        "own before other: {labels:?}"
+    assert_eq!(
+        column_lines(&r),
+        vec![
+            "*char_00000003*：这儿是渡口。我是收簿子的。".to_string(),
+            "**user_00000002**：船什么时候来".to_string(),
+            "char_00000004：我，是这里的琴师。".to_string(),
+        ],
+        "order is the recorded order, and the label says who spoke"
     );
 }
 
 #[test]
-fn the_two_blocks_carry_headers_that_say_what_they_are() {
+fn the_column_opens_with_the_legend_that_defines_every_mark() {
     let r = render_for_ghost(
-        vec![
-            turn(TurnSpeaker::Character { id: ghost() }, "我说的话"),
-            turn(TurnSpeaker::Character { id: minstrel() }, "他说的话"),
-        ],
+        vec![turn(TurnSpeaker::Character { id: ghost() }, "一句")],
         positions(),
     );
 
-    let joined = texts(&r).join("\n");
-
-    // 严肃的说法，不是比喻：告诉模型这段是什么，以及**别把别人的话当成
-    // 自己的**。
-    assert!(
-        joined.contains("自己说过的话"),
-        "the own block says what it is: {joined}"
-    );
-    assert!(
-        joined.contains("别人说的"),
-        "the other block says what it is: {joined}"
-    );
-    // 关键那一句：别人用第一人称谈身份，那也是他的话。
-    assert!(
-        joined.contains("第一人称"),
-        "the other block warns about first-person claims: {joined}"
-    );
+    let block = conversation(&r);
+    let first = block.lines().next().expect("the legend is the first line");
+    assert!(first.starts_with("【对话记录】"), "{first}");
+    assert!(first.contains("**加粗**"), "{first}");
+    assert!(first.contains("*斜体*"), "{first}");
+    assert!(first.contains("---"), "{first}");
+    // 图例里只有这三种记号；不再有第二份解释。
+    assert!(!first.contains("own_turns"), "{first}");
 }
 
 // ─── the scene that is not mine ─────────────────────────────────────────────
@@ -246,9 +253,7 @@ fn the_two_blocks_carry_headers_that_say_what_they_are() {
 // 答案 —— 而且后一个会把听过的忘掉（人搬走之后）、会让没有地图的会话整块丢掉
 // 其他角色的台词（两侧都没位置 → `is_audible` 一律 false）。
 //
-// 所以这一组改测**组装器不判**：给什么就摆什么，只分块。判定本身的用例在
-// `dio_core::memory::visibility`、`dio_store/tests/scene_visibility.rs` 和
-// `dio_app/tests/visibility_recording_e2e.rs`。
+// 所以这一组改测**组装器不判**：给什么就摆什么。
 
 #[test]
 fn a_line_from_another_room_is_rendered_as_given_not_rejudged() {
@@ -313,70 +318,53 @@ fn a_speaker_nobody_can_place_is_still_rendered() {
 
 /// 没有地图的会话：连**观察者自己**站在哪都说不出。
 ///
-/// 三句都要在，而且要分对块。这正是「组装器不判」最要紧的一格：`is_audible`
+/// 三句都要在，而且标签要对。这正是「组装器不判」最要紧的一格：`is_audible`
 /// 对两个 `None` 一律返回 false，若组装器还留着那道闸，一整局没有地图的会话里
 /// 其他角色的台词会**全部消失** —— 只剩用户的话和它自己的话，而 `judge_turns`
-/// 对这种会话判的是「一屋，都听得见」。两句判据打架时，输的总是听得见那句话。
+/// 对这种会话判的是「一屋，都听得见」。
 #[test]
 fn nothing_is_dropped_when_the_observer_cannot_be_placed() {
     let r = render_for_ghost_at(
         vec![
             turn(TurnSpeaker::Character { id: ghost() }, "MINE（我说的话）"),
             turn(TurnSpeaker::User { id: ghost() }, "USER（用户说的话）"),
-            turn(TurnSpeaker::Character { id: minstrel() }, "OTHER（别人说的话）"),
+            turn(
+                TurnSpeaker::Character { id: minstrel() },
+                "OTHER（别人说的话）",
+            ),
         ],
         positions(),
         None,
     );
 
-    let joined = texts(&r).join("\n");
-    assert!(joined.contains("MINE"), "my own lines are mine to keep: {joined}");
-    assert!(joined.contains("USER"), "the user is present: {joined}");
-    assert!(
-        joined.contains("OTHER"),
-        "one room, no map: the others' lines are heard too: {joined}"
-    );
-
-    // 而且分块照旧：自己的进 own，用户与别人的进 other。
-    let pairs: Vec<(String, String)> = r
-        .segments
-        .iter()
-        .map(|s| (s.label.clone(), s.text.clone()))
-        .collect();
-    let own = pairs
-        .iter()
-        .position(|(l, _)| l.starts_with("conversation.own_turns["))
-        .expect("own block");
-    assert!(pairs[own].1.contains("MINE"), "{pairs:?}");
-    assert!(
-        pairs
-            .iter()
-            .filter(|(l, _)| l.starts_with("conversation.other_turns["))
-            .count()
-            == 2,
-        "the user's line and the other character's line: {pairs:?}"
+    assert_eq!(
+        column_lines(&r),
+        vec![
+            "*char_00000003*：MINE（我说的话）".to_string(),
+            "**char_00000003**：USER（用户说的话）".to_string(),
+            "char_00000004：OTHER（别人说的话）".to_string(),
+        ]
     );
 }
 
 #[test]
-fn the_users_words_belong_to_the_others_block() {
-    let user = CharacterId::new("user_00000002");
+fn the_users_words_are_labelled_as_the_users() {
     let r = render_for_ghost(
         vec![
             turn(TurnSpeaker::Character { id: ghost() }, "我说的"),
-            // 用户句：没有 speaker 位置，也没有场景可比 —— 用户就在场。
-            turn(TurnSpeaker::User { id: user }, "用户说的"),
+            // 用户句：用户就在场，标签是用户 id，不是「别人」。
+            turn(TurnSpeaker::User { id: user() }, "用户说的"),
         ],
         positions(),
     );
 
-    let labels = labels(&r);
-    let other_index = labels
-        .iter()
-        .position(|l| l.starts_with("conversation.other_turns["))
-        .expect("the user's line is in the others block");
-    let texts = texts(&r);
-    assert!(texts[other_index].contains("用户说的"), "{texts:?}");
+    assert_eq!(
+        column_lines(&r),
+        vec![
+            "*char_00000003*：我说的".to_string(),
+            "**user_00000002**：用户说的".to_string(),
+        ]
+    );
 }
 
 // ─── without an observer, nothing changes ───────────────────────────────────
@@ -397,118 +385,150 @@ fn without_an_observer_the_window_stays_one_flat_list() {
     );
     assert!(
         !labels.iter().any(|l| l.contains("own_turns")),
-        "and it is not split: {labels:?}"
+        "and it is split neither by block nor by label: {labels:?}"
+    );
+    let joined = texts(&r).join("\n");
+    assert!(
+        !joined.contains("【对话记录】"),
+        "no labels without an observer to label for: {joined}"
     );
 }
 
 // ─── where a line was said ──────────────────────────────────────────────────
 //
-// 自己的话按「说话人就是观察者」整条放行，与它当时站在哪无关，所以这一块里
-// 可能混着几个地点的句子。段头只在换地方时插一次；`Position:` 行说的是「现在
-// 在哪」，回答不了「这句是刚才在这里说的，还是上个月在别处说的」。
+// 换场行只在**簇**变了时插一次，措辞由这条消息所属簇的 `scene_opened_by`
+// 决定。路径没变、人变了（`cast`）同样是一段新的簇；空串不知道就不猜。
 
 #[test]
-fn a_line_from_another_room_is_stamped_with_that_room() {
+fn a_change_of_room_writes_the_two_paths() {
     let r = render_for_ghost(
         vec![
-            turn_at(TurnSpeaker::Character { id: ghost() }, "我在岸边说的。", "冥界/渡口/岸边"),
-            turn_at(TurnSpeaker::Character { id: ghost() }, "我在石阶说的。", "冥界/渡口/石阶"),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "我在岸边说的。",
+                    "冥界/渡口/岸边",
+                ),
+                "C-0",
+                "start",
+            ),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "我在石阶说的。",
+                    "冥界/渡口/石阶",
+                ),
+                "C-2",
+                "scene",
+            ),
         ],
         positions(),
     );
 
-    let labels = labels(&r);
-    assert!(
-        labels.iter().any(|l| l == "conversation.own_turns.scene[0]"),
-        "the first line was said elsewhere, so it carries a stamp: {labels:?}"
+    assert_eq!(
+        column_lines(&r),
+        vec![
+            "*char_00000003*：我在岸边说的。".to_string(),
+            "--- 场景由 冥界/渡口/岸边 切换至 冥界/渡口/石阶".to_string(),
+            "*char_00000003*：我在石阶说的。".to_string(),
+        ]
     );
-    let stamp = texts(&r)
-        .into_iter()
-        .find(|t| t.contains("冥界/渡口/岸边"))
-        .expect("the stamp names the room the line was said in");
-    assert_eq!(stamp, "（以下是在 冥界/渡口/岸边 说的）");
 }
 
 #[test]
-fn a_line_said_here_carries_no_stamp() {
+fn the_same_cluster_carries_no_boundary_line() {
     let r = render_for_ghost(
         vec![
-            turn_at(TurnSpeaker::Character { id: ghost() }, "我在石阶说的。", "冥界/渡口/石阶"),
-            turn_at(TurnSpeaker::Character { id: ghost() }, "还是石阶。", "冥界/渡口/石阶"),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "我在石阶说的。",
+                    "冥界/渡口/石阶",
+                ),
+                "C-0",
+                "start",
+            ),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "还是石阶。",
+                    "冥界/渡口/石阶",
+                ),
+                "C-0",
+                "start",
+            ),
         ],
         positions(),
     );
 
-    let labels = labels(&r);
+    let lines = column_lines(&r);
     assert!(
-        !labels.iter().any(|l| l.contains("own_turns.scene[")),
-        "the observer is standing here, so nothing needs saying: {labels:?}"
+        !lines.iter().any(|l| l.starts_with("---")),
+        "nothing changed, so nothing is marked: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("（以下是在")),
+        "the old scene stamp is gone: {lines:?}"
     );
 }
 
-/// 「别人说的话」那一块的地名。
+/// 人变了、地方没变：一行说明，不点名。
 ///
-/// 观察者站在石阶，琴师**现在**也站在石阶 —— `is_audible` 只问现在，所以
-/// 两句都会进 `other_turns`。但两句话是在两个地方说过的，两处都要标：不标
-/// 第一处，模型读到的是「他刚才在这儿说的」；不标第二处，第二句会被读成还在
-/// 桥头。
+/// composer 拿不到两段簇的成员集合，编一个人名比不写更糟。所以写「在场的人
+/// 变了」；谁进出由上游的成员数据回答，不在这一层猜。
 #[test]
-fn another_persons_line_from_a_third_room_is_stamped_too() {
+fn a_change_of_cast_writes_that_the_people_changed_without_naming_them() {
     let r = render_for_ghost(
         vec![
-            turn_at(
-                TurnSpeaker::Character { id: minstrel() },
-                "我在桥头说的。",
-                "冥界/忘川/桥头",
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "你先说。",
+                    "冥界/渡口/石阶",
+                ),
+                "C-0",
+                "start",
             ),
-            turn_at(
-                TurnSpeaker::Character { id: minstrel() },
-                "我在这儿说的。",
-                "冥界/渡口/石阶",
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: minstrel() },
+                    "我在这儿听着。",
+                    "冥界/渡口/石阶",
+                ),
+                "C-1",
+                "cast",
             ),
         ],
         positions(),
     );
 
-    let pairs: Vec<(String, String)> = r
-        .segments
-        .iter()
-        .map(|s| (s.label.clone(), s.text.clone()))
-        .collect();
-    let at = |want: &str| {
-        pairs
-            .iter()
-            .position(|(label, _)| label.as_str() == want)
-    };
-
-    let header = at("conversation.other_turns.header").expect("the block has a header");
-    let stamp = at("conversation.other_turns.scene[0]").expect("the far line is stamped");
-    assert!(
-        header < stamp,
-        "the stamp belongs inside the block, below its header: {pairs:?}"
+    assert_eq!(
+        column_lines(&r),
+        vec![
+            "*char_00000003*：你先说。".to_string(),
+            "--- 在场的人变了，场景未变".to_string(),
+            "char_00000004：我在这儿听着。".to_string(),
+        ]
     );
-    assert_eq!(pairs[stamp].1, "（以下是在 冥界/忘川/桥头 说的）");
-    //  回到观察者所在的这间屋子，照样要标一次。段头不是「这里不是你现在
-    //  站的地方」的通知，是**换场**的分界：上一句刚说了桥头，这一句不标，
-    //  读下去就是「他还在桥头说的」。
-    let back = at("conversation.other_turns.scene[1]")
-        .expect("coming back is a move like any other");
-    assert_eq!(pairs[back].1, "（以下是在 冥界/渡口/石阶 说的）");
 }
 
 #[test]
 fn an_unrecorded_place_is_not_stamped() {
     // Empty is "nobody recorded a place", not "somewhere else". Writing
-    // 「（以下是在  说的话）」 would be a sentence the model reads as fact.
+    // 「（以下是在  说的）」 or inventing a transition would be a sentence the
+    // model reads as fact.
     let r = render_for_ghost(
-        vec![turn(TurnSpeaker::Character { id: ghost() }, "我在一个没记下来的地方说的。")],
+        vec![turn(
+            TurnSpeaker::Character { id: ghost() },
+            "我在一个没记下来的地方说的。",
+        )],
         positions(),
     );
 
-    let labels = labels(&r);
+    let lines = column_lines(&r);
     assert!(
-        !labels.iter().any(|l| l.contains("own_turns.scene[")),
-        "an unknown place gets no stamp: {labels:?}"
+        !lines.iter().any(|l| l.starts_with("---")),
+        "an unknown place gets no boundary line: {lines:?}"
     );
     let all = texts(&r).join("\n");
     assert!(
@@ -518,28 +538,137 @@ fn an_unrecorded_place_is_not_stamped() {
 }
 
 #[test]
-fn coming_back_here_after_another_room_is_stamped_again() {
-    // A → B → A is two moves, so two stamps. Stamping only the lines that
+fn coming_back_here_after_another_room_is_marked_again() {
+    // A → B → A is two moves, so two boundaries. Marking only the lines that
     // differ from "here" would silently claim the third line was said here all
     // along, and the trajectory would be unrecoverable.
     let r = render_for_ghost(
         vec![
-            turn_at(TurnSpeaker::Character { id: ghost() }, "岸边一。", "冥界/渡口/岸边"),
-            turn_at(TurnSpeaker::Character { id: ghost() }, "石阶一。", "冥界/渡口/石阶"),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "岸边一。",
+                    "冥界/渡口/岸边",
+                ),
+                "C-0",
+                "start",
+            ),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "石阶一。",
+                    "冥界/渡口/石阶",
+                ),
+                "C-1",
+                "scene",
+            ),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: ghost() },
+                    "岸边二。",
+                    "冥界/渡口/岸边",
+                ),
+                "C-2",
+                "scene",
+            ),
         ],
         positions(),
     );
 
-    let stamps: Vec<String> = texts(&r)
-        .into_iter()
-        .filter(|t| t.starts_with("（以下是在"))
-        .collect();
     assert_eq!(
-        stamps,
+        column_lines(&r),
         vec![
-            "（以下是在 冥界/渡口/岸边 说的）".to_string(),
-            "（以下是在 冥界/渡口/石阶 说的）".to_string(),
+            "*char_00000003*：岸边一。".to_string(),
+            "--- 场景由 冥界/渡口/岸边 切换至 冥界/渡口/石阶".to_string(),
+            "*char_00000003*：石阶一。".to_string(),
+            "--- 场景由 冥界/渡口/石阶 切换至 冥界/渡口/岸边".to_string(),
+            "*char_00000003*：岸边二。".to_string(),
+        ]
+    );
+}
+
+// ─── the two required new cases ─────────────────────────────────────────────
+
+/// 四条消息、两次换场：顺序、标签、换场行全对。
+#[test]
+fn four_lines_and_two_boundaries_keep_their_order_and_labels() {
+    let r = render_for_ghost(
+        vec![
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::User { id: user() },
+                    "船什么时候来",
+                    "冥界/渡口/石阶",
+                ),
+                "C-0",
+                "start",
+            ),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::Character { id: minstrel() },
+                    "今夜不来",
+                    "冥界/渡口/石阶",
+                ),
+                "C-0",
+                "start",
+            ),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::User { id: user() },
+                    "那我出去看看",
+                    "冥界/渡口/石阶",
+                ),
+                "C-1",
+                "cast",
+            ),
+            in_cluster(
+                turn_at(
+                    TurnSpeaker::User { id: user() },
+                    "到岸边了",
+                    "冥界/渡口/岸边",
+                ),
+                "C-2",
+                "scene",
+            ),
         ],
-        "one stamp per move, including the way back"
+        positions(),
+    );
+
+    assert_eq!(
+        column_lines(&r),
+        vec![
+            "**user_00000002**：船什么时候来".to_string(),
+            "char_00000004：今夜不来".to_string(),
+            "--- 在场的人变了，场景未变".to_string(),
+            "**user_00000002**：那我出去看看".to_string(),
+            "--- 场景由 冥界/渡口/石阶 切换至 冥界/渡口/岸边".to_string(),
+            "**user_00000002**：到岸边了".to_string(),
+        ]
+    );
+}
+
+/// `scene_opened_by` 为空：不猜，不插换场行 —— 哪怕路径确实变了。
+#[test]
+fn an_unknown_opening_reason_never_inserts_a_boundary_line() {
+    let r = render_for_ghost(
+        vec![
+            turn_at(TurnSpeaker::User { id: user() }, "第一句", "冥界/渡口/石阶"),
+            turn_at(
+                TurnSpeaker::Character { id: minstrel() },
+                "第二句",
+                "冥界/渡口/岸边",
+            ),
+        ],
+        positions(),
+    );
+
+    let lines = column_lines(&r);
+    assert_eq!(
+        lines,
+        vec![
+            "**user_00000002**：第一句".to_string(),
+            "char_00000004：第二句".to_string(),
+        ],
+        "empty is unknown, and unknown is silent"
     );
 }

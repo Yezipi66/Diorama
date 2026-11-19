@@ -233,74 +233,59 @@ fn push_turn<T>(
     Ok(())
 }
 
-/// Push one block of the conversation window — an optional scene stamp
-/// wherever the line's room differs, then the line itself.
+/// The single legend that opens the conversation column.
 ///
-/// # Why a stamp exists at all
+/// It is the whole vocabulary of the column: bold = the user, italics = the
+/// observer itself, plain = everyone else, `---` = a boundary. Nothing else is
+/// marked, so a reader who has this line needs no second key.
+const CONVERSATION_LEGEND: &str = "【对话记录】按时间顺序排列。**加粗**的是用户说的，*斜体*的是你自己说的，其余是别人说的。以 --- 开头的行表示这里换了场景或在场的人变了。";
+
+/// Render one line's speaker label + verbatim text.
 ///
-/// Neither block is guaranteed to hold lines from one room. `own_turns` is
-/// everything the observer said, wherever it stood — every one of its own lines
-/// is visible to it, by rule. `other_turns` is the rest of a window that was
-/// filtered upstream by scene, which guarantees each line was *heard* — not that
-/// it was said where the observer stands now, and not that all of them were said
-/// in one place. Without a stamp the model takes 「我在后巷说的那句」 for
-/// 「我在这里刚说的」 and continues from it.
-///
-/// # Why once per change, not once per line
-///
-/// * Per line, one place name repeats a dozen times inside a single exchange —
-///   noise that competes with the words themselves.
-/// * Never, the reader cannot rebuild the path: a line in 甲, then one in 乙,
-///   then back to 甲 reads as three consecutive sentences in one room.
-/// * One banner at the top saying 「你现在在 X」 answers a different question. It
-///   cannot say whether *this* line was said here just now or elsewhere last
-///   month, which is the only thing that matters about an old line.
-///
-/// # The seed, and what it does not cover
-///
-/// `here` is the observer's current scene, and it seeds `shown` so the
-/// **opening** run needs no stamp: `Position:` in the character-state block has
-/// already said where the character is. That is the whole reach of the seed.
-/// Every later change of room is stamped, including a change that comes back to
-/// `here` — the stamp marks the boundary between runs, and suppressing the
-/// return would leave the reader in the room the previous run named. A → B → A
-/// is therefore two stamps, not one.
-///
-/// An empty `scene` never stamps. Being unable to name a place is not the same
-/// as being somewhere else, and 「（以下是在 说的）」 is worse than silence.
-fn push_turn_block<T>(
-    nodes: &mut Vec<RenderNode>,
-    slot: u16,
-    path_prefix: &str,
-    turns: &[(usize, ConversationTurn)],
-    here: &str,
-    start: usize,
-    annotated: &Annotated<T>,
-) -> Result<(), ComposeError> {
-    let (priority, compressibility) = static_annotation(slot);
-    let mut cursor = start;
-    let mut shown = here.to_string();
-    for (i, turn) in turns {
-        if !turn.scene.is_empty() && turn.scene != shown {
-            nodes.push(RenderNode {
-                sort_key: SortKey {
-                    slot,
-                    sub_index: cursor,
-                },
-                path: format!("{path_prefix}.scene[{i}]"),
-                text: format!("（以下是在 {} 说的）", turn.scene),
-                priority,
-                compressibility,
-                speaker: None,
-            });
-            cursor += 1;
-            shown = turn.scene.clone();
-        }
-        let path = format!("{path_prefix}[{i}]");
-        push_turn(nodes, slot, cursor, &path, turn, annotated)?;
-        cursor += 1;
+/// The label is the id, not a name: a prompt is the one place an id is
+/// unambiguous, and the cast's names are a UI concern. Full-width `：` joins
+/// the label to the text with no space, matching how the current user input is
+/// presented.
+fn conversation_label(
+    speaker: &TurnSpeaker,
+    observer: &crate::session::ids::CharacterId,
+    text: &str,
+) -> String {
+    match speaker {
+        TurnSpeaker::User { id } => format!("**{id}**：{text}"),
+        TurnSpeaker::Character { id } if id == observer => format!("*{id}*：{text}"),
+        TurnSpeaker::Character { id } => format!("{id}：{text}"),
     }
-    Ok(())
+}
+
+/// Whether two adjacent turns came from different clusters.
+///
+/// `cluster_id` is the fact; the fallback exists for callers (old data, hand
+/// built fixtures) that only know the reason a segment opened. Within one
+/// cluster both `scene` and `scene_opened_by` are constant, so the fallback
+/// cannot fire in the middle of a run.
+fn conversation_boundary(prev: &ConversationTurn, cur: &ConversationTurn) -> bool {
+    if !prev.cluster_id.is_empty() && !cur.cluster_id.is_empty() {
+        return prev.cluster_id != cur.cluster_id;
+    }
+    prev.scene_opened_by != cur.scene_opened_by || prev.scene != cur.scene
+}
+
+/// The one-line boundary marker for a cluster change, when the reason is known.
+///
+/// `start` and the empty string produce nothing: the opening segment has no
+/// previous run to be separated from, and 「不知道」 must not be guessed into a
+/// sentence.
+fn conversation_transition(prev: &ConversationTurn, cur: &ConversationTurn) -> Option<String> {
+    match cur.scene_opened_by.as_str() {
+        "cast" => Some("--- 在场的人变了，场景未变".to_owned()),
+        "scene" => Some(format!("--- 场景由 {} 切换至 {}", prev.scene, cur.scene)),
+        "both" => Some(format!(
+            "--- 在场的人变了；场景由 {} 切换至 {}",
+            prev.scene, cur.scene
+        )),
+        _ => None,
+    }
 }
 
 /// Lower a cold-start projection's materials into a single rendered text body.
@@ -555,33 +540,59 @@ pub fn flatten_with_positions(
 
     // Conversation (optional).
     if let Some(conv) = &input.conversation {
-        // Turns: slot 110, sub_index = i (collision-free, exactly like the
-        // memory candidates at slot 80). An empty turn list contributes no
-        // nodes at all rather than one empty node — empty is empty (JI-8).
         if let Some(rc) = &conv.recent_context {
-            // ── 两块，不是一条平铺的列表（#45 B）──────────────────────────
+            // ── 一列，按时间（#45 B → 簇 §5/§6）────────────────────────────
             //
-            // 原来所有轮次平铺在一个列表里，只靠 `{{id:名字}}：` 前缀区分谁
-            // 说的。那在「谁说的」这个层面上是对的，但它回答不了更要紧的那
-            // 个问题：**哪些是我自己说的**。而 #45 的现场里，鬼差正是因为分
-            // 不清这件事，才把别人说的话（「我是鬼差」）和它自己说的
-            // （「我是收簿子的」）混成一团，然后从那一团里推出了一个错的身份。
+            // #45 的现场里，鬼差把别人说的「我是鬼差」和自己说的「我是收簿
+            // 子的」混成一团，然后从那一团里推出了一个错的身份。分块治的是
+            // 这个：提示本身告诉它哪些话是它自己说的。
             //
-            // 所以这里分成两块。分块本身就是在告诉模型一件事，不需要另写解
-            // 释：「这一段是你自己说的」。
+            // 但两块打乱了时间：一段对白被拆成「我说过的」和「别人说过的」
+            // 两段，模型读到的先后已经不是事情发生的先后。改成一条按时间排
+            // 列的列表，靠标签保留归属（加粗=用户，斜体=自己，其余=别人），
+            // 再用 `---` 行标出换场。图例就是标签的全部词表，不再另写解释。
             //
             // **跨场景的人说的话，不出现。** 不是被过滤成只剩对白 —— 是整
-            // 段不给。理由：一个人的视角里没有它不在场时发生的事，而对白本
-            // 身就是内容（「我是鬼差」是对白，不是动作）。只删动作、留下对
-            // 白，等于把它不在场时听到的传言原样递给它，却把说话的场合拿掉
-            // 了 —— 那比全给更糟，因为它看起来像事实。
+            // 段不给。这条职责在上游 `judge_turns`：`chat.rs` 先过滤再切窗，
+            // 交到这里的一串已经只是这个角色听得见的。组装器不再判一次。
             //
-            // 两个块标题都写得很直白（「下面这些是你自己说过的」），不修饰、
-            // 不用比喻：它们是给模型读的操作说明，不是给读者读的散文。
-            //  没有观察者就没有视角：那些调用方（composer 的 golden、读路径）
-            //  拿到的是**原来的形状** —— 一列 `recent_context`，不分块。分块
-            //  是"我知道这是谁在说话"的产物，不知道就别假装知道。
-            if observer.is_none() {
+            // 没有观察者就没有视角：那些调用方（composer 的 golden、读路径）
+            // 拿到的是**原来的形状** —— 一列 `recent_context`，不带标签与
+            // 换场行。标签是"我知道这是谁在说话"的产物，不知道就别假装知道。
+            if let Some(observer) = observer {
+                if !rc.node.is_empty() {
+                    let mut lines: Vec<String> = vec![CONVERSATION_LEGEND.to_string()];
+                    let mut previous: Option<&ConversationTurn> = None;
+                    for turn in rc.node.iter() {
+                        if let Some(prev) = previous {
+                            if conversation_boundary(prev, turn) {
+                                if let Some(line) = conversation_transition(prev, turn) {
+                                    lines.push(line);
+                                }
+                            }
+                        }
+                        lines.push(conversation_label(&turn.speaker, observer, &turn.text));
+                        previous = Some(turn);
+                    }
+                    let (priority, compressibility) = static_annotation(110);
+                    // One node, not one per line: adjacent System segments are
+                    // joined with a blank line by `dio_llm::chat::to_messages`,
+                    // and the column's lines are one continuous transcript, not
+                    // paragraphs. The label is the segment's only identity, so
+                    // the text itself carries the per-line attribution.
+                    nodes.push(RenderNode {
+                        sort_key: SortKey {
+                            slot: 110,
+                            sub_index: 0,
+                        },
+                        path: "conversation.recent_context".to_string(),
+                        text: lines.join("\n"),
+                        priority,
+                        compressibility,
+                        speaker: None,
+                    });
+                }
+            } else {
                 for (i, turn) in rc.node.iter().enumerate() {
                     let path = format!("conversation.recent_context[{i}]");
                     let text = if let (Some(sp), Some(op)) = (
@@ -601,108 +612,11 @@ pub fn flatten_with_positions(
                         speaker: turn.speaker.clone(),
                         text,
                         scene: turn.scene.clone(),
+                        scene_opened_by: turn.scene_opened_by.clone(),
+                        cluster_id: turn.cluster_id.clone(),
                     };
                     push_turn(&mut nodes, 110, i, &path, &filtered, rc)?;
                 }
-            } else {
-            let eye_position = target_position;
-            let mut mine: Vec<(usize, ConversationTurn)> = Vec::new();
-            let mut others: Vec<(usize, ConversationTurn)> = Vec::new();
-
-            for (i, turn) in rc.node.iter().enumerate() {
-                //  「自己说的」= 说话人就是观察者本人。用户的话**永远**算别人
-                //  说的 —— 它不是这个角色说的。没有 observer 时（旧调用方、
-                //  测试）分块退化成"全部算别人"，因为那是改动之前的语义：
-                //  一列没有分块的轮次。
-                let own = match (&turn.speaker, observer) {
-                    (TurnSpeaker::Character { id }, Some(obs)) => id == obs,
-                    _ => false,
-                };
-                //  # 这里**不再**判可见性
-                //
-                //  旧代码在这里还有一道 `is_audible(说话人现在的位置, 观察者现在
-                //  的位置)`。它和上游 `judge_turns` 是两个答案，而且都算不上同
-                //  一个问题：上游按**每条记录自己的场景**判「那会儿在不在同一间
-                //  屋子」，这里按**现在站在哪**重判一遍。后果两个方向都有：
-                //
-                //  - 有人搬走之后，它在这间屋子里说过的话从提示里消失；
-                //  - 没有地图的会话（两侧都说不出位置）在 `is_audible` 里一律不
-                //    可见，于是**其他角色的台词整块不见**，只剩用户的话和它自己
-                //    的话 —— 而 `judge_turns` 专门为这个情形写了「一屋」豁免。
-                //
-                //  可见性是上游的事：`chat.rs` 先用 `judge_turns` 过滤，再切窗，
-                //  交到这里的一串已经只是这个角色听得见的。组装器再判一次，只
-                //  会让它把听过的话忘掉 —— 那是比听见不该听的更难查的错，因为
-                //  提示里只是"少了一句"。
-                //
-                //  这里只做一件事：分块。自己说的进 `mine`，其余（包括用户的
-                //  话）进 `others`。
-                let kept = ConversationTurn {
-                    speaker: turn.speaker.clone(),
-                    text: turn.text.clone(),
-                    scene: turn.scene.clone(),
-                };
-                if own {
-                    mine.push((i, kept));
-                } else {
-                    others.push((i, kept));
-                }
-            }
-
-            // 块一：你自己说过的。
-            if !mine.is_empty() {
-                nodes.push(RenderNode {
-                    sort_key: SortKey {
-                        slot: 108,
-                        sub_index: 0,
-                    },
-                    path: "conversation.own_turns.header".to_string(),
-                    text: "下面这些是你在这次对话里自己说过的话。它们是你说的，\
-                           不是别人说的 —— 别人说的话在下一段。"
-                        .to_string(),
-                    priority: Priority::Low,
-                    compressibility: Compressibility::Compressible,
-                    speaker: None,
-                });
-                //  自己的话可能是在别处说的 —— 可见性判定把「自己说的」整条
-                //  放行，与它当时站在哪无关。段头的规则见 `push_turn_block`。
-                let here = eye_position.map(|p| p.scene_path()).unwrap_or_default();
-                push_turn_block(&mut nodes, 109, "conversation.own_turns", &mine, &here, 0, rc)?;
-            }
-
-            // 块二：在场的其他人说过的。
-            if !others.is_empty() {
-                nodes.push(RenderNode {
-                    sort_key: SortKey {
-                        slot: 110,
-                        sub_index: 0,
-                    },
-                    path: "conversation.other_turns.header".to_string(),
-                    text: "下面这些是别人说的。它们不是你自己的话，即使里面有人在\
-                           谈论你、或者用第一人称谈到一个身份 —— 那也是他的话，\
-                           不是你的。"
-                        .to_string(),
-                    priority: Priority::Low,
-                    compressibility: Compressibility::Compressible,
-                    speaker: None,
-                });
-                //  这一块同样会在几个地点之间跳：上游按「当时在同一间屋子」
-                //  过滤，不是按「现在在同一间屋子」—— 走了又回来的人，早先
-                //  那些话照样在这里。不标地点就读成「刚才在这儿说的」。
-                //  规则与 `own_turns` 同一份，见 `push_turn_block`。
-                //  110 与 header 同一个 slot，sub_index 从 1 起，让 header
-                //  排在自己的行前面。
-                let here = eye_position.map(|p| p.scene_path()).unwrap_or_default();
-                push_turn_block(
-                    &mut nodes,
-                    110,
-                    "conversation.other_turns",
-                    &others,
-                    &here,
-                    1,
-                    rc,
-                )?;
-            }
             }
         }
         if let Some(cue) = &conv.conversation_cue {

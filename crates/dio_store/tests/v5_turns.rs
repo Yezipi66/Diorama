@@ -289,11 +289,15 @@ fn a_stored_turn_renders_into_the_prompt_shape_that_had_no_producer() {
                 text: "你还好吗".to_string(),
                 // Nobody was placed in this test, so nobody recorded a place.
                 scene: String::new(),
+                scene_opened_by: String::new(),
+                cluster_id: String::new(),
             },
             ConversationTurn {
                 speaker: TurnSpeaker::Character { id: su_wan() },
                 text: "还好。".to_string(),
                 scene: String::new(),
+                scene_opened_by: String::new(),
+                cluster_id: String::new(),
             },
         ]
     );

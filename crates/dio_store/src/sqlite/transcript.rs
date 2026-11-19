@@ -17,8 +17,9 @@ use dio_core::transcript::{
 };
 use rusqlite::OptionalExtension;
 use rusqlite::{params, Row, TransactionBehavior};
+use std::collections::HashMap;
 
-use super::{ids, SqliteCharacterMemoryRepository};
+use super::{ids, SqliteCharacterMemoryRepository, StoreError};
 
 const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, \
                          tool_calls, scene_id, user_round, actor_round";
@@ -362,6 +363,60 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
 }
 
 impl SqliteCharacterMemoryRepository {
+    /// 给定一批 seq，回答「这条属于哪个簇、那个簇因何开出来」。
+    ///
+    /// 提示里的换场行要按**簇**判，而不是按路径判：路径没变、人变了，也是
+    /// 一段新的簇。`turns.cluster_id` 是归属的事实，`clusters.opened_by` 是
+    /// 那一段开出来的原因，两列在同一条只读查询里取回。
+    ///
+    /// 返回值是 `seq → (cluster_id, opened_by)`。没有簇的行（老数据、
+    /// `cluster_id = ''`）以两个空串回来，调用方据此留空、不猜。
+    ///
+    /// 分批：占位符个数随输入线性增长，SQLite 对一条语句的参数个数有上限，
+    /// 一次几百个 seq 是窗口的正常尺寸，不能拼一条几千占位符的 SQL。
+    pub fn cluster_marks(
+        &self,
+        session: &SessionId,
+        seqs: &[u64],
+    ) -> Result<HashMap<u64, (String, String)>, StoreError> {
+        let mut marks = HashMap::new();
+        if seqs.is_empty() {
+            return Ok(marks);
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        const BATCH: usize = 400;
+        for chunk in seqs.chunks(BATCH) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT t.seq, t.cluster_id, c.opened_by FROM turns t \
+                 LEFT JOIN clusters c ON c.id = t.cluster_id \
+                 WHERE t.session = ?1 AND t.seq IN ({placeholders})"
+            );
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let mut args: Vec<rusqlite::types::Value> = Vec::with_capacity(chunk.len() + 1);
+            args.push(session.as_str().to_owned().into());
+            args.extend(chunk.iter().map(|seq| (*seq as i64).into()));
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                    let seq: i64 = r.get(0)?;
+                    let cluster_id: String = r.get(1)?;
+                    let opened_by: Option<String> = r.get(2)?;
+                    Ok((
+                        seq.max(0) as u64,
+                        (cluster_id, opened_by.unwrap_or_default()),
+                    ))
+                })
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            for row in rows {
+                let (seq, mark) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                marks.insert(seq, mark);
+            }
+        }
+        Ok(marks)
+    }
+
     /// Insert a turn at an **explicit** position, taking over from `replaces`.
     ///
     /// An edit writes a new row that must read where the row it replaces read.

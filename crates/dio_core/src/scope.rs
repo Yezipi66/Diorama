@@ -876,6 +876,20 @@ pub struct ConversationTurn {
     /// the model, not the test applied to it.
     #[serde(default)]
     pub scene: String,
+    /// 这条消息所属的簇是**因为什么**开出来的：`start` / `cast` / `scene` /
+    /// `both`。
+    ///
+    /// 空串 = 不知道（老数据、或调用方没查）。不知道就不猜：提示里不会因此
+    /// 编出一行换场说明。
+    #[serde(default)]
+    pub scene_opened_by: String,
+    /// 这条消息所属簇的 id（`C-{since_seq}`）。
+    ///
+    /// 提示只按它判「相邻两条是不是同一段」；空串同样是不知道。`scene` 与
+    /// `scene_opened_by` 都能相同而簇不同的情形（连续两个 `cast` 簇），只有
+    /// id 能分辨。
+    #[serde(default)]
+    pub cluster_id: String,
 }
 
 /// Conversation Scope — MVP minimal.

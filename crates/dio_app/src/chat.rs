@@ -4347,7 +4347,54 @@ where
                 ..history.clone()
             };
 
+            //  `ConversationTurn` deliberately carries no seq, so the seqs that
+            //  line up with `past.turns` are recovered from the window's kept
+            //  records: `apply_for_observer` builds its turns from exactly the
+            //  non-superseded visible rows at or after `first_seq`, in order.
+            //  The in-flight user line is the one dropped above, so it is
+            //  dropped here too.
+            let past_seqs: Vec<u64> = match history.first_seq {
+                Some(first_seq) => visible
+                    .iter()
+                    .filter(|t| t.superseded_by.is_empty() && t.seq >= first_seq)
+                    .map(|t| t.seq)
+                    .collect(),
+                None => Vec::new(),
+            };
+
             let mut inputs = turn_inputs(&card, said, &past)?;
+            //  Fill each turn's cluster provenance. The composer uses it to
+            //  decide where a new segment starts and which marker to write; a
+            //  line the store cannot answer for keeps an empty string, and the
+            //  composer does not guess.
+            if let Some(rc) = inputs
+                .conversation
+                .as_mut()
+                .and_then(|conv| conv.recent_context.as_mut())
+            {
+                let seqs: Vec<u64> = past_seqs
+                    .iter()
+                    .copied()
+                    .take(rc.node.len())
+                    .collect();
+                if seqs.len() == rc.node.len() {
+                    match repo.cluster_marks(&resolved.session, &seqs) {
+                        Ok(marks) => {
+                            for (turn, seq) in rc.node.iter_mut().zip(seqs.iter()) {
+                                if let Some((cluster_id, opened_by)) = marks.get(seq) {
+                                    turn.cluster_id = cluster_id.clone();
+                                    turn.scene_opened_by = opened_by.clone();
+                                }
+                            }
+                        }
+                        //  A missing marker is "unknown", which the composer
+                        //  already renders as no transition line. Failing the
+                        //  whole turn over a read that only sharpens wording
+                        //  would be the worse trade.
+                        Err(e) => eprintln!("⚠ 读取簇标记失败：{e}"),
+                    }
+                }
+            }
             //  The world's rules, on the first turn of the session and never
             // again. After this the sliding window carries them out on its own,
             // so nothing here — or anywhere else — has to keep them pinned.

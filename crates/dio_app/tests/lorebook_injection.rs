@@ -34,6 +34,8 @@ fn window_with(n: usize) -> dio_core::window::WindowedHistory {
             //  This file is about which lines the lorebook rides along with;
             //  nobody is placed, so no line carries a room.
             scene: String::new(),
+            scene_opened_by: String::new(),
+            cluster_id: String::new(),
         })
         .collect();
     dio_core::window::WindowedHistory {
