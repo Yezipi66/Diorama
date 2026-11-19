@@ -200,6 +200,63 @@ fn a_session_with_no_moves_is_one_cluster() {
     );
 }
 
+/// 一个从旧版本升上来的库：`clusters` 表在，但没有 v37 的 `opened_by` 列，
+/// 而版本号已经被盖到当前。
+///
+/// 这是「迁移只做了一半」的形状，来源有三种：v33/v34 时代建的库被后来的构建
+/// 改过版本号；导出再导入时版本号跟着回来、表却没跟回来；还有测试夹具直接
+/// 把 `user_version` 拨到头。三种都不该让 `open` 失败 —— 而这条用例之所以在，
+/// 是因为它真的失败过：`table clusters has no column named opened_by`，报在
+/// 第一次读簇的时候，而不是在打开的时候。
+#[test]
+fn a_half_migrated_clusters_table_is_repaired_on_open() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("story.db");
+    {
+        let mut repo = open(&path);
+        place(&repo, USER, "冥界", "渡口", "石阶", 0);
+        place(&repo, A, "冥界", "渡口", "石阶", 0);
+        say(&mut repo, USER, "一");
+        say(&mut repo, A, "二");
+    }
+    {
+        //  把 clusters 退回 v33 的形状：有表、有行、没有 opened_by；turns 上的
+        //  索引和 cluster_id 都留着，只把版本号盖到当前。
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_clusters_open; \
+             CREATE TABLE clusters_old ( \
+                 id TEXT NOT NULL PRIMARY KEY, \
+                 session TEXT NOT NULL, \
+                 path TEXT NOT NULL, \
+                 since_seq INTEGER NOT NULL, \
+                 until_seq INTEGER \
+             ) STRICT; \
+             INSERT INTO clusters_old SELECT id, session, path, since_seq, until_seq FROM clusters; \
+             DROP TABLE clusters; \
+             ALTER TABLE clusters_old RENAME TO clusters; \
+             CREATE INDEX IF NOT EXISTS idx_clusters_session ON clusters(session, since_seq);",
+        )
+        .expect("the table is back to its v33 shape");
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .expect("the stamp is left at the head");
+    }
+
+    let _repo = open(&path);
+
+    //  打开之后必须真的能用：读到「因何开出来」这一列。
+    assert_eq!(
+        opened_by(&path),
+        vec!["start".to_string()],
+        "打开时补回 opened_by，并重推出边界"
+    );
+    assert_eq!(
+        cluster_of(&path),
+        vec![(1, "c1".to_string()), (2, "c1".to_string())],
+        "两个人一直在同一处：还是一段"
+    );
+}
+
 /// 运行时写入：每条新消息都有自己的簇，换人时换段。
 ///
 /// 这条不走回填——它是新库，簇由 `insert_turn` 在同一事务里解析出来。

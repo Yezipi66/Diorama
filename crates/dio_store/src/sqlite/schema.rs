@@ -1294,6 +1294,17 @@ fn apply_v33(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if !table_exists(tx, "state_history")? {
         return Ok(());
     }
+    //  `CREATE TABLE IF NOT EXISTS` 在一个已经有 `clusters` 的库上什么都不做，
+    //  而那个表可能来自 v33 时代——那时还没有 `opened_by`。补列，否则下面的
+    //  回填第一条 INSERT 就死在 `no column named opened_by`。
+    //
+    //  补在这里而不是只靠 v37 重建：v37 只在 `turns` 存在时才跑，而 v33 的
+    //  回填在同一把锁里、跑在它前面。一条 `ALTER TABLE ADD COLUMN` 加在
+    //  v33 头上，两种形状的库走的是同一条路。
+    if table_exists(tx, "clusters")? && !column_exists(tx, "clusters", "opened_by")? {
+        tx.execute_batch("ALTER TABLE clusters ADD COLUMN opened_by TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
     backfill_clusters(tx)
 }
 
@@ -1312,6 +1323,14 @@ fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
     if already > 0 {
         return Ok(());
+    }
+    //  这条 INSERT 要写 `opened_by`，而表可能是 v33 时代的形状（没有这一列）。
+    //  三个调用方里两个（v33 / v34）在版本上早于 v37 重建，所以它们看到的表
+    //  是旧的。补列而不是要求调用方先补：回填是这段数据的唯一来源，它自己
+    //  保证能写，才不会出现「表建好了、数据没进去、下次 open 再炸」。
+    if !column_exists(tx, "clusters", "opened_by")? {
+        tx.execute_batch("ALTER TABLE clusters ADD COLUMN opened_by TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
     }
 
     let sessions: Vec<String> = {
@@ -1613,6 +1632,20 @@ fn v33_objects_present(conn: &Connection) -> Result<bool, StoreError> {
         if columns == 0 {
             return Ok(false);
         }
+    }
+    //  v37 也在这张表里加了一列，所以这个判据替它一起问。不问的话，一个
+    //  v33 时代建的 `clusters`（有表、没 `opened_by`）会在这里答「就绪」，
+    //  走快路径跳过整段迁移，然后死在第一次读簇上 —— 正是这条判据存在的
+    //  理由：版本号说不了表长什么样。
+    let opened_by: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('clusters') WHERE name = 'opened_by'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if opened_by == 0 {
+        return Ok(false);
     }
     Ok(true)
 }
