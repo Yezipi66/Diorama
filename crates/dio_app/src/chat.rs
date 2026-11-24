@@ -2591,6 +2591,9 @@ where
                     max_backoff: settings
                         .queue_retry_max_backoff
                         .unwrap_or(dio_bg_queue::QueueConfig::default().max_backoff),
+                    // 状态结算的独立重试间隔。QUEUE 的 base delay 归所有通道
+                    // 共用；只有状态通道读这个字段，避免改它波及写入与长评。
+                    state_base_delay: Some(settings.state_retry_base_delay),
                 },
                 //  #53 step 3: which world this process is talking to. The
                 //  delegation thread must never drain it (its work is the
@@ -5176,7 +5179,11 @@ where
                             }];
                         }
                     }
-                    if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
+                    // 工具循环轮数走 env.conf 读取的 helper（与状态结算共用
+                    // 同一个旋钮）。下限 2：末轮要留给「强制收尾」那一次，
+                    // 且 `- 1` 在 0 上会下溢 panic。
+                    let max_iterations = crate::tool_call::max_tool_iterations().max(2);
+                    if calls.is_empty() || iterations >= max_iterations - 1 {
                         // No calls, or the budget is spent: this is the answer.
                         //  The scrubber still runs on a structured turn, and
                         // not defensively: a model that narrates and calls in
@@ -5209,8 +5216,7 @@ where
                             // That is not a degraded answer, it is a missing one,
                             // and a user watching their own conversation go
                             // silent cannot tell it from a crash.
-                            if !forced_speech && iterations < crate::tool_call::MAX_TOOL_ITERATIONS
-                            {
+                            if !forced_speech && iterations < max_iterations {
                                 //  Asked through the prompt, not as a tool
                                 // result: a tool result must carry the id of a
                                 // call the model made, and there is no call to
@@ -6340,8 +6346,15 @@ where
                     transcript.len()
                 );
                 let state_dump_outcome;
+                // 重试预算来自设置页，不再是写死的「永久重试」。用尽的作业
+                // 由队列 park 成 failed 并保留待重放 —— 状态是客观事实，
+                // 丢了比慢一步严重，所以失败必须看得见，不能静默丢。
                 let settlement_job = queue
-                    .submit(dio_bg_queue::JobKind::StateLlm, payload, None)
+                    .submit(
+                        dio_bg_queue::JobKind::StateLlm,
+                        payload,
+                        Some(settings.state_max_retries),
+                    )
                     .map_err(|e| AppError::Turn(format!("cannot queue state settlement: {e}")))?;
                 //  `@note` 前缀：这是运行时状态行，不是任何角色说的话。
                 //

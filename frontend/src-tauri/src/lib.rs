@@ -1714,6 +1714,17 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
 
     let parse_u32 = |s: &str| -> u32 { s.parse::<u32>().unwrap_or_default() };
 
+    // 与 `Settings::from_env` 同一个兜底：键没写过时显示出厂值，不是 0。
+    // 接线之后 0 不再是「没配」的同义词 —— state 作业会在第一次失败就搁置，
+    // 工具循环会少一轮 —— 所以这里必须把「没写」和「写了 0」分开。
+    let parse_u32_or = |s: &str, default: u32| -> u32 {
+        if s.trim().is_empty() {
+            default
+        } else {
+            s.parse::<u32>().unwrap_or(default)
+        }
+    };
+
     let parse_f64 = |s: &str| -> f64 { s.parse::<f64>().unwrap_or_default() };
 
     let chat_timeout_str = get_env("DIORAMA_CHAT_TIMEOUT_SECS");
@@ -1758,14 +1769,14 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         card_timeout_secs: parse_u64(&card_timeout_str),
 
         director_max_retries: parse_u32(&get_env("DIORAMA_DIRECTOR_MAX_RETRIES")),
-        state_max_retries: parse_u32(&get_env("DIORAMA_STATE_MAX_RETRIES")),
+        state_max_retries: parse_u32_or(&get_env("DIORAMA_STATE_MAX_RETRIES"), 3),
         director_retry_delay_ms: parse_u64(&get_env("DIORAMA_DIRECTOR_RETRY_DELAY_MS"))
             .unwrap_or(500),
         state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
 
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
 
-        max_tool_iterations: parse_u32(&get_env("DIORAMA_MAX_TOOL_ITERATIONS")),
+        max_tool_iterations: parse_u32_or(&get_env("DIORAMA_MAX_TOOL_ITERATIONS"), 3),
         max_tool_calls_per_iteration: parse_u32(&get_env("DIORAMA_MAX_TOOL_CALLS")),
         hard_cap: parse_u32(&get_env("DIORAMA_HARD_CAP")),
         decay_factor: parse_f64(&get_env("DIORAMA_DECAY_FACTOR")),
@@ -10088,6 +10099,8 @@ mod settings_secret_tests {
             ),
             ("DIORAMA_CHAT_TIMEOUT_SECS".into(), "77".into()),
             ("DIORAMA_MAX_TOOL_ITERATIONS".into(), "9".into()),
+            ("DIORAMA_STATE_MAX_RETRIES".into(), "5".into()),
+            ("DIORAMA_STATE_RETRY_DELAY_MS".into(), "1200".into()),
             ("DIORAMA_HARD_CAP".into(), "13".into()),
             ("DIORAMA_DECAY_FACTOR".into(), "0.25".into()),
             ("DIORAMA_DIVERGENCE_THRESHOLD".into(), "6".into()),
@@ -10107,6 +10120,8 @@ mod settings_secret_tests {
         assert_eq!(settings.state_endpoint, "https://state.example.invalid/v1");
         assert_eq!(settings.chat_timeout_secs, Some(77));
         assert_eq!(settings.max_tool_iterations, 9);
+        assert_eq!(settings.state_max_retries, 5);
+        assert_eq!(settings.state_retry_delay_ms, 1200);
         assert_eq!(settings.hard_cap, 13);
         assert_eq!(settings.decay_factor, 0.25);
         assert_eq!(settings.divergence_threshold, 6);
@@ -10115,6 +10130,27 @@ mod settings_secret_tests {
         assert_eq!(settings.history_records_per_turn, 7);
         assert_eq!(settings.reply_order, "natural");
         assert_eq!(settings.world_name, "云隐剑冢");
+    }
+
+    /// 接线之后这两个值真的会被消费：state 作业第一次失败就 park、工具循环
+    /// 少一轮。所以「键没写」必须读成出厂值，不能是 0 —— 界面显示 0 会让
+    /// 用户以为自己配了「零次重试」，而真相只是没配。
+    #[test]
+    fn unwired_retry_and_iteration_keys_read_as_shipped_defaults() {
+        let settings = settings_from(KeysToml::default(), vec![]);
+        assert_eq!(settings.state_max_retries, 3);
+        assert_eq!(settings.max_tool_iterations, 3);
+
+        // 显式写 0 是用户的选择，必须保住 —— 兜底只针对「没写/写坏」。
+        let zeroes = settings_from(
+            KeysToml::default(),
+            vec![
+                ("DIORAMA_STATE_MAX_RETRIES".into(), "0".into()),
+                ("DIORAMA_MAX_TOOL_ITERATIONS".into(), "0".into()),
+            ],
+        );
+        assert_eq!(zeroes.state_max_retries, 0);
+        assert_eq!(zeroes.max_tool_iterations, 0);
     }
 
     /// lint：命令名在 `generate_handler!` 的清单里。

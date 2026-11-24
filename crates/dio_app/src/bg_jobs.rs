@@ -27,6 +27,8 @@
 //! - Store/model transport errors return `Err` → the queue schedules an
 //!   exponential-backoff retry (capped at 5min; the cap IS the breaker).
 //! - `max_retries = None` for LLM work: transient failures retry forever.
+//!   State settlement is the exception: it carries the configured retry
+//!   budget and parks as `failed` when exhausted (kept for replay).
 //! - A model refusal (`Extracted::Declined`) is a *successful* job.
 
 use std::path::PathBuf;
@@ -481,6 +483,21 @@ pub struct QueueBackoff {
     pub base_delay: Duration,
     /// The ceiling doubling stops at.
     pub max_backoff: Duration,
+    /// State-lane-only first retry delay. `None` means "share `base_delay`",
+    /// which is what every other lane and every existing caller gets.
+    ///
+    /// The state lane has its own knob (`DIORAMA_STATE_RETRY_DELAY_MS`) because
+    /// it sits on a strict-order queue: a stuck settlement blocks every later
+    /// one, so retrying it faster than the write lane is a user-visible choice.
+    pub state_base_delay: Option<Duration>,
+}
+
+impl QueueBackoff {
+    /// `None` falls back to the shared base delay, keeping every caller that
+    /// does not opt in (including `Default`) on the previous behaviour.
+    pub fn state_base_delay(&self) -> Duration {
+        self.state_base_delay.unwrap_or(self.base_delay)
+    }
 }
 
 impl Default for QueueBackoff {
@@ -488,6 +505,7 @@ impl Default for QueueBackoff {
         Self {
             base_delay: dio_bg_queue::QueueConfig::default().base_delay,
             max_backoff: dio_bg_queue::QueueConfig::default().max_backoff,
+            state_base_delay: None,
         }
     }
 }
@@ -618,11 +636,13 @@ impl BgJobRunner {
         let state_arc_for_drain: Option<Arc<dyn StateLlm>> = state_llm.map(Arc::from);
 
         // State lane: strict temporal order — an "injure" must never be
-        // applied after a later "heal". Faster poll (soft-real-time).
+        // applied after a later "heal". Faster poll (soft-real-time). Its
+        // retry delay is the state-only knob; the other lanes keep the shared
+        // one. See `QueueBackoff::state_base_delay`.
         if let Some(state) = state_arc_for_drain.clone() {
             match Queue::open(QueueConfig {
                 db_path: queue_path.clone(),
-                base_delay: queue_backoff.base_delay,
+                base_delay: queue_backoff.state_base_delay(),
                 max_backoff: queue_backoff.max_backoff,
             }) {
                 Ok(mut queue) => {
@@ -2005,6 +2025,42 @@ fn apply_long_term(
 mod tests {
     use super::*;
     use dio_core::memory::extraction::TurnSeq;
+
+    // ---------------------------------------------------------------------------
+    // State-lane retry wiring
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn state_retry_delay_falls_back_to_the_shared_base_when_unset() {
+        let backoff = QueueBackoff {
+            base_delay: Duration::from_millis(700),
+            max_backoff: Duration::from_secs(30),
+            state_base_delay: None,
+        };
+        assert_eq!(
+            backoff.state_base_delay(),
+            Duration::from_millis(700),
+            "an unset state delay must not change the other lanes' behaviour"
+        );
+    }
+
+    #[test]
+    fn state_retry_delay_uses_its_own_value_when_set() {
+        let backoff = QueueBackoff {
+            base_delay: Duration::from_millis(700),
+            max_backoff: Duration::from_secs(30),
+            state_base_delay: Some(Duration::from_millis(120)),
+        };
+        assert_eq!(
+            backoff.state_base_delay(),
+            Duration::from_millis(120),
+            "the state knob must be applied to the state lane only"
+        );
+        assert_eq!(
+            backoff.base_delay, Duration::from_millis(700),
+            "the shared base must stay untouched for other lanes"
+        );
+    }
 
     // ---------------------------------------------------------------------------
     // BgJobOutcomeDto conversion tests

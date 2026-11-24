@@ -416,7 +416,11 @@ impl<M: ChatModel> HttpStateLlm<M> {
         };
 
         let mut tool_results = String::new();
-        for _round in 0..=crate::tool_call::MAX_TOOL_ITERATIONS {
+        // 状态结算没有 `Settings` 传进来，工具轮数走 env.conf 读取的 helper
+        // （与对话页同一个旋钮）。保持原来的 inclusive 轮数语义；下限 1
+        // 保证即使配置成 0 也评估一轮，不会静默跳过结算。
+        let max_rounds = crate::tool_call::max_tool_iterations().max(1);
+        for _round in 0..=max_rounds {
             // BUG-A: always two messages — system (role+roster+tools+output
             // contract) and user (conversation+proposal+ask, plus tool
             // results). A system-only request is rejected by strict
