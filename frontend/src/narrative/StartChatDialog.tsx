@@ -131,7 +131,7 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
       setOpen(false);
       onStarted?.();
     } catch (e) {
-      toast.error(`开局失败：${String(e)}`);
+      toast.error(`开始对话失败：${String(e)}`);
     } finally {
       setStarting(false);
     }
@@ -142,12 +142,12 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="gap-1.5">
           <Plus className="h-3.5 w-3.5" />
-          开新故事
+          新建世界
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>开新故事</DialogTitle>
+          <DialogTitle>新建世界</DialogTitle>
           <DialogDescription>
             选一个玩家角色，再勾选要出场的角色。位置可以不填。
           </DialogDescription>

@@ -52,7 +52,7 @@ pub const MAIN_WORLD_IDLE: Duration = Duration::from_secs(300);
 ///
 /// Re-exported from [`crate::types`] unchanged — it lives there because it is
 /// a payload parser, not because it has anything to do with idleness.
-pub use crate::types::{session_of, SESSION_FIELD};
+pub use crate::types::{SESSION_FIELD, session_of};
 
 /// Was the active world quiet for long enough?
 ///

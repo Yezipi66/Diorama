@@ -89,11 +89,11 @@ beforeEach(() => {
   vi.mocked(rebaseSessionCardInstance).mockResolvedValue(dto());
 });
 
-describe("会话卡实例弹窗", () => {
+describe("本世界的角色卡弹窗", () => {
   it("读到的实例：tag 与字段值都来自这一局，不是链头", async () => {
     mount();
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("v3"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("与 v3 一致"),
     );
     expect(screen.getByText(INSTANCE_IN_SYNC_HINT)).not.toBeNull();
     expect(screen.getByDisplayValue("苏晚")).not.toBeNull();
@@ -105,7 +105,7 @@ describe("会话卡实例弹窗", () => {
     vi.mocked(getSessionCardInstance).mockResolvedValue(dto({ tag: "detached" }));
     mount();
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("detached · 基于 v3"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("已偏离 · 基于 v3"),
     );
     expect(screen.getByText(INSTANCE_DETACHED_HINT)).not.toBeNull();
   });
@@ -133,7 +133,7 @@ describe("会话卡实例弹窗", () => {
     );
     mount();
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("v3"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("与 v3 一致"),
     );
 
     fireEvent.change(screen.getByDisplayValue("渡口摆渡人"), {
@@ -150,7 +150,7 @@ describe("会话卡实例弹窗", () => {
     );
     // 返回的实例把 tag 与卡体都刷新了，警告挂在字段上显示。
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("detached · 基于 v3"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("已偏离 · 基于 v3"),
     );
     expect(screen.getByText("核心身份：旧记忆里的身份对不上了")).not.toBeNull();
     expect(screen.getByDisplayValue("渡口最后的摆渡人")).not.toBeNull();
@@ -159,7 +159,7 @@ describe("会话卡实例弹窗", () => {
   it("没改动的字段不给保存 —— 后端会拒绝 no-op，按钮不该存在来被点错", async () => {
     mount();
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("v3"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("与 v3 一致"),
     );
     expect((screen.getByLabelText("保存核心身份") as HTMLButtonElement).disabled).toBe(true);
   });
@@ -174,15 +174,15 @@ describe("会话卡实例弹窗", () => {
     );
     mount();
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("v3"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("与 v3 一致"),
     );
 
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "2" } });
-    fireEvent.click(screen.getByText("rebase 到此版本"));
+    fireEvent.click(screen.getByText("对齐到此版本"));
 
     await waitFor(() => expect(rebaseSessionCardInstance).toHaveBeenCalledWith("char_001", 2));
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("v2"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("与 v2 一致"),
     );
     expect(screen.getByDisplayValue("苏晚（旧）")).not.toBeNull();
   });
@@ -193,16 +193,16 @@ describe("会话卡实例弹窗", () => {
     );
     mount();
     await waitFor(() =>
-      expect(screen.getByTestId("session-instance-tag").textContent).toBe("v3"),
+      expect(screen.getByTestId("session-instance-tag").textContent).toBe("与 v3 一致"),
     );
 
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "3" } });
-    fireEvent.click(screen.getByText("rebase 到此版本"));
+    fireEvent.click(screen.getByText("对齐到此版本"));
 
     await waitFor(() =>
       expect(screen.getByText(/变基被拒绝: 角色 char_001 没有版本 v9/)).not.toBeNull(),
     );
     // 失败的变基不动这一局。
-    expect(screen.getByTestId("session-instance-tag").textContent).toBe("v3");
+    expect(screen.getByTestId("session-instance-tag").textContent).toBe("与 v3 一致");
   });
 });

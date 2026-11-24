@@ -60,10 +60,7 @@ impl Fixture {
         // building that name — so the edit path (which now resolves the
         // per-session path) opened an empty file that did not exist and
         // superseded nothing.
-        let queue_path = dir
-            .path()
-            .join("story.jobs")
-            .join("story_00000001.db");
+        let queue_path = dir.path().join("story.jobs").join("story_00000001.db");
         let repo = SqliteCharacterMemoryRepository::open(&db).expect("store opens");
         Self {
             _dir: dir,
@@ -94,9 +91,7 @@ impl Fixture {
 
     fn append(&mut self, kind: SourceType, body: &str) -> String {
         self.repo
-            .append_turn(
-                NewTurn::new(session(), character(), kind, body).expect("valid turn"),
-            )
+            .append_turn(NewTurn::new(session(), character(), kind, body).expect("valid turn"))
             .expect("append succeeds")
             .as_str()
             .to_string()
@@ -146,7 +141,11 @@ fn editing_a_turn_supersedes_the_pending_job_that_read_it() {
 
     let mut queue = f.queue();
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
     assert_eq!(status_of(&queue, &job), JobStatus::Pending);
 
@@ -183,15 +182,16 @@ fn editing_a_turn_supersedes_the_frozen_job_that_read_it() {
 
     let mut queue = f.queue();
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
     // The payload is frozen at submit time: the transcript in the row is the
     // text as it was when the job was queued.
-    let frozen = queue
-        .job_by_id(&job)
-        .expect("read")
-        .expect("row")
-        .payload["transcript"][0]["body"]
+    let frozen = queue.job_by_id(&job).expect("read").expect("row").payload["transcript"][0]
+        ["body"]
         .as_str()
         .expect("body")
         .to_string();
@@ -220,7 +220,11 @@ fn a_running_job_is_not_interrupted_but_its_result_is_discarded() {
 
     let mut queue = f.queue();
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
     // The lane claims it: the job is now running.
     let claimed = queue
@@ -322,7 +326,11 @@ fn editing_a_turn_queues_a_replacement_against_the_new_version() {
 
     let mut queue = f.queue();
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
 
     dio_app::chat::edit_turn(&mut f.repo, &turn, "the edited line").expect("edit succeeds");
@@ -358,17 +366,29 @@ fn editing_a_turn_twice_does_not_queue_two_replacements() {
 
     let mut queue = f.queue();
     queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
 
     dio_app::chat::edit_turn(&mut f.repo, &turn, "the edited line").expect("edit succeeds");
-    let after_first = f.queue_as_bystander().recent_of(JobKind::StateLlm, 10).expect("recent").len();
+    let after_first = f
+        .queue_as_bystander()
+        .recent_of(JobKind::StateLlm, 10)
+        .expect("recent")
+        .len();
 
     // A second edit of the *same* (now replaced) turn. The store refuses it —
     // a turn can only be replaced once — so this is really the "edit the
     // same turn twice" attempt, and it must not double the queue.
     let second = dio_app::chat::edit_turn(&mut f.repo, &turn, "edited again");
-    let after_second = f.queue_as_bystander().recent_of(JobKind::StateLlm, 10).expect("recent").len();
+    let after_second = f
+        .queue_as_bystander()
+        .recent_of(JobKind::StateLlm, 10)
+        .expect("recent")
+        .len();
 
     assert_eq!(
         after_second, after_first,
@@ -398,13 +418,20 @@ fn a_deleted_turn_drops_out_of_the_replacement_dependency_list() {
 
     let queue = f.queue_as_bystander();
     let state_jobs = queue.recent_of(JobKind::StateLlm, 10).expect("recent_of");
-    assert_eq!(state_jobs.len(), 2, "the invalidated job and its replacement");
+    assert_eq!(
+        state_jobs.len(),
+        2,
+        "the invalidated job and its replacement"
+    );
     let replacement = state_jobs
         .iter()
         .find(|candidate| candidate.status == JobStatus::Pending)
         .expect("the replacement");
     let depends = dio_bg_queue::dependencies_of(&replacement.payload);
-    assert!(depends.contains(&kept), "the surviving turn is still depended on");
+    assert!(
+        depends.contains(&kept),
+        "the surviving turn is still depended on"
+    );
     assert!(
         !depends.contains(&removed),
         "the deleted turn is not depended on any more: {depends:?}"
@@ -424,7 +451,8 @@ fn deleting_and_regenerating_a_turn_invalidate_the_same_way() {
             "delete",
             Box::new(|repo: &mut SqliteCharacterMemoryRepository, id: &str| {
                 dio_app::chat::delete_turn(repo, id)
-            }) as Box<dyn Fn(&mut SqliteCharacterMemoryRepository, &str) -> Result<(), String>>,
+            })
+                as Box<dyn Fn(&mut SqliteCharacterMemoryRepository, &str) -> Result<(), String>>,
         ),
         (
             "regenerate",
@@ -438,7 +466,11 @@ fn deleting_and_regenerating_a_turn_invalidate_the_same_way() {
 
         let mut queue = f.queue();
         let job = queue
-            .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+            .submit(
+                JobKind::StateLlm,
+                settlement_payload(&[turn.as_str()]),
+                None,
+            )
             .expect("submit");
 
         act(&mut f.repo, &turn).expect("the action succeeds");
@@ -473,11 +505,7 @@ fn a_write_lane_job_declares_no_dependency() {
             None,
         )
         .expect("submit");
-    let payload = queue
-        .job_by_id(&job)
-        .expect("read")
-        .expect("row")
-        .payload;
+    let payload = queue.job_by_id(&job).expect("read").expect("row").payload;
     assert!(
         dio_bg_queue::dependencies_of(&payload).is_empty(),
         "the write lane declares no turn dependency"
@@ -498,11 +526,7 @@ fn a_turn_id_that_does_not_exist_is_not_a_dependency() {
             None,
         )
         .expect("submit");
-    let payload = queue
-        .job_by_id(&job)
-        .expect("read")
-        .expect("row")
-        .payload;
+    let payload = queue.job_by_id(&job).expect("read").expect("row").payload;
     assert_eq!(
         dio_bg_queue::dependencies_of(&payload),
         vec!["T-does-not-exist".to_string()],
@@ -510,7 +534,10 @@ fn a_turn_id_that_does_not_exist_is_not_a_dependency() {
     );
     // And the currency check treats an unreadable turn as "not current".
     assert!(
-        !dio_app::state_llm::result_is_still_current(&f.repo, &queue.job_by_id(&job).unwrap().unwrap()),
+        !dio_app::state_llm::result_is_still_current(
+            &f.repo,
+            &queue.job_by_id(&job).unwrap().unwrap()
+        ),
         "a turn that cannot be read is not evidence that it is current"
     );
 }
@@ -569,7 +596,11 @@ fn a_settlement_computed_against_an_edited_turn_is_not_applied() {
     })
     .expect("queue opens");
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
     queue
         .fetch_next_of(JobKind::StateLlm, true)
@@ -627,7 +658,11 @@ fn a_settlement_whose_turn_was_deleted_is_not_applied() {
     })
     .expect("queue opens");
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
     queue.mark_done(&job).expect("mark done");
 
@@ -676,7 +711,11 @@ fn a_settlement_that_was_applied_is_marked_consumed() {
     })
     .expect("queue opens");
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
     queue.mark_done(&job).expect("mark done");
 
@@ -733,7 +772,11 @@ fn a_discarded_settlement_leaves_the_row_claiming_nothing_landed() {
     })
     .expect("queue opens");
     let job = queue
-        .submit(JobKind::StateLlm, settlement_payload(&[turn.as_str()]), None)
+        .submit(
+            JobKind::StateLlm,
+            settlement_payload(&[turn.as_str()]),
+            None,
+        )
         .expect("submit");
     queue.mark_done(&job).expect("mark done");
 

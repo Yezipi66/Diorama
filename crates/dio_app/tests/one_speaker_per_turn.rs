@@ -405,10 +405,7 @@ fn the_degrade_path_never_picks_an_unconscious_character() {
         !out.contains("导演 LLM 失败"),
         "重试闲聊不该出现在协议通道上（它会粘进台词）：\n{out}"
     );
-    assert!(
-        !out.contains("导演 LLM 恢复"),
-        "恢复提示同理：\n{out}"
-    );
+    assert!(!out.contains("导演 LLM 恢复"), "恢复提示同理：\n{out}");
     assert!(
         out.lines()
             .filter(|l| l.contains("降级 round-robin"))
@@ -456,7 +453,7 @@ fn the_rule_based_path_never_picks_an_unconscious_character() {
         let out = play(
             &f,
             None,
-            strategy.clone(),
+            strategy,
             healths,
             "这是哪？\n/quit\n",
             &format!("rule_based_{strategy:?}"),

@@ -12,7 +12,6 @@
 use dio_app::chat::{run_chat_multi_char, ChatArgs, PipedLines};
 use dio_core::session::CharacterId;
 use dio_core::session::SessionId;
-use dio_core::transcript::TranscriptStore;
 use dio_store::SqliteCharacterMemoryRepository;
 use std::path::PathBuf;
 
@@ -34,7 +33,9 @@ impl dio_llm::ChatModel for ScriptedChat {
         _request: &dio_llm::ChatRequest<'_>,
     ) -> Result<dio_llm::ChatReply, dio_llm::ChatModelError> {
         let mut script = self.script.lock().unwrap();
-        let text = script.pop_front().unwrap_or_else(|| "（保持沉默）".to_owned());
+        let text = script
+            .pop_front()
+            .unwrap_or_else(|| "（保持沉默）".to_owned());
         Ok(dio_llm::ChatReply::new(text))
     }
 
@@ -203,7 +204,6 @@ fn busy_is_cleared_before_every_prompt() {
     );
 }
 
-
 #[test]
 fn the_user_gets_a_position_row_seeded_from_the_first_cast_member() {
     //  用户与角色同构（#72）：位置也入库。种子 = 第一位角色的位置 ——
@@ -232,7 +232,10 @@ fn the_user_can_be_moved_without_being_kernel_bound() {
     //  /move 收 user id：走纯仓库路径（user 不绑 kernel，绑定会牵动轮转/结算
     //  的候选面）。移动后位置行更新、历史留了一行。
     let f = fixture();
-    let out = run(&f, &["你好", &format!("/move {} 冥界:渡口:岸边", f.user), "/quit"]);
+    let out = run(
+        &f,
+        &["你好", &format!("/move {} 冥界:渡口:岸边", f.user), "/quit"],
+    );
     let _ = &out;
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
@@ -241,5 +244,9 @@ fn the_user_can_be_moved_without_being_kernel_bound() {
         .load_character_state(&SessionId::new("s1"), &user)
         .expect("it reads")
         .expect("the user has a state row");
-    assert_eq!(position.scene.as_str(), "岸边", "the user moved: {position}");
+    assert_eq!(
+        position.scene.as_str(),
+        "岸边",
+        "the user moved: {position}"
+    );
 }

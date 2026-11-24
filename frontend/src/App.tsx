@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
-import { StartChatDialog } from "./narrative/StartChatDialog";
+import { WorldCreationWizard } from "./sessions/WorldCreationWizard";
 import { useSquareAvatarMap } from "./character/useSquareAvatar";
 import {
   getChatStatus,
@@ -22,6 +22,7 @@ import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
 import { CharacterManager } from "./layout/CharacterManager";
 import { LorebookManager } from "./layout/LorebookManager";
+import { SceneManager } from "./layout/SceneManager";
 import { SessionInstanceDialog } from "./character/SessionInstanceDialog";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
@@ -95,6 +96,14 @@ export default function App() {
   const [characterManagerSelected, setCharacterManagerSelected] = useState<string | null>(null);
   /** 世界设定管理页开着吗（左栏最上面的入口）。 */
   const [lorebookManagerOpen, setLorebookManagerOpen] = useState(false);
+  /** 设定页要读哪一个世界；为空时读当前运行的世界。 */
+  const [lorebookTarget, setLorebookTarget] = useState<string | null>(null);
+  /** 场景管理页开着吗（左栏「场景」标题的入口，与角色库同一套）。 */
+  const [sceneManagerOpen, setSceneManagerOpen] = useState(false);
+  /** 新建世界四步向导是否开着。关闭时组件内的内存草稿随之丢弃。 */
+  const [wizardOpen, setWizardOpen] = useState(false);
+  /** 从向导内进入角色编辑时，角色管理页不绑定任何世界。 */
+  const [editingFromWizard, setEditingFromWizard] = useState(false);
   /** 会话卡实例弹窗当前打开的角色。null = 没开。 */
   const [sessionInstanceCharacter, setSessionInstanceCharacter] = useState<string | null>(null);
   /**
@@ -108,7 +117,18 @@ export default function App() {
   }, []);
   /** 打开世界设定管理页（左栏最上面的入口）。 */
   const openLorebook = useCallback(() => {
+    setLorebookTarget(null);
     setLorebookManagerOpen(true);
+  }, []);
+
+  /** 新建世界后设定集写入失败：直接打开那个世界的设定页。 */
+  const openLorebookFor = useCallback((sessionId: string) => {
+    setLorebookTarget(sessionId);
+    setLorebookManagerOpen(true);
+  }, []);
+  /** 打开场景管理页（左栏「场景」标题的入口）。 */
+  const openSceneManager = useCallback(() => {
+    setSceneManagerOpen(true);
   }, []);
   /**
    * 左栏角色行上的「会话卡实例」图标 —— 打开这一局对该角色持有的副本。
@@ -146,6 +166,28 @@ export default function App() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  /** 四步向导创建成功：刷新状态后直接进入这个世界。 */
+  const handleWorldCreated = useCallback(
+    (_sessionId: string) => {
+      toast.success("世界已创建");
+      refresh();
+    },
+    [refresh],
+  );
+
+  /**
+   * 从向导的角色选单进入角色编辑：这一扇门不绑定任何世界。
+   *
+   * 编辑完回来要让向导重读角色清单 —— 否则名字或种族改了，选单里还是旧的，
+   * 那个「编辑」按钮就等于没有。
+   */
+  const [characterEditToken, setCharacterEditToken] = useState(0);
+  const openWizardCharacterEditor = useCallback((characterId: string) => {
+    setEditingFromWizard(true);
+    setCharacterManagerSelected(characterId);
+    setCharacterManagerOpen(true);
+  }, []);
 
   // 后端主动推送：子进程报出会话 id（开局）、停止对话。
   useTauriEvent<ChatStatusDto>("chat-status", applyStatus);
@@ -239,33 +281,10 @@ export default function App() {
     [generating, doEnter],
   );
 
-  /**
-   * 「开新故事」的触发器。
-   *
-   * 复用现有的 `StartChatDialog`（不重写开局表单：开局要选玩家角色、
-   * 选出场角色、给位置，那套逻辑已经在那里了）。
-   *
-   * **触发器必须住在这个下拉外面**：Radix 的 Popover 关闭时会卸载自己的
-   * 内容，住在里面的触发器会跟着消失 —— 对话框刚要开就没了。所以这里
-   * 渲染一个挂在别处的触发器，下拉里的按钮去**点它**。
-   */
-  const newStoryHostRef = useRef<HTMLDivElement>(null);
-
+  /** 打开新建世界四步向导。 */
   const openNewStory = useCallback(() => {
     setMenuOpen(false);
-    // 触发器在 Popover 之外（见上面的注释），所以它不会跟着下拉一起卸载。
-    //
-    // 找它的方式是 `data-slot="dialog-trigger"`。
-    // 不能只按「按钮文字」找 —— 界面上不止一个「开新故事」字样
-    // （下拉里的那个 + 对话框自己的触发器）。
-    //
-    // 找落空的代价是**静默**的：`trigger?.click()` 什么都不做，
-    // 「开新故事」点了没反应，没有任何报错。所以这条选择被
-    // `sessions/newStoryTrigger.test.tsx` 锁住了。
-    const trigger = newStoryHostRef.current?.querySelector<HTMLButtonElement>(
-      '[data-slot="dialog-trigger"]',
-    );
-    trigger?.click();
+    setWizardOpen(true);
   }, []);
 
   /**
@@ -343,15 +362,6 @@ export default function App() {
         onSettingsClick={openSettings}
       />
 
-      {/*
-        开局对话框的触发器住在下拉**外面**（见 openNewStory 的注释），
-        所以它不会被 Popover 卸载。它自己不在界面上显示 —— 位置由
-        会话列表里的「开新故事」按钮点它。
-      */}
-      <div ref={newStoryHostRef} className="hidden">
-        <StartChatDialog onStarted={refresh} />
-      </div>
-
       <ThreeColumn
         left={
           <LeftPanel
@@ -367,6 +377,9 @@ export default function App() {
             speakerId={lastSpeaker}
             onOpenCharacterManager={() => openCharacterManager(null)}
             onOpenLorebook={openLorebook}
+            // 预览某一行时读那一行的设定集；否则读正在跑的世界。
+            sessionId={preview?.session_id ?? sessionId}
+            onOpenSceneManager={openSceneManager}
             onSelectCharacter={(id) => openCharacterManager(id)}
             onOpenSessionInstance={openSessionInstance}
           />
@@ -389,7 +402,12 @@ export default function App() {
           preview ? (
             <SessionView
               session={preview}
-              onBack={() => setPreview(null)}
+              onBack={() => {
+                // 按钮叫「返回世界列表」，就得真的回到列表：只关掉预览会落回
+                // 叙事流，用户点到的不是标签承诺的地方。
+                setPreview(null);
+                setMenuOpen(true);
+              }}
               onEnter={requestEnter}
             />
           ) : (
@@ -424,10 +442,15 @@ export default function App() {
             }}
           >
             <CharacterManager
-              sessionId={sessionId}
+              sessionId={editingFromWizard ? null : sessionId}
               selectedId={characterManagerSelected}
               onSelect={setCharacterManagerSelected}
-              onClose={() => setCharacterManagerOpen(false)}
+              onClose={() => {
+                setCharacterManagerOpen(false);
+                // 从向导进来的：回去后重读角色清单，让编辑结果可见。
+                if (editingFromWizard) setCharacterEditToken((n) => n + 1);
+                setEditingFromWizard(false);
+              }}
             />
           </div>
         </div>
@@ -450,7 +473,39 @@ export default function App() {
               boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
             }}
           >
-            <LorebookManager onClose={() => setLorebookManagerOpen(false)} />
+            <LorebookManager
+              sessionId={lorebookTarget ?? sessionId}
+              onClose={() => {
+                setLorebookManagerOpen(false);
+                setLorebookTarget(null);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* 场景：横向面板卡（左场景树 + 右详情），和角色库、世界设定同一套外壳。
+          树来自 `get_scene_tree`（位置列的投影），改名的级联在后端一个事务里做完。 */}
+      {sceneManagerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: "oklch(0 0 0% / 0.5)" }}
+        >
+          <div
+            className="overflow-hidden rounded-xl relative"
+            style={{
+              width: "min(1180px, 94vw)",
+              height: "min(860px, 90vh)",
+              background: "var(--cm-bg-canvas, #09090b)",
+              border: "1px solid rgba(255,255,255,0.08)",
+              boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
+            }}
+          >
+            <SceneManager
+              names={preview ? worldRoster : roster}
+              sessionId={sessionId}
+              onClose={() => setSceneManagerOpen(false)}
+            />
           </div>
         </div>
       )}
@@ -492,6 +547,15 @@ export default function App() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <WorldCreationWizard
+        open={wizardOpen}
+        onOpenChange={setWizardOpen}
+        onEditCharacter={openWizardCharacterEditor}
+        onCreated={handleWorldCreated}
+        onOpenLorebook={openLorebookFor}
+        refreshToken={characterEditToken}
+      />
 
       <SettingsDialog
         open={settingsOpen}

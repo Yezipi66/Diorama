@@ -10,6 +10,9 @@ import {
 } from "@/api";
 
 vi.mock("@/api", () => ({
+  // 面板用它把「没有活跃会话」认成正常状态；整块 mock 也得给出这个常量，
+  // 而且必须是**真实常量**的值 —— 写旧值会让失败分支与正常分支判错。
+  NO_ACTIVE_SESSION: "没有检测到对话",
   listPendingChanges: vi.fn(),
   approveMapChange: vi.fn(),
   rejectMapChange: vi.fn(),
@@ -45,6 +48,13 @@ beforeEach(() => {
 });
 
 describe("MapApprovalPanel", () => {
+  it("shows the read failure instead of claiming there is nothing to answer", async () => {
+    mockedList.mockRejectedValueOnce(new Error("连接超时"));
+    render(<MapApprovalPanel hasSession />);
+    expect(await screen.findByText(/读取待审批事项失败/)).toBeTruthy();
+    expect(screen.queryByText("当前没有待处理事项。")).toBeNull();
+  });
+
   it("says there is nothing to answer, rather than leaving the section blank", async () => {
     mockedList.mockResolvedValue([]);
     render(<MapApprovalPanel hasSession />);
@@ -56,7 +66,7 @@ describe("MapApprovalPanel", () => {
     mockedList.mockResolvedValue([]);
     render(<MapApprovalPanel hasSession={false} />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(await screen.findByText("未开局，没有待处理事项。")).toBeTruthy();
+    expect(await screen.findByText("没有检测到对话，暂无待处理事项。")).toBeTruthy();
   });
 
   it("names the character who asked, and where it wants to go", async () => {
@@ -110,9 +120,9 @@ describe("MapApprovalPanel", () => {
   });
 
   it("does not treat a missing session as an error", async () => {
-    mockedList.mockRejectedValue("No active chat session");
+    mockedList.mockRejectedValue("没有检测到对话");
     render(<MapApprovalPanel hasSession={false} />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(await screen.findByText("未开局，没有待处理事项。")).toBeTruthy();
+    expect(await screen.findByText("没有检测到对话，暂无待处理事项。")).toBeTruthy();
   });
 });

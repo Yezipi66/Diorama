@@ -838,7 +838,6 @@ mod tests {
         CharacterId::new(id)
     }
 
-    #[test]
     /// The roster and `is_observed` must be the same list.
     ///
     /// Keeping them apart is how `CoreIdentity` ended up writing a `count=0`

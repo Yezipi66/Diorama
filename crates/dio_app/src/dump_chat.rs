@@ -45,9 +45,7 @@ use std::os::unix::fs::OpenOptionsExt;
 /// conversation appended into a file it owns.
 fn open_append(path: &Path, what: &str) -> Result<File, AppError> {
     let shown = path.display();
-    if std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.file_type().is_symlink())
-    {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(AppError::Io(format!(
             "refusing to open the {what} at {shown}: it is a symlink, and the file behind \
              it is not one this run was asked to write"
@@ -132,10 +130,12 @@ impl ChatDump {
         }
 
         let mut file = open_append(&self.path, "chat dump")?;
-        file.write_all(out.as_bytes())
-            .map_err(|e| {
-                AppError::Io(format!("cannot write the chat dump {}: {e}", self.path.display()))
-            })?;
+        file.write_all(out.as_bytes()).map_err(|e| {
+            AppError::Io(format!(
+                "cannot write the chat dump {}: {e}",
+                self.path.display()
+            ))
+        })?;
 
         Ok(())
     }
@@ -335,6 +335,9 @@ mod tests {
 
         append_section(&path, "chat", "body").unwrap();
 
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "==================== chat ====================\nbody\n\n");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "==================== chat ====================\nbody\n\n"
+        );
     }
 }

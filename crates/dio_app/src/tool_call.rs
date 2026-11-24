@@ -616,7 +616,10 @@ fn cut_inline_block(line: &str) -> String {
     offsets.push(line.len());
     debug_assert_eq!(offsets.len(), clean.len() + 1);
 
-    let Some(open_at) = clean.find("<tool_call").or_else(|| clean.find("<function=")) else {
+    let Some(open_at) = clean
+        .find("<tool_call")
+        .or_else(|| clean.find("<function="))
+    else {
         // No tag in the stripped copy means no tag in the line, so the line is
         // the character's own.
         return line.to_string();
@@ -734,8 +737,10 @@ mod tests {
 
     #[test]
     fn missing_args_defaults_to_empty() {
-        let calls =
-            parse_tool_calls_with_limit("{\"tool\": \"perceive_nearby\"}", MAX_TOOL_CALLS_PER_ITERATION);
+        let calls = parse_tool_calls_with_limit(
+            "{\"tool\": \"perceive_nearby\"}",
+            MAX_TOOL_CALLS_PER_ITERATION,
+        );
         assert_eq!(calls.len(), 1);
         assert!(calls[0].args.is_empty());
     }

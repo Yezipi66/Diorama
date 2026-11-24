@@ -66,7 +66,9 @@ fn a_move_is_stamped_with_the_seq_it_happened_at() {
         .expect("it appends");
     repo.append_turn(turn("s1", "char_00000004", "third"))
         .expect("it appends");
-    let at_seq = repo.latest_turn_seq(&session).expect("the transcript has a now");
+    let at_seq = repo
+        .latest_turn_seq(&session)
+        .expect("the transcript has a now");
     assert_eq!(at_seq, 3, "three turns have been said");
 
     let arrived = pos("冥界", "渡口", "石阶");
@@ -82,7 +84,7 @@ fn a_move_is_stamped_with_the_seq_it_happened_at() {
 
     assert_eq!(
         repo.scene_trail(&session, &ghost).expect("it reads"),
-        vec![(3, "冥界/渡口/石阶".to_string())],
+        vec![(3, "冥界/渡口/石阶".to_string(), true)],
         "the stop carries the newest turn at the time it happened"
     );
 }
@@ -131,8 +133,8 @@ fn each_place_gets_its_own_stop() {
     assert_eq!(
         repo.scene_trail(&session, &ghost).expect("it reads"),
         vec![
-            (2, "冥界/渡口/石阶".to_string()),
-            (7, "冥界/渡口/岸边".to_string()),
+            (2, "冥界/渡口/石阶".to_string(), true),
+            (7, "冥界/渡口/岸边".to_string(), true),
         ],
         "oldest first, because a reader walks it forwards"
     );
@@ -147,15 +149,8 @@ fn a_second_change_in_the_same_place_does_not_interrupt_the_stay() {
     let place = pos("冥界", "渡口", "石阶");
 
     for (seq, reason) in [(2, "第一次"), (9, "又回来了一次")] {
-        repo.append_state_history_at(
-            &session,
-            &ghost,
-            HealthStatus::Normal,
-            &place,
-            reason,
-            seq,
-        )
-        .expect("it records");
+        repo.append_state_history_at(&session, &ghost, HealthStatus::Normal, &place, reason, seq)
+            .expect("it records");
     }
 
     let trail = dio_core::memory::SceneTrail::new(
@@ -183,7 +178,7 @@ fn a_row_written_before_the_seq_existed_reads_as_the_beginning() {
 
     assert_eq!(
         repo.scene_trail(&session, &ghost).expect("it reads"),
-        vec![(0, "冥界/渡口/石阶".to_string())],
+        vec![(0, "冥界/渡口/石阶".to_string(), true)],
         "0 means 'nobody recorded which turn', which reads as from the beginning"
     );
 }
@@ -233,7 +228,7 @@ fn an_unplaced_row_renders_as_no_place() {
 
     assert_eq!(
         repo.scene_trail(&session, &ghost).expect("it reads"),
-        vec![(4, String::new())],
+        vec![(4, String::new(), true)],
         "a place made of nothing is not a place — `//` would read as agreement"
     );
 }

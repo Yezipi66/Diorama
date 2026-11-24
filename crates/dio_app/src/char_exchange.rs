@@ -113,6 +113,8 @@ use dio_core::card_revision::{CardRevision, CardRevisionStore};
 use dio_core::character_card::CharacterCard;
 use dio_core::session::CharacterId;
 
+use serde::Serialize;
+
 use crate::cards::{self, IdNamespace, CARD_EXTENSION};
 
 /// The entry every package must have.
@@ -276,6 +278,66 @@ impl fmt::Display for CharError {
 }
 
 impl std::error::Error for CharError {}
+
+impl CharError {
+    /// 稳定错误码：跨进程边界只传它，界面层据此生成中文句子。
+    ///
+    /// [`fmt::Display`] 的输出是给日志与排查用的英文散文，不是回执 ——
+    /// 它一旦被原样显示，用户看到的就是一句英文。
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unreadable { .. } => "unreadable",
+            Self::UnsafeEntry { .. } => "unsafe_entry",
+            Self::MissingEntry { .. } => "missing_entry",
+            Self::EntryUnreadable { .. } => "entry_unreadable",
+            Self::Malformed { .. } => "malformed",
+            Self::Nameless { .. } => "nameless",
+            Self::UnknownBaseline { .. } => "unknown_baseline",
+            Self::Mint(_) => "mint",
+            Self::CardLoad(_) => "card_load",
+            Self::History(_) => "history",
+            Self::Unwritable { .. } => "unwritable",
+        }
+    }
+
+    /// 可以展示给用户的具体对象（条目名 / 文件路径 / 版本号）。
+    ///
+    /// 只放名词性信息：`cause` 是 zip 或 serde 的英文报错，属于日志，不进来。
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Self::UnsafeEntry { name }
+            | Self::EntryUnreadable { name, .. }
+            | Self::Malformed { name, .. } => Some(name.clone()),
+            Self::MissingEntry { wanted, .. } => Some(wanted.clone()),
+            Self::UnknownBaseline { requested, .. } => Some(format!("v{requested}")),
+            // 只要文件名：回执行本身已经点过是哪个角色 / 哪个包，整条路径是噪音。
+            Self::Unwritable { path, .. } => Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            _ => None,
+        }
+    }
+}
+
+/// 失败回执的机器可读形态。
+///
+/// 界面文案住在前端：这里只给稳定码与具体对象，不拼任何面向用户的句子。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CharFailure {
+    /// 稳定错误码，见 [`CharError::code`]。
+    pub code: &'static str,
+    /// 具体对象；没有时为 None。
+    pub detail: Option<String>,
+}
+
+impl From<&CharError> for CharFailure {
+    fn from(e: &CharError) -> Self {
+        Self {
+            code: e.code(),
+            detail: e.detail(),
+        }
+    }
+}
 
 impl From<cards::MintError> for CharError {
     fn from(e: cards::MintError) -> Self {
@@ -656,10 +718,9 @@ pub fn export_char(
     if let (Some(name), Some(source)) = (p_raw.clone(), card.extensions.raw_ref.clone()) {
         assets += copy_asset(&mut zip, &name, cards_dir, &source, options)?;
     }
-    if let (Some(name), Some(source)) = (
-        p_profile.clone(),
-        card.extensions.profile_image_ref.clone(),
-    ) {
+    if let (Some(name), Some(source)) =
+        (p_profile.clone(), card.extensions.profile_image_ref.clone())
+    {
         assets += copy_asset(&mut zip, &name, cards_dir, &source, options)?;
     }
     if let (Some(name), Some(source)) = (p_avatar.clone(), card.extensions.avatar_ref.clone()) {
@@ -769,7 +830,9 @@ fn copy_asset<W: Write + std::io::Seek>(
 /// freshly minted reference carries — and a reader that meets it lands it as
 /// such, which is the only sensible reading of a name with no extension.
 fn portable_name(reference: &Option<String>, label: &str) -> Option<String> {
-    reference.as_ref().map(|name| format!("{label}.{}", ext_of(name)))
+    reference
+        .as_ref()
+        .map(|name| format!("{label}.{}", ext_of(name)))
 }
 
 /// Stamp the id-free image references onto a card about to travel.
@@ -831,10 +894,11 @@ fn export_archive<W: Write + std::io::Seek>(
                 Err(_) => continue,
             };
             let entry = format!("{OLD_DIR}/{name}/{file_name}");
-            zip.start_file(&entry, options).map_err(|e| CharError::Unwritable {
-                path: entry.to_owned(),
-                cause: e.to_string(),
-            })?;
+            zip.start_file(&entry, options)
+                .map_err(|e| CharError::Unwritable {
+                    path: entry.to_owned(),
+                    cause: e.to_string(),
+                })?;
             zip.write_all(&bytes).map_err(|e| CharError::Unwritable {
                 path: entry.to_owned(),
                 cause: e.to_string(),
@@ -1032,7 +1096,9 @@ fn read_json<T: serde::de::DeserializeOwned, R: Read + std::io::Seek>(
 /// 目标 cast 里现有角色的 core.name 列表（同名检测用）。
 /// 读 cards_dir 下所有 .char/json 卡的 core.name；读不动的卡跳过（不影响导入）。
 fn list_cast_names(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut names = Vec::new();
     for e in entries.flatten() {
         let p = e.path();
@@ -1045,7 +1111,11 @@ fn list_cast_names(dir: &Path) -> Vec<String> {
         let Ok(v): Result<serde_json::Value, _> = serde_json::from_str(&text) else {
             continue;
         };
-        if let Some(n) = v.get("core").and_then(|c| c.get("name")).and_then(|n| n.as_str()) {
+        if let Some(n) = v
+            .get("core")
+            .and_then(|c| c.get("name"))
+            .and_then(|n| n.as_str())
+        {
             names.push(n.to_string());
         }
     }
@@ -1070,7 +1140,9 @@ fn card_name_of(pkg: &CharPackage) -> &str {
 /// `portrait.png`.
 fn localize_ref(id: &CharacterId, portable: &str) -> String {
     let ext = ext_of(portable);
-    let label = portable.strip_suffix(&format!(".{ext}")).unwrap_or(portable);
+    let label = portable
+        .strip_suffix(&format!(".{ext}"))
+        .unwrap_or(portable);
     format!("{id}_{label}.{ext}")
 }
 
@@ -1127,6 +1199,9 @@ pub fn package_meta(path: &str) -> Result<PackageMeta, CharError> {
     })
 }
 
+/// Import one `.char` package into a cards directory, appending its revisions
+/// to the store's chain. Conflicts (same-name cards, illegal ids) are reported
+/// in the summary rather than aborting the import.
 pub fn import_char(
     cards_dir: &str,
     store: &dyn CardRevisionStore,
@@ -1258,13 +1333,13 @@ pub enum ImportNote {
 }
 
 impl ImportNote {
-    /// 中文回执短语。⭐ Bilingual-ready
-    pub fn message_zh(&self) -> &'static str {
+    /// 稳定码：界面按它出中文短语，后端不拼句子。
+    pub fn code(&self) -> &'static str {
         match self {
-            ImportNote::Clean => "正常导入",
-            ImportNote::SameNameCoexists => "同名角色已并存导入（未覆盖原有）",
-            ImportNote::PackageIdIgnored => "包内 ID 已忽略，本地重新发号",
-            ImportNote::SameNameAndPackageId => "同名并存 + 包内 ID 已忽略",
+            ImportNote::Clean => "clean",
+            ImportNote::SameNameCoexists => "same_name",
+            ImportNote::PackageIdIgnored => "package_id_ignored",
+            ImportNote::SameNameAndPackageId => "same_name_and_package_id",
         }
     }
 }
@@ -1434,18 +1509,21 @@ pub fn save_portrait_revision<S: dio_core::card_revision::CardRevisionStore + ?S
 
     // 记录 vN+1；归档目录名如有历史冲突，顺延到可用编号，manifest.card_version 如实记录。
     let version = head.version.saturating_add(1);
-    let archived_into = archive_current_generation(dir, character, &authored, version, &save.reason, save.recorded_at);
+    let archived_into = archive_current_generation(
+        dir,
+        character,
+        &authored,
+        version,
+        &save.reason,
+        save.recorded_at,
+    );
 
     // 写入 flat 文件，引用指向它们。
     let mut raw_ref = ext.raw_ref.clone();
     let mut profile_ref = ext.profile_image_ref.clone();
     let mut avatar_ref = ext.avatar_ref.clone();
     for image in &save.images {
-        let file_name = format!(
-            "{character}_{}.{ext}",
-            image.slot.label(),
-            ext = image.ext
-        );
+        let file_name = format!("{character}_{}.{ext}", image.slot.label(), ext = image.ext);
         let asset_path = dir.join(&file_name);
         std::fs::write(&asset_path, &image.bytes).map_err(|e| CharError::Unwritable {
             path: asset_path.display().to_string(),
@@ -1495,9 +1573,7 @@ pub fn save_portrait_revision<S: dio_core::card_revision::CardRevisionStore + ?S
     let diff = diff_cards(&head.card, &new_card);
     if save.images.is_empty() && save.clear.is_empty() && diff.is_empty() {
         // 没有任何槽位变化也没有裁剪框变化 —— 调用方应避免触发（前端已拦），这里兜底。
-        return Err(CharError::History(
-            "立绘没有任何变化，无需保存".to_string(),
-        ));
+        return Err(CharError::History("立绘没有任何变化，无需保存".to_string()));
     }
     let revision = dio_core::card_revision::CardRevision {
         character: character.clone(),
@@ -1513,7 +1589,9 @@ pub fn save_portrait_revision<S: dio_core::card_revision::CardRevisionStore + ?S
     store.insert_card_revision(&revision).map_err(|message| {
         CharError::History(format!(
             "立绘已写入磁盘并归档，但链上未能记一笔：{message}。（归档目录：{}）",
-            archived_into.map(|n| format!("v{n}")).unwrap_or_else(|| "无".into())
+            archived_into
+                .map(|n| format!("v{n}"))
+                .unwrap_or_else(|| "无".into())
         ))
     })?;
 
@@ -1522,11 +1600,15 @@ pub fn save_portrait_revision<S: dio_core::card_revision::CardRevisionStore + ?S
     sweep_stale_flat_assets(dir, character, &raw_ref, &profile_ref, &avatar_ref);
 
     Ok(PortraitSaveOutcome {
-        summary: PortraitSaveSummary { raw_ref, profile_image_ref: profile_ref, avatar_ref, version },
+        summary: PortraitSaveSummary {
+            raw_ref,
+            profile_image_ref: profile_ref,
+            avatar_ref,
+            version,
+        },
         archived_into,
     })
 }
-
 
 /// Move the card's current trio into an archive directory, and write the
 /// manifest that makes the move auditable.
@@ -1617,11 +1699,10 @@ fn replace_extensions_on_disk(
             name: card_path.display().to_string(),
             cause: e.to_string(),
         })?;
-    let ext_value =
-        serde_json::to_value(extensions).map_err(|e| CharError::Malformed {
-            name: card_path.display().to_string(),
-            cause: e.to_string(),
-        })?;
+    let ext_value = serde_json::to_value(extensions).map_err(|e| CharError::Malformed {
+        name: card_path.display().to_string(),
+        cause: e.to_string(),
+    })?;
     let Some(root_object) = root.as_object_mut() else {
         return Err(CharError::Malformed {
             name: card_path.display().to_string(),
@@ -1726,7 +1807,8 @@ where
     let card_path = dir.join(format!("{character}.{CARD_EXTENSION}"));
 
     // 链上读历史：目标卡（要恢复的 refs）与 head（当前值）。
-    let history = crate::card_apply::history(store, character).map_err(|e| CharError::History(e.to_string()))?;
+    let history = crate::card_apply::history(store, character)
+        .map_err(|e| CharError::History(e.to_string()))?;
     let Some(head) = history.last().cloned() else {
         return Err(CharError::History("角色没有版本链".to_string()));
     };
@@ -1736,7 +1818,11 @@ where
             "already reads the proposed value".to_string(),
         ));
     }
-    let Some(target_card) = history.iter().find(|r| r.version == target).map(|r| r.card.clone()) else {
+    let Some(target_card) = history
+        .iter()
+        .find(|r| r.version == target)
+        .map(|r| r.card.clone())
+    else {
         return Err(CharError::History(format!(
             "角色没有版本 {target}（现有版本到 v{}）",
             head.version
@@ -1770,7 +1856,14 @@ where
 
     // 归档当前世代到 v{rollback_version}/。
     if let Some(disk_card) = disk.as_ref() {
-        if let Some(n) = archive_current_generation(dir, character, disk_card, rollback_version, reason, recorded_at) {
+        if let Some(n) = archive_current_generation(
+            dir,
+            character,
+            disk_card,
+            rollback_version,
+            reason,
+            recorded_at,
+        ) {
             notes.push(format!("当前立绘已归档为 v{n}"));
         }
     } else {
@@ -1779,7 +1872,14 @@ where
             extensions: current_ext.clone(),
             ..head.card.clone()
         };
-        match archive_current_generation(dir, character, &head_view, rollback_version, reason, recorded_at) {
+        match archive_current_generation(
+            dir,
+            character,
+            &head_view,
+            rollback_version,
+            reason,
+            recorded_at,
+        ) {
             Some(n) => notes.push(format!("当前立绘已归档为 v{n}（按链上 head 的 refs）")),
             None => notes.push("磁盘卡不可读，且链上 head 无立绘 refs，无需归档".to_string()),
         }
@@ -1806,30 +1906,38 @@ where
                     ));
                 }
                 Some(archive) => {
-                let slots: [(PortraitSlot, &Option<String>, &Option<String>); 3] = [
-                    (PortraitSlot::Raw, &target_ext.raw_ref, &archive.raw),
-                    (PortraitSlot::Portrait, &target_ext.profile_image_ref, &archive.portrait),
-                    (PortraitSlot::Avatar, &target_ext.avatar_ref, &archive.avatar),
-                ];
-                for (_slot, target_ref, archive_file) in slots {
-                    let Some(ref_name) = target_ref else { continue };
-                    if !entry_is_safe(ref_name) {
-                        notes.push(format!("跳过不安全的 ref：{ref_name}"));
-                        continue;
+                    let slots: [(PortraitSlot, &Option<String>, &Option<String>); 3] = [
+                        (PortraitSlot::Raw, &target_ext.raw_ref, &archive.raw),
+                        (
+                            PortraitSlot::Portrait,
+                            &target_ext.profile_image_ref,
+                            &archive.portrait,
+                        ),
+                        (
+                            PortraitSlot::Avatar,
+                            &target_ext.avatar_ref,
+                            &archive.avatar,
+                        ),
+                    ];
+                    for (_slot, target_ref, archive_file) in slots {
+                        let Some(ref_name) = target_ref else { continue };
+                        if !entry_is_safe(ref_name) {
+                            notes.push(format!("跳过不安全的 ref：{ref_name}"));
+                            continue;
+                        }
+                        let Some(archive_file) = archive_file else {
+                            notes.push(format!("v{target} 的该槽归档里没有文件：{ref_name}"));
+                            continue;
+                        };
+                        let from = dir.join(archive_file);
+                        let to = dir.join(ref_name);
+                        match std::fs::copy(&from, &to) {
+                            Ok(_) => notes.push(format!("已恢复 {ref_name}")),
+                            Err(e) => notes.push(format!(
+                                "恢复 {ref_name} 失败（归档在 {archive_file}）：{e}"
+                            )),
+                        }
                     }
-                    let Some(archive_file) = archive_file else {
-                        notes.push(format!("v{target} 的该槽归档里没有文件：{ref_name}"));
-                        continue;
-                    };
-                    let from = dir.join(archive_file);
-                    let to = dir.join(ref_name);
-                    match std::fs::copy(&from, &to) {
-                        Ok(_) => notes.push(format!("已恢复 {ref_name}")),
-                        Err(e) => notes.push(format!(
-                            "恢复 {ref_name} 失败（归档在 {archive_file}）：{e}"
-                        )),
-                    }
-                }
                 }
             }
         }
@@ -1981,9 +2089,7 @@ fn read_archive_manifest(cards_dir: &Path, rel_dir: &str) -> Option<ArchiveManif
         reason: value
             .get("reason")
             .and_then(|v| v.as_str().map(str::to_owned)),
-        recorded_at: value
-            .get("recorded_at")
-            .and_then(serde_json::Value::as_i64),
+        recorded_at: value.get("recorded_at").and_then(serde_json::Value::as_i64),
     })
 }
 

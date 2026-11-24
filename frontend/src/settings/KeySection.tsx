@@ -3,6 +3,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import type { ApiKeyRole, AppSettingsDto } from "../api";
+import { APPLIES_NEXT_HINT } from "./sessionLabels";
 
 /**
  * 设置页第一节：每路 LLM 一份 API 密钥，以及「留空 ≠ 清空」这件事本身。
@@ -121,8 +122,8 @@ export function KeySection({
         要删除密钥，用右侧的「清除」，确认后才会删除，删除后需要重新填写。
       </p>
       <p className="text-xs text-muted-foreground">
-        密钥保存在本机 <code>~/.config/diorama/keys.toml</code>，仅当前用户可读。保存或清除后，
-        <strong className="text-foreground">从下一次开始新故事或切换会话起生效</strong>
+        密钥保存在本机配置目录（默认 <code>~/.config/diorama/keys.toml</code>），仅当前用户可读。保存或清除后，
+        <strong className="text-foreground">{APPLIES_NEXT_HINT}</strong>
         ，当前对话不受影响。
       </p>
 

@@ -138,6 +138,7 @@ fn where_the_world_lands() {
     let f = fixture();
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     repo.write_lorebook(
+        &dio_core::session::SessionId::new("story_00000001"),
         &Lorebook::with_entry(LoreEntry::new(
             "lore_0001",
             "设定",
@@ -164,7 +165,10 @@ fn where_the_world_lands() {
 
     for (i, prompt) in prompts.iter().enumerate() {
         let turn = i + 1;
-        let car = prompt.segments.iter().position(|s| s.text.contains("魏国危在旦夕"));
+        let car = prompt
+            .segments
+            .iter()
+            .position(|s| s.text.contains("魏国危在旦夕"));
         let rounds_before = i; // the character has spoken `i` times by turn `turn`
         println!(
             "\n=== TURN {turn} ({rounds_before} prior character round(s)) — world {} ===",

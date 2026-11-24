@@ -78,15 +78,19 @@ function violations(texts: string[]): string[] {
   );
 }
 
+// 动态 import 设置页 + 全量渲染较重，全量套件并行跑时容易顶破 vitest
+// 默认的 5s —— 那是负载超时，不是门禁松了。给足 20s，断言一个不减。
+const GATE_TIMEOUT = 20_000;
+
 describe("渲染后可见文案", () => {
   it("设置页四节的可见文字无违规", async () => {
     const { SettingsDialog } = await import("./settings/SettingsDialog");
     render(<SettingsDialog open onOpenChange={() => {}} />);
-    await screen.findByText("删除对话");
+    await screen.findByText("删除世界");
     const dialog = screen.getByRole("dialog");
     expect(visibleText(dialog).length).toBeGreaterThan(10);
     expect(violations(visibleText(dialog))).toEqual([]);
-  });
+  }, GATE_TIMEOUT);
 
   it("删除确认弹窗的可见文字无违规", async () => {
     const { SessionPicker } = await import("./sessions/SessionPicker");
@@ -98,5 +102,5 @@ describe("渲染后可见文案", () => {
     const dialog = screen.getByRole("alertdialog");
     expect(visibleText(dialog).length).toBeGreaterThan(5);
     expect(violations(visibleText(dialog))).toEqual([]);
-  });
+  }, GATE_TIMEOUT);
 });

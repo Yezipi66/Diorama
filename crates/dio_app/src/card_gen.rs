@@ -238,9 +238,10 @@ mod tests {
         // A proposal staged by an older build, or hand-edited, must not be
         // able to choose its own identity.
         let mut body = sample_body();
-        body.as_object_mut()
-            .expect("object")
-            .insert("character_id".to_owned(), serde_json::json!("char_99999999"));
+        body.as_object_mut().expect("object").insert(
+            "character_id".to_owned(),
+            serde_json::json!("char_99999999"),
+        );
         let proposal = CardProposal {
             proposal_id: "prop-1".to_string(),
             session_id: None,

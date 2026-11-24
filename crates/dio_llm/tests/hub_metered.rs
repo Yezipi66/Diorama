@@ -249,7 +249,9 @@ fn the_extraction_call_is_metered_exactly_like_the_judging_call() {
     let model = hub.meter(&role, Probe::new(&hub, role.clone())).unwrap();
 
     let sc = scope();
-    model.extract(&extraction(&sc, names())).expect("probe succeeds");
+    model
+        .extract(&extraction(&sc, names()))
+        .expect("probe succeeds");
 
     assert_eq!(model.inner().calls(), 1);
     assert_eq!(

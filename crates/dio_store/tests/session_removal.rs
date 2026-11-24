@@ -90,7 +90,10 @@ fn seed_world(
         // 第二条记忆多一个 revision，用来证明「按 memory 反查 revision」是对的。
         repo.add_revision(
             &m,
-            NewRevision::new(content(&format!("{body}（修订）")), WriteAuthority::SlashCommand),
+            NewRevision::new(
+                content(&format!("{body}（修订）")),
+                WriteAuthority::SlashCommand,
+            ),
         )
         .expect("add revision");
     }
@@ -116,7 +119,12 @@ fn deleting_with_memories_removes_them() {
     seed_world(&mut repo, "world_a");
 
     // 前置：确实有东西。
-    assert_eq!(repo.memories_for(&scope("world_a", "char_00000101")).unwrap().len(), 2);
+    assert_eq!(
+        repo.memories_for(&scope("world_a", "char_00000101"))
+            .unwrap()
+            .len(),
+        2
+    );
 
     let removed = repo.delete_session("world_a", true).expect("delete");
 
@@ -131,12 +139,28 @@ fn deleting_with_memories_removes_them() {
 
     // 逐表复查，不只看返回值。
     assert!(
-        repo.memories_for(&scope("world_a", "char_00000101")).unwrap().is_empty(),
+        repo.memories_for(&scope("world_a", "char_00000101"))
+            .unwrap()
+            .is_empty(),
         "memories must be gone"
     );
     assert_eq!(query_i64(&db, "SELECT COUNT(*) FROM revisions WHERE memory IN (SELECT id FROM memories WHERE session = ?1)", "world_a"), 0);
-    assert_eq!(query_i64(&db, "SELECT COUNT(*) FROM turns WHERE session = ?1", "world_a"), 0);
-    assert_eq!(query_i64(&db, "SELECT COUNT(*) FROM sessions WHERE session = ?1", "world_a"), 0);
+    assert_eq!(
+        query_i64(
+            &db,
+            "SELECT COUNT(*) FROM turns WHERE session = ?1",
+            "world_a"
+        ),
+        0
+    );
+    assert_eq!(
+        query_i64(
+            &db,
+            "SELECT COUNT(*) FROM sessions WHERE session = ?1",
+            "world_a"
+        ),
+        0
+    );
 }
 
 #[test]
@@ -153,12 +177,18 @@ fn deleting_without_memories_keeps_them() {
 
     // 记忆和台词都还在。
     assert_eq!(
-        repo.memories_for(&scope("world_a", "char_00000101")).unwrap().len(),
+        repo.memories_for(&scope("world_a", "char_00000101"))
+            .unwrap()
+            .len(),
         2,
         "the switch was off, so memories stay"
     );
     assert_eq!(
-        query_i64(&db, "SELECT COUNT(*) FROM turns WHERE session = ?1", "world_a"),
+        query_i64(
+            &db,
+            "SELECT COUNT(*) FROM turns WHERE session = ?1",
+            "world_a"
+        ),
         1,
         "the turn stays too — only the world's name was removed"
     );
@@ -177,7 +207,10 @@ fn the_other_world_loses_nothing() {
     // 删之前把 world_b 的每一张表都数一遍。
     let tables = [
         ("turns", "SELECT COUNT(*) FROM turns WHERE session = ?1"),
-        ("memories", "SELECT COUNT(*) FROM memories WHERE session = ?1"),
+        (
+            "memories",
+            "SELECT COUNT(*) FROM memories WHERE session = ?1",
+        ),
         ("changes", "SELECT COUNT(*) FROM changes WHERE session = ?1"),
         (
             "extraction_watermarks",
@@ -187,8 +220,14 @@ fn the_other_world_loses_nothing() {
             "character_states",
             "SELECT COUNT(*) FROM character_states WHERE session = ?1",
         ),
-        ("state_history", "SELECT COUNT(*) FROM state_history WHERE session = ?1"),
-        ("sessions", "SELECT COUNT(*) FROM sessions WHERE session = ?1"),
+        (
+            "state_history",
+            "SELECT COUNT(*) FROM state_history WHERE session = ?1",
+        ),
+        (
+            "sessions",
+            "SELECT COUNT(*) FROM sessions WHERE session = ?1",
+        ),
         (
             "semantic_mappings",
             "SELECT COUNT(*) FROM semantic_mappings
@@ -228,7 +267,9 @@ fn the_other_world_loses_nothing() {
 
     // 而且 world_b 的记忆真的还在。
     assert_eq!(
-        repo.memories_for(&scope("world_b", "char_00000101")).unwrap().len(),
+        repo.memories_for(&scope("world_b", "char_00000101"))
+            .unwrap()
+            .len(),
         2,
         "world_b must be untouched"
     );
@@ -242,15 +283,37 @@ fn cards_and_lore_survive() {
     let mut repo = open(&db);
     seed_world(&mut repo, "world_a");
 
-    let cards_before = query_i64(&db, "SELECT COUNT(*) FROM card_revisions WHERE 1=1 OR ?1 IS NULL", "x");
-    let lore_before = query_i64(&db, "SELECT COUNT(*) FROM lore_revisions WHERE 1=1 OR ?1 IS NULL", "x");
+    let cards_before = query_i64(
+        &db,
+        "SELECT COUNT(*) FROM card_revisions WHERE 1=1 OR ?1 IS NULL",
+        "x",
+    );
+    let lore_before = query_i64(
+        &db,
+        "SELECT COUNT(*) FROM lore_revisions WHERE 1=1 OR ?1 IS NULL",
+        "x",
+    );
 
     repo.delete_session("world_a", true).expect("delete");
 
-    let cards_after = query_i64(&db, "SELECT COUNT(*) FROM card_revisions WHERE 1=1 OR ?1 IS NULL", "x");
-    let lore_after = query_i64(&db, "SELECT COUNT(*) FROM lore_revisions WHERE 1=1 OR ?1 IS NULL", "x");
-    assert_eq!(cards_after, cards_before, "card revisions are shared, not per-world");
-    assert_eq!(lore_after, lore_before, "the lorebook is shared, not per-world");
+    let cards_after = query_i64(
+        &db,
+        "SELECT COUNT(*) FROM card_revisions WHERE 1=1 OR ?1 IS NULL",
+        "x",
+    );
+    let lore_after = query_i64(
+        &db,
+        "SELECT COUNT(*) FROM lore_revisions WHERE 1=1 OR ?1 IS NULL",
+        "x",
+    );
+    assert_eq!(
+        cards_after, cards_before,
+        "card revisions are shared, not per-world"
+    );
+    assert_eq!(
+        lore_after, lore_before,
+        "the lorebook is shared, not per-world"
+    );
 }
 
 /// 再删一次不报错，且什么也不再删 —— 事务提交后 `sessions` 行已经没了。
@@ -303,10 +366,28 @@ fn deleting_a_world_takes_its_map_with_it() {
     // 真实形状：realm + 一个 zone 子节点 + 一条待审批变更。
     repo.insert_map_state("world_a", 1, "realm_1", None, "江湖", None, "tmpl")
         .unwrap();
-    repo.insert_map_state("world_a", 2, "zone_1", Some("realm_1"), "长安", None, "tmpl")
-        .unwrap();
+    repo.insert_map_state(
+        "world_a",
+        2,
+        "zone_1",
+        Some("realm_1"),
+        "长安",
+        None,
+        "tmpl",
+    )
+    .unwrap();
     let pending = repo
-        .add_pending_map_change("world_a", 2, "add", Some("realm_1"), "洛阳", None, "map", "").unwrap();
+        .add_pending_map_change(
+            "world_a",
+            2,
+            "add",
+            Some("realm_1"),
+            "洛阳",
+            None,
+            "map",
+            "",
+        )
+        .unwrap();
 
     let removed = repo
         .delete_session("world_a", true)
@@ -322,7 +403,11 @@ fn deleting_a_world_takes_its_map_with_it() {
     // 独立连接直查库：这里要证明的是「行真的没了」，而 repository 的内部
     // 连接是 `pub(crate)`，换一个连接看才是独立证据。
     assert_eq!(
-        query_i64(&path, "SELECT COUNT(*) FROM map_states WHERE session = ?1", "world_a"),
+        query_i64(
+            &path,
+            "SELECT COUNT(*) FROM map_states WHERE session = ?1",
+            "world_a"
+        ),
         0
     );
     assert_eq!(
@@ -351,14 +436,27 @@ fn deleting_one_world_leaves_the_other_worlds_map_alone() {
         .unwrap();
     repo.insert_map_state("world_b", 1, "realm_1", None, "赛博城", None, "tmpl")
         .unwrap();
-    repo.add_pending_map_change("world_b", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
+    repo.add_pending_map_change(
+        "world_b",
+        2,
+        "add",
+        Some("realm_1"),
+        "数据尖塔",
+        None,
+        "map",
+        "",
+    )
+    .unwrap();
 
     let removed = repo
         .delete_session("world_a", true)
         .expect("delete succeeds");
 
     assert_eq!(removed.map_states, 1, "only world_a's realm");
-    assert_eq!(removed.pending_map_changes, 0, "world_b's change is not ours");
+    assert_eq!(
+        removed.pending_map_changes, 0,
+        "world_b's change is not ours"
+    );
 
     // world_b 的地图完好，且读得出来。
     let b = repo.load_map_state("world_b", "realm_1").unwrap().unwrap();

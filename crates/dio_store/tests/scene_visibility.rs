@@ -130,7 +130,8 @@ fn the_round_numbers_are_frozen_when_a_turn_is_withdrawn() {
         .expect("there is a turn")
         .id
         .clone();
-    repo.supersede_turn(&old, &replacement).expect("it withdraws");
+    repo.supersede_turn(&old, &replacement)
+        .expect("it withdraws");
 
     let all = repo
         .recent_turns(&SessionId::new("s1"), 10)
@@ -184,8 +185,18 @@ fn after_a_move_the_next_line_is_in_the_new_room_and_the_old_one_is_not() {
     )
     .expect("the history is recorded");
 
-    say(&mut repo, A, SourceType::CharacterMessage, "（在石阶上）你走远了。");
-    say(&mut repo, B, SourceType::CharacterMessage, "（在岸边）我听得见。");
+    say(
+        &mut repo,
+        A,
+        SourceType::CharacterMessage,
+        "（在石阶上）你走远了。",
+    );
+    say(
+        &mut repo,
+        B,
+        SourceType::CharacterMessage,
+        "（在岸边）我听得见。",
+    );
 
     let turns = repo.recent_turns(&session, 10).expect("it reads");
     assert_eq!(

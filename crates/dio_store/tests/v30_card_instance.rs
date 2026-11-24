@@ -183,7 +183,7 @@ fn a_row_written_without_the_instance_columns_loads_as_none() {
 
 #[test]
 fn a_fresh_database_migrates_to_v30_with_nullable_instance_columns() {
-    assert!(SCHEMA_VERSION >= 30, "this stage added v30");
+    const _: () = assert!(SCHEMA_VERSION >= 30, "this stage added v30");
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("story.db");
     open(&db);
@@ -207,7 +207,10 @@ fn a_fresh_database_migrates_to_v30_with_nullable_instance_columns() {
         .collect();
     assert_eq!(columns.len(), 2, "{columns:?}");
     for (name, notnull) in columns {
-        assert_eq!(notnull, 0, "{name} must be nullable: old rows have no instance");
+        assert_eq!(
+            notnull, 0,
+            "{name} must be nullable: old rows have no instance"
+        );
     }
 }
 

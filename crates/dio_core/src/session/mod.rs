@@ -511,7 +511,10 @@ impl SessionKernel {
         let binding = self.binding(character)?;
         let mut state = CharacterState::new(
             binding.health,
-            binding.position.is_placed().then(|| binding.position.clone()),
+            binding
+                .position
+                .is_placed()
+                .then(|| binding.position.clone()),
         );
         state.relationships = binding.relationships.clone();
         state.emotional_state = binding.emotional_state.clone();

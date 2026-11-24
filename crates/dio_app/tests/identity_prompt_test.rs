@@ -8,16 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
-use dio_core::character_card::CharacterCard;
-use dio_core::memory::{
-    CharacterMemoryRepository, CharacterMemoryScope, ForceWrite, ForceWriteIdempotencyKey,
-    MemoryContent, WriteAuthority,
-};
 use dio_core::render::RenderedInput;
-use dio_core::session::{CharacterId, SessionId};
-use dio_core::transcript::TranscriptStore;
+use dio_core::session::CharacterId;
 use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
-use dio_store::SqliteCharacterMemoryRepository;
 
 struct SpyChatModel {
     metadata: ChatModelMetadata,
@@ -181,12 +174,17 @@ fn handshake_merged_identity_no_prefix() {
     let request = captured.lock().unwrap().clone().unwrap();
 
     let handshakes = segments_with_label(&request, "system.handshake_protocol");
-    assert!(!handshakes.is_empty(), "handshake segment missing: {request:?}");
+    assert!(
+        !handshakes.is_empty(),
+        "handshake segment missing: {request:?}"
+    );
     let hs = handshakes.join("\n");
 
     // 合并句：名字/id/种族/设定只出现一次
     assert!(
-        hs.contains("从现在起，你的名字是苏晚，id是") && hs.contains("种族是人类") && hs.contains("你的设定是灯塔镇的守夜人"),
+        hs.contains("从现在起，你的名字是苏晚，id是")
+            && hs.contains("种族是人类")
+            && hs.contains("你的设定是灯塔镇的守夜人"),
         "merged identity sentence missing:\n{hs}"
     );
     // 名字只出现一次

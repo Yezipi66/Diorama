@@ -94,8 +94,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dio_core::memory::{
     arrears, visible_turns, ActiveMemoryHeadSource, BatchIdempotencyKey, CharacterMemoryRepository,
     CharacterMemoryScope, ExtractionPass, MemoryContent, MemoryProposalId, ProposalStatus,
-    RawProposal, RecorderBatchInput, RevisionProvenance, SceneTrail, SourceRef, SubjectRef, TurnSeq,
-    WriteMode,
+    RawProposal, RecorderBatchInput, RevisionProvenance, SceneTrail, SourceRef, SubjectRef,
+    TurnSeq, WriteMode,
 };
 use dio_core::placeholder;
 use dio_core::placeholder::CastNames;
@@ -531,11 +531,10 @@ where
         .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
     let reached_limit = turns.len() >= BACKLOG_FETCH_LIMIT;
 
-    let (segment, through) =
-        match segment_for(&turns, watermark, character, reached_limit, trail) {
-            Segment::Skip(outcome) => return Ok(outcome),
-            Segment::Read { turns, through } => (turns, through),
-        };
+    let (segment, through) = match segment_for(&turns, watermark, character, reached_limit, trail) {
+        Segment::Skip(outcome) => return Ok(outcome),
+        Segment::Read { turns, through } => (turns, through),
+    };
 
     // Step 3: ask.
     let known = known_bodies(repo, &scope)?;
@@ -596,7 +595,7 @@ where
     let dump_outcome = |outcome: &str| {
         if let Some((path, body)) = &dump_input {
             let written = crate::dump_chat::append_section(
-                *path,
+                path,
                 "write",
                 &format!("{body}--- outcome ---\n{outcome}\n"),
             );
@@ -813,13 +812,7 @@ mod tests {
     fn the_gate_trips_and_the_whole_conversation_is_the_segment() {
         let (_, hero, _) = ids();
         let turns = exchanges(5);
-        match segment_for(
-            &turns,
-            None,
-            &hero,
-            false,
-            &trail(),
-        ) {
+        match segment_for(&turns, None, &hero, false, &trail()) {
             Segment::Read {
                 turns: seg,
                 through,
@@ -835,13 +828,7 @@ mod tests {
     fn a_watermarked_conversation_only_offers_what_is_owed() {
         let (_, hero, _) = ids();
         let turns = exchanges(11);
-        match segment_for(
-            &turns,
-            Some(TurnSeq::new(12)),
-            &hero,
-            false,
-            &trail(),
-        ) {
+        match segment_for(&turns, Some(TurnSeq::new(12)), &hero, false, &trail()) {
             Segment::Read {
                 turns: seg,
                 through,
@@ -910,13 +897,7 @@ mod tests {
         let all = exchanges(11);
         // Pretend the read was truncated: the caller only got the tail.
         let tail = all[8..].to_vec();
-        match segment_for(
-            &tail,
-            Some(TurnSeq::new(2)),
-            &hero,
-            true,
-            &trail(),
-        ) {
+        match segment_for(&tail, Some(TurnSeq::new(2)), &hero, true, &trail()) {
             Segment::Skip(Extracted::OutOfReach { watermark, oldest }) => {
                 assert_eq!(watermark.value(), 2);
                 assert_eq!(oldest.value(), 9);
@@ -934,13 +915,7 @@ mod tests {
         // The watermark sits exactly at the turn below the window: nothing is
         // missing, so a full window is not by itself a reason to refuse.
         assert!(matches!(
-            segment_for(
-                &tail,
-                Some(TurnSeq::new(8)),
-                &hero,
-                true,
-                &trail()
-            ),
+            segment_for(&tail, Some(TurnSeq::new(8)), &hero, true, &trail()),
             Segment::Read { .. }
         ));
     }

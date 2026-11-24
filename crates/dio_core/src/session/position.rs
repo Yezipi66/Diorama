@@ -186,7 +186,10 @@ impl CharacterPosition {
     }
 
     pub fn shares_zone(&self, other: &Self) -> bool {
-        self.is_placed() && other.is_placed() && self.realm == other.realm && self.zone == other.zone
+        self.is_placed()
+            && other.is_placed()
+            && self.realm == other.realm
+            && self.zone == other.zone
     }
 }
 
@@ -429,7 +432,10 @@ mod tests {
     fn an_unresolvable_position_is_absence_not_presence() {
         let here = CharacterPosition::new("冥界", "渡口", "石阶");
         assert!(!is_audible(None, Some(&here)), "a speaker nobody can place");
-        assert!(!is_audible(Some(&here), None), "an observer nobody can place");
+        assert!(
+            !is_audible(Some(&here), None),
+            "an observer nobody can place"
+        );
         assert!(!is_audible(None, None), "neither of them can be placed");
     }
 
@@ -459,6 +465,9 @@ mod tests {
         let b = CharacterPosition::new("", "", "");
         assert!(!a.shares_scene(&b), "nowhere and nowhere is not a scene");
         assert!(!a.shares_zone(&b), "nowhere and nowhere is not a zone");
-        assert!(!is_audible(Some(&a), Some(&b)), "and so neither hears the other");
+        assert!(
+            !is_audible(Some(&a), Some(&b)),
+            "and so neither hears the other"
+        );
     }
 }

@@ -253,6 +253,6 @@ describe("enterSession", () => {
     const result = await enterSession(SESSION, deps);
 
     expect(result.ok).toBe(false);
-    expect(result.message).toContain("进入会话失败");
+    expect(result.message).toContain("进入世界失败");
   });
 });

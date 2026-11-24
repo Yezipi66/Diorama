@@ -59,10 +59,10 @@ use dio_core::session::CharacterId;
 pub mod bg_jobs;
 pub mod card_apply;
 pub mod card_gen;
-pub mod card_gen_tools;
-pub mod card_pending;
 pub mod card_gen_handler;
 pub mod card_gen_tool;
+pub mod card_gen_tools;
+pub mod card_pending;
 pub mod cards;
 /// `.char`: one character as one file. An export/import format, deliberately
 /// *not* a second storage layout — the cast on disk and the SQLite version chain
@@ -97,8 +97,8 @@ pub mod judge;
 pub mod long_term;
 pub mod lore;
 pub mod lore_ui;
-pub mod map_moves;
 pub mod lorebook_inject;
+pub mod map_moves;
 pub mod memory;
 pub mod multi_char;
 /// Who is looking, passed rather than inferred. Nothing reads differently today

@@ -67,10 +67,7 @@ impl Fixture {
         // building that name — so the edit path (which now resolves the
         // per-session path) opened an empty file that did not exist and
         // superseded nothing.
-        let queue_path = dir
-            .path()
-            .join("story.jobs")
-            .join("story_00000001.db");
+        let queue_path = dir.path().join("story.jobs").join("story_00000001.db");
         let repo = SqliteCharacterMemoryRepository::open(&db).expect("store opens");
         Self {
             _dir: dir,

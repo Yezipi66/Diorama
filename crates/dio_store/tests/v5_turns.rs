@@ -322,13 +322,16 @@ fn a_line_keeps_the_room_it_was_said_in_after_the_speaker_moves() {
     let mut repo = open(&path);
 
     place(&repo, "user_00000001", "冥界", "渡口", "石阶");
-    repo.append_turn(user_says("s1", "我在石阶上说的话")).unwrap();
+    repo.append_turn(user_says("s1", "我在石阶上说的话"))
+        .unwrap();
 
     place(&repo, "char_00000002", "冥界", "忘川", "桥头");
-    repo.append_turn(she_says("s1", "桥上风大。", "A-1")).unwrap();
+    repo.append_turn(she_says("s1", "桥上风大。", "A-1"))
+        .unwrap();
 
     place(&repo, "user_00000001", "冥界", "渡口", "岸边");
-    repo.append_turn(user_says("s1", "我到了岸边说的话")).unwrap();
+    repo.append_turn(user_says("s1", "我到了岸边说的话"))
+        .unwrap();
 
     let rendered: Vec<ConversationTurn> = repo
         .recent_turns(&SessionId::new("s1"), 10)

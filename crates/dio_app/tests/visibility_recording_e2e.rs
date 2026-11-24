@@ -217,8 +217,10 @@ fn play(f: &Fixture) {
     //  同一份脚本三次里红两次，而每次红都在讲同一个故事 —— 它想测的东西
     //  根本没发生（本文件开头的注释也承认这一点，只是低估了频率）。
     //  把抽签关掉，测的就只剩判定本身。
-    let mut settings = dio_app::Settings::default();
-    settings.decay_factor = 1.0;
+    let settings = dio_app::Settings {
+        decay_factor: 1.0,
+        ..Default::default()
+    };
     let _turns = run_chat_multi_char(
         &args(f),
         &settings,
@@ -261,10 +263,7 @@ fn only_the_characters_that_can_hear_the_player_answer() {
     // Exactly the four verdicts the schema names, and nothing invented.
     for (turn, observer, verdict) in &matrix {
         assert!(
-            matches!(
-                verdict.as_str(),
-                "full" | "dropped" | "unknown" | "own"
-            ),
+            matches!(verdict.as_str(), "full" | "dropped" | "unknown" | "own"),
             "turn {turn} judged {observer} as {verdict:?}, which the schema \
              does not name"
         );

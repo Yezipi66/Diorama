@@ -237,9 +237,7 @@ fn a_character_in_a_shared_scene_is_asked_to_check_itself_before_answering() {
     let list_at = asked
         .find("## 可用工具")
         .expect("the same prompt carries the tool list");
-    let check_at = asked
-        .find(RecordingChat::MARKER)
-        .expect("found above");
+    let check_at = asked.find(RecordingChat::MARKER).expect("found above");
     assert!(
         list_at < check_at,
         "the check closes the prompt, after the list: {asked}"

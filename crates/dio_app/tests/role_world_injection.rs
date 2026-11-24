@@ -114,7 +114,13 @@ const READING: &str = "钟楼敲十三下不是宵禁，是城破的信号。";
 fn write_world(f: &Fixture) {
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     repo.write_lorebook(
-        &Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "魏国危在旦夕，蜀汉正在北伐。", Vec::new())),
+        &dio_core::session::SessionId::new(&f.session),
+        &Lorebook::with_entry(LoreEntry::new(
+            "lore_0001",
+            "设定",
+            "魏国危在旦夕，蜀汉正在北伐。",
+            Vec::new(),
+        )),
         "as authored",
         1_000,
     )
@@ -260,8 +266,18 @@ fn a_character_with_no_reading_carries_none() {
     // and "holds a view that says nothing" are different, and only the first is
     // one a caller can act on.
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
-    repo.write_lorebook(&Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "魏国危在旦夕。", Vec::new())), "as authored", 1_000)
-        .expect("world");
+    repo.write_lorebook(
+        &dio_core::session::SessionId::new(&f.session),
+        &Lorebook::with_entry(LoreEntry::new(
+            "lore_0001",
+            "设定",
+            "魏国危在旦夕。",
+            Vec::new(),
+        )),
+        "as authored",
+        1_000,
+    )
+    .expect("world");
     prompts_for(&f, "第一句\n");
 
     let prompts = prompts_for(&f, "第二句\n");

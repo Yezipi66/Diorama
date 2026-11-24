@@ -30,7 +30,7 @@ use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
 use dio_core::render::RenderedInput;
 use dio_llm::{ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest};
-use dio_lorebook::lorebook::{LoreEntry, LorebookStore};
+use dio_lorebook::lorebook::LorebookStore;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -84,7 +84,13 @@ fn write_world(f: &Fixture, canon: &str) {
     let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     store
         .write_lorebook(
-            &dio_lorebook::lorebook::Lorebook::with_entry(dio_lorebook::lorebook::LoreEntry::new("lore_0001", "设定", canon, Vec::new())),
+            &dio_core::session::SessionId::new(&f.session),
+            &dio_lorebook::lorebook::Lorebook::with_entry(dio_lorebook::lorebook::LoreEntry::new(
+                "lore_0001",
+                "设定",
+                canon,
+                Vec::new(),
+            )),
             "as authored",
             1_000,
         )

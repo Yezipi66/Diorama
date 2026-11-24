@@ -665,7 +665,9 @@ fn the_prompt_carries_the_identity_and_the_reference_section_inside_the_tools_li
 
     // ❶ 卡 A 没有锚点/原则 —— 事实段整段缺席，介绍不重复第二遍。
     assert!(
-        !labels.iter().any(|l| l == &"character.character_core".to_string()),
+        !labels
+            .iter()
+            .any(|l| l == &"character.character_core".to_string()),
         "no facts section when the card has none: {labels:?}"
     );
 

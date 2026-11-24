@@ -432,12 +432,14 @@ impl HttpChatModel {
 /// would put the identity on both sides of the colon and name nobody.
 fn speaker_prefix(m: &ChatMessage, names: &CastNames) -> Option<String> {
     match (&m.role, &m.speaker) {
-        (ChatRole::User, Some(TurnSpeaker::User { id })) => {
-            Some(format!("{}：", dio_core::placeholder::reference(id, names.label_for(id))))
-        }
-        (ChatRole::Assistant, Some(TurnSpeaker::Character { id })) => {
-            Some(format!("{}：", dio_core::placeholder::reference(id, names.label_for(id))))
-        }
+        (ChatRole::User, Some(TurnSpeaker::User { id })) => Some(format!(
+            "{}：",
+            dio_core::placeholder::reference(id, names.label_for(id))
+        )),
+        (ChatRole::Assistant, Some(TurnSpeaker::Character { id })) => Some(format!(
+            "{}：",
+            dio_core::placeholder::reference(id, names.label_for(id))
+        )),
         _ => None,
     }
 }

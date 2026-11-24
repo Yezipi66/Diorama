@@ -14,10 +14,10 @@
 //! - Is the chain append-only in practice? The rollback design depends on every
 //!   version still being there afterwards.
 //! - Are version numbers the store's to hand out, not a caller's?
-//! - Is the lorebook *shared*? It is one world, so there is one chain — not one
-//!   per character, and not one per session. Two characters standing in the same
-//!   room must be reading the same rules, and a second chain would make that
-//!   untrue in a way no test of a single chain would notice.
+//! - Is the lorebook *per world*? Each session has its own chain and its own
+//!   switches, so two worlds cannot read each other's rules, and each hands out
+//!   version numbers from 0. Within one world it is still shared by everyone
+//!   standing in the room — that is what "not per character" means here.
 //! - Does an entry keep its id across an edit, so a runtime toggle still
 //!   addresses it?
 //! - Does a pre-v31 database migrate forward without gaining a lorebook nobody
@@ -27,6 +27,7 @@
 //! an *empty* lorebook table. Seeding a v0 row on migration would invent a
 //! world's rules at a moment nobody asked about.
 
+use dio_core::session::SessionId;
 use dio_lorebook::lorebook::{
     Chapter, EnabledOverrideStore, LoreEntry, LoreError, Lorebook, LorebookStore,
 };
@@ -35,6 +36,11 @@ use std::path::Path;
 
 fn open(path: &Path) -> SqliteCharacterMemoryRepository {
     SqliteCharacterMemoryRepository::open(path).unwrap()
+}
+
+/// 这些用例大多只关心「一个世界里的链」，世界 id 只是一个键。
+fn sid() -> SessionId {
+    SessionId::new("story_00000001")
 }
 
 /// One entry under an untitled chapter — the shape `lore set` writes.
@@ -55,12 +61,22 @@ fn structured() -> Lorebook {
             Chapter {
                 id: "ch_geo".to_owned(),
                 title: "地理".to_owned(),
-                entries: vec![LoreEntry::new("e_1", "北境", "北境多山。", vec!["北境".to_owned()])],
+                entries: vec![LoreEntry::new(
+                    "e_1",
+                    "北境",
+                    "北境多山。",
+                    vec!["北境".to_owned()],
+                )],
             },
             Chapter {
                 id: "ch_power".to_owned(),
                 title: "势力".to_owned(),
-                entries: vec![LoreEntry::new("e_2", "魏国", "魏国危在旦夕。", vec!["魏国".to_owned()])],
+                entries: vec![LoreEntry::new(
+                    "e_2",
+                    "魏国",
+                    "魏国危在旦夕。",
+                    vec!["魏国".to_owned()],
+                )],
             },
         ],
     }
@@ -73,18 +89,18 @@ fn a_lorebook_version_survives_reopen() {
 
     {
         let repo = open(&path);
-        repo.write_lorebook(&lore("魏国危在旦夕。"), "as authored", 1_000)
+        repo.write_lorebook(&sid(), &lore("魏国危在旦夕。"), "as authored", 1_000)
             .unwrap();
     }
 
     let repo = open(&path);
-    let head = repo.read_lorebook().unwrap();
+    let head = repo.read_lorebook(&sid()).unwrap();
     assert_eq!(
         head.entries().next().unwrap().content,
         "魏国危在旦夕。",
         "the world's rules did not survive a restart"
     );
-    let history = repo.load_lore_revisions().unwrap();
+    let history = repo.load_lore_revisions(&sid()).unwrap();
     assert_eq!(history[0].version, 0, "the authored version is v0");
 }
 
@@ -96,10 +112,10 @@ fn chapters_and_entries_round_trip_through_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = open(&path);
-    repo.write_lorebook(&structured(), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &structured(), "as authored", 1_000)
         .unwrap();
 
-    let back = repo.read_lorebook().unwrap();
+    let back = repo.read_lorebook(&sid()).unwrap();
     assert_eq!(back.chapters.len(), 2);
     assert_eq!(back.chapters[0].title, "地理");
     assert_eq!(back.chapters[0].entries[0].id, "e_1");
@@ -113,15 +129,16 @@ fn a_lorebook_has_one_chain_not_one_per_character() {
     let path = dir.path().join("store.db");
     let repo = open(&path);
 
-    repo.write_lorebook(&lore("v0"), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &lore("v0"), "as authored", 1_000)
         .unwrap();
-    repo.write_lorebook(&lore("v1"), "蜀汉北伐", 2_000).unwrap();
+    repo.write_lorebook(&sid(), &lore("v1"), "蜀汉北伐", 2_000)
+        .unwrap();
 
     // The point of the assertion is its *absence* of a character argument:
     // a shared world cannot have a version per character, so the read path
     // takes none. A chain keyed by character would let two people standing in
     // the same room read different laws, and every test above would still pass.
-    let history = repo.load_lore_revisions().unwrap();
+    let history = repo.load_lore_revisions(&sid()).unwrap();
     assert_eq!(history.len(), 2, "one shared chain holds both versions");
     assert_eq!(history[0].version, 0);
     assert_eq!(history[1].version, 1);
@@ -138,9 +155,9 @@ fn a_second_write_appends_rather_than_overwrites() {
     let path = dir.path().join("store.db");
     let repo = open(&path);
 
-    repo.write_lorebook(&lore("原始设定"), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &lore("原始设定"), "as authored", 1_000)
         .unwrap();
-    repo.write_lorebook(&lore("改过的设定"), "作者修订", 2_000)
+    repo.write_lorebook(&sid(), &lore("改过的设定"), "作者修订", 2_000)
         .unwrap();
 
     // The overwrite would satisfy "the head is right" while destroying the
@@ -148,7 +165,7 @@ fn a_second_write_appends_rather_than_overwrites() {
     // the assertion that the chain is append-only *in practice*, not merely by
     // convention.
     let v0 = repo
-        .read_lorebook_version(0)
+        .read_lorebook_version(&sid(), 0)
         .unwrap()
         .expect("v0 still exists");
     assert_eq!(
@@ -167,13 +184,13 @@ fn an_entry_keeps_its_id_across_an_edit() {
     let path = dir.path().join("store.db");
     let repo = open(&path);
 
-    repo.write_lorebook(&lore("北境多山。"), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &lore("北境多山。"), "as authored", 1_000)
         .unwrap();
     let mut edited = lore("北境多山，且常年积雪。");
     edited.chapters[0].entries[0].id = "lore_0001".to_owned();
-    repo.write_lorebook(&edited, "细化", 2_000).unwrap();
+    repo.write_lorebook(&sid(), &edited, "细化", 2_000).unwrap();
 
-    let v1 = repo.read_lorebook().unwrap();
+    let v1 = repo.read_lorebook(&sid()).unwrap();
     assert_eq!(v1.entries().next().unwrap().id, "lore_0001");
 }
 
@@ -184,9 +201,11 @@ fn the_version_number_is_the_stores_to_hand_out() {
     let repo = open(&path);
 
     let first = repo
-        .write_lorebook(&lore("a"), "as authored", 1_000)
+        .write_lorebook(&sid(), &lore("a"), "as authored", 1_000)
         .unwrap();
-    let second = repo.write_lorebook(&lore("b"), "revision", 2_000).unwrap();
+    let second = repo
+        .write_lorebook(&sid(), &lore("b"), "revision", 2_000)
+        .unwrap();
 
     assert_eq!(first.version, 0);
     assert_eq!(
@@ -202,12 +221,14 @@ fn a_rollback_appends_the_restored_text_and_keeps_the_version_it_replaces() {
     let path = dir.path().join("store.db");
     let repo = open(&path);
 
-    repo.write_lorebook(&lore("第一版"), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &lore("第一版"), "as authored", 1_000)
         .unwrap();
-    repo.write_lorebook(&lore("第二版"), "revision", 2_000)
+    repo.write_lorebook(&sid(), &lore("第二版"), "revision", 2_000)
         .unwrap();
 
-    let rolled = repo.rollback_lorebook(0, "回到作者原稿", 3_000).unwrap();
+    let rolled = repo
+        .rollback_lorebook(&sid(), 0, "回到作者原稿", 3_000)
+        .unwrap();
     assert_eq!(
         rolled.version, 2,
         "a rollback is a third version, not a deletion"
@@ -222,7 +243,7 @@ fn a_rollback_appends_the_restored_text_and_keeps_the_version_it_replaces() {
     // that removed the version it reverted would make "what did we change our
     // minds about" unanswerable.
     let v1 = repo
-        .read_lorebook_version(1)
+        .read_lorebook_version(&sid(), 1)
         .unwrap()
         .expect("v1 survives a rollback");
     assert_eq!(v1.entries().next().unwrap().content, "第二版");
@@ -233,15 +254,16 @@ fn a_rollback_to_a_version_that_does_not_exist_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = open(&path);
-    repo.write_lorebook(&lore("only"), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &lore("only"), "as authored", 1_000)
         .unwrap();
 
     assert!(
-        repo.rollback_lorebook(99, "不存在的版本", 2_000).is_err(),
+        repo.rollback_lorebook(&sid(), 99, "不存在的版本", 2_000)
+            .is_err(),
         "a rollback must not invent a version it was not asked for"
     );
     assert_eq!(
-        repo.load_lore_revisions().unwrap().len(),
+        repo.load_lore_revisions(&sid()).unwrap().len(),
         1,
         "a refused rollback changes nothing"
     );
@@ -258,11 +280,11 @@ fn an_empty_lorebook_is_absent_rather_than_blank() {
     // "the author wrote nothing" and "the author wrote emptiness" are not the
     // same world.
     assert_eq!(
-        repo.read_lorebook().unwrap_err(),
+        repo.read_lorebook(&sid()).unwrap_err(),
         LoreError::NoLorebook,
         "an unwritten world reads as absent"
     );
-    assert!(repo.load_lore_revisions().unwrap().is_empty());
+    assert!(repo.load_lore_revisions(&sid()).unwrap().is_empty());
 }
 
 #[test]
@@ -275,12 +297,13 @@ fn a_book_of_blank_entries_is_refused_rather_than_stored() {
     let repo = open(&path);
 
     assert_eq!(
-        repo.write_lorebook(&lore("   "), "blank", 1_000).unwrap_err(),
+        repo.write_lorebook(&sid(), &lore("   "), "blank", 1_000)
+            .unwrap_err(),
         LoreError::Empty,
         "a blank world is refused"
     );
     assert_eq!(
-        repo.read_lorebook().unwrap_err(),
+        repo.read_lorebook(&sid()).unwrap_err(),
         LoreError::NoLorebook,
         "a refused write leaves the chain empty"
     );
@@ -297,12 +320,12 @@ fn an_absent_override_reads_as_enabled() {
     let repo = open(&path);
 
     assert_eq!(
-        repo.read_entry_enabled("e_1").unwrap(),
+        repo.read_entry_enabled(&sid(), "e_1").unwrap(),
         None,
         "an entry nobody toggled has no override"
     );
     assert!(
-        repo.load_entry_enabled().unwrap().is_empty(),
+        repo.load_entry_enabled(&sid()).unwrap().is_empty(),
         "an untouched book has an empty override map"
     );
 }
@@ -316,16 +339,21 @@ fn a_toggle_survives_a_restart_and_a_rollback() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = open(&path);
-    repo.write_lorebook(&structured(), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &structured(), "as authored", 1_000)
         .unwrap();
-    repo.write_entry_enabled("e_1", false).unwrap();
+    repo.write_entry_enabled(&sid(), "e_1", false).unwrap();
 
     let reopened = open(&path);
-    assert_eq!(reopened.read_entry_enabled("e_1").unwrap(), Some(false));
-
-    reopened.rollback_lorebook(0, "回到作者原稿", 2_000).unwrap();
     assert_eq!(
-        reopened.read_entry_enabled("e_1").unwrap(),
+        reopened.read_entry_enabled(&sid(), "e_1").unwrap(),
+        Some(false)
+    );
+
+    reopened
+        .rollback_lorebook(&sid(), 0, "回到作者原稿", 2_000)
+        .unwrap();
+    assert_eq!(
+        reopened.read_entry_enabled(&sid(), "e_1").unwrap(),
         Some(false),
         "a rollback must not lose the author's switches"
     );
@@ -339,19 +367,19 @@ fn a_toggle_does_not_move_the_version_number() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = open(&path);
-    repo.write_lorebook(&structured(), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &structured(), "as authored", 1_000)
         .unwrap();
-    repo.write_entry_enabled("e_1", false).unwrap();
-    repo.write_entry_enabled("e_1", true).unwrap();
-    repo.write_entry_enabled("e_2", false).unwrap();
+    repo.write_entry_enabled(&sid(), "e_1", false).unwrap();
+    repo.write_entry_enabled(&sid(), "e_1", true).unwrap();
+    repo.write_entry_enabled(&sid(), "e_2", false).unwrap();
 
     assert_eq!(
-        repo.load_lore_revisions().unwrap().len(),
+        repo.load_lore_revisions(&sid()).unwrap().len(),
         1,
         "toggles are not versions"
     );
     assert_eq!(
-        repo.load_entry_enabled().unwrap().len(),
+        repo.load_entry_enabled(&sid()).unwrap().len(),
         2,
         "one row per entry toggled, not one per click"
     );
@@ -365,17 +393,17 @@ fn a_toggle_is_keyed_by_entry_id_so_an_edit_does_not_lose_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = open(&path);
-    repo.write_lorebook(&structured(), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &structured(), "as authored", 1_000)
         .unwrap();
-    repo.write_entry_enabled("e_1", false).unwrap();
+    repo.write_entry_enabled(&sid(), "e_1", false).unwrap();
 
     let mut edited = structured();
     edited.chapters[0].entries[0].content = "北境多山，且常年积雪。".to_owned();
-    repo.write_lorebook(&edited, "细化", 2_000).unwrap();
+    repo.write_lorebook(&sid(), &edited, "细化", 2_000).unwrap();
 
-    assert_eq!(repo.read_entry_enabled("e_1").unwrap(), Some(false));
+    assert_eq!(repo.read_entry_enabled(&sid(), "e_1").unwrap(), Some(false));
     assert_eq!(
-        repo.read_entry_enabled("e_2").unwrap(),
+        repo.read_entry_enabled(&sid(), "e_2").unwrap(),
         None,
         "an entry nobody toggled is untouched"
     );
@@ -422,18 +450,26 @@ fn a_pre_v31_database_gains_the_new_shape_and_no_invented_world() {
     // would put a book the author never wrote on screen. An empty chain is the
     // honest outcome — the author writes v0 again.
     assert!(
-        repo.load_lore_revisions().unwrap().is_empty(),
+        repo.load_lore_revisions(&sid()).unwrap().is_empty(),
         "a pre-v31 chain is not carried into the new shape"
     );
-    assert_eq!(repo.read_lorebook().unwrap_err(), LoreError::NoLorebook);
+    assert_eq!(
+        repo.read_lorebook(&sid()).unwrap_err(),
+        LoreError::NoLorebook
+    );
 
     // The new shape works immediately.
     let written = repo
-        .write_lorebook(&lore("新的法则"), "as authored", 2_000)
+        .write_lorebook(&sid(), &lore("新的法则"), "as authored", 2_000)
         .unwrap();
     assert_eq!(written.version, 0);
     assert_eq!(
-        repo.read_lorebook().unwrap().entries().next().unwrap().content,
+        repo.read_lorebook(&sid())
+            .unwrap()
+            .entries()
+            .next()
+            .unwrap()
+            .content,
         "新的法则"
     );
 }
@@ -445,13 +481,13 @@ fn a_v31_database_is_not_rebuilt_on_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = open(&path);
-    repo.write_lorebook(&lore("魏国危在旦夕。"), "as authored", 1_000)
+    repo.write_lorebook(&sid(), &lore("魏国危在旦夕。"), "as authored", 1_000)
         .unwrap();
     drop(repo);
 
     let repo = open(&path);
     assert_eq!(
-        repo.load_lore_revisions().unwrap().len(),
+        repo.load_lore_revisions(&sid()).unwrap().len(),
         1,
         "an up-to-date database keeps its chain"
     );

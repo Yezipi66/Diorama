@@ -289,8 +289,8 @@ export function PortraitManagerModal({
   const requestClose = useCallback(() => {
     if (staged) {
       setPending({
-        title: "内存里有未保存的立绘暂存",
-        detail: "关闭后暂存内容丢弃，已有文件与历史记录均不改变。",
+        title: "有未保存的立绘修改",
+        detail: "关闭后未保存的修改会丢弃，已有文件与历史记录不改变。",
         action: "放弃并关闭",
         run: async () => onClose(),
       });
@@ -336,7 +336,7 @@ export function PortraitManagerModal({
           <Settings style={{ width: 15, height: 15, color: "var(--cm-fg-muted)" }} />
           <span style={{ fontSize: 14, fontWeight: 600 }}>立绘管理</span>
           <span style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>
-            上传 / 裁剪只在内存，保存才记一次版本
+            上传和裁剪在保存前不生效，保存后记一次版本
           </span>
           <button
             onClick={requestClose}
@@ -441,7 +441,7 @@ export function PortraitManagerModal({
                 <button
                   onClick={() => {
                     setStaged(null);
-                    setNotice("已放弃内存里的暂存");
+                    setNotice("已放弃未保存的修改");
                   }}
                   className="cm-btn"
                   style={btnStyle}

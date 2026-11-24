@@ -37,6 +37,12 @@ pub struct PresenceEvent {
     pub character: CharacterId,
     /// `realm/zone/scene`，空串 = 不在任何一处。
     pub path: String,
+    /// 这一刻能不能参与对话（`is_communicative`）：昏迷、死亡、睡着为 `false`。
+    ///
+    /// 它与位置一样是簇的边界成因：昏过去的人不再算「那处的人」，醒过来算
+    /// 回来 —— 两次都换段。不能参与的人自然也没听见那段时间的话（判定层
+    /// 按同一条事实挡掉）。
+    pub active: bool,
 }
 
 /// 这一簇是**因为什么**开起来的——与上一簇相比变了什么。
@@ -88,7 +94,7 @@ impl OpenedBy {
 
 /// 一组占用相比另一组变了什么。
 fn transition(from: &Occupancy, to: &Occupancy) -> OpenedBy {
-    OpenedBy::between((&from.path, &from.members), (&to.path, &to.members))
+    OpenedBy::between((&from.path, &from.active), (&to.path, &to.active))
 }
 
 /// 一段簇。
@@ -100,8 +106,15 @@ pub struct Span {
     pub until_seq: Option<u64>,
     /// 用户当时所在的那一处。
     pub path: String,
-    /// 当时在这一处的人（含用户）。排序稳定，便于比较。
-    pub members: Vec<CharacterId>,
+    /// 当时在这一处、**能参与对话**的人（含用户）。排序稳定，便于比较。
+    ///
+    /// 簇的边界判定只看这个列表：「那处的人」指的是能开口/能听的人；
+    /// 昏过去等于暂时离开这场对话，醒过来等于回来。
+    pub active: Vec<CharacterId>,
+    /// 当时在这一处、但不能参与的人（昏迷、死亡、睡着）。
+    ///
+    /// 只作记录，不参与边界比较 —— 昏迷变成死亡不该再切一段，房间没变。
+    pub inactive: Vec<CharacterId>,
     /// 这一簇是**因为什么**开起来的。
     pub opened_by: OpenedBy,
 }
@@ -117,13 +130,25 @@ impl Span {
 /// 每个 seq 上「用户在哪、那处有谁」的样子。
 ///
 /// 只在它变化时才值得记一段——这正是簇的边界：事件改变了两者之一，就换段。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// **比较只看 `path` 与 `active`**（手写 `PartialEq`）：`inactive` 是记录，
+/// 不是边界成因。昏迷变死亡、睡着变昏迷，房间里能参与的人没变，不该再切一段。
+#[derive(Debug, Clone)]
 struct Occupancy {
     path: String,
-    members: Vec<CharacterId>,
+    active: Vec<CharacterId>,
+    inactive: Vec<CharacterId>,
 }
 
-/// 某一刻的占用：用户在哪、那处有谁。
+impl PartialEq for Occupancy {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.active == other.active
+    }
+}
+
+impl Eq for Occupancy {}
+
+/// 某一刻的占用：用户在哪、那处有谁（能参与的与不能参与的分开列）。
 ///
 /// 推导（`derive_spans`）和写入路径都用它 —— 两处必须同一句话，否则「回填出来
 /// 的边界」和「运行时画的边界」会不一样，而那种不一致没有任何地方会报错。
@@ -136,40 +161,52 @@ pub fn occupancy_at(
     user: Option<&CharacterId>,
     own_path: &str,
     seq: u64,
-) -> (String, Vec<CharacterId>) {
-    let mut positions: HashMap<CharacterId, String> = HashMap::new();
+) -> (String, Vec<CharacterId>, Vec<CharacterId>) {
+    let mut positions: HashMap<CharacterId, (String, bool)> = HashMap::new();
     for event in events.iter().filter(|event| event.at_seq < seq) {
-        positions.insert(event.character.clone(), event.path.clone());
+        positions.insert(event.character.clone(), (event.path.clone(), event.active));
     }
     shape(&positions, user, own_path)
 }
 
-/// 「谁在哪」这张表在某一刻长什么样：路径 + 那处的人。
+/// 「谁在哪、能不能参与」这张表在某一刻长什么样：路径 + 两档人。
 ///
 /// 推导与写入路径共用这一份，两处只有一处可以改。
 fn shape(
-    positions: &HashMap<CharacterId, String>,
+    positions: &HashMap<CharacterId, (String, bool)>,
     user: Option<&CharacterId>,
     own_path: &str,
-) -> (String, Vec<CharacterId>) {
+) -> (String, Vec<CharacterId>, Vec<CharacterId>) {
     let path = match user {
-        Some(user) => positions.get(user).cloned().unwrap_or_default(),
+        Some(user) => positions
+            .get(user)
+            .map(|(at, _)| at.clone())
+            .unwrap_or_default(),
         //  没有用户（测试夹具、只有角色的会话）：这一条说在哪，这一段就在哪。
         None => own_path.to_string(),
     };
-    let mut members: Vec<CharacterId> = positions
-        .iter()
-        .filter(|(_, at)| **at == path)
-        .map(|(character, _)| character.clone())
-        .collect();
-    //  用户没落过位时仍算在场：它是说话的一方，不是旁观者。
-    if let Some(user) = user {
-        if !members.contains(user) && path.is_empty() && positions.get(user).is_none() {
-            members.push(user.clone());
+    let mut active: Vec<CharacterId> = Vec::new();
+    let mut inactive: Vec<CharacterId> = Vec::new();
+    for (character, (at, can_take_part)) in positions {
+        if *at != path {
+            continue;
+        }
+        //  用户永远算能参与：说话的是屏幕前的人，它的「昏迷」只是叙事。
+        if character.is_user() || *can_take_part {
+            active.push(character.clone());
+        } else {
+            inactive.push(character.clone());
         }
     }
-    members.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    (path, members)
+    //  用户没落过位时仍算在场：它是说话的一方，不是旁观者。
+    if let Some(user) = user {
+        if !active.contains(user) && path.is_empty() && positions.get(user).is_none() {
+            active.push(user.clone());
+        }
+    }
+    active.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    inactive.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    (path, active, inactive)
 }
 
 /// 从「每条消息说在哪」和「谁从第几条起在哪」推出簇。
@@ -197,7 +234,7 @@ pub fn derive_spans(
             .find(|character| character.is_user())
     });
 
-    let mut positions: HashMap<CharacterId, String> = HashMap::new();
+    let mut positions: HashMap<CharacterId, (String, bool)> = HashMap::new();
     let mut next_event = 0usize;
     let mut spans: Vec<Span> = Vec::new();
     let mut current: Option<Occupancy> = None;
@@ -207,12 +244,16 @@ pub fn derive_spans(
         //  「变化发生在这一条之后」。
         while next_event < events.len() && events[next_event].at_seq < *seq {
             let event = &events[next_event];
-            positions.insert(event.character.clone(), event.path.clone());
+            positions.insert(event.character.clone(), (event.path.clone(), event.active));
             next_event += 1;
         }
 
-        let (path, members) = shape(&positions, user.as_ref(), own_path);
-        let occupancy = Occupancy { path, members };
+        let (path, active, inactive) = shape(&positions, user.as_ref(), own_path);
+        let occupancy = Occupancy {
+            path,
+            active,
+            inactive,
+        };
         match &mut spans.last_mut() {
             Some(last) if current.as_ref() == Some(&occupancy) => {
                 last.until_seq = Some(*seq);
@@ -232,7 +273,8 @@ pub fn derive_spans(
                     since_seq: *seq,
                     until_seq: None,
                     path: occupancy.path.clone(),
-                    members: occupancy.members.clone(),
+                    active: occupancy.active.clone(),
+                    inactive: occupancy.inactive.clone(),
                     opened_by,
                 });
                 current = Some(occupancy);
@@ -271,6 +313,7 @@ mod tests {
             at_seq,
             character,
             path: path.to_string(),
+            active: true,
         }
     }
 
@@ -294,9 +337,9 @@ mod tests {
         ];
         let spans = derive_spans(&turns(&[1, 2, 3, 4, 5]), &events, None);
         assert_eq!(spans.len(), 3, "{spans:?}");
-        assert!(spans[0].members.contains(&a()), "第一段 A 在");
-        assert!(!spans[1].members.contains(&a()), "第二段 A 不在");
-        assert!(spans[2].members.contains(&a()), "第三段 A 又在了");
+        assert!(spans[0].active.contains(&a()), "第一段 A 在");
+        assert!(!spans[1].active.contains(&a()), "第二段 A 不在");
+        assert!(spans[2].active.contains(&a()), "第三段 A 又在了");
         //  段与段之间不留缝，也不重叠。
         assert_eq!(spans[1].since_seq, 3);
         assert_eq!(spans[2].since_seq, 5);
@@ -312,8 +355,8 @@ mod tests {
         ];
         let spans = derive_spans(&turns(&[1, 2, 3, 4]), &events, None);
         assert_eq!(spans.len(), 2, "{spans:?}");
-        assert!(!spans[0].members.contains(&b()), "进来之前那段没有 B");
-        assert!(spans[1].members.contains(&b()), "进来之后有");
+        assert!(!spans[0].active.contains(&b()), "进来之前那段没有 B");
+        assert!(spans[1].active.contains(&b()), "进来之后有");
         assert_eq!(spans[1].since_seq, 4, "切在事件之后的第一条");
     }
 
@@ -329,7 +372,7 @@ mod tests {
         assert_eq!(spans[0].path, "冥界/渡口/石阶");
         assert_eq!(spans[1].path, "冥界/渡口/岸边");
         assert!(
-            !spans[1].members.contains(&a()),
+            !spans[1].active.contains(&a()),
             "A 留在石阶，不在用户的新处"
         );
     }
@@ -344,7 +387,7 @@ mod tests {
         ];
         let spans = derive_spans(&turns(&[1, 2]), &events, Some(&a()));
         assert_eq!(spans[0].path, "冥界/渡口/岸边", "跟着 A 走，段就在岸边");
-        assert!(spans[0].members.contains(&a()));
+        assert!(spans[0].active.contains(&a()));
 
         let by_default = derive_spans(&turns(&[1, 2]), &events, None);
         assert_eq!(by_default[0].path, "冥界/渡口/石阶", "不传就跟用户");
@@ -352,9 +395,56 @@ mod tests {
 
     #[test]
     fn a_span_knows_which_turns_are_in_it() {
-        let spans = derive_spans(&turns(&[1, 2, 3]), &[event(0, user(), "冥界/渡口/石阶")], None);
+        let spans = derive_spans(
+            &turns(&[1, 2, 3]),
+            &[event(0, user(), "冥界/渡口/石阶")],
+            None,
+        );
         assert!(spans[0].contains(1));
         assert!(spans[0].contains(3));
         assert!(!spans[0].contains(4));
+    }
+
+    fn event_asleep(at_seq: u64, character: CharacterId, path: &str) -> PresenceEvent {
+        PresenceEvent {
+            at_seq,
+            character,
+            path: path.to_string(),
+            active: false,
+        }
+    }
+
+    /// 昏过去 / 醒过来都是「那处的人变了」：换段，记 `cast`。
+    /// 不能参与的人留在 `inactive` 里 —— 他还在那处，只是不在对话里。
+    #[test]
+    fn falling_out_of_the_conversation_opens_a_span_and_waking_up_closes_it() {
+        let events = vec![
+            event(0, user(), "冥界/渡口/石阶"),
+            event(0, a(), "冥界/渡口/石阶"),
+            //  第 3 条起 A 昏着，第 5 条起醒了。
+            event_asleep(2, a(), "冥界/渡口/石阶"),
+            event(4, a(), "冥界/渡口/石阶"),
+        ];
+        let spans = derive_spans(&turns(&[1, 2, 3, 4, 5]), &events, None);
+        assert_eq!(spans.len(), 3, "昏过去、醒过来各换一段：{spans:?}");
+        assert!(spans[0].active.contains(&a()), "第一段 A 能参与");
+        assert!(!spans[1].active.contains(&a()), "第二段 A 不参与");
+        assert!(spans[1].inactive.contains(&a()), "但记在案：他还在那处");
+        assert!(spans[2].active.contains(&a()), "第三段 A 回来了");
+        assert_eq!(spans[1].opened_by, OpenedBy::Cast, "昏过去记「人变了」");
+        assert_eq!(spans[2].opened_by, OpenedBy::Cast, "醒来也是「人变了」");
+    }
+
+    /// 两档都在 `inactive` 里时不再切段：昏迷变死亡，房间里能参与的人没变。
+    #[test]
+    fn a_deeper_state_within_the_inactive_list_does_not_open_a_span() {
+        let events = vec![
+            event(0, user(), "冥界/渡口/石阶"),
+            event_asleep(0, a(), "冥界/渡口/石阶"),
+            event_asleep(2, a(), "冥界/渡口/石阶"),
+        ];
+        let spans = derive_spans(&turns(&[1, 2, 3]), &events, None);
+        assert_eq!(spans.len(), 1, "房间没变，不切段：{spans:?}");
+        assert!(spans[0].inactive.contains(&a()));
     }
 }

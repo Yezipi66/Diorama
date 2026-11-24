@@ -38,7 +38,7 @@
 use std::time::{Duration, Instant};
 
 use dio_core::portrait::{PortraitError, PortraitProvider, PortraitRequest};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// How often the history endpoint is polled while a prompt is queued.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -213,18 +213,18 @@ impl ComfyUiProvider {
     /// reported as one: the operator pointed at a file, and a silent fallback
     /// to the built-in graph would draw the wrong picture while claiming
     /// success.
-    pub fn from_settings(settings: &crate::config::Settings) -> Result<Option<Self>, PortraitError> {
+    pub fn from_settings(
+        settings: &crate::config::Settings,
+    ) -> Result<Option<Self>, PortraitError> {
         let Some(endpoint) = settings.portrait_endpoint.clone() else {
             return Ok(None);
         };
         let workflow = match &settings.portrait_workflow {
             Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|e| {
-                    PortraitError::Transport(format!("{}: {e}", path.display()))
-                })?;
-                serde_json::from_str(&text).map_err(|e| {
-                    PortraitError::Transport(format!("{}: {e}", path.display()))
-                })?
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| PortraitError::Transport(format!("{}: {e}", path.display())))?;
+                serde_json::from_str(&text)
+                    .map_err(|e| PortraitError::Transport(format!("{}: {e}", path.display())))?
             }
             None => builtin_workflow(),
         };
@@ -265,7 +265,10 @@ impl ComfyUiProvider {
     /// so a workflow that conditions on a reference image is simply a txt2img
     /// graph when there is none.
     fn instantiate(&self, req: &PortraitRequest) -> Value {
-        let mut out = req.workflow.clone().unwrap_or_else(|| self.workflow.clone());
+        let mut out = req
+            .workflow
+            .clone()
+            .unwrap_or_else(|| self.workflow.clone());
         let init = req
             .init_images
             .first()
@@ -280,9 +283,10 @@ impl ComfyUiProvider {
         ]) {
             replacements.push((token, Value::String(text)));
         }
-        for (token, number) in NUMBER_TOKENS
-            .iter()
-            .zip([seed, u64::from(req.width), u64::from(req.height)])
+        for (token, number) in
+            NUMBER_TOKENS
+                .iter()
+                .zip([seed, u64::from(req.width), u64::from(req.height)])
         {
             replacements.push((token, Value::Number(number.into())));
         }
@@ -675,9 +679,13 @@ mod tests {
                             None => ("200 OK", "{}".to_owned()),
                         }
                     } else if path.starts_with("/view") {
-                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n").ok();
                         stream
-                            .write_all(format!("Content-Length: {}\r\n\r\n", view_bytes.len()).as_bytes())
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n")
+                            .ok();
+                        stream
+                            .write_all(
+                                format!("Content-Length: {}\r\n\r\n", view_bytes.len()).as_bytes(),
+                            )
                             .ok();
                         stream.write_all(&view_bytes).ok();
                         stream.flush().ok();
@@ -751,7 +759,10 @@ mod tests {
             paths.iter().any(|p| p.starts_with("/history/prompt-1")),
             "paths: {paths:?}"
         );
-        assert!(paths.iter().any(|p| p.starts_with("/view")), "paths: {paths:?}");
+        assert!(
+            paths.iter().any(|p| p.starts_with("/view")),
+            "paths: {paths:?}"
+        );
 
         // The submitted graph carries the substituted values, not the tokens.
         let submit_body = requests
@@ -759,7 +770,10 @@ mod tests {
             .find(|(p, _)| p == "/prompt")
             .map(|(_, b)| b.as_str())
             .expect("submit body");
-        assert!(submit_body.contains("a quiet woman at a relay station"), "{submit_body}");
+        assert!(
+            submit_body.contains("a quiet woman at a relay station"),
+            "{submit_body}"
+        );
         assert!(submit_body.contains("\"seed\":42"), "{submit_body}");
         assert!(submit_body.contains("\"width\":512"), "{submit_body}");
         assert!(!submit_body.contains("{{prompt}}"), "{submit_body}");
@@ -875,10 +889,7 @@ mod tests {
     #[test]
     fn an_exact_numeric_token_becomes_a_number_not_a_string() {
         let mut value = json!({"seed": "{{seed}}", "label": "seed {{seed}}"});
-        substitute_in_place(
-            &mut value,
-            &[("{{seed}}", Value::Number(42.into()))],
-        );
+        substitute_in_place(&mut value, &[("{{seed}}", Value::Number(42.into()))]);
         assert_eq!(value["seed"], json!(42));
         assert_eq!(value["label"], "seed 42");
     }
@@ -899,10 +910,13 @@ mod tests {
         // wiring will read, without needing a real ComfyUI.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("workflow.json");
-        std::fs::write(&path, serde_json::to_string(&builtin_workflow()).expect("json"))
-            .expect("write");
-        let loaded: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read"))
-            .expect("parse");
+        std::fs::write(
+            &path,
+            serde_json::to_string(&builtin_workflow()).expect("json"),
+        )
+        .expect("write");
+        let loaded: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
         assert_eq!(loaded["5"]["class_type"], "KSampler");
     }
 }

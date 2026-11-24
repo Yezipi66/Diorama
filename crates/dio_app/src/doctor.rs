@@ -388,8 +388,7 @@ fn probe_lines(role: &Role, endpoint: &Endpoint) -> (String, Status) {
             let reason = match err {
                 WriteModelError::Transport(message) => message,
                 WriteModelError::Rejected {
-                    status: Some(code),
-                    ..
+                    status: Some(code), ..
                 } => format!("HTTP {code}"),
                 WriteModelError::Rejected {
                     message,
@@ -475,7 +474,10 @@ fn model_names(models: &[String]) -> String {
         return "0 — the endpoint advertised no models".to_owned();
     }
     if models.len() > MAX_LISTED_MODELS {
-        return format!("{} (names suppressed above {MAX_LISTED_MODELS})", models.len());
+        return format!(
+            "{} (names suppressed above {MAX_LISTED_MODELS})",
+            models.len()
+        );
     }
     format!("{}: {}", models.len(), models.join(", "))
 }
@@ -497,10 +499,7 @@ fn is_offered(model: &str, models: &[String]) -> String {
 fn context_windows(model: &str, record: &ProbeRecord) -> String {
     let own = record.limit_for(model);
     match own.tokens() {
-        Some(tokens) => format!(
-            "{tokens} tokens for \"{model}\" ({})",
-            source(own.source())
-        ),
+        Some(tokens) => format!("{tokens} tokens for \"{model}\" ({})", source(own.source())),
         None if record.context_windows.is_empty() => {
             "none volunteered — /v1/models does not carry them".to_owned()
         }
@@ -645,7 +644,9 @@ fn stale_report(dir: &Path, live_is_legacy: bool) -> String {
     }
     let candidates = stale_candidates(dir);
     if candidates.is_empty() {
-        out.push_str("    nothing: no entry here carries a leftover marker (.bak, a retired queue name)\n");
+        out.push_str(
+            "    nothing: no entry here carries a leftover marker (.bak, a retired queue name)\n",
+        );
         return out;
     }
     for candidate in candidates.iter().take(MAX_LISTED_ARTEFACTS) {
@@ -815,7 +816,7 @@ fn status_of(report: &ProbeReport) -> Status {
 /// misconfiguration. The query does not, because that is where a key can sit in a
 /// URL that otherwise works.
 fn safe_url(base_url: &str) -> &str {
-    let cut = base_url.find(|c| c == '?' || c == '#').unwrap_or(base_url.len());
+    let cut = base_url.find(['?', '#']).unwrap_or(base_url.len());
     &base_url[..cut]
 }
 
@@ -889,7 +890,11 @@ mod tests {
         // The whole reason this command exists: reachable host, good key, and
         // every request refused because the configured name is not the provider's.
         let report = answer(r#"{"data":[{"id":"phi4"}]}"#, CredentialCheck::Accepted);
-        let text = rendered(&Role::write(), &endpoint("http://x/v1", "qwen3:8b"), &report);
+        let text = rendered(
+            &Role::write(),
+            &endpoint("http://x/v1", "qwen3:8b"),
+            &report,
+        );
         assert!(text.contains("NOT in this endpoint's list"), "{text}");
     }
 
@@ -962,7 +967,11 @@ mod tests {
         const SECRET: &str = "sk-never-print-this-0f3a9c";
         let ep = endpoint("http://127.0.0.1:11434/v1", "qwen3:8b")
             .with_key(dio_llm::hub::SecretKey::new(SECRET));
-        let block = describe(&Role::chat(), &ep, &config::EnvConf::from_entries(Vec::new()));
+        let block = describe(
+            &Role::chat(),
+            &ep,
+            &config::EnvConf::from_entries(Vec::new()),
+        );
         assert!(!block.text.contains(SECRET), "{}", block.text);
         // The prefix is not printed either — the digest is the only trace.
         assert!(!block.text.contains("sk-never"), "{}", block.text);
@@ -983,8 +992,14 @@ mod tests {
             safe_url("https://gw.example.com/v1?api_key=sk-secret"),
             "https://gw.example.com/v1"
         );
-        assert_eq!(safe_url("https://gw.example.com/v1"), "https://gw.example.com/v1");
-        assert_eq!(safe_url("https://gw.example.com/v1#frag"), "https://gw.example.com/v1");
+        assert_eq!(
+            safe_url("https://gw.example.com/v1"),
+            "https://gw.example.com/v1"
+        );
+        assert_eq!(
+            safe_url("https://gw.example.com/v1#frag"),
+            "https://gw.example.com/v1"
+        );
     }
 
     #[test]
@@ -1081,7 +1096,8 @@ mod tests {
     #[cfg(not(feature = "llm-http"))]
     #[test]
     fn dispatch_reaches_doctor_and_says_nothing_was_probed() {
-        let out = crate::dispatch(&line_items(&["doctor", "--role", "chat"])).expect("runs offline");
+        let out =
+            crate::dispatch(&line_items(&["doctor", "--role", "chat"])).expect("runs offline");
         assert!(out.contains("chat\n"), "{out}");
         assert!(out.contains("model       "), "{out}");
         assert!(out.contains("not established"), "{out}");
@@ -1214,22 +1230,28 @@ mod tests {
         };
         write("memory.db", 4096);
         std::fs::create_dir_all(dir.path().join("memory.jobs")).expect("jobs dir");
-        std::fs::write(dir.path().join("memory.jobs/session_00000001.db"), "x").expect("live queue");
+        std::fs::write(dir.path().join("memory.jobs/session_00000001.db"), "x")
+            .expect("live queue");
         std::fs::create_dir_all(dir.path().join("cards")).expect("cards dir");
         std::fs::write(dir.path().join("cards/hero.json"), "x".repeat(9000)).expect("live card");
         write("memory.db.bak-20261018", 2048);
         write("memory.db.bak-20261018-wal", 1024);
         std::fs::create_dir_all(dir.path().join("cards.bak-20261018")).expect("snapshot dir");
-        std::fs::write(dir.path().join("cards.bak-20261018/hero.json"), "x".repeat(1024)).expect("snapshot card");
-        std::fs::write(dir.path().join("cards.bak-20261018/scene.json"), "x".repeat(512)).expect("snapshot card 2");
+        std::fs::write(
+            dir.path().join("cards.bak-20261018/hero.json"),
+            "x".repeat(1024),
+        )
+        .expect("snapshot card");
+        std::fs::write(
+            dir.path().join("cards.bak-20261018/scene.json"),
+            "x".repeat(512),
+        )
+        .expect("snapshot card 2");
         write("memory.jobs.db", 512);
         write("background_jobs.db", 256);
 
         let found = stale_candidates(dir.path());
-        let names = found
-            .iter()
-            .map(|c| c.file_name())
-            .collect::<Vec<_>>();
+        let names = found.iter().map(|c| c.file_name()).collect::<Vec<_>>();
         assert_eq!(
             names,
             vec![
@@ -1263,7 +1285,8 @@ mod tests {
     #[cfg(not(feature = "llm-http"))]
     #[test]
     fn the_offline_report_still_prints_the_resolved_roots() {
-        let out = crate::dispatch(&line_items(&["doctor", "--role", "chat"])).expect("runs offline");
+        let out =
+            crate::dispatch(&line_items(&["doctor", "--role", "chat"])).expect("runs offline");
         assert!(out.contains("paths"), "{out}");
         // Which half appears depends on whether this machine has a home at all;
         // what must never happen is a report that says nothing about paths.
@@ -1291,10 +1314,7 @@ mod tests {
         )]);
         let block = describe(
             &Role::chat(),
-            &endpoint(
-                "http://127.0.0.1:11434/v1",
-                "proof-chat-model",
-            ),
+            &endpoint("http://127.0.0.1:11434/v1", "proof-chat-model"),
             &conf,
         );
         assert!(

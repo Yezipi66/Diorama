@@ -436,10 +436,7 @@ impl CharacterCard {
 
         let ext = &self.extensions;
         out.push(format!("extensions.rule_hooks: {}", ext.rule_hooks.len()));
-        out.push(format!(
-            "extensions.raw_ref: {}",
-            presence(&ext.raw_ref)
-        ));
+        out.push(format!("extensions.raw_ref: {}", presence(&ext.raw_ref)));
         out.push(format!(
             "extensions.profile_image_ref: {}",
             presence(&ext.profile_image_ref)

@@ -290,7 +290,9 @@ fn the_tool_list_is_a_row_on_the_table_after_the_generation_policy() {
     );
 
     assert!(
-        !ri.axis_report().iter().any(|l| l.contains("tools.available")),
+        !ri.axis_report()
+            .iter()
+            .any(|l| l.contains("tools.available")),
         "the frozen B1 report does not gain the tool row: {:?}",
         ri.axis_report()
     );
@@ -303,10 +305,7 @@ fn the_tool_list_is_a_row_on_the_table_after_the_generation_policy() {
         dio_core::Compressibility::Compressible,
     ));
     assert!(
-        matches!(
-            ordered(&ri),
-            Err(ComposeError::AnnotationConflict { .. })
-        ),
+        matches!(ordered(&ri), Err(ComposeError::AnnotationConflict { .. })),
         "a tool list carrying axes that are not the table's is a conflict, not a warning"
     );
 }
@@ -366,7 +365,10 @@ fn the_self_check_closes_the_table_after_the_tool_list() {
     ri.self_check = None;
     let lines = ordered_lines(&ri).expect("no conflict");
     assert!(
-        lines.last().expect("a last line").ends_with("tools.available"),
+        lines
+            .last()
+            .expect("a last line")
+            .ends_with("tools.available"),
         "no company, no self-check: {lines:?}"
     );
 
@@ -378,10 +380,7 @@ fn the_self_check_closes_the_table_after_the_tool_list() {
         dio_core::Compressibility::Summarizable,
     ));
     assert!(
-        matches!(
-            ordered(&ri),
-            Err(ComposeError::AnnotationConflict { .. })
-        ),
+        matches!(ordered(&ri), Err(ComposeError::AnnotationConflict { .. })),
         "a self-check carrying axes that are not the table's is a conflict"
     );
 }

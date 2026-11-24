@@ -19,6 +19,7 @@ import {
   type CharExportRow,
   type CharacterSummaryDto,
 } from "../api";
+import { charFailureText, charImportNoteText } from "./charExchangeText";
 
 export interface CharExchangeProps {
   /** 整库角色卡（角色导出 tab 的来源列表）。 */
@@ -316,7 +317,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                       </span>
                       {p.error ? (
                         <span style={{ fontSize: 10, color: "var(--cm-degraded)", maxWidth: 220 }} className="truncate">
-                          {p.error}
+                          {charFailureText(p.error)}
                         </span>
                       ) : (
                         <span style={{ fontSize: 10, color: "var(--cm-fg-faint)", maxWidth: 160 }} className="truncate">
@@ -393,8 +394,10 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         {r.versions != null && `（${r.versions} 个版本）`}
                       </span>
                     )}
-                    {r.note && r.ok && <span style={{ color: "var(--cm-fg-muted)" }}> · {r.note}</span>}
-                    {r.error && <span> · {r.error}</span>}
+                    {r.ok && r.note && charImportNoteText(r.note) ? (
+                      <span style={{ color: "var(--cm-fg-muted)" }}> · {charImportNoteText(r.note)}</span>
+                    ) : null}
+                    {r.error && <span> · {charFailureText(r.error)}</span>}
                   </div>
                 ))}
               </div>
@@ -561,7 +564,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         {r.versions != null && `（${r.versions} 个版本）`}
                       </span>
                     )}
-                    {r.error && <span> · {r.error}</span>}
+                    {r.error && <span> · {charFailureText(r.error)}</span>}
                   </div>
                 ))}
               </div>

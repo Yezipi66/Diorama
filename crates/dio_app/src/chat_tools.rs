@@ -1155,14 +1155,9 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             call.arg_str("scene"),
             call.arg_str("reason"),
         ) {
-            (Some(realm), Some(zone), Some(scene), Some(reason)) => set_own_position(
-                ctx,
-                realm,
-                zone,
-                scene,
-                call.arg_str("detail"),
-                reason,
-            ),
+            (Some(realm), Some(zone), Some(scene), Some(reason)) => {
+                set_own_position(ctx, realm, zone, scene, call.arg_str("detail"), reason)
+            }
             _ => (false, "缺少 realm、zone、scene 或 reason 参数".into()),
         },
         "set_own_emotional_state" => match call.arg_str("emotional_state") {

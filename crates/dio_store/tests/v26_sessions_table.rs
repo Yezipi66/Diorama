@@ -89,8 +89,7 @@ fn say(
     kind: SourceType,
     body: &str,
 ) -> String {
-    let turn = NewTurn::new(session.clone(), speaker.clone(), kind, body)
-        .expect("a turn is valid");
+    let turn = NewTurn::new(session.clone(), speaker.clone(), kind, body).expect("a turn is valid");
     repo.append_turn(turn)
         .expect("appended")
         .as_str()
@@ -106,10 +105,7 @@ fn the_schema_carries_the_sessions_table() {
     // A lower bound, for the reason the v13 guard is written that way: an
     // equality here would have to be *deleted* the day the schema moves on,
     // and deleting it loses the ordering claim it made.
-    assert!(
-        SCHEMA_VERSION >= 26,
-        "SCHEMA_VERSION must be at least 26, got {SCHEMA_VERSION}"
-    );
+    const _: () = assert!(SCHEMA_VERSION >= 26, "SCHEMA_VERSION must be at least 26");
 }
 
 #[test]
@@ -157,10 +153,34 @@ fn a_v25_database_backfills_one_row_per_session_with_default_names_in_creation_o
         conn.pragma_update(None, "user_version", 25).unwrap();
         // Insert turns: s2 first (lower seq), then s1 — so s2 is created
         // first and must get 「世界1」, s1 gets 「世界2」.
-        say_via_conn(&conn, "story_00000002", "user_00000001", "UserMessage", "二");
-        say_via_conn(&conn, "story_00000002", "char_00000001", "CharacterMessage", "答二");
-        say_via_conn(&conn, "story_00000001", "user_00000001", "UserMessage", "一");
-        say_via_conn(&conn, "story_00000001", "char_00000001", "CharacterMessage", "答一");
+        say_via_conn(
+            &conn,
+            "story_00000002",
+            "user_00000001",
+            "UserMessage",
+            "二",
+        );
+        say_via_conn(
+            &conn,
+            "story_00000002",
+            "char_00000001",
+            "CharacterMessage",
+            "答二",
+        );
+        say_via_conn(
+            &conn,
+            "story_00000001",
+            "user_00000001",
+            "UserMessage",
+            "一",
+        );
+        say_via_conn(
+            &conn,
+            "story_00000001",
+            "char_00000001",
+            "CharacterMessage",
+            "答一",
+        );
     }
 
     // Opening runs the migration; the backfill must have run.
@@ -193,8 +213,20 @@ fn a_v25_database_migration_leaves_wall_clock_timestamps_null() {
         conn.execute_batch("DROP TABLE IF EXISTS sessions;")
             .unwrap();
         conn.pragma_update(None, "user_version", 25).unwrap();
-        say_via_conn(&conn, "story_00000001", "user_00000001", "UserMessage", "一");
-        say_via_conn(&conn, "story_00000001", "char_00000001", "CharacterMessage", "答一");
+        say_via_conn(
+            &conn,
+            "story_00000001",
+            "user_00000001",
+            "UserMessage",
+            "一",
+        );
+        say_via_conn(
+            &conn,
+            "story_00000001",
+            "char_00000001",
+            "CharacterMessage",
+            "答一",
+        );
     }
 
     let repo = open(&path);
@@ -314,23 +346,13 @@ fn ensure_session_does_not_move_created_at_on_a_second_call() {
     let mut repo = open(&path);
 
     repo.ensure_session(&s1(), "原名").expect("first ensure");
-    let first_created = repo
-        .session_rows()
-        .expect("rows")
-        .first()
-        .expect("row")
-        .2;
+    let first_created = repo.session_rows().expect("rows").first().expect("row").2;
 
     // Small delay so a real clock difference would be visible.
     std::thread::sleep(std::time::Duration::from_millis(5));
 
     repo.ensure_session(&s1(), "新名").expect("second ensure");
-    let second_created = repo
-        .session_rows()
-        .expect("rows")
-        .first()
-        .expect("row")
-        .2;
+    let second_created = repo.session_rows().expect("rows").first().expect("row").2;
 
     assert_eq!(
         first_created, second_created,
@@ -377,7 +399,13 @@ fn a_character_turn_stamps_last_reply_at() {
         .unwrap()
         .as_millis() as i64;
 
-    say(&mut repo, &s1(), &character(), SourceType::CharacterMessage, "答一");
+    say(
+        &mut repo,
+        &s1(),
+        &character(),
+        SourceType::CharacterMessage,
+        "答一",
+    );
 
     let rows = repo.session_rows().expect("session rows read");
     let ts = rows[0].4.expect("last_reply_at must be set");
@@ -394,7 +422,13 @@ fn a_narration_turn_leaves_both_timestamps_null() {
     let mut repo = open(&path);
     repo.ensure_session(&s1(), "世界1").expect("ensure");
 
-    say(&mut repo, &s1(), &character(), SourceType::Narration, "（场景描述）");
+    say(
+        &mut repo,
+        &s1(),
+        &character(),
+        SourceType::Narration,
+        "（场景描述）",
+    );
 
     let rows = repo.session_rows().expect("session rows read");
     assert_eq!(rows[0].3, None, "narration is not a user message");
@@ -417,7 +451,13 @@ fn user_and_reply_timestamps_are_independent() {
     assert!(rows[0].3.is_some(), "user message stamps user column");
     assert_eq!(rows[0].4, None, "user message must not stamp reply column");
 
-    say(&mut repo, &s1(), &character(), SourceType::CharacterMessage, "答一");
+    say(
+        &mut repo,
+        &s1(),
+        &character(),
+        SourceType::CharacterMessage,
+        "答一",
+    );
     let rows = repo.session_rows().expect("session rows read");
     assert!(rows[0].3.is_some(), "user column still set");
     assert!(rows[0].4.is_some(), "character reply stamps reply column");

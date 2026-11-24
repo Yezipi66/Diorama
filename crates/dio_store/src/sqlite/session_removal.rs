@@ -143,8 +143,7 @@ impl SqliteCharacterMemoryRepository {
                 .execute("DELETE FROM sessions WHERE session = ?1", params![session])
                 .map_err(|e| StoreError::Sqlite(format!("delete sessions: {e}")))?;
             out.session_row = n;
-            tx.commit()
-                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
             return Ok(out);
         }
 
@@ -175,10 +174,11 @@ impl SqliteCharacterMemoryRepository {
         // -- 2. 按依赖顺序删 ------------------------------------------------
         //
         // 每一步的错误都带上表名：事务失败时唯一能定位问题的是「哪张表」。
-        let run = |tx: &rusqlite::Transaction<'_>, label: &str, sql: &str| -> Result<usize, StoreError> {
-            tx.execute(sql, params![session])
-                .map_err(|e| StoreError::Sqlite(format!("delete {label}: {e}")))
-        };
+        let run =
+            |tx: &rusqlite::Transaction<'_>, label: &str, sql: &str| -> Result<usize, StoreError> {
+                tx.execute(sql, params![session])
+                    .map_err(|e| StoreError::Sqlite(format!("delete {label}: {e}")))
+            };
 
         // proposals 先于 batches。
         //
@@ -297,7 +297,11 @@ impl SqliteCharacterMemoryRepository {
         // 显式删仍然是必要的：CASCADE 只在 `sessions` 行被删时触发，而本函数在
         // `delete_memories = false` 的早退分支里就删了 `sessions`，那条路径上
         //  Cascade 会代为清理；这里两条路都写清楚，是为了读代码时不必去推外键。
-        out.map_states = run(&tx, "map_states", "DELETE FROM map_states WHERE session = ?1")?;
+        out.map_states = run(
+            &tx,
+            "map_states",
+            "DELETE FROM map_states WHERE session = ?1",
+        )?;
         out.pending_map_changes = run(
             &tx,
             "pending_map_changes",
@@ -308,8 +312,10 @@ impl SqliteCharacterMemoryRepository {
         // 中途失败时，世界仍然存在（半删但可见），而不是存着一堆没有名字的行。
         out.session_row = run(&tx, "sessions", "DELETE FROM sessions WHERE session = ?1")?;
 
-        tx.execute_batch("DROP TABLE IF EXISTS _doomed_memories; DROP TABLE IF EXISTS _doomed_revisions;")
-            .map_err(|e| StoreError::Sqlite(format!("drop temp tables: {e}")))?;
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS _doomed_memories; DROP TABLE IF EXISTS _doomed_revisions;",
+        )
+        .map_err(|e| StoreError::Sqlite(format!("drop temp tables: {e}")))?;
 
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(out)

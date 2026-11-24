@@ -74,7 +74,10 @@ impl fmt::Display for CardGenError {
         match self {
             Self::Llm(msg) => write!(f, "card generation model call failed: {msg}"),
             Self::NoCard(text) => {
-                write!(f, "no card written within {MAX_ROUNDS} rounds; last reply: {text}")
+                write!(
+                    f,
+                    "no card written within {MAX_ROUNDS} rounds; last reply: {text}"
+                )
             }
             Self::Validation(reason) => write!(f, "generated card failed validation: {reason}"),
             Self::Pending(msg) => write!(f, "staging the generated card failed: {msg}"),
@@ -163,9 +166,11 @@ pub fn generate_card<M: ChatModel, T: CardGenTool>(
             let result = match call.name.as_str() {
                 SCENE_TOOL | ROSTER_TOOL => match &request.session_id {
                     Some(session) => read_result(tool, call, session),
-                    None => {
-                        ToolResultMessage::failed(call.id.clone(), call.name.clone(), "no session open")
-                    }
+                    None => ToolResultMessage::failed(
+                        call.id.clone(),
+                        call.name.clone(),
+                        "no session open",
+                    ),
                 },
                 other => ToolResultMessage::failed(
                     call.id.clone(),
@@ -226,9 +231,7 @@ fn system_prompt(request: &CardGenRequest, m: &FieldManifest) -> String {
     };
     let mut s = String::from("你是桌面 RPG 的角色卡生成器。请用中文写一张新角色卡。\n\n");
     s.push_str(&format!("## 重要程度\n本次档位：{tier}。\n"));
-    s.push_str(
-        "角色之间重要程度差别极大，one_shot 只填必填项，不要硬凑性格/目标/开场设定。\n\n",
-    );
+    s.push_str("角色之间重要程度差别极大，one_shot 只填必填项，不要硬凑性格/目标/开场设定。\n\n");
     s.push_str(&format!("## 必填字段\n{}\n", m.required.join("、")));
     s.push_str(&format!("## 可选字段\n{}\n", m.optional.join("、")));
     s.push_str(&format!(
@@ -351,7 +354,9 @@ fn validate_body(
     for path in &m.required {
         let filled = card_field_value(&card, path).is_some_and(|v| !v.trim().is_empty());
         if !filled {
-            return Err(CardGenError::Validation(format!("必填字段缺失或为空：{path}")));
+            return Err(CardGenError::Validation(format!(
+                "必填字段缺失或为空：{path}"
+            )));
         }
     }
     for (path, len, min, max) in [
@@ -407,7 +412,9 @@ fn complete(
         .cloned()
         .ok_or_else(|| CardGenError::Validation(format!("{WRITE_CARD_TOOL} 缺少 card 参数")))?;
     if !body.is_object() {
-        return Err(CardGenError::Validation("card 参数必须是 JSON 对象".to_owned()));
+        return Err(CardGenError::Validation(
+            "card 参数必须是 JSON 对象".to_owned(),
+        ));
     }
     let portrait_prompt = write
         .arguments
@@ -531,7 +538,7 @@ mod tests {
             self.replies
                 .borrow_mut()
                 .pop_front()
-                .unwrap_or_else(|| Err(ChatModelError::EmptyReply))
+                .unwrap_or(Err(ChatModelError::EmptyReply))
         }
     }
 
@@ -859,7 +866,10 @@ mod tests {
     fn a_body_missing_a_required_field_is_rejected() {
         let (_dir, pending) = store();
         let mut body = minimal_body();
-        body["core"].as_object_mut().expect("core").remove("species");
+        body["core"]
+            .as_object_mut()
+            .expect("core")
+            .remove("species");
         let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(body, None)]))]);
         let err = generate_card(
             &model,
@@ -951,7 +961,10 @@ mod tests {
         assert!(err.to_string().contains("第 3 轮"), "{err}");
         let seen = model.seen.borrow();
         assert_eq!(seen.len(), MAX_ROUNDS);
-        assert!(seen[1].user.contains("提醒"), "later rounds carry the nudge");
+        assert!(
+            seen[1].user.contains("提醒"),
+            "later rounds carry the nudge"
+        );
         assert!(pending.list().expect("list").is_empty());
     }
 
@@ -1092,7 +1105,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, CardGenError::Llm(_)), "{err:?}");
-        assert!(err.to_string().contains("card role not configured"), "{err}");
+        assert!(
+            err.to_string().contains("card role not configured"),
+            "{err}"
+        );
         assert!(pending.list().expect("list").is_empty());
     }
 
@@ -1119,7 +1135,10 @@ mod tests {
     }
 
     impl PortraitProvider for StubPortrait {
-        fn generate(&self, req: &PortraitRequest) -> Result<Vec<u8>, dio_core::portrait::PortraitError> {
+        fn generate(
+            &self,
+            req: &PortraitRequest,
+        ) -> Result<Vec<u8>, dio_core::portrait::PortraitError> {
             self.seen.borrow_mut().push(req.clone());
             self.outcome.clone()
         }
@@ -1212,7 +1231,10 @@ mod tests {
         .expect("generated");
 
         assert_eq!(proposal.raw, None);
-        assert_eq!(proposal.portrait_prompt.as_deref(), Some("a quiet woman at a relay station"));
+        assert_eq!(
+            proposal.portrait_prompt.as_deref(),
+            Some("a quiet woman at a relay station")
+        );
         assert!(pending.read(&proposal.proposal_id).is_ok());
     }
 }

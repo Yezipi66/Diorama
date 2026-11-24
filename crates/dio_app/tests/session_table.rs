@@ -20,7 +20,7 @@
 //!   checking the row, not `is_new`, means the second session keeps its name
 //!   too.
 
-use dio_app::session::{next_world_name, summarize_sessions, ensure_session_row};
+use dio_app::session::{ensure_session_row, next_world_name, summarize_sessions};
 
 // ---------------------------------------------------------------------------
 // next_world_name: conflict-free naming
@@ -102,8 +102,7 @@ fn say(
     kind: SourceType,
     body: &str,
 ) {
-    let turn = NewTurn::new(session.clone(), speaker.clone(), kind, body)
-        .expect("a turn is valid");
+    let turn = NewTurn::new(session.clone(), speaker.clone(), kind, body).expect("a turn is valid");
     repo.append_turn(turn).expect("appended");
 }
 
@@ -298,7 +297,8 @@ fn two_sessions_without_a_stored_row_get_different_fallback_names() {
     let path = dir.path().join("story.db");
 
     {
-        let repo = open(&path);
+        // 打开即建表；这一句只为副作用，后面全程用裸连接。
+        let _ = open(&path);
         // Two sessions, both with turns, neither with a `sessions` row.
         let conn = rusqlite::Connection::open(&path).expect("raw conn");
         for (n, session) in ["story_00000001", "story_00000002"].iter().enumerate() {
@@ -381,8 +381,7 @@ fn ensure_session_row_does_not_overwrite_existing_title() {
     say(&mut repo, &session, &user(), SourceType::UserMessage, "一");
 
     // Simulate the user renaming the world.
-    repo.ensure_session(&session, "云隐剑冢")
-        .expect("rename");
+    repo.ensure_session(&session, "云隐剑冢").expect("rename");
 
     // Reopen: row exists → title must not be overwritten.
     ensure_session_row(&mut repo, &session, "").expect("reopen");
@@ -456,7 +455,13 @@ fn a_session_with_a_reply_reports_last_reply_at() {
         .expect("ensure_session");
 
     say(&mut repo, &session, &user(), SourceType::UserMessage, "一");
-    say(&mut repo, &session, &character(), SourceType::CharacterMessage, "答一");
+    say(
+        &mut repo,
+        &session,
+        &character(),
+        SourceType::CharacterMessage,
+        "答一",
+    );
 
     let summaries = summarize_sessions(&repo).expect("summarize");
     assert_eq!(summaries.len(), 1);
@@ -479,13 +484,8 @@ fn a_session_without_a_row_falls_back_to_a_default_name() {
 
     let mut store = InMemoryTranscript::new();
     let session = SessionId::new("story_00000001");
-    let turn = NewTurn::new(
-        session.clone(),
-        user(),
-        SourceType::UserMessage,
-        "一",
-    )
-    .expect("a turn is valid");
+    let turn = NewTurn::new(session.clone(), user(), SourceType::UserMessage, "一")
+        .expect("a turn is valid");
     store.append_turn(turn).expect("appended");
 
     let summaries = summarize_sessions(&store).expect("summarize must not fail");
@@ -507,10 +507,8 @@ fn the_title_of_one_session_does_not_leak_into_another() {
     let s1 = SessionId::new("story_00000001");
     let s2 = SessionId::new("story_00000002");
 
-    repo.ensure_session(&s1, "世界甲")
-        .expect("ensure s1");
-    repo.ensure_session(&s2, "世界乙")
-        .expect("ensure s2");
+    repo.ensure_session(&s1, "世界甲").expect("ensure s1");
+    repo.ensure_session(&s2, "世界乙").expect("ensure s2");
 
     say(&mut repo, &s1, &user(), SourceType::UserMessage, "一");
     say(&mut repo, &s2, &user(), SourceType::UserMessage, "二");
@@ -535,10 +533,15 @@ fn turn_count_is_still_reported() {
     let mut repo = open(&path);
 
     let session = SessionId::new("story_00000001");
-    repo.ensure_session(&session, "世界1")
-        .expect("ensure");
+    repo.ensure_session(&session, "世界1").expect("ensure");
     say(&mut repo, &session, &user(), SourceType::UserMessage, "一");
-    say(&mut repo, &session, &character(), SourceType::CharacterMessage, "答一");
+    say(
+        &mut repo,
+        &session,
+        &character(),
+        SourceType::CharacterMessage,
+        "答一",
+    );
     say(&mut repo, &session, &user(), SourceType::UserMessage, "二");
 
     let summaries = summarize_sessions(&repo).expect("summarize");
@@ -639,5 +642,32 @@ fn a_silent_world_does_not_take_a_name_that_is_taken() {
         titles.len(),
         summaries.len(),
         "两个世界不能同名：{titles:?}"
+    );
+}
+
+#[test]
+fn a_new_session_hands_back_the_title_it_wrote() {
+    // 地图骨架要用这个标题当 realm 名。调用方若能拿到它，就不该再去
+    // 表里算一次 `next_world_name` —— 那一行已经在表里，重算会跳过它，
+    // 结果是世界叫「世界1」、场景根叫「世界2」。
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut repo = open(&dir.path().join("story.db"));
+    let session = SessionId::new("story_00000001");
+
+    assert_eq!(
+        ensure_session_row(&mut repo, &session, "").expect("first ensure"),
+        Some("世界1".to_owned()),
+        "新建时交出实际写入的标题"
+    );
+    assert_eq!(
+        ensure_session_row(&mut repo, &session, "").expect("reopen"),
+        None,
+        "已存在的世界不改名，也不交标题"
+    );
+
+    let named = SessionId::new("story_00000002");
+    assert_eq!(
+        ensure_session_row(&mut repo, &named, "自定义世界").expect("named ensure"),
+        Some("自定义世界".to_owned())
     );
 }

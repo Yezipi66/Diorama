@@ -48,8 +48,13 @@ fn a_deleted_character_leaves_every_world_and_the_others_stay() {
     repo.save_relationship(&w1, &stays, &gone, "信不过他")
         .expect("relationship");
 
-    let line = NewTurn::new(w1.clone(), gone.clone(), SourceType::CharacterMessage, "我先走了")
-        .expect("turn");
+    let line = NewTurn::new(
+        w1.clone(),
+        gone.clone(),
+        SourceType::CharacterMessage,
+        "我先走了",
+    )
+    .expect("turn");
     repo.append_turn(line).expect("appended");
 
     let removed = repo
@@ -57,7 +62,10 @@ fn a_deleted_character_leaves_every_world_and_the_others_stay() {
         .expect("removal commits");
 
     assert_eq!(removed.worlds, 2, "he was in two worlds");
-    assert_eq!(removed.relationships, 2, "his view of others and theirs of him");
+    assert_eq!(
+        removed.relationships, 2,
+        "his view of others and theirs of him"
+    );
     assert_eq!(roster(&repo, &w1), vec!["char_00000004".to_owned()]);
     assert!(roster(&repo, &w2).is_empty());
     assert!(

@@ -16,9 +16,13 @@ use dio_llm::{ChatModel, ChatRequest};
 /// it borrows the session, the cards directory, the settings and the queue
 /// from the caller for the one tool that enqueues rather than answers.
 pub struct CardGenSubmitter<'a> {
+    /// Generation settings; the submitter reads the model route from here.
     pub settings: &'a crate::config::Settings,
+    /// Directory the generated card is written into.
     pub cards_dir: &'a str,
+    /// Session the generated character is meant to join.
     pub session: &'a SessionId,
+    /// Queue the generation job is pushed into.
     pub queue: &'a mut dio_bg_queue::Queue,
 }
 
@@ -315,12 +319,16 @@ fn submit_card_request(
     let Some(raw) = call.arg_str("importance") else {
         return (false, "缺少 importance 参数".into());
     };
-    let importance = match serde_json::from_value::<Importance>(serde_json::Value::String(
-        raw.to_owned(),
-    )) {
-        Ok(importance) => importance,
-        Err(_) => return (false, "importance 可选 one_shot/minor/major/protagonist".into()),
-    };
+    let importance =
+        match serde_json::from_value::<Importance>(serde_json::Value::String(raw.to_owned())) {
+            Ok(importance) => importance,
+            Err(_) => {
+                return (
+                    false,
+                    "importance 可选 one_shot/minor/major/protagonist".into(),
+                )
+            }
+        };
     match crate::card_gen_tool::submit(
         submitter.settings,
         submitter.cards_dir,
@@ -891,16 +899,12 @@ mod tests {
 
     #[test]
     fn the_card_tool_is_gated_on_the_submitter() {
-        assert!(
-            !director_tool_specs(false)
-                .iter()
-                .any(|s| s.name == crate::card_gen_tool::TOOL_NAME)
-        );
-        assert!(
-            director_tool_specs(true)
-                .iter()
-                .any(|s| s.name == crate::card_gen_tool::TOOL_NAME)
-        );
+        assert!(!director_tool_specs(false)
+            .iter()
+            .any(|s| s.name == crate::card_gen_tool::TOOL_NAME));
+        assert!(director_tool_specs(true)
+            .iter()
+            .any(|s| s.name == crate::card_gen_tool::TOOL_NAME));
     }
 
     #[test]

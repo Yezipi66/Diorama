@@ -8,12 +8,22 @@
  * 参数和返回类型必须与 Rust 侧一致。
  */
 import { invoke } from "@tauri-apps/api/core";
+
+/**
+ * 没有正在运行的那一局时后端回的**状态**，不是错误。
+ *
+ * 与 `frontend/src-tauri/src/lib.rs` 的 `NO_ACTIVE_SESSION` 逐字一致：
+ * 改一边必须改另一边，两处都是拿它做字符串比对（`useNarrativeStream`、
+ * `MapApprovalPanel`），比对不上会被当成真错误弹给用户。
+ */
+export const NO_ACTIVE_SESSION = "没有检测到对话";
 import type { CharacterCardData } from "../character/types";
 import type { Message } from "../types/Message";
 import type { ToolCallMeta } from "../types/ToolCallMeta";
 import type { MemoryDto } from "../types/MemoryDto";
 import type { RetrievalAttributionDto } from "../types/RetrievalAttributionDto";
 import type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
+import type { SceneTreeDto } from "../types/SceneTreeDto";
 
 // ─── 角色卡 ───
 
@@ -383,7 +393,7 @@ export interface StartupInfoDto {
 
 /**
  * 开局前能问的东西。与 `list_characters` 的区别：后者要求 config 已存在
- * （只有 start_chat 会设），开局前调用会报「No active chat session」。
+ * （只有 start_chat 会设），开局前调用会回 [`NO_ACTIVE_SESSION`]。
  */
 export async function getStartupInfo(): Promise<StartupInfoDto> {
   return invoke<StartupInfoDto>("get_startup_info", {});
@@ -399,6 +409,8 @@ export interface StartChatParams {
   characters: string[];
   cards_dir: string;
   window?: number | null;
+  /** 新建世界时指定的标题；留空时沿用设置项或自动分配。 */
+  world_name?: string | null;
 }
 
 export async function startChat(params: StartChatParams): Promise<string> {
@@ -411,35 +423,91 @@ export async function getWorldState(): Promise<unknown> {
   return invoke("get_world_state", {});
 }
 
-export async function getSceneTree(): Promise<unknown> {
-  return invoke("get_scene_tree", {});
+/**
+ * 新建一个场景节点（地图上的地点）。
+ *
+ * 场景可以空着：节点先存在，角色站不站上去是另一件事。`parentPath` 为空 =
+ * 新建一个界；最深到第 4 层（处）之下不能再建。`sessionId` 不传 = 运行会话。
+ */
+export async function createSceneNode(
+  parentPath: string,
+  name: string,
+  sessionId?: string | null,
+): Promise<string> {
+  return invoke<string>("create_scene_node", {
+    parentPath,
+    name,
+    sessionId: sessionId ?? undefined,
+  });
+}
+
+/**
+ * 删除一个场景节点（连同它的子节点）。子树上有角色时后端会拒绝 ——
+ * 位置是按名字记的，人还站在旧名上时删节点等于撒谎。
+ */
+export async function deleteSceneNode(
+  path: string,
+  sessionId?: string | null,
+): Promise<string> {
+  return invoke<string>("delete_scene_node", {
+    path,
+    sessionId: sessionId ?? undefined,
+  });
+}
+
+export async function getSceneTree(sessionId?: string | null): Promise<SceneTreeDto> {
+  // `sessionId`：按会话读（场景管理页的会话列表）。不传 = 运行配置的会话。
+  return invoke<SceneTreeDto>("get_scene_tree", { sessionId: sessionId ?? undefined });
+}
+
+/**
+ * 改一个场景节点的名字（界/域/场/处）。
+ *
+ * 级联（当前位置、历史轨迹、消息地点、簇路径、排队中的移动路径、地图同名
+ * 节点）在后端同一个事务里完成；`path` 传节点的整条 `node_id`。
+ */
+export async function renamePlace(
+  level: number,
+  path: string,
+  newName: string,
+  sessionId?: string | null,
+): Promise<string> {
+  // `sessionId`：改哪个会话的位置。不传 = 运行配置的会话（旧调用兼容）。
+  return invoke<string>("rename_place", {
+    level,
+    path,
+    newName,
+    sessionId: sessionId ?? undefined,
+  });
 }
 
 export async function getStoryRuler(): Promise<unknown> {
   return invoke("get_story_ruler", {});
 }
 
-export async function getWorldLorebook(): Promise<unknown> {
-  return invoke("get_world_lorebook", {});
+/** 一个世界的设定集（按 session 读：左列选的是哪个世界，读的就是哪个）。 */
+export async function getWorldLorebook(sessionId: string): Promise<unknown> {
+  return invoke("get_world_lorebook", { sessionId });
 }
 
-export async function setWorldLorebook(params: {
-  canon: string;
-  rules: string | null;
-  reason: string;
-}): Promise<number> {
-  return invoke<number>("set_world_lorebook", params);
+export async function setWorldLorebook(
+  sessionId: string,
+  params: { canon: string; rules: string | null; reason: string },
+): Promise<number> {
+  return invoke<number>("set_world_lorebook", { sessionId, ...params });
 }
 
 export async function revertWorldLorebook(
+  sessionId: string,
   to: number,
   reason: string,
 ): Promise<number> {
-  return invoke<number>("revert_world_lorebook", { to, reason });
+  return invoke<number>("revert_world_lorebook", { sessionId, to, reason });
 }
 
-export async function armWorldReplay(): Promise<void> {
-  return invoke<void>("arm_world_replay", {});
+/** 安排一次重播：只对传进来的那个世界生效。 */
+export async function armWorldReplay(sessionId: string): Promise<void> {
+  return invoke<void>("arm_world_replay", { sessionId });
 }
 
 // ─── 世界设定（章节树）───
@@ -511,10 +579,11 @@ export interface WorldChapterInputDto {
  * 指向不存在的条目。返回新版本号。
  */
 export async function saveWorldLorebook(
+  sessionId: string,
   chapters: WorldChapterInputDto[],
   reason: string,
 ): Promise<number> {
-  return invoke<number>("save_world_lorebook", { chapters, reason });
+  return invoke<number>("save_world_lorebook", { sessionId, chapters, reason });
 }
 
 /**
@@ -524,10 +593,11 @@ export async function saveWorldLorebook(
  * 动作调完就生效，不用「保存」。
  */
 export async function setWorldEntryEnabled(
+  sessionId: string,
   entryId: string,
   enabled: boolean,
 ): Promise<void> {
-  return invoke<void>("set_world_entry_enabled", { entryId, enabled });
+  return invoke<void>("set_world_entry_enabled", { sessionId, entryId, enabled });
 }
 
 // ─── 叙事 ───
@@ -573,7 +643,7 @@ export interface PendingMapChangeDto {
 /**
  * 待批准的地图改动。
  *
- * **要求有活跃会话** —— 没开局时后端回 `No active chat session`。
+ * **要求有活跃会话** —— 没开局时后端回 [`NO_ACTIVE_SESSION`]。
  * 调用方（右栏）必须自己处理这个错误，不能弹错误框：没开局是正常状态。
  */
 export async function listPendingChanges(): Promise<PendingMapChangeDto[]> {
@@ -770,7 +840,7 @@ export async function getSessionRoster(
  * 切会话前必须先调它：一个世界在跑的时候切到另一个世界，旧进程的输出
  * 会继续往界面上灌，而界面已经显示的是新世界 —— 两段历史混在一起。
  *
- * 没有进程时后端回 `"No active chat session"`（不是错误），所以这里
+ * 没有进程时后端回 [`NO_ACTIVE_SESSION`]（不是错误），所以这里
  * 把那个字符串当成功处理。
  */
 export async function stopChat(): Promise<string> {
@@ -1123,20 +1193,20 @@ export async function getRoleWorld(characterId: string): Promise<string | null> 
   return invoke<string | null>("get_role_world", { characterId });
 }
 
-// ─── 导出/导入 ───
-
-export async function exportCharacterChar(characterId: string, outPath: string): Promise<void> {
-  return invoke<void>("export_character_char", { characterId, outPath });
-}
-
-export async function importCharacterChar(path: string): Promise<{
-  message: string;
-  name: string;
-}> {
-  return invoke("import_character_char", { path });
-}
-
 // ─── 批量导出/导入（统一管理页）───
+
+/**
+ * 失败回执：稳定码 + 可展示的具体对象。
+ *
+ * 句子住在前端（`layout/charExchangeText.ts`）；这里只收机器可读的部分，
+ * 后端不拼任何面向用户的英文或中文句子。
+ */
+export interface CharFailure {
+  /** 失败码，如 `missing_entry`。 */
+  code: string;
+  /** 具体对象（条目名 / 文件名 / 版本号）；没有时 null。 */
+  detail: string | null;
+}
 
 /** 文件夹里一个 .char 包的预览（list_char_packages 的一行）。 */
 export interface CharPackageEntry {
@@ -1151,7 +1221,7 @@ export interface CharPackageEntry {
   /** 包携带的版本数；读不出 → null。 */
   versions: number | null;
   /** 读不出时的原因；null = 完整可读。 */
-  error: string | null;
+  error: CharFailure | null;
 }
 
 /** 批量导入一行回执。 */
@@ -1161,9 +1231,11 @@ export interface CharImportRow {
   character_id: string | null;
   name: string | null;
   versions: number | null;
-  /** 正常导入 / 同名并存 / 包内 ID 被忽略……；null = 无特殊说明。 */
+  /** 结果说明码：`clean` / `same_name` / `package_id_ignored` /
+   *  `same_name_and_package_id`；null = 失败。文案在前端拼。 */
   note: string | null;
-  error: string | null;
+  /** 失败原因；null = 成功。 */
+  error: CharFailure | null;
 }
 
 /** 批量导出一行回执。 */
@@ -1173,7 +1245,8 @@ export interface CharExportRow {
   ok: boolean;
   path: string | null;
   versions: number | null;
-  error: string | null;
+  /** 失败原因；null = 成功。 */
+  error: CharFailure | null;
 }
 
 /** 弹文件夹选择器（导入选源目录 / 导出选目标目录），取消 → null。 */

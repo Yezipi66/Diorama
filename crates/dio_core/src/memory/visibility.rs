@@ -62,8 +62,11 @@ use crate::transcript::TurnRecord;
 /// no clock, no round arithmetic, no state machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SceneTrail {
-    /// `(at_seq, scene)` ascending, `scene` rendered `realm/zone/scene`.
-    stops: Vec<(u64, String)>,
+    /// `(at_seq, scene, active)` ascending, `scene` rendered `realm/zone/scene`.
+    ///
+    /// `active` = 这一刻能不能参与对话（`is_communicative`）。它和位置一起
+    /// 决定听不听得见：昏着、睡着、死了的人没有听见任何话。
+    stops: Vec<(u64, String, bool)>,
     /// Where the character was before the first recorded stop.
     ///
     /// Two cases, and they are not the same question:
@@ -90,11 +93,11 @@ impl SceneTrail {
     /// `present` is the character's position now, and it is only consulted when
     /// there are no stops — see the field docs.
     #[must_use]
-    pub fn new(mut stops: Vec<(u64, String)>, present: impl Into<String>) -> Self {
+    pub fn new(mut stops: Vec<(u64, String, bool)>, present: impl Into<String>) -> Self {
         // Stable, because two changes can share an `at_seq` (a move and a
         // wound recorded at the same seq): the later row must win, and a stable
         // sort preserves the store's insertion order for equals.
-        stops.sort_by_key(|(at, _)| *at);
+        stops.sort_by_key(|(at, _, _)| *at);
         let fallback = match stops.first() {
             //  Entered mid-story: nothing before the tag is its memory. Empty
             //  is "not on any branch yet", which `judge_turns` reads as
@@ -115,9 +118,22 @@ impl SceneTrail {
     /// a line it had not yet taken.
     #[must_use]
     pub fn scene_at(&self, seq: u64) -> &str {
-        match self.stops.partition_point(|(at, _)| *at < seq) {
+        match self.stops.partition_point(|(at, _, _)| *at < seq) {
             0 => &self.fallback,
             n => &self.stops[n - 1].1,
+        }
+    }
+
+    /// Whether this character could take part in the conversation at `seq`.
+    ///
+    /// The same strict-before convention as [`Self::scene_at`]. No stops means
+    /// "never recorded anything", and the conservative answer is `true` —
+    /// a character with no history is not thereby asleep.
+    #[must_use]
+    pub fn active_at(&self, seq: u64) -> bool {
+        match self.stops.partition_point(|(at, _, _)| *at < seq) {
+            0 => true,
+            n => self.stops[n - 1].2,
         }
     }
 
@@ -136,7 +152,7 @@ impl SceneTrail {
     pub fn was_never_placed(&self) -> bool {
         //  fallback 也算：一个没搬过家的人，它的「现在」就是它的全部过去。
         //  只看 stops 会把它当成从没落过位，于是别人的话全按「一屋」放进来。
-        self.fallback.is_empty() && self.stops.iter().all(|(_, scene)| scene.is_empty())
+        self.fallback.is_empty() && self.stops.iter().all(|(_, scene, _)| scene.is_empty())
     }
 }
 
@@ -199,6 +215,13 @@ pub fn judge_turns<'a>(
                 // those out would make it forget its own lines — a worse lie
                 // than remembering something it might not have heard.
                 return (t, Verdict::Own);
+            }
+            if !trail.active_at(t.seq) {
+                // 昏着、睡着、死了：那一刻听不见任何话。它不是「缺数据」
+                // （`Unknown`），也不是「在别处」（`Dropped`），但后果一样 ——
+                // 这条进不了它的记忆。醒来之后那一段整段没有，与「离开期间
+                // 整段没有」同一条规矩。
+                return (t, Verdict::Dropped);
             }
             let here = trail.scene_at(t.seq);
             if t.scene_id.is_empty() && trail.was_never_placed() {
@@ -280,6 +303,38 @@ mod tests {
         CharacterId::new(s)
     }
 
+    /// 昏着的人一句都听不见：不是缺数据（`Unknown`），是规则（`Dropped`）。
+    /// 醒来之后那一段整段没有，与「离开期间整段没有」同一条规矩。
+    #[test]
+    fn an_unconscious_character_hears_nothing() {
+        let turns = vec![
+            turn(1, A, "world/tavern/hall"),
+            turn(2, A, "world/tavern/hall"),
+            turn(3, A, "world/tavern/hall"),
+        ];
+        //  B 一直站在大厅里，但从头到尾昏着（at_seq=0 = 故事开始前就变了）。
+        let trail = SceneTrail::new(
+            vec![(0, "world/tavern/hall".to_string(), false)],
+            "world/tavern/hall",
+        );
+        let heard = judge_turns(&id(B), &turns, &trail);
+        assert_eq!(
+            heard.iter().map(|(t, _)| t.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "三条都要有判定"
+        );
+        assert!(
+            heard
+                .iter()
+                .all(|(_, verdict)| *verdict == Verdict::Dropped),
+            "同处不等于听见：昏着就是没听见"
+        );
+        assert!(
+            visible_turns(&id(B), &turns, &trail).is_empty(),
+            "一句都不该进它的窗口"
+        );
+    }
+
     #[test]
     fn a_line_is_heard_when_both_sides_are_in_the_same_room() {
         let turns = vec![
@@ -315,9 +370,9 @@ mod tests {
         // "from turn 2 on" (see `a_change_stamped_at_a_turn_applies_from_the_next_one`).
         let trail = SceneTrail::new(
             vec![
-                (0, "world/tavern/hall".to_string()),
-                (1, "world/alley/back".to_string()),
-                (2, "world/tavern/hall".to_string()),
+                (0, "world/tavern/hall".to_string(), true),
+                (1, "world/alley/back".to_string(), true),
+                (2, "world/tavern/hall".to_string(), true),
             ],
             "world/tavern/hall",
         );
@@ -344,7 +399,7 @@ mod tests {
             turn(3, A, "world/tavern/hall"),
             turn(4, A, "world/tavern/hall"),
         ];
-        let trail = SceneTrail::new(vec![(3, "world/tavern/hall".to_string())], "");
+        let trail = SceneTrail::new(vec![(3, "world/tavern/hall".to_string(), true)], "");
         assert_eq!(
             trail.scene_at(1),
             "",
@@ -390,11 +445,7 @@ mod tests {
     fn a_session_with_no_places_is_one_room() {
         // No map, nothing placed: the player and the cast stand nowhere in
         // particular, together. This is the case that must not lose its memory.
-        let turns = vec![
-            turn(1, USER, ""),
-            turn(2, A, ""),
-            turn(3, B, ""),
-        ];
+        let turns = vec![turn(1, USER, ""), turn(2, A, ""), turn(3, B, "")];
         let heard = visible_turns(&id(B), &turns, &SceneTrail::default());
         assert_eq!(
             heard.len(),
@@ -409,7 +460,7 @@ mod tests {
         //  （听者后来落了位），所以这一刻属于「入场之前 + 说不清」，两句都不
         //  成立，一句都不给。
         let turns = vec![turn(1, A, "")];
-        let trail = SceneTrail::new(vec![(2, "world/tavern/hall".to_string())], "");
+        let trail = SceneTrail::new(vec![(2, "world/tavern/hall".to_string(), true)], "");
         assert!(visible_turns(&id(B), &turns, &trail).is_empty());
     }
 
@@ -443,8 +494,8 @@ mod tests {
         // standing still for.
         let trail = SceneTrail::new(
             vec![
-                (0, "world/tavern/hall".to_string()),
-                (5, "world/alley/back".to_string()),
+                (0, "world/tavern/hall".to_string(), true),
+                (5, "world/alley/back".to_string(), true),
             ],
             "",
         );

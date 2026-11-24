@@ -210,15 +210,8 @@ fn approving_a_move_creates_the_place_and_puts_the_character_in_it() {
     seed_map(&repo);
 
     //  The character asked to go to a scene that is not on the map.
-    let scene_id = dio_store::map_path::ensure_named_path(
-        &repo,
-        "s1",
-        "冥界",
-        "渡口",
-        "石阶",
-        7,
-    )
-    .expect("the path is ensured");
+    let scene_id = dio_store::map_path::ensure_named_path(&repo, "s1", "冥界", "渡口", "石阶", 7)
+        .expect("the path is ensured");
 
     //  The scene is on the map, under the zone that was already there.
     let scene = repo
@@ -254,7 +247,10 @@ fn a_move_request_is_queued_with_its_path_and_its_author() {
         .expect("it is queued");
 
     let pending = repo.list_pending_map_changes("s1").expect("it lists");
-    let row = pending.iter().find(|p| p.id == id).expect("the row is there");
+    let row = pending
+        .iter()
+        .find(|p| p.id == id)
+        .expect("the row is there");
     assert_eq!(row.kind, "move");
     assert_eq!(row.requested_by, f.me);
     assert_eq!(row.name, "冥界/渡口/石阶");
@@ -334,7 +330,9 @@ impl dio_llm::ChatModel for ScriptedChat {
                 .collect(),
         );
         let mut script = self.script.lock().unwrap();
-        let text = script.pop_front().unwrap_or_else(|| "（保持沉默）".to_owned());
+        let text = script
+            .pop_front()
+            .unwrap_or_else(|| "（保持沉默）".to_owned());
         Ok(dio_llm::ChatReply::new(text))
     }
 
@@ -349,11 +347,7 @@ impl dio_llm::ChatModel for ScriptedChat {
 }
 
 /// Run one conversation with the character asking to move.
-fn say_with_model(
-    f: &Fixture,
-    script: &[&str],
-    position: &str,
-) -> (usize, String, ScriptedChat) {
+fn say_with_model(f: &Fixture, script: &[&str], position: &str) -> (usize, String, ScriptedChat) {
     let mut out: Vec<u8> = Vec::new();
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("cards load");
     let card = library
@@ -435,7 +429,7 @@ fn a_character_asking_for_a_place_that_does_not_exist_waits_for_the_user() {
         r#"{"tool": "set_own_position", "args": {"realm": "冥界", "zone": "渡口", "scene": "石阶", "reason": "有人来了"}}"#,
         "（把簿子合上）",
     ];
-    let (_recorded, out) = say(&f, script, "冥界:渡口:岸边");
+    let (_recorded, _out) = say(&f, script, "冥界:渡口:岸边");
 
     //  The request is in the queue, with the character who made it.
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
@@ -469,7 +463,7 @@ fn a_character_asking_for_a_place_that_exists_goes_there() {
         r#"{"tool": "set_own_position", "args": {"realm": "冥界", "zone": "渡口", "scene": "石阶", "reason": "过去看看"}}"#,
         "（走到石阶边上看了一眼）",
     ];
-    let (_recorded, out) = say(&f, script, "冥界:渡口:岸边");
+    let (_recorded, _out) = say(&f, script, "冥界:渡口:岸边");
 
     //  No proposal: the place was there.
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("the store opens");
@@ -696,7 +690,12 @@ fn say_with_cast(
     for raw in std::iter::once(f.me.as_str()).chain(extra.iter().copied()) {
         let id = CharacterId::try_new(raw).expect("cast id");
         let card = library.get(&id).expect("card").card.clone();
-        characters.push((id, card, place(position), dio_core::session::position::HealthStatus::Normal));
+        characters.push((
+            id,
+            card,
+            place(position),
+            dio_core::session::position::HealthStatus::Normal,
+        ));
     }
 
     let settings = dio_app::Settings {
@@ -748,11 +747,7 @@ fn say_with_cast(
 ///
 /// 不写这一行，绑定会在**第一句之后**才落位，那属于「中途走进来」：按 tag
 /// 语义，它看不到标记之前的话。夹具要的是「从开场就在」，就得有这一行。
-fn place_from_the_start(
-    repo: &SqliteCharacterMemoryRepository,
-    session: &SessionId,
-    who: &[&str],
-) {
+fn place_from_the_start(repo: &SqliteCharacterMemoryRepository, session: &SessionId, who: &[&str]) {
     let place = CharacterPosition::new("冥界", "渡口", "石阶");
     for id in who {
         let id = CharacterId::new(*id);
@@ -797,7 +792,10 @@ fn a_character_that_walks_in_does_not_see_what_was_said_before_it_arrived() {
         place_from_the_start(&repo, &session, &[f.other.as_str()]);
 
         //  Two lines spoken while the ghost is somewhere else.
-        for body in ["BEFORE_ONE（拨了个音）这琴啊…", "BEFORE_TWO（笑了笑）不是干坐。"] {
+        for body in [
+            "BEFORE_ONE（拨了个音）这琴啊…",
+            "BEFORE_TWO（笑了笑）不是干坐。",
+        ] {
             repo.append_turn(dio_core::transcript::NewTurn {
                 session: session.clone(),
                 speaker: CharacterId::new(&f.other),
@@ -856,10 +854,7 @@ fn a_character_that_walks_in_does_not_see_what_was_said_before_it_arrived() {
         !seen.contains("BEFORE_ONE"),
         "a line said before the character arrived must not reach it: {seen}"
     );
-    assert!(
-        !seen.contains("BEFORE_TWO"),
-        "nor the second one: {seen}"
-    );
+    assert!(!seen.contains("BEFORE_TWO"), "nor the second one: {seen}");
 
     //  What it SHOULD see: said after it arrived.
     assert!(

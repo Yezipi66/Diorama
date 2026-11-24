@@ -62,7 +62,7 @@ function labelFor(path: string): string {
 
 /** detached 要把 base 版本一起说出来 —— 否则用户不知道它「基于」哪一代。 */
 function tagText(tag: string, baseVersion: number): string {
-  return tag === "detached" ? `detached · 基于 v${baseVersion}` : tag;
+  return tag === "detached" ? `已偏离 · 基于 v${baseVersion}` : `与 ${tag} 一致`;
 }
 
 function tagHint(tag: string): string {
@@ -160,7 +160,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
         setDto(next);
         setDrafts(readAll(next.card));
         setWarnings(next.warnings);
-        setNotice(`已保存「${labelFor(path)}」。共用角色卡未改动，仅更新本次会话的实例。`);
+        setNotice(`已保存「${labelFor(path)}」。共用角色卡未改动，仅更新本世界的角色卡。`);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -182,7 +182,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
       setDrafts(readAll(next.card));
       setWarnings(next.warnings);
       setSelectedVersion(null);
-      setNotice(`已变基到 v${selectedVersion}。本次会话的角色卡已更新为该版本。`);
+      setNotice(`已对齐到 v${selectedVersion}，本世界的角色卡已更新为该版本。`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -203,9 +203,9 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
       >
         <div className="mb-3 flex items-center gap-2">
           <Layers className="size-4 text-muted-foreground" />
-          <span className="text-sm font-semibold">会话卡实例</span>
+          <span className="text-sm font-semibold">本世界的角色卡</span>
           <span className="truncate text-[11px] text-muted-foreground">
-            {name} · 这一局持有的工作副本
+            {name} · 本世界使用的副本
           </span>
           <button
             onClick={onClose}
@@ -217,7 +217,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
         </div>
 
         {loading ? (
-          <p className="text-[12px] text-muted-foreground">正在读这一局的卡实例…</p>
+          <p className="text-[12px] text-muted-foreground">正在读取本世界的角色卡…</p>
         ) : error && !dto ? (
           <p className="text-[12px] text-destructive">{error}</p>
         ) : dto ? (
@@ -234,7 +234,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                 <span className="text-[11px] text-muted-foreground">{tagHint(dto.tag)}</span>
               </div>
               <div className="mt-1 text-[11px] text-muted-foreground/70">
-                base v{dto.base_version} · 链上版本见下方变基
+                基础版本 v{dto.base_version} · 可在下方对齐到某个历史版本
               </div>
             </div>
 
@@ -260,7 +260,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                         disabled={busy || !changed}
                         aria-label={`保存${f.label}`}
                         className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-40"
-                        title={changed ? "仅更新本次会话的此项，共用角色卡不变" : "没有改动"}
+                        title={changed ? "仅更新本世界的此项，共用角色卡不变" : "没有改动"}
                       >
                         <Save className="size-3" />
                         保存
@@ -274,7 +274,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
             {/* ── 这次改动的后果（后端原样带回）─────────────────────── */}
             {warnings.length > 0 && (
               <div className="mb-4 rounded-lg border border-border bg-muted/30 px-3 py-2">
-                <div className="mb-1 text-[12px] font-semibold">这次改动的后果</div>
+                <div className="mb-1 text-[12px] font-semibold">本次修改的影响</div>
                 {warnings.map((w, i) => (
                   <div key={i} className="text-[11px] text-destructive">
                     {labelFor(w.field)}：{w.message}
@@ -285,9 +285,9 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
 
             {/* ── 变基：把这一局跟上链上某一代 ───────────────────────── */}
             <div className="mb-3">
-              <div className="mb-1.5 text-[12px] font-semibold">变基到链上某一版</div>
+              <div className="mb-1.5 text-[12px] font-semibold">对齐到某个历史版本</div>
               {history.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground/70">链上还没有版本记录。</p>
+                <p className="text-[11px] text-muted-foreground/70">角色卡还没有版本记录。</p>
               ) : (
                 <div className="flex items-center gap-2">
                   <select
@@ -310,10 +310,10 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                     onClick={() => void rebase()}
                     disabled={busy || selectedVersion === null}
                     className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
-                    title="把这一局的副本换成目标版本（全局链不动）"
+                    title="把本世界的角色卡副本换为目标版本（角色卡的版本记录不变）"
                   >
                     <RotateCcw className="size-3" />
-                    rebase 到此版本
+                    对齐到此版本
                   </button>
                 </div>
               )}

@@ -237,8 +237,8 @@ fn a_backend_failure_is_an_error_the_caller_can_degrade_on() {
             known: &[],
             card: None,
             marks: &[],
-        names: &names(),
-    })
+            names: &names(),
+        })
         .expect_err("the faulted stub fails");
     assert!(matches!(e, WriteModelError::Transport(_)));
 }

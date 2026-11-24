@@ -201,7 +201,7 @@ impl CardGenTool for SqliteCardGenTool {
         if let Some(act) = &ruler.act {
             let mut text = format!("第 {} 幕", act.index);
             if !act.title.trim().is_empty() {
-                text.push_str("：");
+                text.push('：');
                 text.push_str(act.title.trim());
             }
             events.push(SceneEvent {
@@ -239,7 +239,10 @@ impl CardGenTool for SqliteCardGenTool {
                     let place = if entry.detail.trim().is_empty() {
                         format!("{}/{}/{}", entry.realm, entry.zone, entry.scene)
                     } else {
-                        format!("{}/{}/{}/{}", entry.realm, entry.zone, entry.scene, entry.detail)
+                        format!(
+                            "{}/{}/{}/{}",
+                            entry.realm, entry.zone, entry.scene, entry.detail
+                        )
                     };
                     events.push(SceneEvent {
                         kind: "state_change".to_string(),
@@ -378,9 +381,19 @@ mod tests {
         .expect("write card");
     }
 
-    fn say(repo: &mut SqliteCharacterMemoryRepository, session: &SessionId, speaker: &CharacterId, body: &str) {
-        let turn = NewTurn::new(session.clone(), speaker.clone(), SourceType::UserMessage, body)
-            .expect("turn");
+    fn say(
+        repo: &mut SqliteCharacterMemoryRepository,
+        session: &SessionId,
+        speaker: &CharacterId,
+        body: &str,
+    ) {
+        let turn = NewTurn::new(
+            session.clone(),
+            speaker.clone(),
+            SourceType::UserMessage,
+            body,
+        )
+        .expect("turn");
         repo.append_turn(turn).expect("append");
     }
 
@@ -425,10 +438,7 @@ mod tests {
         assert_eq!(snapshot.recent_turns[0].text, "雪下了一夜。");
         assert_eq!(snapshot.positions.len(), 1);
         assert_eq!(snapshot.positions[0].name, "林晚");
-        assert_eq!(
-            snapshot.positions[0].position.to_string(),
-            "长安/驿站/大厅"
-        );
+        assert_eq!(snapshot.positions[0].position.to_string(), "长安/驿站/大厅");
 
         let roster = tool.character_roster(&session).expect("roster");
         assert_eq!(roster.len(), 1);
@@ -471,9 +481,6 @@ mod tests {
         let snapshot = tool.scene_snapshot(&session).expect("snapshot");
         assert_eq!(snapshot.recent_turns.len(), SCENE_TURN_LIMIT);
         // Oldest first: the earliest of the retained window.
-        assert_eq!(
-            snapshot.recent_turns[0].text,
-            format!("第 {} 句", 5)
-        );
+        assert_eq!(snapshot.recent_turns[0].text, format!("第 {} 句", 5));
     }
 }

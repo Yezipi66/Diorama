@@ -273,7 +273,7 @@ fn cold_prose(
 /// cold_start 的卡，编辑一个散文框不该顺手把「启用」也打开。
 fn ensure_cold_start(card: &mut CharacterCard) -> &mut crate::character_card::ColdStart {
     card.cold_start
-        .get_or_insert_with(|| crate::character_card::ColdStart {
+        .get_or_insert(crate::character_card::ColdStart {
             enabled: false,
             relationship_premise: None,
             first_meeting_context: None,

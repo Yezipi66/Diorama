@@ -19,13 +19,13 @@ use std::time::{Duration, Instant};
 use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::CharacterId;
 use dio_core::CharacterCard;
-use dio_llm::{ChatModel, ChatModelMetadata, ChatReply, ChatRequest, ChatModelError, StubWriteModel};
+use dio_llm::{
+    ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest, StubWriteModel,
+};
 
 use crate::bg_jobs::{BgJobRunner, QueueBackoff};
 use crate::cards::{create_card_in, CardLibrary, IdNamespace};
-use crate::chat::{
-    run_chat_multi_char, run_chat_multi_char_announcing, MultiCharSpec, PipedLines,
-};
+use crate::chat::{run_chat_multi_char, run_chat_multi_char_announcing, MultiCharSpec, PipedLines};
 use crate::store;
 use crate::Settings;
 
@@ -319,8 +319,14 @@ fn the_request_builds_the_args_the_child_argv_carried() {
     assert_eq!(args.character.to_string(), f.me);
     assert_eq!(args.user.to_string(), f.user);
     assert_eq!(args.session.as_deref(), Some("s1"));
-    assert!(!args.new_story, "an existing session must not ask for a new one");
-    assert_eq!(args.store.as_deref(), Some(f.store.to_str().expect("utf-8 path")));
+    assert!(
+        !args.new_story,
+        "an existing session must not ask for a new one"
+    );
+    assert_eq!(
+        args.store.as_deref(),
+        Some(f.store.to_str().expect("utf-8 path"))
+    );
     assert_eq!(args.characters.len(), 1, "the cast travels through");
     // The position suffix is parsed by `ChatArgs::parse`, not re-implemented
     // here — that is why the driver hands over the argv form at all. Comparing
@@ -576,7 +582,9 @@ fn cancel_is_idempotent_and_safe_after_the_end() {
     let second = session.cancel();
     for report in [first, second] {
         match report {
-            CancelReport::Joined { outcome } => assert_eq!(outcome, ChatOutcome::Ended { recorded: 0 }),
+            CancelReport::Joined { outcome } => {
+                assert_eq!(outcome, ChatOutcome::Ended { recorded: 0 })
+            }
             CancelReport::Signalled => panic!("already finished"),
         }
     }
@@ -629,13 +637,17 @@ fn a_panicking_engine_is_an_abort_that_carries_its_message() {
     let f = fixture();
     reset_store(&f);
     let marker = "the scripted engine gave up on purpose";
-    let (session, mut stream) = ChatSession::start_with(request(&f), move |args, _settings, source, out, _announcer| {
-        // It also *writes* before panicking: the bytes it managed to produce are
-        // the host's, and dropping them would hide half of what happened.
-        writeln!(out, "@echo {}", args.cards).map_err(|e| crate::AppError::Io(e.to_string()))?;
-        let _ = source;
-        panic!("{marker}");
-    })
+    let (session, mut stream) = ChatSession::start_with(
+        request(&f),
+        move |args, _settings, source, out, _announcer| {
+            // It also *writes* before panicking: the bytes it managed to produce are
+            // the host's, and dropping them would hide half of what happened.
+            writeln!(out, "@echo {}", args.cards)
+                .map_err(|e| crate::AppError::Io(e.to_string()))?;
+            let _ = source;
+            panic!("{marker}");
+        },
+    )
     .expect("the session starts");
 
     let (lines, outcome) = collect(&mut stream);
@@ -656,13 +668,13 @@ fn a_panicking_engine_is_an_abort_that_carries_its_message() {
         lines.iter().any(|l| l.starts_with("@echo ")),
         "the line written before the panic still arrives: {lines:?}"
     );
-    assert!(!session.is_live(), "a dead thread never leaves a live session");
+    assert!(
+        !session.is_live(),
+        "a dead thread never leaves a live session"
+    );
     // Cancel is still callable, and still returns: the thread is already gone,
     // so this is a lookup rather than a wait.
-    assert!(matches!(
-        session.cancel(),
-        CancelReport::Joined { .. }
-    ));
+    assert!(matches!(session.cancel(), CancelReport::Joined { .. }));
 }
 
 #[test]
@@ -674,8 +686,9 @@ fn a_model_that_panics_inside_the_real_loop_leaves_no_live_session() {
     reset_store(&f);
     let cards = f.cards.clone();
     let me = f.me.clone();
-    let (session, mut stream) =
-        ChatSession::start_with(request(&f), move |args, settings, source, out, announcer| {
+    let (session, mut stream) = ChatSession::start_with(
+        request(&f),
+        move |args, settings, source, out, announcer| {
             let library = CardLibrary::load_dir(&cards).expect("cards load");
             let id = CharacterId::try_new(&me).expect("cast id");
             let card = library.get(&id).expect("the card").card.clone();
@@ -701,8 +714,9 @@ fn a_model_that_panics_inside_the_real_loop_leaves_no_live_session() {
                 roster,
                 announcer,
             )
-        })
-        .expect("the session starts");
+        },
+    )
+    .expect("the session starts");
     session.send_line("你好").expect("the turn is queued");
 
     // `collect`'s own deadline is what makes this a *bounded* wait: a thread
@@ -726,7 +740,9 @@ fn an_error_from_the_engine_is_an_abort() {
     let f = fixture();
     reset_store(&f);
     let (_session, mut stream) = ChatSession::start_with(request(&f), |_, _, _, _, _| {
-        Err(crate::AppError::Turn("the store refused to open".to_owned()))
+        Err(crate::AppError::Turn(
+            "the store refused to open".to_owned(),
+        ))
     })
     .expect("the session starts");
     let (_lines, outcome) = collect(&mut stream);
@@ -753,48 +769,48 @@ fn a_background_job_announce_arrives_on_the_conversation_stream() {
     reset_store(&f);
     let queue_path = f.store.with_extension("driver.jobs");
     let store_path = f.store.clone();
-    let (session, mut stream) = ChatSession::start_with(request(&f), move |args, _settings, _source, out, announcer| {
-        let repo = store::open(&store_path).expect("the store opens");
-        let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
-            db_path: queue_path.clone(),
-            ..Default::default()
-        })
-        .expect("the queue opens");
-        let runner = BgJobRunner::spawn_with_announcer(
-            queue_path.clone(),
-            repo,
-            Some(StubWriteModel::new()),
-            None,
-            None,
-            Duration::from_millis(10),
-            QueueBackoff::default(),
-            args.session.clone().unwrap_or_else(|| "s1".to_owned()),
-            // No card generation in this fixture.
-            None,
-            announcer,
-        );
-        // A payload the write lane refuses: it still has to report that it
-        // refused, and the report is the line under test.
-        let job_id = queue
-            .submit(dio_bg_queue::JobKind::WriteLlm, serde_json::json!({}), None)
-            .expect("a job is queued");
-        let outcome = runner
-            .wait_for_job(&job_id, Duration::from_secs(20))
-            .expect("the lane reports back");
-        let announced_kind = format!("{outcome:?}");
-        // Dropped here, so the lane threads are joined before this returns.
-        drop(runner);
-        drop(queue);
-        writeln!(out, "@echo {announced_kind}").map_err(io_err)?;
-        Ok(0)
-    })
+    let (session, mut stream) = ChatSession::start_with(
+        request(&f),
+        move |args, _settings, _source, out, announcer| {
+            let repo = store::open(&store_path).expect("the store opens");
+            let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
+                db_path: queue_path.clone(),
+                ..Default::default()
+            })
+            .expect("the queue opens");
+            let runner = BgJobRunner::spawn_with_announcer(
+                queue_path.clone(),
+                repo,
+                Some(StubWriteModel::new()),
+                None,
+                None,
+                Duration::from_millis(10),
+                QueueBackoff::default(),
+                args.session.clone().unwrap_or_else(|| "s1".to_owned()),
+                // No card generation in this fixture.
+                None,
+                announcer,
+            );
+            // A payload the write lane refuses: it still has to report that it
+            // refused, and the report is the line under test.
+            let job_id = queue
+                .submit(dio_bg_queue::JobKind::WriteLlm, serde_json::json!({}), None)
+                .expect("a job is queued");
+            let outcome = runner
+                .wait_for_job(&job_id, Duration::from_secs(20))
+                .expect("the lane reports back");
+            let announced_kind = format!("{outcome:?}");
+            // Dropped here, so the lane threads are joined before this returns.
+            drop(runner);
+            drop(queue);
+            writeln!(out, "@echo {announced_kind}").map_err(io_err)?;
+            Ok(0)
+        },
+    )
     .expect("the session starts");
 
     let (lines, _outcome) = collect(&mut stream);
-    let announced: Vec<&String> = lines
-        .iter()
-        .filter(|l| l.starts_with("@bg-job "))
-        .collect();
+    let announced: Vec<&String> = lines.iter().filter(|l| l.starts_with("@bg-job ")).collect();
     assert_eq!(
         announced.len(),
         1,
@@ -833,7 +849,9 @@ fn an_announcer_line_and_a_written_line_cannot_split_each_other() {
     };
     let mut writer = ProtocolWriter::new(Arc::clone(&queue));
     announcer.announce("@bg-job {\"job_id\":\"a\"}");
-    writer.write_all(b"@busy 1\n").expect("the writer accepts bytes");
+    writer
+        .write_all(b"@busy 1\n")
+        .expect("the writer accepts bytes");
     drop(writer);
 
     let first = queue.try_next_event().expect("the announce came out whole");
@@ -877,9 +895,18 @@ fn a_write_may_carry_several_lines_and_keeps_their_order() {
     writer
         .write_all("第一行\n第二行\n第三".as_bytes())
         .expect("one write, two lines and a remainder");
-    assert_eq!(queue.try_next_event().expect("first").as_line(), Some("第一行"));
-    assert_eq!(queue.try_next_event().expect("second").as_line(), Some("第二行"));
-    assert!(queue.try_next_event().is_none(), "the remainder is not a line yet");
+    assert_eq!(
+        queue.try_next_event().expect("first").as_line(),
+        Some("第一行")
+    );
+    assert_eq!(
+        queue.try_next_event().expect("second").as_line(),
+        Some("第二行")
+    );
+    assert!(
+        queue.try_next_event().is_none(),
+        "the remainder is not a line yet"
+    );
     drop(writer);
 
     // The remainder is what a flushed stdout handed over at exit.
@@ -888,10 +915,16 @@ fn a_write_may_carry_several_lines_and_keeps_their_order() {
     writer.write_all(b"> ").expect("a prompt");
     writer.finish();
     assert_eq!(
-        queue.try_next_event().expect("the prompt is delivered").as_line(),
+        queue
+            .try_next_event()
+            .expect("the prompt is delivered")
+            .as_line(),
         Some("> ")
     );
-    assert!(queue.try_next_event().is_none(), "an empty buffer delivers nothing");
+    assert!(
+        queue.try_next_event().is_none(),
+        "an empty buffer delivers nothing"
+    );
 }
 
 #[test]
@@ -903,10 +936,15 @@ fn a_line_written_in_pieces_of_a_multibyte_character_still_arrives_whole() {
     let mut writer = ProtocolWriter::new(Arc::clone(&queue));
     let text = "她说「好」\n";
     let bytes = text.as_bytes();
-    writer.write_all(&bytes[..5]).expect("a cut inside a character");
+    writer
+        .write_all(&bytes[..5])
+        .expect("a cut inside a character");
     assert!(queue.try_next_event().is_none());
     writer.write_all(&bytes[5..]).expect("the rest of it");
-    assert_eq!(queue.try_next_event().expect("one whole line").as_line(), Some("她说「好」"));
+    assert_eq!(
+        queue.try_next_event().expect("one whole line").as_line(),
+        Some("她说「好」")
+    );
 }
 
 #[test]
@@ -930,7 +968,9 @@ fn the_reader_parks_at_the_prompt_instead_of_guessing_at_one() {
     .expect("the session starts");
 
     // The engine is at the prompt: that line proves it got as far as the read.
-    let first = stream.next_event_within(WAIT).expect("the engine reports waiting");
+    let first = stream
+        .next_event_within(WAIT)
+        .expect("the engine reports waiting");
     assert_eq!(first.as_line(), Some("@waiting"));
 
     // And it stays there. Nothing arrives on its own — no early `@eof`, no
@@ -1003,7 +1043,9 @@ fn a_slot_releases_only_the_conversation_it_holds() {
     );
     // Installing over an occupant returns it rather than cancelling it: "restart
     // with a new cast" and "a second window opened" want different answers.
-    let displaced = slot.install(second.clone()).expect("something was displaced");
+    let displaced = slot
+        .install(second.clone())
+        .expect("something was displaced");
     assert_eq!(displaced.token(), first.token());
     assert_eq!(slot.current_token(), Some(second.token()));
 
@@ -1114,7 +1156,11 @@ fn start_with_seeds_no_note_lines() {
     })
     .expect("the session starts");
     let (lines, outcome) = collect(&mut stream);
-    assert_eq!(lines, vec!["@idle".to_owned()], "no note lines, nothing extra");
+    assert_eq!(
+        lines,
+        vec!["@idle".to_owned()],
+        "no note lines, nothing extra"
+    );
     assert_eq!(outcome, ChatOutcome::Ended { recorded: 0 });
 }
 
@@ -1132,7 +1178,9 @@ fn wait_for(stream: &mut ChatEventStream, needle: &str) {
         match event {
             ChatEvent::Line(line) if line.contains(needle) => return,
             ChatEvent::Line(_) => continue,
-            ChatEvent::Ended(outcome) => panic!("the conversation ended on {outcome} before {needle:?}"),
+            ChatEvent::Ended(outcome) => {
+                panic!("the conversation ended on {outcome} before {needle:?}")
+            }
         }
     }
 }

@@ -61,9 +61,8 @@ impl Queue {
 
     /// Initialize the database schema.
     fn init_schema(&mut self) -> Result<(), QueueError> {
-        self.conn
-            .execute_batch(
-                "
+        self.conn.execute_batch(
+            "
             CREATE TABLE IF NOT EXISTS background_jobs (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -84,7 +83,7 @@ impl Queue {
             CREATE INDEX IF NOT EXISTS bg_jobs_created
             ON background_jobs (created_at);
             ",
-            )?;
+        )?;
 
         //  Each ALTER runs on its own.
         //
@@ -120,9 +119,10 @@ impl Queue {
             // does not.
             "session TEXT NOT NULL DEFAULT ''",
         ] {
-            let altered = self
-                .conn
-                .execute(&format!("ALTER TABLE background_jobs ADD COLUMN {column}"), []);
+            let altered = self.conn.execute(
+                &format!("ALTER TABLE background_jobs ADD COLUMN {column}"),
+                [],
+            );
             match altered {
                 Ok(_) => {}
                 Err(e) if e.to_string().contains("duplicate column name") => {}
@@ -605,7 +605,7 @@ impl Queue {
                 }
             }
         }
-        superseded.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        superseded.sort_by_key(|job| job.created_at);
         superseded.dedup_by(|a, b| a.id == b.id);
         Ok(superseded)
     }
@@ -1289,9 +1289,7 @@ mod tests {
             )
             .unwrap();
 
-        let superseded = q
-            .supersede_jobs_depending_on(&["T-1".to_string()])
-            .unwrap();
+        let superseded = q.supersede_jobs_depending_on(&["T-1".to_string()]).unwrap();
         assert_eq!(
             superseded.iter().map(|j| j.id.clone()).collect::<Vec<_>>(),
             vec![good.clone()]
@@ -1321,17 +1319,12 @@ mod tests {
         q.mark_done(&id).unwrap();
         q.mark_consumed(&id).unwrap();
 
-        let superseded = q
-            .supersede_jobs_depending_on(&["T-1".to_string()])
-            .unwrap();
+        let superseded = q.supersede_jobs_depending_on(&["T-1".to_string()]).unwrap();
         assert!(
             superseded.is_empty(),
             "an applied result is history, not pending work"
         );
-        assert_eq!(
-            q.job_by_id(&id).unwrap().unwrap().status,
-            JobStatus::Done
-        );
+        assert_eq!(q.job_by_id(&id).unwrap().unwrap().status, JobStatus::Done);
     }
 
     /// A job whose result was computed but never applied **is** superseded.
@@ -1355,9 +1348,7 @@ mod tests {
         // Not consumed: the chat loop has not applied it.
         assert!(q.job_by_id(&id).unwrap().unwrap().consumed_at.is_none());
 
-        let superseded = q
-            .supersede_jobs_depending_on(&["T-1".to_string()])
-            .unwrap();
+        let superseded = q.supersede_jobs_depending_on(&["T-1".to_string()]).unwrap();
         assert_eq!(superseded.len(), 1);
         assert_eq!(
             q.job_by_id(&id).unwrap().unwrap().status,

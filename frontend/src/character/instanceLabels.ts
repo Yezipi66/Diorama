@@ -5,7 +5,7 @@
  * 断言。文案改过一次（「base 版本」改成「基础版本」），测试还在等旧字符串，
  * 于是 suite 红在那里——两个读者各持一份字面量，就必然各说各话。
  */
-export const INSTANCE_IN_SYNC_HINT = "内容与当前历史版本一致";
+export const INSTANCE_IN_SYNC_HINT = "内容与基础版本一致";
 
 export const INSTANCE_DETACHED_HINT =
-  "内容已偏离基础版本。本次修改或评估后，不再与任何历史版本一致";
+  "内容已偏离基础版本";

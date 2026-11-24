@@ -53,8 +53,12 @@ impl Fixture {
         let repo = SqliteCharacterMemoryRepository::open(&self.db).expect("store opens");
         let painter = painter();
         card_apply::seed_baseline(&repo, &painter, &self.card, 1_000).expect("baseline recorded");
-        repo.save_card_instance(&session(), &painter, &CardInstance::new(0, self.card.clone()))
-            .expect("the instance is taken");
+        repo.save_card_instance(
+            &session(),
+            &painter,
+            &CardInstance::new(0, self.card.clone()),
+        )
+        .expect("the instance is taken");
         (repo, painter)
     }
 }
@@ -106,8 +110,14 @@ fn stored_counter(repo: &SqliteCharacterMemoryRepository, field: &str) -> u32 {
 /// Move the chain to v1 by changing the personality, so a rebase has a target
 /// that differs from the instance's v0.
 fn move_chain(repo: &SqliteCharacterMemoryRepository) {
-    card_apply::apply_manual_edit(repo, &painter(), "core.core_personality", "寡言; 记仇", 2_000)
-        .expect("the chain moves");
+    card_apply::apply_manual_edit(
+        repo,
+        &painter(),
+        "core.core_personality",
+        "寡言; 记仇",
+        2_000,
+    )
+    .expect("the chain moves");
 }
 
 // ---------------------------------------------------------------------------
@@ -126,8 +136,8 @@ fn rebase_clears_only_the_counters_of_the_fields_that_changed() {
     seed_counter(&repo, "core_personality", 7);
     seed_counter(&repo, "core_principles", 5);
 
-    let (rebased, changed) = instance_edit::rebase(&repo, &session(), &painter, 1)
-        .expect("the rebase applies");
+    let (rebased, changed) =
+        instance_edit::rebase(&repo, &session(), &painter, 1).expect("the rebase applies");
 
     assert_eq!(
         changed,
@@ -161,10 +171,12 @@ fn a_rebase_to_a_version_the_chain_does_not_have_names_the_available_ones() {
     let (repo, painter) = f.seed();
     move_chain(&repo);
 
-    let err = instance_edit::rebase(&repo, &session(), &painter, 9)
-        .expect_err("v9 does not exist");
+    let err = instance_edit::rebase(&repo, &session(), &painter, 9).expect_err("v9 does not exist");
     let message = err.to_string();
-    assert!(message.contains("v9"), "the message names the target: {message}");
+    assert!(
+        message.contains("v9"),
+        "the message names the target: {message}"
+    );
     assert!(
         message.contains("v0") && message.contains("v1"),
         "and lists the versions the chain does have: {message}"
@@ -198,10 +210,7 @@ fn manual_edit_moves_the_instance_and_keeps_its_base() {
 
     assert_eq!(edit.before, "沉默的画师");
     assert_eq!(edit.after, "不再沉默的画师");
-    assert_eq!(
-        edit.instance.base_version, 0,
-        "a hand edit is not a rebase"
-    );
+    assert_eq!(edit.instance.base_version, 0, "a hand edit is not a rebase");
     assert_eq!(edit.instance.card.core.core_identity, "不再沉默的画师");
     assert_eq!(
         instance_edit::instance_tag(&repo, &edit.instance),
@@ -271,9 +280,7 @@ fn a_model_evaluation_moves_the_instance_and_leaves_the_chain_alone() {
         card_apply::apply_evaluation_to_instance(&repo, &session(), &painter, &evaluation, 2_000)
             .expect("the evaluation applies");
 
-    let applied = outcome
-        .applied
-        .expect("the instance moved");
+    let applied = outcome.applied.expect("the instance moved");
     assert_eq!(applied.changes.len(), 1, "one field moved");
     assert!(
         applied.changes[0].contains("core.core_personality"),

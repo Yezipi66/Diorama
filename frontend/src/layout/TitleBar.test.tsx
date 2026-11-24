@@ -41,9 +41,9 @@ describe("TitleBar", () => {
     expect(screen.getByText("云隐剑冢")).toBeTruthy();
   });
 
-  it("没开局时显示「未开局」", () => {
+  it("没对话时显示「没有检测到对话」", () => {
     render(<TitleBar worldName={null} />);
-    expect(screen.getByText("未开局")).toBeTruthy();
+    expect(screen.getByText("没有检测到对话")).toBeTruthy();
   });
 
   it("顶栏是拖动区（无系统边框，自绘标题栏必须能拖窗口）", () => {

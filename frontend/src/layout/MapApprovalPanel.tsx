@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  NO_ACTIVE_SESSION,
   approveMapChange,
   editMapChange,
   listPendingChanges,
@@ -18,7 +19,7 @@ import { toast } from "sonner";
  * 站在那里了（`approve_map_change` 先把地方建出来，再把角色放进去，顺序在
  * `dio_app::map_moves` 里，和 CLI 的 `/map approve` 走的是同一条路）。
  *
- * **没开局不是错误。** 后端在没有活跃会话时回 `No active chat session`，
+ * **没开局不是错误。** 后端在没有活跃会话时回 `NO_ACTIVE_SESSION`，
  * 那是正常状态；弹错误框会把"你还没开局"说成"程序坏了"。所以这里把那个
  * 错误吞掉，列表保持空。
  */
@@ -26,15 +27,20 @@ export function MapApprovalPanel({ hasSession = false }: { hasSession?: boolean 
   const [rows, setRows] = useState<PendingMapChangeDto[]>([]);
   const [editing, setEditing] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
+      setError(null);
       setRows(await listPendingChanges());
     } catch (err) {
       const message = String(err);
       // 没有活跃会话是正常状态，不是错误。
-      if (!message.includes("No active chat session")) {
-        console.warn("cannot list pending changes", err);
+      if (message.includes(NO_ACTIVE_SESSION)) {
+        setError(null);
+      } else {
+        // 读失败和「没有待处理事项」是两件事：吞成空列表等于说没事。
+        setError(message);
       }
       setRows([]);
     }
@@ -95,10 +101,23 @@ export function MapApprovalPanel({ hasSession = false }: { hasSession?: boolean 
   // blank — no list and no word about why. "Not having a session" and
   // "nothing to answer" are different states, and the right panel already
   // words them differently; this says the same two things.
+  if (error) {
+    return (
+      <div className="flex flex-col items-start gap-2">
+        <p className="text-[11px] leading-relaxed" style={{ color: "var(--cm-degraded)" }}>
+          读取待审批事项失败：{error}
+        </p>
+        <button type="button" className="cm-btn" style={{ padding: "3px 10px", fontSize: 11 }} onClick={() => void refresh()}>
+          重新读取
+        </button>
+      </div>
+    );
+  }
+
   if (rows.length === 0) {
     return (
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        {hasSession ? "当前没有待处理事项。" : "未开局，没有待处理事项。"}
+        {hasSession ? "当前没有待处理事项。" : "没有检测到对话，暂无待处理事项。"}
       </p>
     );
   }

@@ -175,7 +175,7 @@ describe("立绘管理弹窗的暂存模型", () => {
     await waitFor(() => expect(screen.getByText("有未保存的暂存")).not.toBeNull());
 
     fireEvent.click(screen.getByLabelText("关闭"));
-    await waitFor(() => expect(screen.getByText("内存里有未保存的立绘暂存")).not.toBeNull());
+    await waitFor(() => expect(screen.getByText("有未保存的立绘修改")).not.toBeNull());
     expect(onClose).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText("放弃并关闭"));

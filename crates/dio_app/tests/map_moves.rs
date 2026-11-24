@@ -27,8 +27,8 @@ fn repo() -> (SqliteCharacterMemoryRepository, tempfile::TempDir) {
 fn approving_a_move_creates_the_place() {
     let (repo, _dir) = repo();
 
-    let outcome = approve_move(&repo, "s1", 7, "冥界/渡口/石阶", "char_00000003")
-        .expect("it approves");
+    let outcome =
+        approve_move(&repo, "s1", 7, "冥界/渡口/石阶", "char_00000003").expect("it approves");
 
     match outcome {
         MoveOutcome::Moved {
@@ -59,10 +59,10 @@ fn approving_a_move_creates_the_place() {
 fn approving_a_move_twice_creates_one_place() {
     let (repo, _dir) = repo();
 
-    let first = approve_move(&repo, "s1", 7, "冥界/渡口/石阶", "char_00000003")
-        .expect("it approves");
-    let second = approve_move(&repo, "s1", 9, "冥界/渡口/石阶", "char_00000003")
-        .expect("it approves");
+    let first =
+        approve_move(&repo, "s1", 7, "冥界/渡口/石阶", "char_00000003").expect("it approves");
+    let second =
+        approve_move(&repo, "s1", 9, "冥界/渡口/石阶", "char_00000003").expect("it approves");
 
     let id = |o: &MoveOutcome| match o {
         MoveOutcome::Moved { scene_id, .. } => scene_id.clone(),
@@ -101,8 +101,8 @@ fn a_move_by_someone_who_is_not_a_character_still_creates_the_place() {
     // because the character who asked has left the session.
     let (repo, _dir) = repo();
 
-    let outcome = approve_move(&repo, "s1", 7, "冥界/渡口/石阶", "not-a-character-id")
-        .expect("it approves");
+    let outcome =
+        approve_move(&repo, "s1", 7, "冥界/渡口/石阶", "not-a-character-id").expect("it approves");
 
     match outcome {
         MoveOutcome::NotMoved { reason } => {

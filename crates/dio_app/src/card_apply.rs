@@ -475,8 +475,8 @@ pub fn apply_evaluation_to_instance(
             refused: Vec::new(),
         });
     };
-    let batch = apply_claims_against(&instance, evaluation, recorded_at)
-        .map_err(|e| e.to_string())?;
+    let batch =
+        apply_claims_against(&instance, evaluation, recorded_at).map_err(|e| e.to_string())?;
     if !batch.applied(&instance.card) {
         return Ok(InstanceApply {
             applied: None,

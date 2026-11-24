@@ -229,9 +229,13 @@ pub enum BgJobOutcome {
 /// status — and that status is `"superseded"`.
 #[derive(Serialize)]
 pub struct QueueStats {
+    /// Accepted and not yet started.
     pub pending: usize,
+    /// A worker is on it right now.
     pub running: usize,
+    /// Ended in an error; kept visible, never silently retried.
     pub failed: usize,
+    /// Finished successfully.
     pub done: usize,
 }
 
@@ -678,7 +682,13 @@ impl BgJobRunner {
                                                 let outcome = handle_long_term(
                                                     &job, &long_repo, &long_arc, &cards,
                                                 );
-                                                finish(&mut queue, &job, outcome, &long_tx, &*long_announcer);
+                                                finish(
+                                                    &mut queue,
+                                                    &job,
+                                                    outcome,
+                                                    &long_tx,
+                                                    &*long_announcer,
+                                                );
                                             }
                                             Ok(None) => std::thread::sleep(long_poll),
                                             Err(_) => {
@@ -732,20 +742,11 @@ impl BgJobRunner {
                         while !card_stop.load(std::sync::atomic::Ordering::Relaxed) {
                             match queue.fetch_next_of(JobKind::CardGen, false) {
                                 Ok(Some(job)) => {
-                                    let outcome =
-                                        handle_card_gen(&job, &card_repo, &card_settings);
-                                    finish(
-                                        &mut queue,
-                                        &job,
-                                        outcome,
-                                        &card_tx,
-                                        &*card_announcer,
-                                    );
+                                    let outcome = handle_card_gen(&job, &card_repo, &card_settings);
+                                    finish(&mut queue, &job, outcome, &card_tx, &*card_announcer);
                                 }
                                 Ok(None) => std::thread::sleep(card_poll),
-                                Err(_) => {
-                                    std::thread::sleep(Duration::from_millis(200))
-                                }
+                                Err(_) => std::thread::sleep(Duration::from_millis(200)),
                             }
                         }
                     }));
@@ -824,7 +825,13 @@ impl BgJobRunner {
                                             &w,
                                             write_cards.as_ref(),
                                         );
-                                        finish(&mut queue, &job, outcome, &write_tx, &*write_announcer);
+                                        finish(
+                                            &mut queue,
+                                            &job,
+                                            outcome,
+                                            &write_tx,
+                                            &*write_announcer,
+                                        );
                                     }
                                     Ok(None) => std::thread::sleep(poll_interval),
                                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -908,11 +915,8 @@ impl BgJobRunner {
         // lane by construction. It used to be handed an `ActiveWorld` to skip
         // switched-away worlds in the shared file; with one file per world
         // that argument had nothing left to say and was removed.
-        dio_bg_queue::recovery::probe_lane_head_in_backoff(
-            path,
-            dio_bg_queue::JobKind::StateLlm,
-        )
-        .unwrap_or(false)
+        dio_bg_queue::recovery::probe_lane_head_in_backoff(path, dio_bg_queue::JobKind::StateLlm)
+            .unwrap_or(false)
     }
 
     /// Blocking recv with timeout. Returns `Err(Timeout)` if nothing arrives
@@ -1211,18 +1215,17 @@ pub(crate) fn handle_write<X: WriteModel>(
     //
     // 至于「玩家的 id 该是什么」—— 那是 `args.user`，由入队时写进载荷
     // （`chat.rs` 的 `"user_id": args.user.as_str()`）。这里不编。
-    let user: CharacterId = match job.payload.get("user_id").and_then(|v| v.as_str()) {
-        Some(u) => match CharacterId::try_new(u) {
-            Ok(id) => id,
-            Err(e) => return Err(trouble_no_retry(job, &format!("bad user_id: {e}"))),
-        },
-        None => {
-            return Err(trouble_no_retry(
+    let user: CharacterId =
+        match job.payload.get("user_id").and_then(|v| v.as_str()) {
+            Some(u) => match CharacterId::try_new(u) {
+                Ok(id) => id,
+                Err(e) => return Err(trouble_no_retry(job, &format!("bad user_id: {e}"))),
+            },
+            None => return Err(trouble_no_retry(
                 job,
                 "missing user_id in job payload — 旧任务（没有玩家）直接丢弃，不静默当成没有玩家",
-            ))
-        }
-    };
+            )),
+        };
 
     // A fresh clone per attempt: the r2d2 pool is shared, so this is cheap
     // and safe alongside the main thread's repo.
@@ -2246,8 +2249,8 @@ mod tests {
             consumed_at: None,
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db"))
-            .expect("repo opens");
+        let repo =
+            SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).expect("repo opens");
         let (outcome, why) = handle_card_gen(&job, &repo, &Settings::default())
             .expect_err("offline cannot generate a card");
         assert!(matches!(outcome, BgJobOutcome::CardGenTrouble { .. }));
@@ -2658,21 +2661,12 @@ mod tests {
 
         // 走**真路径**：`handle_write` 真的会拒绝它。
         let dir = tempfile::tempdir().expect("temp dir");
-        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db"))
-            .expect("a store");
-        let handled = handle_write(
-            &job,
-            &repo,
-            &dio_llm::StubWriteModel::default(),
-            None,
-        );
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).expect("a store");
+        let handled = handle_write(&job, &repo, &dio_llm::StubWriteModel::default(), None);
 
         // 拒绝 + 留记录（不是静默成功，也不是静默丢弃）。
         let (outcome, why) = handled.expect_err("缺 user_id 的任务必须被拒绝");
-        assert!(
-            why.contains("user_id"),
-            "拒绝的理由要说出缺的是什么：{why}"
-        );
+        assert!(why.contains("user_id"), "拒绝的理由要说出缺的是什么：{why}");
         assert!(
             matches!(outcome, BgJobOutcome::WriteTrouble { .. }),
             "必须是留了记录的 trouble，不是静默丢弃"

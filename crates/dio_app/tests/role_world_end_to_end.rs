@@ -131,7 +131,13 @@ fn fixture() -> Fixture {
 fn write_world(f: &Fixture) {
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     repo.write_lorebook(
-        &Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "蜀汉正在北伐，魏国危在旦夕。", Vec::new())),
+        &dio_core::session::SessionId::new("story_00000001"),
+        &Lorebook::with_entry(LoreEntry::new(
+            "lore_0001",
+            "设定",
+            "蜀汉正在北伐，魏国危在旦夕。",
+            Vec::new(),
+        )),
         "as authored",
         1_000,
     )

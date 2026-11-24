@@ -57,9 +57,7 @@ pub fn submit(
         // configured can only ever fail on the lane, and a character told it is
         // queued would wait for a proposal that will never be staged.
         if settings.card_endpoint.is_none() || settings.card_model.is_none() {
-            return Err(
-                "车卡生成未配置：请先在设置里填好车卡模型的 endpoint 与 model".into(),
-            );
+            return Err("车卡生成未配置：请先在设置里填好车卡模型的 endpoint 与 model".into());
         }
         let payload = serde_json::json!({
             "intent": intent,
@@ -75,7 +73,15 @@ pub fn submit(
     }
     #[cfg(not(feature = "llm-http"))]
     {
-        let _ = (settings, cards_dir, session, queue, intent, importance, source_turn_ids);
+        let _ = (
+            settings,
+            cards_dir,
+            session,
+            queue,
+            intent,
+            importance,
+            source_turn_ids,
+        );
         Err("车卡生成需要 llm-http 构建".into())
     }
 }
@@ -96,12 +102,16 @@ pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String)
     let Some(raw) = call.arg_str("importance") else {
         return (false, "缺少 importance 参数".into());
     };
-    let importance = match serde_json::from_value::<Importance>(serde_json::Value::String(
-        raw.to_owned(),
-    )) {
-        Ok(importance) => importance,
-        Err(_) => return (false, "importance 可选 one_shot/minor/major/protagonist".into()),
-    };
+    let importance =
+        match serde_json::from_value::<Importance>(serde_json::Value::String(raw.to_owned())) {
+            Ok(importance) => importance,
+            Err(_) => {
+                return (
+                    false,
+                    "importance 可选 one_shot/minor/major/protagonist".into(),
+                )
+            }
+        };
     let intent = intent.to_owned();
 
     #[cfg(feature = "llm-http")]
@@ -217,26 +227,18 @@ mod tests {
     /// The switch removes the tool from both surfaces, or neither.
     #[test]
     fn the_switch_gates_both_the_text_specs_and_the_wire_definitions() {
-        assert!(
-            crate::chat_tools::chat_tool_specs_gated(0, 0, true)
-                .iter()
-                .any(|s| s.name == TOOL_NAME)
-        );
-        assert!(
-            !crate::chat_tools::chat_tool_specs_gated(0, 0, false)
-                .iter()
-                .any(|s| s.name == TOOL_NAME)
-        );
-        assert!(
-            crate::chat_tools::chat_tool_definitions_gated(true)
-                .iter()
-                .any(|d| d.name == TOOL_NAME)
-        );
-        assert!(
-            !crate::chat_tools::chat_tool_definitions_gated(false)
-                .iter()
-                .any(|d| d.name == TOOL_NAME)
-        );
+        assert!(crate::chat_tools::chat_tool_specs_gated(0, 0, true)
+            .iter()
+            .any(|s| s.name == TOOL_NAME));
+        assert!(!crate::chat_tools::chat_tool_specs_gated(0, 0, false)
+            .iter()
+            .any(|s| s.name == TOOL_NAME));
+        assert!(crate::chat_tools::chat_tool_definitions_gated(true)
+            .iter()
+            .any(|d| d.name == TOOL_NAME));
+        assert!(!crate::chat_tools::chat_tool_definitions_gated(false)
+            .iter()
+            .any(|d| d.name == TOOL_NAME));
     }
 
     /// A bad tier is refused with the legal values, before any generation.

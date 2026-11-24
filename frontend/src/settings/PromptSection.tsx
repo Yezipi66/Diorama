@@ -14,6 +14,7 @@ import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { resetPromptTemplate, savePromptTemplate, type PromptIssue, type PromptTemplate } from "../api";
 import { droppedSlots, unknownSlots } from "./slotsIn";
+import { APPLIES_NEXT_HINT } from "./sessionLabels";
 import { toast } from "sonner";
 
 /**
@@ -71,8 +72,8 @@ export function PromptSection({ templates, loading, onReload }: PromptSectionPro
         <AlertTriangle className="mr-1 inline size-3.5 text-amber-600" />
         <strong className="text-foreground">提示词直接决定模型如何判断、如何说话。</strong>改错了<strong className="text-foreground">不会报错</strong>，
         只会让故事逐渐偏离。保存不会被拦截；如果修改后缺少 {"{%变量%}"}，下方会立即提示。保存后
-        <strong className="text-foreground">从下一次开始新故事或切换会话起生效</strong>
-        ，当前对话仍使用开局时的版本。
+        <strong className="text-foreground">{APPLIES_NEXT_HINT}</strong>
+        ，当前对话仍使用开始对话时的版本。
       </p>
 
       {loading ? (
@@ -119,7 +120,7 @@ function PromptEditor({
       // 后端不拦任何改写，返回的 issues 就是「它会做什么」的权威结论。
       const returned = await savePromptTemplate(template.id, draft);
       setIssues(returned);
-      toast.success(`「${template.title}」已保存，从下一次开始新故事或切换会话起生效。`);
+      toast.success(`「${template.title}」已保存，${APPLIES_NEXT_HINT}。`);
       await onReload();
     } catch (error) {
       toast.error(`保存「${template.title}」失败：${String(error)}`);
@@ -132,7 +133,7 @@ function PromptEditor({
     setConfirmReset(false);
     try {
       await resetPromptTemplate(template.id);
-      toast.success(`「${template.title}」已恢复默认，从下一次开始新故事或切换会话起生效。`);
+      toast.success(`「${template.title}」已恢复默认，${APPLIES_NEXT_HINT}。`);
       await onReload();
     } catch (error) {
       toast.error(`「${template.title}」恢复默认失败：${String(error)}`);
@@ -155,7 +156,7 @@ function PromptEditor({
         {overridden ? (
           // 指纹 = 改写文本的短 SHA-256。两段记忆是在哪一版改写下写出来的，
           // 就靠它区分 —— 所以它要显示出来，而不是只存在后端。
-          <code className="text-[10px] text-muted-foreground">{template.source}</code>
+          <code className="text-[10px] text-muted-foreground">{template.source.replace(/^override:/, "")}</code>
         ) : null}
         <div className="ml-auto flex items-center gap-1.5">
           <Button
@@ -265,8 +266,8 @@ function PromptEditor({
             <AlertDialogTitle>恢复「{template.title}」的默认提示词</AlertDialogTitle>
             <AlertDialogDescription>
               对该提示词的修改将被删除，无法恢复（
-              <code>~/.config/diorama/prompts/{template.id}.txt</code>
-              ）。其他提示词不受影响。从下一次开始新故事或切换会话起使用默认版本。
+              配置目录下的 <code>prompts/{template.id}.txt</code>（默认在 <code>~/.config/diorama/</code>）
+              ）。其他提示词不受影响。新建世界或切换世界时使用默认版本。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -79,8 +79,8 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="返回会话列表"
-            title="返回会话列表"
+            aria-label="返回世界列表"
+            title="返回世界列表"
             onClick={onBack}
           >
             <ArrowLeft className="size-4" />
@@ -89,7 +89,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
         <div className="min-w-0">
           <div className="truncate font-serif text-sm">{session.title}</div>
           <div className="text-[10px] text-muted-foreground">
-            {session.session_id} · {session.turn_count} 个用户回合 · 只读预览
+            {session.session_id} · {session.turn_count} 条发言记录 · 只读预览
           </div>
         </div>
         {onEnter ? (
@@ -98,7 +98,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
             size="sm"
             onClick={() => onEnter(session)}
           >
-            进入会话
+            进入世界
           </Button>
         ) : null}
       </div>

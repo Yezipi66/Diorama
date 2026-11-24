@@ -21,6 +21,7 @@
 //! option instead, loudly.
 
 use dio_app::dispatch;
+use dio_core::session::SessionId;
 use dio_lorebook::lorebook::LorebookStore;
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -61,7 +62,9 @@ fn an_author_can_write_a_world() {
 
     // And it is really there, read back through the store rather than the output.
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
-    let world = repo.read_lorebook().expect("readable");
+    let world = repo
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("readable");
     assert_eq!(world.entries().next().unwrap().content, FIRST);
     // The version lives on `LoreRevision`, not on `Lorebook` — the world itself
     // carries no number, because a rollback that rewound the world would then
@@ -73,7 +76,9 @@ fn an_author_can_write_a_world() {
     // both chains is worth more than an intuitive start, because "which number is
     // the first one" is a thing a reader of a `--to` flag has to be able to look up
     // in exactly one place.
-    let revisions = repo.load_lore_revisions().expect("revisions");
+    let revisions = repo
+        .load_lore_revisions(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("revisions");
     assert_eq!(revisions.len(), 1);
     assert_eq!(revisions[0].version, 0, "the chain starts at 0");
     assert_eq!(revisions[0].parent, None, "the first version has no parent");
@@ -100,18 +105,17 @@ fn a_second_write_appends_a_version_rather_than_replacing() {
     .expect("second");
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
-    let world = repo.read_lorebook().expect("readable");
+    let world = repo
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("readable");
     assert!(
-        world
-            .entries()
-            .next()
-            .unwrap()
-            .content
-            .contains("十二下"),
+        world.entries().next().unwrap().content.contains("十二下"),
         "the newer text wins"
     );
 
-    let revisions = repo.load_lore_revisions().expect("revisions");
+    let revisions = repo
+        .load_lore_revisions(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("revisions");
     assert_eq!(revisions.len(), 2, "both versions are kept");
     assert!(revisions
         .iter()
@@ -176,21 +180,31 @@ fn a_world_can_be_rolled_back_to_an_earlier_version() {
     );
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
-    let world = repo.read_lorebook().expect("readable");
+    let world = repo
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("readable");
     let restored = world.entries().next().unwrap().content.clone();
     assert!(
         restored.contains("十三下"),
         "the world should be back to version 1's text: {restored}"
     );
     // Appended, not rewound: three versions now, and version 2 is still readable.
-    let revisions = repo.load_lore_revisions().expect("revisions");
+    let revisions = repo
+        .load_lore_revisions(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("revisions");
     assert_eq!(revisions.len(), 3, "a rollback appends, it does not rewind");
     assert_eq!(
         revisions[2].version, 2,
         "the revert is the third entry, numbered 2"
     );
     assert!(
-        revisions[1].lore.entries().next().unwrap().content.contains("错得离谱"),
+        revisions[1]
+            .lore
+            .entries()
+            .next()
+            .unwrap()
+            .content
+            .contains("错得离谱"),
         "the mistaken version is still readable — a rollback is undoable"
     );
 }
@@ -210,7 +224,9 @@ fn reverting_to_a_version_that_does_not_exist_is_refused() {
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     assert_eq!(
-        repo.load_lore_revisions().expect("revisions").len(),
+        repo.load_lore_revisions(&SessionId::new(dio_app::DEFAULT_SESSION))
+            .expect("revisions")
+            .len(),
         1,
         "a refused revert must not have written anything"
     );

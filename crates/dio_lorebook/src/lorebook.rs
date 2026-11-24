@@ -3,12 +3,16 @@
 //!
 //! # What this is
 //!
-//! A lorebook is **one world's canon**, shared. It is not per character, not
-//! per session, and not per scene: two people standing in the same room are
-//! reading the same laws, and a design that made the rules depend on who was
-//! asking would make them different laws in the same room. The chain
+//! A lorebook is **one world's canon**. A world is a session: each session has
+//! its own chain and its own entry switches, and two worlds do not read each
+//! other's rules — the page calls them worlds, and a canon that could not be
+//! told apart per world would make "世界设定" a lie.
+//!
+//! It is still **not per character and not per scene**: two people standing in
+//! the same room read the same laws, and a design that made the rules depend on
+//! who was asking would make them different laws in the same room. The chain
 //! consequently has no character key anywhere in it, which is why
-//! [`LorebookStore::read_lorebook`] takes no `CharacterId`.
+//! [`LorebookStore::read_lorebook`] takes a [`SessionId`] and no `CharacterId`.
 //!
 //! # Chapters and entries
 //!
@@ -86,7 +90,9 @@ impl Lorebook {
     /// A lorebook with no chapters at all.
     #[must_use]
     pub fn new() -> Self {
-        Self { chapters: Vec::new() }
+        Self {
+            chapters: Vec::new(),
+        }
     }
 
     /// A lorebook holding one entry under an untitled chapter.
@@ -371,11 +377,14 @@ impl From<LoreError> for String {
 
 /// Persistence for the world's own version chain.
 ///
-/// Every method is **global to the world**, and deliberately takes no
-/// character. A signature that accepted a `CharacterId` would invite a store
-/// keyed by character, and the per-character chains it produced would all pass a
-/// test written against one of them while giving two people in one room
-/// different laws.
+/// Every method is **scoped to one world (session)**, and deliberately takes no
+/// character. The session is an explicit parameter rather than a second store:
+/// a caller that had to remember which world a handle belonged to could write
+/// into the wrong one, and the mistake would look like a successful save.
+/// A signature that accepted a `CharacterId` would invite a store keyed by
+/// character, and the per-character chains it produced would all pass a test
+/// written against one of them while giving two people in one room different
+/// laws.
 use dio_core::session::SessionId;
 
 /// The reserved character for a session-wide replay.
@@ -394,13 +403,17 @@ pub trait LorebookStore {
     /// injected, not what exists; a reader that filtered here would make a
     /// disabled entry indistinguishable from a deleted one, and the page could
     /// no longer offer to turn it back on.
-    fn read_lorebook(&self) -> Result<Lorebook, LoreError>;
+    fn read_lorebook(&self, session: &SessionId) -> Result<Lorebook, LoreError>;
 
     /// One version by number, or `Ok(None)` if the chain does not reach it.
-    fn read_lorebook_version(&self, version: u64) -> Result<Option<Lorebook>, LoreError>;
+    fn read_lorebook_version(
+        &self,
+        session: &SessionId,
+        version: u64,
+    ) -> Result<Option<Lorebook>, LoreError>;
 
     /// Every version, oldest first.
-    fn load_lore_revisions(&self) -> Result<Vec<LoreRevision>, LoreError>;
+    fn load_lore_revisions(&self, session: &SessionId) -> Result<Vec<LoreRevision>, LoreError>;
 
     /// Append `lore` as the next version and persist it.
     ///
@@ -409,6 +422,7 @@ pub trait LorebookStore {
     /// that guessed would silently become a no-op.
     fn write_lorebook(
         &self,
+        session: &SessionId,
         lore: &Lorebook,
         reason: &str,
         recorded_at: i64,
@@ -465,6 +479,7 @@ pub trait LorebookStore {
 
     fn rollback_lorebook(
         &self,
+        session: &SessionId,
         target: u64,
         reason: &str,
         recorded_at: i64,
@@ -505,19 +520,28 @@ pub trait EnabledOverrideStore {
     /// apart anyway: the first is "never touched", the second is "turned back
     /// on after being off", and a store that collapsed them would make it
     /// impossible to tell a toggle that happened from one that did not.
-    fn read_entry_enabled(&self, entry_id: &str) -> Result<Option<bool>, LoreError>;
+    fn read_entry_enabled(
+        &self,
+        session: &SessionId,
+        entry_id: &str,
+    ) -> Result<Option<bool>, LoreError>;
 
     /// Every override, as entry id → enabled.
     ///
     /// Only the entries someone has toggled appear. A book nobody has touched
     /// yields an empty map, which every consumer reads as "all entries on".
-    fn load_entry_enabled(&self) -> Result<HashMap<String, bool>, LoreError>;
+    fn load_entry_enabled(&self, session: &SessionId) -> Result<HashMap<String, bool>, LoreError>;
 
     /// Persist one entry's switch.
     ///
     /// Upsert: toggling twice is one row, not two, and the second write wins.
     /// There is no history to keep and no version to advance.
-    fn write_entry_enabled(&self, entry_id: &str, enabled: bool) -> Result<(), LoreError>;
+    fn write_entry_enabled(
+        &self,
+        session: &SessionId,
+        entry_id: &str,
+        enabled: bool,
+    ) -> Result<(), LoreError>;
 }
 
 #[cfg(test)]
@@ -602,10 +626,7 @@ mod tests {
         assert_eq!(overrides.len(), 3, "a query sees all three entries");
 
         let off: HashMap<String, bool> = HashMap::from([("e_2".to_owned(), false)]);
-        let injected: Vec<&str> = b
-            .enabled_entries(&off)
-            .map(|e| e.id.as_str())
-            .collect();
+        let injected: Vec<&str> = b.enabled_entries(&off).map(|e| e.id.as_str()).collect();
         assert_eq!(injected, vec!["e_1", "e_3"]);
     }
 
@@ -615,7 +636,10 @@ mod tests {
         // has touched is entirely on. A store that seeded a row per entry would
         // be writing a fact nobody asserted.
         let b = book();
-        let on: Vec<bool> = b.enabled_entries(&HashMap::new()).map(|e| e.enabled).collect();
+        let on: Vec<bool> = b
+            .enabled_entries(&HashMap::new())
+            .map(|e| e.enabled)
+            .collect();
         assert_eq!(on, vec![true, true, true]);
     }
 

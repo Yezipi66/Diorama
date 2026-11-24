@@ -78,7 +78,9 @@ fn the_checker_catches_the_old_spelling_and_spares_comments_and_escapes() {
     assert!(offends(r#"let s = "{{char:char_00000002}}来了";"#));
     assert!(offends(r#"format!("{{user:{id}}}")"#));
     assert!(!offends("/// The old spelling: `{{char:char_00000002}}`."));
-    assert!(!offends(r#"    "the old `{{{{char:ID}}}}` spelling is not read any more""#));
+    assert!(!offends(
+        r#"    "the old `{{{{char:ID}}}}` spelling is not read any more""#
+    ));
     assert!(!offends(r#"let s = "{{char_00000002:苏晚}}来了";"#));
     assert_eq!(
         offending_lines_rs("let a = 1;\n#[cfg(test)]\nlet b = \"{{char:x}}\";\n"),
@@ -96,12 +98,19 @@ fn product_code_never_writes_the_old_placeholder_spelling() {
         let src = krate.path().join("src");
         let mut rs = Vec::new();
         walk(&src, &mut rs);
-        files.extend(rs.into_iter().filter(|p| p.extension().is_some_and(|e| e == "rs")));
+        files.extend(
+            rs.into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "rs")),
+        );
         walk(&krate.path().join("assets"), &mut files);
     }
     let mut tauri = Vec::new();
     walk(&root.join("frontend/src-tauri/src"), &mut tauri);
-    files.extend(tauri.into_iter().filter(|p| p.extension().is_some_and(|e| e == "rs")));
+    files.extend(
+        tauri
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "rs")),
+    );
 
     assert!(
         files.len() > 50,

@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
  * 后台状态接 `get_recent_outcomes`，那些是第 3 批的活。
  *
  * 空态按裁决的规矩写：**没开局时显示「未开局，没有待处理事项」，不报错**。
- * 后端的 `get_action_inbox` 在没有活跃会话时回 `No active chat session` ——
+ * 后端的 `get_action_inbox` 在没有活跃会话时回 `NO_ACTIVE_SESSION` ——
  * 那是**正常状态**，不是错误，弹错误框会把「你还没开局」说成「程序坏了」。
  */
 
@@ -78,7 +78,7 @@ export function RightPanel({
             </p>
           ) : (
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              未开局，没有待处理的事。
+              没有检测到对话，暂无待处理的事。
             </p>
           )
         ) : (

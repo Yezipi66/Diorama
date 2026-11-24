@@ -48,6 +48,11 @@ fn window_with(n: usize) -> dio_core::window::WindowedHistory {
 
 /// A minimal input set. Only `world` is exercised here, so the rest is left
 /// at whatever the core's defaults are.
+/// 这个文件里的链与开关都属于同一个测试世界；世界 id 只是一个键。
+fn world() -> dio_core::session::SessionId {
+    dio_core::session::SessionId::new("story_00000001")
+}
+
 fn empty_inputs() -> dio_core::turn_render::TurnInputs {
     let ri: dio_core::runtime_input::RuntimeInput =
         serde_json::from_str(include_str!("../assets/cli_chat_runtime_input.json"))
@@ -58,8 +63,13 @@ fn empty_inputs() -> dio_core::turn_render::TurnInputs {
 fn seeded(dir: &std::path::Path, canon: &str) -> std::path::PathBuf {
     let path = dir.join("store.db");
     let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
-    repo.write_lorebook(&Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", canon, Vec::new())), "as authored", 1_000)
-        .unwrap();
+    repo.write_lorebook(
+        &world(),
+        &Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", canon, Vec::new())),
+        "as authored",
+        1_000,
+    )
+    .unwrap();
     path
 }
 
@@ -70,7 +80,7 @@ fn the_first_turn_carries_the_lorebook() {
 
     let mut inputs = empty_inputs();
     assert!(
-        inject_lorebook(&mut inputs, &window_with(0), &path, &character()),
+        inject_lorebook(&mut inputs, &window_with(0), &path, &world(), &character()),
         "the first turn of a world is the turn that tells the model about it"
     );
     let world = inputs.world.expect("the world scope is filled");
@@ -88,7 +98,7 @@ fn the_sixth_turn_does_not() {
 
     let mut inputs = empty_inputs();
     assert!(
-        !inject_lorebook(&mut inputs, &window_with(5), &path, &character()),
+        !inject_lorebook(&mut inputs, &window_with(5), &path, &world(), &character()),
         "the lorebook is not re-sent past the opening — that is what the \\
          sliding window is for"
     );
@@ -104,7 +114,7 @@ fn a_project_with_no_lorebook_still_builds_a_prompt() {
 
     let mut inputs = empty_inputs();
     assert!(
-        !inject_lorebook(&mut inputs, &window_with(0), &path, &character()),
+        !inject_lorebook(&mut inputs, &window_with(0), &path, &world(), &character()),
         "an unwritten world is a state, not a failure"
     );
     assert!(
@@ -136,12 +146,18 @@ fn a_second_character_gets_their_own_opening() {
     let path = seeded(dir.path(), "教会是异端。");
 
     let mut first = empty_inputs();
-    assert!(inject_lorebook(&mut first, &window_with(0), &path, &character()));
+    assert!(inject_lorebook(
+        &mut first,
+        &window_with(0),
+        &path,
+        &world(),
+        &character()
+    ));
 
     let other = dio_core::session::ids::CharacterId::new("char_00000002");
     let mut second = empty_inputs();
     assert!(
-        inject_lorebook(&mut second, &window_with(5), &path, &other),
+        inject_lorebook(&mut second, &window_with(5), &path, &world(), &other),
         "a different character's opening is their own"
     );
 }
@@ -183,11 +199,13 @@ fn runtime_disabled_entries_are_excluded_from_opening_and_replay() {
     let mut previous = book.clone();
     previous.chapters[0].entries[0].content = "旧钟楼。".to_owned();
     let revisions = vec![
-        repo.write_lorebook(&previous, "as authored", 1_000).unwrap(),
-        repo.write_lorebook(&book, "updated", 2_000).unwrap(),
+        repo.write_lorebook(&world(), &previous, "as authored", 1_000)
+            .unwrap(),
+        repo.write_lorebook(&world(), &book, "updated", 2_000)
+            .unwrap(),
     ];
-    repo.write_entry_enabled("e_2", false).unwrap();
-    let overrides = repo.load_entry_enabled().unwrap();
+    repo.write_entry_enabled(&world(), "e_2", false).unwrap();
+    let overrides = repo.load_entry_enabled(&world()).unwrap();
 
     for (rounds, replay) in [(0, None), (5, Some(None))] {
         let mut inputs = empty_inputs();
@@ -195,15 +213,16 @@ fn runtime_disabled_entries_are_excluded_from_opening_and_replay() {
             &mut inputs,
             &window_with(rounds),
             &path,
+            &world(),
             replay,
             &character(),
         ));
         let scope = inputs.world.unwrap();
         assert_eq!(scope.world_canon.node, "【钟楼】钟楼敲十三下表示宵禁。");
         assert_eq!(scope.world_rules.unwrap().node, "钟楼：钟楼");
-        assert_eq!(current_world(&path).unwrap(), book);
-        assert_eq!(repo.load_lore_revisions().unwrap(), revisions);
-        assert_eq!(repo.load_entry_enabled().unwrap(), overrides);
+        assert_eq!(current_world(&path, &world()).unwrap(), book);
+        assert_eq!(repo.load_lore_revisions(&world()).unwrap(), revisions);
+        assert_eq!(repo.load_entry_enabled(&world()).unwrap(), overrides);
     }
 }
 
@@ -212,10 +231,10 @@ fn all_runtime_entries_disabled_leave_no_world_in_opening_or_replay() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
-    repo.write_lorebook(&two_chapters(), "as authored", 1_000)
+    repo.write_lorebook(&world(), &two_chapters(), "as authored", 1_000)
         .unwrap();
     for id in ["e_1", "e_2"] {
-        repo.write_entry_enabled(id, false).unwrap();
+        repo.write_entry_enabled(&world(), id, false).unwrap();
     }
 
     for (rounds, replay) in [(0, None), (5, Some(None))] {
@@ -224,6 +243,7 @@ fn all_runtime_entries_disabled_leave_no_world_in_opening_or_replay() {
             &mut inputs,
             &window_with(rounds),
             &path,
+            &world(),
             replay,
             &character(),
         ));
@@ -239,20 +259,23 @@ fn runtime_overrides_take_effect_next_injection_not_historical_enabled_fields() 
     let mut book = two_chapters();
     book.set_enabled("e_1", false);
     book.set_enabled("e_2", false);
-    let revision = repo.write_lorebook(&book, "historical flags", 1_000).unwrap();
-    assert!(repo.load_entry_enabled().unwrap().is_empty());
+    let revision = repo
+        .write_lorebook(&world(), &book, "historical flags", 1_000)
+        .unwrap();
+    assert!(repo.load_entry_enabled(&world()).unwrap().is_empty());
 
     for enabled in [None, Some(false), Some(true)] {
         if let Some(enabled) = enabled {
-            repo.write_entry_enabled("e_2", enabled).unwrap();
+            repo.write_entry_enabled(&world(), "e_2", enabled).unwrap();
         }
-        let overrides = repo.load_entry_enabled().unwrap();
+        let overrides = repo.load_entry_enabled(&world()).unwrap();
         for (rounds, replay) in [(0, None), (5, Some(None))] {
             let mut inputs = empty_inputs();
             assert!(inject_lorebook_for(
                 &mut inputs,
                 &window_with(rounds),
                 &path,
+                &world(),
                 replay,
                 &character(),
             ));
@@ -267,9 +290,12 @@ fn runtime_overrides_take_effect_next_injection_not_historical_enabled_fields() 
             };
             assert_eq!(scope.world_canon.node, canon);
             assert_eq!(scope.world_rules.unwrap().node, keys);
-            assert_eq!(current_world(&path).unwrap(), book);
-            assert_eq!(repo.load_lore_revisions().unwrap(), vec![revision.clone()]);
-            assert_eq!(repo.load_entry_enabled().unwrap(), overrides);
+            assert_eq!(current_world(&path, &world()).unwrap(), book);
+            assert_eq!(
+                repo.load_lore_revisions(&world()).unwrap(),
+                vec![revision.clone()]
+            );
+            assert_eq!(repo.load_entry_enabled(&world()).unwrap(), overrides);
         }
     }
 }
@@ -280,11 +306,13 @@ fn explicit_replay_payload_bypasses_runtime_disabled_entries() {
     let path = dir.path().join("store.db");
     let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
     let book = two_chapters();
-    let revision = repo.write_lorebook(&book, "as authored", 1_000).unwrap();
+    let revision = repo
+        .write_lorebook(&world(), &book, "as authored", 1_000)
+        .unwrap();
     for id in ["e_1", "e_2", "*replay*"] {
-        repo.write_entry_enabled(id, false).unwrap();
+        repo.write_entry_enabled(&world(), id, false).unwrap();
     }
-    let overrides = repo.load_entry_enabled().unwrap();
+    let overrides = repo.load_entry_enabled(&world()).unwrap();
     let payload = "这一次，城门已经打开。";
 
     for rounds in [0, 5] {
@@ -293,15 +321,19 @@ fn explicit_replay_payload_bypasses_runtime_disabled_entries() {
             &mut inputs,
             &window_with(rounds),
             &path,
+            &world(),
             Some(Some(payload.to_owned())),
             &character(),
         ));
         let scope = inputs.world.unwrap();
         assert_eq!(scope.world_canon.node, payload);
         assert!(scope.world_rules.is_none());
-        assert_eq!(current_world(&path).unwrap(), book);
-        assert_eq!(repo.load_lore_revisions().unwrap(), vec![revision.clone()]);
-        assert_eq!(repo.load_entry_enabled().unwrap(), overrides);
+        assert_eq!(current_world(&path, &world()).unwrap(), book);
+        assert_eq!(
+            repo.load_lore_revisions(&world()).unwrap(),
+            vec![revision.clone()]
+        );
+        assert_eq!(repo.load_entry_enabled(&world()).unwrap(), overrides);
     }
 }
 
@@ -312,10 +344,10 @@ fn chapters_render_as_entries_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
-    repo.write_lorebook(&two_chapters(), "as authored", 1_000)
+    repo.write_lorebook(&world(), &two_chapters(), "as authored", 1_000)
         .unwrap();
 
-    let lore = current_world(&path).expect("a world was written");
+    let lore = current_world(&path, &world()).expect("a world was written");
     let scope = world_scope(&lore).expect("a non-empty world renders");
     assert!(
         scope.world_canon.node.contains("钟楼敲十三下表示宵禁。"),
@@ -337,10 +369,10 @@ fn keys_render_into_the_detail_slot() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let repo = SqliteCharacterMemoryRepository::open(&path).unwrap();
-    repo.write_lorebook(&two_chapters(), "as authored", 1_000)
+    repo.write_lorebook(&world(), &two_chapters(), "as authored", 1_000)
         .unwrap();
 
-    let lore = current_world(&path).expect("a world was written");
+    let lore = current_world(&path, &world()).expect("a world was written");
     let scope = world_scope(&lore).expect("a non-empty world renders");
     let rules = scope
         .world_rules
@@ -362,10 +394,7 @@ fn a_book_with_no_keys_has_no_detail_slot() {
         Vec::new(),
     )))
     .expect("non-empty");
-    assert!(
-        scope.world_rules.is_none(),
-        "no keys means no detail slot"
-    );
+    assert!(scope.world_rules.is_none(), "no keys means no detail slot");
 }
 
 #[test]
@@ -400,11 +429,7 @@ fn a_book_of_blank_entries_renders_nothing() {
     // and handed over" is not enough — it has to survive the same validation the
     // author's own world does.
     let mut blank = two_chapters();
-    for e in blank
-        .chapters
-        .iter_mut()
-        .flat_map(|c| c.entries.iter_mut())
-    {
+    for e in blank.chapters.iter_mut().flat_map(|c| c.entries.iter_mut()) {
         e.content.clear();
     }
     assert!(

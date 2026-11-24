@@ -77,8 +77,8 @@ use std::time::{Duration, Instant};
 
 use crate::bg_jobs::Announcer;
 use crate::chat::{ChatArgs, LineSource, Spoken};
-use crate::Settings;
 use crate::AppError;
+use crate::Settings;
 
 /// How many user lines the inbox holds before the host is told to wait.
 ///
@@ -777,9 +777,7 @@ impl ChatSession {
     /// conversation, so running the install once per session start is
     /// behaviour-equivalent, not extra filesystem work. The host cannot
     /// misplace them: they are on the stream before the engine exists.
-    pub fn start(
-        request: ChatSessionRequest,
-    ) -> Result<(ChatSession, ChatEventStream), AppError> {
+    pub fn start(request: ChatSessionRequest) -> Result<(ChatSession, ChatEventStream), AppError> {
         Self::start_with_notes(
             request,
             default_engine,
@@ -883,9 +881,7 @@ impl ChatSession {
         let join = std::thread::Builder::new()
             .name(handle_name)
             .spawn(move || run_engine(thread_shared, args, settings, inbox, engine))
-            .map_err(|e| {
-                AppError::Io(format!("cannot start the conversation thread: {e}"))
-            })?;
+            .map_err(|e| AppError::Io(format!("cannot start the conversation thread: {e}")))?;
         // Installed before the handle is reachable by anybody else, so `cancel()`
         // can never see the `None` that means "somebody else owns the join".
         *lock(&shared.join) = Some(join);
@@ -920,11 +916,11 @@ impl ChatSession {
     /// that is what the reader on the other end of the pipe would have seen —
     /// including a trailing newline producing no extra empty line.
     pub fn send_line(&self, text: &str) -> Result<(), InputError> {
-        let lines: Vec<&str> = if text.ends_with('\n') {
-            text[..text.len() - 1].split('\n').collect()
-        } else {
-            text.split('\n').collect()
-        };
+        let lines: Vec<&str> = text
+            .strip_suffix('\n')
+            .unwrap_or(text)
+            .split('\n')
+            .collect();
         let mut sent = 0usize;
         for line in lines {
             let sender_guard = lock(&self.shared.inbox);
@@ -1016,12 +1012,9 @@ impl ChatSession {
         // it owns is dropped by its own thread as it unwinds.
         if let Some(handle) = lock(&shared.join).take() {
             let name = format!("diorama-chat-reaper-{}", shared.token.generation);
-            if let Ok(reaper) = std::thread::Builder::new()
-                .name(name)
-                .spawn(move || {
-                    let _ = handle.join();
-                })
-            {
+            if let Ok(reaper) = std::thread::Builder::new().name(name).spawn(move || {
+                let _ = handle.join();
+            }) {
                 // Detached on purpose: it exists only to own a join, and it
                 // exits as soon as the engine thread does. Dropping its handle
                 // cannot strand a conversation — the engine thread is the one
@@ -1156,12 +1149,12 @@ fn run_engine<E>(
     mut engine: E,
 ) where
     E: FnMut(
-            &ChatArgs,
-            &Settings,
-            &mut dyn LineSource,
-            &mut ProtocolWriter,
-            Arc<dyn Announcer>,
-        ) -> Result<usize, AppError>,
+        &ChatArgs,
+        &Settings,
+        &mut dyn LineSource,
+        &mut ProtocolWriter,
+        Arc<dyn Announcer>,
+    ) -> Result<usize, AppError>,
 {
     let mut source = ChannelLines {
         inbox,
@@ -1200,8 +1193,8 @@ fn run_engine<E>(
             // card that will not parse — is reported as it is, even if the host
             // also asked to stop at that moment: a stop must not swallow a real
             // failure.
-            let caused_by_stop = matches!(error, AppError::Io(_))
-                && shared.cancel_requested.load(Ordering::Relaxed);
+            let caused_by_stop =
+                matches!(error, AppError::Io(_)) && shared.cancel_requested.load(Ordering::Relaxed);
             if caused_by_stop {
                 ChatOutcome::Cancelled
             } else {

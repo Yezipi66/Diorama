@@ -139,7 +139,7 @@ fn replies_before_the_first_user_line_still_have_a_group() {
 
 #[test]
 fn an_empty_session_has_no_groups_rather_than_an_error() {
-    let (mut repo, _dir) = repo();
+    let (repo, _dir) = repo();
     let groups = repo
         .turn_groups(&SessionId::new(SESSION), 50)
         .expect("groups");

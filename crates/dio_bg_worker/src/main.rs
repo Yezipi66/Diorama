@@ -123,7 +123,9 @@ fn queue_db_path(args: &[String]) -> Result<PathBuf, String> {
                 // A typo here is not harmless: `--dbb /path` would leave the
                 // worker on its default database, reading a different queue from
                 // the one the operator meant.
-                return Err(format!("unrecognised argument '{other}' (this worker takes --db <PATH>)"));
+                return Err(format!(
+                    "unrecognised argument '{other}' (this worker takes --db <PATH>)"
+                ));
             }
         }
     }
@@ -154,10 +156,16 @@ mod tests {
 
     #[test]
     fn a_missing_or_blank_db_value_is_refused() {
-        assert!(queue_db_path(&argv(&["--db"])).unwrap_err().contains("needs"));
-        assert!(queue_db_path(&argv(&["--db", "   "]))
-            .unwrap_err()
-            .contains("blank"));
+        assert!(
+            queue_db_path(&argv(&["--db"]))
+                .unwrap_err()
+                .contains("needs")
+        );
+        assert!(
+            queue_db_path(&argv(&["--db", "   "]))
+                .unwrap_err()
+                .contains("blank")
+        );
     }
 
     #[test]

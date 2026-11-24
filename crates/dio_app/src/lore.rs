@@ -217,7 +217,7 @@ pub fn run_lore(args: &LoreArgs) -> Result<String, AppError> {
     match args.action {
         LoreAction::Replay => run_replay(&repo, args),
         LoreAction::Set => run_set(&repo, args),
-        LoreAction::Log => run_log(&repo),
+        LoreAction::Log => run_log(&repo, args),
         LoreAction::Revert => run_revert(&repo, args),
         LoreAction::Help => Ok(USAGE.to_owned()),
     }
@@ -225,6 +225,7 @@ pub fn run_lore(args: &LoreArgs) -> Result<String, AppError> {
 
 /// Write a new version of the world.
 fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
+    let session = SessionId::new(&args.session);
     // Neither field given is a no-op that still costs a revision. The write
     // is append-only, so nothing is lost — but the version number moves and
     // every `revert --to` after it is off by one from what the author counted.
@@ -245,7 +246,7 @@ fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<St
     // and adds one for the field that is new. That is what lets a toggle
     // survive the edit: an entry rewritten in place is the same entry, and a
     // flag pointing at it still points at it.
-    let current = repo.read_lorebook().ok();
+    let current = repo.read_lorebook(&session).ok();
     let text = args
         .text
         .clone()
@@ -292,13 +293,15 @@ fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<St
 
     let lore = build_book(&current, &text, rules.as_deref());
     let revision = repo
-        .write_lorebook(&lore, &reason, now())
+        .write_lorebook(&session, &lore, &reason, now())
         .map_err(|e| AppError::Turn(e.to_string()))?;
 
     Ok(format!(
         "已写入设定集版本 {}（{} 字符）：{}\n",
         revision.version,
-        lore.entries().map(|e| e.content.chars().count()).sum::<usize>(),
+        lore.entries()
+            .map(|e| e.content.chars().count())
+            .sum::<usize>(),
         reason
     ))
 }
@@ -308,17 +311,18 @@ fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<St
 /// Ids are carried over for the entries that keep their position, and a fresh
 /// id is minted for the field that did not exist. Carrying the id is the whole
 /// reason a toggle survives an edit — see [`dio_lorebook::lorebook`].
-fn build_book(
-    current: &Option<Lorebook>,
-    text: &str,
-    rules: Option<&str>,
-) -> Lorebook {
+fn build_book(current: &Option<Lorebook>, text: &str, rules: Option<&str>) -> Lorebook {
     let mut entries: Vec<LoreEntry> = current
         .as_ref()
         .map(|l| l.entries().cloned().collect())
         .unwrap_or_default();
     if entries.is_empty() {
-        entries.push(LoreEntry::new(next_entry_id(&entries), "设定", text, Vec::new()));
+        entries.push(LoreEntry::new(
+            next_entry_id(&entries),
+            "设定",
+            text,
+            Vec::new(),
+        ));
     } else {
         entries[0].content = text.to_owned();
     }
@@ -366,9 +370,10 @@ fn next_entry_id(entries: &[LoreEntry]) -> String {
 }
 
 /// List the version chain, newest first.
-fn run_log(repo: &SqliteCharacterMemoryRepository) -> Result<String, AppError> {
+fn run_log(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
+    let session = SessionId::new(&args.session);
     let revisions = repo
-        .load_lore_revisions()
+        .load_lore_revisions(&session)
         .map_err(|e| AppError::Turn(e.to_string()))?;
     if revisions.is_empty() {
         return Ok("这个项目还没有设定集。\n".to_owned());
@@ -396,6 +401,7 @@ fn book_chars(lore: &Lorebook) -> usize {
 
 /// Restore an earlier version, by appending it as a new one.
 fn run_revert(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
+    let session = SessionId::new(&args.session);
     let target = args
         .to
         .ok_or_else(|| AppError::Usage("lore revert requires --to <VERSION>".to_owned()))?;
@@ -410,7 +416,7 @@ fn run_revert(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
     // undoable. A revert that deleted would be one `lore revert` away from
     // unrecoverable.
     let revision = repo
-        .rollback_lorebook(target, &reason, now())
+        .rollback_lorebook(&session, target, &reason, now())
         .map_err(|e| AppError::Turn(e.to_string()))?;
 
     Ok(format!(
@@ -429,7 +435,7 @@ fn run_replay(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
     // would spend the next turn's injection on nothing and report success — the
     // user would see a confirmation and no change in the character.
     let world: Lorebook = repo
-        .read_lorebook()
+        .read_lorebook(&session)
         .map_err(|e| AppError::Turn(e.to_string()))?;
     if world.is_empty() {
         return Ok(

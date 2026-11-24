@@ -48,15 +48,15 @@
 //! a rollback, or a reopen: a toggle addresses an entry, and entries keep their
 //! ids across versions. That is the whole reason the flag is not in the chain.
 //!
-//! # Why nothing here takes a `CharacterId`
+//! # Why the key is a session and never a character
 //!
-//! The lorebook is one world's canon. The chain is global, so the table has no
-//! character column and these methods take no character. That is not a
-//! simplification — it is the invariant, and a signature that accepted a
-//! character would be an invitation to key the table by one. The failure such a
-//! design invites is not an error anywhere: it is two people standing in the
-//! same room reading different laws, which every test written against a single
-//! chain would pass.
+//! The lorebook is one world's canon, and a world is a session: the table is
+//! keyed by `session`, so two worlds cannot read each other's rules and each
+//! hands out its own version numbers. The key is **not** a character: two
+//! people standing in the same room read the same laws, and keying by character
+//! would give them different ones while every test written against a single
+//! chain passed. That distinction is the reason the session is an explicit
+//! parameter rather than a field on the repository.
 //!
 //! # What the domain layer already decided
 //!
@@ -80,10 +80,12 @@ fn store_err(e: LoreError) -> StoreError {
 }
 
 /// The greatest version number present, or `None` for an unwritten world.
-fn head_version(tx: &Transaction<'_>) -> Result<Option<u64>, StoreError> {
-    tx.query_row("SELECT MAX(version) FROM lore_revisions", [], |row| {
-        row.get::<_, Option<i64>>(0)
-    })
+fn head_version(tx: &Transaction<'_>, session: &SessionId) -> Result<Option<u64>, StoreError> {
+    tx.query_row(
+        "SELECT MAX(version) FROM lore_revisions WHERE session = ?1",
+        params![session.as_str()],
+        |row| row.get::<_, Option<i64>>(0),
+    )
     .map(|v| v.map(|n| u64::try_from(n).unwrap_or_default()))
     .map_err(|e| StoreError::Sqlite(e.to_string()))
 }
@@ -100,8 +102,7 @@ fn read_revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<LoreRevision> {
     // Decoding here rather than at the call site: a row that cannot be read is
     // a storage failure, and the domain error it becomes is the same whether it
     // is one version or a hundred.
-    let lore: Lorebook =
-        serde_json::from_str(&lore_json).unwrap_or_else(|_| Lorebook::new());
+    let lore: Lorebook = serde_json::from_str(&lore_json).unwrap_or_else(|_| Lorebook::new());
     Ok(LoreRevision {
         version: u64::try_from(row.get::<_, i64>("version")?).unwrap_or_default(),
         parent: row
@@ -154,6 +155,7 @@ impl SqliteCharacterMemoryRepository {
     /// the worker got to it.
     fn append_lore(
         &self,
+        session: &SessionId,
         lore: &Lorebook,
         reason: &str,
         recorded_at: i64,
@@ -166,15 +168,22 @@ impl SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let head = head_version(&tx)?;
+        let head = head_version(&tx, session)?;
         let version = head.map_or(0, |h| h + 1);
         let parent = head;
         check_chain(version, parent, head)?;
 
         tx.execute(
-            "INSERT INTO lore_revisions (version, parent, lore_json, reason, recorded_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![version, parent.map(|p| p as i64), lore_json, reason, recorded_at],
+            "INSERT INTO lore_revisions (session, version, parent, lore_json, reason, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                session.as_str(),
+                version,
+                parent.map(|p| p as i64),
+                lore_json,
+                reason,
+                recorded_at
+            ],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -190,12 +199,13 @@ impl SqliteCharacterMemoryRepository {
 }
 
 impl LorebookStore for SqliteCharacterMemoryRepository {
-    fn read_lorebook(&self) -> Result<Lorebook, LoreError> {
+    fn read_lorebook(&self, session: &SessionId) -> Result<Lorebook, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         let raw: Option<String> = conn
             .query_row(
-                "SELECT lore_json FROM lore_revisions ORDER BY version DESC LIMIT 1",
-                [],
+                "SELECT lore_json FROM lore_revisions \
+                  WHERE session = ?1 ORDER BY version DESC LIMIT 1",
+                params![session.as_str()],
                 |row| row.get(0),
             )
             .optional()
@@ -208,12 +218,16 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         }
     }
 
-    fn read_lorebook_version(&self, version: u64) -> Result<Option<Lorebook>, LoreError> {
+    fn read_lorebook_version(
+        &self,
+        session: &SessionId,
+        version: u64,
+    ) -> Result<Option<Lorebook>, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         let raw: Option<String> = conn
             .query_row(
-                "SELECT lore_json FROM lore_revisions WHERE version = ?1",
-                params![version as i64],
+                "SELECT lore_json FROM lore_revisions WHERE session = ?1 AND version = ?2",
+                params![session.as_str(), version as i64],
                 |row| row.get(0),
             )
             .optional()
@@ -226,16 +240,16 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         }
     }
 
-    fn load_lore_revisions(&self) -> Result<Vec<LoreRevision>, LoreError> {
+    fn load_lore_revisions(&self, session: &SessionId) -> Result<Vec<LoreRevision>, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         let mut stmt = conn
             .prepare(
                 "SELECT version, parent, lore_json, reason, recorded_at \
-                      FROM lore_revisions ORDER BY version ASC",
+                      FROM lore_revisions WHERE session = ?1 ORDER BY version ASC",
             )
             .map_err(|e| LoreError::Store(e.to_string()))?;
         let rows = stmt
-            .query_map([], read_revision)
+            .query_map(params![session.as_str()], read_revision)
             .map_err(|e| LoreError::Store(e.to_string()))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| LoreError::Store(e.to_string()))
@@ -243,6 +257,7 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
 
     fn write_lorebook(
         &self,
+        session: &SessionId,
         lore: &Lorebook,
         reason: &str,
         recorded_at: i64,
@@ -256,12 +271,13 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         if lore.is_empty() {
             return Err(LoreError::Empty);
         }
-        self.append_lore(lore, reason, recorded_at)
+        self.append_lore(session, lore, reason, recorded_at)
             .map_err(|e| LoreError::Store(e.to_string()))
     }
 
     fn rollback_lorebook(
         &self,
+        session: &SessionId,
         target: u64,
         reason: &str,
         recorded_at: i64,
@@ -272,9 +288,9 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         // world, and the author would have no way to tell that from having
         // authored a blank world.
         let restored = self
-            .read_lorebook_version(target)?
+            .read_lorebook_version(session, target)?
             .ok_or(LoreError::NoSuchVersion(target))?;
-        self.append_lore(&restored, reason, recorded_at)
+        self.append_lore(session, &restored, reason, recorded_at)
             .map_err(|e| LoreError::Store(e.to_string()))
     }
 
@@ -350,11 +366,15 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
 }
 
 impl EnabledOverrideStore for SqliteCharacterMemoryRepository {
-    fn read_entry_enabled(&self, entry_id: &str) -> Result<Option<bool>, LoreError> {
+    fn read_entry_enabled(
+        &self,
+        session: &SessionId,
+        entry_id: &str,
+    ) -> Result<Option<bool>, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         conn.query_row(
-            "SELECT enabled FROM lore_entry_enabled WHERE entry_id = ?1",
-            params![entry_id],
+            "SELECT enabled FROM lore_entry_enabled WHERE session = ?1 AND entry_id = ?2",
+            params![session.as_str(), entry_id],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -362,13 +382,18 @@ impl EnabledOverrideStore for SqliteCharacterMemoryRepository {
         .map_err(|e| LoreError::Store(e.to_string()))
     }
 
-    fn load_entry_enabled(&self) -> Result<std::collections::HashMap<String, bool>, LoreError> {
+    fn load_entry_enabled(
+        &self,
+        session: &SessionId,
+    ) -> Result<std::collections::HashMap<String, bool>, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         let mut stmt = conn
-            .prepare("SELECT entry_id, enabled FROM lore_entry_enabled")
+            .prepare("SELECT entry_id, enabled FROM lore_entry_enabled WHERE session = ?1")
             .map_err(|e| LoreError::Store(e.to_string()))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0)))
+            .query_map(params![session.as_str()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+            })
             .map_err(|e| LoreError::Store(e.to_string()))?;
         let mut out = std::collections::HashMap::new();
         for row in rows {
@@ -378,13 +403,18 @@ impl EnabledOverrideStore for SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
-    fn write_entry_enabled(&self, entry_id: &str, enabled: bool) -> Result<(), LoreError> {
+    fn write_entry_enabled(
+        &self,
+        session: &SessionId,
+        entry_id: &str,
+        enabled: bool,
+    ) -> Result<(), LoreError> {
         self.conn()
             .map_err(|e| LoreError::Store(e.to_string()))?
             .execute(
-                "INSERT INTO lore_entry_enabled (entry_id, enabled) VALUES (?1, ?2)
-                 ON CONFLICT(entry_id) DO UPDATE SET enabled = excluded.enabled",
-                params![entry_id, i64::from(enabled)],
+                "INSERT INTO lore_entry_enabled (session, entry_id, enabled) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(session, entry_id) DO UPDATE SET enabled = excluded.enabled",
+                params![session.as_str(), entry_id, i64::from(enabled)],
             )
             .map(|_| ())
             .map_err(|e| LoreError::Store(e.to_string()))

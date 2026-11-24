@@ -21,7 +21,8 @@ use std::collections::HashMap;
 
 use super::{ids, SqliteCharacterMemoryRepository, StoreError};
 
-const TURN_COLS: &str = "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, \
+const TURN_COLS: &str =
+    "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, \
                          tool_calls, scene_id, user_round, actor_round";
 
 fn bk<E: std::fmt::Display>(e: E) -> TranscriptError {
@@ -236,18 +237,10 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         // 角色回复 → `last_reply_at`。Narration 等其它 kind 两列都不动。
         match turn.kind {
             dio_core::memory::SourceType::UserMessage => {
-                Self::touch_session_wall_clock(
-                    &tx,
-                    &turn.session,
-                    "last_user_message_at",
-                )?;
+                Self::touch_session_wall_clock(&tx, &turn.session, "last_user_message_at")?;
             }
             dio_core::memory::SourceType::CharacterMessage => {
-                Self::touch_session_wall_clock(
-                    &tx,
-                    &turn.session,
-                    "last_reply_at",
-                )?;
+                Self::touch_session_wall_clock(&tx, &turn.session, "last_reply_at")?;
             }
             _ => {}
         }
@@ -255,11 +248,7 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         Ok(id)
     }
 
-    fn ensure_session(
-        &mut self,
-        session: &SessionId,
-        title: &str,
-    ) -> TranscriptResult<()> {
+    fn ensure_session(&mut self, session: &SessionId, title: &str) -> TranscriptResult<()> {
         let conn = self.conn().map_err(bk)?;
         // `created_at` 只在行不存在时写入；`title` 每次都更新（用户可能改名）。
         // 两个墙钟时间戳在这里不动——它们只由 `append_turn` 在同一事务里推进。
@@ -744,11 +733,9 @@ impl SqliteCharacterMemoryRepository {
             if began == now {
                 return Ok(id.clone());
             }
-            opened_by = dio_core::cluster::OpenedBy::between(
-                (&began.0, &began.1),
-                (&now.0, &now.1),
-            )
-            .as_str();
+            opened_by =
+                dio_core::cluster::OpenedBy::between((&began.0, &began.1), (&now.0, &now.1))
+                    .as_str();
             //  换段：旧的收在**这一条之前**。
             tx.execute(
                 "UPDATE clusters SET until_seq = ?1 WHERE id = ?2",
@@ -777,7 +764,7 @@ impl SqliteCharacterMemoryRepository {
     ) -> TranscriptResult<Vec<dio_core::cluster::PresenceEvent>> {
         let mut stmt = tx
             .prepare(
-                "SELECT at_seq, character, realm, zone, scene FROM state_history \
+                "SELECT at_seq, character, realm, zone, scene, health FROM state_history \
                  WHERE session = ?1 ORDER BY at_seq ASC, id ASC",
             )
             .map_err(bk)?;
@@ -789,21 +776,28 @@ impl SqliteCharacterMemoryRepository {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
                 ))
             })
             .map_err(bk)?;
         let mut events = Vec::new();
         for row in rows {
-            let (at_seq, character, realm, zone, scene) = row.map_err(bk)?;
+            let (at_seq, character, realm, zone, scene, health) = row.map_err(bk)?;
             let path = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
                 String::new()
             } else {
                 format!("{realm}/{zone}/{scene}")
             };
+            let character = dio_core::session::CharacterId::new(character);
+            //  能不能参与对话与位置一样是簇的边界成因：昏过去 = 离开对话，
+            //  醒来 = 回来。用户永远算能参与（说话的是屏幕前的人）。
+            let active = character.is_user()
+                || dio_core::session::position::is_communicative(super::health_from_str(&health));
             events.push(dio_core::cluster::PresenceEvent {
                 at_seq: at_seq.max(0) as u64,
-                character: dio_core::session::CharacterId::new(character),
+                character,
                 path,
+                active,
             });
         }
         Ok(events)

@@ -34,11 +34,25 @@ fn pos(realm: &str, zone: &str, scene: &str) -> CharacterPosition {
 }
 
 fn seed_realm(repo: &SqliteCharacterMemoryRepository, session: &str, name: &str) {
-    repo.insert_map_state(session, LAYER_REALM, REALM_ROOT_ID, None, name, None, "tmpl")
-        .expect("the realm is written");
+    repo.insert_map_state(
+        session,
+        LAYER_REALM,
+        REALM_ROOT_ID,
+        None,
+        name,
+        None,
+        "tmpl",
+    )
+    .expect("the realm is written");
 }
 
-fn seed_zone(repo: &SqliteCharacterMemoryRepository, session: &str, id: &str, realm: &str, name: &str) {
+fn seed_zone(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &str,
+    id: &str,
+    realm: &str,
+    name: &str,
+) {
     repo.insert_map_state(session, LAYER_ZONE, id, Some(realm), name, None, "tmpl")
         .expect("the zone is written");
 }
@@ -193,7 +207,8 @@ fn ensuring_a_path_creates_only_what_is_absent() {
     seed_realm(&repo, "s1", "世界1");
     seed_zone(&repo, "s1", "map_z1", REALM_ROOT_ID, "渡口");
 
-    let scene_id = ensure_path(&repo, "s1", &pos("冥界", "渡口", "石阶"), 7).expect("it is ensured");
+    let scene_id =
+        ensure_path(&repo, "s1", &pos("冥界", "渡口", "石阶"), 7).expect("it is ensured");
 
     // The scene was created under the zone that was already there.
     let scene = repo
@@ -203,7 +218,9 @@ fn ensuring_a_path_creates_only_what_is_absent() {
     assert_eq!(scene.name, "石阶");
     assert_eq!(scene.parent_id, "map_z1");
     // And the zone was not created a second time.
-    let zones = repo.list_map_children("s1", REALM_ROOT_ID).expect("it lists");
+    let zones = repo
+        .list_map_children("s1", REALM_ROOT_ID)
+        .expect("it lists");
     assert_eq!(zones.len(), 1, "{zones:?}");
 }
 
@@ -217,7 +234,8 @@ fn ensuring_a_path_creates_the_layers_underneath_it_too() {
     ensure_world(&mut repo, "s1");
     seed_realm(&repo, "s1", "世界1");
 
-    let scene_id = ensure_path(&repo, "s1", &pos("冥界", "渡口", "石阶"), 7).expect("it is ensured");
+    let scene_id =
+        ensure_path(&repo, "s1", &pos("冥界", "渡口", "石阶"), 7).expect("it is ensured");
 
     let scene = repo
         .load_map_state("s1", &scene_id)
@@ -244,9 +262,13 @@ fn ensuring_a_path_twice_does_not_duplicate_anything() {
     let second = ensure_path(&repo, "s1", &pos("冥界", "渡口", "石阶"), 9).expect("it is ensured");
 
     assert_eq!(first, second, "the same place is the same node");
-    let zones = repo.list_map_children("s1", REALM_ROOT_ID).expect("it lists");
+    let zones = repo
+        .list_map_children("s1", REALM_ROOT_ID)
+        .expect("it lists");
     assert_eq!(zones.len(), 1, "{zones:?}");
-    let scenes = repo.list_map_children("s1", &zones[0].id).expect("it lists");
+    let scenes = repo
+        .list_map_children("s1", &zones[0].id)
+        .expect("it lists");
     assert_eq!(scenes.len(), 1, "{scenes:?}");
 }
 
@@ -285,7 +307,10 @@ fn a_pending_change_carries_its_kind_and_its_author() {
         .expect("it is queued");
 
     let pending = repo.list_pending_map_changes("s1").expect("it lists");
-    let row = pending.iter().find(|p| p.id == id).expect("the row is there");
+    let row = pending
+        .iter()
+        .find(|p| p.id == id)
+        .expect("the row is there");
     assert_eq!(row.kind, "move");
     assert_eq!(row.requested_by, "char_00000003");
     assert_eq!(row.name, "岸边");

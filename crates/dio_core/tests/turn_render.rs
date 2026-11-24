@@ -459,15 +459,9 @@ fn an_unbound_speaker_is_rendered_as_given() {
         spoke(unbound, "UNBOUND 说不出站在哪的人说的话"),
     ]);
 
-    let out = render_binding_with_memory_and_role_world(
-        &kernel,
-        &me,
-        &card,
-        inputs,
-        Vec::new(),
-        None,
-    )
-    .expect("production render");
+    let out =
+        render_binding_with_memory_and_role_world(&kernel, &me, &card, inputs, Vec::new(), None)
+            .expect("production render");
 
     let joined = out
         .rendered
@@ -483,5 +477,8 @@ fn an_unbound_speaker_is_rendered_as_given() {
     );
     assert!(joined.contains("MINE"), "my own lines survive: {joined}");
     assert!(joined.contains("USER"), "the user is present: {joined}");
-    assert!(joined.contains("PRESENT"), "a co-scene character is heard: {joined}");
+    assert!(
+        joined.contains("PRESENT"),
+        "a co-scene character is heard: {joined}"
+    );
 }

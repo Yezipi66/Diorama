@@ -106,7 +106,14 @@ fn args(f: &Fixture) -> ChatArgs {
 /// The roster as a fresh process would build it: authored cards off disk. The
 /// bind path is what converges these onto the session's instances, so handing
 /// the run the authored cards each time is the honest restart simulation.
-fn characters(f: &Fixture) -> Vec<(CharacterId, dio_core::character_card::CharacterCard, CharacterPosition, HealthStatus)> {
+fn characters(
+    f: &Fixture,
+) -> Vec<(
+    CharacterId,
+    dio_core::character_card::CharacterCard,
+    CharacterPosition,
+    HealthStatus,
+)> {
     let library = CardLibrary::load_dir(&f.cards).expect("cards load");
     [(&f.a, "长安:酒馆:大厅"), (&f.b, "长安:酒馆:后院")]
         .iter()
@@ -231,7 +238,10 @@ fn restart_restores_the_instance_not_the_head() {
         let repo = reopen(&f);
         move_head(&repo, &who, "改名之后");
         let head = card_apply::head_revision(&repo, &who).unwrap();
-        assert!(head.version > original.base_version, "the head really moved");
+        assert!(
+            head.version > original.base_version,
+            "the head really moved"
+        );
         assert_ne!(head.card, original.card, "and to different content");
     }
 

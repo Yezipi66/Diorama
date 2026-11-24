@@ -12,8 +12,8 @@
 //! 这样"零散的手搓 strip_prefix + splitn"被替换成"查表取解析器"，报错文案
 //! 也不再各写各的。
 
-use dio_core::session::CharacterId;
 use dio_core::session::position::{CharacterPosition, HealthStatus};
+use dio_core::session::CharacterId;
 
 /// 解析错误。`message()` 直接可打印（模板化中文文案）。
 #[derive(Debug)]
@@ -36,26 +36,36 @@ impl CmdError {
 
 // ── 各命令的结构化参数 ────────────────────────────────────────────────
 
+/// `/move` 的解析结果：把某个角色挪到指定位置。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MoveArgs {
+    /// 要移动的角色 id。
     pub target: CharacterId,
+    /// 目标位置（界/域/场[/详情]，缺的层留空）。
     pub position: CharacterPosition,
 }
 
+/// `/heal` 的解析结果：改一个角色的健康档。
 #[derive(Debug, Clone, PartialEq)]
 pub struct HealArgs {
+    /// 要改健康档的角色 id。
     pub target: CharacterId,
+    /// 目标健康档（正常/受伤/昏迷/死亡/沉睡）。
     pub health: HealthStatus,
 }
 
 /// /set 的解析结果。`inject` 是括号里的可选对话文本。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetArgs {
+    /// 目标角色 id（原文照收，校验在调用方）。
     pub target_id: String,
+    /// 目标健康档。
     pub health: HealthStatus,
+    /// 括号里的可选对话文本：有的话随状态一起注入下一轮。
     pub inject: Option<String>,
 }
 
+/// `/map` 的子命令：列待审批 / 编辑路径 / 批准 / 驳回。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapSub {
     /// /map 或 /map pending —— 列待审批。
@@ -68,8 +78,10 @@ pub enum MapSub {
     Reject,
 }
 
+/// `/map` 的解析结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapArgs {
+    /// 子命令。
     pub sub: MapSub,
     /// Edit 才用：完整路径段（界/域/场[/详情]）。
     pub path_segments: Vec<String>,
@@ -77,6 +89,7 @@ pub struct MapArgs {
     pub id: Option<i64>,
 }
 
+/// `/approve` 的子形态：裸命令给用法，带 id 执行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApproveSub {
     /// /approve —— 用法提示。
@@ -85,25 +98,34 @@ pub enum ApproveSub {
     Run,
 }
 
+/// `/approve` 的解析结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApproveArgs {
+    /// 子形态。
     pub sub: ApproveSub,
+    /// 待审批项的数字 id；Help 时为 None。
     pub id: Option<i64>,
 }
 
 /// /reject 与 /approve 同构。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectSub {
+    /// /reject —— 缺参数，提示用法。
     Help,
+    /// /reject <id> —— 驳回该待审批项。
     Run,
 }
 
+/// `/reject` 的解析结果（与 /approve 同构）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RejectArgs {
+    /// 子形态。
     pub sub: RejectSub,
+    /// 待审批项的数字 id；Help 时为 None。
     pub id: Option<i64>,
 }
 
+/// `/edit` 的子形态：裸命令给用法，带文本执行改写。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditSub {
     /// /edit —— 缺参数，提示用法。
@@ -112,13 +134,16 @@ pub enum EditSub {
     Run,
 }
 
+/// `/edit` 的解析结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditArgs {
+    /// 子形态。
     pub sub: EditSub,
     /// 改写后的内容。
     pub text: String,
 }
 
+/// `/retry` 的子形态：重发；带参数属于误用，指去 /edit。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetrySub {
     /// /retry —— 重发最近一轮。
@@ -127,14 +152,17 @@ pub enum RetrySub {
     Misused,
 }
 
+/// `/retry` 的解析结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RetryArgs {
+    /// 子形态。
     pub sub: RetrySub,
 }
 
 /// /lore <角色ID> [@文件 | 文本]。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoreArgs {
+    /// 要重读设定 / 接受注入的角色 id。
     pub actor_id: String,
     /// `@` 前缀读文件；否则是注入文本本身。None = 用角色设定集。
     pub payload_kind: PayloadKind,
@@ -142,6 +170,7 @@ pub struct LoreArgs {
     pub text: String,
 }
 
+/// 第二参数的形态：没有 / 普通文本 / @文件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PayloadKind {
     /// 无第二参数：用角色设定集。
@@ -155,7 +184,9 @@ pub enum PayloadKind {
 /// /as <角色ID> <台词>。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AsArgs {
+    /// 台词归属的角色 id。
     pub actor_id: String,
+    /// 代演的台词正文（不经模型，按原文进对话）。
     pub line: String,
 }
 
@@ -205,7 +236,10 @@ pub fn parse_move(rest: &str) -> Result<MoveArgs, CmdError> {
     if let Some(d) = pos_parts.get(3) {
         pos = pos.with_detail(*d);
     }
-    Ok(MoveArgs { target, position: pos })
+    Ok(MoveArgs {
+        target,
+        position: pos,
+    })
 }
 
 impl HealArgs {
@@ -213,7 +247,9 @@ impl HealArgs {
     pub fn parse(rest: &str) -> Result<Self, CmdError> {
         let parts: Vec<&str> = rest.splitn(2, ' ').collect();
         if parts.len() != 2 {
-            return Err(CmdError::Usage("/heal <角色ID> <状态（正常/受伤/昏迷/死亡/沉睡）>"));
+            return Err(CmdError::Usage(
+                "/heal <角色ID> <状态（正常/受伤/昏迷/死亡/沉睡）>",
+            ));
         }
         let target = CharacterId::try_new(parts[0]).map_err(|_| bad_id(parts[0]))?;
         let health = parse_health_word(parts[1])
@@ -232,12 +268,34 @@ impl SetArgs {
         // 抽取括号内容（全角优先）
         let (main_part, inject) = if let Some(idx) = text.find('（') {
             let (main, paren) = text.split_at(idx);
-            let content = paren.trim_start_matches('（').trim_end_matches('）').trim().to_string();
-            (main.trim(), if content.is_empty() { None } else { Some(content) })
+            let content = paren
+                .trim_start_matches('（')
+                .trim_end_matches('）')
+                .trim()
+                .to_string();
+            (
+                main.trim(),
+                if content.is_empty() {
+                    None
+                } else {
+                    Some(content)
+                },
+            )
         } else if let Some(idx) = text.find('(') {
             let (main, paren) = text.split_at(idx);
-            let content = paren.trim_start_matches('(').trim_end_matches(')').trim().to_string();
-            (main.trim(), if content.is_empty() { None } else { Some(content) })
+            let content = paren
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim()
+                .to_string();
+            (
+                main.trim(),
+                if content.is_empty() {
+                    None
+                } else {
+                    Some(content)
+                },
+            )
         } else {
             (text, None)
         };
@@ -251,7 +309,11 @@ impl SetArgs {
         let target_id = parts[0].to_string();
         let health = parse_health_word(parts[1])
             .ok_or_else(|| CmdError::BadValue("无效的状态（正常/受伤/昏迷/死亡/沉睡）".into()))?;
-        Ok(Self { target_id, health, inject })
+        Ok(Self {
+            target_id,
+            health,
+            inject,
+        })
     }
 }
 
@@ -314,47 +376,82 @@ impl MapArgs {
 impl ApproveArgs {
     /// 整行 `/approve` 或 `/approve <id>`。
     pub fn parse(said: &str) -> Result<Self, CmdError> {
-        let after = said.strip_prefix("/approve").map(|r| r.trim()).unwrap_or_default();
+        let after = said
+            .strip_prefix("/approve")
+            .map(|r| r.trim())
+            .unwrap_or_default();
         if after.is_empty() {
-            Ok(Self { sub: ApproveSub::Help, id: None })
+            Ok(Self {
+                sub: ApproveSub::Help,
+                id: None,
+            })
         } else {
             let id = parse_id(after)?;
-            Ok(Self { sub: ApproveSub::Run, id: Some(id) })
+            Ok(Self {
+                sub: ApproveSub::Run,
+                id: Some(id),
+            })
         }
     }
 }
 
 impl RejectArgs {
+    /// 解析整句 `/reject …`。
     pub fn parse(said: &str) -> Result<Self, CmdError> {
-        let after = said.strip_prefix("/reject").map(|r| r.trim()).unwrap_or_default();
+        let after = said
+            .strip_prefix("/reject")
+            .map(|r| r.trim())
+            .unwrap_or_default();
         if after.is_empty() {
-            Ok(Self { sub: RejectSub::Help, id: None })
+            Ok(Self {
+                sub: RejectSub::Help,
+                id: None,
+            })
         } else {
             let id = parse_id(after)?;
-            Ok(Self { sub: RejectSub::Run, id: Some(id) })
+            Ok(Self {
+                sub: RejectSub::Run,
+                id: Some(id),
+            })
         }
     }
 }
 
 impl EditArgs {
+    /// 解析整句 `/edit …`。
     pub fn parse(said: &str) -> Result<Self, CmdError> {
-        let after = said.strip_prefix("/edit").map(|r| r.trim()).unwrap_or_default();
+        let after = said
+            .strip_prefix("/edit")
+            .map(|r| r.trim())
+            .unwrap_or_default();
         if after.is_empty() {
-            Ok(Self { sub: EditSub::Help, text: String::new() })
+            Ok(Self {
+                sub: EditSub::Help,
+                text: String::new(),
+            })
         } else {
-            Ok(Self { sub: EditSub::Run, text: after.to_string() })
+            Ok(Self {
+                sub: EditSub::Run,
+                text: after.to_string(),
+            })
         }
     }
 }
 
 impl RetryArgs {
+    /// 解析整句 `/retry …`。
     pub fn parse(said: &str) -> Result<Self, CmdError> {
-        let after = said.strip_prefix("/retry").map(|r| r.trim()).unwrap_or_default();
+        let after = said
+            .strip_prefix("/retry")
+            .map(|r| r.trim())
+            .unwrap_or_default();
         if after.is_empty() {
             Ok(Self { sub: RetrySub::Run })
         } else {
             // /retry <text> 是误用：重发不是改写，引导去 /edit。
-            Ok(Self { sub: RetrySub::Misused })
+            Ok(Self {
+                sub: RetrySub::Misused,
+            })
         }
     }
 }
@@ -362,7 +459,10 @@ impl RetryArgs {
 impl LoreArgs {
     /// `/lore <角色ID> [@文件 | 文本]`。`actor` 必填（无"默认唯一角色"形式）。
     pub fn parse(said: &str) -> Result<Self, CmdError> {
-        let after = said.strip_prefix("/lore").map(|r| r.trim()).unwrap_or_default();
+        let after = said
+            .strip_prefix("/lore")
+            .map(|r| r.trim())
+            .unwrap_or_default();
         let mut parts = after.splitn(2, char::is_whitespace);
         let actor_id = parts.next().unwrap_or_default().trim().to_string();
         let given = parts.next().unwrap_or_default().trim().to_string();
@@ -387,7 +487,10 @@ impl LoreArgs {
 impl AsArgs {
     /// `/as <角色ID> <台词>`。trim 后再 splitn（原实现的关键修复点）。
     pub fn parse(said: &str) -> Result<Self, CmdError> {
-        let after = said.strip_prefix("/as").map(|r| r.trim()).unwrap_or_default();
+        let after = said
+            .strip_prefix("/as")
+            .map(|r| r.trim())
+            .unwrap_or_default();
         let mut parts = after.splitn(2, char::is_whitespace);
         let actor_id = parts.next().unwrap_or_default().trim().to_string();
         let line = parts.next().unwrap_or_default().trim().to_string();
@@ -400,19 +503,32 @@ impl AsArgs {
 
 // ── 注册表：单一事实源 ────────────────────────────────────────────────
 
+/// 注册表里的命令身份 —— 关键字、帮助、补全都从这里派生。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlashName {
+    /// /status —— 查看所有角色的位置与健康。
     Status,
+    /// /move —— 把角色手动移到指定位置。
     Move,
+    /// /heal —— 修改角色的健康状态。
     Heal,
+    /// /set —— 手动改状态，可附带注入对话。
     Set,
+    /// /map —— 地图变更的查看 / 编辑 / 批准 / 驳回。
     Map,
+    /// /pending —— 列出待审批的地图变更。
     Pending,
+    /// /approve —— 批准一个待审批的地图变更。
     Approve,
+    /// /reject —— 驳回一个待审批的地图变更。
     Reject,
+    /// /edit —— 改写最近一轮。
     Edit,
+    /// /retry —— 原样重发最近一轮。
     Retry,
+    /// /lore —— 让某角色下一轮重读设定 / 注入内容。
     Lore,
+    /// /as —— 替某角色写一句台词（不经模型）。
     As,
 }
 
@@ -438,11 +554,15 @@ impl SlashName {
 
 /// 一条命令的元数据 + 解析器归属。前端提示 / help / 报错文案全读这里。
 pub struct SlashMeta {
+    /// 命令身份。
     pub name: SlashName,
+    /// 一句话说明（补全菜单与帮助都显示它）。
     pub summary: &'static str,
+    /// 用法模板（补全菜单占位、报错回显都用它）。
     pub usage: &'static str,
 }
 
+/// 全部命令的注册表：补全菜单 / 帮助 / 报错文案的单一事实源。
 pub fn all() -> Vec<SlashMeta> {
     vec![
         SlashMeta { name: SlashName::Status, summary: "查看当前会话所有角色的位置与健康", usage: "/status" },
@@ -463,8 +583,11 @@ pub fn all() -> Vec<SlashMeta> {
 /// 前端补全菜单要的数据：`(完整命令, 说明, 用法模板)`。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SlashCommandDto {
+    /// 带斜杠的完整命令（如 `/move`）。
     pub command: String,
+    /// 一句话说明。
     pub summary: String,
+    /// 用法模板。
     pub usage: String,
 }
 
@@ -498,7 +621,10 @@ mod tests {
 
     #[test]
     fn parse_move_missing_args_is_usage() {
-        assert!(matches!(parse_move("char_00000001"), Err(CmdError::Usage(_))));
+        assert!(matches!(
+            parse_move("char_00000001"),
+            Err(CmdError::Usage(_))
+        ));
     }
 
     #[test]
@@ -509,7 +635,10 @@ mod tests {
 
     #[test]
     fn heal_bad_state_is_bad_value() {
-        assert!(matches!(HealArgs::parse("char_00000001 飞天"), Err(CmdError::BadValue(_))));
+        assert!(matches!(
+            HealArgs::parse("char_00000001 飞天"),
+            Err(CmdError::BadValue(_))
+        ));
     }
 
     #[test]
@@ -522,14 +651,23 @@ mod tests {
     #[test]
     fn map_subcommands_route() {
         assert_eq!(MapArgs::parse("/map pending").unwrap().sub, MapSub::List);
-        assert_eq!(MapArgs::parse("/map approve 3").unwrap().sub, MapSub::Approve);
+        assert_eq!(
+            MapArgs::parse("/map approve 3").unwrap().sub,
+            MapSub::Approve
+        );
         assert_eq!(MapArgs::parse("/map reject 3").unwrap().sub, MapSub::Reject);
-        assert!(matches!(MapArgs::parse("/map nonsense"), Err(CmdError::Usage(_))));
+        assert!(matches!(
+            MapArgs::parse("/map nonsense"),
+            Err(CmdError::Usage(_))
+        ));
     }
 
     #[test]
     fn as_requires_both_args() {
-        assert!(matches!(AsArgs::parse("/as char_00000001"), Err(CmdError::Usage(_))));
+        assert!(matches!(
+            AsArgs::parse("/as char_00000001"),
+            Err(CmdError::Usage(_))
+        ));
         let a = AsArgs::parse("/as char_00000001 你好").unwrap();
         assert_eq!(a.actor_id, "char_00000001");
         assert_eq!(a.line, "你好");
@@ -545,8 +683,14 @@ mod tests {
 
     #[test]
     fn retry_with_arg_is_misused() {
-        assert!(matches!(RetryArgs::parse("/retry").unwrap().sub, RetrySub::Run));
-        assert!(matches!(RetryArgs::parse("/retry 改点别的").unwrap().sub, RetrySub::Misused));
+        assert!(matches!(
+            RetryArgs::parse("/retry").unwrap().sub,
+            RetrySub::Run
+        ));
+        assert!(matches!(
+            RetryArgs::parse("/retry 改点别的").unwrap().sub,
+            RetrySub::Misused
+        ));
     }
 
     #[test]

@@ -27,9 +27,7 @@ use dio_core::card_revision::{apply_claim, history_of, ApplyWarning, CardRevisio
 use dio_core::session::{CardInstance, CharacterId, InstanceTag, SessionId};
 use dio_store::SqliteCharacterMemoryRepository;
 
-use crate::card_apply::{
-    clear_divergence_for_fields, working_head, MANUAL_EDIT_SOURCE_MARKER,
-};
+use crate::card_apply::{clear_divergence_for_fields, working_head, MANUAL_EDIT_SOURCE_MARKER};
 
 /// What a person's edit of one field on a session instance produced.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,11 +67,12 @@ pub fn rebase(
     target_version: u64,
 ) -> Result<(CardInstance, Vec<String>), String> {
     let history = history_of(store, character).map_err(|e| e.to_string())?;
-    let Some(target) = history.iter().find(|r| r.version == target_version).cloned() else {
-        let available: Vec<String> = history
-            .iter()
-            .map(|r| format!("v{}", r.version))
-            .collect();
+    let Some(target) = history
+        .iter()
+        .find(|r| r.version == target_version)
+        .cloned()
+    else {
+        let available: Vec<String> = history.iter().map(|r| format!("v{}", r.version)).collect();
         return Err(format!(
             "角色 {character} 没有版本 v{target_version}（现有版本：{}）",
             if available.is_empty() {
@@ -85,7 +84,12 @@ pub fn rebase(
     };
     let instance = store
         .load_card_instance(session, character)?
-        .ok_or_else(|| format!("会话 {} 还没有角色 {character} 的卡实例，无法变基", session.as_str()))?;
+        .ok_or_else(|| {
+            format!(
+                "会话 {} 还没有角色 {character} 的卡实例，无法变基",
+                session.as_str()
+            )
+        })?;
     let changed: Vec<String> = diff_cards(&instance.card, &target.card)
         .into_iter()
         .map(|d| d.field)
@@ -123,10 +127,14 @@ pub fn manual_edit(
 ) -> Result<InstanceEdit, String> {
     let instance = store
         .load_card_instance(session, character)?
-        .ok_or_else(|| format!("会话 {} 还没有角色 {character} 的卡实例，无法编辑", session.as_str()))?;
-    let before = card_field_value(&instance.card, field).ok_or_else(|| {
-        format!("{field} is not a field of a card, so it has no value to edit")
-    })?;
+        .ok_or_else(|| {
+            format!(
+                "会话 {} 还没有角色 {character} 的卡实例，无法编辑",
+                session.as_str()
+            )
+        })?;
+    let before = card_field_value(&instance.card, field)
+        .ok_or_else(|| format!("{field} is not a field of a card, so it has no value to edit"))?;
     let claim = FieldChangeClaim {
         character: character.clone(),
         field: field.to_string(),
@@ -155,7 +163,8 @@ pub fn manual_edit(
         source_turn_ids: Vec::new(),
         recorded_at: 0,
     };
-    let applied = apply_claim(&[working_head(&base_revision)], &claim, 0).map_err(|e| e.to_string())?;
+    let applied =
+        apply_claim(&[working_head(&base_revision)], &claim, 0).map_err(|e| e.to_string())?;
     let changed: Vec<String> = applied.revision.diff.into_iter().map(|d| d.field).collect();
     let edited = CardInstance::new(instance.base_version, applied.revision.card);
     store.save_card_instance(session, character, &edited)?;
@@ -184,8 +193,10 @@ pub fn instance_tag(
     instance: &CardInstance,
 ) -> InstanceTag {
     let character = &instance.card.character_id;
-    let recorded = history_of(store, character)
-        .ok()
-        .and_then(|history| history.into_iter().find(|r| r.version == instance.base_version));
+    let recorded = history_of(store, character).ok().and_then(|history| {
+        history
+            .into_iter()
+            .find(|r| r.version == instance.base_version)
+    });
     instance.tag(recorded.as_ref())
 }

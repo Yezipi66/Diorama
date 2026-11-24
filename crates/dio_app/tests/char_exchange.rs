@@ -68,12 +68,9 @@ fn assert_note(
     repo: &SqliteCharacterMemoryRepository,
     expect: char_exchange::ImportNote,
 ) -> char_exchange::ImportSummary {
-    let summary = char_exchange::import_char(
-        cards_dir.to_str().unwrap(),
-        repo,
-        pkg.to_str().unwrap(),
-    )
-    .expect("import");
+    let summary =
+        char_exchange::import_char(cards_dir.to_str().unwrap(), repo, pkg.to_str().unwrap())
+            .expect("import");
     assert_eq!(summary.note, expect, "note mismatch");
     summary
 }
@@ -84,12 +81,8 @@ fn import_pkg(
     cards_dir: &Path,
     repo: &SqliteCharacterMemoryRepository,
 ) -> char_exchange::ImportSummary {
-    char_exchange::import_char(
-        cards_dir.to_str().unwrap(),
-        repo,
-        pkg.to_str().unwrap(),
-    )
-    .expect("import")
+    char_exchange::import_char(cards_dir.to_str().unwrap(), repo, pkg.to_str().unwrap())
+        .expect("import")
 }
 
 // ---------------------------------------------------------------------------
@@ -273,8 +266,7 @@ fn an_exported_package_carries_no_character_id() {
             // PortableCard.package_character_id 是"违规携带 id"的检测槽：
             // 正常导出恒为空串。断言它不存在**非空** id，而不是断言字段名
             // 不出现——字段名本身必然出现（serde 序列化），空值才是"无 id"。
-            let value: serde_json::Value =
-                serde_json::from_str(&text).expect("json entry parses");
+            let value: serde_json::Value = serde_json::from_str(&text).expect("json entry parses");
             if let Some(id) = value.get("package_character_id") {
                 assert!(
                     id.as_str().map_or(true, |s| s.is_empty()),
@@ -846,19 +838,12 @@ fn a_same_name_import_coexists_and_reports() {
     )
     .expect("export");
     // 导入到主库（已有"苏晚"）
-    let summary = assert_note(
-        &pkg,
-        cards.as_ref(),
-        &repo,
-        ImportNote::SameNameCoexists,
-    );
+    let summary = assert_note(&pkg, cards.as_ref(), &repo, ImportNote::SameNameCoexists);
     // 永不覆盖：导入的是一个全新号，不等于库里的"苏晚"
     assert_ne!(summary.character, _c1);
     // 两个"苏晚"并存：list_cast_names 现在有两个同名
     // （导入后 cast 里多了一个 char_00000002.json）
-    let count = std::fs::read_dir(cards)
-        .unwrap()
-        .count();
+    let count = std::fs::read_dir(cards).unwrap().count();
     assert!(count >= 2, "expected two cards in the cast, saw {count}");
 }
 
@@ -892,12 +877,7 @@ fn an_illegal_package_id_is_ignored_and_reminted() {
     }
 
     // 名字"违规角色"库里没有 → 只有违规 id 一个异常 → PackageIdIgnored
-    let summary = assert_note(
-        &pkg,
-        cards.as_ref(),
-        &repo,
-        ImportNote::PackageIdIgnored,
-    );
+    let summary = assert_note(&pkg, cards.as_ref(), &repo, ImportNote::PackageIdIgnored);
     // 导入的角色号是从 0 起的新号，绝不是包里塞的 00000099
     assert_ne!(summary.character, CharacterId::new("char_00000099"));
 }
@@ -945,5 +925,69 @@ fn a_hundred_version_chain_stays_small_and_is_rollback_readable() {
     assert_eq!(
         v36.card.core.core_identity, "版本 35",
         "v36 should hold the edit that wrote 版本 35 (0-indexed loop value)"
+    );
+}
+
+/// 回执只过「码 + 具体对象」：`Display` 的英文散文是日志用的，不能跟进界面。
+///
+/// 这条守的不是格式好看 —— 前端按码出中文句子，一旦这里混进英文原句，
+/// 用户看到的就是 `cannot read … : permission denied`。
+#[test]
+fn failure_receipts_carry_a_code_and_a_noun_not_an_english_sentence() {
+    let cases = [
+        CharError::Unreadable {
+            path: "/tmp/x.char".to_owned(),
+            cause: "permission denied".to_owned(),
+        },
+        CharError::Nameless {
+            name: "card.json".to_owned(),
+        },
+        CharError::MissingEntry {
+            wanted: "card.json".to_owned(),
+            found: vec!["card.json.bak".to_owned()],
+        },
+        CharError::Unwritable {
+            path: "/tmp/cards/苏晚.char".to_owned(),
+            cause: "read-only file system".to_owned(),
+        },
+        CharError::UnknownBaseline {
+            requested: 3,
+            available: vec![1, 2],
+        },
+    ];
+
+    let mut codes: Vec<&str> = cases.iter().map(CharError::code).collect();
+    codes.sort_unstable();
+    let unique = codes.len();
+    codes.dedup();
+    assert_eq!(codes.len(), unique, "两个分支共用一个码，前端只能译出一个");
+
+    for e in &cases {
+        let receipt = char_exchange::CharFailure::from(e);
+        assert!(!receipt.code.is_empty());
+        if let Some(detail) = &receipt.detail {
+            assert!(
+                !detail.contains("denied") && !detail.contains("system"),
+                "detail 混进了英文 cause：{detail}"
+            );
+        }
+    }
+
+    // 文件路径只留文件名：回执行已经点过是哪个包，整条路径是噪音。
+    let unwritable = char_exchange::CharFailure::from(&cases[3]);
+    assert_eq!(unwritable.code, "unwritable");
+    assert_eq!(unwritable.detail.as_deref(), Some("苏晚.char"));
+}
+
+/// 导入结果说明也是码：四种情况前端各有一句短语。
+#[test]
+fn import_notes_are_stable_codes() {
+    use char_exchange::ImportNote;
+    assert_eq!(ImportNote::Clean.code(), "clean");
+    assert_eq!(ImportNote::SameNameCoexists.code(), "same_name");
+    assert_eq!(ImportNote::PackageIdIgnored.code(), "package_id_ignored");
+    assert_eq!(
+        ImportNote::SameNameAndPackageId.code(),
+        "same_name_and_package_id"
     );
 }

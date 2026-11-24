@@ -422,15 +422,18 @@ fn multi_char_director_round_robin() {
 
     let r1 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r1, cid("char_00000001"));
-    director.record_speaker(&r1);
+    director.advance_round_robin();
+    director.record_speech(&r1);
 
     let r2 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r2, cid("char_00000002"));
-    director.record_speaker(&r2);
+    director.advance_round_robin();
+    director.record_speech(&r2);
 
     let r3 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r3, cid("char_00000003"));
-    director.record_speaker(&r3);
+    director.advance_round_robin();
+    director.record_speech(&r3);
 
     let r4 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r4, cid("char_00000001"));
@@ -479,7 +482,8 @@ fn multi_char_director_hard_cap_forces_user_input() {
     let mut rng = rand::thread_rng();
 
     for _ in 0..10 {
-        director.record_speaker(&cid("char_00000001"));
+        director.advance_round_robin();
+        director.record_speech(&cid("char_00000001"));
     }
 
     let responder = director.decide_responder(&[], &known, &mut rng);
@@ -502,7 +506,8 @@ fn multi_char_director_user_input_resets_counter() {
     let mut rng = rand::thread_rng();
 
     for _ in 0..10 {
-        director.record_speaker(&cid("char_00000001"));
+        director.advance_round_robin();
+        director.record_speech(&cid("char_00000001"));
     }
 
     assert!(director.decide_responder(&[], &known, &mut rng).is_none());

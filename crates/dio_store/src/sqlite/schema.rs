@@ -1,6 +1,6 @@
 //! Schema definition and hand-managed `PRAGMA user_version` migration (D4).
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::StoreError;
 
@@ -46,6 +46,10 @@ use super::StoreError;
 /// three frozen coordinates that turn perspective filtering into a predicate.
 /// Written once at append time; see [`apply_v32`] for why they are frozen and
 /// why the scene is a name path rather than a map node id.
+/// `39` = the lorebook is **per session** — `lore_revisions` and
+/// `lore_entry_enabled` gain a `session` key, each world gets its own version
+/// chain and its own entry switches. See [`apply_v39`] for where the old
+/// chain goes.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -64,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 39;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1169,8 +1173,6 @@ fn v31_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     Ok(has_enabled > 0)
 }
 
-
-
 /// v32 — every turn records the scene it was said in, and its round numbers.
 ///
 /// Three columns, all written **once, at append time**, and never recomputed:
@@ -1366,7 +1368,7 @@ fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         let events: Vec<dio_core::cluster::PresenceEvent> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT at_seq, character, realm, zone, scene FROM state_history \
+                    "SELECT at_seq, character, realm, zone, scene, health FROM state_history \
                      WHERE session = ?1 ORDER BY at_seq ASC, id ASC",
                 )
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -1378,21 +1380,30 @@ fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
                     ))
                 })
                 .map_err(|e| StoreError::Sqlite(e.to_string()))?;
             rows.map(|row| {
-                let (at_seq, character, realm, zone, scene) =
+                let (at_seq, character, realm, zone, scene, health) =
                     row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
                 let path = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
                     String::new()
                 } else {
                     format!("{realm}/{zone}/{scene}")
                 };
+                let character = dio_core::session::CharacterId::new(character);
+                //  回填与运行时同一句：昏过去 = 离开对话，醒来 = 回来；
+                //  用户永远算能参与。
+                let active = character.is_user()
+                    || dio_core::session::position::is_communicative(super::health_from_str(
+                        &health,
+                    ));
                 Ok(dio_core::cluster::PresenceEvent {
                     at_seq: at_seq.max(0) as u64,
-                    character: dio_core::session::CharacterId::new(character),
+                    character,
                     path,
+                    active,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?
@@ -1558,6 +1569,120 @@ fn apply_v37(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
         return Ok(());
     }
     backfill_clusters(tx)
+}
+
+/// v38：簇的边界把「能不能参与」也算进去 —— 昏迷/死亡/睡着 = 暂时离开对话，
+/// 醒来 = 回来。
+///
+/// 与 v37 同理，重建而不是加列：成员不落库（它是轨迹的投影），旧库的段是按
+/// 旧判据推的，只能把边界重推一遍。重推是幂等的，所以不判断「这个库到底有
+/// 没有状态变化」—— 一律重推，与 v37 同一做法。
+fn apply_v38(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turns")? || !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    if !table_exists(tx, "clusters")? {
+        return Ok(());
+    }
+    if column_exists(tx, "turns", "cluster_id")? {
+        tx.execute("UPDATE turns SET cluster_id = ''", [])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    }
+    tx.execute("DELETE FROM clusters", [])
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    backfill_clusters(tx)
+}
+
+/// v39：设定集按世界（会话）拆开 —— 每个世界一条版本链、一套条目开关。
+///
+/// # 为什么不要再共用
+///
+/// 「世界设定」这个页面的左栏列的是世界，用户看到的是一个世界一份设定；
+/// 而链是库级一条，点哪个世界都不会换内容。要让它可点，链就必须有归属。
+/// 位置、轨迹、簇边界早已按会话分开，设定集是最后一块共用的。
+///
+/// # 旧链归谁
+///
+/// 归**最早建的那个世界**（`sessions.created_at` 最小）。一个世界都没有时
+/// 归 CLI 的默认会话 `story_00000001`：空库上的 `dio lore set` 写的就是这个
+/// 会话，等第一个世界以同一 id 建起来时，那份设定还在。
+///
+/// 这不是「猜一个所有者」，而是「这条链在升级前本来就没有所有者」——它属于
+/// 整个项目。归给第一个世界是最小惊讶的选择：那个世界里的人本来就一直在读它。
+fn apply_v39(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    let owner = earliest_session(tx)?.unwrap_or_else(|| "story_00000001".to_owned());
+    let owner = owner.replace('\'', "''");
+
+    if table_exists(tx, "lore_revisions")? && !column_exists(tx, "lore_revisions", "session")? {
+        // 改名会把旧索引一起带过去（索引名不变），先删掉再建新形状的索引。
+        tx.execute_batch(&format!(
+            "DROP INDEX IF EXISTS lore_revisions_parent;
+             ALTER TABLE lore_revisions RENAME TO lore_revisions_v38;
+             CREATE TABLE lore_revisions (
+                 session     TEXT    NOT NULL,
+                 version     INTEGER NOT NULL,
+                 parent      INTEGER,
+                 lore_json   TEXT    NOT NULL,
+                 reason      TEXT    NOT NULL,
+                 recorded_at INTEGER NOT NULL,
+                 PRIMARY KEY (session, version)
+             ) STRICT;
+             INSERT INTO lore_revisions (session, version, parent, lore_json, reason, recorded_at)
+                 SELECT '{owner}', version, parent, lore_json, reason, recorded_at
+                   FROM lore_revisions_v38;
+             DROP TABLE lore_revisions_v38;
+             CREATE INDEX lore_revisions_parent ON lore_revisions(session, parent);"
+        ))
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    if table_exists(tx, "lore_entry_enabled")?
+        && !column_exists(tx, "lore_entry_enabled", "session")?
+    {
+        tx.execute_batch(&format!(
+            "ALTER TABLE lore_entry_enabled RENAME TO lore_entry_enabled_v38;
+             CREATE TABLE lore_entry_enabled (
+                 session  TEXT    NOT NULL,
+                 entry_id TEXT    NOT NULL,
+                 enabled  INTEGER NOT NULL,
+                 PRIMARY KEY (session, entry_id)
+             ) STRICT;
+             INSERT INTO lore_entry_enabled (session, entry_id, enabled)
+                 SELECT '{owner}', entry_id, enabled FROM lore_entry_enabled_v38;
+             DROP TABLE lore_entry_enabled_v38;"
+        ))
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// 最早建的世界，没有就 `None`。迁移用它决定旧链的归属。
+fn earliest_session(tx: &rusqlite::Transaction<'_>) -> Result<Option<String>, StoreError> {
+    if !table_exists(tx, "sessions")? {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT session FROM sessions ORDER BY created_at ASC, session ASC LIMIT 1",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|e| StoreError::Sqlite(e.to_string()))
+}
+
+/// v39 承诺的对象，供只读快路径检查：两张 lore 表都带 session 列。
+fn v39_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let has = |table: &str| -> Result<bool, StoreError> {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = 'session'",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(n > 0)
+    };
+    Ok(has("lore_revisions")? && has("lore_entry_enabled")?)
 }
 
 /// The objects v35 promises, checked by the fast path.
@@ -2358,7 +2483,9 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
         // its own reader. That surfaced as `database is locked` on open rather
         // than on the write that was blocked in the first place, which points
         // at the wrong line entirely.
-        v if v == SCHEMA_VERSION && v18_objects_present(conn)? => Ok(()),
+        v if v == SCHEMA_VERSION && v18_objects_present(conn)? && v39_objects_present(conn)? => {
+            Ok(())
+        }
         v if (0..SCHEMA_VERSION).contains(&v) || v == SCHEMA_VERSION => {
             let tx = conn
                 .transaction()
@@ -2469,6 +2596,8 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v35(&tx)?;
                     apply_v36(&tx)?;
                     apply_v37(&tx)?;
+                    apply_v38(&tx)?;
+                    apply_v39(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

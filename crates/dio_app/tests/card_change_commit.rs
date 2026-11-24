@@ -145,7 +145,9 @@ fn a_global_manual_edit_leaves_the_interior_and_counters_alone() {
         "a field nobody edited keeps counting"
     );
     assert_eq!(
-        card_apply::head_revision(&repo, &painter()).unwrap().version,
+        card_apply::head_revision(&repo, &painter())
+            .unwrap()
+            .version,
         1,
         "the chain itself did move"
     );
@@ -231,7 +233,9 @@ fn a_global_rollback_leaves_the_interior_and_counters_alone() {
         "a field nobody rolled back keeps counting"
     );
     assert_eq!(
-        card_apply::head_revision(&repo, &painter()).unwrap().version,
+        card_apply::head_revision(&repo, &painter())
+            .unwrap()
+            .version,
         2,
         "the rollback is a new chain version, not a deletion"
     );
@@ -267,7 +271,9 @@ fn a_refused_global_edit_changes_nothing() {
         "a refused edit must not zero a live streak"
     );
     assert_eq!(
-        card_apply::head_revision(&repo, &painter()).unwrap().version,
+        card_apply::head_revision(&repo, &painter())
+            .unwrap()
+            .version,
         0,
         "a refused edit writes no version"
     );

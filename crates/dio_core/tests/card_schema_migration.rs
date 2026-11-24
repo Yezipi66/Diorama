@@ -196,7 +196,11 @@ fn a_v1_cold_start_is_folded_into_three_questions_without_losing_text() {
     assert_eq!(migrated.from, "v1");
     assert_eq!(migrated.steps, vec![CardMigrationStep::V1ToV2]);
 
-    let cold = migrated.card.cold_start.as_ref().expect("cold_start survives");
+    let cold = migrated
+        .card
+        .cold_start
+        .as_ref()
+        .expect("cold_start survives");
     assert_eq!(cold.relationship_premise.as_deref(), Some("你是常客。"));
     assert_eq!(
         cold.initial_user_assumption.as_deref(),

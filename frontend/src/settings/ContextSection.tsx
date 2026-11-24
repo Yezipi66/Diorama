@@ -116,7 +116,7 @@ export function ContextSection({
       </h3>
 
       <p className="text-xs leading-relaxed text-muted-foreground">
-        每个角色独立计算，取三个上限里最紧的一个：该角色自身发言所在的用户回合、不少于 10 个用户回合、以及「窗口 × 倍数」条消息。区间内的记录全部计入，含用户消息与其他角色的发言。
+        每个角色独立计算，取三段里最短的一段：该角色自身发言所在的用户回合、不少于 10 个用户回合、以及「窗口 × 倍数」条消息。区间内的记录只有该角色当时在场时听得见的才计入。
       </p>
 
       <ul className="grid gap-4">
@@ -160,7 +160,7 @@ export function ContextSection({
       <p className="text-xs text-muted-foreground" data-testid="context-ceiling">
         {next
           ? `消息上限 ${next.window * next.multiplier} 条（${next.window} × ${next.multiplier}）。`
-          : "窗口与倍数都填成整数后，这里显示换算出的消息上限。"}
+          : "窗口与倍数都填成整数后，此处显示换算出的消息上限。"}
       </p>
 
       {problem ? (

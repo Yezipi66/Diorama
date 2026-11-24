@@ -526,12 +526,8 @@ fn a_user_edit_may_clear_a_cold_start_line() {
 #[test]
 fn clearing_a_required_field_is_still_refused_as_no_change() {
     // 反向的边界：`core.name` 不是散文，清空它不是一次编辑。
-    let refusal = apply_claim(
-        &history(),
-        &user_claim("core.name", "画师", ""),
-        2_000,
-    )
-    .expect_err("必填字段不能清空");
+    let refusal = apply_claim(&history(), &user_claim("core.name", "画师", ""), 2_000)
+        .expect_err("必填字段不能清空");
     assert!(
         matches!(refusal, ApplyRefusal::NoopChange { .. }),
         "{refusal:?}"

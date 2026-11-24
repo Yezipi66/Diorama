@@ -128,7 +128,10 @@ where
 /// Returns `None` when this process has nothing it could run another world's
 /// work *with* — no write model and no state model. In that case there is
 /// nothing to delegate, and a thread that polls forever would be pure cost.
-pub(crate) fn spawn<X>(ctx: DrainContext<X>, stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()>>
+pub(crate) fn spawn<X>(
+    ctx: DrainContext<X>,
+    stop: Arc<AtomicBool>,
+) -> Option<std::thread::JoinHandle<()>>
 where
     X: WriteModel + Send + Sync + Clone + 'static,
 {
@@ -168,7 +171,10 @@ where
 
 /// Is the main world quiet enough to work on someone else's backlog?
 fn main_world_quiet() -> bool {
-    dio_bg_queue::main_world_is_idle(crate::world_activity::last_llm_call(), std::time::Instant::now())
+    dio_bg_queue::main_world_is_idle(
+        crate::world_activity::last_llm_call(),
+        std::time::Instant::now(),
+    )
 }
 
 /// Pick the oldest world with pending work and run **one** job from it.
@@ -323,10 +329,7 @@ where
 fn finish(
     queue: &mut Queue,
     job: &dio_bg_queue::Job,
-    outcome: Result<
-        crate::bg_jobs::BgJobOutcome,
-        (crate::bg_jobs::BgJobOutcome, String),
-    >,
+    outcome: Result<crate::bg_jobs::BgJobOutcome, (crate::bg_jobs::BgJobOutcome, String)>,
     session: &SessionId,
 ) -> Result<(), String> {
     match outcome {
@@ -363,7 +366,11 @@ fn finish(
 fn sibling_queue_path(store_path: &Path, session: &str) -> Option<PathBuf> {
     let stem = store_path.file_stem()?.to_str()?;
     let parent = store_path.parent()?;
-    Some(parent.join(format!("{stem}.jobs")).join(format!("{session}.db")))
+    Some(
+        parent
+            .join(format!("{stem}.jobs"))
+            .join(format!("{session}.db")),
+    )
 }
 
 #[cfg(test)]
@@ -436,8 +443,8 @@ mod tests {
 
     #[test]
     fn a_sibling_queue_path_is_derived_from_the_store() {
-        let p = sibling_queue_path(Path::new("/data/memory.db"), "story_00000001")
-            .expect("derivable");
+        let p =
+            sibling_queue_path(Path::new("/data/memory.db"), "story_00000001").expect("derivable");
         assert_eq!(
             p,
             PathBuf::from("/data/memory.jobs/story_00000001.db"),

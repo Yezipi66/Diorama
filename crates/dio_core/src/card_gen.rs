@@ -299,7 +299,10 @@ mod tests {
             all.sort_unstable();
             let mut schema: Vec<&str> = CARD_FIELD_PATHS.to_vec();
             schema.sort_unstable();
-            assert_eq!(all, schema, "manifest must cover every card field exactly once");
+            assert_eq!(
+                all, schema,
+                "manifest must cover every card field exactly once"
+            );
         }
     }
 

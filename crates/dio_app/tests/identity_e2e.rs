@@ -20,9 +20,9 @@ use std::path::PathBuf;
 use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_multi_char, ChatArgs, PipedLines};
 use dio_app::config::Settings;
-use dio_llm::{Role, StubWriteModel, ThinkingPolicy};
 use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::CharacterId;
+use dio_llm::{Role, StubWriteModel, ThinkingPolicy};
 
 // 5 轮快速验证：通路正常 + 身份不漂移
 const SCRIPT_FAST: &str = "\
@@ -176,7 +176,14 @@ fn args(f: &Fixture) -> ChatArgs {
     .expect("args parse")
 }
 
-fn characters(f: &Fixture) -> Vec<(CharacterId, dio_core::character_card::CharacterCard, CharacterPosition, HealthStatus)> {
+fn characters(
+    f: &Fixture,
+) -> Vec<(
+    CharacterId,
+    dio_core::character_card::CharacterCard,
+    CharacterPosition,
+    HealthStatus,
+)> {
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("library loads");
     vec![
         (
@@ -270,7 +277,12 @@ fn check_suwan_ooc(replies: &[String]) -> Vec<String> {
     ooc
 }
 
-fn run_e2e<M: dio_llm::ChatModel>(f: &Fixture, settings: &Settings, model: &M, script: &str) -> String {
+fn run_e2e<M: dio_llm::ChatModel>(
+    f: &Fixture,
+    settings: &Settings,
+    model: &M,
+    script: &str,
+) -> String {
     let mut out: Vec<u8> = Vec::new();
     run_chat_multi_char(
         &args(f),

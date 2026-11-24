@@ -478,14 +478,8 @@ impl MultiCharDirector {
         speaker: &CharacterId,
         observer: &CharacterId,
     ) -> Option<String> {
-        let speaker_pos = self
-            .positions
-            .get(speaker)
-            .filter(|pos| pos.is_placed());
-        let observer_pos = self
-            .positions
-            .get(observer)
-            .filter(|pos| pos.is_placed());
+        let speaker_pos = self.positions.get(speaker).filter(|pos| pos.is_placed());
+        let observer_pos = self.positions.get(observer).filter(|pos| pos.is_placed());
         is_audible(speaker_pos, observer_pos).then(|| text.to_string())
     }
 }
@@ -588,10 +582,7 @@ mod tests {
         );
 
         // 有位置、但三级皆空（加载器现在就是这么如实交出来的）= 同一种不知道。
-        d.set_position(
-            cid("char_00000002"),
-            CharacterPosition::new("", "", ""),
-        );
+        d.set_position(cid("char_00000002"), CharacterPosition::new("", "", ""));
         assert_eq!(
             d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
             None,
@@ -621,7 +612,8 @@ mod tests {
         let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")])
             .with_hard_cap(8);
         for _ in 0..10 {
-            d.record_speaker(&cid("char_00000001"));
+            d.advance_round_robin();
+            d.record_speech(&cid("char_00000001"));
         }
         let known = vec![
             (cid("char_00000001"), "药师".to_string()),
@@ -694,8 +686,10 @@ mod tests {
     #[test]
     fn user_input_resets_consecutive_counter() {
         let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
-        d.record_speaker(&cid("char_00000001"));
-        d.record_speaker(&cid("char_00000002"));
+        d.advance_round_robin();
+        d.record_speech(&cid("char_00000001"));
+        d.advance_round_robin();
+        d.record_speech(&cid("char_00000002"));
         d.record_user_input();
         let known = vec![
             (cid("char_00000001"), "药师".to_string()),

@@ -82,7 +82,7 @@ fn the_schema_carries_the_visibility_table() {
     // A lower bound, for the reason the v13 guard is written that way: an
     // equality here would have to be *deleted* the day the schema moves on,
     // and deleting it loses the ordering claim it made.
-    assert!(
+    const _: () = assert!(
         SCHEMA_VERSION >= 24,
         "this slice added v24; anything above it also satisfies this"
     );

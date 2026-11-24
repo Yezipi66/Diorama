@@ -86,7 +86,7 @@ pub fn last_llm_call() -> Option<Instant> {
     // Rebase onto the monotonic clock: comparing two `Instant`s is immune to
     // the wall clock moving underneath us, which a 300-second threshold has
     // five minutes of exposure to.
-    Some(Instant::now().checked_sub(elapsed)?)
+    Instant::now().checked_sub(elapsed)
 }
 
 /// Reset the stamp, so a test can ask "what does a fresh process look like?"

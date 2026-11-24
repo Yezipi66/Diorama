@@ -8,9 +8,7 @@
 
 use dio_core::character_card::{CharacterCard, CharacterCore, ColdStart, ExpiryPolicy};
 use dio_core::composer::{annotation_table, ordered, ordered_lines};
-use dio_core::projection::{
-    project_character, ColdStartRuntime, DiagnosticSubject, UnresolvedReason,
-};
+use dio_core::projection::{project_character, ColdStartRuntime};
 use dio_core::render::rendered;
 use dio_core::scope::{CharacterScope, ColdStartSource};
 use dio_core::session::ids::CharacterId;

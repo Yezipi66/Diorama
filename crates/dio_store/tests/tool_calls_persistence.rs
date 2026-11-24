@@ -244,7 +244,7 @@ fn v19_to_v20_migration_adds_tool_calls_column() {
         // ordering claim — "everything after v20 lands too" — is what the test
         // is actually about.
         assert_eq!(version, SCHEMA_VERSION);
-        assert!(
+        const _: () = assert!(
             SCHEMA_VERSION > 20,
             "this test only means something while later stages exist to apply"
         );

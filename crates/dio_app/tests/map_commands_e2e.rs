@@ -234,16 +234,12 @@ fn a_new_world_starts_with_a_realm() {
     );
 
     // 这个世界是谁？不开 `--new` 时它自动挑/建，所以从 store 反查唯一的世界。
-    let repo =
-        dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("open store");
-    let rows = dio_core::transcript::TranscriptStore::session_rows(&repo)
-        .expect("session rows");
+    let repo = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("open store");
+    let rows = dio_core::transcript::TranscriptStore::session_rows(&repo).expect("session rows");
     assert_eq!(rows.len(), 1, "exactly one world was created: {rows:?}");
     let session = rows[0].0.as_str().to_string();
 
-    let realms = repo
-        .list_map_by_layer(&session, 1)
-        .expect("list realms");
+    let realms = repo.list_map_by_layer(&session, 1).expect("list realms");
     assert_eq!(realms.len(), 1, "the new world has one realm: {realms:?}");
     assert_eq!(realms[0].source, "tmpl");
     assert_eq!(realms[0].parent_id, "");
@@ -260,8 +256,7 @@ fn two_worlds_maps_do_not_leak_into_each_other() {
     let f = fixture();
 
     // World A: open for real (goes through the seeding path).
-    let mut repo =
-        dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("open store");
+    let mut repo = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("open store");
     dio_core::transcript::TranscriptStore::ensure_session(
         &mut repo,
         &dio_core::session::SessionId::new("story_00000001"),

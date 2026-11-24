@@ -227,6 +227,21 @@ impl ConversationWindow {
         }
     }
 
+    /// 先数后筛的切点：在**未筛**的行上数轮数与预算，返回窗口起点的下标
+    /// （`rows.len()` = 空窗口）。
+    ///
+    /// 取数顺序（owner 2026-11-19）：**窗口判定范围，经历判定看不看，取交集**。
+    /// 这一步只做前者——轮数、消息帽都在未筛的流上数（别人在另一间屋子的话
+    /// 占范围的名额，但不给内容）；调用方拿返回的下标与 `judge_turns` 的结果
+    /// 取交集，得到这个角色真正看到的行。
+    ///
+    /// `rows` 必须已去作废行、按 seq 升序。边界数学与 [`Self::apply_for_observer`]
+    /// 同一份（[`observer_window_start`]），只是喂的是未筛的流。
+    #[must_use]
+    pub fn window_start_index(&self, rows: &[&TurnRecord], observer: &CharacterId) -> usize {
+        observer_window_start(rows, observer, self.max_turns, self.records_per_turn)
+    }
+
     /// Apply the window to turns fetched **oldest first**.
     ///
     /// Keeps the newest `max_turns` and preserves their recorded order. Any
@@ -305,17 +320,17 @@ impl ConversationWindow {
     /// `max(keep, MIN_WINDOW_ROUNDS)` rounds back. That is the whole of
     /// [`observer_window_start`].
     #[must_use]
-    pub fn apply_for_observer(self, fetched: &[TurnRecord], observer: &CharacterId) -> WindowedHistory {
+    pub fn apply_for_observer(
+        self,
+        fetched: &[TurnRecord],
+        observer: &CharacterId,
+    ) -> WindowedHistory {
         let current: Vec<&TurnRecord> = fetched
             .iter()
             .filter(|t| t.superseded_by.is_empty())
             .collect();
-        let start = observer_window_start(
-            &current,
-            observer,
-            self.max_turns,
-            self.records_per_turn,
-        );
+        let start =
+            observer_window_start(&current, observer, self.max_turns, self.records_per_turn);
         let turns = current[start..]
             .iter()
             .map(|t| (*t).to_conversation_turn())
@@ -524,7 +539,10 @@ fn silent_rounds_after_last_turn(current: &[&TurnRecord], observer: &CharacterId
         // which is what this function always did.
         let user_rounds = current.iter().filter(|t| t.is_from_user()).count();
         return match current.iter().rposition(|t| &t.speaker == observer) {
-            Some(last) => current[last + 1..].iter().filter(|t| t.is_from_user()).count(),
+            Some(last) => current[last + 1..]
+                .iter()
+                .filter(|t| t.is_from_user())
+                .count(),
             None => user_rounds,
         };
     }
@@ -802,9 +820,7 @@ mod tests {
                 if from_user {
                     user_round += 1;
                 }
-                let own = actor_round
-                    .entry(speaker.as_str().to_string())
-                    .or_insert(0);
+                let own = actor_round.entry(speaker.as_str().to_string()).or_insert(0);
                 *own += 1;
                 TurnRecord {
                     id: TurnId::new(format!("turn_{seq:08}")),
@@ -830,7 +846,7 @@ mod tests {
     }
 
     /// `rounds` user rounds in which only `speaker` gets a line.
-    fn solo_rounds<'a>(rounds: usize, speaker: &'a str) -> Vec<&'a str> {
+    fn solo_rounds(rounds: usize, speaker: &str) -> Vec<&str> {
         (0..rounds).flat_map(|_| [USER, speaker]).collect()
     }
 
@@ -924,11 +940,19 @@ mod tests {
         assert_eq!(a.first_seq, Some(40), "A drops its first ten rounds");
         assert_eq!(a.len(), 40, "ten rounds of four records");
         assert_eq!(own(&a, A), 20, "and keeps exactly its budget");
-        assert_eq!(b.first_seq, Some(0), "B fits in twenty rounds; nothing to drop");
+        assert_eq!(
+            b.first_seq,
+            Some(0),
+            "B fits in twenty rounds; nothing to drop"
+        );
         assert_eq!(b.len(), 80);
         assert_eq!(own(&b, B), 20);
         assert!(a.len() < b.len(), "one window, two honest answers");
-        assert_eq!(by_records.len(), 20, "the record window cannot tell them apart");
+        assert_eq!(
+            by_records.len(),
+            20,
+            "the record window cannot tell them apart"
+        );
     }
 
     #[test]
@@ -1017,7 +1041,11 @@ mod tests {
             209,
             "20 × 10 records + probe + slack"
         );
-        assert_eq!(ConversationWindow::new(20).fetch_span(4), 209, "ten dominates");
+        assert_eq!(
+            ConversationWindow::new(20).fetch_span(4),
+            209,
+            "ten dominates"
+        );
         assert_eq!(
             ConversationWindow::new(20).fetch_span(15),
             309,
@@ -1047,7 +1075,11 @@ mod tests {
 
         let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
 
-        assert_eq!(seen.len(), 192, "≤ 200 records, and a whole number of rounds");
+        assert_eq!(
+            seen.len(),
+            192,
+            "≤ 200 records, and a whole number of rounds"
+        );
         assert_eq!(seen.first_seq, Some(128), "backed up to round eight");
         assert_eq!(
             seen.turns[0].speaker,
@@ -1109,7 +1141,10 @@ mod tests {
 
         let records = script(&solo_rounds(3, A));
         let seen = window.apply_for_observer(&records, &observer(A));
-        assert!(!seen.is_empty(), "one record per turn still leaves a window");
+        assert!(
+            !seen.is_empty(),
+            "one record per turn still leaves a window"
+        );
     }
 
     #[test]
@@ -1191,7 +1226,11 @@ mod tests {
         let unpenalised = ConversationWindow::new(20)
             .apply_for_observer(&script(&solo_rounds(20, A)), &observer(A));
 
-        assert_eq!(seen.first_seq, Some(126), "80 - 17 rounds, two records each");
+        assert_eq!(
+            seen.first_seq,
+            Some(126),
+            "80 - 17 rounds, two records each"
+        );
         assert_eq!(seen.len(), 34);
         assert!(
             seen.len() < unpenalised.len(),
@@ -1214,7 +1253,11 @@ mod tests {
         }
 
         let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
-        assert_eq!(seen.turns.len(), 28, "twenty minus 121//20 keeps fourteen rounds");
+        assert_eq!(
+            seen.turns.len(),
+            28,
+            "twenty minus 121//20 keeps fourteen rounds"
+        );
         assert_eq!(seen.first_seq, Some(14), "and it opens on a user message");
         assert!(seen.more_before);
     }
@@ -1230,7 +1273,11 @@ mod tests {
         let records = script(&steps);
 
         let seen = ConversationWindow::new(20).apply_for_observer(&records, &observer(A));
-        assert_eq!(seen.turns.len(), 36, "forty rounds of silence cost two turns");
+        assert_eq!(
+            seen.turns.len(),
+            36,
+            "forty rounds of silence cost two turns"
+        );
     }
 
     #[test]
@@ -1245,7 +1292,9 @@ mod tests {
                 USER, A, A, USER, A, A, USER, A, A, USER, A, A, USER, A, A, USER, A, A,
             ],
             // two characters alternating
-            &[USER, A, USER, B, USER, A, USER, B, USER, A, USER, B, USER, A],
+            &[
+                USER, A, USER, B, USER, A, USER, B, USER, A, USER, B, USER, A,
+            ],
             // the user sends two in a row
             &[USER, USER, A, USER, USER, A, USER, USER, A, USER, USER, A],
             // a round where nobody but the user spoke at all
@@ -1318,7 +1367,10 @@ mod tests {
         let seen = ConversationWindow::new(0).apply_for_observer(&records, &observer(A));
 
         assert!(seen.is_empty());
-        assert!(seen.more_before, "a zero window drops, it does not start empty");
+        assert!(
+            seen.more_before,
+            "a zero window drops, it does not start empty"
+        );
         assert_eq!(seen.first_seq, None);
         assert_eq!(seen.recent_context(), None);
     }

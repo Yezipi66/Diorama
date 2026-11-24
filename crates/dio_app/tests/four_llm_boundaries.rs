@@ -478,7 +478,12 @@ fn the_director_sees_the_roster_but_no_card_secrets_and_no_relationships() {
         ),
     ];
     director
-        .decide(&candidates, &["画师: 我先走了。".to_string()], "路上小心", None)
+        .decide(
+            &candidates,
+            &["画师: 我先走了。".to_string()],
+            "路上小心",
+            None,
+        )
         .expect("the spy answers with an id");
 
     let prompt = model.prompts();
@@ -562,7 +567,12 @@ fn every_director_tool_answers_only_from_the_decision_context() {
             HealthStatus::Normal,
             1,
         ));
-        let _ = director.decide(&scratch, &["画师: 我先走了。".to_string()], "路上小心", None);
+        let _ = director.decide(
+            &scratch,
+            &["画师: 我先走了。".to_string()],
+            "路上小心",
+            None,
+        );
         // The tool name appears in the advertised tool section; that is the
         // surface being declared, not data crossing it.
         assert!(

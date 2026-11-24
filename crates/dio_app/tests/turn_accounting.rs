@@ -237,7 +237,13 @@ fn write_world(f: &Fixture) {
     let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     store
         .write_lorebook(
-            &dio_lorebook::lorebook::Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "灯塔已经很多年没人来看了。", Vec::new())),
+            &dio_core::session::SessionId::new("story_00000001"),
+            &dio_lorebook::lorebook::Lorebook::with_entry(LoreEntry::new(
+                "lore_0001",
+                "设定",
+                "灯塔已经很多年没人来看了。",
+                Vec::new(),
+            )),
             "as authored",
             1_000,
         )
@@ -630,9 +636,10 @@ fn a_payload_alone_makes_a_world() {
     // `world_scope` refuses an empty lorebook, so "the payload was stored and
     // handed over" is not enough — it has to survive the same validation the
     // author's own world does.
-    let empty = dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook::with_entry(
-        LoreEntry::new("lore_0001", "钟楼", String::new(), Vec::new()),
-    ));
+    let empty =
+        dio_app::lorebook_inject::world_scope(&dio_lorebook::lorebook::Lorebook::with_entry(
+            LoreEntry::new("lore_0001", "钟楼", String::new(), Vec::new()),
+        ));
     assert!(empty.is_none(), "an empty lorebook must not become a world");
 }
 

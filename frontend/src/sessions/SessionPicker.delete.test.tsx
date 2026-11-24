@@ -106,7 +106,7 @@ describe("删世界的入口", () => {
 
     const dialog = screen.getByRole("alertdialog");
     expect(dialog.textContent).toContain("发言记录、角色状态、记忆、修订与待写提案");
-    expect(dialog.textContent).not.toContain("仅移除该世界在列表中的条目");
+    expect(dialog.textContent).not.toContain("仅移除该世界的名称");
   });
 
   it("with the switch off the dialog says only the name goes", async () => {
@@ -114,7 +114,7 @@ describe("删世界的入口", () => {
     await askToDelete("江湖");
 
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog.textContent).toContain("仅移除该世界在列表中的条目");
+    expect(dialog.textContent).toContain("仅移除该世界的名称");
     // 不能给出会一并删除记忆的印象——用户看到的就是他不会丢记忆。
     expect(dialog.textContent).not.toContain("本次删除将移除");
     // 设置项名字取自设置页常量，改名不会只改到这一半。

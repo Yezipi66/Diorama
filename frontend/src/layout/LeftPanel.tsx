@@ -1,7 +1,15 @@
-import { BookOpen, Layers, Users, User } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, Layers, Map as MapIcon, Users, User } from "lucide-react";
 import { useEffect, useState } from "react";
-import { getCharacterAvatar, type SessionRosterEntryDto } from "../api";
+import {
+  getCharacterAvatar,
+  getWorldLorebook,
+  type SessionRosterEntryDto,
+  type WorldChapterInputDto,
+  type WorldViewDto,
+} from "../api";
 import { judgePresence, type Placement } from "./presence";
+import { projectSceneTree, SceneTreeList } from "./sceneTree";
+import { CONTENT_TEXT } from "./textTokens";
 import { resolveThemeColor } from "./themeColor";
 import {
   filterRoster,
@@ -13,18 +21,29 @@ import {
 import type { ReactNode } from "react";
 
 /**
- * 左栏：角色（场景树 / 在场 / 角色库）。
+ * 左栏：角色（场景树 / 角色库）。
  *
- * 这一批**只放标题 + 空态** —— 场景树与角色库属于「角色管理」那一页
- * （裁决的顺序：会话浏览 → 角色管理 → 设置），硬塞进来会让这一批太胖，
- * 而且场景树要接 `get_scene_tree`，那是下一轮的活。
+ * 场景树默认从 `placements`（正在看的那个会话的位置列）投影出来
+ * （`projectSceneTree`，投影规则与后端 `build_scene_tree` 对齐）；
+ * `sceneTree` prop 是调用方覆盖用的，没给就用投影。树长不出来（这个
+ * 世界还没有人落位）才显示空态。
  *
- * 空态写清楚「这里会有什么」而不是「这里什么都没有」：用户看到空栏会以为
- * 程序坏了。
+ * 在场 strip（`PresenceStrip`）在**角色库**的头部、搜索框之上：在场说的
+ * 是人，不挂在场景树下面（挂树下会读成树的附属）。
  */
 
+/**
+ * 节标题下方内容的缩进：**与标题文字对齐**（px-2 的 8px + 图标 12px +
+ * 间距 8px = 28px，即 `pl-7`）。标题有图标，正文就得缩进这一格 ——
+ * 三节共用同一个量，不各写各的。
+ */
+const SECTION_BODY = "pl-7";
+
 export interface LeftPanelProps {
-  /** 场景树（下一批接 `get_scene_tree`）。 */
+  /**
+   * 场景树覆盖。没给时从 `placements` 投影（`projectSceneTree`）——
+   * 那是左栏树的默认来源：与下面的名册同一份行，预览与运行两条路径都对。
+   */
   sceneTree?: ReactNode;
   /** 在场角色。 */
   present?: ReactNode;
@@ -32,6 +51,8 @@ export interface LeftPanelProps {
   roster?: ReactNode;
   /** 点击「角色库」标题时打开角色管理页面。 */
   onOpenCharacterManager?: () => void;
+  /** 点击「场景」标题时打开场景管理页面（改名与浏览，和角色库同一套入口）。 */
+  onOpenSceneManager?: () => void;
   /**
    * 点击**最上面的「世界设定」**入口时打开世界设定管理页。
    *
@@ -39,6 +60,13 @@ export interface LeftPanelProps {
    * 没开局也该能改。没给调用方时仍显示入口（不可点），保持左栏结构稳定。
    */
   onOpenLorebook?: () => void;
+  /**
+   * 速览读取的世界 id（预览态用被预览的世界，否则用正在跑的那个）。
+   *
+   * 设定集按世界分开，左栏这一节也要跟着选中的世界走；没有世界时
+   * 说明「还没进入世界」，而不是把别处的设定当成本世界的。
+   */
+  sessionId?: string | null;
   /**
    * 点击**具体角色行**时打开角色管理页并选中该角色。
    *
@@ -130,7 +158,9 @@ export function LeftPanel({
   present,
   roster,
   onOpenCharacterManager,
+  onOpenSceneManager,
   onOpenLorebook,
+  sessionId,
   onSelectCharacter,
   onOpenSessionInstance,
   cast,
@@ -138,7 +168,19 @@ export function LeftPanel({
   placements,
   speakerId,
 }: LeftPanelProps) {
-  const empty = !sceneTree && !present && !roster;
+  // 场景 / 世界设定两节收不收起来（默认展开；折叠只影响这一栏的内容，标题照常在）。
+  const [sceneOpen, setSceneOpen] = useState(true);
+  const [worldOpen, setWorldOpen] = useState(true);
+  // 场景树：调用方没给就从名册的位置列投影（`projectSceneTree`）。
+  // 树只表达结构（谁站在哪、路径几层），不做在场高亮。
+  // 这个世界还没有人落位时投影为空 → 走空态。
+  const projectedTree = sceneTree ?? (
+    (() => {
+      const nodes = projectSceneTree(placements ?? []);
+      return nodes.length > 0 ? <SceneTreeList nodes={nodes} /> : null;
+    })()
+  );
+  const empty = !projectedTree && !present && !roster;
   const castList = cast ?? [];
 
   return (
@@ -149,81 +191,83 @@ export function LeftPanel({
         模仿「角色库」那个可点 section label 的样式（图标 + 小标题），
         但它是这一栏的第一件事 —— 世界设定不属于「这一局」，没开局也该能改。
       */}
-      <div className="px-3 pt-3">
-        <div
+      <div className="px-3 pt-3 pb-3">
+        <SectionHeading
+          icon={<BookOpen className="size-3 text-muted-foreground" />}
+          label="世界设定"
           onClick={onOpenLorebook}
-          className={`flex items-center gap-2 rounded-md px-2 py-1 ${
-            onOpenLorebook
-              ? "cursor-pointer hover:bg-muted/30"
-              : "cursor-default"
-          }`}
-          data-testid="lorebook-entry"
-        >
-          <BookOpen className="size-3 text-muted-foreground" />
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground/70">
-            世界设定
-          </span>
-        </div>
+          testId="lorebook-entry"
+          collapsed={!worldOpen}
+          onToggle={() => setWorldOpen((open) => !open)}
+          toggleTestId="lorebook-toggle"
+        />
+        {worldOpen ? (
+          <div className={SECTION_BODY}>
+            <WorldLorebookList sessionId={sessionId} />
+          </div>
+        ) : null}
       </div>
 
-      {empty ? (
-        <div className="px-3 py-4">
-          <SectionLabel>场景</SectionLabel>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            开一局之后，这里是场景树（界 › 地 › 场 › 处）与在场角色。
-          </p>
+      {projectedTree || empty ? (
+        <div className="border-t px-3 py-3">
+          <SectionHeading
+            icon={<MapIcon className="size-3 text-muted-foreground" />}
+            label="场景"
+            onClick={onOpenSceneManager}
+            testId="scene-entry"
+            collapsed={!sceneOpen}
+            onToggle={() => setSceneOpen((open) => !open)}
+            toggleTestId="scene-toggle"
+          />
+          {sceneOpen ? (
+            <div className={SECTION_BODY}>
+              {projectedTree ?? (
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  开始对话后，此处显示场景树（界 › 域 › 场 › 处）。
+                </p>
+              )}
+            </div>
+          ) : null}
         </div>
-      ) : (
-        <>
-          {sceneTree ? (
-            <div className="px-3 py-3">
-              <SectionLabel>场景</SectionLabel>
-              {sceneTree}
-            </div>
-          ) : null}
-          {present ? (
-            <div className="px-3 py-3">
-              <SectionLabel>在场</SectionLabel>
-              {present}
-            </div>
-          ) : null}
-          {roster ? (
-            <div className="px-3 py-3">
-              <div
-                onClick={onOpenCharacterManager}
-                className={`flex items-center gap-2 cursor-pointer hover:bg-muted/30 rounded-md px-2 py-1 ${
-                  onOpenCharacterManager ? "" : "cursor-default"
-                }`}
-              >
-                <User className="size-3 text-muted-foreground" />
-                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground/70">
-                  角色库
-                </span>
-              </div>
-              {roster}
-            </div>
-          ) : null}
-        </>
-      )}
+      ) : null}
+
+      {present ? (
+        <div className="border-t px-3 py-3">
+          <SubLabel>在场</SubLabel>
+          {present}
+        </div>
+      ) : null}
+
+      {roster ? (
+        <div className="border-t px-3 py-3">
+          <SectionHeading
+            icon={<User className="size-3 text-muted-foreground" />}
+            label="角色库"
+            onClick={onOpenCharacterManager}
+          />
+          {roster}
+        </div>
+      ) : null}
 
       {/*
         这个世界里的**人**（名册）。
 
-        放在最下面，且**独立于上面的空态** —— 「场景树还没接」与「这个
-        世界有谁」是两件事：后者现在就能答（`get_session_roster` 读的是
-        `character_states`），不该等场景树。
+        放在最下面，且**独立于上面的空态** —— 「有没有位置可投影成树」与
+        「这个世界有谁」是两件事：后者现在就能答（`get_session_roster` 读的
+        是 `character_states`），不该等树。
 
         正在跑的那一局走的是 `get_chat_status` 的 `roster`；只读预览的
         那一局没在跑，状态里没有它 —— 所以 `App` 自己去问那一个世界。
 
         **没卡的角色不列**（卡被删了 → 报不出名字 → 不编一个）。
       */}
-      {placements && placements.length > 0 ? (
-        <PresenceStrip placements={placements} speakerId={speakerId} />
-      ) : null}
-
       <RosterLibrary
         placements={placements}
+        presence={
+          placements && placements.length > 0 ? (
+            <PresenceStrip placements={placements} speakerId={speakerId} />
+          ) : undefined
+        }
         cast={castList}
         castLoaded={!!castLoaded}
         onOpenCharacterManager={onOpenCharacterManager}
@@ -234,8 +278,161 @@ export function LeftPanel({
   );
 }
 
-/** 分区小标题。 */
-function SectionLabel({ children }: { children: ReactNode }) {
+// ── 世界设定（章节速览）────────────────────────────────────────────────────
+
+/**
+ * 世界设定一节的正文：章节名 + 条目数，只读速览（`get_world_lorebook`）。
+ *
+ * 它和场景树是同一种读法：这一栏只回答「这个世界有哪些章节」，编辑在
+ * 标题点开的那一页（`LorebookManager`）。章节行**不可点** —— 点行能做的
+ * 事和点标题一样（打开设定页），多一个点击目标只会撞车。
+ *
+ * 设定集按世界分开：读的是 `sessionId` 那个世界的章节。没有世界就不读，
+ * 否则会把上一次打开过的世界当成「这一局」的设定。
+ */
+function WorldLorebookList({ sessionId }: { sessionId?: string | null }) {
+  const [chapters, setChapters] = useState<WorldChapterInputDto[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!sessionId) {
+      setChapters(null);
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setChapters(null);
+    setFailed(false);
+    void getWorldLorebook(sessionId)
+      .then((raw) => {
+        if (!cancelled) setChapters((raw as WorldViewDto).chapters ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId]);
+
+  if (!sessionId) {
+    return (
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        还没有进入世界。
+      </p>
+    );
+  }
+  if (failed) {
+    return (
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        无法读取世界设定。
+      </p>
+    );
+  }
+  if (!chapters) {
+    return (
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        正在读取世界设定…
+      </p>
+    );
+  }
+  if (chapters.length === 0) {
+    return (
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        还没有写过设定集。
+      </p>
+    );
+  }
+  return (
+    <ul className="flex flex-col gap-0.5" data-testid="world-lorebook-list">
+      {chapters.map((chapter) => (
+        <li
+          key={chapter.id}
+          data-testid="world-lorebook-chapter"
+          className="flex items-baseline gap-1.5 py-0.5"
+        >
+          <span className={`${CONTENT_TEXT} leading-relaxed`}>{chapter.title}</span>
+          {chapter.entries.length > 0 ? (
+            <span className="text-[10px] leading-relaxed text-muted-foreground/60">
+              {chapter.entries.length}
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * 左栏**入口**标题：世界设定 / 场景 / 角色库 共用一份结构与字样式。
+ *
+ * 这三个是「点开一页」的入口（图标 + 12px 标签，可点的一行给 hover）。
+ * 有内容的入口（场景 / 角色库）在**右边**带一个展开折叠箭头：标题仍是
+ * 打开页面的入口，箭头只管这一节的内容收不收起来 —— 两个动作分开，
+ * 免得「想折叠」却打开了页面。
+ *
+ * 与 [`SubLabel`] 是两种语义，不要互相套用：那个是区内的小标题
+ * （10px、无图标、不可点），两者的字号与字距本来就是两套。
+ */
+function SectionHeading({
+  icon,
+  label,
+  onClick,
+  testId,
+  collapsed,
+  onToggle,
+  toggleTestId,
+}: {
+  icon: ReactNode;
+  label: string;
+  onClick?: () => void;
+  testId?: string;
+  /** 折叠状态；给了 `onToggle` 才显示右侧箭头。 */
+  collapsed?: boolean;
+  onToggle?: () => void;
+  toggleTestId?: string;
+}) {
+  return (
+    <div className="flex items-center gap-1">
+      <div
+        onClick={onClick}
+        data-testid={testId}
+        className={`flex flex-1 items-center gap-2 rounded-md px-2 py-1 ${
+          onClick ? "cursor-pointer hover:bg-muted/30" : "cursor-default"
+        }`}
+      >
+        {icon}
+        <span className="text-[14px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+          {label}
+        </span>
+      </div>
+      {onToggle ? (
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-label={`${collapsed ? "展开" : "折叠"}${label}`}
+          data-testid={toggleTestId}
+          onClick={onToggle}
+          className="rounded p-0.5 text-muted-foreground/70 transition-colors hover:bg-muted/40 hover:text-foreground"
+        >
+          {collapsed ? (
+            <ChevronRight className="size-3.5" />
+          ) : (
+            <ChevronDown className="size-3.5" />
+          )}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 区内小标题（在场这类）：比入口标题小一档、不带图标、不响应点击。
+ *
+ * 它和 [`SectionHeading`] 是**两种语义**：入口是「点开一页」，小标题只是
+ * 「这一段是什么」。字号与字距不同是有意的，不要并入入口那套。
+ */
+function SubLabel({ children }: { children: ReactNode }) {
   return (
     <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
       {children}
@@ -263,7 +460,9 @@ function toPlacement(entry: SessionRosterEntryDto): Placement {
  * - `near`（与用户四层一致）次大，实色。
  * - `sameScene`（与用户前三层一致）再次，半透明。
  *
- * 不在场的**不出现在这里** —— 它们在下面的角色库里。
+ * 不在场的**不出现在这里** —— 它们在下面的名册列表里（整份名单都在）。
+ * strip 渲染在角色库标题与搜索框之间：在场说的是**人**，归人不归地 ——
+ * 挂在场景树下面会被读成树的附属。
  */
 function PresenceStrip({
   placements,
@@ -348,7 +547,7 @@ function PresenceStrip({
             {(entry.name ?? entry.character_id).slice(0, 1)}
           </div>
           {entry.name ? (
-            <span className="max-w-[64px] truncate text-[10px] text-muted-foreground">
+            <span className={`max-w-[72px] truncate ${CONTENT_TEXT} text-muted-foreground`}>
               {entry.name}
             </span>
           ) : null}
@@ -370,6 +569,7 @@ function PresenceStrip({
  */
 function RosterLibrary({
   placements,
+  presence,
   cast,
   castLoaded,
   onOpenCharacterManager,
@@ -377,6 +577,14 @@ function RosterLibrary({
   onOpenSessionInstance,
 }: {
   placements?: SessionRosterEntryDto[];
+  /**
+   * 在场 strip（`PresenceStrip`），渲染在**角色库标题与搜索框之间**。
+   *
+   * 它是「谁此刻在场/说话」，属人不属地 —— 放进角色库的头部而不是挂在
+   * 场景树下面：挂在树下会读成树的附属（在场的人是场景的内容），实际它
+   * 说的是人。下面的名册是这个世界的全部人，在场的是其中被放大的几个。
+   */
+  presence?: ReactNode;
   cast: { id: string; name: string }[];
   castLoaded: boolean;
   onOpenCharacterManager?: () => void;
@@ -384,6 +592,8 @@ function RosterLibrary({
   onOpenSessionInstance?: (id: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  // 角色库这一节收不收起来（默认展开）。
+  const [open, setOpen] = useState(true);
 
   //  placements 有位置与健康，是首选；没有就退回旧名册（无灯无位置）。
   const rows: (RosterRow & { health?: string })[] = placements
@@ -421,21 +631,25 @@ function RosterLibrary({
   const visible = sortRoster(filterRoster(rows, query), anchorRow);
 
   return (
-    <div className="px-3 pb-4 pt-3">
-      <div
-        onClick={onOpenCharacterManager}
-        className={`mb-2 flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70 ${
-          onOpenCharacterManager ? "cursor-pointer hover:bg-muted/30 hover:text-muted-foreground" : ""
-        }`}
-      >
-        <User className="size-3" />
-        角色库
+    <div className="border-t px-3 pb-4 pt-3">
+      <div className="mb-2">
+        <SectionHeading
+          icon={<User className="size-3 text-muted-foreground" />}
+          label="角色库"
+          onClick={onOpenCharacterManager}
+          collapsed={!open}
+          onToggle={() => setOpen((value) => !value)}
+          toggleTestId="roster-toggle"
+        />
       </div>
+      {open ? (
+        <div className={SECTION_BODY}>
+      {presence ? <div className="mb-2">{presence}</div> : null}
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         placeholder="搜索名字或 id"
-        className="mb-2 w-full rounded-md border bg-muted/30 px-2 py-1 text-[11px] outline-none placeholder:text-muted-foreground/60 focus-visible:ring-1 focus-visible:ring-ring"
+        className={`mb-2 w-full rounded-md border bg-muted/30 px-2 py-1 ${CONTENT_TEXT} outline-none placeholder:text-muted-foreground/60 focus-visible:ring-1 focus-visible:ring-ring`}
         data-testid="roster-search"
       />
       {!castLoaded ? (
@@ -459,7 +673,7 @@ function RosterLibrary({
               <li
                 key={r.id}
                 onClick={() => onSelectCharacter?.(r.id)}
-                className={`flex items-center gap-2 rounded-md px-1.5 py-0.5 -mx-1.5 text-[12px] transition-colors ${
+                className={`flex items-center gap-2 rounded-md px-1.5 py-0.5 -mx-1.5 ${CONTENT_TEXT} transition-colors ${
                   dimmed ? "opacity-45" : "text-foreground/90"
                 } ${onSelectCharacter ? "cursor-pointer hover:bg-muted/60" : ""}`}
                 data-testid="roster-row"
@@ -473,18 +687,20 @@ function RosterLibrary({
                   title={(r as { health?: string }).health}
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate">{r.name ?? r.id}</div>
-                  {r.id !== (r.name ?? "") ? (
-                    <div className="truncate text-[10px] text-muted-foreground/60">
-                      {r.id}
+                  {/* 第一行：名字（id 在括号里，次要色）—— id 是精确引用，跟名字同行。 */}
+                  <div className="truncate">
+                    {r.name ?? r.id}
+                    {r.id !== (r.name ?? "") ? (
+                      <span className="text-muted-foreground/70">（{r.id}）</span>
+                    ) : null}
+                  </div>
+                  {/* 第二行：所在场景（与在场条目同一个 positionText）。 */}
+                  {positionText(r) ? (
+                    <div className="truncate text-[11px] text-muted-foreground/70">
+                      {positionText(r)}
                     </div>
                   ) : null}
                 </div>
-                {positionText(r) ? (
-                  <span className="shrink-0 text-right text-[10px] tabular-nums text-muted-foreground/70">
-                    {positionText(r)}
-                  </span>
-                ) : null}
                 {onOpenSessionInstance ? (
                   <button
                     onClick={(e) => {
@@ -495,8 +711,8 @@ function RosterLibrary({
                     className={`shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted/60 hover:text-foreground ${
                       dimmed ? "opacity-45" : ""
                     }`}
-                    title="会话卡实例"
-                    aria-label={`会话卡实例：${r.name ?? r.id}`}
+                    title="本世界的角色卡"
+                    aria-label={`本世界的角色卡：${r.name ?? r.id}`}
                   >
                     <Layers className="size-3" />
                   </button>
@@ -506,6 +722,8 @@ function RosterLibrary({
           })}
         </ul>
       )}
+        </div>
+      ) : null}
     </div>
   );
 }

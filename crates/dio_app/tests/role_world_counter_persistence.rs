@@ -32,6 +32,12 @@ use dio_lorebook::roleworld::RoleWorldCounterStore as _;
 use dio_store::SqliteCharacterMemoryRepository;
 use std::path::PathBuf;
 
+/// The world these cases read and write. One world per database is the
+/// default, and the id only has to be stable across the calls inside a case.
+fn world() -> dio_core::session::SessionId {
+    dio_core::session::SessionId::new("story_00000001")
+}
+
 /// A fresh store per test, keyed by thread so tests running in parallel do
 /// not share one. A shared store would make the accumulation test above fail for
 /// a reason that has nothing to do with persistence.
@@ -130,13 +136,13 @@ fn the_world_and_its_counter_do_not_collide() {
     // reading written by the write lane and a round count written by the chat
     // loop are two different rows, and neither reads as the other.
     let db = store_path();
-    set_world(&db, "魏国危在旦夕", None, "as authored").expect("world");
-    set_world(&db, "魏国已破", None, "改主意").expect("world again");
-    let _ = revert_world(&db, 0, "回到起点");
+    set_world(&db, &world(), "魏国危在旦夕", None, "as authored").expect("world");
+    set_world(&db, &world(), "魏国已破", None, "改主意").expect("world again");
+    let _ = revert_world(&db, &world(), 0, "回到起点");
 
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
     let lore = repo
-        .read_lorebook()
+        .read_lorebook(&world())
         .expect("the world survived counter writes");
     assert!(!lore.entries().next().unwrap().content.trim().is_empty());
 }

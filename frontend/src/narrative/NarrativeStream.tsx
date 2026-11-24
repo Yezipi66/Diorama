@@ -168,7 +168,7 @@ export function NarrativeStream({
       <Composer
         onSend={stream.send}
         disabled={disabled}
-        disabledReason={disabled ? "当前没有进行中的对话，先开始一个故事再发送。" : null}
+        disabledReason={disabled ? "当前没有进行中的对话，先新建一个世界再发送。" : null}
         generating={stream.generating}
       />
     </div>

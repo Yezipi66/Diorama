@@ -173,7 +173,8 @@ fn replace_rebases_on_some_and_keeps_the_base_on_none() {
 
     // None keeps the base: an edit that did not come from the chain cannot
     // claim a new provenance.
-    k.replace_instance_card(&cid(), edited.clone(), None).unwrap();
+    k.replace_instance_card(&cid(), edited.clone(), None)
+        .unwrap();
     assert_eq!(k.instance(&cid()).unwrap().unwrap().base_version, 2);
 
     // Some rebases onto the named version.
@@ -199,7 +200,10 @@ fn replace_leaves_the_evolved_interior_and_runtime_untouched() {
     k.replace_instance_card(&cid(), edited, Some(1)).unwrap();
 
     let after = k.binding(&cid()).unwrap();
-    assert_eq!(after.evolved, before.evolved, "the interior is the character's own");
+    assert_eq!(
+        after.evolved, before.evolved,
+        "the interior is the character's own"
+    );
     assert_eq!(after.emotional_state, before.emotional_state);
     assert_eq!(after.health, before.health);
     assert_eq!(after.position, before.position);

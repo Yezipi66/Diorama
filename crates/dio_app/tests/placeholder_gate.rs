@@ -463,7 +463,6 @@ fn someone_on_file_but_out_of_reach_cannot_be_referenced() {
     assert_eq!(audit.degraded, 1);
 }
 
-
 // -----------------------------------------------------------------------
 // 七、整条链：提示里有一节，模型写的占位符在落库时被校验
 // -----------------------------------------------------------------------
@@ -505,10 +504,7 @@ fn the_prompt_carries_the_section_about_referring_to_others() {
 /// 模型照样 100% 犯，所以这一层必须兜住。
 #[test]
 fn a_line_leading_reference_with_a_colon_is_stripped() {
-    let (body, audit) = audit_placeholders(
-        "{{char_00000002:药师}}：我把伞递了过来。",
-        &cast(),
-    );
+    let (body, audit) = audit_placeholders("{{char_00000002:药师}}：我把伞递了过来。", &cast());
     assert_eq!(body, "我把伞递了过来。");
     assert_eq!(audit.prefixes_stripped, 1);
 }
@@ -544,10 +540,7 @@ fn a_line_leading_prefix_naming_the_speaker_is_stripped_too() {
 /// 剥掉它就把一句话挖空了 —— 「我看见鬼差在弹琴」里的鬼差是内容。
 #[test]
 fn a_reference_in_the_middle_of_a_sentence_is_not_stripped() {
-    let (body, audit) = audit_placeholders(
-        "我看见{{char_00000002:药师}}在弹琴。",
-        &cast(),
-    );
+    let (body, audit) = audit_placeholders("我看见{{char_00000002:药师}}在弹琴。", &cast());
     assert_eq!(body, "我看见{{char_00000002:药师}}在弹琴。");
     assert_eq!(audit.prefixes_stripped, 0);
     assert_eq!(audit.kept, 1);
@@ -562,7 +555,10 @@ fn a_bare_name_vocative_is_left_alone() {
     let (body, audit) = audit_placeholders("药师：把伞递了过来。", &cast());
     assert_eq!(body, "药师：把伞递了过来。");
     assert_eq!(audit.prefixes_stripped, 0);
-    assert_eq!(audit.transcribed, 0, "a vocative is not a reference: {body}");
+    assert_eq!(
+        audit.transcribed, 0,
+        "a vocative is not a reference: {body}"
+    );
 }
 
 /// 剥前缀**不改变**三档的判定 —— 它是「多写了」，不是「写错了」。
@@ -574,7 +570,10 @@ fn stripping_a_prefix_does_not_change_the_tier() {
         &cast(),
     );
     tally.record(&audit);
-    assert_eq!(tally.direct, 1, "the sentence still wrote the reference itself");
+    assert_eq!(
+        tally.direct, 1,
+        "the sentence still wrote the reference itself"
+    );
     assert_eq!(tally.prefixes_stripped, 1);
 }
 

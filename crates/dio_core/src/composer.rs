@@ -149,8 +149,8 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         109 => (Priority::Low, Compressibility::Compressible), // conversation.own_turns[i]
         110 => (Priority::Low, Compressibility::Compressible), // conversation.other_turns
         120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
-        150 => (Priority::Tail, Compressibility::Forbidden),     // user.current_user_input
-        170 => (Priority::Tail, Compressibility::Low),           // generation_policy
+        150 => (Priority::Tail, Compressibility::Forbidden),   // user.current_user_input
+        170 => (Priority::Tail, Compressibility::Low),         // generation_policy
         //  工具清单（180）。排在 generation_policy 之后，字节顺序与它进表之前
         //  一致 —— `user.current_user_input` 仍是它前面那句用户话。
         //  Tail：它是模型决定「这一轮要不要调用工具」时读到的最后一段说明。
@@ -362,11 +362,10 @@ fn render_character_state(state: &CharacterState) -> String {
             rel.target_id, rel.summary
         ));
     }
-    let placed = state
-        .position
-        .as_ref()
-        .is_some_and(|pos| pos.is_placed());
-    if !placed && state.relationships.is_empty() && state.emotional_state.is_none()
+    let placed = state.position.as_ref().is_some_and(|pos| pos.is_placed());
+    if !placed
+        && state.relationships.is_empty()
+        && state.emotional_state.is_none()
         && state.health == HealthStatus::Normal
     {
         return String::new();

@@ -238,7 +238,7 @@ pub fn assemble_prompt(
     use dio_core::memory::ActiveMemoryHeadSource as _;
     use dio_lorebook::lorebook::LorebookStore;
 
-    let lorebook = repo.read_lorebook().ok()?;
+    let lorebook = repo.read_lorebook(session).ok()?;
     if lorebook.is_empty() {
         return None;
     }

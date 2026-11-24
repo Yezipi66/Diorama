@@ -11,17 +11,15 @@
 //! So the question this module answers is: **is there a place on the map that
 //! this position names, and if not, which layer is missing?**
 //!
-//! # Why the realm is not matched by name
+//! # 界也按名字找（多界）
 //!
-//! The one realm node every world gets is seeded from the **world's name**
-//! ("世界1"), because the world name is the one thing known at the start
-//! (#60). A character in that world calls it something else — "冥界", "渡口边"
-//! — and that something else is the character's word for it, not a map row.
+//! 一个世界可以有多个界：仙界 / 人界 / 妖界 / 地狱…… 顶层每个节点就是一个界，
+//! 按名字区分，和域/场/处一样在上一层下面找。
 //!
-//! So the realm layer is not looked up by name at all: there is exactly one
-//! realm per world, and a character naming any realm means that one. The zone
-//! and scene layers *are* looked up by name, among the children of the layer
-//! above.
+//! 旧数据是另一回事：那时候每个世界只有一个界，名字取自世界名（"世界1"），而
+//! 角色位置里的 `realm` 是它自己对那块地的叫法（"冥界"、"渡口边"），两者本来
+//! 就不相等。所以 [`find_realm`] 留了一条兜底：顶层找不到同名界、但顶层只有
+//! 一个界时，就用那一个 —— 旧库的位置因此继续有效，而多界世界按名字匹配。
 //!
 //! Matching them by name rather than by "nearest match" is deliberate. A
 //! fuzzy match would let a character walk into "渡口边" and end up standing
@@ -50,13 +48,40 @@ pub const LAYER_REALM: i64 = 1;
 pub const LAYER_ZONE: i64 = 2;
 pub const LAYER_SCENE: i64 = 3;
 
-/// The id every world's single realm node carries.
+/// 旧库里那个「唯一界」的固定 id。
 ///
-/// Fixed, because there is exactly one realm per world and its name is the
-/// world's name — which changes when the user renames the world, and a node
-/// id that followed the name would have to be rewritten with it. A fixed id
-/// means the realm's *name* is free to change and its *identity* is not.
+/// v-早期一个世界只有一个界，id 写死成这个值，名字等于世界名。现在界可以有很多
+/// （仙界 / 人界 / 妖界…），新界的 id 由创建方发号；这个常量只用来认出旧数据，
+/// 以及让「旧库读位置」的兜底规则能找到那一个界。
 pub const REALM_ROOT_ID: &str = "realm_root";
+
+/// 按名字找界；找不到时，如果顶层恰好只有一个界，就落到它。
+///
+/// # 为什么有那条兜底
+///
+/// 旧库只有 `realm_root` 一个界，名字是世界名；而角色位置里的 `realm` 是角色
+/// 自己对那块地的叫法（「冥界」「渡口边」），两者本来就不相等。多界之后按名字
+/// 匹配是对的，但旧数据不能被这条新规则判成「站在不存在的地方」。所以：
+/// 顶层有同名界 → 就是它；没有同名界但顶层只有一个界 → 就是那一个；否则才是
+/// 真的找不到。
+fn find_realm(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &str,
+    name: &str,
+) -> Result<Option<MapState>, StoreError> {
+    let roots: Vec<MapState> = repo
+        .list_map_children(session, "")?
+        .into_iter()
+        .filter(|node| node.status == "active")
+        .collect();
+    if let Some(hit) = roots.iter().find(|node| node.name == name) {
+        return Ok(Some(hit.clone()));
+    }
+    if roots.len() == 1 {
+        return Ok(roots.into_iter().next());
+    }
+    Ok(None)
+}
 
 /// What a path resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,8 +147,7 @@ pub fn resolve_path(
     session: &str,
     position: &CharacterPosition,
 ) -> Result<MapPath, StoreError> {
-    let realm = repo.load_map_state(session, REALM_ROOT_ID)?;
-    let Some(realm) = realm else {
+    let Some(realm) = find_realm(repo, session, position.realm.as_str())? else {
         // No realm at all: the world has no map yet, so the very first layer
         // is missing. The parent is empty because there is nothing to hang it
         // under.
@@ -215,10 +239,9 @@ pub fn ensure_named_path(
     scene_name: &str,
     approval_id: i64,
 ) -> Result<String, StoreError> {
-    // The realm: the world has one, but a world whose map was never seeded
-    // does not. Creating it here is the same as creating any other layer —
-    // the user approved a path, and a path needs a realm to hang from.
-    let realm = match repo.load_map_state(session, REALM_ROOT_ID)? {
+    // 界按名字找：多界世界里「仙界」和「人界」是两个地方。旧库只有一个界时
+    // `find_realm` 会兜底到它，所以角色嘴里那个叫法不会因为改规则而失去落脚点。
+    let realm = match find_realm(repo, session, realm_name)? {
         Some(realm) => realm,
         None => {
             let id = node_id(approval_id, LAYER_REALM);
@@ -228,7 +251,7 @@ pub fn ensure_named_path(
                 &id,
                 None,
                 realm_name,
-                Some("世界起始之地"),
+                None,
                 "llm_move",
             )?;
             repo.load_map_state(session, &id)?.ok_or_else(|| {

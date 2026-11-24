@@ -57,7 +57,7 @@ struct Fixture {
     kernel: SessionKernel,
     session: SessionId,
     painter: CharacterId,
-    healer: CharacterId,
+    _healer: CharacterId,
     roster: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 }
 
@@ -110,7 +110,7 @@ impl Fixture {
             kernel,
             session: SessionId::new("s1"),
             painter,
-            healer,
+            _healer: healer,
             roster,
         }
     }

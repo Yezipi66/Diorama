@@ -30,7 +30,7 @@ import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { KeySection, KEY_ROLES } from "./KeySection";
 import { PromptSection } from "./PromptSection";
 import { SessionSection } from "./SessionSection";
-import { DELETE_MEMORIES_LABEL } from "./sessionLabels";
+import { APPLIES_NEXT_HINT, DELETE_MEMORIES_LABEL } from "./sessionLabels";
 
 /**
  * 设置页：密钥、上下文窗口、删除对话、Prompt 模板。
@@ -146,7 +146,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
         state_api_key: drafts.state,
         card_api_key: drafts.card,
       });
-      toast.success("密钥已保存，从下一次开始新故事或切换会话起生效。");
+      toast.success(`密钥已保存，${APPLIES_NEXT_HINT}。`);
       await reload();
     } catch (error) {
       // 原样显示后端的话 —— 「missing field `chat_model`」比「保存失败」有用得多。
@@ -226,7 +226,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           toast.success(
             next.window === 0
               ? "已保存：不携带历史发言。"
-              : `已保存：每个角色保留 ${next.window} 条自身发言，最多 ${next.window * next.multiplier} 条消息。`,
+              : `已保存：每个角色至多保留 ${next.window} 条自身发言，至多 ${next.window * next.multiplier} 条消息。`,
           );
         })
         .catch((e) => setContextError(String(e)))
@@ -242,7 +242,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           <DialogHeader>
             <DialogTitle>设置</DialogTitle>
             <DialogDescription>
-              以下设置均保存在本机 <code>~/.config/diorama/</code>。
+              以下设置均保存在本机配置目录（默认 <code>~/.config/diorama/</code>）。
             </DialogDescription>
           </DialogHeader>
 
@@ -297,7 +297,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           <AlertDialogHeader>
             <AlertDialogTitle>清除「{clearingLabel}」密钥</AlertDialogTitle>
             <AlertDialogDescription>
-              此密钥将从本机删除，无法恢复。从下一次开始新故事或切换会话起，
+              此密钥将从本机删除，无法恢复。从下一次新建世界或切换世界起，
               「{clearingLabel}」相关的模型调用会失败，直到重新填写。
             </AlertDialogDescription>
           </AlertDialogHeader>

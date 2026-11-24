@@ -468,8 +468,8 @@ mod tests {
                     known: &[],
                     card: None,
                     marks: &[],
-                names: &names(),
-            })
+                    names: &names(),
+                })
                 .is_err());
         }
     }

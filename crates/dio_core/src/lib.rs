@@ -150,10 +150,9 @@ pub mod window;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use card_field::{
-    card_content_hash, card_field_value, declares_mutable, diff_cards,
-    expiry_policy_text, is_identity_field, is_relationship_field,
-    is_user_editable_identity_field, parse_expiry_policy, set_card_field_value,
-    validate_machine_value, CardFieldDiff, ClaimSource, FieldChangeClaim,
+    card_content_hash, card_field_value, declares_mutable, diff_cards, expiry_policy_text,
+    is_identity_field, is_relationship_field, is_user_editable_identity_field, parse_expiry_policy,
+    set_card_field_value, validate_machine_value, CardFieldDiff, ClaimSource, FieldChangeClaim,
     FieldWriteError, ValueRejected, CARD_FIELD_PATHS, LIST_FIELD_PATHS, LLM_WRITABLE_FIELDS,
     MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS,
 };

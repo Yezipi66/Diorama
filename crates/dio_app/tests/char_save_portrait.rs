@@ -24,15 +24,20 @@ const TINY_PNG: &[u8] = &[
 ///
 /// The `TempDir` is returned so the caller holds it (and cleans up on drop)
 /// for as long as the card files and store stay in use.
-fn seed() -> (std::path::PathBuf, CharacterId, SqliteCharacterMemoryRepository, tempfile::TempDir) {
+fn seed() -> (
+    std::path::PathBuf,
+    CharacterId,
+    SqliteCharacterMemoryRepository,
+    tempfile::TempDir,
+) {
     let dir = tempfile::tempdir().unwrap();
     let cards = {
         let path = dir.path().join("cards");
         std::fs::create_dir_all(&path).unwrap();
         path
     };
-    let store =
-        SqliteCharacterMemoryRepository::open(dir.path().join("store.sqlite")).expect("store opens");
+    let store = SqliteCharacterMemoryRepository::open(dir.path().join("store.sqlite"))
+        .expect("store opens");
     let character = cards::create_card(&cards, "林间", "人类", "存立绘的角色")
         .expect("card created")
         .card
@@ -51,8 +56,16 @@ fn saved_portrait_is_referenced_and_exported() {
         &character,
         PortraitSave {
             images: vec![
-                PortraitImage { slot: PortraitSlot::Portrait, ext: "png".into(), bytes: TINY_PNG.to_vec() },
-                PortraitImage { slot: PortraitSlot::Avatar, ext: "png".into(), bytes: TINY_PNG.to_vec() },
+                PortraitImage {
+                    slot: PortraitSlot::Portrait,
+                    ext: "png".into(),
+                    bytes: TINY_PNG.to_vec(),
+                },
+                PortraitImage {
+                    slot: PortraitSlot::Avatar,
+                    ext: "png".into(),
+                    bytes: TINY_PNG.to_vec(),
+                },
             ],
             clear: vec![],
             portrait_crop: Some(serde_json::json!({"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.6})),
@@ -65,33 +78,65 @@ fn saved_portrait_is_referenced_and_exported() {
     let summary = &outcome.summary;
 
     // The crop boxes are persisted on the card, so re-entering the editor restores them.
-    let disk: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(cards.join(format!("{character}.json"))).unwrap())
-            .unwrap();
-    assert_eq!(disk["extensions"]["portrait_crop"]["w"], serde_json::json!(0.5));
-    assert_eq!(disk["extensions"]["avatar_crop"]["size"], serde_json::json!(0.25));
+    let disk: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(cards.join(format!("{character}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        disk["extensions"]["portrait_crop"]["w"],
+        serde_json::json!(0.5)
+    );
+    assert_eq!(
+        disk["extensions"]["avatar_crop"]["size"],
+        serde_json::json!(0.25)
+    );
 
     // The card now names per-character files, not a shared flat `portrait.png`.
     let profile = summary.profile_image_ref.clone().expect("profile ref set");
     let avatar = summary.avatar_ref.clone().expect("avatar ref set");
-    assert!(profile.ends_with(".png") && profile.starts_with(&format!("{character}_")), "per-character profile file {profile}");
-    assert!(avatar.ends_with(".png") && avatar.starts_with(&format!("{character}_")), "per-character avatar file {avatar}");
+    assert!(
+        profile.ends_with(".png") && profile.starts_with(&format!("{character}_")),
+        "per-character profile file {profile}"
+    );
+    assert!(
+        avatar.ends_with(".png") && avatar.starts_with(&format!("{character}_")),
+        "per-character avatar file {avatar}"
+    );
     assert_ne!(profile, avatar, "portrait and avatar are distinct files");
 
     // The image bytes landed in the cast.
-    assert_eq!(std::fs::read(cards.join(&profile)).unwrap(), TINY_PNG, "portrait bytes round-trip unchanged");
+    assert_eq!(
+        std::fs::read(cards.join(&profile)).unwrap(),
+        TINY_PNG,
+        "portrait bytes round-trip unchanged"
+    );
 
     // And the exporter — which only ships what the card references — carries both.
     let out = cards.parent().unwrap().join(format!("{character}.char"));
-    char_exchange::export_char(cards_dir, &store, &character, out.to_str().unwrap()).expect("export");
+    char_exchange::export_char(cards_dir, &store, &character, out.to_str().unwrap())
+        .expect("export");
 
     let file = std::fs::File::open(&out).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
     let names: Vec<String> = (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().enclosed_name().unwrap().display().to_string())
+        .map(|i| {
+            archive
+                .by_index(i)
+                .unwrap()
+                .enclosed_name()
+                .unwrap()
+                .display()
+                .to_string()
+        })
         .collect();
-    assert!(names.iter().any(|n| n.ends_with("portrait.png")), "export carries portrait entry, got {names:?}");
-    assert!(names.iter().any(|n| n.ends_with("avatar.png")), "export carries avatar entry, got {names:?}");
+    assert!(
+        names.iter().any(|n| n.ends_with("portrait.png")),
+        "export carries portrait entry, got {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("avatar.png")),
+        "export carries avatar entry, got {names:?}"
+    );
 }
 
 #[test]
@@ -104,7 +149,11 @@ fn clearing_removes_the_reference() {
         cards_dir,
         &character,
         PortraitSave {
-            images: vec![PortraitImage { slot: PortraitSlot::Portrait, ext: "png".into(), bytes: TINY_PNG.to_vec() }],
+            images: vec![PortraitImage {
+                slot: PortraitSlot::Portrait,
+                ext: "png".into(),
+                bytes: TINY_PNG.to_vec(),
+            }],
             clear: vec![],
             portrait_crop: None,
             avatar_crop: None,
@@ -132,14 +181,28 @@ fn clearing_removes_the_reference() {
     )
     .expect("clear")
     .summary;
-    assert!(cleared.profile_image_ref.is_none(), "clear drops the profile ref");
-    assert!(!cards.join(&written).exists(), "the cleared slot's own image file is removed");
+    assert!(
+        cleared.profile_image_ref.is_none(),
+        "clear drops the profile ref"
+    );
+    assert!(
+        !cards.join(&written).exists(),
+        "the cleared slot's own image file is removed"
+    );
 }
 
 fn trio() -> [char_exchange::PortraitImage; 2] {
     [
-        PortraitImage { slot: PortraitSlot::Raw, ext: "png".into(), bytes: TINY_PNG.to_vec() },
-        PortraitImage { slot: PortraitSlot::Portrait, ext: "png".into(), bytes: TINY_PNG.to_vec() },
+        PortraitImage {
+            slot: PortraitSlot::Raw,
+            ext: "png".into(),
+            bytes: TINY_PNG.to_vec(),
+        },
+        PortraitImage {
+            slot: PortraitSlot::Portrait,
+            ext: "png".into(),
+            bytes: TINY_PNG.to_vec(),
+        },
     ]
 }
 
@@ -181,29 +244,52 @@ fn reupload_with_archive_keeps_previous_generation() {
     )
     .expect("generation 2");
     let summary = outcome.summary;
-    assert_eq!(outcome.archived_into, Some(2), "gen 2 retires gen 1 into v2");
+    assert_eq!(
+        outcome.archived_into,
+        Some(2),
+        "gen 2 retires gen 1 into v2"
+    );
 
     // The card now points at the flat, current-generation files.
     let raw = summary.raw_ref.clone().unwrap();
     let profile = summary.profile_image_ref.clone().unwrap();
     assert!(raw.starts_with(&format!("{id}_raw")), "flat raw ref");
-    assert!(profile.starts_with(&format!("{id}_portrait")), "flat portrait ref");
+    assert!(
+        profile.starts_with(&format!("{id}_portrait")),
+        "flat portrait ref"
+    );
 
     // And the previous generation is kept, not overwritten, under the archive.
     let versions =
         char_exchange::list_portrait_versions(cards_dir, &character).expect("archive listed");
-    assert_eq!(versions.len(), 1, "one archived generation, got {versions:?}");
-    assert_eq!(versions[0].version, 2, "archive number is the retiring revision");
+    assert_eq!(
+        versions.len(),
+        1,
+        "one archived generation, got {versions:?}"
+    );
+    assert_eq!(
+        versions[0].version, 2,
+        "archive number is the retiring revision"
+    );
     assert_eq!(versions[0].card_version, Some(2));
     assert_eq!(versions[0].reason.as_deref(), Some("portrait: gen 2"));
     let v1 = &versions[0];
-    assert!(cards.join(v1.raw.as_ref().unwrap()).exists(), "v1 kept its raw copy");
-    assert!(cards.join(v1.portrait.as_ref().unwrap()).exists(), "v1 kept its 立绘");
+    assert!(
+        cards.join(v1.raw.as_ref().unwrap()).exists(),
+        "v1 kept its raw copy"
+    );
+    assert!(
+        cards.join(v1.portrait.as_ref().unwrap()).exists(),
+        "v1 kept its 立绘"
+    );
 
     // Deleting that generation empties the archive without touching the current trio.
     char_exchange::delete_portrait_version(cards_dir, &character, 2).expect("delete");
     let versions = char_exchange::list_portrait_versions(cards_dir, &character).expect("re-list");
-    assert!(versions.is_empty(), "archive empty after delete, got {versions:?}");
+    assert!(
+        versions.is_empty(),
+        "archive empty after delete, got {versions:?}"
+    );
     assert!(cards.join(&raw).exists(), "current generation survives");
 }
 
@@ -213,7 +299,11 @@ const GEN1_PNG: &[u8] = &[
 ];
 
 fn portrait_image(bytes: &[u8], slot: PortraitSlot) -> PortraitImage {
-    PortraitImage { slot, ext: "png".into(), bytes: bytes.to_vec() }
+    PortraitImage {
+        slot,
+        ext: "png".into(),
+        bytes: bytes.to_vec(),
+    }
 }
 
 #[test]
@@ -282,23 +372,36 @@ fn rollback_restores_the_target_generation() {
         serde_json::json!(0.3),
         "crop restored to the target generation"
     );
-    assert_eq!(disk["extensions"]["avatar_crop"]["size"], serde_json::json!(0.1));
+    assert_eq!(
+        disk["extensions"]["avatar_crop"]["size"],
+        serde_json::json!(0.1)
+    );
 
     // The flat files hold generation 1's bytes again.
-    let profile = disk["extensions"]["profile_image_ref"].as_str().unwrap().to_string();
+    let profile = disk["extensions"]["profile_image_ref"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(std::fs::read(cards.join(&profile)).unwrap(), GEN1_PNG);
 
     // And generation 2 is preserved in the archive under the rollback version.
-    assert!(cards.join("char_00000000_old/v3/portrait.png").exists() || {
-        // id is minted per-test; find it via the cast dir listing.
-        let entries: Vec<_> = std::fs::read_dir(&cards).unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        let old_dir = entries.iter().find(|n| n.ends_with("_old")).cloned().unwrap();
-        assert!(cards.join(format!("{old_dir}/v3/portrait.png")).exists());
-        true
-    });
+    assert!(
+        cards.join("char_00000000_old/v3/portrait.png").exists() || {
+            // id is minted per-test; find it via the cast dir listing.
+            let entries: Vec<_> = std::fs::read_dir(&cards)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            let old_dir = entries
+                .iter()
+                .find(|n| n.ends_with("_old"))
+                .cloned()
+                .unwrap();
+            assert!(cards.join(format!("{old_dir}/v3/portrait.png")).exists());
+            true
+        }
+    );
 }
 
 #[test]
@@ -398,7 +501,10 @@ fn rollback_is_session_less_and_always_lands() {
         serde_json::json!(0.3),
         "crop restored to the target generation even without a session"
     );
-    let profile = disk["extensions"]["profile_image_ref"].as_str().unwrap().to_string();
+    let profile = disk["extensions"]["profile_image_ref"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(
         std::fs::read(cards.join(&profile)).unwrap(),
         GEN1_PNG,
@@ -450,11 +556,26 @@ fn export_carries_the_archive_and_import_localizes_the_refs() {
     let file = std::fs::File::open(&out).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
     let names: Vec<String> = (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().enclosed_name().unwrap().display().to_string())
+        .map(|i| {
+            archive
+                .by_index(i)
+                .unwrap()
+                .enclosed_name()
+                .unwrap()
+                .display()
+                .to_string()
+        })
         .collect();
     let mut card_json = String::new();
-    archive.by_name("card.json").unwrap().read_to_string(&mut card_json).unwrap();
-    assert!(!card_json.contains(&format!("{source_id}_")), "refs are id-free, got: {card_json}");
+    archive
+        .by_name("card.json")
+        .unwrap()
+        .read_to_string(&mut card_json)
+        .unwrap();
+    assert!(
+        !card_json.contains(&format!("{source_id}_")),
+        "refs are id-free, got: {card_json}"
+    );
     assert!(
         names.iter().any(|n| n == "old/v2/raw.png"),
         "the archived generation ships under old/, got {names:?}"
@@ -469,7 +590,8 @@ fn export_carries_the_archive_and_import_localizes_the_refs() {
         p
     };
     let target_store =
-        SqliteCharacterMemoryRepository::open(target_dir.path().join("store.sqlite")).expect("store");
+        SqliteCharacterMemoryRepository::open(target_dir.path().join("store.sqlite"))
+            .expect("store");
     let summary = char_exchange::import_char(
         target_cards.to_str().unwrap(),
         &target_store,
@@ -478,5 +600,9 @@ fn export_carries_the_archive_and_import_localizes_the_refs() {
     .expect("import");
     let new_id = format!("{}", summary.character);
     let landed = target_cards.join(format!("{new_id}_portrait.png"));
-    assert_eq!(std::fs::read(&landed).expect("the picture landed"), TINY_PNG, "bytes round-trip under the localized name");
+    assert_eq!(
+        std::fs::read(&landed).expect("the picture landed"),
+        TINY_PNG,
+        "bytes round-trip under the localized name"
+    );
 }

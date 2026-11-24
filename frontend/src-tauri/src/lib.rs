@@ -1,6 +1,6 @@
 use dio_app::chat_session::{
     CancelReport, ChatEvent, ChatEventStream, ChatOutcome, ChatSession, ChatSessionRequest,
-    ChatSlot, InputError, PANIC_MARKER, SessionChoice, SessionToken,
+    ChatSlot, InputError, SessionChoice, SessionToken, PANIC_MARKER,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -12,6 +12,13 @@ use tauri::{Emitter, Manager};
 /// Win11 贴靠布局（自绘标题栏的最大化按钮悬停）。
 mod snap_layout;
 
+/// 没有正在运行的那一局时，所有「要先有会话」的命令都回这一句。
+///
+/// 前端把它当**状态**而不是错误（`useNarrativeStream` / `MapApprovalPanel`
+/// 各自拿它比对，决定是否静默）。因此它是**接口的一部分**：改这句话要同步
+/// 改前端那两处比对；`frontend/src/api/index.ts` 里有同名常量。
+const NO_ACTIVE_SESSION: &str = "没有检测到对话";
+
 // --- Types ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +29,12 @@ pub struct ChatConfig {
     pub characters: Vec<String>,
     pub cards_dir: String,
     pub window: Option<u32>,
+    /// 新建世界时指定的标题。留空时沿用设置项或自动分配，与旧开局行为一致。
+    ///
+    /// 这一步是给四步向导用的：世界名必须在 `ensure_session_row` 落库时就带上，
+    /// 否则场景树根节点会拿到另一个名字（根名来自实际写入的标题）。
+    #[serde(default)]
+    pub world_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -438,7 +451,7 @@ pub struct ActionInbox {
 
 fn jobs_db_path(state: &tauri::State<'_, AppState>) -> Result<std::path::PathBuf, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
     let stem = store_path
@@ -464,7 +477,7 @@ fn open_queue(state: &tauri::State<'_, AppState>) -> Result<dio_bg_queue::Queue,
 #[tauri::command]
 async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInbox, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let session = config.session.clone();
     drop(config_guard);
@@ -481,7 +494,7 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
     // Source 1: failed background jobs — every kind. Reading only WriteLlm
     // would hide a wedge in the strict StateLlm lane or a parked long-term job.
     match open_queue(&state) {
-        Ok(mut queue) => {
+        Ok(queue) => {
             for kind in [
                 dio_bg_queue::JobKind::WriteLlm,
                 dio_bg_queue::JobKind::StateLlm,
@@ -497,8 +510,7 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
                         // `created_at` is already epoch seconds as i64; the
                         // `max(0)` is what keeps a clock skew from producing a
                         // subtraction that would underflow.
-                        let age = now_ms
-                            .saturating_sub(job.created_at.max(0) as u64 * 1000);
+                        let age = now_ms.saturating_sub(job.created_at.max(0) as u64 * 1000);
                         items.push(ActionItem {
                             id: format!("job:{}", job.id),
                             kind: ActionKind::TaskFailed,
@@ -507,8 +519,14 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
                             age_ms: age,
                             anchor: None,
                             actions: vec![
-                                ActionDef { id: "retry".into(), label: "重试".into() },
-                                ActionDef { id: "abandon".into(), label: "放弃".into() },
+                                ActionDef {
+                                    id: "retry".into(),
+                                    label: "重试".into(),
+                                },
+                                ActionDef {
+                                    id: "abandon".into(),
+                                    label: "放弃".into(),
+                                },
                             ],
                         });
                     }
@@ -535,8 +553,14 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
                 id: c.parent_id.clone(),
             }),
             actions: vec![
-                ActionDef { id: "approve".into(), label: "通过".into() },
-                ActionDef { id: "reject".into(), label: "拒绝".into() },
+                ActionDef {
+                    id: "approve".into(),
+                    label: "通过".into(),
+                },
+                ActionDef {
+                    id: "reject".into(),
+                    label: "拒绝".into(),
+                },
             ],
         });
     }
@@ -560,7 +584,10 @@ async fn get_action_inbox(state: tauri::State<'_, AppState>) -> Result<ActionInb
                     anchor_type: "character".into(),
                     id: t.character.clone(),
                 }),
-                actions: vec![ActionDef { id: "view".into(), label: "查看".into() }],
+                actions: vec![ActionDef {
+                    id: "view".into(),
+                    label: "查看".into(),
+                }],
             });
         }
     }
@@ -594,7 +621,7 @@ async fn resolve_action(
         }
     } else if let Some(rest) = action_id.strip_prefix("map:") {
         let config_guard = state.config.lock().unwrap();
-        let config = config_guard.as_ref().ok_or("No active chat session")?;
+        let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
         let store_path = std::path::PathBuf::from(&config.store);
         let session = config.session.clone();
         drop(config_guard);
@@ -626,7 +653,11 @@ async fn resolve_action(
                     repo.reject_pending_change(&session, id)
                         .map_err(|e| format!("Failed to clear pending change: {e}"))?;
                     return Ok(match outcome {
-                        dio_app::map_moves::MoveOutcome::Moved { character, position, .. } => {
+                        dio_app::map_moves::MoveOutcome::Moved {
+                            character,
+                            position,
+                            ..
+                        } => {
                             format!("已批准移动请求 #{id}：{character} 现在在 {position}")
                         }
                         dio_app::map_moves::MoveOutcome::NotMoved { reason } => {
@@ -1082,14 +1113,14 @@ fn current_chat(state: &AppState) -> Option<ChatSession> {
 /// 前端显示它们的代码不用改。
 fn send_line_to_current(state: &AppState, text: &str) -> Result<(), String> {
     let Some(session) = current_chat(state) else {
-        return Err("No active chat session".to_string());
+        return Err(NO_ACTIVE_SESSION.to_string());
     };
     match session.send_line(text) {
         Ok(()) => Ok(()),
         // 这一场已经结束/正在结束：与「没有对话在跑」同一句 —— 那正是事实，
         // 而前端已经会显示这句（原来对应的是写进一个死进程的 stdin 得到的
         // "Failed to write: Broken pipe"）。
-        Err(InputError::Closed) => Err("No active chat session".to_string()),
+        Err(InputError::Closed) => Err(NO_ACTIVE_SESSION.to_string()),
         // 收件箱满了（64 行没人读，引擎正卡在上一轮）。不等待、不重试：
         // 同步命令跑在主线程，等它就是冻住界面。如实报，让用户再打一次。
         Err(other) => Err(format!("Failed to write: {other}")),
@@ -1318,6 +1349,17 @@ fn ui_dump_path() -> Result<PathBuf, String> {
 ///
 /// `dump`（`--dump`，提取记录）原来就不传，保持 `None`。
 fn chat_request(config: &ChatConfig, session: SessionChoice) -> Result<ChatSessionRequest, String> {
+    // 标题只有一个落点：settings.world_name。四步向导把名字放在 config 上带过来，
+    // 在这里覆盖设置项——其余入口不传，仍按原来的设置项/自动分配走。
+    let mut settings = chat_settings();
+    if let Some(name) = config
+        .world_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        settings.world_name = name.to_owned();
+    }
     Ok(ChatSessionRequest {
         cards_dir: config.cards_dir.clone(),
         user: config.user.clone(),
@@ -1328,7 +1370,7 @@ fn chat_request(config: &ChatConfig, session: SessionChoice) -> Result<ChatSessi
         window: config.window.map(|w| w as usize),
         dump: None,
         dump_chat: Some(ui_dump_path()?.to_string_lossy().into_owned()),
-        settings: chat_settings(),
+        settings,
     })
 }
 
@@ -1429,7 +1471,7 @@ fn parse_world_state(output: &str) -> Option<WorldState> {
 /// Encode bytes as base64, for returning image data to the frontend.
 fn base64_encode(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = *chunk.get(1).unwrap_or(&0) as u32;
@@ -1632,7 +1674,7 @@ fn stop_chat(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result
             );
             Ok("Chat stopped".to_string())
         }
-        None => Ok("No active chat session".to_string()),
+        None => Ok(NO_ACTIVE_SESSION.to_string()),
     }
 }
 
@@ -1763,7 +1805,7 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .unwrap_or(dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32),
         reply_order: {
             let v = get_env("DIORAMA_REPLY_STRATEGY");
-            match dio_app::config::ReplyStrategy::from_str(&v) {
+            match dio_app::config::ReplyStrategy::parse(&v) {
                 Some(_) => v,
                 None => "natural".to_string(),
             }
@@ -1952,7 +1994,11 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // env.conf and reads back as empty rather than as `export X=""`, which
     // would make the top bar render an empty title.
     push(&mut lines, "DIORAMA_WORLD_NAME", &settings.world_name);
-    push(&mut lines, "DIORAMA_UNRESOLVED_NAME", &settings.unresolved_name);
+    push(
+        &mut lines,
+        "DIORAMA_UNRESOLVED_NAME",
+        &settings.unresolved_name,
+    );
 
     // Delete-memories switch (issue #54). Written on every save, both ways:
     // unlike the world name this has a meaningful `false`, and a value that is
@@ -2489,6 +2535,7 @@ fn emit_effect(
 }
 
 /// 喂一行给协议解析器，并把结果发出去。四处起对话的地方共用这一条路径。
+#[allow(clippy::too_many_arguments)] // Tauri 命令的入参面由前端契约定，拆 DTO 收益不抵改动面
 fn handle_protocol_line(
     line: &str,
     protocol: &mut ChatProtocol,
@@ -2500,7 +2547,11 @@ fn handle_protocol_line(
     director_history: &Arc<Mutex<std::collections::VecDeque<DirectorTransition>>>,
 ) {
     let cards_dir = config.lock().unwrap().as_ref().map(|c| c.cards_dir.clone());
-    let resolve_name = |id: &str| cards_dir.as_deref().and_then(|d| character_name(std::path::Path::new(d), id));
+    let resolve_name = |id: &str| {
+        cards_dir
+            .as_deref()
+            .and_then(|d| character_name(std::path::Path::new(d), id))
+    };
     for effect in protocol.push_line(line, &resolve_name) {
         emit_effect(
             effect,
@@ -2607,10 +2658,7 @@ fn clamp_window_size(
     min_w: u32,
     min_h: u32,
 ) -> (u32, u32) {
-    (
-        want_w.min(work_w).max(min_w),
-        want_h.min(work_h).max(min_h),
-    )
+    (want_w.min(work_w).max(min_w), want_h.min(work_h).max(min_h))
 }
 
 /// 把窗口的**左上角**挪回某块屏幕里（逻辑像素）。
@@ -2649,7 +2697,7 @@ fn clamp_window_position(
         let overlap_w = (wx2.min(mx2) - (x as i64).max(mx as i64)).max(0);
         let overlap_h = (wy2.min(my2) - (y as i64).max(my as i64)).max(0);
         let area = overlap_w * overlap_h;
-        if area > 0 && best.map_or(true, |(a, ..)| area > a) {
+        if area > 0 && best.is_none_or(|(a, ..)| area > a) {
             best = Some((area, mx, my, mw, mh));
         }
     }
@@ -2897,6 +2945,7 @@ fn close_chat_for_exit(state: &AppState) {
 ///   - `/as` 代演：2455 行 `（由你代演）[name] <line>`
 ///   - 单角色会话的另一条分支（3894/3896 两个 arm）
 ///   - 重试/回显
+///
 /// 它们前面没有 id，`take()` 之后就是 `None`。
 ///
 /// # 为什么还要校验名字
@@ -2955,7 +3004,7 @@ fn parse_chat_output_line(
 /// 不是横幅行时返回 `None`，不影响其它协议行。
 fn session_id_from_banner_line(line: &str) -> Option<String> {
     let rest = line.strip_prefix("session:")?;
-    let id = rest.trim().split_whitespace().next()?;
+    let id = rest.split_whitespace().next()?;
     // `(new story)` 之类的装饰不是 id。一行没有 id 就是「报不出 id」，
     // 不是「把装饰当 id」—— 存错了比存不下更难查。
     if id.is_empty() || id.starts_with('(') {
@@ -2987,60 +3036,126 @@ fn session_id_from_banner_line(line: &str) -> Option<String> {
 /// Ordering is deterministic: by `(level, path)` using a `BTreeMap`, so two
 /// reads of unchanged data return identical node lists. A renderer keying on
 /// `node_id` then never re-orders rows under it.
+/// 地图节点 id → 整条路径（名字用 `/` 连）。
+///
+/// 地图节点的 `parent_id` 指向父节点的 id；`""` = 根。解析带深度上限：
+/// 数据坏了也不能把命令挂死在这一步。
+fn map_node_paths(
+    map_nodes: &[dio_store::sqlite::MapState],
+) -> std::collections::HashMap<String, String> {
+    fn resolve(
+        id: &str,
+        by_id: &std::collections::HashMap<&str, &dio_store::sqlite::MapState>,
+        paths: &mut std::collections::HashMap<String, String>,
+        depth: usize,
+    ) -> Option<String> {
+        if let Some(hit) = paths.get(id) {
+            return Some(hit.clone());
+        }
+        let node = by_id.get(id)?;
+        if node.parent_id.is_empty() {
+            paths.insert(id.to_string(), node.name.clone());
+            return Some(node.name.clone());
+        }
+        if depth > 8 {
+            return None;
+        }
+        let parent_path = resolve(&node.parent_id, by_id, paths, depth + 1)?;
+        let path = format!("{}{}{}", parent_path, SCENE_PATH_SEPARATOR, node.name);
+        paths.insert(id.to_string(), path.clone());
+        Some(path)
+    }
+
+    let by_id: std::collections::HashMap<&str, &dio_store::sqlite::MapState> =
+        map_nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut paths = std::collections::HashMap::new();
+    for node in map_nodes {
+        let _ = resolve(&node.id, &by_id, &mut paths, 0);
+    }
+    paths
+}
+
 fn build_scene_tree(
     placements: &[dio_store::sqlite::CharacterPlacement],
     pending_long_term: &[String],
     current_scene: &str,
+    map_nodes: &[dio_store::sqlite::MapState],
 ) -> SceneTree {
     let mut nodes: std::collections::BTreeMap<String, SceneTreeNode> =
         std::collections::BTreeMap::new();
     let pending: std::collections::BTreeSet<&str> =
         pending_long_term.iter().map(|s| s.as_str()).collect();
 
-    for placement in placements {
-        let segments = [
-            placement.realm.as_str(),
-            placement.zone.as_str(),
-            placement.scene.as_str(),
-            placement.detail.as_str(),
-        ];
-        // Stop at the last segment that is actually filled in.
-        let Some(depth) = segments.iter().rposition(|s| !s.trim().is_empty()) else {
-            // No location recorded at all. No node, no membership — a character
-            // with nowhere to be is not standing in an unnamed place.
+    // 地图是正本：节点先于任何角色存在，空节点也是节点。角色站位随后
+    // 只往上补 `character_ids` —— 不决定节点在不在。
+    let map_paths = map_node_paths(map_nodes);
+    for map_node in map_nodes {
+        let Some(path) = map_paths.get(&map_node.id) else {
             continue;
         };
+        let parent_path = if map_node.parent_id.is_empty() {
+            None
+        } else {
+            map_paths.get(&map_node.parent_id).cloned()
+        };
+        nodes.entry(path.clone()).or_insert_with(|| SceneTreeNode {
+            node_id: path.clone(),
+            level: (map_node.layer.clamp(1, 4)) as u8,
+            name: map_node.name.clone(),
+            parent_id: parent_path,
+            character_ids: Vec::new(),
+            pending_long_term: Vec::new(),
+        });
+    }
 
-        let character = placement.character.as_str().to_string();
-        for level in 0..=depth {
-            let name = segments[level].trim();
-            let node_id = segments[..=level]
-                .iter()
-                .map(|s| s.trim())
-                .collect::<Vec<_>>()
-                .join(&SCENE_PATH_SEPARATOR.to_string());
+    // 角色站位只标「谁站在上面」，不造节点。定位与 `map_path` 同一条规则：
+    // 界按名字在顶层找；顶层只有一个界时兜底到它（旧库的位置按「叫法」记，
+    // 名字本来对不上）。zone/scene 按名字在上一层下面找。三级里任一级不在地图上，
+    // 这个角色就站在未知场景里 —— 不把它画出来，而不是凭空补一个节点假装那里存在。
+    let roots: Vec<&dio_store::sqlite::MapState> = map_nodes
+        .iter()
+        .filter(|node| node.parent_id.is_empty())
+        .collect();
+    let realm_named = |name: &str| -> Option<&dio_store::sqlite::MapState> {
+        roots
+            .iter()
+            .find(|node| node.name == name)
+            .copied()
+            .or_else(|| (roots.len() == 1).then(|| roots[0]))
+    };
+    for placement in placements {
+        let zone_name = placement.zone.trim();
+        let scene_name = placement.scene.trim();
+        if zone_name.is_empty() || scene_name.is_empty() {
+            // 部分位置不是位置：不知道站在哪，不挂到任何节点。
+            continue;
+        }
+        let Some(realm) = realm_named(placement.realm.trim()) else {
+            continue;
+        };
+        let zone = map_nodes
+            .iter()
+            .find(|node| node.parent_id == realm.id && node.name == zone_name);
+        let Some(zone) = zone else { continue };
+        let scene = map_nodes
+            .iter()
+            .find(|node| node.parent_id == zone.id && node.name == scene_name);
+        let Some(scene) = scene else { continue };
 
-            let node = nodes
-                .entry(node_id.clone())
-                .or_insert_with(|| SceneTreeNode {
-                    name: name.to_string(),
-                    node_id: node_id.clone(),
-                    level: (level + 1) as u8,
-                    parent_id: if level == 0 {
-                        None
-                    } else {
-                        Some(segments[..level].join(&SCENE_PATH_SEPARATOR.to_string()))
-                    },
-                    character_ids: Vec::new(),
-                    pending_long_term: Vec::new(),
-                });
-            // Placements are one row per character, but a defensive `contains`
-            // costs nothing and keeps the invariant local: a node lists a
-            // character at most once, even if the caller hands us a repeated row.
-            if !node.character_ids.contains(&character) {
-                node.character_ids.push(character.clone());
-                if pending.contains(character.as_str()) {
-                    node.pending_long_term.push(character.clone());
+        // 挂在根节点到 scene 的每一级：父节点要能回答「谁在这下面」。
+        // detail 不是地图节点，所以最深的挂载点就是 scene。
+        let character = placement.character.as_str();
+        for node in [realm, zone, scene] {
+            let Some(path) = map_paths.get(&node.id) else {
+                continue;
+            };
+            let Some(target) = nodes.get_mut(path) else {
+                continue;
+            };
+            if !target.character_ids.iter().any(|id| id == character) {
+                target.character_ids.push(character.to_owned());
+                if pending.contains(character) {
+                    target.pending_long_term.push(character.to_owned());
                 }
             }
         }
@@ -3048,58 +3163,68 @@ fn build_scene_tree(
 
     SceneTree {
         nodes: nodes.into_values().collect(),
-        current_path: current_scene_path(current_scene, placements),
+        current_path: current_scene_path(current_scene, &roots, map_nodes, &map_paths),
     }
 }
 
 /// Split the running story's scene into `node_id`s, keeping only the prefixes
 /// that are actually in the tree.
 ///
-/// `world_state.scene` is `realm:zone:scene` (or the full `...:detail`) as
-/// `/status` prints it — a *claim* about where the story is, produced before
-/// anybody is known to be there. It is matched against the tree rather than
-/// trusted outright: a segment with no node means the story is somewhere no
-/// character is stored, and the honest answer is the deepest prefix that does
-/// match, or empty. Fabricating the missing node would put a place on the map
-/// that no character's position supports.
+/// `world_state.scene` 是 `realm:zone:scene`。三段按 `map_path` 的语义逐级找：
+/// 界在顶层按名字找（顶层只有一个界时兜底到它，兼容旧库「realm 词只是叫法」），
+/// 域/场在上一层下面按名字找。返回从根到叶的各级完整路径；某一段找不到就停在
+/// 那里 —— 故事声称在一个地图上不存在的地方，诚实的答案是没有当前位置，而不是
+/// 造一个节点指过去。
 fn current_scene_path(
     current_scene: &str,
-    placements: &[dio_store::sqlite::CharacterPlacement],
+    roots: &[&dio_store::sqlite::MapState],
+    map_nodes: &[dio_store::sqlite::MapState],
+    map_paths: &std::collections::HashMap<String, String>,
 ) -> Vec<String> {
     let segments: Vec<&str> = current_scene
         .split(':')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect();
-    if segments.is_empty() {
+    let (Some(realm_name), Some(zone_name)) = (segments.first(), segments.get(1)) else {
         return Vec::new();
-    }
-
-    let existing: std::collections::BTreeSet<String> = {
-        let mut ids = std::collections::BTreeSet::new();
-        for placement in placements {
-            let parts = [
-                placement.realm.as_str(),
-                placement.zone.as_str(),
-                placement.scene.as_str(),
-                placement.detail.as_str(),
-            ];
-            if let Some(depth) = parts.iter().rposition(|s| !s.trim().is_empty()) {
-                for level in 0..=depth {
-                    ids.insert(parts[..=level].join(&SCENE_PATH_SEPARATOR.to_string()));
-                }
-            }
-        }
-        ids
     };
 
-    let mut path = Vec::new();
-    for level in 0..segments.len() {
-        let candidate = segments[..=level].join(&SCENE_PATH_SEPARATOR.to_string());
-        if !existing.contains(&candidate) {
-            break;
-        }
-        path.push(candidate);
+    let realm = roots
+        .iter()
+        .find(|node| node.name == *realm_name)
+        .copied()
+        .or_else(|| (roots.len() == 1).then(|| roots[0]));
+    let Some(realm) = realm else {
+        return Vec::new();
+    };
+    let Some(realm_path) = map_paths.get(&realm.id) else {
+        return Vec::new();
+    };
+    let mut path = vec![realm_path.clone()];
+
+    let Some(zone) = map_nodes
+        .iter()
+        .find(|node| node.parent_id == realm.id && node.name == *zone_name)
+    else {
+        return path;
+    };
+    let Some(zone_path) = map_paths.get(&zone.id) else {
+        return path;
+    };
+    path.push(zone_path.clone());
+
+    let Some(scene_name) = segments.get(2) else {
+        return path;
+    };
+    let Some(scene) = map_nodes
+        .iter()
+        .find(|node| node.parent_id == zone.id && node.name == *scene_name)
+    else {
+        return path;
+    };
+    if let Some(scene_path) = map_paths.get(&scene.id) {
+        path.push(scene_path.clone());
     }
     path
 }
@@ -3114,33 +3239,58 @@ fn current_scene_path(
 /// a badge here means the same thing the audit surface means by it: an
 /// evaluation that has not concluded. A queue that does not exist yet has
 /// nothing pending, which is the truthful answer rather than an error.
+/// `session_id`：按会话读（场景管理页的会话列表选中谁就读谁）。不传 = 运行
+/// 配置的会话（`session_for`）。树是**某个会话**的位置投影，绑死运行会话
+/// 会让浏览别的世界时答错世界 —— 与 [`get_session_roster`] 同一条理由。
+///
+/// `current_path` 只对**正在跑的故事**成立：浏览非运行会话时留空，不拿
+/// 运行中那局的「当前场」冒充。`pending_long_term` 是角色级（评估未结），
+/// 不随会话变，照常带。
 #[tauri::command]
-async fn get_scene_tree(state: tauri::State<'_, AppState>) -> Result<SceneTree, String> {
-    let session = session_for(&state)?;
+async fn get_scene_tree(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<SceneTree, String> {
+    let running = session_for(&state).ok();
+    let session = match session_id {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => running
+            .clone()
+            .ok_or_else(|| NO_ACTIVE_SESSION.to_string())?,
+    };
     let (repo, _cards_dir) = read_store_for(&state)?;
     let session_id = dio_core::session::SessionId::new(session.clone());
 
     let placements = repo
         .character_placements(&session_id)
         .map_err(|e| format!("Failed to read character placements: {}", e))?;
+    // 场景树的正本：地图节点（含空节点）。角色站位只标人。
+    let map_nodes = repo
+        .list_map_nodes(&session)
+        .map_err(|e| format!("Failed to read map nodes: {}", e))?;
 
     // The queue sits beside the store, under its own name — the same resolution
     // `get_long_term_triggers` does. Reusing it as a function would be nicer,
     // but it is a command that takes a `State`, and this one is mid-read.
     let pending_long_term = pending_long_term_for(&state).unwrap_or_else(|_| Vec::new());
 
-    let current_scene = state
-        .world_state
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|w| w.scene.clone())
-        .unwrap_or_default();
+    let current_scene = if running.as_deref() == Some(session.as_str()) {
+        state
+            .world_state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|w| w.scene.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     Ok(build_scene_tree(
         &placements,
         &pending_long_term,
         &current_scene,
+        &map_nodes,
     ))
 }
 
@@ -3151,7 +3301,7 @@ async fn get_scene_tree(state: tauri::State<'_, AppState>) -> Result<SceneTree, 
 /// The frontend needed "the cast of session X" to restart a session with the
 /// right people, and the only thing that read it was
 /// [`get_scene_tree`] — which is bound to the **running** session
-/// (`session_for(&state)?` → `No active chat session` when nothing is
+/// (`session_for(&state)?` → `NO_ACTIVE_SESSION` when nothing is
 /// running). But the one place that needs the roster is exactly the place
 /// where **no session is running**: browsing old worlds and switching into
 /// one. So the capability existed and was unreachable.
@@ -3309,19 +3459,34 @@ mod session_roster_tests {
     #[test]
     fn a_window_never_opens_wider_than_the_screen() {
         // 屏幕够大 → 用配置的值。
-        assert_eq!(clamp_window_size(1600, 960, 1920, 1080, 1024, 640), (1600, 960));
+        assert_eq!(
+            clamp_window_size(1600, 960, 1920, 1080, 1024, 640),
+            (1600, 960)
+        );
         // 屏幕比窗口小 → 缩到屏幕。
-        assert_eq!(clamp_window_size(1600, 960, 1366, 768, 1024, 640), (1366, 768));
+        assert_eq!(
+            clamp_window_size(1600, 960, 1366, 768, 1024, 640),
+            (1366, 768)
+        );
         // 屏幕比窗口还小 → 缩到屏幕。
-        assert_eq!(clamp_window_size(1600, 960, 1200, 700, 1024, 640), (1200, 700));
+        assert_eq!(
+            clamp_window_size(1600, 960, 1200, 700, 1024, 640),
+            (1200, 700)
+        );
     }
 
     #[test]
     fn a_window_never_shrinks_below_what_three_columns_need() {
         // 极小屏：宁可超出屏幕，也不能小到三栏没法看。
-        assert_eq!(clamp_window_size(1600, 960, 800, 600, 1024, 640), (1024, 640));
+        assert_eq!(
+            clamp_window_size(1600, 960, 800, 600, 1024, 640),
+            (1024, 640)
+        );
         // 已经在最小尺寸 → 不动。
-        assert_eq!(clamp_window_size(1024, 640, 800, 600, 1024, 640), (1024, 640));
+        assert_eq!(
+            clamp_window_size(1024, 640, 800, 600, 1024, 640),
+            (1024, 640)
+        );
     }
 
     fn open(dir: &std::path::Path) -> dio_store::sqlite::SqliteCharacterMemoryRepository {
@@ -3356,7 +3521,6 @@ mod session_roster_tests {
         )
         .expect("写卡");
     }
-
 
     /// 最小尺寸**由调用方给**（配置读出来的），不是函数自己写死的。
     ///
@@ -3597,12 +3761,17 @@ mod session_roster_tests {
                 .expect("读这个会话的名册");
             let roster = session_roster_from_placements(&cards, &placements);
 
-            // 名册里的每个 id 都得是合法的角色 id —— 不能把玩家
-            // （user_ 前缀）当成一个可发言的角色塞进去。
+            // 名册是「这个世界有谁」—— 用户同构后玩家（user_ 前缀）也是
+            // 名册的一员：在场判定（PresenceStrip）要在名册里找玩家自己的
+            // 站位。能不能**发言**是另一回事，cast 的过滤在 `enterSession`
+            // （只带磁盘上有角色卡的），不在名册这里。
+            //
+            // id 的形状锁在这里：只能是 char_ / user_ 两种合法前缀。
             for entry in &roster {
                 assert!(
-                    !entry.character_id.starts_with("user_"),
-                    "玩家不是名册里的角色：{}",
+                    entry.character_id.starts_with("char_")
+                        || entry.character_id.starts_with("user_"),
+                    "名册 id 不是合法的角色 id：{}",
                     entry.character_id
                 );
             }
@@ -3624,7 +3793,7 @@ mod session_roster_tests {
 /// returns an empty list when no queue file exists.
 fn pending_long_term_for(state: &AppState) -> Result<Vec<String>, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let jobs_path = {
         let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
@@ -3679,7 +3848,7 @@ fn pending_long_term_for(state: &AppState) -> Result<Vec<String>, String> {
 /// reads the queue here instead of shrinking the command to fit.
 fn long_term_triggers_for(state: &AppState) -> Result<Vec<LongTermTrigger>, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let jobs_path = {
         let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
@@ -3727,7 +3896,7 @@ fn long_term_triggers_for(state: &AppState) -> Result<Vec<LongTermTrigger>, Stri
 /// Open the store named by the running session, or explain that there is none.
 fn store_for(state: &AppState) -> Result<dio_store::SqliteCharacterMemoryRepository, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))
 }
@@ -3760,6 +3929,14 @@ fn read_store_for(
     Ok((repo, cards_dir))
 }
 
+/// 设定集命令的落点：运行配置的 store，没在跑就用默认库 —— 与
+/// [`read_store_for`] 同一条规则。设定集是 store 级的东西，管理页不该被
+/// 「有没有对话在跑」挡死（场景树的按会话读是同一条理由）。
+fn lore_store_for(state: &AppState) -> Result<PathBuf, String> {
+    let config_guard = state.config.lock().unwrap();
+    read_paths(config_guard.as_ref()).map(|(store, _cards)| store)
+}
+
 /// `read_store_for` 里**只有判断**的那一半：读旧对话落在哪个库、哪套卡。
 ///
 /// 抽出来是为了能被测试盯住 —— 这是所有者裁决过的一条规则（见 `read_store_for`
@@ -3780,7 +3957,7 @@ fn session_for(state: &AppState) -> Result<String, String> {
     config_guard
         .as_ref()
         .map(|c| c.session.clone())
-        .ok_or_else(|| "No active chat session".to_string())
+        .ok_or_else(|| NO_ACTIVE_SESSION.to_string())
 }
 
 /// 后端是否有一个对话在跑，以及是哪个会话。
@@ -3942,7 +4119,7 @@ fn get_queue_stats(
     state: tauri::State<'_, AppState>,
 ) -> Result<dio_app::bg_jobs::QueueStats, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let jobs_path = {
         let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
@@ -4010,7 +4187,10 @@ fn lane_state_from_jobs(jobs: &[dio_bg_queue::Job], now_s: i64) -> (String, Stri
     }
 
     //  退避中：pending 且已经失败过，`next_retry_at` 是下次允许重试的时刻。
-    if let Some(j) = jobs.iter().find(|j| j.status == JobStatus::Pending && j.retry_count > 0) {
+    if let Some(j) = jobs
+        .iter()
+        .find(|j| j.status == JobStatus::Pending && j.retry_count > 0)
+    {
         let wait = j
             .next_retry_at
             .map(|t| (t.saturating_sub(now_s)).max(0))
@@ -4141,12 +4321,15 @@ fn lane_context_from_payload(payload: &serde_json::Value) -> Option<LaneContext>
 }
 
 #[tauri::command]
-fn get_lane_detail(
-    state: tauri::State<'_, AppState>,
-    id: String,
-) -> Result<LaneDetail, String> {
+fn get_lane_detail(state: tauri::State<'_, AppState>, id: String) -> Result<LaneDetail, String> {
     if id == "director" {
-        let transitions = state.director_history.lock().unwrap().iter().cloned().collect();
+        let transitions = state
+            .director_history
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect();
         return Ok(LaneDetail {
             id,
             transitions,
@@ -4190,7 +4373,7 @@ fn get_lane_detail(
             {
                 let session = config.session.clone();
                 drop(config_guard);
-                if let Some(ctx) = &context {
+                if context.is_some() {
                     //  payload 的 characters 顺序是 [id, card, …]，名字和 id 都在。
                     if let Some(chars) = latest_characters(&state, &session) {
                         for (name, cid) in chars {
@@ -4249,12 +4432,7 @@ fn latest_characters(
     let mut out = Vec::new();
     for c in payload.get("characters")?.as_array()? {
         let id = c.get(0)?.as_str()?.to_string();
-        let name = c
-            .get(1)?
-            .get("core")?
-            .get("name")?
-            .as_str()?
-            .to_string();
+        let name = c.get(1)?.get("core")?.get("name")?.as_str()?.to_string();
         out.push((name, id));
     }
     Some(out)
@@ -4322,7 +4500,7 @@ fn get_recent_outcomes(
     limit: usize,
 ) -> Result<Vec<dio_app::bg_jobs::BgJobOutcomeDto>, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let jobs_path = {
         let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
@@ -4358,7 +4536,7 @@ fn get_recent_outcomes(
         all_jobs.extend(jobs);
     }
 
-    all_jobs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    all_jobs.sort_by_key(|job| std::cmp::Reverse(job.created_at));
     all_jobs.truncate(limit);
 
     Ok(all_jobs
@@ -4384,7 +4562,7 @@ fn get_recent_outcomes(
 #[tauri::command]
 async fn get_heartbeat(state: tauri::State<'_, AppState>) -> Result<Heartbeat, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let jobs_path = {
         let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
@@ -4477,25 +4655,17 @@ async fn get_heartbeat(state: tauri::State<'_, AppState>) -> Result<Heartbeat, S
             })
             .min_by_key(|j| j.created_at)
             .map(|j| {
-                let base_ms = j
-                    .next_retry_at
-                    .filter(|t| *t > 0)
-                    .unwrap_or(j.created_at);
+                let base_ms = j.next_retry_at.filter(|t| *t > 0).unwrap_or(j.created_at);
                 now_ms.saturating_sub(base_ms.max(0) as u64)
             })
             .unwrap_or(0);
 
         // last_call_at_ms: the most recent job's updated_at (any status).
-        let last_call_at_ms = jobs
-            .iter()
-            .map(|j| j.updated_at)
-            .max()
-            .unwrap_or(0)
-            .max(0) as u64;
+        let last_call_at_ms = jobs.iter().map(|j| j.updated_at).max().unwrap_or(0).max(0) as u64;
 
         // last_outcomes: 5 most recent jobs, redacted.
         let mut sorted: Vec<_> = jobs.iter().collect();
-        sorted.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        sorted.sort_by_key(|job| std::cmp::Reverse(job.created_at));
         let last_outcomes: Vec<LaneOutcome> = sorted
             .into_iter()
             .take(5)
@@ -4543,7 +4713,7 @@ fn get_long_term_triggers(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<LongTermTrigger>, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let jobs_path = {
         let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
@@ -4761,10 +4931,9 @@ fn edit_card_field(
     let character = dio_core::session::CharacterId::new(character_id);
     let recorded_at =
         dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    let edit = dio_app::card_apply::apply_manual_edit(
-        &repo, &character, &field, &value, recorded_at,
-    )
-    .map_err(|e| format!("编辑被拒绝: {}", e))?;
+    let edit =
+        dio_app::card_apply::apply_manual_edit(&repo, &character, &field, &value, recorded_at)
+            .map_err(|e| format!("编辑被拒绝: {}", e))?;
     Ok(CardEditResult {
         version: edit.revision.version,
         content_hash: edit.revision.content_hash.clone(),
@@ -4879,10 +5048,9 @@ fn edit_session_card_instance_field(
     let repo = store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
     let reason = format!("会话卡实例手动编辑：{field}");
-    let edit = dio_app::instance_edit::manual_edit(
-        &repo, &session, &character, &field, &value, &reason,
-    )
-    .map_err(|e| format!("编辑被拒绝: {}", e))?;
+    let edit =
+        dio_app::instance_edit::manual_edit(&repo, &session, &character, &field, &value, &reason)
+            .map_err(|e| format!("编辑被拒绝: {}", e))?;
     let warnings = edit
         .warnings
         .into_iter()
@@ -4894,152 +5062,13 @@ fn edit_session_card_instance_field(
     session_instance_dto(&repo, character_id, &edit.instance, warnings)
 }
 
-/// ⭐ What an export or an import produced.
-///
-/// One struct for both directions because they answer the same question — "what
-/// happened to the character" — and a UI that has to branch on which was called
-/// in order to render a report is a UI with two report formats.
-#[derive(Debug, Clone, Serialize)]
-pub struct CharExchangeResult {
-    /// ⭐ The character, named for the report only. On export this is *not* what
-    /// the file says: the package carries no id at all. On import it is the
-    /// freshly minted one.
-    pub character_id: String,
-    /// ⭐ Bilingual-ready prose, so a person is told what happened in the
-    /// language they are already reading.
-    pub message: String,
-    /// The file written, or the file read.
-    pub path: String,
-    /// How many versions the package carries.
-    pub versions: usize,
-    /// Which version the package nominates as the starting point.
-    pub baseline_version: u64,
-    /// The character's name, so the report can say who rather than which id.
-    pub name: String,
-}
-
 /// ⭐ 聊天 slash 命令的元数据清单 —— 前端补全菜单 / help 读这里。
 ///
 /// 单一事实源在 `dio_app::slash::all()`：加新命令只动那张表，前端自动跟上。
 /// 返回 `(完整命令, 说明, 用法模板)` 三元组。
 #[tauri::command]
 fn list_slash_commands() -> Vec<dio_app::slash::SlashCommandDto> {
-    dio_app::slash::all()
-        .iter()
-        .map(|m| m.to_dto())
-        .collect()
-}
-
-/// ⭐ Write one character out as a single `.char` file.
-///
-/// The package carries the card and its whole version chain, and no id: ids are
-/// minted from a per-project counter, so two people who each built the same
-/// character both hold `char_00000001`, and an id that travelled would turn the
-/// second import into a collision with no honest resolution.
-///
-/// The `cards_dir` is read from the running session's config rather than taken as
-/// a parameter. A caller that named its own cast directory could export a card
-/// from one project into a file destined for another, and the resulting report
-/// would name a character the running session cannot see.
-#[tauri::command]
-fn export_character_char(
-    state: tauri::State<'_, AppState>,
-    character_id: String,
-    out_path: String,
-) -> Result<CharExchangeResult, String> {
-    // ⭐ 卡级操作不依赖活跃会话：角色卡是项目资产（card.json + 版本链），不在
-    // 任何一条会话里。有活跃会话用那个库，没有就回退到项目的默认库+卡目录
-    // （与 `get_startup_info` 报的路径同一套），写回目标只是用户点的那文件夹。
-    let (repo, cards_dir) = read_store_for(&state)?;
-    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
-    let character = dio_core::session::CharacterId::new(character_id.clone());
-    let name = character_name(std::path::Path::new(&cards_dir), &character_id)
-        .unwrap_or_else(|| character_id.clone());
-    let summary = dio_app::char_exchange::export_char(&cards_dir_str, &repo, &character, &out_path)
-        .map_err(|e| format!("导出失败: {}", e))?;
-    Ok(CharExchangeResult {
-        character_id: character_id.clone(),
-        // ⭐ Bilingual-ready: the ids stay in Latin script, the sentence around
-        // them is what a person reads.
-        message: format!(
-            "{} 已导出为 {}（{} 个版本，基线 v{}）。包内不含 character_id，导入时由本地计数器重新分配。\
-             Exported {} to {} with {} version(s), baseline v{}. The package carries no \
-             character_id; the importing cast mints a new one.",
-            name,
-            out_path,
-            summary.versions,
-            summary.baseline_version,
-            name,
-            out_path,
-            summary.versions,
-            summary.baseline_version
-        ),
-        path: summary.path,
-        versions: summary.versions,
-        baseline_version: summary.baseline_version,
-        name,
-    })
-}
-
-/// ⭐ Read a `.char` file into the running cast.
-///
-/// Every hard check happens before an id is issued: an unsafe entry name, a
-/// missing `card.json`, a card with no `core.name`, or a baseline the package's
-/// own chain does not contain all refuse the file outright. That ordering is the
-/// point — minting advances the watermark, and a watermark advanced by a package
-/// that turned out to be malformed is a number burnt for nothing.
-#[tauri::command]
-fn import_character_char(
-    state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<CharExchangeResult, String> {
-    // ⭐ 卡级操作不依赖活跃会话：卡是项目资产，不在任何一条会话里。有活跃会
-    // 话用那个库，没有就回退到项目的默认库+卡目录（与 `get_startup_info` 报的路
-    // 径同一套）。读目标文件不需要会话，落盘其实是向同一个项目库写。
-    let (repo, cards_dir) = read_store_for(&state)?;
-    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
-    let summary = dio_app::char_exchange::import_char(&cards_dir_str, &repo, &path)
-        .map_err(|e| format!("导入被拒绝: {}", e))?;
-    // 回执按 note 区分：干净导入 / 同名并存 / 违规 id 忽略 / 两者兼有。
-    // ⭐ Bilingual-ready：中文主句 + 英文从句。
-    let zh = match summary.note {
-        dio_app::char_exchange::ImportNote::Clean => "正常导入",
-        dio_app::char_exchange::ImportNote::SameNameCoexists =>
-            "目标库已有同名角色，已作为新角色并存导入（未覆盖原有）",
-        dio_app::char_exchange::ImportNote::PackageIdIgnored =>
-            "包内违规携带了 ID，已忽略并由本地计数器重新发号",
-        dio_app::char_exchange::ImportNote::SameNameAndPackageId =>
-            "同名角色已并存导入（未覆盖），且包内违规 ID 已忽略重新发号",
-    };
-    let en = match summary.note {
-        dio_app::char_exchange::ImportNote::Clean => "imported cleanly",
-        dio_app::char_exchange::ImportNote::SameNameCoexists =>
-            "a same-name character already existed; imported as a new one without touching the existing",
-        dio_app::char_exchange::ImportNote::PackageIdIgnored =>
-            "the package carried an illegal id; it was ignored and a fresh one minted",
-        dio_app::char_exchange::ImportNote::SameNameAndPackageId =>
-            "same-name coexists and the package's illegal id was ignored",
-    };
-    Ok(CharExchangeResult {
-        character_id: summary.character.to_string(),
-        message: format!(
-            "{} 已导入为 {}（{} 个版本，重编号后基线在 v{}）。{}。 Imported {} as {} \
-             with {} replayed version(s); {}.",
-            summary.name,
-            summary.character,
-            summary.versions,
-            summary.baseline_version,
-            zh,
-            summary.name,
-            summary.character,
-            summary.versions,
-            en
-        ),
-        path: summary.path,
-        versions: summary.versions,
-        baseline_version: summary.baseline_version,
-        name: summary.name,
-    })
+    dio_app::slash::all().iter().map(|m| m.to_dto()).collect()
 }
 
 /// The running session's cast directory.
@@ -5047,7 +5076,7 @@ fn cards_dir_for(state: &AppState) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
     let config = config_guard
         .as_ref()
-        .ok_or("No active chat session")
+        .ok_or(NO_ACTIVE_SESSION)
         .map_err(|e| e.to_string())?;
     Ok(config.cards_dir.clone())
 }
@@ -5093,6 +5122,13 @@ fn get_startup_info() -> Result<StartupInfo, String> {
     use dio_app::cards::CardLibrary;
 
     let cards_dir = default_cards_dir()?;
+    //  新装的机器还没有卡目录：建出来，按空库继续。
+    //
+    //  旧行为在这里直接 Err（`load_dir` 对不存在的目录报 `DirectoryUnreadable`），
+    //  前端把错误吞成一句「正在读取角色库…」——面板永远停在加载态。
+    //  缺一个空目录不是错误，是这个应用自己的数据目录还没被写出来。
+    std::fs::create_dir_all(&cards_dir)
+        .map_err(|e| format!("Failed to create {}: {}", cards_dir.display(), e))?;
     let store = dio_app::store::resolve(None).map_err(|e| e.to_string())?;
 
     let library = CardLibrary::load_dir(&cards_dir)
@@ -5211,8 +5247,8 @@ pub struct CharPackageEntry {
     pub character_name: Option<String>,
     /// 包携带的版本数；读不出 → None。
     pub versions: Option<usize>,
-    /// 读不出时的原因。None = 包完整可读。
-    pub error: Option<String>,
+    /// 读不出时的原因（稳定码 + 具体对象）。None = 包完整可读。
+    pub error: Option<dio_app::char_exchange::CharFailure>,
 }
 
 #[tauri::command]
@@ -5259,7 +5295,7 @@ fn list_char_packages(folder: String) -> Vec<CharPackageEntry> {
                 size_bytes,
                 character_name: None,
                 versions: None,
-                error: Some(e.to_string()),
+                error: Some(dio_app::char_exchange::CharFailure::from(&e)),
             }),
         }
     }
@@ -5280,14 +5316,14 @@ pub struct CharImportRow {
     pub name: Option<String>,
     /// 重放的版本数（成功后）。
     pub versions: Option<usize>,
-    /// ⭐ Bilingual-ready 的"发生了什么"短语：正常导入 / 同名并存 / 包内 ID 被忽略。
-    /// 失败时为 None。
+    /// "发生了什么"的稳定码：`clean` / `same_name` / `package_id_ignored` /
+    /// `same_name_and_package_id`。文案在前端拼。失败时为 None。
     pub note: Option<String>,
-    /// 失败原因。成功时为 None。
-    pub error: Option<String>,
+    /// 失败原因（稳定码 + 具体对象）。成功时为 None。
+    pub error: Option<dio_app::char_exchange::CharFailure>,
 }
 
-/// 批量导入：逐个走 [`import_character_char`] 的同一套硬检查，串行发号。
+/// 批量导入：逐个走 `dio_app::char_exchange::import_char` 的同一套硬检查，串行发号。
 ///
 /// 一个一个来不是性能问题，是正确性问题：id 来自全局水位线，两个导入并行
 /// 会抢同一个号。单文件失败不影响后面的——每份回执独立，用户看得见哪份坏了。
@@ -5298,17 +5334,19 @@ fn import_character_chars(
 ) -> Result<Vec<CharImportRow>, String> {
     // 批量导入：卡级操作，不依赖活跃会话。
     let (repo, cards_dir) = read_store_for(&state)?;
-    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
+    let cards_dir_str = cards_dir
+        .to_str()
+        .ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
     let mut rows: Vec<CharImportRow> = Vec::with_capacity(paths.len());
     for p in &paths {
-        match dio_app::char_exchange::import_char(&cards_dir_str, &repo, p) {
+        match dio_app::char_exchange::import_char(cards_dir_str, &repo, p) {
             Ok(summary) => rows.push(CharImportRow {
                 path: p.clone(),
                 ok: true,
                 character_id: Some(summary.character.to_string()),
                 name: Some(summary.name.clone()),
                 versions: Some(summary.versions),
-                note: Some(summary.note.message_zh().to_string()),
+                note: Some(summary.note.code().to_string()),
                 error: None,
             }),
             Err(e) => rows.push(CharImportRow {
@@ -5318,7 +5356,7 @@ fn import_character_chars(
                 name: None,
                 versions: None,
                 note: None,
-                error: Some(format!("导入被拒: {e}")),
+                error: Some(dio_app::char_exchange::CharFailure::from(&e)),
             }),
         }
     }
@@ -5336,8 +5374,8 @@ pub struct CharExportRow {
     pub path: Option<String>,
     /// 包里的版本数（成功后）。
     pub versions: Option<usize>,
-    /// 失败原因。成功时为 None。
-    pub error: Option<String>,
+    /// 失败原因（稳定码 + 具体对象）。成功时为 None。
+    pub error: Option<dio_app::char_exchange::CharFailure>,
 }
 
 /// 批量导出：每个角色一个 `.char`，写进用户选出的目录。
@@ -5352,15 +5390,17 @@ fn export_character_chars(
 ) -> Result<Vec<CharExportRow>, String> {
     // 批量导出：卡级操作，不依赖活跃会话。
     let (repo, cards_dir) = read_store_for(&state)?;
-    let cards_dir_str = cards_dir.to_str().ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
+    let cards_dir_str = cards_dir
+        .to_str()
+        .ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
     let out = std::path::Path::new(&out_dir);
     std::fs::create_dir_all(out).map_err(|e| format!("无法创建导出目录 {out_dir}: {e}"))?;
 
     let mut rows: Vec<CharExportRow> = Vec::with_capacity(character_ids.len());
     for id in &character_ids {
         let character = dio_core::session::CharacterId::new(id.clone());
-        let name = character_name(std::path::Path::new(&cards_dir), id)
-            .unwrap_or_else(|| id.clone());
+        let name =
+            character_name(std::path::Path::new(&cards_dir), id).unwrap_or_else(|| id.clone());
         // 文件名：角色名 + .char；同批重名 → 追加 _id。
         let mut file_name = format!("{name}.char");
         if out.join(&file_name).exists() {
@@ -5368,7 +5408,7 @@ fn export_character_chars(
         }
         let out_path = out.join(&file_name);
         let out_path_str = out_path.display().to_string();
-        match dio_app::char_exchange::export_char(&cards_dir_str, &repo, &character, &out_path_str) {
+        match dio_app::char_exchange::export_char(cards_dir_str, &repo, &character, &out_path_str) {
             Ok(summary) => rows.push(CharExportRow {
                 character_id: id.clone(),
                 name: name.clone(),
@@ -5383,7 +5423,7 @@ fn export_character_chars(
                 ok: false,
                 path: None,
                 versions: None,
-                error: Some(format!("导出失败: {e}")),
+                error: Some(dio_app::char_exchange::CharFailure::from(&e)),
             }),
         }
     }
@@ -5411,7 +5451,7 @@ fn get_role_world(
     character: String,
 ) -> Result<Option<String>, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
 
@@ -5437,17 +5477,19 @@ fn get_role_world(
 
 /// The world and its version chain, for the world page.
 ///
-/// ⭐ Reads the store and the session out of the running config; nothing about
-/// either is passed in. A store path from the frontend would let the page read
-/// a different project's world, and that is a capability the page has no
-/// business having.
+/// ⭐ The store comes from the running config; the **session does not**. The
+/// page's left column is a world picker, so which world to read is the user's
+/// choice, not a fact about the conversation that happens to be running. A
+/// store path from the frontend is still refused: that would let the page read
+/// a different project entirely.
 #[tauri::command]
 fn get_world_lorebook(
     state: tauri::State<'_, AppState>,
+    session_id: String,
 ) -> Result<dio_app::lore_ui::WorldView, String> {
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
-    dio_app::lore_ui::view_world(std::path::Path::new(&config.store))
+    let store = lore_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(&session_id);
+    dio_app::lore_ui::view_world(&store, &session)
 }
 
 /// Write a new version of the world. Returns the version number written.
@@ -5458,18 +5500,14 @@ fn get_world_lorebook(
 #[tauri::command]
 fn set_world_lorebook(
     state: tauri::State<'_, AppState>,
+    session_id: String,
     canon: String,
     rules: Option<String>,
     reason: String,
 ) -> Result<u64, String> {
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
-    dio_app::lore_ui::set_world(
-        std::path::Path::new(&config.store),
-        &canon,
-        rules.as_deref(),
-        &reason,
-    )
+    let store = lore_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(&session_id);
+    dio_app::lore_ui::set_world(&store, &session, &canon, rules.as_deref(), &reason)
 }
 
 /// Restore an earlier version, by appending it as a new one.
@@ -5480,25 +5518,26 @@ fn set_world_lorebook(
 #[tauri::command]
 fn revert_world_lorebook(
     state: tauri::State<'_, AppState>,
+    session_id: String,
     to: u64,
     reason: String,
 ) -> Result<u64, String> {
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
-    dio_app::lore_ui::revert_world(std::path::Path::new(&config.store), to, &reason)
+    let store = lore_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(&session_id);
+    dio_app::lore_ui::revert_world(&store, &session, to, &reason)
 }
 
 /// Replay the world into the next turn.
 ///
-/// ⭐ The session is read from the config, never taken from the caller, for the
-/// same reason `get_role_world` does: the conversation the user is looking at
-/// is the one they mean, and a session passed in from the frontend would let
-/// the page arm a replay for a conversation nobody is in.
+/// ⭐ The session is the page's choice, like every other command here: the left
+/// column picks a world, and a replay armed for a world nobody is in simply
+/// waits for that world's next turn. Only the store path still comes from the
+/// config.
 #[tauri::command]
-fn arm_world_replay(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
-    dio_app::lore_ui::arm_replay(std::path::Path::new(&config.store), &config.session)
+fn arm_world_replay(state: tauri::State<'_, AppState>, session_id: String) -> Result<(), String> {
+    let store = lore_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(&session_id);
+    dio_app::lore_ui::arm_replay(&store, &session)
 }
 
 /// Write the whole chapter tree as one new version. Returns the version number
@@ -5512,16 +5551,13 @@ fn arm_world_replay(state: tauri::State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn save_world_lorebook(
     state: tauri::State<'_, AppState>,
+    session_id: String,
     chapters: Vec<dio_app::lore_ui::WorldChapterInput>,
     reason: String,
 ) -> Result<u64, String> {
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
-    dio_app::lore_ui::save_world(
-        std::path::Path::new(&config.store),
-        &chapters,
-        &reason,
-    )
+    let store = lore_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(&session_id);
+    dio_app::lore_ui::save_world(&store, &session, &chapters, &reason)
 }
 
 /// Switch one entry on or off, without writing a version.
@@ -5534,16 +5570,13 @@ fn save_world_lorebook(
 #[tauri::command]
 fn set_world_entry_enabled(
     state: tauri::State<'_, AppState>,
+    session_id: String,
     entry_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("没有正在进行的对话")?;
-    dio_app::lore_ui::set_entry_enabled(
-        std::path::Path::new(&config.store),
-        &entry_id,
-        enabled,
-    )
+    let store = lore_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(&session_id);
+    dio_app::lore_ui::set_entry_enabled(&store, &session, &entry_id, enabled)
 }
 
 #[tauri::command]
@@ -5551,7 +5584,7 @@ fn list_pending_changes(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<PendingMapChange>, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
     repo.list_pending_map_changes(&config.session)
@@ -5584,7 +5617,7 @@ fn list_pending_changes(
 #[tauri::command]
 fn approve_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
     let pending = repo
@@ -5606,10 +5639,18 @@ fn approve_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Resu
             .map_err(|e| format!("Failed to clear pending change: {}", e))?;
         return Ok(match outcome {
             dio_app::map_moves::MoveOutcome::Moved {
-                character, position, ..
-            } => format!("Approved move #{}: {} is now at {}", change_id, character, position),
+                character,
+                position,
+                ..
+            } => format!(
+                "Approved move #{}: {} is now at {}",
+                change_id, character, position
+            ),
             dio_app::map_moves::MoveOutcome::NotMoved { reason } => {
-                format!("Approved move #{}, but nobody moved: {:?}", change_id, reason)
+                format!(
+                    "Approved move #{}, but nobody moved: {:?}",
+                    change_id, reason
+                )
             }
         });
     }
@@ -5635,7 +5676,7 @@ fn edit_map_change(
     scene: String,
 ) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
     let pending = repo
@@ -5660,13 +5701,257 @@ fn edit_map_change(
         .map_err(|e| format!("Failed to record the edit: {}", e))?;
     repo.reject_pending_change(&config.session, change_id)
         .map_err(|e| format!("Failed to clear pending change: {}", e))?;
-    Ok(format!("Edited change #{} into #{} ({})", change_id, new_id, edited_path))
+    Ok(format!(
+        "Edited change #{} into #{} ({})",
+        change_id, new_id, edited_path
+    ))
+}
+
+/// 改一个地图节点的名字。
+///
+/// 级联（当前位置、轨迹、消息地点、簇路径、排队中的移动路径）在 store 的
+/// 同一个事务里完成：只改节点名会让同一处出现两个名字——屋里的人还是旧名，
+/// 用新名走进来的人是新名，判定成两处，同处的人互相听不见
+/// （`docs/CLUSTER-DESIGN.md` §8 的「改名撕裂」）。
+#[tauri::command]
+fn rename_map_node(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    new_name: String,
+) -> Result<String, String> {
+    let session = session_for(&state)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    let renamed = repo
+        .rename_map_node(&session, &id, &new_name)
+        .map_err(|e| format!("Failed to rename the map node: {}", e))?;
+    Ok(format!(
+        "地图节点已改名：{} → {}（同步改写 {} 行）",
+        renamed.old_name, renamed.new_name, renamed.rewritten
+    ))
+}
+
+/// 按位置路径改一个场景节点（界/域/场/处）的名字。
+///
+/// 场景树是 `character_states` 的投影，节点可能从没上过地图；级联
+/// （当前位置、轨迹、消息地点、簇路径、排队中的移动路径、地图同名节点）
+/// 在 store 的同一个事务里完成。
+#[tauri::command]
+fn rename_place(
+    state: tauri::State<'_, AppState>,
+    level: i64,
+    path: String,
+    new_name: String,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    // 改名是写操作，写错世界比读错更糟：`session_id` 显式传（场景管理页
+    // 选中谁就改谁）。不传 = 运行配置的会话，与旧调用兼容。
+    let session = match session_id {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => session_for(&state)?,
+    };
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    let renamed = repo
+        .rename_place(&session, level, &path, &new_name)
+        .map_err(|e| format!("Failed to rename the place: {}", e))?;
+    Ok(format!(
+        "场景节点已改名：{} → {}（同步改写 {} 行）",
+        renamed.old_name, renamed.new_name, renamed.rewritten
+    ))
+}
+
+/// 场景命令的会话解析：显式传的会话优先，不传退回运行配置。
+fn resolve_scene_session(
+    state: &tauri::State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    match session_id {
+        Some(s) if !s.trim().is_empty() => Ok(s),
+        _ => session_for(state).map_err(|_| NO_ACTIVE_SESSION.to_string()),
+    }
+}
+
+/// 新地图节点的 id。纳秒时间戳足够唯一；真撞了 `create_map_node` 会报错，
+/// 不会静默吞掉。
+fn mint_map_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("node_{nanos}")
+}
+
+/// 新建一个场景节点（地图上的地点）。
+///
+/// **场景可以空着**：节点先存在，角色站不站上去是另一件事。父路径为空 =
+/// 新建一个界；父路径里还没进地图的名字就地补上（位置里叫得出名字的地点，
+/// 地图上就认它）。同级重名拒绝 —— 解析按名字找子节点，两个同名兄弟会把
+/// 「同一处」变成「谁先被找到算谁」。
+#[tauri::command]
+async fn create_scene_node(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+    parent_path: String,
+    name: String,
+) -> Result<String, String> {
+    let session = resolve_scene_session(&state, session_id)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
+
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("节点名称不能为空。".to_string());
+    }
+    let segments: Vec<String> = parent_path
+        .split(SCENE_PATH_SEPARATOR)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.len() >= 4 {
+        return Err("第 4 层（处）之下不能再建子节点。".to_string());
+    }
+
+    let mut parent_id: Option<String> = None;
+    for (index, segment) in segments.iter().enumerate() {
+        let siblings = repo
+            .list_map_children(&session, parent_id.as_deref().unwrap_or(""))
+            .map_err(|e| format!("Failed to read map children: {}", e))?;
+        if let Some(found) = siblings
+            .iter()
+            .find(|n| n.name == *segment && n.status == "active")
+        {
+            parent_id = Some(found.id.clone());
+            continue;
+        }
+        let id = mint_map_id();
+        repo.create_map_node(
+            &session,
+            (index + 1) as i64,
+            &id,
+            parent_id.as_deref(),
+            segment,
+            None,
+            "manual",
+        )
+        .map_err(|e| format!("Failed to create map node: {}", e))?;
+        parent_id = Some(id);
+    }
+
+    let siblings = repo
+        .list_map_children(&session, parent_id.as_deref().unwrap_or(""))
+        .map_err(|e| format!("Failed to read map children: {}", e))?;
+    // 只和**存活**的兄弟比：封存的旧节点不占名字（删了再建同名是正常操作）。
+    if siblings
+        .iter()
+        .any(|n| n.name == name && n.status == "active")
+    {
+        return Err(format!("同级已有同名节点：{}。", name));
+    }
+
+    let layer = (segments.len() + 1) as i64;
+    let id = mint_map_id();
+    repo.create_map_node(
+        &session,
+        layer,
+        &id,
+        parent_id.as_deref(),
+        &name,
+        None,
+        "manual",
+    )
+    .map_err(|e| format!("Failed to create map node: {}", e))?;
+
+    let mut path_segments = segments.clone();
+    path_segments.push(name);
+    Ok(format!(
+        "已新建节点：{}",
+        path_segments.join(&SCENE_PATH_SEPARATOR.to_string())
+    ))
+}
+
+/// 删除一个场景节点（连同它的子节点）。
+///
+/// 删除 = 地图上封存（`status = 'sealed'`），历史不被抹掉。**子树上有角色
+/// 时拒绝**：位置是按名字记的，删掉节点人还站在旧名上 —— 先把角色迁走。
+#[tauri::command]
+async fn delete_scene_node(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+    path: String,
+) -> Result<String, String> {
+    let session = resolve_scene_session(&state, session_id)?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
+
+    let path = path.trim().trim_matches(SCENE_PATH_SEPARATOR).to_string();
+    if path.is_empty() {
+        return Err("要删除的节点为空。".to_string());
+    }
+
+    let map_nodes = repo
+        .list_map_nodes(&session)
+        .map_err(|e| format!("Failed to read map nodes: {}", e))?;
+    let map_paths = map_node_paths(&map_nodes);
+    if !map_nodes
+        .iter()
+        .any(|n| map_paths.get(&n.id).map(|p| p == &path).unwrap_or(false))
+    {
+        return Err("该地点不在地图上（只由角色站位形成），无法删除；先迁移角色。".to_string());
+    }
+
+    let prefix = format!("{}{}", path, SCENE_PATH_SEPARATOR);
+    let doomed: Vec<&dio_store::sqlite::MapState> = map_nodes
+        .iter()
+        .filter(|n| {
+            map_paths
+                .get(&n.id)
+                .map(|p| p == &path || p.starts_with(&prefix))
+                .unwrap_or(false)
+        })
+        .collect();
+
+    let session_id = dio_core::session::SessionId::new(session.clone());
+    let placements = repo
+        .character_placements(&session_id)
+        .map_err(|e| format!("Failed to read character placements: {}", e))?;
+    let mut occupied: Vec<String> = Vec::new();
+    for placement in &placements {
+        let parts = [
+            placement.realm.trim(),
+            placement.zone.trim(),
+            placement.scene.trim(),
+            placement.detail.trim(),
+        ];
+        let Some(depth) = parts.iter().rposition(|s| !s.is_empty()) else {
+            continue;
+        };
+        let full = parts[..=depth].join(&SCENE_PATH_SEPARATOR.to_string());
+        if full == path || full.starts_with(&prefix) {
+            occupied.push(placement.character.as_str().to_string());
+        }
+    }
+    if !occupied.is_empty() {
+        return Err(format!(
+            "该地点（含子地点）还有 {} 个角色：{}。先把角色迁走再删除。",
+            occupied.len(),
+            occupied.join("、")
+        ));
+    }
+
+    for node in &doomed {
+        repo.seal_map_state(&session, &node.id)
+            .map_err(|e| format!("Failed to delete map node: {}", e))?;
+    }
+    let extra = doomed.len().saturating_sub(1);
+    Ok(if extra > 0 {
+        format!("已删除节点：{}（连同 {} 个子节点）", path, extra)
+    } else {
+        format!("已删除节点：{}", path)
+    })
 }
 
 #[tauri::command]
 fn reject_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Result<String, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {}", e))?;
     repo.reject_pending_change(&config.session, change_id)
@@ -5823,11 +6108,10 @@ fn compute_rounds_remaining(
     }
     let policy = cold_start?.get("expiry_policy")?;
     // AfterTurns is serialized as `{ "AfterTurns": n }`
-    if let Some(n) = policy.get("AfterTurns").and_then(|v| v.as_u64()) {
-        Some((n as u32).saturating_sub(completed))
-    } else {
-        None
-    }
+    policy
+        .get("AfterTurns")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as u32).saturating_sub(completed))
 }
 
 /// Extract a human-readable label from an expiry_policy JSON value.
@@ -5836,7 +6120,8 @@ fn policy_label(policy: &serde_json::Value) -> String {
         return s.to_string();
     }
     if let Some(obj) = policy.as_object() {
-        for (key, val) in obj {
+        // JSON 对象按写入顺序迭代；标签取第一个条目，没有条目就落到 Unknown。
+        if let Some((key, val)) = obj.iter().next() {
             if let Some(n) = val.as_u64() {
                 return format!("{}({})", key, n);
             }
@@ -5873,7 +6158,11 @@ fn read_card_image(cards_dir: String, image_path: String) -> Result<String, Stri
 
 /// 从角色卡里取出某个 `extensions.*_ref` 指向的图，拼成 data URL。
 /// 卡片没有该 ref、或 ref 为空时返回空串（不是错误）。
-fn character_image_data_url(cards_dir: &str, character_id: &str, ref_key: &str) -> Result<String, String> {
+fn character_image_data_url(
+    cards_dir: &str,
+    character_id: &str,
+    ref_key: &str,
+) -> Result<String, String> {
     // Read the character card
     let path = PathBuf::from(cards_dir).join(format!("{}.json", character_id));
     let content = fs::read_to_string(&path)
@@ -5990,6 +6279,7 @@ async fn get_character_portrait_raw(
 ///「portrait: 保存立绘」），当前一代整体归档进 `{id}_old/v{新版本号}/`。
 /// `portrait_crop` / `avatar_crop` 是该角色的完整取景框状态（`None` = 移除）。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri 命令的入参面由前端契约定，拆 DTO 收益不抵改动面
 fn save_character_portrait(
     state: tauri::State<'_, AppState>,
     character_id: String,
@@ -6011,29 +6301,41 @@ fn save_character_portrait(
     // 每个槽各取三态：None=不动；Some("")=清除；Some(data)=写入。
     match raw.as_deref() {
         None => {}
-        Some(url) if url.is_empty() => clear.push(PortraitSlot::Raw),
+        Some("") => clear.push(PortraitSlot::Raw),
         Some(url) => {
-            let (ext, bytes) =
-                decode_data_url(url).ok_or_else(|| "原图无法解码（应为 base64 图片 data URL）".to_string())?;
-            images.push(PortraitImage { slot: PortraitSlot::Raw, ext, bytes });
+            let (ext, bytes) = decode_data_url(url)
+                .ok_or_else(|| "原图无法解码（应为 base64 图片 data URL）".to_string())?;
+            images.push(PortraitImage {
+                slot: PortraitSlot::Raw,
+                ext,
+                bytes,
+            });
         }
     }
     match portrait.as_deref() {
         None => {}
-        Some(url) if url.is_empty() => clear.push(PortraitSlot::Portrait),
+        Some("") => clear.push(PortraitSlot::Portrait),
         Some(url) => {
-            let (ext, bytes) =
-                decode_data_url(url).ok_or_else(|| "立绘图无法解码（应为 base64 图片 data URL）".to_string())?;
-            images.push(PortraitImage { slot: PortraitSlot::Portrait, ext, bytes });
+            let (ext, bytes) = decode_data_url(url)
+                .ok_or_else(|| "立绘图无法解码（应为 base64 图片 data URL）".to_string())?;
+            images.push(PortraitImage {
+                slot: PortraitSlot::Portrait,
+                ext,
+                bytes,
+            });
         }
     }
     match avatar.as_deref() {
         None => {}
-        Some(url) if url.is_empty() => clear.push(PortraitSlot::Avatar),
+        Some("") => clear.push(PortraitSlot::Avatar),
         Some(url) => {
-            let (ext, bytes) =
-                decode_data_url(url).ok_or_else(|| "头像图无法解码（应为 base64 图片 data URL）".to_string())?;
-            images.push(PortraitImage { slot: PortraitSlot::Avatar, ext, bytes });
+            let (ext, bytes) = decode_data_url(url)
+                .ok_or_else(|| "头像图无法解码（应为 base64 图片 data URL）".to_string())?;
+            images.push(PortraitImage {
+                slot: PortraitSlot::Avatar,
+                ext,
+                bytes,
+            });
         }
     }
 
@@ -6048,7 +6350,8 @@ fn save_character_portrait(
             portrait_crop,
             avatar_crop,
             reason,
-            recorded_at: dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis(),
+            recorded_at:
+                dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis(),
         },
     )
     .map_err(|e| format!("保存立绘失败: {e}"))
@@ -6169,7 +6472,7 @@ fn dominant_hue(img: &image::DynamicImage) -> Option<u32> {
     let mut bins = vec![(0u32, 0f32, 0f32, 0f32); 36]; // (count, Σsat, Σhue_cos, Σhue_sin)
     let mut total = 0usize;
     for pixel in rgb.pixels() {
-        if total % step != 0 {
+        if !total.is_multiple_of(step) {
             total += 1;
             continue;
         }
@@ -6363,7 +6666,8 @@ fn add_character_to_session(
     let mut config_guard = state.config.lock().unwrap();
     if let Some(ref mut config) = *config_guard {
         if config.characters.contains(&character_id) {
-            return Ok("Character already in session".to_string());
+            // 前端按这两个码出中文；不要在这里拼句子（会原样显示给用户）。
+            return Ok("already".to_string());
         }
         config.characters.push(character_id.clone());
 
@@ -6395,12 +6699,9 @@ fn add_character_to_session(
         install_chat(&state, chat);
         ChatPump::of(&app, &state).attach(token, stream);
 
-        Ok(format!(
-            "Character {} added, session restarted",
-            character_id
-        ))
+        Ok("added".to_string())
     } else {
-        Err("No active chat session".to_string())
+        Err(NO_ACTIVE_SESSION.to_string())
     }
 }
 
@@ -6420,6 +6721,7 @@ pub struct CharacterCardSummary {
 /// Required: `name` (non-empty after trim), `gender` (one of "female", "male",
 /// "neutral", "unspecified"). All other fields are optional.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri 命令的入参面由前端契约定，拆 DTO 收益不抵改动面
 fn create_character(
     cards_dir: String,
     name: String,
@@ -6650,11 +6952,9 @@ fn delete_session(
         let config_guard = state.config.lock().unwrap();
         read_paths(config_guard.as_ref())?
     };
-    let queue_path = dio_app::store::resolve_bg_queue_path_for(
-        Some(&store.to_string_lossy()),
-        &session_id,
-    )
-    .map_err(|e| format!("算不出这个世界的队列文件路径：{e}"))?;
+    let queue_path =
+        dio_app::store::resolve_bg_queue_path_for(Some(&store.to_string_lossy()), &session_id)
+            .map_err(|e| format!("算不出这个世界的队列文件路径：{e}"))?;
 
     // 2. 它是不是当前这一局？是就先停下。
     let was_running = {
@@ -6803,7 +7103,7 @@ fn set_character_active(
             if active { "added" } else { "removed" }
         ))
     } else {
-        Err("No active chat session".to_string())
+        Err(NO_ACTIVE_SESSION.to_string())
     }
 }
 
@@ -6955,7 +7255,7 @@ fn get_session_history(
 #[tauri::command]
 fn regenerate_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {e}"))?;
     dio_app::chat::regenerate_turn(&mut repo, &turn_id)
@@ -6970,7 +7270,7 @@ fn edit_turn(
     new_text: String,
 ) -> Result<(), String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {e}"))?;
     dio_app::chat::edit_turn(&mut repo, &turn_id, &new_text)
@@ -6981,7 +7281,7 @@ fn edit_turn(
 #[tauri::command]
 fn delete_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {e}"))?;
     dio_app::chat::delete_turn(&mut repo, &turn_id)
@@ -7107,7 +7407,7 @@ async fn update_memory(
 /// conflict with a manual state change.
 fn has_active_state_jobs(state: &AppState) -> Result<bool, String> {
     let config_guard = state.config.lock().unwrap();
-    let config = config_guard.as_ref().ok_or("No active chat session")?;
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let store_path = std::path::PathBuf::from(&config.store);
     let jobs_path = {
         let parent = store_path.parent().unwrap_or(std::path::Path::new(""));
@@ -7309,7 +7609,11 @@ fn get_character_runtime_state(
         zone: position.zone.to_string(),
         scene: position.scene.to_string(),
         // 新类型上没有 Default；「没有 detail」在存储里就是空串。
-        detail: position.detail.as_ref().map(|d| d.as_str().to_string()).unwrap_or_default(),
+        detail: position
+            .detail
+            .as_ref()
+            .map(|d| d.as_str().to_string())
+            .unwrap_or_default(),
         emotional_state,
         relationships,
         interior: InteriorView {
@@ -7624,6 +7928,7 @@ fn reject_card_proposal(cards_dir: String, proposal_id: String) -> Result<(), St
 /// Approve a proposal, then add the new character to the running session.
 /// Reuses `add_character_to_session`, which restarts the chat by design.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri 命令的入参面由前端契约定，拆 DTO 收益不抵改动面
 fn approve_and_join(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -7758,27 +8063,22 @@ pub fn run() {
                     let (want_w, want_h) =
                         clamp_window_size(cur_w, cur_h, work_w, work_h, min_w, min_h);
                     if want_w != cur_w || want_h != cur_h {
-                        let _ = window
-                            .set_size(tauri::LogicalSize::new(want_w as f64, want_h as f64));
+                        let _ =
+                            window.set_size(tauri::LogicalSize::new(want_w as f64, want_h as f64));
                     }
                 }
 
                 // ── 位置 ──
                 if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
-                    let (px, py) = (
-                        (pos.x as f64 / scale) as i32,
-                        (pos.y as f64 / scale) as i32,
-                    );
+                    let (px, py) = ((pos.x as f64 / scale) as i32, (pos.y as f64 / scale) as i32);
                     let (pw, ph) = (
                         (size.width as f64 / scale) as u32,
                         (size.height as f64 / scale) as u32,
                     );
                     let (nx, ny) = clamp_window_position(px, py, pw, ph, &work_areas);
                     if nx != px || ny != py {
-                        let _ = window.set_position(tauri::LogicalPosition::new(
-                            nx as f64,
-                            ny as f64,
-                        ));
+                        let _ =
+                            window.set_position(tauri::LogicalPosition::new(nx as f64, ny as f64));
                     }
                 }
             }
@@ -7804,6 +8104,8 @@ pub fn run() {
             approve_map_change,
             reject_map_change,
             edit_map_change,
+            rename_map_node,
+            rename_place,
             get_llm_lanes,
             get_lane_detail,
             summon_character,
@@ -7824,8 +8126,6 @@ pub fn run() {
             get_session_card_instance,
             rebase_session_card_instance,
             edit_session_card_instance_field,
-            export_character_char,
-            import_character_char,
             import_character_chars,
             export_character_chars,
             list_char_packages,
@@ -7868,6 +8168,8 @@ pub fn run() {
             list_character_portrait_versions,
             delete_character_portrait_version,
             get_scene_tree,
+            create_scene_node,
+            delete_scene_node,
             get_session_roster,
             get_story_ruler,
             group_turns,
@@ -7945,13 +8247,19 @@ mod chat_output_line_tests {
         let mut pending = Some("char_001".to_string());
         let turn = None;
 
-        let first = parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, None, &card_name).unwrap();
+        let first =
+            parse_chat_output_line("[剑修] 无妨。", &turn, &mut pending, None, &card_name).unwrap();
         assert_eq!(first.speaker_id.as_deref(), Some("char_001"));
 
         // 紧接着一条没有 `@speaker` 的台词：必须是 None，不能是 char_001。
-        let second =
-            parse_chat_output_line("[云锦] （由你代演）他的伤我来。", &turn, &mut pending, None, &card_name)
-                .expect("still a chat output");
+        let second = parse_chat_output_line(
+            "[云锦] （由你代演）他的伤我来。",
+            &turn,
+            &mut pending,
+            None,
+            &card_name,
+        )
+        .expect("still a chat output");
         assert_eq!(
             second.speaker_id, None,
             "an unattributed line must not inherit the previous speaker"
@@ -7967,21 +8275,26 @@ mod chat_output_line_tests {
         let turn = None;
 
         // 待用的 id 是剑修，台词却是云锦说的 —— 不能归给剑修。
-        let out = parse_chat_output_line("[云锦] 他的伤我来。", &turn, &mut pending, None, &card_name)
-            .expect("still a chat output");
+        let out =
+            parse_chat_output_line("[云锦] 他的伤我来。", &turn, &mut pending, None, &card_name)
+                .expect("still a chat output");
         assert_eq!(
             out.speaker_id, None,
             "an id whose card name disagrees with the line must not be used"
         );
         assert_eq!(out.character_name.as_deref(), Some("云锦"));
-        assert!(pending.is_none(), "the bad id is consumed, not left to poison the next line");
+        assert!(
+            pending.is_none(),
+            "the bad id is consumed, not left to poison the next line"
+        );
     }
 
     /// 查不到角色卡时保留 id：无法证伪不等于证伪。
     #[test]
     fn an_unknown_card_keeps_the_id() {
         let mut pending = Some("char_999".to_string());
-        let out = parse_chat_output_line("[无名] 谁？", &None, &mut pending, None, &card_name).unwrap();
+        let out =
+            parse_chat_output_line("[无名] 谁？", &None, &mut pending, None, &card_name).unwrap();
         assert_eq!(out.speaker_id.as_deref(), Some("char_999"));
     }
 
@@ -8000,8 +8313,14 @@ mod chat_output_line_tests {
         }
         assert_eq!(pending.as_deref(), Some("char_002"), "still waiting");
 
-        let out =
-            parse_chat_output_line("[云锦] 檐角也塌了一角。", &turn, &mut pending, None, &card_name).unwrap();
+        let out = parse_chat_output_line(
+            "[云锦] 檐角也塌了一角。",
+            &turn,
+            &mut pending,
+            None,
+            &card_name,
+        )
+        .unwrap();
         assert_eq!(out.speaker_id.as_deref(), Some("char_002"));
     }
 
@@ -8010,9 +8329,14 @@ mod chat_output_line_tests {
     fn only_a_leading_bracket_marks_a_line() {
         let mut pending = None;
         let turn = None;
-        assert!(parse_chat_output_line("他说 [这样] 不对", &turn, &mut pending, None, &card_name).is_none());
+        assert!(
+            parse_chat_output_line("他说 [这样] 不对", &turn, &mut pending, None, &card_name)
+                .is_none()
+        );
         // 行首有 '[' 但没有 ']' 时不 panic，也不产出。
-        assert!(parse_chat_output_line("[没有闭合", &turn, &mut pending, None, &card_name).is_none());
+        assert!(
+            parse_chat_output_line("[没有闭合", &turn, &mut pending, None, &card_name).is_none()
+        );
     }
 
     /// Hark 阻塞项 #1：start → stop → status。
@@ -8166,7 +8490,7 @@ mod chat_protocol_tests {
     #[test]
     fn a_scene_belongs_to_the_next_reply_and_is_consumed() {
         let mut protocol = ChatProtocol::new();
-        let effects = feed(
+        let mut effects = feed(
             &mut protocol,
             &[
                 "@turn T-1",
@@ -8178,6 +8502,8 @@ mod chat_protocol_tests {
                 "[苏晚] 走吧。",
             ],
         );
+        // 流结束（stdout 关闭）才冲最后一条 —— 与真实读线程同一时机。
+        effects.extend(protocol.finish());
 
         let flushed = replies(&effects);
         assert_eq!(flushed.len(), 2, "one reply per line, not per marker");
@@ -8384,12 +8710,18 @@ mod process_slot_tests {
         let slot = ChatSlot::new();
         let first = session();
         let token = first.token();
-        assert!(slot.install(first).is_none(), "空槽装入时没有上一场要交出来");
+        assert!(
+            slot.install(first).is_none(),
+            "空槽装入时没有上一场要交出来"
+        );
 
         let taken = slot.take_if_current(token);
 
         assert!(taken.is_some(), "token 相符就必须取出来");
-        assert!(slot.current_token().is_none(), "取出后槽要清空，界面才知道没有对话了");
+        assert!(
+            slot.current_token().is_none(),
+            "取出后槽要清空，界面才知道没有对话了"
+        );
     }
 
     /// 重启过的对话（加角色 / 切换角色）槽位上是**新的**那一场。上一场的读线程
@@ -8412,7 +8744,11 @@ mod process_slot_tests {
             slot.take_if_current(stale_token).is_none(),
             "旧对话的 token 不能取走新对话"
         );
-        assert_eq!(slot.current_token(), Some(current_token), "token 不符时槽必须原样不动");
+        assert_eq!(
+            slot.current_token(),
+            Some(current_token),
+            "token 不符时槽必须原样不动"
+        );
         assert!(slot.is_current(current_token));
         assert!(!slot.is_current(stale_token));
         // 收尾：新那场自己取得走。
@@ -8459,15 +8795,26 @@ mod process_slot_tests {
         let panic = chat_exit_for(&ChatOutcome::Aborted {
             message: format!("session#7: {PANIC_MARKER}: 模型把手一挥"),
         });
-        assert_eq!(panic.code, Some(101), "panic 还是那个 101，别把它降成一局谈不成");
-        assert_eq!(panic.stderr_tail.len(), 1, "原来最多 20 行 stderr，现在是一句原因");
+        assert_eq!(
+            panic.code,
+            Some(101),
+            "panic 还是那个 101，别把它降成一局谈不成"
+        );
+        assert_eq!(
+            panic.stderr_tail.len(),
+            1,
+            "原来最多 20 行 stderr，现在是一句原因"
+        );
         assert!(panic.stderr_tail[0].contains(PANIC_MARKER));
 
         let refused = chat_exit_for(&ChatOutcome::Aborted {
             message: "no card for char_00000099 in cast".to_owned(),
         });
         assert_eq!(refused.code, Some(2), "认不出 panic 标记就按引擎错误报");
-        assert_eq!(refused.stderr_tail, vec!["no card for char_00000099 in cast".to_string()]);
+        assert_eq!(
+            refused.stderr_tail,
+            vec!["no card for char_00000099 in cast".to_string()]
+        );
     }
 }
 
@@ -8497,7 +8844,10 @@ mod bg_job_protocol_tests {
             .strip_prefix("@bg-job ")
             .expect("the reader strips exactly this prefix");
         assert_eq!(rest, json_of(&event), "nothing is added or reordered");
-        assert!(!line.contains('\n'), "an embedded newline would be two events");
+        assert!(
+            !line.contains('\n'),
+            "an embedded newline would be two events"
+        );
     }
 
     /// Backwards and forwards: whatever the backend serializes, the reader
@@ -8539,7 +8889,10 @@ mod bg_job_protocol_tests {
             serde_json::from_str(&json).expect("round trips");
         assert_eq!(back.status, "trouble");
         assert_eq!(back.error_redacted.as_deref(), Some("retries_exhausted"));
-        assert!(back.next_retry_at.is_none(), "a parked job waits for nothing");
+        assert!(
+            back.next_retry_at.is_none(),
+            "a parked job waits for nothing"
+        );
     }
 
     /// Malformed JSON must not become an event and must not panic. This is the
@@ -8549,12 +8902,12 @@ mod bg_job_protocol_tests {
     #[test]
     fn malformed_json_is_dropped_not_fatal() {
         for bad in [
-            "@bg-job ",           // empty payload
-            "@bg-job not json",   // a bare word
-            "@bg-job {",          // truncated
-            "@bg-job []",         // the wrong JSON type
-            "@bg-job {}",         // an object missing every field
-            "@bg-job 12",         // a bare number
+            "@bg-job ",         // empty payload
+            "@bg-job not json", // a bare word
+            "@bg-job {",        // truncated
+            "@bg-job []",       // the wrong JSON type
+            "@bg-job {}",       // an object missing every field
+            "@bg-job 12",       // a bare number
         ] {
             let rest = bad.strip_prefix("@bg-job ").expect("the prefix is there");
             let parsed = serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>(rest);
@@ -8570,8 +8923,7 @@ mod bg_job_protocol_tests {
     /// field would be `default`'d into a job id that names nothing.
     #[test]
     fn a_valid_object_with_no_fields_is_still_rejected() {
-        let parsed =
-            serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>("{\"other\":1}");
+        let parsed = serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>("{\"other\":1}");
         assert!(parsed.is_err());
     }
 
@@ -8621,6 +8973,31 @@ mod scene_tree_tests {
         }
     }
 
+    fn map_node(layer: i64, id: &str, parent_id: &str, name: &str) -> dio_store::sqlite::MapState {
+        dio_store::sqlite::MapState {
+            layer,
+            id: id.to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            description: String::new(),
+            status: "active".to_string(),
+            source: "tmpl".to_string(),
+        }
+    }
+
+    /// 世界名根节点 + 两条 path：山门/后山石阶 与 渡口/旧船坞。
+    /// realm 只有一个，名字是世界名；角色嘴里的 realm 词不作为节点。
+    fn standard_map() -> Vec<dio_store::sqlite::MapState> {
+        vec![
+            map_node(1, "realm_root", "", "世界1"),
+            map_node(2, "z1", "realm_root", "山门"),
+            map_node(3, "s1", "z1", "后山石阶"),
+            map_node(3, "s2", "z1", "藏经阁"),
+            map_node(2, "z2", "realm_root", "渡口"),
+            map_node(3, "s3", "z2", "旧船坞"),
+        ]
+    }
+
     fn node<'a>(tree: &'a SceneTree, id: &str) -> &'a SceneTreeNode {
         tree.nodes
             .iter()
@@ -8629,55 +9006,25 @@ mod scene_tree_tests {
     }
 
     #[test]
-    fn two_characters_in_different_places_build_two_subtrees() {
-        let tree = build_scene_tree(
-            &[
-                placement("char_00000101", "终南", "山门", "后山石阶", "石阶顶"),
-                placement("char_00000102", "东海", "渡口", "旧船坞", ""),
-            ],
-            &[],
-            "",
-        );
-
+    fn map_nodes_are_the_canonical_tree_including_empty_ones() {
+        let tree = build_scene_tree(&[], &[], "", &standard_map());
         assert_eq!(
             tree.nodes.len(),
-            7,
-            "东海/渡口/旧船坞 has 3, 终南/... has 4"
+            6,
+            "every map node survives, even with nobody there"
         );
-        assert_eq!(node(&tree, "终南").level, 1);
-        assert_eq!(node(&tree, "终南/山门").level, 2);
-        assert_eq!(node(&tree, "终南/山门/后山石阶").level, 3);
-        assert_eq!(node(&tree, "终南/山门/后山石阶/石阶顶").level, 4);
-
-        // A character is at *every* node on its path, so a parent node can
-        // answer "who is anywhere under here".
-        for id in [
-            "终南",
-            "终南/山门",
-            "终南/山门/后山石阶",
-            "终南/山门/后山石阶/石阶顶",
-        ] {
-            assert_eq!(
-                node(&tree, id).character_ids,
-                vec!["char_00000101"],
-                "char_1 belongs at {id}"
-            );
-        }
-
+        assert_eq!(node(&tree, "世界1").level, 1);
+        assert_eq!(node(&tree, "世界1/山门").level, 2);
+        assert_eq!(node(&tree, "世界1/山门/后山石阶").level, 3);
         assert_eq!(
-            node(&tree, "东海/渡口/旧船坞").character_ids,
-            vec!["char_00000102"]
+            node(&tree, "世界1/山门/藏经阁").parent_id.as_deref(),
+            Some("世界1/山门")
         );
-        assert!(
-            tree.nodes
-                .iter()
-                .all(|n| n.name != "旧船坞" || n.level == 3),
-            "no detail node is invented for a character without one"
-        );
+        assert!(tree.nodes.iter().all(|n| n.character_ids.is_empty()));
     }
 
     #[test]
-    fn parents_and_children_are_linked_and_names_stay_whole() {
+    fn a_character_is_hung_on_every_level_of_its_mapped_path() {
         let tree = build_scene_tree(
             &[placement(
                 "char_00000101",
@@ -8688,37 +9035,41 @@ mod scene_tree_tests {
             )],
             &[],
             "",
+            &standard_map(),
         );
-
-        assert_eq!(node(&tree, "终南").parent_id, None, "a realm has no parent");
-        assert_eq!(node(&tree, "终南/山门").parent_id.as_deref(), Some("终南"));
-        assert_eq!(
-            node(&tree, "终南/山门/后山石阶/石阶顶")
-                .parent_id
-                .as_deref(),
-            Some("终南/山门/后山石阶")
-        );
-        assert_eq!(node(&tree, "终南/山门/后山石阶").name, "后山石阶");
+        for id in ["世界1", "世界1/山门", "世界1/山门/后山石阶"] {
+            assert_eq!(
+                node(&tree, id).character_ids,
+                vec!["char_00000101"],
+                "at {id}"
+            );
+        }
+        // detail 不是节点，最深的挂载点就是 scene。
+        assert!(tree.nodes.iter().all(|n| n.level <= 3));
+        assert!(tree.nodes.iter().all(|n| n.name != "石阶顶"));
     }
 
     #[test]
-    fn a_character_known_only_to_a_scene_becomes_a_leaf_at_level_three() {
+    fn a_place_not_on_the_map_is_not_invented() {
         let tree = build_scene_tree(
-            &[placement("char_00000101", "终南", "山门", "后山石阶", "")],
+            &[placement("char_00000102", "终南", "山门", "无人的地方", "")],
             &[],
             "",
+            &standard_map(),
         );
-        assert_eq!(tree.nodes.len(), 3, "no fourth node is invented");
-        assert_eq!(node(&tree, "终南/山门/后山石阶").level, 3);
+        assert_eq!(tree.nodes.len(), 6, "no node added for an unknown place");
+        assert!(tree.nodes.iter().all(|n| n.character_ids.is_empty()));
     }
 
     #[test]
-    fn a_character_with_no_realm_gets_no_node_at_all() {
-        let tree = build_scene_tree(&[placement("char_00000101", "", "", "", "")], &[], "");
-        assert!(
-            tree.nodes.is_empty(),
-            "an unlocated character is not standing in a place named 'realm'"
+    fn a_character_with_no_location_hangs_nowhere() {
+        let tree = build_scene_tree(
+            &[placement("char_00000101", "", "", "", "")],
+            &[],
+            "",
+            &standard_map(),
         );
+        assert!(tree.nodes.iter().all(|n| n.character_ids.is_empty()));
     }
 
     #[test]
@@ -8726,113 +9077,142 @@ mod scene_tree_tests {
         let tree = build_scene_tree(
             &[
                 placement("char_00000101", "终南", "山门", "后山石阶", "石阶顶"),
-                placement("char_00000102", "终南", "山门", "后山石阶", "石阶顶"),
+                placement("char_00000102", "终南", "山门", "后山石阶", ""),
             ],
             &[],
             "",
+            &standard_map(),
         );
-
-        let leaf = node(&tree, "终南/山门/后山石阶/石阶顶");
+        let leaf = node(&tree, "世界1/山门/后山石阶");
         assert_eq!(leaf.character_ids.len(), 2);
         assert_eq!(leaf.character_ids, vec!["char_00000101", "char_00000102"]);
+    }
+
+    #[test]
+    fn two_realms_hang_their_own_characters() {
+        let map = vec![
+            map_node(1, "r1", "", "仙界"),
+            map_node(2, "z1", "r1", "瑶池"),
+            map_node(3, "s1", "z1", "蟠桃园"),
+            map_node(1, "r2", "", "人界"),
+            map_node(2, "z2", "r2", "长安"),
+            map_node(3, "s2", "z2", "东市"),
+        ];
+        let tree = build_scene_tree(
+            &[
+                placement("char_00000101", "仙界", "瑶池", "蟠桃园", ""),
+                placement("char_00000102", "人界", "长安", "东市", ""),
+            ],
+            &[],
+            "",
+            &map,
+        );
+        assert_eq!(node(&tree, "仙界").character_ids, vec!["char_00000101"]);
+        assert_eq!(
+            node(&tree, "仙界/瑶池/蟠桃园").character_ids,
+            vec!["char_00000101"]
+        );
+        assert_eq!(node(&tree, "人界").character_ids, vec!["char_00000102"]);
+        assert_eq!(
+            node(&tree, "人界/长安/东市").character_ids,
+            vec!["char_00000102"]
+        );
+
+        // 当前场认自己所在的界，不会串到另一个界下面。
+        let tree = build_scene_tree(&[], &[], "人界:长安:东市", &map);
+        assert_eq!(
+            tree.current_path,
+            vec!["人界", "人界/长安", "人界/长安/东市"]
+        );
+    }
+
+    #[test]
+    fn a_legacy_single_realm_still_catches_the_character_word() {
+        // 旧库只有一个界、名字是世界名，而角色位置里写的是它自己的叫法。
+        let tree = build_scene_tree(
+            &[placement("char_00000101", "冥界", "山门", "后山石阶", "")],
+            &[],
+            "冥界:山门:后山石阶",
+            &standard_map(),
+        );
+        assert_eq!(
+            node(&tree, "世界1/山门/后山石阶").character_ids,
+            vec!["char_00000101"]
+        );
+        assert_eq!(
+            tree.current_path,
+            vec!["世界1", "世界1/山门", "世界1/山门/后山石阶"]
+        );
     }
 
     #[test]
     fn pending_long_term_marks_only_the_named_character_at_every_level() {
         let tree = build_scene_tree(
             &[
-                placement("char_00000101", "终南", "山门", "后山石阶", "石阶顶"),
+                placement("char_00000101", "终南", "山门", "后山石阶", ""),
                 placement("char_00000102", "终南", "山门", "藏经阁", ""),
             ],
             &["char_00000102".to_string()],
             "",
+            &standard_map(),
         );
-
         assert_eq!(
-            node(&tree, "终南/山门/藏经阁").pending_long_term,
+            node(&tree, "世界1/山门/藏经阁").pending_long_term,
             vec!["char_00000102"]
         );
         assert_eq!(
-            node(&tree, "终南").pending_long_term,
+            node(&tree, "世界1").pending_long_term,
             vec!["char_00000102"],
             "the badge rides up the path with the character"
         );
-        assert!(node(&tree, "终南/山门/后山石阶")
+        assert!(node(&tree, "世界1/山门/后山石阶")
             .pending_long_term
             .is_empty());
     }
 
     #[test]
-    fn the_current_path_is_the_matching_prefix_of_the_running_scene() {
-        let placements = &[placement(
-            "char_00000101",
-            "终南",
-            "山门",
-            "后山石阶",
-            "石阶顶",
-        )];
-
-        let tree = build_scene_tree(placements, &[], "终南:山门:后山石阶:石阶顶");
+    fn current_path_matches_zone_and_scene_ignoring_the_realm_word() {
+        let tree = build_scene_tree(&[], &[], "终南:山门:后山石阶:石阶顶", &standard_map());
         assert_eq!(
             tree.current_path,
-            vec![
-                "终南",
-                "终南/山门",
-                "终南/山门/后山石阶",
-                "终南/山门/后山石阶/石阶顶"
-            ]
-        );
-
-        // Three segments still resolves: the story's scene may be coarser than
-        // the detail a character happens to be stored at.
-        let tree = build_scene_tree(placements, &[], "终南:山门:后山石阶");
-        assert_eq!(
-            tree.current_path,
-            vec!["终南", "终南/山门", "终南/山门/后山石阶"]
+            vec!["世界1", "世界1/山门", "世界1/山门/后山石阶"],
+            "realm word and detail do not name nodes"
         );
     }
 
     #[test]
-    fn a_scene_nobody_is_at_stops_at_the_deepest_prefix_that_matches() {
-        let tree = build_scene_tree(
-            &[placement("char_00000101", "终南", "山门", "后山石阶", "")],
-            &[],
-            "终南:山门:无人的地方",
-        );
-        assert_eq!(
-            tree.current_path,
-            vec!["终南", "终南/山门"],
-            "the unmatched scene is not put on the map"
-        );
+    fn an_unmatched_scene_stops_at_the_deepest_prefix_that_matches() {
+        let tree = build_scene_tree(&[], &[], "终南:山门:无人的地方", &standard_map());
+        // 场不存在：停在界 + 域，不把「无人的地方」画到地图上。
+        assert_eq!(tree.current_path, vec!["世界1", "世界1/山门"]);
     }
 
     #[test]
     fn no_current_scene_reads_as_an_empty_path_not_an_error() {
-        let placements = &[placement("char_00000101", "终南", "山门", "后山石阶", "")];
-        assert!(build_scene_tree(placements, &[], "")
+        assert!(build_scene_tree(&[], &[], "", &standard_map())
             .current_path
             .is_empty());
-        assert!(build_scene_tree(placements, &[], "未知")
+        assert!(build_scene_tree(&[], &[], "未知", &standard_map())
             .current_path
             .is_empty());
     }
 
     #[test]
-    fn no_placements_gives_an_empty_tree_rather_than_an_error() {
-        let tree = build_scene_tree(&[], &[], "终南:山门:后山石阶");
+    fn an_empty_map_gives_an_empty_tree_rather_than_an_error() {
+        let tree = build_scene_tree(&[], &[], "终南:山门:后山石阶", &[]);
         assert!(tree.nodes.is_empty());
         assert!(tree.current_path.is_empty());
     }
 
     #[test]
-    fn the_same_placements_always_produce_the_same_tree() {
+    fn the_same_inputs_always_produce_the_same_tree() {
         let placements = [
             placement("char_00000102", "终南", "山门", "藏经阁", ""),
             placement("char_00000101", "东海", "渡口", "旧船坞", "船底"),
             placement("char_00000103", "终南", "山门", "后山石阶", ""),
         ];
-        let a = build_scene_tree(&placements, &[], "终南:山门:后山石阶");
-        let b = build_scene_tree(&placements, &[], "终南:山门:后山石阶");
+        let a = build_scene_tree(&placements, &[], "终南:山门:后山石阶", &standard_map());
+        let b = build_scene_tree(&placements, &[], "终南:山门:后山石阶", &standard_map());
         assert_eq!(a, b, "order is a function of the data, not of insertion");
     }
 
@@ -8842,6 +9222,7 @@ mod scene_tree_tests {
             &[placement("char_00000101", "终南", "山门", "后山石阶", "")],
             &["char_00000101".to_string()],
             "终南:山门:后山石阶",
+            &standard_map(),
         );
         let json = serde_json::to_string(&tree).expect("serializes");
         for leak in ["prompt", "endpoint", "api_key", "system"] {
@@ -8877,7 +9258,10 @@ mod portrait_hue_tests {
         let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
         assert!(hue.is_some());
         let h = hue.unwrap();
-        assert!((h as i32 - 120).abs() <= 10, "pure green should be near 120, got {h}");
+        assert!(
+            (h as i32 - 120).abs() <= 10,
+            "pure green should be near 120, got {h}"
+        );
     }
 
     /// A pure-blue image must return hue ≈ 240.
@@ -8890,7 +9274,10 @@ mod portrait_hue_tests {
         let hue = dominant_hue(&image::DynamicImage::ImageRgb8(img));
         assert!(hue.is_some());
         let h = hue.unwrap();
-        assert!((h as i32 - 240).abs() <= 10, "pure blue should be near 240, got {h}");
+        assert!(
+            (h as i32 - 240).abs() <= 10,
+            "pure blue should be near 240, got {h}"
+        );
     }
 
     /// A grayscale image has no dominant hue — all pixels are skipped.
@@ -8941,7 +9328,7 @@ mod create_character_tests {
 
     fn temp_cards_dir() -> String {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
-        let path = dir.into_path();
+        let path = dir.keep();
         path.to_string_lossy().into_owned()
     }
 
@@ -9191,7 +9578,8 @@ mod roster_tests {
         assert_eq!(rows.len(), 1, "不该出现第二行");
         let (_, _, position) = &rows[0];
         assert_eq!(
-            position.scene.as_str(), "岸边",
+            position.scene.as_str(),
+            "岸边",
             "幂等：重复入册不能把已知的位置抹成空"
         );
     }
@@ -9217,7 +9605,9 @@ mod roster_tests {
         let body = &body[..body_end];
 
         let call = body
-            .find("ensure_character_is_on_the_roster(&config.store, &config.session, &character_id)")
+            .find(
+                "ensure_character_is_on_the_roster(&config.store, &config.session, &character_id)",
+            )
             .expect("加角色时必须补名册行");
         // 子进程时代的"重启"是 `child.kill()`；同进程化之后，新的一场是在
         // `ChatSession::start` 起线程那一刻开始存在的 —— 它比 `install_chat`（把
@@ -9353,7 +9743,6 @@ mod key_file_tests {
 mod settings_secret_tests {
     use super::*;
 
-
     #[test]
     fn a_stored_key_never_leaves_in_clear() {
         let masked = masked_key(Some("sk-真正的密钥-1234567890"));
@@ -9422,13 +9811,20 @@ mod settings_secret_tests {
 
         // 先确认盘上真的是明文密钥 —— 否则下面的断言可能在验空气。
         let on_disk = std::fs::read_to_string(&path).expect("读回 keys.toml");
-        assert!(on_disk.contains("sk-chat-真实的假密钥-0001"), "盘上应当是明文");
+        assert!(
+            on_disk.contains("sk-chat-真实的假密钥-0001"),
+            "盘上应当是明文"
+        );
 
         let settings = settings_from(load_keys_from(&path), Vec::new());
         for (label, value, is_set) in [
             ("chat", &settings.chat_api_key, settings.chat_key_set),
             ("write", &settings.write_api_key, settings.write_key_set),
-            ("director", &settings.director_api_key, settings.director_key_set),
+            (
+                "director",
+                &settings.director_api_key,
+                settings.director_key_set,
+            ),
             ("state", &settings.state_api_key, settings.state_key_set),
             ("card", &settings.card_api_key, settings.card_key_set),
         ] {
@@ -9535,7 +9931,6 @@ mod settings_secret_tests {
         assert_ne!(settings.chat_api_key, MASKED_KEY);
     }
 
-
     /// 附加冒烟：走这台机器**真实**的 `get_settings`（只读）。
     ///
     /// 它不当作证据 —— 干净机器上四个字段都空，循环里什么都验不到（Hark #14 第 1 条）。
@@ -9546,7 +9941,11 @@ mod settings_secret_tests {
         for (label, value, is_set) in [
             ("chat", &settings.chat_api_key, settings.chat_key_set),
             ("write", &settings.write_api_key, settings.write_key_set),
-            ("director", &settings.director_api_key, settings.director_key_set),
+            (
+                "director",
+                &settings.director_api_key,
+                settings.director_key_set,
+            ),
             ("state", &settings.state_api_key, settings.state_key_set),
             ("card", &settings.card_api_key, settings.card_key_set),
         ] {
@@ -9676,7 +10075,10 @@ mod settings_secret_tests {
         // 读回来的**明文**必须与写进去的一致。
         let back = load_keys_from(&path);
         assert_eq!(back.chat.as_deref(), Some("sk-chat-真实的假密钥-0001"));
-        assert_eq!(back.director.as_deref(), Some("sk-director-真实的假密钥-0003"));
+        assert_eq!(
+            back.director.as_deref(),
+            Some("sk-director-真实的假密钥-0003")
+        );
         assert_eq!(back.state.as_deref(), Some("sk-state-真实的假密钥-0004"));
         assert_eq!(back.write, None, "write 那一行真的没了");
     }
@@ -9694,10 +10096,16 @@ mod settings_secret_tests {
     fn the_settings_the_ui_never_shows_come_back_unchanged() {
         // 一份 env.conf 形状的键值对，覆盖几类不同类型的字段。
         let env_vars: Vec<(String, String)> = vec![
-            ("DIORAMA_CHAT_ENDPOINT".into(), "https://chat.example.invalid/v1".into()),
+            (
+                "DIORAMA_CHAT_ENDPOINT".into(),
+                "https://chat.example.invalid/v1".into(),
+            ),
             ("DIORAMA_CHAT_MODEL".into(), "chat-model-x".into()),
             ("DIORAMA_WRITE_MODEL".into(), "write-model-y".into()),
-            ("DIORAMA_STATE_ENDPOINT".into(), "https://state.example.invalid/v1".into()),
+            (
+                "DIORAMA_STATE_ENDPOINT".into(),
+                "https://state.example.invalid/v1".into(),
+            ),
             ("DIORAMA_CHAT_TIMEOUT_SECS".into(), "77".into()),
             ("DIORAMA_MAX_TOOL_ITERATIONS".into(), "9".into()),
             ("DIORAMA_HARD_CAP".into(), "13".into()),
@@ -9824,6 +10232,31 @@ mod settings_secret_tests {
     }
 }
 
+/// 四步向导把世界名放在 `ChatConfig.world_name` 上带过来。
+/// 旧前端不传这个字段，反序列化必须照常开局。
+#[cfg(test)]
+mod chat_config_world_name_tests {
+    use super::*;
+
+    #[test]
+    fn missing_world_name_defaults_to_none() {
+        let config: ChatConfig = serde_json::from_str(
+            r#"{"store":"s","session":"","user":"u","characters":[],"cards_dir":"c","window":null}"#,
+        )
+        .expect("旧前端的调用仍然能反序列化");
+        assert_eq!(config.world_name, None);
+    }
+
+    #[test]
+    fn world_name_is_carried_through() {
+        let config: ChatConfig = serde_json::from_str(
+            r#"{"store":"s","session":"","user":"u","characters":[],"cards_dir":"c","window":null,"world_name":"雾港"}"#,
+        )
+        .expect("新字段能被解析");
+        assert_eq!(config.world_name.as_deref(), Some("雾港"));
+    }
+}
+
 /// 读旧对话的落点（#11 裁决）：未开局时回退默认库，有活跃会话时读它自己那个库。
 ///
 /// 第二条错了是"读错库"，安静且致命，所以单独立一个模块。
@@ -9839,9 +10272,9 @@ mod read_scope_tests {
             characters: vec!["char_00000001".to_string()],
             cards_dir: "/tmp/some-other-cards".to_string(),
             window: None,
+            world_name: None,
         }
     }
-
 
     #[test]
     fn a_live_session_wins_over_the_default_store() {
@@ -9973,7 +10406,8 @@ mod merge_visible_fields_tests {
     #[test]
     fn an_absent_head_section_leaves_the_authored_one_alone() {
         // 卡片文件里有开场设定，版本链还没有（从未被编辑过）。
-        let authored = json!({ "cold_start": { "enabled": false, "relationship_premise": "陌生" } });
+        let authored =
+            json!({ "cold_start": { "enabled": false, "relationship_premise": "陌生" } });
         let head = json!({ "core": { "name": "A" }, "cold_start": null });
         let merged = merge_visible_fields(authored, head);
         assert_eq!(merged["cold_start"]["relationship_premise"], "陌生");

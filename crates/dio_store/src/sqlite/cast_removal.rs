@@ -79,8 +79,7 @@ impl SqliteCharacterMemoryRepository {
         ] {
             other_rows += run(sql)?;
         }
-        tx.commit()
-            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(CastRemoval {
             worlds,
             relationships,

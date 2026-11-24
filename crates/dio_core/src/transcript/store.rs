@@ -75,6 +75,10 @@ impl std::error::Error for TranscriptError {}
 /// Result alias for transcript operations.
 pub type TranscriptResult<T> = Result<T, TranscriptError>;
 
+/// 一行 `sessions`：`(session_id, title, created_at_ms, last_user_message_at_ms,
+/// last_reply_at_ms)`。别名只为让 trait 签名读得出来，不是新契约。
+pub type SessionRow = (SessionId, String, i64, Option<i64>, Option<i64>);
+
 /// Append-only storage for recorded turns.
 ///
 /// Implementations must be **append-only**: no update, no delete. The immutable
@@ -179,9 +183,7 @@ pub trait TranscriptStore {
     /// timestamps are `NULL` when nothing of that kind has happened yet.
     /// A store without a `sessions` table (the in-memory oracle) returns
     /// empty; `summarize_sessions` is responsible for falling back.
-    fn session_rows(
-        &self,
-    ) -> TranscriptResult<Vec<(SessionId, String, i64, Option<i64>, Option<i64>)>>;
+    fn session_rows(&self) -> TranscriptResult<Vec<SessionRow>>;
 }
 
 /// Reference in-memory transcript, used as the parity oracle for the
@@ -326,9 +328,7 @@ impl TranscriptStore for InMemoryTranscript {
             .turns
             .iter()
             .filter(|t| {
-                t.session == turn.session
-                    && t.superseded_by.is_empty()
-                    && t.speaker == turn.speaker
+                t.session == turn.session && t.superseded_by.is_empty() && t.speaker == turn.speaker
             })
             .count() as u64
             + 1;

@@ -117,7 +117,9 @@ pub fn resolve_bg_queue_path_for(
 ) -> Result<PathBuf, AppError> {
     let stem = store_stem(explicit)?;
     let parent = store_parent(explicit)?;
-    Ok(parent.join(format!("{stem}.jobs")).join(format!("{session}.db")))
+    Ok(parent
+        .join(format!("{stem}.jobs"))
+        .join(format!("{session}.db")))
 }
 
 /// The stem of the store file `--store` names, or the default store's.

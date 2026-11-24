@@ -47,7 +47,7 @@ fn fresh_database_carries_all_tables_through_v9() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.db");
 
-    let mut repo = open(&path);
+    let repo = open(&path);
     repo.save_character_state(
         &session_id(),
         &char_id(),
@@ -233,8 +233,16 @@ fn insert_and_load_map_state() {
     // Insert hierarchy.
     repo.insert_map_state("s1", 1, "realm_1", None, "江湖", Some("广阔天地"), "tmpl")
         .unwrap();
-    repo.insert_map_state("s1", 2, "zone_1", Some("realm_1"), "长安", Some("都城"), "tmpl")
-        .unwrap();
+    repo.insert_map_state(
+        "s1",
+        2,
+        "zone_1",
+        Some("realm_1"),
+        "长安",
+        Some("都城"),
+        "tmpl",
+    )
+    .unwrap();
     repo.insert_map_state("s1", 3, "scene_1", Some("zone_1"), "酒馆", None, "tmpl")
         .unwrap();
 
@@ -289,7 +297,17 @@ fn pending_map_change_lifecycle() {
 
     // Propose a zone.
     let id = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", Some("第二主城"), "map", "").unwrap();
+        .add_pending_map_change(
+            "s1",
+            2,
+            "add",
+            Some("realm_1"),
+            "洛阳",
+            Some("第二主城"),
+            "map",
+            "",
+        )
+        .unwrap();
     assert!(id > 0);
 
     // List pending.
@@ -323,7 +341,8 @@ fn reject_pending_change_deletes_only() {
     ensure_world(&mut repo, "s1");
 
     let id = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "X", None, "map", "").unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "X", None, "map", "")
+        .unwrap();
 
     repo.reject_pending_change("s1", id).unwrap();
 
@@ -406,9 +425,20 @@ fn pending_changes_are_scoped_to_one_world() {
     ensure_world(&mut repo, "s2");
 
     let a = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", Some("第二主城"), "map", "").unwrap();
+        .add_pending_map_change(
+            "s1",
+            2,
+            "add",
+            Some("realm_1"),
+            "洛阳",
+            Some("第二主城"),
+            "map",
+            "",
+        )
+        .unwrap();
     let b = repo
-        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
+        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "")
+        .unwrap();
 
     let s1_pending = repo.list_pending_map_changes("s1").unwrap();
     assert_eq!(s1_pending.len(), 1);
@@ -430,10 +460,7 @@ fn pending_changes_are_scoped_to_one_world() {
     // And the node it created belongs to s1 only.
     let created = repo.load_map_state("s1", "map_00000001").unwrap().unwrap();
     assert_eq!(created.name, "洛阳");
-    assert!(repo
-        .load_map_state("s2", "map_00000001")
-        .unwrap()
-        .is_none());
+    assert!(repo.load_map_state("s2", "map_00000001").unwrap().is_none());
 }
 
 /// 同一个 id 在不同世界可以各自被 seal，互不影响。
@@ -453,11 +480,17 @@ fn sealing_a_node_leaves_the_other_worlds_node_active() {
     repo.seal_map_state("s1", "realm_1").unwrap();
 
     assert_eq!(
-        repo.load_map_state("s1", "realm_1").unwrap().unwrap().status,
+        repo.load_map_state("s1", "realm_1")
+            .unwrap()
+            .unwrap()
+            .status,
         "sealed"
     );
     assert_eq!(
-        repo.load_map_state("s2", "realm_1").unwrap().unwrap().status,
+        repo.load_map_state("s2", "realm_1")
+            .unwrap()
+            .unwrap()
+            .status,
         "active"
     );
 }
@@ -471,7 +504,7 @@ fn sealing_a_node_leaves_the_other_worlds_node_active() {
 fn writing_a_map_for_an_unknown_world_fails() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.db");
-    let mut repo = open(&path);
+    let repo = open(&path);
 
     let err = repo
         .insert_map_state("ghost", 1, "realm_1", None, "无人世界", None, "tmpl")
@@ -503,9 +536,11 @@ fn pending_change_ids_are_unique_across_worlds() {
     ensure_world(&mut repo, "s2");
 
     let a = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None, "map", "").unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None, "map", "")
+        .unwrap();
     let b = repo
-        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
+        .add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "")
+        .unwrap();
     assert_ne!(a, b, "AUTOINCREMENT keeps ids globally distinct");
 
     // And the database refuses to be talked out of that.
@@ -540,8 +575,10 @@ fn approving_one_worlds_change_leaves_the_other_worlds_change() {
     ensure_world(&mut repo, "s2");
 
     let a = repo
-        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None, "map", "").unwrap();
-    repo.add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "").unwrap();
+        .add_pending_map_change("s1", 2, "add", Some("realm_1"), "洛阳", None, "map", "")
+        .unwrap();
+    repo.add_pending_map_change("s2", 2, "add", Some("realm_1"), "数据尖塔", None, "map", "")
+        .unwrap();
 
     repo.approve_pending_change("s1", a).unwrap();
 
@@ -554,9 +591,7 @@ fn approving_one_worlds_change_leaves_the_other_worlds_change() {
     let created = repo.load_map_state("s1", "map_00000001").unwrap().unwrap();
     assert_eq!(created.name, "洛阳");
     assert!(
-        repo.load_map_state("s2", "map_00000001")
-            .unwrap()
-            .is_none(),
+        repo.load_map_state("s2", "map_00000001").unwrap().is_none(),
         "s2 must not gain s1's approved node"
     );
 }

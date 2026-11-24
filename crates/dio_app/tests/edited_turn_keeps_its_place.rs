@@ -32,7 +32,7 @@
 
 use dio_core::memory::SourceType;
 use dio_core::session::{CharacterId, SessionId};
-use dio_core::transcript::{NewTurn, TurnId, TranscriptStore};
+use dio_core::transcript::{NewTurn, TranscriptStore, TurnId};
 use dio_store::SqliteCharacterMemoryRepository;
 
 fn open(dir: &std::path::Path) -> SqliteCharacterMemoryRepository {
@@ -124,11 +124,16 @@ fn the_old_version_stays_readable_after_an_edit() {
         "旧版本全量保留：新旧各一条，1 和 3 不动。实际 {stored:?}"
     );
     let bodies: Vec<&str> = stored.iter().map(|(_, b)| b.as_str()).collect();
-    assert!(bodies.contains(&"2"), "旧版本的正文还在库里（标了 superseded，不是删除）");
+    assert!(
+        bodies.contains(&"2"),
+        "旧版本的正文还在库里（标了 superseded，不是删除）"
+    );
     assert!(bodies.contains(&"2 edited"), "新版本也在库里");
 
     // 旧行指向新行；新行自己没有被取代。
-    let old = repo.turn(&TurnId::new(&second)).expect("old turn still readable");
+    let old = repo
+        .turn(&TurnId::new(&second))
+        .expect("old turn still readable");
     assert!(!old.superseded_by.is_empty(), "旧行必须被标记为被取代");
     let new_id = stored
         .iter()
@@ -137,10 +142,7 @@ fn the_old_version_stays_readable_after_an_edit() {
         .expect("新版本的 id");
     assert_eq!(old.superseded_by, new_id, "旧行指向新版本");
     let new_row = repo.turn(&TurnId::new(&new_id)).expect("new turn readable");
-    assert!(
-        new_row.superseded_by.is_empty(),
-        "新版本自己没有版本取代它"
-    );
+    assert!(new_row.superseded_by.is_empty(), "新版本自己没有版本取代它");
 }
 
 #[test]
@@ -193,7 +195,12 @@ fn a_later_turn_still_lands_after_the_edited_one() {
     append(&mut repo, &character(), SourceType::CharacterMessage, "3");
     dio_app::chat::edit_turn(&mut repo, &second, "2 edited").expect("edit succeeds");
 
-    append(&mut repo, &user(), SourceType::UserMessage, "4 after the edit");
+    append(
+        &mut repo,
+        &user(),
+        SourceType::UserMessage,
+        "4 after the edit",
+    );
 
     assert_eq!(
         visible_order(&repo),

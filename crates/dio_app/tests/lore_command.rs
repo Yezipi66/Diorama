@@ -32,6 +32,7 @@
 use std::path::PathBuf;
 
 use dio_app::dispatch;
+use dio_core::session::SessionId;
 use dio_lorebook::lorebook::{LoreEntry, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -54,8 +55,18 @@ fn fixture() -> Fixture {
     let db = dir.path().join("story.db");
     // A session that exists, so `/lore` has something to attach to.
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
-    repo.write_lorebook(&Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "钟楼敲十三下表示宵禁。", Vec::new())), "authored", 1_000)
-        .expect("world");
+    repo.write_lorebook(
+        &SessionId::new(dio_app::DEFAULT_SESSION),
+        &Lorebook::with_entry(LoreEntry::new(
+            "lore_0001",
+            "设定",
+            "钟楼敲十三下表示宵禁。",
+            Vec::new(),
+        )),
+        "authored",
+        1_000,
+    )
+    .expect("world");
     drop(repo);
     Fixture { _dir: dir, db }
 }
@@ -166,8 +177,18 @@ fn the_armed_flag_reaches_the_next_prompt() {
 
     {
         let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
-        repo.write_lorebook(&Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", "钟楼敲十三下表示宵禁。", Vec::new())), "authored", 1_000)
-            .expect("world");
+        repo.write_lorebook(
+            &SessionId::new(&session),
+            &Lorebook::with_entry(LoreEntry::new(
+                "lore_0001",
+                "设定",
+                "钟楼敲十三下表示宵禁。",
+                Vec::new(),
+            )),
+            "authored",
+            1_000,
+        )
+        .expect("world");
     }
 
     let world_in = |p: &RenderedInput| p.segments.iter().any(|s| s.text.contains("钟楼敲十三下"));
@@ -276,11 +297,10 @@ fn a_detail_can_be_written_without_replacing_the_canon() {
     let db = f.db.clone();
 
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
-    let lore = repo.read_lorebook().expect("read");
-    let entries: Vec<String> = lore
-        .entries()
-        .map(|e| e.content.clone())
-        .collect();
+    let lore = repo
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("read");
+    let entries: Vec<String> = lore.entries().map(|e| e.content.clone()).collect();
     assert_eq!(entries[0], "魏国危在旦夕");
     assert_eq!(
         entries.get(1).map(String::as_str),
@@ -300,7 +320,7 @@ fn a_second_write_can_add_a_detail_to_an_existing_world() {
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     let before = repo
-        .read_lorebook()
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
         .expect("read")
         .entries()
         .next()
@@ -313,14 +333,17 @@ fn a_second_write_can_add_a_detail_to_an_existing_world() {
 
     let after = SqliteCharacterMemoryRepository::open(&f.db)
         .expect("store")
-        .read_lorebook()
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
         .expect("read");
     let after_entries: Vec<String> = after.entries().map(|e| e.content.clone()).collect();
     assert_eq!(
         after_entries[0], before,
         "adding a detail must not blank the first entry"
     );
-    assert_eq!(after_entries.get(1).map(String::as_str), Some("钟楼敲十三下是城破"));
+    assert_eq!(
+        after_entries.get(1).map(String::as_str),
+        Some("钟楼敲十三下是城破")
+    );
 }
 
 // ── Two things the CLI used to do by accident ────────────────────────────────

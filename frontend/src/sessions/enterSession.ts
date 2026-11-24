@@ -94,7 +94,7 @@ export async function enterSession(
   try {
     info = await deps.getStartupInfo();
   } catch (e) {
-    return { ok: false, message: `读不到角色卡：${String(e)}` };
+    return { ok: false, message: `读取角色卡失败：${String(e)}` };
   }
 
   // 先停 —— 顺序不能反。停了之后再失败，旧世界也已经停了：那种情况下
@@ -149,7 +149,7 @@ export async function enterSession(
     // 并在结果里说明这次是兜底 —— 静悄悄地开一个空世界更糟。
     const first = info.characters[0];
     if (!first) {
-      return { ok: false, message: "角色卡目录中没有可用角色卡，无法开启会话。" };
+      return { ok: false, message: "角色卡目录中没有可用角色卡，无法开启世界。" };
     }
     cast = [first.character_id];
     castSource = "fallback";
@@ -159,7 +159,7 @@ export async function enterSession(
   if (!userId) {
     return {
       ok: false,
-      message: "未找到玩家角色卡（user_ 前缀），无法以玩家身份进入会话。",
+      message: "未找到玩家角色卡（user_ 前缀），无法以玩家身份进入世界。",
     };
   }
 
@@ -175,7 +175,7 @@ export async function enterSession(
       // 「进入会话」这条路径完全失效，只对 CLI 有效。
     });
   } catch (e) {
-    return { ok: false, message: `进入会话失败：${String(e)}` };
+    return { ok: false, message: `进入世界失败：${String(e)}` };
   }
 
   const names = cast.map((id) => nameOf.get(id) ?? id);

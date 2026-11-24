@@ -29,11 +29,21 @@ fn say(repo: &mut SqliteCharacterMemoryRepository, who: &str, body: &str) {
     } else {
         SourceType::CharacterMessage
     };
-    repo.append_turn(NewTurn::new(SessionId::new(SESSION), CharacterId::new(who), kind, body).expect("valid turn"))
-        .expect("it appends");
+    repo.append_turn(
+        NewTurn::new(SessionId::new(SESSION), CharacterId::new(who), kind, body)
+            .expect("valid turn"),
+    )
+    .expect("it appends");
 }
 
-fn place(repo: &SqliteCharacterMemoryRepository, who: &str, realm: &str, zone: &str, scene: &str, at_seq: u64) {
+fn place(
+    repo: &SqliteCharacterMemoryRepository,
+    who: &str,
+    realm: &str,
+    zone: &str,
+    scene: &str,
+    at_seq: u64,
+) {
     let position = CharacterPosition::new(realm, zone, scene);
     repo.save_character_state(
         &SessionId::new(SESSION),
@@ -99,7 +109,6 @@ fn user_version(path: &std::path::Path) -> i64 {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("version")
 }
-
 
 /// 每条簇的「因何开出来」，按起点排。
 fn opened_by(path: &std::path::Path) -> Vec<String> {
@@ -195,7 +204,11 @@ fn a_session_with_no_moves_is_one_cluster() {
     let _repo = open(&path);
     assert_eq!(
         cluster_of(&path),
-        vec![(1, "c1".to_string()), (2, "c1".to_string()), (3, "c1".to_string())],
+        vec![
+            (1, "c1".to_string()),
+            (2, "c1".to_string()),
+            (3, "c1".to_string())
+        ],
         "没有事件就没有新段"
     );
 }
@@ -345,7 +358,8 @@ fn the_cluster_carries_where_the_user_stood_and_the_line_was_said_there() {
             )
             .expect("every turn joins a cluster");
         assert!(
-            since_seq as u64 <= turn.seq && until_seq.map_or(true, |until| turn.seq <= until as u64),
+            since_seq as u64 <= turn.seq
+                && until_seq.map_or(true, |until| turn.seq <= until as u64),
             "第 {} 条落在簇的区间之外：{}..{:?}",
             turn.seq,
             since_seq,
@@ -413,5 +427,52 @@ fn leaving_the_others_behind_opens_a_both_change() {
         opened_by(&path),
         vec!["start".to_string(), "both".to_string()],
         "第二簇是「两者都变」开出来的"
+    );
+}
+
+/// `@` 强拉出的远程消息：`scene_id` 是说话人自己的站位，`cluster_id` 却是
+/// 玩家所在段（归属按玩家占用解析）——两者分叉是**已知**的（story11 实测）。
+///
+/// 这个用例钉两件事：分叉本身（别再有人以为「消息说在簇路径上」永远成立），
+/// 以及经历判定以 `scene_id` 为准 —— 玩家处的人听不见远程的这条，尽管它
+/// 落在玩家的簇里。谁要拿「簇成员」当筛子，这里就是反例。
+#[test]
+fn a_remote_message_lands_in_the_players_span_but_the_scene_rule_still_drops_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("story.db");
+    {
+        let mut repo = open(&path);
+        place(&repo, USER, "城", "钟楼", "夜", 0);
+        place(&repo, A, "城", "酒馆", "夜", 0);
+        say(&mut repo, USER, "第一句");
+        say(&mut repo, A, "远在酒馆的一声");
+    }
+
+    //  占用（玩家在哪、那处有谁）没变，远程消息不换段 —— 它落进玩家所在段。
+    assert_eq!(
+        cluster_of(&path),
+        vec![(1, "c1".to_owned()), (2, "c1".to_owned())],
+        "远程消息挂在玩家所在段上"
+    );
+
+    let repo = open(&path);
+    let turns = repo
+        .recent_turns(&SessionId::new(SESSION), 10)
+        .expect("it reads");
+    assert_eq!(
+        turns[1].scene_id, "城/酒馆/夜",
+        "scene_id 是说话人自己的站位，与簇路径（城/钟楼/夜）不一致"
+    );
+
+    //  经历判定看 scene_id：玩家在钟楼，听不见酒馆的这一条。
+    let stops = repo
+        .scene_trail(&SessionId::new(SESSION), &CharacterId::new(USER))
+        .expect("trail");
+    let trail = dio_core::memory::SceneTrail::new(stops, "城/钟楼/夜");
+    let verdicts = dio_core::memory::judge_turns(&CharacterId::new(USER), &turns, &trail);
+    assert!(verdicts[0].1.is_visible(), "自己说的那条在场");
+    assert!(
+        !verdicts[1].1.is_visible(),
+        "远程的这条被场景判定挡掉 —— 簇成员不是筛子"
     );
 }

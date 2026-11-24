@@ -48,11 +48,6 @@ use dio_core::window::WindowedHistory;
 use dio_lorebook::lorebook::{LoreError, Lorebook, LorebookStore};
 use std::path::Path;
 
-/// Whether this turn opens the session, and so whether the lorebook goes in.
-///
-/// The only argument is the window, deliberately. A character id would turn
-/// this into a per-character rule, and the lorebook is not per character.
-#[must_use]
 /// Whether there is a past worth answering.
 ///
 /// The caller is responsible for handing over a *past*. The window the chat
@@ -61,11 +56,13 @@ use std::path::Path;
 /// it here instead would have meant this function second-guessing a window it
 /// does not know the provenance of, and every attempt to guess cost an
 /// injection test.
+#[must_use]
 pub fn history_is_empty(history: &WindowedHistory) -> bool {
     history.turns.is_empty()
 }
 
-/// Whether this turn is inside the opening window.
+/// Whether this turn is inside the opening window, and so whether the
+/// lorebook goes in.
 ///
 /// The window is five **rounds of the character about to speak**, which is a
 /// property of the sliding window rather than of the lorebook: a character that
@@ -220,9 +217,9 @@ fn render_keys(entries: &[&dio_lorebook::lorebook::LoreEntry]) -> Option<String>
 /// Taking a path rather than a repository keeps the policy — *an absent world
 /// is not an error* — in one place instead of at every call site, where one of
 /// them would eventually turn it into one.
-pub fn current_world(db_path: &Path) -> Option<Lorebook> {
+pub fn current_world(db_path: &Path, session: &dio_core::session::SessionId) -> Option<Lorebook> {
     let repo = dio_store::SqliteCharacterMemoryRepository::open(db_path).ok()?;
-    match repo.read_lorebook() {
+    match repo.read_lorebook(session) {
         Ok(lore) => Some(lore),
         Err(LoreError::NoLorebook) => None,
         // A real storage failure is *not* swallowed. Returning `None` here
@@ -245,9 +242,10 @@ pub fn inject_lorebook(
     inputs: &mut dio_core::turn_render::TurnInputs,
     history: &WindowedHistory,
     db_path: &Path,
+    session: &dio_core::session::SessionId,
     character: &dio_core::session::CharacterId,
 ) -> bool {
-    inject_lorebook_for(inputs, history, db_path, None, character)
+    inject_lorebook_for(inputs, history, db_path, session, None, character)
 }
 
 /// feat/worldview: the same injection, with an explicit replay for one turn.
@@ -266,6 +264,7 @@ pub fn inject_lorebook_for(
     inputs: &mut dio_core::turn_render::TurnInputs,
     history: &WindowedHistory,
     db_path: &Path,
+    session: &dio_core::session::SessionId,
     replay: Option<Option<String>>,
     character: &dio_core::session::CharacterId,
 ) -> bool {
@@ -282,7 +281,7 @@ pub fn inject_lorebook_for(
     let payload = replay.and_then(|r| r);
     let lore = match payload.as_deref() {
         Some(text) => payload_world(text),
-        None => match current_world(db_path) {
+        None => match current_world(db_path, session) {
             Some(l) => l,
             None => return false,
         },
@@ -298,7 +297,7 @@ pub fn inject_lorebook_for(
     let lore = if payload.is_some() {
         lore
     } else {
-        apply_enabled(db_path, lore)
+        apply_enabled(db_path, session, lore)
     };
     let Some(scope) = world_scope(&lore) else {
         return false;
@@ -336,12 +335,16 @@ const REPLAY_ENTRY_ID: &str = "*replay*";
 /// state a book nobody has toggled is already in, and refusing to inject the
 /// world because a switch table could not be read would hide the rules the
 /// author did write.
-fn apply_enabled(db_path: &Path, mut lore: Lorebook) -> Lorebook {
+fn apply_enabled(
+    db_path: &Path,
+    session: &dio_core::session::SessionId,
+    mut lore: Lorebook,
+) -> Lorebook {
     use dio_lorebook::lorebook::EnabledOverrideStore;
     let Ok(repo) = dio_store::SqliteCharacterMemoryRepository::open(db_path) else {
         return lore;
     };
-    let Ok(overrides) = repo.load_entry_enabled() else {
+    let Ok(overrides) = repo.load_entry_enabled(session) else {
         return lore;
     };
     for chapter in &mut lore.chapters {

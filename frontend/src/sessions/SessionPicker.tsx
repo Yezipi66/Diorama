@@ -196,7 +196,7 @@ export function SessionPicker({
         className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2"
       >
         <span className="text-[10px] font-medium tracking-wide text-muted-foreground">
-          已有对话
+          已有世界
         </span>
         {!loading && !error && visible.length > 0 ? (
           <span className="text-[10px] text-muted-foreground/70">
@@ -241,13 +241,13 @@ export function SessionPicker({
           {loading ? (
             <div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
-              正在读取会话…
+              正在读取世界列表…
             </div>
           ) : null}
 
           {!loading && error ? (
             <p className="px-2 py-3 text-xs text-muted-foreground">
-              读不到会话列表：{error}
+              读取世界列表失败：{error}
             </p>
           ) : null}
 
@@ -287,7 +287,7 @@ export function SessionPicker({
                     ) : null}
                   </span>
                   <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                    {session.turn_count} 个用户回合 ·{" "}
+                    {session.turn_count} 条发言记录 ·{" "}
                     {formatLastActive(lastActiveAt(session))}
                   </span>
                 </span>
@@ -391,7 +391,7 @@ export function SessionPicker({
                   </p>
                 ) : (
                   <p>
-                    本次删除<b>仅移除该世界在列表中的条目</b>；发言记录、角色状态、记忆、修订与待写提案保留。设置页「{SESSION_SECTION_TITLE}」一节的「{DELETE_MEMORIES_LABEL}」未启用；启用后，删除世界将一并删除记忆。
+                    本次删除<b>仅移除该世界的名称</b>；发言记录、角色状态、记忆、修订与待写提案保留，已有发言的世界会继续出现在列表中。设置页「{SESSION_SECTION_TITLE}」一节的「{DELETE_MEMORIES_LABEL}」未启用；启用后，删除世界将一并删除记忆。
                   </p>
                 )}
                 <p className="text-muted-foreground">
@@ -427,9 +427,6 @@ export function SessionPicker({
         data-slot="session-group-new"
         className="shrink-0 border-t bg-muted/50 px-3 pb-2.5 pt-2"
       >
-        <div className="mb-1.5 text-[10px] font-medium tracking-wide text-muted-foreground">
-          开新故事
-        </div>
         <Button
           variant="default"
           size="sm"
@@ -437,7 +434,7 @@ export function SessionPicker({
           onClick={onNewStory}
         >
           <Plus className="size-3.5" />
-          开新故事
+          新建世界
         </Button>
       </div>
     </div>

@@ -303,9 +303,10 @@ pub const ENV_PORTRAIT_WORKFLOW: &str = "DIORAMA_PORTRAIT_WORKFLOW";
 /// Controls how the system picks which character responds next in a
 /// multi-character scene. The setting travels from the Tauri settings
 /// page through `env.conf` and is read here by [`Settings::from_env`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReplyStrategy {
     /// Natural order: director LLM decides, fallback to round-robin.
+    #[default]
     Natural,
     /// List order: strict round-robin by character list order.
     List,
@@ -318,19 +319,13 @@ impl ReplyStrategy {
     ///
     /// Returns `None` for unrecognised values so the caller can fall back
     /// to [`ReplyStrategy::default`].
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "natural" => Some(Self::Natural),
             "list" => Some(Self::List),
             "auto" => Some(Self::Auto),
             _ => None,
         }
-    }
-}
-
-impl Default for ReplyStrategy {
-    fn default() -> Self {
-        Self::Natural
     }
 }
 
@@ -397,7 +392,11 @@ pub const ENV_NO_REPLY_NOTICE: &str = "DIORAMA_NO_REPLY_NOTICE";
 /// [`Settings::no_reply_notice`] 的默认值。
 ///
 /// 一句话，不是协议标记：它走 `@note` 通道，前端把它渲染成一行独立的小字。
-pub const DEFAULT_NO_REPLY_NOTICE: &str = "啊咧，好像没有得到任何回应。";
+///
+/// 文案受 `frontend/src/copyRules.ts` 的语域约束（陈述句、无人称、无语气词），
+/// 测试 `the_default_no_reply_notice_is_product_prose` 钉住这份约束在 Rust 侧
+/// 的回潮。
+pub const DEFAULT_NO_REPLY_NOTICE: &str = "此刻没有可回应的角色。";
 
 /// Resolved configuration for the roles this layer can reach.
 ///
@@ -781,8 +780,7 @@ impl Settings {
             state_settle_wait: d.state_settle_wait,
             queue_retry_base_delay: d.queue_retry_base_delay,
             queue_retry_max_backoff: d.queue_retry_max_backoff,
-            chat_thinking: var(ENV_CHAT_THINKING)
-                .is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            chat_thinking: var(ENV_CHAT_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
             // Default true: unset means the tool is offered. Only the exact
             // word `true` (any case) enables it; `false` — and anything else,
             // which is treated as a typo'd `false` — withholds it.
@@ -882,7 +880,7 @@ impl Settings {
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(d.decay_factor),
             reply_strategy: var(ENV_REPLY_STRATEGY)
-                .and_then(|s| ReplyStrategy::from_str(&s))
+                .and_then(|s| ReplyStrategy::parse(&s))
                 .unwrap_or(d.reply_strategy),
             // Trimmed, like every other string knob. An unset or whitespace
             // world name means "no world name", not a single space the top
@@ -1137,7 +1135,9 @@ impl EnvConf {
             let Some(line) = line.trim().strip_prefix("export ") else {
                 continue;
             };
-            let Some(eq_pos) = line.find('=') else { continue };
+            let Some(eq_pos) = line.find('=') else {
+                continue;
+            };
             let key = line[..eq_pos].trim().to_string();
             let value = line[eq_pos + 1..]
                 .trim()
@@ -1241,6 +1241,20 @@ impl EnvConf {
 #[must_use]
 pub fn env_conf_value(name: &str) -> Option<String> {
     EnvConf::load().value(name)
+}
+
+/// The first user turn on which a character is offered
+/// `set_own_role_anchors`, read the same way [`Settings`] resolves every other
+/// knob: the settings file first, then the environment, then the shipped
+/// default.
+///
+/// Lives here rather than being passed into the tool list so that the gate has
+/// exactly one definition. Two callers each resolving it would be two places
+/// to forget, and the failure would be a gate that opens or stays shut
+/// depending on who asked.
+#[must_use]
+pub fn role_anchor_unlock_turn() -> u32 {
+    Settings::from_files().role_anchor_unlock_turn
 }
 
 #[cfg(test)]
@@ -1478,7 +1492,10 @@ mod tests {
         assert!(!off.card_tool_enabled);
 
         let unset = Settings::from_lookup(&|_| None);
-        assert_eq!(unset.card_tool_enabled, Settings::default().card_tool_enabled);
+        assert_eq!(
+            unset.card_tool_enabled,
+            Settings::default().card_tool_enabled
+        );
     }
 
     #[test]
@@ -1601,7 +1618,10 @@ mod tests {
             (ENV_DIRECTOR_MODEL, "DIORAMA_DIRECTOR_MODEL"),
             (ENV_DIRECTOR_TIMEOUT_SECS, "DIORAMA_DIRECTOR_TIMEOUT_SECS"),
             (ENV_DIRECTOR_MAX_RETRIES, "DIORAMA_DIRECTOR_MAX_RETRIES"),
-            (ENV_DIRECTOR_RETRY_DELAY_MS, "DIORAMA_DIRECTOR_RETRY_DELAY_MS"),
+            (
+                ENV_DIRECTOR_RETRY_DELAY_MS,
+                "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
+            ),
             (ENV_STATE_ENDPOINT, "DIORAMA_STATE_ENDPOINT"),
             (ENV_STATE_MODEL, "DIORAMA_STATE_MODEL"),
             (ENV_STATE_TIMEOUT_SECS, "DIORAMA_STATE_TIMEOUT_SECS"),
@@ -1609,7 +1629,10 @@ mod tests {
             (ENV_STATE_RETRY_DELAY_MS, "DIORAMA_STATE_RETRY_DELAY_MS"),
             (ENV_DIVERGENCE_THRESHOLD, "DIORAMA_DIVERGENCE_THRESHOLD"),
             (ENV_SELF_WRITE_ROUNDS, "DIORAMA_SELF_WRITE_ROUNDS"),
-            (ENV_ROLE_ANCHOR_UNLOCK_TURN, "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN"),
+            (
+                ENV_ROLE_ANCHOR_UNLOCK_TURN,
+                "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
+            ),
             (ENV_HISTORY_WINDOW, "DIORAMA_HISTORY_WINDOW"),
             (
                 ENV_HISTORY_RECORDS_PER_TURN,
@@ -1639,21 +1662,42 @@ mod tests {
     /// 旋钮唯一不同的规则，必须被钉住。
     #[test]
     fn the_no_reply_notice_defaults_to_a_sentence_and_empty_turns_it_off() {
-        assert_eq!(
-            Settings::default().no_reply_notice,
-            DEFAULT_NO_REPLY_NOTICE
-        );
+        assert_eq!(Settings::default().no_reply_notice, DEFAULT_NO_REPLY_NOTICE);
         assert!(!DEFAULT_NO_REPLY_NOTICE.is_empty());
 
-        let off = Settings::from_lookup(&|name| {
-            (name == ENV_NO_REPLY_NOTICE).then(|| String::new())
-        });
+        let off = Settings::from_lookup(&|name| (name == ENV_NO_REPLY_NOTICE).then(String::new));
         assert_eq!(off.no_reply_notice, "", "空串是「不显示」，不是「用默认」");
 
         let custom = Settings::from_lookup(&|name| {
             (name == ENV_NO_REPLY_NOTICE).then(|| "  没人应声。  ".to_owned())
         });
         assert_eq!(custom.no_reply_notice, "没人应声。", "字符串旋钮照常 trim");
+    }
+
+    /// 默认那句话必须是产品说明文语域 —— 陈述句、无人称、无语气词、无含糊词。
+    ///
+    /// 词面取自 `frontend/src/copyRules.ts`（文案门禁的唯一规则表）在本串上
+    /// 会命中的那几条；那份规则表扫不到 Rust 常量，所以在这里钉一份等价断言。
+    /// 旧默认值「啊咧，好像没有得到任何回应。」正是语气词加含糊词，这条测试
+    /// 让它不能再回来。
+    #[test]
+    fn the_default_no_reply_notice_is_product_prose() {
+        let text = DEFAULT_NO_REPLY_NOTICE;
+
+        let colloquial = ["吗", "呢", "吧", "嘛", "啊", "呀", "哦", "啦", "啥", "咋"];
+        let hedging = ["好像", "大概", "似乎", "或许", "也许", "应该是"];
+        let person = ["您", "你", "我们", "我的"];
+
+        for word in colloquial {
+            assert!(!text.contains(word), "默认文案含语气词「{word}」：{text}");
+        }
+        for word in hedging {
+            assert!(!text.contains(word), "默认文案含含糊词「{word}」：{text}");
+        }
+        for word in person {
+            assert!(!text.contains(word), "默认文案含第二人称「{word}」：{text}");
+        }
+        assert!(text.ends_with('。'), "默认文案是陈述句，以句号收束：{text}");
     }
 
     /// The host's composed pairs must win exactly like the same name/value
@@ -1844,8 +1888,7 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
         assert_eq!(s.hard_cap, d.hard_cap);
 
         // A zero *factor* is not a mistake, so it is kept rather than discarded.
-        let s =
-            Settings::from_lookup(&|name| (name == ENV_DECAY_FACTOR).then(|| "0".to_owned()));
+        let s = Settings::from_lookup(&|name| (name == ENV_DECAY_FACTOR).then(|| "0".to_owned()));
         assert!((s.decay_factor - 0.0).abs() < 0.001);
     }
 
@@ -1905,24 +1948,11 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
         // than a wrong name, so only assert the component when there is a root.
         if let Ok(path) = EnvConf::path() {
             assert_eq!(
-                path.file_name().map(|name| name.to_string_lossy().into_owned()),
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned()),
                 Some(EnvConf::FILE.to_owned()),
                 "the reader must point at the file the settings page writes"
             );
         }
     }
-}
-
-/// The first user turn on which a character is offered
-/// `set_own_role_anchors`, read the same way [`Settings`] resolves every other
-/// knob: the settings file first, then the environment, then the shipped
-/// default.
-///
-/// Lives here rather than being passed into the tool list so that the gate has
-/// exactly one definition. Two callers each resolving it would be two places
-/// to forget, and the failure would be a gate that opens or stays shut
-/// depending on who asked.
-#[must_use]
-pub fn role_anchor_unlock_turn() -> u32 {
-    Settings::from_files().role_anchor_unlock_turn
 }

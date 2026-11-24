@@ -144,9 +144,9 @@ impl TemplateIssue {
     pub fn severity(&self) -> Severity {
         match self {
             TemplateIssue::MissingSlot(_) | TemplateIssue::Unreadable(_) => Severity::High,
-            TemplateIssue::UnknownSlot(_) | TemplateIssue::BuiltinChanged | TemplateIssue::Empty => {
-                Severity::Medium
-            }
+            TemplateIssue::UnknownSlot(_)
+            | TemplateIssue::BuiltinChanged
+            | TemplateIssue::Empty => Severity::Medium,
         }
     }
 
@@ -433,7 +433,10 @@ mod tests {
     fn fill_never_expands_a_value() {
         // A line of the story that happens to look like a slot is still a
         // line of the story.
-        assert_eq!(fill("{%x%}|{%y%}", &[("x", "{%y%}"), ("y", "2")]), "{%y%}|2");
+        assert_eq!(
+            fill("{%x%}|{%y%}", &[("x", "{%y%}"), ("y", "2")]),
+            "{%y%}|2"
+        );
     }
 
     #[test]
@@ -528,7 +531,10 @@ mod tests {
     fn a_dropped_slot_says_what_the_model_will_do_instead() {
         let text = TemplateIssue::MissingSlot("y".into()).describe(&SPEC);
         assert_eq!(text, "删掉了 {%y%}（乙）。模型看不到乙。");
-        assert_eq!(TemplateIssue::MissingSlot("y".into()).severity(), Severity::High);
+        assert_eq!(
+            TemplateIssue::MissingSlot("y".into()).severity(),
+            Severity::High
+        );
     }
 
     #[test]

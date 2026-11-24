@@ -24,6 +24,12 @@ use dio_app::lore_ui::{
 use dio_lorebook::lorebook::{EnabledOverrideStore, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
+/// The world these cases read and write. One world per database is the
+/// default, and the id only has to be stable across the calls inside a case.
+fn world() -> dio_core::session::SessionId {
+    dio_core::session::SessionId::new("story_00000001")
+}
+
 fn store() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "dio_lore_ui_chapters_{}_{:?}",
@@ -74,10 +80,10 @@ fn saving_the_tree_writes_it_back_the_same_shape_at_a_new_version() {
         ),
     ];
 
-    let version = save_world(&db, &chapters, "as authored").expect("save");
+    let version = save_world(&db, &world(), &chapters, "as authored").expect("save");
     assert_eq!(version, 0, "the first version is 0");
 
-    let v = view_world(&db).expect("read back");
+    let v = view_world(&db, &world()).expect("read back");
     assert!(v.present);
     assert_eq!(v.chapters.len(), 2, "both chapters survive");
     assert_eq!(v.chapters[0].id, "ch_geo");
@@ -123,6 +129,7 @@ fn a_second_save_is_a_new_version_and_keeps_the_ids_it_named() {
     let db = store();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -134,6 +141,7 @@ fn a_second_save_is_a_new_version_and_keeps_the_ids_it_named() {
 
     let version = save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -149,7 +157,7 @@ fn a_second_save_is_a_new_version_and_keeps_the_ids_it_named() {
     .expect("v1");
     assert_eq!(version, 1, "each save is a new version");
 
-    let v = view_world(&db).expect("read");
+    let v = view_world(&db, &world()).expect("read");
     assert_eq!(v.history.len(), 2, "two versions on the chain");
     assert_eq!(v.history[0].version, 1, "newest first");
     let entry = &v.chapters[0].entries[0];
@@ -166,6 +174,7 @@ fn an_entry_the_page_adds_gets_a_stable_id_from_the_store() {
     let db = store();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -177,6 +186,7 @@ fn an_entry_the_page_adds_gets_a_stable_id_from_the_store() {
 
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -189,7 +199,7 @@ fn an_entry_the_page_adds_gets_a_stable_id_from_the_store() {
     )
     .expect("v1");
 
-    let v = view_world(&db).expect("read");
+    let v = view_world(&db, &world()).expect("read");
     let ids: Vec<&str> = v.chapters[0]
         .entries
         .iter()
@@ -204,6 +214,7 @@ fn an_entry_the_page_adds_gets_a_stable_id_from_the_store() {
     let minted = ids[1].to_owned();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -215,7 +226,7 @@ fn an_entry_the_page_adds_gets_a_stable_id_from_the_store() {
         "v2",
     )
     .expect("v2");
-    let v = view_world(&db).expect("read");
+    let v = view_world(&db, &world()).expect("read");
     assert_eq!(v.chapters[0].entries[1].id, minted, "the minted id is kept");
     assert_eq!(v.chapters[0].entries[1].keys, vec!["南方".to_owned()]);
 }
@@ -227,6 +238,7 @@ fn a_new_chapter_gets_an_id_and_keeps_it_on_the_next_save() {
     let db = store();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -238,6 +250,7 @@ fn a_new_chapter_gets_an_id_and_keeps_it_on_the_next_save() {
 
     save_world(
         &db,
+        &world(),
         &[
             chapter(
                 "ch_geo",
@@ -250,7 +263,7 @@ fn a_new_chapter_gets_an_id_and_keeps_it_on_the_next_save() {
     )
     .expect("v1");
 
-    let v = view_world(&db).expect("read");
+    let v = view_world(&db, &world()).expect("read");
     assert_eq!(v.chapters.len(), 2);
     assert_eq!(v.chapters[1].title, "势力");
     assert!(!v.chapters[1].id.is_empty(), "a new chapter gets an id");
@@ -261,6 +274,7 @@ fn a_new_chapter_gets_an_id_and_keeps_it_on_the_next_save() {
 
     save_world(
         &db,
+        &world(),
         &[
             chapter(
                 "ch_geo",
@@ -276,7 +290,7 @@ fn a_new_chapter_gets_an_id_and_keeps_it_on_the_next_save() {
         "v2",
     )
     .expect("v2");
-    let v = view_world(&db).expect("read");
+    let v = view_world(&db, &world()).expect("read");
     assert_eq!(v.chapters[1].id, chapter_id, "the chapter id is kept");
     assert_eq!(v.chapters[1].entries[0].id, entry_id, "and the entry's");
 }
@@ -288,11 +302,12 @@ fn a_book_that_says_nothing_is_refused() {
     // was never written produce the same prompt, so the author could not tell
     // the two apart.
     let db = store();
-    let err = save_world(&db, &[], "清空").expect_err("no chapters");
+    let err = save_world(&db, &world(), &[], "清空").expect_err("no chapters");
     assert!(err.contains("不能为空"), "the message says why: {err}");
 
     let err = save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -303,7 +318,7 @@ fn a_book_that_says_nothing_is_refused() {
     .expect_err("blank content");
     assert!(err.contains("不能为空"), "the message says why: {err}");
 
-    let v = view_world(&db).expect("still readable");
+    let v = view_world(&db, &world()).expect("still readable");
     assert!(!v.present, "a refused save writes nothing");
 }
 
@@ -315,6 +330,7 @@ fn a_switch_is_not_a_version() {
     let db = store();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -328,25 +344,25 @@ fn a_switch_is_not_a_version() {
     .expect("v0");
 
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
-    set_entry_enabled(&db, "e_mountain", false).expect("switch off");
+    set_entry_enabled(&db, &world(), "e_mountain", false).expect("switch off");
 
     assert_eq!(
-        repo.read_entry_enabled("e_mountain")
+        repo.read_entry_enabled(&world(), "e_mountain")
             .expect("read override"),
         Some(false),
         "the override table holds the switch"
     );
     assert_eq!(
-        repo.load_lore_revisions().expect("revisions").len(),
+        repo.load_lore_revisions(&world()).expect("revisions").len(),
         1,
         "the version chain does not move"
     );
-    let lore = repo.read_lorebook().expect("read");
+    let lore = repo.read_lorebook(&world()).expect("read");
     assert!(
         lore.entry("e_mountain").is_some(),
         "a query still sees the entry, because a switch is not a deletion"
     );
-    let v = view_world(&db).expect("read");
+    let v = view_world(&db, &world()).expect("read");
     assert_eq!(v.enabled.get("e_mountain"), Some(&false));
     assert_eq!(
         v.enabled.get("e_river"),
@@ -363,6 +379,7 @@ fn a_switch_can_be_turned_back_on_and_still_moves_no_version() {
     let db = store();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -372,17 +389,17 @@ fn a_switch_can_be_turned_back_on_and_still_moves_no_version() {
     )
     .expect("v0");
 
-    set_entry_enabled(&db, "e_mountain", false).expect("off");
-    set_entry_enabled(&db, "e_mountain", true).expect("back on");
+    set_entry_enabled(&db, &world(), "e_mountain", false).expect("off");
+    set_entry_enabled(&db, &world(), "e_mountain", true).expect("back on");
 
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
     assert_eq!(
-        repo.read_entry_enabled("e_mountain")
+        repo.read_entry_enabled(&world(), "e_mountain")
             .expect("read override"),
         Some(true)
     );
     assert_eq!(
-        repo.load_lore_revisions().expect("revisions").len(),
+        repo.load_lore_revisions(&world()).expect("revisions").len(),
         1,
         "two toggles are still not a version"
     );
@@ -395,6 +412,7 @@ fn a_switch_for_an_entry_that_does_not_exist_is_refused() {
     let db = store();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -404,7 +422,7 @@ fn a_switch_for_an_entry_that_does_not_exist_is_refused() {
     )
     .expect("v0");
 
-    let err = set_entry_enabled(&db, "nope", false).expect_err("unknown id");
+    let err = set_entry_enabled(&db, &world(), "nope", false).expect_err("unknown id");
     assert!(err.contains("nope"), "the message names the id: {err}");
 }
 
@@ -412,22 +430,41 @@ fn a_switch_for_an_entry_that_does_not_exist_is_refused() {
 fn deleted_ids_are_not_reissued_and_rollback_keeps_the_old_switch() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("world.db");
-    save_world(&db, &[
-        chapter("", "保留", vec![entry("", "山", "山", &[])]),
-        chapter("", "旧章", vec![entry("", "旧条", "旧条", &[])]),
-    ], "初稿").unwrap();
-    let original = view_world(&db).unwrap();
+    save_world(
+        &db,
+        &world(),
+        &[
+            chapter("", "保留", vec![entry("", "山", "山", &[])]),
+            chapter("", "旧章", vec![entry("", "旧条", "旧条", &[])]),
+        ],
+        "初稿",
+    )
+    .unwrap();
+    let original = view_world(&db, &world()).unwrap();
     let kept_chapter = original.chapters[0].id.clone();
     let kept_entry = original.chapters[0].entries[0].id.clone();
     let deleted_chapter = original.chapters[1].id.clone();
     let deleted_entry = original.chapters[1].entries[0].id.clone();
-    set_entry_enabled(&db, &deleted_entry, false).unwrap();
-    let kept = || chapter(&kept_chapter, "保留", vec![entry(&kept_entry, "山", "山", &[])]);
-    save_world(&db, &[kept()], "删除").unwrap();
-    save_world(&db, &[
-        kept(), chapter("", "新章", vec![entry("", "新条", "新条", &[])]),
-    ], "新增").unwrap();
-    let added = view_world(&db).unwrap();
+    set_entry_enabled(&db, &world(), &deleted_entry, false).unwrap();
+    let kept = || {
+        chapter(
+            &kept_chapter,
+            "保留",
+            vec![entry(&kept_entry, "山", "山", &[])],
+        )
+    };
+    save_world(&db, &world(), &[kept()], "删除").unwrap();
+    save_world(
+        &db,
+        &world(),
+        &[
+            kept(),
+            chapter("", "新章", vec![entry("", "新条", "新条", &[])]),
+        ],
+        "新增",
+    )
+    .unwrap();
+    let added = view_world(&db, &world()).unwrap();
     let new_chapter = added.chapters[1].id.clone();
     let new_entry = added.chapters[1].entries[0].id.clone();
     assert_ne!(new_chapter, deleted_chapter);
@@ -436,14 +473,21 @@ fn deleted_ids_are_not_reissued_and_rollback_keeps_the_old_switch() {
     assert!(added.chapters[1].entries[0].enabled);
     assert_eq!(added.enabled.get(&deleted_entry), Some(&false));
 
-    revert_world(&db, 0, "恢复旧条").unwrap();
-    let restored = view_world(&db).unwrap();
+    revert_world(&db, &world(), 0, "恢复旧条").unwrap();
+    let restored = view_world(&db, &world()).unwrap();
     assert_eq!(restored.chapters[1].entries[0].id, deleted_entry);
     assert_eq!(restored.enabled.get(&deleted_entry), Some(&false));
-    save_world(&db, &[
-        kept(), chapter("", "再新增", vec![entry("", "再新增", "正文", &[])]),
-    ], "回退后新增").unwrap();
-    let again = view_world(&db).unwrap();
+    save_world(
+        &db,
+        &world(),
+        &[
+            kept(),
+            chapter("", "再新增", vec![entry("", "再新增", "正文", &[])]),
+        ],
+        "回退后新增",
+    )
+    .unwrap();
+    let again = view_world(&db, &world()).unwrap();
     assert_ne!(again.chapters[1].id, new_chapter);
     assert_ne!(again.chapters[1].entries[0].id, new_entry);
     assert_ne!(again.chapters[1].entries[0].id, deleted_entry);
@@ -453,11 +497,21 @@ fn deleted_ids_are_not_reissued_and_rollback_keeps_the_old_switch() {
 fn generated_ids_reserve_explicit_ids_later_in_the_same_request() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("world.db");
-    save_world(&db, &[
-        chapter("", "新章", vec![entry("", "新条", "内容", &[])]),
-        chapter("ch_0001", "已有编号", vec![entry("lore_0001", "已有编号", "正文", &[])]),
-    ], "保存").unwrap();
-    let view = view_world(&db).unwrap();
+    save_world(
+        &db,
+        &world(),
+        &[
+            chapter("", "新章", vec![entry("", "新条", "内容", &[])]),
+            chapter(
+                "ch_0001",
+                "已有编号",
+                vec![entry("lore_0001", "已有编号", "正文", &[])],
+            ),
+        ],
+        "保存",
+    )
+    .unwrap();
+    let view = view_world(&db, &world()).unwrap();
     assert_eq!(view.chapters[1].id, "ch_0001");
     assert_eq!(view.chapters[1].entries[0].id, "lore_0001");
     assert_ne!(view.chapters[0].id, "ch_0001");
@@ -469,11 +523,16 @@ fn generated_ids_avoid_runtime_overrides_without_current_entries() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("world.db");
     let repo = SqliteCharacterMemoryRepository::open(&db).unwrap();
-    repo.write_entry_enabled("lore_0001", false).unwrap();
-    save_world(&db, &[
-        chapter("", "新章", vec![entry("", "新条", "正文", &[])]),
-    ], "保存").unwrap();
-    let view = view_world(&db).unwrap();
+    repo.write_entry_enabled(&world(), "lore_0001", false)
+        .unwrap();
+    save_world(
+        &db,
+        &world(),
+        &[chapter("", "新章", vec![entry("", "新条", "正文", &[])])],
+        "保存",
+    )
+    .unwrap();
+    let view = view_world(&db, &world()).unwrap();
     assert_ne!(view.chapters[0].entries[0].id, "lore_0001");
     assert!(view.chapters[0].entries[0].enabled);
 }
@@ -485,6 +544,7 @@ fn a_switch_survives_a_rewrite_that_keeps_the_id() {
     let db = store();
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
@@ -493,28 +553,97 @@ fn a_switch_survives_a_rewrite_that_keeps_the_id() {
         "v0",
     )
     .expect("v0");
-    set_entry_enabled(&db, "e_mountain", false).expect("off");
+    set_entry_enabled(&db, &world(), "e_mountain", false).expect("off");
 
     save_world(
         &db,
+        &world(),
         &[chapter(
             "ch_geo",
             "地理",
-            vec![entry(
-                "e_mountain",
-                "北境",
-                "北境多山，且常年积雪。",
-                &[],
-            )],
+            vec![entry("e_mountain", "北境", "北境多山，且常年积雪。", &[])],
         )],
         "v1",
     )
     .expect("v1");
 
-    let v = view_world(&db).expect("read");
+    let v = view_world(&db, &world()).expect("read");
     assert_eq!(
         v.enabled.get("e_mountain"),
         Some(&false),
         "the switch is runtime state, not history"
+    );
+}
+
+/// v39 的承诺：设定集按世界存，两个世界各写各的。
+///
+/// 防的是某个读路径漏了 `session` 条件 —— 那种错误界面上一切正常，
+/// 只是乙世界读到了甲世界的规则，而且越用越像真的。乙世界写两版是故意的：
+/// 两边的版本号不同，漏条件时「最新一版」会立刻指向别人的稿子。
+#[test]
+fn two_worlds_keep_separate_chains_and_switches() {
+    let db = store();
+    let a = world();
+    let b = dio_core::session::SessionId::new("story_00000002");
+
+    save_world(
+        &db,
+        &a,
+        &[chapter(
+            "ch_a",
+            "甲世界",
+            vec![entry("e_a", "甲条", "甲内容", &[])],
+        )],
+        "a",
+    )
+    .expect("save a");
+    save_world(
+        &db,
+        &b,
+        &[chapter(
+            "ch_b",
+            "乙世界",
+            vec![entry("e_b", "乙条", "乙内容", &[])],
+        )],
+        "b v0",
+    )
+    .expect("save b v0");
+    save_world(
+        &db,
+        &b,
+        &[chapter(
+            "ch_b",
+            "乙世界二稿",
+            vec![entry("e_b", "乙条", "乙内容改了", &[])],
+        )],
+        "b v1",
+    )
+    .expect("save b v1");
+
+    let va = view_world(&db, &a).expect("read a");
+    let vb = view_world(&db, &b).expect("read b");
+    assert_eq!(va.chapters.len(), 1);
+    assert_eq!(
+        va.chapters[0].title, "甲世界",
+        "甲世界读到了乙世界的最新一版"
+    );
+    assert_eq!(va.history.len(), 1, "甲世界的版本链只有自己那 1 版");
+    assert_eq!(va.history[0].version, 0);
+    assert_eq!(vb.chapters[0].title, "乙世界二稿");
+    assert_eq!(
+        vb.history[0].version, 1,
+        "乙世界的第二版接在自己的 v0 后面，不接在甲世界后面"
+    );
+
+    // 开关也是按世界的：甲世界关掉的条目，在乙世界没有记录。
+    set_entry_enabled(&db, &a, "e_a", false).expect("switch a");
+    let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
+    assert_eq!(
+        repo.read_entry_enabled(&a, "e_a").expect("read a switch"),
+        Some(false)
+    );
+    assert_eq!(
+        repo.read_entry_enabled(&b, "e_a").expect("read b switch"),
+        None
     );
 }

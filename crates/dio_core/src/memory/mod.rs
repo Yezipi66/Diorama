@@ -64,7 +64,6 @@ pub use error::{MemoryError, MemoryResult};
 pub use extraction::{
     arrears, bind_proposal, ExtractionArrears, ExtractionPass, ExtractionReceipt, TurnSeq,
 };
-pub use visibility::{judge_turns, visible_turns, SceneTrail, Verdict};
 pub use head_source::{ActiveMemoryHead, ActiveMemoryHeadSource};
 pub use ids::{
     BatchIdempotencyKey, ForceWriteIdempotencyKey, MemoryId, MemoryIdSource, MemoryProposalId,
@@ -83,4 +82,5 @@ pub use revision::{LogicalSeq, NewRevision, Revision, RevisionLabel};
 pub use scope::CharacterMemoryScope;
 pub use source::{CompletedTurnTrigger, KnowledgeVisibility, SourceRef};
 pub use subject::{SubjectRef, SubjectRefError};
+pub use visibility::{judge_turns, visible_turns, SceneTrail, Verdict};
 pub use write::ForceWrite;

@@ -30,6 +30,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use dio_core::session::SessionId;
 use dio_lorebook::lorebook::{
     Chapter, EnabledOverrideStore, LoreEntry, LoreRevision, Lorebook, LorebookStore,
 };
@@ -195,24 +196,24 @@ fn open(store_path: &Path) -> Result<SqliteCharacterMemoryRepository, String> {
 }
 
 /// Read the world and its history.
-pub fn view_world(store_path: &Path) -> Result<WorldView, String> {
+pub fn view_world(store_path: &Path, session: &SessionId) -> Result<WorldView, String> {
     let repo = open(store_path)?;
 
     // No lorebook is a state, not a failure. `LoreError::NoLorebook` is the
     // store saying the project has no world yet, so it becomes `present: false`
     // rather than an error the page has to special-case. Anything else is a
     // real failure and stays one.
-    let lore = match repo.read_lorebook() {
+    let lore = match repo.read_lorebook(session) {
         Ok(lore) => lore,
         Err(dio_lorebook::lorebook::LoreError::NoLorebook) => Lorebook::new(),
         Err(e) => return Err(format!("读取设定集失败: {e}")),
     };
     let enabled = repo
-        .load_entry_enabled()
+        .load_entry_enabled(session)
         .map_err(|e| format!("读取条目开关失败: {e}"))?;
 
     let history: Vec<WorldVersion> = repo
-        .load_lore_revisions()
+        .load_lore_revisions(session)
         .map_err(|e| format!("读取版本链失败: {e}"))?
         .iter()
         .rev()
@@ -236,25 +237,31 @@ pub fn view_world(store_path: &Path) -> Result<WorldView, String> {
 /// having emptied it on purpose, and a page gives no second chances.
 pub fn set_world(
     store_path: &Path,
+    session: &SessionId,
     canon: &str,
     rules: Option<&str>,
     reason: &str,
 ) -> Result<u64, String> {
     if canon.trim().is_empty() && rules.unwrap_or_default().trim().is_empty() {
-        return Err("设定集不能为空：没有规则的世界不是世界".to_owned());
+        return Err("设定集不能为空".to_owned());
     }
     let repo = open(store_path)?;
     // The current entries, so an id survives an edit. A toggle addresses an
     // entry, and an entry whose id moved would leave the toggle pointing at
     // nothing — which is the failure the whole runtime-override design avoids.
     let current: Vec<LoreEntry> = repo
-        .read_lorebook()
+        .read_lorebook(session)
         .ok()
         .map(|l| l.entries().cloned().collect())
         .unwrap_or_default();
     let mut entries = current.clone();
     if entries.is_empty() {
-        entries.push(LoreEntry::new(next_entry_id(&entries), "设定", canon, Vec::new()));
+        entries.push(LoreEntry::new(
+            next_entry_id(&entries),
+            "设定",
+            canon,
+            Vec::new(),
+        ));
     } else {
         entries[0].content = canon.to_owned();
     }
@@ -263,7 +270,12 @@ pub fn set_world(
             if entries.len() > 1 {
                 entries[1].content = r.to_owned();
             } else {
-                entries.push(LoreEntry::new(next_entry_id(&entries), "细则", r, Vec::new()));
+                entries.push(LoreEntry::new(
+                    next_entry_id(&entries),
+                    "细则",
+                    r,
+                    Vec::new(),
+                ));
             }
         }
         // A rules field the page left empty means "no rules", which is a world
@@ -282,7 +294,7 @@ pub fn set_world(
     } else {
         reason
     };
-    repo.write_lorebook(&lore, reason, now())
+    repo.write_lorebook(session, &lore, reason, now())
         .map(|r| r.version)
         .map_err(|e| format!("写入设定集失败: {e}"))
 }
@@ -302,6 +314,7 @@ pub fn set_world(
 /// prompt, and the author would have no way to tell the two apart.
 pub fn save_world(
     store_path: &Path,
+    session: &SessionId,
     chapters: &[WorldChapterInput],
     reason: &str,
 ) -> Result<u64, String> {
@@ -309,14 +322,14 @@ pub fn save_world(
     // The current book, so an id survives an edit. `NoLorebook` is the fresh
     // project, which is an empty current book rather than a failure; any other
     // error is a real one and stays one.
-    let current = match repo.read_lorebook() {
+    let current = match repo.read_lorebook(session) {
         Ok(lore) => lore,
         Err(dio_lorebook::lorebook::LoreError::NoLorebook) => Lorebook::new(),
         Err(e) => return Err(format!("读取设定集失败: {e}")),
     };
 
     let revisions = repo
-        .load_lore_revisions()
+        .load_lore_revisions(session)
         .map_err(|e| format!("读取版本链失败: {e}"))?;
     // 删除后的 id 仍被历史版本和运行时开关引用，不能发给新条目。
     let mut used_chapter_ids: HashSet<String> = revisions
@@ -329,10 +342,15 @@ pub fn save_world(
         .iter()
         .flat_map(|r| r.lore.entries())
         .map(|e| e.id.clone())
-        .chain(chapters.iter().flat_map(|c| &c.entries).map(|e| e.id.clone()))
+        .chain(
+            chapters
+                .iter()
+                .flat_map(|c| &c.entries)
+                .map(|e| e.id.clone()),
+        )
         .collect();
     used_entry_ids.extend(
-        repo.load_entry_enabled()
+        repo.load_entry_enabled(session)
             .map_err(|e| format!("读取条目开关失败: {e}"))?
             .into_keys(),
     );
@@ -392,15 +410,17 @@ pub fn save_world(
     let lore = Lorebook {
         chapters: new_chapters,
     };
+    // 空设定集与「从未写过设定」在提示词里完全一样：模型读不到任何规则。
+    // 作者清空正文可能只是想重写，落库后却会变成静默失效，所以在这里拒写。
     if lore.is_empty() {
-        return Err("设定集不能为空：没有规则的世界不是世界".to_owned());
+        return Err("设定集不能为空".to_owned());
     }
     let reason = if reason.trim().is_empty() {
         "未说明原因"
     } else {
         reason
     };
-    repo.write_lorebook(&lore, reason, now())
+    repo.write_lorebook(session, &lore, reason, now())
         .map(|r| r.version)
         .map_err(|e| format!("写入设定集失败: {e}"))
 }
@@ -458,15 +478,20 @@ fn next_entry_id(entries: &[LoreEntry]) -> String {
 /// that does not exist is refused rather than stored — a switch for an entry
 /// nobody wrote is a row that can never take effect, and it would read as
 /// "off" for whatever entry later took that id.
-pub fn set_entry_enabled(store_path: &Path, entry_id: &str, enabled: bool) -> Result<(), String> {
+pub fn set_entry_enabled(
+    store_path: &Path,
+    session: &SessionId,
+    entry_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
     let repo = open(store_path)?;
     let lore = repo
-        .read_lorebook()
+        .read_lorebook(session)
         .map_err(|e| format!("读取设定集失败: {e}"))?;
     if lore.entry(entry_id).is_none() {
         return Err(format!("设定集里没有条目 {entry_id}"));
     }
-    repo.write_entry_enabled(entry_id, enabled)
+    repo.write_entry_enabled(session, entry_id, enabled)
         .map_err(|e| format!("写入条目开关失败: {e}"))
 }
 
@@ -476,12 +501,17 @@ pub fn set_entry_enabled(store_path: &Path, entry_id: &str, enabled: bool) -> Re
 /// and the revert is itself revertible. A revert that rewound would make the
 /// mistake that prompted it unrecoverable, which is the opposite of what a
 /// version chain is for.
-pub fn revert_world(store_path: &Path, to: u64, reason: &str) -> Result<u64, String> {
+pub fn revert_world(
+    store_path: &Path,
+    session: &SessionId,
+    to: u64,
+    reason: &str,
+) -> Result<u64, String> {
     let repo = open(store_path)?;
     // Checked here rather than letting the store's error through, so a page can
     // say "there is no version 9" instead of surfacing a store error string.
     if repo
-        .read_lorebook_version(to)
+        .read_lorebook_version(session, to)
         .map_err(|e| format!("读取版本失败: {e}"))?
         .is_none()
     {
@@ -492,35 +522,29 @@ pub fn revert_world(store_path: &Path, to: u64, reason: &str) -> Result<u64, Str
     } else {
         format!("回退到版本 {to}：{reason}")
     };
-    repo.rollback_lorebook(to, &reason, now())
+    repo.rollback_lorebook(session, to, &reason, now())
         .map(|r| r.version)
         .map_err(|e| format!("回退失败: {e}"))
 }
 
 /// Arm a one-shot replay of the world into `session`'s next turn.
 ///
-/// A page has no business naming the session: the config already holds the
-/// conversation the user is looking at, and a session passed in from the
-/// frontend would let the page arm a replay for a conversation nobody is in.
-/// The session is read from the running config, the same rule `get_role_world`
-/// follows.
+/// The page names the world explicitly: the left column is a world picker, so
+/// "which world is this for" is a choice the user made, not a fact to be read
+/// off the running config. Arming a world nobody is in is allowed and inert —
+/// the flag waits for that world's next turn.
 ///
 /// Arming twice does not queue two replays — the flag is one row, and a second
 /// arm overwrites the first. That is why this returns no boolean: there is
 /// nothing for a caller to distinguish, and a returned `bool` would invite a
 /// page to show "already armed" as a state worth reporting.
-pub fn arm_replay(store_path: &Path, session: &str) -> Result<(), String> {
+pub fn arm_replay(store_path: &Path, session: &SessionId) -> Result<(), String> {
     let repo = open(store_path)?;
     // The session-wide row. The world page is "let this world be seen
     // again", not "let this character see it again" — there is no character on
     // the page to aim at. A per-character caller uses its id instead.
-    repo.arm_lore_replay(
-        &dio_core::session::SessionId::new(session),
-        dio_lorebook::lorebook::REPLAY_ALL,
-        None,
-        now(),
-    )
-    .map_err(|e| format!("设定召回失败: {e}"))
+    repo.arm_lore_replay(session, dio_lorebook::lorebook::REPLAY_ALL, None, now())
+        .map_err(|e| format!("设定召回失败: {e}"))
 }
 
 fn now() -> i64 {
@@ -533,6 +557,11 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 这些用例只关心「一个世界里的读写」，世界 id 只是一个键。
+    fn world() -> SessionId {
+        SessionId::new("story_00000001")
+    }
 
     /// A fresh store per test, so no test reads another's world.
     fn store() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -577,10 +606,10 @@ mod tests {
             ),
         ];
 
-        let version = save_world(&db, &chapters, "as authored").expect("save");
+        let version = save_world(&db, &world(), &chapters, "as authored").expect("save");
         assert_eq!(version, 0, "the first version is 0");
 
-        let v = view_world(&db).expect("read back");
+        let v = view_world(&db, &world()).expect("read back");
         assert!(v.present);
         assert_eq!(v.chapters.len(), 2, "both chapters survive");
         assert_eq!(v.chapters[0].id, "ch_geo");
@@ -594,9 +623,9 @@ mod tests {
         assert_eq!(v.chapters[1].entries[0].id, "e_wei");
 
         // A second save is a new version, and the ids the page named survive it.
-        let version = save_world(&db, &chapters, "改主意了").expect("second save");
+        let version = save_world(&db, &world(), &chapters, "改主意了").expect("second save");
         assert_eq!(version, 1, "each save is a new version");
-        let v = view_world(&db).expect("read");
+        let v = view_world(&db, &world()).expect("read");
         assert_eq!(v.history.len(), 2, "two versions on the chain");
         assert_eq!(v.history[0].version, 1, "newest first");
         assert_eq!(v.chapters[0].entries[0].id, "e_mountain");
@@ -607,6 +636,7 @@ mod tests {
         let (_dir, db) = store();
         save_world(
             &db,
+            &world(),
             &[chapter(
                 "ch_geo",
                 "地理",
@@ -619,9 +649,9 @@ mod tests {
         )
         .expect("save");
 
-        set_entry_enabled(&db, "e_mountain", false).expect("switch off");
+        set_entry_enabled(&db, &world(), "e_mountain", false).expect("switch off");
 
-        let v = view_world(&db).expect("read");
+        let v = view_world(&db, &world()).expect("read");
         assert_eq!(v.enabled.get("e_mountain"), Some(&false));
         assert_eq!(v.enabled.get("e_river"), None, "untouched reads as on");
         assert_eq!(v.history.len(), 1, "a switch is not a version");
@@ -634,10 +664,11 @@ mod tests {
     #[test]
     fn a_book_that_says_nothing_is_refused() {
         let (_dir, db) = store();
-        let err = save_world(&db, &[], "清空").expect_err("no chapters");
+        let err = save_world(&db, &world(), &[], "清空").expect_err("no chapters");
         assert!(err.contains("不能为空"), "the message says why: {err}");
         let err = save_world(
             &db,
+            &world(),
             &[chapter(
                 "ch_geo",
                 "地理",
@@ -647,7 +678,9 @@ mod tests {
         )
         .expect_err("blank content");
         assert!(err.contains("不能为空"), "the message says why: {err}");
-        assert!(!view_world(&db).expect("read").present, "nothing was written");
+        assert!(
+            !view_world(&db, &world()).expect("read").present,
+            "nothing was written"
+        );
     }
 }
-

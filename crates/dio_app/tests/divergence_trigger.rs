@@ -752,10 +752,11 @@ fn the_watcher_considers_every_comparable_field() {
 /// A state that has drifted from the card in personality *and* principles, so
 /// a test can tell "cleared the one it wrote" from "cleared everything".
 fn diverged_evolved_state() -> CharacterState {
-    let mut state = CharacterState::default();
-    state.personality = vec!["妩媚".to_string(), "狡黠".to_string()];
-    state.principles = vec!["有恩必还".to_string()];
-    state
+    CharacterState {
+        personality: vec!["妩媚".to_string(), "狡黠".to_string()],
+        principles: vec!["有恩必还".to_string()],
+        ..Default::default()
+    }
 }
 
 #[test]

@@ -68,4 +68,11 @@ export SDL_IM_MODULE="${SDL_IM_MODULE:-$IM_BACKEND}"
 
 echo "[dev.sh] IM backend: GTK_IM_MODULE=$GTK_IM_MODULE (XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-unset})" >&2
 
+# 没有 npx 时给一句能照着做的话：原样抛 `npx: command not found` 等于没说
+# 下一步该干什么（本机就没有全局 node，只有 nvm 里的版本）。
+if ! command -v npx >/dev/null 2>&1; then
+  echo "[dev.sh] 找不到 npx：先把 node 放进 PATH（例如 nvm use 24），再重试。" >&2
+  exit 1
+fi
+
 exec npx tauri dev "$@"

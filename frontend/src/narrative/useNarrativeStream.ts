@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getSessionHistory, groupTurns, sendMessage } from "../api";
+import { getSessionHistory, groupTurns, sendMessage, NO_ACTIVE_SESSION } from "../api";
 import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
 import type { Message } from "../types/Message";
@@ -225,8 +225,8 @@ export function useNarrativeStream(
         const message = String(e);
         // 后端说没有对话在跑 —— 这是后端的判断，比前端的派生值更权威，
         // 让 App 去重新问一次状态，而不是在这一层再造一个会过期的标记。
-        if (message.includes("No active chat session")) {
-          setError("当前没有进行中的对话，先开始一个故事再发送。");
+        if (message.includes(NO_ACTIVE_SESSION)) {
+          setError("当前没有进行中的对话，先新建一个世界再发送。");
           onSessionLost?.();
           return;
         }

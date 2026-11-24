@@ -27,7 +27,7 @@
 //!    one build is readable by the next.
 
 use dio_bg_queue::{
-    dependencies_of, JobKind, JobStatus, Queue, QueueConfig, TURN_DEPENDENCY_FIELD,
+    JobKind, JobStatus, Queue, QueueConfig, TURN_DEPENDENCY_FIELD, dependencies_of,
 };
 
 fn queue(dir: &std::path::Path) -> Queue {
@@ -77,7 +77,9 @@ fn every_status_round_trips_through_its_stored_string() {
     ] {
         let stored = status.to_string();
         assert_eq!(
-            stored.parse::<JobStatus>().expect("a stored status must parse back"),
+            stored
+                .parse::<JobStatus>()
+                .expect("a stored status must parse back"),
             status,
             "{stored} did not round trip"
         );
@@ -89,10 +91,7 @@ fn an_unknown_stored_status_is_an_error_naming_what_was_found() {
     let err = "supersed"
         .parse::<JobStatus>()
         .expect_err("a typo must not resolve to some status");
-    assert!(
-        err.contains("supersed"),
-        "the message must quote it: {err}"
-    );
+    assert!(err.contains("supersed"), "the message must quote it: {err}");
 }
 
 #[test]
@@ -301,7 +300,10 @@ fn superseding_by_an_empty_list_does_nothing() {
 #[test]
 fn the_dependency_field_reads_back_the_turn_ids() {
     let payload = depending_on(&["T-1", "T-2"]);
-    assert_eq!(dependencies_of(&payload), vec!["T-1".to_string(), "T-2".to_string()]);
+    assert_eq!(
+        dependencies_of(&payload),
+        vec!["T-1".to_string(), "T-2".to_string()]
+    );
 }
 
 #[test]

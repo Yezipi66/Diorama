@@ -4,12 +4,11 @@
 //! portrait packed into a `.char` was lost on import. The exporter wrote the
 //! bytes; the importer never put them back.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dio_app::cards;
-use dio_app::char_exchange::{self, CharError, CARD_ENTRY, HISTORY_ENTRY};
-use dio_core::card_revision::CardRevisionStore;
+use dio_app::char_exchange::{self, CARD_ENTRY};
 use dio_core::session::CharacterId;
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -130,7 +129,6 @@ fn imported_portrait_lands_in_the_cards_directory() {
 fn a_package_with_no_images_imports_fine() {
     let dir = tempfile::tempdir().unwrap();
     let repo = store(dir.path());
-    let cards = cards_dir(dir.path());
     let (cards, character) = seed(dir.path(), "无图");
 
     let out = dir.path().join("no-images.char");

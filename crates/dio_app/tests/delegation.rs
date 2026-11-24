@@ -74,11 +74,8 @@ impl Fixture {
     /// and left a stale file, and draining that would resurrect it.
     fn create_world(&self, session: &str) {
         let mut repo = self.repo();
-        repo.ensure_session(
-            &dio_core::session::SessionId::new(session),
-            "a world",
-        )
-        .expect("session row");
+        repo.ensure_session(&dio_core::session::SessionId::new(session), "a world")
+            .expect("session row");
     }
 }
 
@@ -202,8 +199,8 @@ fn another_worlds_job_waits_in_its_own_file_until_drained() {
 fn the_drain_looks_where_the_world_writes() {
     let f = Fixture::new();
     let store = f.store.to_string_lossy().to_string();
-    let resolved = dio_app::store::resolve_bg_queue_path_for(Some(&store), "story_00000002")
-        .expect("resolve");
+    let resolved =
+        dio_app::store::resolve_bg_queue_path_for(Some(&store), "story_00000002").expect("resolve");
     let by_rule = f.queue_path("story_00000002");
 
     assert_eq!(

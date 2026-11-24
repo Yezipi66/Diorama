@@ -152,7 +152,7 @@ fn the_schema_carries_a_card_version_table() {
     // about ordering. Stating it as an equality means every later migration
     // turns this into a failing assertion that has to be deleted, and deleting
     // it is what happened. The ordering is the thing worth guarding.
-    assert!(
+    const _: () = assert!(
         SCHEMA_VERSION > 12,
         "v12 is no longer the head; anything above it also satisfies this"
     );

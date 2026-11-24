@@ -1,25 +1,25 @@
 import { useEffect, useRef, useState } from "react";
+import { MANAGER_TOKENS_CSS } from "./managerTokens";
 import { BookOpen, ChevronDown, ChevronRight, FileText, Plus, Save } from "lucide-react";
 import { AlertDialog } from "radix-ui";
-import { armWorldReplay, getWorldLorebook, revertWorldLorebook, saveWorldLorebook, setWorldEntryEnabled,
-  type WorldChapterInputDto, type WorldViewDto } from "../api";
+import { armWorldReplay, getWorldLorebook, listSessions, revertWorldLorebook, saveWorldLorebook, setWorldEntryEnabled,
+  type SessionSummaryDto, type WorldChapterInputDto, type WorldViewDto } from "../api";
+import { SessionListColumn } from "./SessionListColumn";
 
-export interface LorebookManagerProps { onClose: () => void; }
+export interface LorebookManagerProps {
+  /**
+   * 当前在跑的会话 id（左列「当前」徽章；打开时默认选它）。
+   *
+   * 设定集**按世界分开**：左列是选择器，点一行 = 右栏换那个世界的设定集。
+   * 「选中」与「当前」是两件事：前者是「在编辑谁」，后者是「哪个在跑」。
+   */
+  sessionId?: string | null;
+  onClose: () => void;
+}
 
 const CSS_VARS = `
+${MANAGER_TOKENS_CSS}
 .lb-root {
-  --cm-bg-canvas: oklch(0.165 0.012 270);
-  --cm-bg-rail: oklch(0.196 0.013 270);
-  --cm-bg-raised: oklch(0.232 0.014 270);
-  --cm-bg-overlay: oklch(0.268 0.015 270);
-  --cm-fg: oklch(0.97 0.004 270);
-  --cm-fg-muted: oklch(0.74 0.012 270);
-  --cm-fg-faint: oklch(0.48 0.012 270);
-  --cm-edge-hairline: oklch(1 0 0 / 7%);
-  --cm-edge-border: oklch(1 0 0 / 12%);
-  --cm-accent: oklch(0.80 0.11 82);
-  --cm-dirty: oklch(0.72 0.12 225);
-  --cm-degraded: oklch(0.78 0.14 80);
   background: var(--cm-bg-canvas); color: var(--cm-fg); font-size: 12px;
 }
 .lb-root button { cursor: pointer; }
@@ -27,19 +27,6 @@ const CSS_VARS = `
 .lb-root button:focus-visible, .lb-root input:focus-visible, .lb-root textarea:focus-visible {
   outline: 1px solid var(--cm-accent); outline-offset: 2px;
 }
-.lb-button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  padding: 5px 10px; border: 1px solid var(--cm-edge-border); border-radius: 6px;
-  color: var(--cm-fg-muted); background: var(--cm-bg-overlay); font-size: 11px;
-}
-.lb-button:hover:not(:disabled) { color: var(--cm-fg); background: var(--cm-bg-raised); }
-.lb-button[aria-pressed="true"] { color: var(--cm-accent); border-color: var(--cm-accent); }
-.lb-field { display: flex; flex-direction: column; gap: 7px; color: var(--cm-fg-muted); }
-.lb-input {
-  width: 100%; padding: 9px 12px; border: 1px solid var(--cm-edge-border); border-radius: 8px;
-  background: var(--cm-bg-rail); color: var(--cm-fg); font-size: 13px; line-height: 1.7;
-}
-.lb-input:disabled { opacity: .6; }
 .lb-tree-row { border-left: 2px solid transparent; }
 .lb-tree-row:hover { background: var(--cm-bg-raised); }
 .lb-tree-row[data-active="true"] { background: var(--cm-bg-raised); border-left-color: var(--cm-accent); }
@@ -73,7 +60,9 @@ function toInput(chapters: DraftChapter[]): WorldChapterInputDto[] {
   }));
 }
 
-export function LorebookManager({ onClose }: LorebookManagerProps) {
+export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
+  // 左列选中的世界。打开时默认当前在跑的那个；没有的话等清单回来取第一个。
+  const [selectedSession, setSelectedSession] = useState<string | null>(sessionId ?? null);
   const [view, setView] = useState<WorldViewDto | null>(null);
   const [draft, setDraft] = useState<DraftChapter[]>([]);
   const [baseline, setBaseline] = useState("[]");
@@ -89,11 +78,36 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   const [revertReason, setRevertReason] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [selection, setSelection] = useState<Selection>(null);
-  const [confirmation, setConfirmation] = useState<{ message: string; action: () => void } | null>(null);
+  // tone 决定确认按钮用哪一档：删除 / 丢弃 / 回退是危险动作（实红），
+  // 重播这类可撤销的动作用强调色。
+  const [confirmation, setConfirmation] = useState<
+    { message: string; action: () => void; tone: "danger" | "accent" } | null
+  >(null);
+  // 左列的世界清单（只读展示，见 props 注释）。
+  const [sessions, setSessions] = useState<SessionSummaryDto[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(true);
   const dirty = JSON.stringify(draft) !== baseline;
   const locked = loading || busy || !view || needsReload;
   const chapter = draft.find((item) => item.key === selection?.chapterKey);
   const entry = chapter?.entries.find((item) => item.key === selection?.entryKey);
+  const selectedTitle =
+    sessions.find((row) => row.session_id === selectedSession)?.title
+      ?? selectedSession
+      ?? "";
+  /** 重播只对正在跑的世界有意义：其余世界没有「下一个角色回合」可等。 */
+  const isRunning = selectedSession !== null && selectedSession === sessionId;
+  /** 重播按钮不可用的原因；可用时为 null，工具条不写常驻说明。
+      读取中 / 读取失败 / 待重新读取时不说原因：那几种情况由对应的状态条说明，
+      这里再写一句会把「还不知道」说成「没有」。 */
+  const replayBlockedReason = !selectedSession || !view || needsReload
+    ? null
+    : !sessionId
+      ? "当前没有正在运行的世界。"
+      : !isRunning
+        ? "重播只对正在运行的世界生效。"
+        : !view.present
+          ? "所选世界还没有设定集。"
+          : null;
   const latestVersion = view?.history[0]?.version;
   const historical = view?.history.find((item) => item.version === selectedVersion) ?? view?.history[0];
 
@@ -106,14 +120,53 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
     setNeedsReload(false);
   };
 
+  // 读的是**选中的那个世界**。切世界时先把上一份草稿清掉：留着会让
+  // 右栏在世界 A 的内容上显示世界 B 的标题，保存时写错地方。
   useEffect(() => {
+    if (!selectedSession) {
+      setView(null);
+      setDraft([]);
+      setBaseline("[]");
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
-    void getWorldLorebook()
+    setLoading(true);
+    setView(null);
+    setDraft([]);
+    setBaseline("[]");
+    void getWorldLorebook(selectedSession)
       .then((raw) => { if (!cancelled) acceptView(raw as WorldViewDto); })
-      .catch((e) => { if (!cancelled) setError(String(e)); })
+      .catch((e) => { if (!cancelled) setError(`读取世界设定失败：${e}`); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [selectedSession]);
+
+  // 左列的世界清单（只读展示）。
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionsReload, setSessionsReload] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    setSessionsError(null);
+    void listSessions()
+      .then((rows) => { if (!cancelled) setSessions(rows); })
+      .catch((e) => {
+        // 读不到 ≠ 没有：吞成空数组会让空态说「还没有任何世界」。
+        if (!cancelled) setSessionsError(String(e));
+      })
+      .finally(() => { if (!cancelled) setLoadingSessions(false); });
+    return () => { cancelled = true; };
+  }, [sessionsReload]);
+
+  // 清单回来后再定默认值：当前在跑的那个优先，否则第一个世界。
+  useEffect(() => {
+    if (sessions.length === 0) return;
+    setSelectedSession((prev) => {
+      if (prev && sessions.some((row) => row.session_id === prev)) return prev;
+      const running = sessions.find((row) => row.session_id === sessionId);
+      return running?.session_id ?? sessions[0].session_id;
+    });
+  }, [sessions, sessionId]);
 
   useEffect(() => {
     if ((!dirty || needsReload) && !busy) return;
@@ -133,9 +186,9 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   const endWrite = () => { busyRef.current = false; setBusy(false); };
 
   const reload = async () => {
-    if (!beginWrite()) return;
+    if (!beginWrite() || !selectedSession) return;
     try {
-      acceptView(await getWorldLorebook() as WorldViewDto);
+      acceptView(await getWorldLorebook(selectedSession) as WorldViewDto);
       setSelection(null);
       setCollapsed(new Set());
       setMode("current");
@@ -146,16 +199,16 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   };
 
   const save = async () => {
-    if (locked || !dirty || !beginWrite()) return;
+    if (locked || !dirty || !selectedSession || !beginWrite()) return;
     // 新行只有本地 key，保存时 id 留空；读回后才能使用后端分配的 id。
     const chapterIndex = draft.findIndex((item) => item.key === selection?.chapterKey);
     const entryIndex = chapter?.entries.findIndex((item) => item.key === selection?.entryKey) ?? -1;
     try {
-      const version = await saveWorldLorebook(toInput(draft), reason);
+      const version = await saveWorldLorebook(selectedSession, toInput(draft), reason);
       setNotice(`已保存为版本 ${version}`);
       setNeedsReload(true);
       try {
-        const next = await getWorldLorebook() as WorldViewDto;
+        const next = await getWorldLorebook(selectedSession) as WorldViewDto;
         acceptView(next);
         const savedChapter = next.chapters[chapterIndex];
         setSelection(savedChapter ? {
@@ -171,13 +224,13 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   };
 
   const revert = async (to: number) => {
-    if (locked || !view?.present || to === latestVersion || !beginWrite()) return;
+    if (locked || !view?.present || !selectedSession || to === latestVersion || !beginWrite()) return;
     try {
-      const version = await revertWorldLorebook(to, revertReason);
+      const version = await revertWorldLorebook(selectedSession, to, revertReason);
       setNotice(`已回退到版本 ${to}，并追加为版本 ${version}`);
       setNeedsReload(true);
       try {
-        acceptView(await getWorldLorebook() as WorldViewDto);
+        acceptView(await getWorldLorebook(selectedSession) as WorldViewDto);
         setSelection(null);
         setCollapsed(new Set());
         setSelectedVersion(null);
@@ -191,10 +244,10 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   };
 
   const replay = async () => {
-    if (locked || !view?.present || !beginWrite()) return;
+    if (locked || !view?.present || !selectedSession || !beginWrite()) return;
     try {
-      await armWorldReplay();
-      setNotice("已安排本次会话重播一次设定集，将在下一个角色回合生效。生效时使用届时已保存的内容与开关状态。");
+      await armWorldReplay(selectedSession);
+      setNotice("已安排重播设定集，在下一个角色回合生效；生效时使用那一刻已保存的内容与开关状态。");
     } catch (e) { setError(`安排重播失败：${e}`); }
     finally { endWrite(); }
   };
@@ -202,10 +255,10 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
   const enabled = (item: DraftEntry) => view?.enabled[item.id] ?? true;
 
   const toggleEntry = async (item: DraftEntry) => {
-    if (locked || !item.id || !beginWrite()) return;
+    if (locked || !item.id || !selectedSession || !beginWrite()) return;
     const nextEnabled = !enabled(item);
     try {
-      await setWorldEntryEnabled(item.id, nextEnabled);
+      await setWorldEntryEnabled(selectedSession!, item.id, nextEnabled);
       setView((prev) => prev ? { ...prev, enabled: { ...prev.enabled, [item.id]: nextEnabled } } : prev);
       setNotice(nextEnabled ? "条目已启用（即时生效）" : "条目已停用（即时生效）");
     } catch (e) { setError(`开关更新失败：${e}`); }
@@ -232,7 +285,28 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
     setCollapsed((prev) => { const copy = new Set(prev); copy.delete(chapter.key); return copy; });
     setSelection({ chapterKey: chapter.key, entryKey: next.key });
   };
-  const confirm = (message: string, action: () => void) => setConfirmation({ message, action });
+  /** 切到一个世界：脏草稿先问一句（与返回、放弃修改同一套确认框）。 */
+  const switchSession = (id: string) => {
+    if (id === selectedSession) return;
+    const go = () => {
+      setSelectedSession(id);
+      setSelection(null);
+      setCollapsed(new Set());
+      setMode("current");
+      setSelectedVersion(null);
+      setRevertReason("");
+      setNotice(null);
+      setError(null);
+    };
+    if (dirty && !needsReload) {
+      confirm("放弃未保存的内容修改并切换到该世界？即时开关不受影响。", go);
+      return;
+    }
+    go();
+  };
+
+  const confirm = (message: string, action: () => void, tone: "danger" | "accent" = "danger") =>
+    setConfirmation({ message, action, tone });
   const discard = () => {
     if (!view) return;
     acceptView(view);
@@ -245,32 +319,56 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
     <>
       <style>{CSS_VARS}</style>
       <div className="lb-root cm-root relative flex h-full flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center gap-3 border-b px-4" style={{ minHeight: 44, borderColor: "var(--cm-edge-hairline)", background: "var(--cm-bg-rail)" }}>
-          <button className="lb-button" disabled={busy} onClick={() => dirty && !needsReload ? confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose) : onClose()}>← 返回</button>
-          <span style={{ fontWeight: 600, fontSize: 13 }}>世界设定</span>
+        <header className="flex shrink-0 items-center gap-3 border-b px-4" style={{ minHeight: 44, borderColor: "var(--cm-divider)", background: "var(--cm-bg-rail)" }}>
+          <button className="cm-btn-page" disabled={busy} onClick={() => dirty && !needsReload ? confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose) : onClose()}>← 返回</button>
+          <span className="cm-page-title">世界设定</span>
           <span role="status" style={{ marginLeft: "auto", color: dirty && !needsReload ? "var(--cm-dirty)" : "var(--cm-fg-faint)", fontSize: 11 }}>
-            {busy ? "正在处理…" : needsReload ? "已保存，等待读回" : dirty ? "未保存" : view ? "无未保存修改" : ""}
+            {busy ? "正在处理…" : needsReload ? "正在重新读取…" : dirty ? "未保存" : view ? "无未保存修改" : ""}
           </span>
-          <button className="lb-button" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
-          <button className="lb-button" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
+          <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
+          <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
         </header>
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2" style={{ borderColor: "var(--cm-edge-hairline)" }}>
-          <button className="lb-button" aria-pressed={mode === "current"} disabled={busy} onClick={() => setMode("current")}>当前设定</button>
-          <button className="lb-button" aria-pressed={mode === "history"} disabled={busy} onClick={() => setMode("history")}>版本历史</button>
-          <button className="lb-button" disabled={locked || !view?.present} onClick={() => confirm(
-            `重播当前会话的世界设定？将在下一个角色回合生效，按届时已保存的内容和开关状态读取，不包含未保存草稿或预览中的历史版本。${dirty ? "当前有未保存修改，重播不会保存或替换草稿。" : ""}`,
-            () => void replay(),
-          )}>重播世界设定</button>
-          <span style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>后续一个角色回合重播已保存设定；重复安排不会叠加。</span>
-        </div>
         {error && <div role="alert" className="px-4 py-2" style={{ color: "var(--cm-degraded)", background: "oklch(0.78 0.14 80 / 0.12)" }}>{error}</div>}
         {notice && <div role="status" className="px-4 py-2" style={{ color: "var(--cm-fg-muted)" }}>{notice}</div>}
-        {!loading && (!view || needsReload) && <div className="px-4 py-2"><button className="lb-button" disabled={busy} onClick={() => void reload()}>重新读取</button></div>}
+        {!loading && selectedSession && (!view || needsReload) && <div className="px-4 py-2"><button className="cm-btn-page" disabled={busy} onClick={() => void reload()}>重新读取</button></div>}
 
-        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
-          {mode === "history" ? <>
-            <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-edge-hairline)" }}>
-              <div className="px-3 py-3" style={{ color: "var(--cm-fg-faint)" }}>版本历史 · 最新在前</div>
+        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "var(--cm-list-column-width) minmax(0, 1fr)" }}>
+          {/* 左：世界（会话）列表 —— 点一行换右栏的设定集；「当前」徽章另指正在跑的那个 */}
+          <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-divider)" }}>
+            <SessionListColumn
+              sessions={sessions}
+              loading={loadingSessions}
+              error={sessionsError}
+              onRetry={() => setSessionsReload((n) => n + 1)}
+              currentSessionId={sessionId}
+              selectedId={selectedSession}
+              onSelect={switchSession}
+            />
+          </aside>
+          <div className="flex min-h-0 flex-col overflow-hidden">
+            {/* 右栏工具条：这一行只管右栏显示当前设定还是版本历史，
+                所以放在右栏里面，不横跨世界列表。 */}
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: "var(--cm-edge-hairline)" }}>
+              <button className="cm-btn-page" aria-pressed={mode === "current"} disabled={busy} onClick={() => setMode("current")}>当前设定</button>
+              <button className="cm-btn-page" aria-pressed={mode === "history"} disabled={busy} onClick={() => setMode("history")}>版本历史</button>
+              {/* 重播是动作，不是视图切换：靠右放，与两个视图按钮分开。
+                  只在按钮不可用时说明原因；可用时不写常驻说明，确认框里会讲清生效时机。 */}
+              <div className="ml-auto flex items-center gap-2">
+                {replayBlockedReason && (
+                  <span style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>{replayBlockedReason}</span>
+                )}
+                <button className="cm-btn-page" disabled={locked || !view?.present || !isRunning} onClick={() => confirm(
+                  `重播「${selectedTitle}」的设定集？将在下一个角色回合生效，按届时已保存的内容和开关状态读取，不包含未保存草稿或预览中的历史版本；重复安排不会叠加。${dirty ? "当前有未保存修改，重播不会保存或替换草稿。" : ""}`,
+                  () => void replay(),
+                  "accent",
+                )}>重播世界设定</button>
+              </div>
+            </div>
+          {mode === "history" ? (
+            <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
+            <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-divider)" }}>
+              {/* 标签页已经写着「版本历史」，这里只补排序，不重复栏目名。 */}
+              <div className="px-3 py-3" style={{ color: "var(--cm-fg-faint)" }}>最新在前</div>
               <div className="min-h-0 flex-1 overflow-y-auto">
                 {loading ? <p className="px-4 py-4">正在读取版本历史…</p> : !view ? <p className="px-4 py-4">无法读取版本历史。</p> : view.history.length === 0 ? (
                   <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)" }}>暂无版本历史。</p>
@@ -279,7 +377,9 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
                   className="lb-tree-row flex w-full flex-col gap-2 px-3 py-3 text-left" data-active={historical?.version === item.version}>
                   <span>版本 {item.version}{item.version === latestVersion && <span style={{ color: "var(--cm-accent)" }}> · 当前</span>}</span>
                   <time dateTime={new Date(item.recorded_at * 1000).toISOString()} style={{ color: "var(--cm-fg-muted)" }}>{new Date(item.recorded_at * 1000).toLocaleString()}</time>
-                  <span style={{ color: "var(--cm-fg-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>说明：{item.reason}</span>
+                  {item.reason && (
+                    <span style={{ color: "var(--cm-fg-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>说明：{item.reason}</span>
+                  )}
                   <span style={{ color: "var(--cm-fg-faint)" }}>父版本：{item.parent === null ? "无" : item.parent}</span>
                 </button>)}
               </div>
@@ -305,21 +405,22 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
                 </> : <p style={{ color: "var(--cm-fg-muted)" }}>{loading ? "正在读取版本历史…" : !view ? "读取成功后可查看版本历史" : "没有可预览的历史版本"}</p>}
               </div>
               {historical && historical.version !== latestVersion && <div className="shrink-0 space-y-3 border-t px-6 py-3" style={{ borderColor: "var(--cm-edge-hairline)" }}>
-                <label className="lb-field">回退说明（选填）<input className="lb-input" disabled={locked || !view?.present} value={revertReason} onChange={(e) => setRevertReason(e.target.value)} /></label>
-                <button className="lb-button" disabled={locked || !view?.present} onClick={() => confirm(
+                <label className="cm-field">版本说明（选填）<input className="cm-form-input" disabled={locked || !view?.present} value={revertReason} onChange={(e) => setRevertReason(e.target.value)} placeholder="例如：恢复该版本的内容" /></label>
+                <button className="cm-btn-page" disabled={locked || !view?.present} onClick={() => confirm(
                   `回退到版本 ${historical.version}？这会将该版本的内容追加为一个新版本，保留全部历史和当前运行时开关。${dirty ? "回退成功后将替换未保存的草稿；取消或回退失败会保留草稿。" : ""}`,
                   () => void revert(historical.version),
                 )}>回退到版本 {historical.version}</button>
               </div>}
             </section>
-          </> : <>
-          <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-edge-hairline)" }}>
-            <div className="flex items-center justify-between px-3 py-3" style={{ color: "var(--cm-fg-faint)" }}>
-              <span>章节</span><button className="lb-button" disabled={locked} onClick={addChapter}><Plus className="size-3" />新增章节</button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+          ) : (
+          <section className="flex min-w-0 flex-col overflow-hidden">
+            <div className="flex shrink-0 items-center justify-between px-3 py-2" style={{ color: "var(--cm-fg-faint)" }}>
+              <span>章节</span><button className="cm-btn-page" disabled={locked} onClick={addChapter}><Plus className="size-3" />新增章节</button>
+            </div>
+            <div className="min-h-0 max-h-[45%] shrink-0 overflow-y-auto border-b" style={{ borderColor: "var(--cm-divider)" }}>
               {loading ? <p className="px-4 py-4">正在读取世界设定…</p> : !view ? <p className="px-4 py-4">无法读取世界设定。</p> : draft.length === 0 ? (
-                <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)", lineHeight: 1.7 }}>{view.present ? "设定集尚无章节。" : "该世界尚无设定。"}<br />从新增章节开始。</p>
+                <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)", lineHeight: 1.7 }}>{view.present ? "设定集尚无章节。" : "还没有写过设定集。"}<br />从新增章节开始。</p>
               ) : draft.map((ch) => {
                 const isCollapsed = collapsed.has(ch.key);
                 const label = ch.title || "（未命名章节）";
@@ -329,7 +430,7 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
                       const next = new Set(prev); if (next.has(ch.key)) next.delete(ch.key); else next.add(ch.key); return next;
                     })}>{isCollapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}</button>
                     <button data-testid="lorebook-chapter" data-id={ch.id} disabled={busy} className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-3 text-left" onClick={() => setSelection({ chapterKey: ch.key, entryKey: null })}>
-                      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span><span style={{ color: "var(--cm-fg-faint)" }}>{ch.entries.length}</span>
+                      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span><span style={{ color: "var(--cm-fg-faint)" }}>{ch.entries.length} 条</span>
                     </button>
                   </div>
                   {!isCollapsed && ch.entries.map((item) => <button key={item.key} data-testid="lorebook-entry" data-id={item.id} data-active={selection?.entryKey === item.key} disabled={busy}
@@ -341,14 +442,24 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
                 </div>;
               })}
             </div>
-          </aside>
-          <section className="flex min-w-0 flex-col overflow-hidden">
             <fieldset disabled={locked} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
               {chapter ? <>
                 <div className="flex items-center gap-2" style={{ color: "var(--cm-fg-faint)" }}>
-                  <span className="min-w-0 flex-1 truncate">{chapter.title || "（未命名章节）"} · {entry ? entry.id || "新条目，保存后分配编号" : chapter.id || "新章节，保存后分配编号"}</span>
-                  <button className="lb-button" onClick={addEntry}>新增条目</button>
-                  <button className="lb-button" onClick={() => entry ? confirm("删除此条目？保存后生效。", () => {
+                  {/* 章节名就地可改：名字显示在哪里，输入就在哪里。
+                      条目模式下头部只读，避免改章名时误以为在改条目。 */}
+                  {entry ? (
+                    <span className="min-w-0 flex-1 truncate">{chapter.title || "（未命名章节）"}</span>
+                  ) : (
+                    <input
+                      className="cm-form-input min-w-0 flex-1"
+                      aria-label="章节标题"
+                      placeholder="章节标题"
+                      value={chapter.title}
+                      onChange={(e) => updateChapter({ ...chapter, title: e.target.value })}
+                    />
+                  )}
+                  <button className="cm-btn-page" onClick={addEntry}>新增条目</button>
+                  <button className="cm-btn-page" onClick={() => entry ? confirm("删除此条目？保存后生效。", () => {
                     updateChapter({ ...chapter, entries: chapter.entries.filter((item) => item.key !== entry.key) });
                     setSelection({ chapterKey: chapter.key, entryKey: null });
                   }) : confirm(`删除此章节及其中 ${chapter.entries.length} 个条目？保存后生效。`, () => {
@@ -356,31 +467,31 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
                   })}>{entry ? "删除条目" : "删除章节"}</button>
                 </div>
                 {entry ? <>
-                  <label className="lb-field">条目名称<input className="lb-input" value={entry.name} onChange={(e) => updateEntry({ ...entry, name: e.target.value })} /></label>
+                  <label className="cm-field">条目名称<input className="cm-form-input" value={entry.name} onChange={(e) => updateEntry({ ...entry, name: e.target.value })} /></label>
                   <div className="flex flex-wrap items-center gap-3">
-                    <button className="lb-button" role="switch" aria-label="条目启用" aria-checked={enabled(entry)} disabled={locked || !entry.id} onClick={() => void toggleEntry(entry)}>{enabled(entry) ? "已启用" : "已停用"}</button>
-                    <span style={{ color: "var(--cm-fg-faint)", fontSize: 11 }}>{entry.id ? "开关保存后立即生效，仅影响设定集的读取，不生成版本记录。" : "新条目默认启用，保存后可切换。"}</span>
+                    <button className="cm-btn-page" role="switch" aria-label="条目启用" aria-checked={enabled(entry)} disabled={locked || !entry.id} onClick={() => void toggleEntry(entry)}>{enabled(entry) ? "已启用" : "已停用"}</button>
+                    <span style={{ color: "var(--cm-fg-faint)", fontSize: 11 }}>{entry.id ? "开关即时生效，只影响设定集的读取，不生成版本记录。" : "新条目默认启用，保存后可切换。"}</span>
                   </div>
-                  <label className="lb-field">关键词（每行一个）<textarea className="lb-input" rows={3} value={entry.keysText} onChange={(e) => updateEntry({ ...entry, keysText: e.target.value })} /></label>
-                  <label className="lb-field">内容<textarea className="lb-input" style={{ minHeight: 220, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }} rows={9} value={entry.content} onChange={(e) => updateEntry({ ...entry, content: e.target.value })} /></label>
+                  <label className="cm-field">关键词（每行一个）<textarea className="cm-form-input" rows={3} value={entry.keysText} onChange={(e) => updateEntry({ ...entry, keysText: e.target.value })} /></label>
+                  <label className="cm-field">内容<textarea className="cm-form-input" style={{ minHeight: 220, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }} rows={9} value={entry.content} onChange={(e) => updateEntry({ ...entry, content: e.target.value })} /></label>
                 </> : <>
-                  <label className="lb-field">章节标题<input className="lb-input" value={chapter.title} onChange={(e) => updateChapter({ ...chapter, title: e.target.value })} /></label>
-                  <p style={{ color: "var(--cm-fg-muted)" }}>{chapter.entries.length} 条设定</p>
+                  <p style={{ color: "var(--cm-fg-muted)" }}>共 {chapter.entries.length} 个条目</p>
                   {chapter.entries.length === 0 ? <p style={{ color: "var(--cm-fg-faint)" }}>这一章还没有条目。</p> : chapter.entries.map((item) => (
-                    <button key={item.key} data-testid="lorebook-chapter-entry" data-id={item.id} className="lb-button" style={{ justifyContent: "flex-start", opacity: enabled(item) ? 1 : .45 }} onClick={() => setSelection({ chapterKey: chapter.key, entryKey: item.key })}>
+                    <button key={item.key} data-testid="lorebook-chapter-entry" data-id={item.id} className="cm-btn-page" style={{ justifyContent: "flex-start", opacity: enabled(item) ? 1 : .45 }} onClick={() => setSelection({ chapterKey: chapter.key, entryKey: item.key })}>
                       <FileText className="size-3" />{item.name || "（未命名条目）"}{!enabled(item) && " · 停"}
                     </button>
                   ))}
                 </>}
               </> : <div className="flex h-full flex-col items-center justify-center gap-3" style={{ color: "var(--cm-fg-muted)" }}>
-                <BookOpen className="size-14" style={{ opacity: .3 }} /><p>{loading ? "正在读取世界设定…" : !view ? "读取成功后可编辑世界设定" : "选择一个章节或条目，或新增章节"}</p>
+                <BookOpen className="size-14" style={{ opacity: .3 }} /><p>{loading ? "正在读取世界设定…" : !view ? "重新读取后可编辑" : "选择一个章节或条目，或新增章节"}</p>
               </div>}
             </fieldset>
             <div className="shrink-0 border-t px-6 py-3" style={{ borderColor: "var(--cm-edge-hairline)" }}>
-              <label className="lb-field">修改说明（选填）<input className="lb-input" disabled={locked} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="这次修改了什么" /></label>
+              <label className="cm-field">版本说明（选填）<input className="cm-form-input" disabled={locked} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例如：补充关键词，修正内容顺序" /></label>
             </div>
           </section>
-          </>}
+          )}
+          </div>
         </div>
         <AlertDialog.Root open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
           <AlertDialog.Overlay className="absolute inset-0 z-10 flex items-center justify-center p-6" style={{ background: "oklch(0 0 0 / .6)" }}>
@@ -388,8 +499,16 @@ export function LorebookManager({ onClose }: LorebookManagerProps) {
               <AlertDialog.Title className="sr-only">确认修改</AlertDialog.Title>
               <AlertDialog.Description>{confirmation?.message}</AlertDialog.Description>
               <div className="flex justify-end gap-2">
-                <AlertDialog.Cancel className="lb-button">取消</AlertDialog.Cancel>
-                <AlertDialog.Action className="lb-button" onClick={() => confirmation?.action()}>确认</AlertDialog.Action>
+                <AlertDialog.Cancel className="cm-btn" style={{ padding: "6px 14px", fontSize: 12 }}>
+                  取消
+                </AlertDialog.Cancel>
+                <AlertDialog.Action
+                  className={confirmation?.tone === "accent" ? "cm-btn-accent" : "cm-btn-danger-solid"}
+                  style={{ padding: "6px 14px", fontSize: 12 }}
+                  onClick={() => confirmation?.action()}
+                >
+                  确认
+                </AlertDialog.Action>
               </div>
             </AlertDialog.Content>
           </AlertDialog.Overlay>

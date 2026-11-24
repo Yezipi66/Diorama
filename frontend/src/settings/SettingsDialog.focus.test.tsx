@@ -29,7 +29,7 @@ beforeEach(() => {
 });
 
 /**
- * 从删除确认弹窗跳进来时，设置页要滚到「删除对话」那一节。
+ * 从删除确认弹窗跳进来时，设置页要滚到「删除世界」那一节。
  *
  * 定位按 `data-slot` 查，不按标题文字——标题改名不能让跳转失效。
  * 这一条锁住的就是这个选择：将来有人改成按文字找，这里会红。
@@ -41,7 +41,7 @@ describe("设置页分区定位", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
       render(<SettingsDialog open onOpenChange={() => {}} focusSection="session" />);
-      await screen.findByText("删除对话");
+      await screen.findByText("删除世界");
       await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
       const target = document.querySelector('[data-slot="settings-session"]');
       expect(target).not.toBeNull();
@@ -56,7 +56,7 @@ describe("设置页分区定位", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
       render(<SettingsDialog open onOpenChange={() => {}} />);
-      await screen.findByText("删除对话");
+      await screen.findByText("删除世界");
       await waitFor(() => expect(getSettings).toHaveBeenCalled());
       expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {

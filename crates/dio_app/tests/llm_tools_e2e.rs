@@ -718,16 +718,15 @@ fn a_failed_settlement_stays_on_the_queue_for_replay() {
     // `memory.jobs.db`, and this test looked for that name — which after the
     // redesign simply does not exist, so the assertion failed for a reason
     // that had nothing to do with the behaviour it guards.
-    let jobs = f
-        .db
-        .parent()
-        .expect("store has a parent")
-        .join("memory.jobs")
-        .join(format!(
-            "{}.db",
-            // The session this test drives, from the `--session` it passes.
-            "e2e_state_trouble_kept"
-        ));
+    let jobs =
+        f.db.parent()
+            .expect("store has a parent")
+            .join("memory.jobs")
+            .join(format!(
+                "{}.db",
+                // The session this test drives, from the `--session` it passes.
+                "e2e_state_trouble_kept"
+            ));
     assert!(
         jobs.exists(),
         "no jobs database at {} — the settlement was never queued",

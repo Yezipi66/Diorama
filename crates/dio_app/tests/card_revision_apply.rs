@@ -551,8 +551,14 @@ fn three_versions(f: &Fixture) {
     let repo = f.repo();
     let painter = CharacterId::new(PAINTER);
     card_apply::seed_baseline(&repo, &painter, &f.card, 1_000).expect("baseline");
-    card_apply::apply_manual_edit(&repo, &painter, "core.core_personality", "寡言; 记仇", 2_000)
-        .expect("v1");
+    card_apply::apply_manual_edit(
+        &repo,
+        &painter,
+        "core.core_personality",
+        "寡言; 记仇",
+        2_000,
+    )
+    .expect("v1");
     card_apply::apply_manual_edit(
         &repo,
         &painter,
@@ -812,14 +818,9 @@ fn a_claim_aimed_at_another_character_never_reaches_a_card() {
             base_card_version: card_content_hash(&f.card),
         });
 
-    let outcome = card_apply::apply_evaluation_to_instance(
-        &repo,
-        &session,
-        &painter,
-        &evaluation,
-        2_000,
-    )
-    .expect("the handover answers");
+    let outcome =
+        card_apply::apply_evaluation_to_instance(&repo, &session, &painter, &evaluation, 2_000)
+            .expect("the handover answers");
     assert!(
         outcome.applied.is_none(),
         "a claim about somebody else writes nothing"

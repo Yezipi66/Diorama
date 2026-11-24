@@ -4,7 +4,6 @@
 mod card_revisions;
 /// 清单第 9 项：删卡时把角色从所有世界撤下。
 mod cast_removal;
-mod session_removal;
 mod codec;
 mod failure;
 mod ids;
@@ -20,6 +19,7 @@ mod mapping;
 pub mod repo;
 mod role_world;
 mod schema;
+mod session_removal;
 /// v5: SQLite implementation of the frozen `TranscriptStore`.
 ///
 /// Private for the same reason as `mapping`: it exposes no new public type,
@@ -36,6 +36,8 @@ use dio_core::scope::EvolvedField;
 use dio_core::session::{CardInstance, EvolvedInterior};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::map_path::{LAYER_SCENE, LAYER_ZONE};
 
 /// The separator one evolvable interior list is stored with.
 ///
@@ -65,10 +67,10 @@ use crate::payload::{
     FilesystemVectorPayloadStore,
 };
 
-pub use schema::SCHEMA_VERSION;
 pub use cast_removal::CastRemoval;
-pub use session_removal::SessionRemoval;
 pub use failure::{diagnose, FailureKind};
+pub use schema::SCHEMA_VERSION;
+pub use session_removal::SessionRemoval;
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
 // contract; re-exported so callers (Tauri command, integration tests) do not
 // have to go through the private `repo` module. Bilingual-ready.
@@ -501,7 +503,7 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
-/// Persist one character's cold-start lifecycle state.
+    /// Persist one character's cold-start lifecycle state.
     ///
     /// Deliberately narrow: it names only the two lifecycle columns, so a heal
     /// cannot reset a retired cold start and a lifecycle write cannot resurrect a
@@ -851,9 +853,7 @@ impl SqliteCharacterMemoryRepository {
             .conn()
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
         let card_json = serde_json::to_string(&instance.card).map_err(|e| {
-            format!(
-                "character_states: cannot serialize the card instance for {character}: {e}"
-            )
+            format!("character_states: cannot serialize the card instance for {character}: {e}")
         })?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -932,8 +932,8 @@ impl SqliteCharacterMemoryRepository {
                 session.as_str()
             )
         })?;
-        let card: dio_core::character_card::CharacterCard =
-            serde_json::from_str(&card_json).map_err(|e| {
+        let card: dio_core::character_card::CharacterCard = serde_json::from_str(&card_json)
+            .map_err(|e| {
                 format!(
                     "character_states: {}/{character} holds an unreadable instance card: {e}",
                     session.as_str()
@@ -1002,17 +1002,9 @@ impl SqliteCharacterMemoryRepository {
 
         match row {
             Some((health_str, realm, zone, scene, detail)) => {
-                let health = match health_str.as_str() {
-                    "Normal" => dio_core::session::position::HealthStatus::Normal,
-                    "Injured" => dio_core::session::position::HealthStatus::Injured,
-                    "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
-                    "Dead" => dio_core::session::position::HealthStatus::Dead,
-                    "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
-                    _ => dio_core::session::position::HealthStatus::Normal,
-                };
-                let mut pos = dio_core::session::position::CharacterPosition::new(
-                    realm, zone, scene,
-                );
+                let health = health_from_str(&health_str);
+                let mut pos =
+                    dio_core::session::position::CharacterPosition::new(realm, zone, scene);
                 if !detail.is_empty() {
                     pos = pos.with_detail(detail);
                 }
@@ -1896,11 +1888,11 @@ impl SqliteCharacterMemoryRepository {
         &self,
         session: &dio_core::session::SessionId,
         character: &dio_core::session::CharacterId,
-    ) -> Result<Vec<(u64, String)>, StoreError> {
+    ) -> Result<Vec<(u64, String, bool)>, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT at_seq, realm, zone, scene FROM state_history \
+                "SELECT at_seq, realm, zone, scene, health FROM state_history \
                  WHERE session = ?1 AND character = ?2 ORDER BY id ASC",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -1910,12 +1902,18 @@ impl SqliteCharacterMemoryRepository {
                 let realm: String = r.get(1)?;
                 let zone: String = r.get(2)?;
                 let scene: String = r.get(3)?;
+                let health: String = r.get(4)?;
                 let placed = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
                     String::new()
                 } else {
                     format!("{realm}/{zone}/{scene}")
                 };
-                Ok((at_seq.max(0) as u64, placed))
+                //  这一条记录的状态能不能参与对话（与写入簇时的口径同一句）：
+                //  昏迷/死亡/睡着不能。用户永远是能参与的 —— 说话的是屏幕前
+                //  的人，它的「昏迷」只是叙事。
+                let active = character.is_user()
+                    || dio_core::session::position::is_communicative(health_from_str(&health));
+                Ok((at_seq.max(0) as u64, placed, active))
             })
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut out = Vec::new();
@@ -2266,11 +2264,7 @@ impl dio_core::divergence::DivergenceStore for SqliteCharacterMemoryRepository {
 // existing (the foreign key makes a write for an unknown world an error rather
 // than a silent insert into a world that does not exist).
 impl SqliteCharacterMemoryRepository {
-    pub fn load_map_state(
-        &self,
-        session: &str,
-        id: &str,
-    ) -> Result<Option<MapState>, StoreError> {
+    pub fn load_map_state(&self, session: &str, id: &str) -> Result<Option<MapState>, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let row: Option<(i64, String, String, String, String, String, String)> = conn
             .query_row(
@@ -2324,6 +2318,37 @@ impl SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
+    /// 这个会话的**全部存活地图节点**（所有层，`status = 'active'`）。
+    ///
+    /// 场景树的正本：地图节点先于任何角色存在，空节点也是节点。
+    /// 角色站位只说明「谁站在上面」，不决定节点在不在。
+    pub fn list_map_nodes(&self, session: &str) -> Result<Vec<MapState>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT layer, id, parent_id, name, description, status, source FROM map_states WHERE session = ?1 AND status = 'active' ORDER BY layer, name",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session], |row| {
+                Ok(MapState {
+                    layer: row.get(0)?,
+                    id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    name: row.get(3)?,
+                    description: row.get(4)?,
+                    status: row.get(5)?,
+                    source: row.get(6)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
     pub fn list_map_by_layer(
         &self,
         session: &str,
@@ -2355,6 +2380,7 @@ impl SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)] // (session, layer, id, parent, name, description, source) 就是一行 map_states
     pub fn insert_map_state(
         &self,
         session: &str,
@@ -2376,6 +2402,99 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// 新建一个地图节点。与 [`insert_map_state`] 的区别：**冲突就报错**，
+    /// 不静默吞掉 —— 新建节点失败必须是用户看得见的事实。
+    #[allow(clippy::too_many_arguments)] // 与 insert_map_state 同构；拆结构体会让调用方多一层包装
+    pub fn create_map_node(
+        &self,
+        session: &str,
+        layer: i64,
+        id: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        description: Option<&str>,
+        source: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO map_states (session, layer, id, parent_id, name, description, status, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, datetime('now'))",
+            params![session, layer, id, parent_id.unwrap_or(""), name, description.unwrap_or(""), source],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 把一条名字路径写进地图：**缺哪层就建哪层**。
+    ///
+    /// `names` 是完整路径：第 1 段界，第 2 段域，第 3 段场，第 4 段处。1–4 段都接受，
+    /// 调用方负责把路径拼成它真正想写的样子 —— `/map add` 会先用用户当前所在位置
+    /// 把左边补齐到四级，所以这里拿到的一定是它想写的那条路径。
+    ///
+    /// 每段按名字在上一层下面找，找不到就建；同级同名复用，不重复建。界已存在就
+    /// 沿用它的身份与名字，不按第 1 段改名 —— 角色的 realm 词本来就不是地图节点名。
+    ///
+    /// 返回从界到最深一层的节点 id（与 `names` 一一对应）。
+    pub fn ensure_map_path(
+        &self,
+        session: &str,
+        names: &[&str],
+        source: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let names: Vec<&str> = names.iter().map(|name| name.trim()).collect();
+        if names.is_empty() || names.iter().any(|name| name.is_empty()) {
+            return Err(StoreError::Sqlite("地图路径里有空的层级".to_string()));
+        }
+        if names.len() > 4 {
+            return Err(StoreError::Sqlite(
+                "地图一共四层（界/域/场/处），路径最多四段".to_string(),
+            ));
+        }
+
+        // 界按名字找：顶层同名节点就是它，没有就新建一个界。
+        //
+        // 这里**不做**「顶层只有一个界就兜底」——那条兜底只服务于读旧位置
+        // （`map_path::resolve_path`）。写路径时把「仙界」落到旧库那个「世界1」
+        // 上，等于把用户要新建的界悄悄改名，两个地方就混成一个了。
+        let realm = match self
+            .list_map_children(session, "")?
+            .into_iter()
+            .find(|node| node.name == names[0] && node.status == "active")
+        {
+            Some(realm) => realm,
+            None => {
+                let id = mint_map_node_id(1);
+                self.create_map_node(session, 1, &id, None, names[0], None, source)?;
+                self.load_map_state(session, &id)?
+                    .ok_or_else(|| StoreError::Sqlite("界写入后读不回来".to_string()))?
+            }
+        };
+
+        let mut parent = realm.id.clone();
+        let mut ids = vec![realm.id];
+        for (index, name) in names.iter().enumerate().skip(1) {
+            // 域 = 2，场 = 3，处 = 4。
+            let layer = (index + 1) as i64;
+            let existing = self
+                .list_map_children(session, &parent)?
+                .into_iter()
+                .find(|node| node.name == *name && node.status == "active");
+            let node = match existing {
+                Some(node) => node,
+                None => {
+                    let id = mint_map_node_id(layer);
+                    self.create_map_node(session, layer, &id, Some(&parent), name, None, source)?;
+                    self.load_map_state(session, &id)?.ok_or_else(|| {
+                        StoreError::Sqlite(format!("地图节点 {id} 写入后读不回来"))
+                    })?
+                }
+            };
+            parent = node.id.clone();
+            ids.push(node.id);
+        }
+        Ok(ids)
+    }
+
     pub fn seal_map_state(&self, session: &str, id: &str) -> Result<(), StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         conn.execute(
@@ -2386,6 +2505,393 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// 改一个地图节点的名字，并把它在所有「按名字记位置」的地方一起改掉。
+    ///
+    /// # 为什么要级联
+    ///
+    /// 判定、窗口、审计、簇路径、排队中的移动请求都按 `界/域/场` 三个字符串
+    /// 记位置（`character_states`、`state_history`、`turns.scene_id`、
+    /// `clusters.path`、`pending_map_changes.name`）。只改 `map_states.name`
+    /// 会让同一处出现两个名字：屋里的人还是旧名，用新名走进来的人是新名——
+    /// 判定成两处，同处的人互相听不见（`docs/CLUSTER-DESIGN.md` §8 的
+    /// 「改名撕裂」）。这里在一个事务里把这些字符串一起改写。
+    ///
+    /// # 级联什么、不级联什么
+    ///
+    /// - **域、场**：位置里存的就是地图上的共享名字，级联。
+    /// - **界**：`map_path` 从不按名字找界（一个世界只有一个界），位置里的
+    ///   `realm` 列是**角色自己的叫法**；界改名只动 `map_states.name`，
+    ///   不去改谁的说话方式。
+    ///
+    /// 同名兄弟已存在时拒绝：解析按名字找子节点，两个同名兄弟会把「同一处」
+    /// 变成「谁先被找到算谁」。
+    pub fn rename_map_node(
+        &self,
+        session: &str,
+        id: &str,
+        new_name: &str,
+    ) -> Result<MapRename, StoreError> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err(StoreError::Sqlite("地图节点的名字不能为空".to_string()));
+        }
+        let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let node: Option<(i64, String, String)> = tx
+            .query_row(
+                "SELECT layer, parent_id, name FROM map_states WHERE session = ?1 AND id = ?2",
+                params![session, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let Some((layer, parent_id, old_name)) = node else {
+            return Err(StoreError::Sqlite(format!("地图上没有节点 {id}")));
+        };
+        if old_name == new_name {
+            return Ok(MapRename {
+                old_name,
+                new_name: new_name.to_owned(),
+                layer,
+                rewritten: 0,
+            });
+        }
+        let clash: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM map_states \
+                 WHERE session = ?1 AND parent_id = ?2 AND name = ?3 AND id <> ?4",
+                params![session, parent_id, new_name, id],
+                |r| r.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if clash > 0 {
+            return Err(StoreError::Sqlite(format!(
+                "同一层已经有叫「{new_name}」的地方了"
+            )));
+        }
+        tx.execute(
+            "UPDATE map_states SET name = ?1 WHERE session = ?2 AND id = ?3",
+            params![new_name, session, id],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        let mut rewritten = 0usize;
+        match layer {
+            LAYER_ZONE => {
+                rewritten += tx
+                    .execute(
+                        "UPDATE character_states SET zone = ?1 WHERE session = ?2 AND zone = ?3",
+                        params![new_name, session, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += tx
+                    .execute(
+                        "UPDATE state_history SET zone = ?1 WHERE session = ?2 AND zone = ?3",
+                        params![new_name, session, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += rewrite_path_column(
+                    &tx,
+                    "turns",
+                    "scene_id",
+                    session,
+                    1,
+                    &[],
+                    &old_name,
+                    new_name,
+                )?;
+                rewritten += rewrite_path_column(
+                    &tx,
+                    "clusters",
+                    "path",
+                    session,
+                    1,
+                    &[],
+                    &old_name,
+                    new_name,
+                )?;
+                rewritten += rewrite_pending_move_paths(&tx, session, 1, &[], &old_name, new_name)?;
+            }
+            LAYER_SCENE => {
+                //  场的父节点是域：只改「这个域下面、叫旧名」的场。别处
+                //  同名的场不是这一处（解析按父子关系找）。
+                let zone: Option<String> = tx
+                    .query_row(
+                        "SELECT name FROM map_states WHERE session = ?1 AND id = ?2",
+                        params![session, parent_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                let Some(zone) = zone else {
+                    return Err(StoreError::Sqlite(format!("场的父节点 {parent_id} 不见了")));
+                };
+                rewritten += tx
+                    .execute(
+                        "UPDATE character_states SET scene = ?1 \
+                         WHERE session = ?2 AND zone = ?3 AND scene = ?4",
+                        params![new_name, session, zone, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += tx
+                    .execute(
+                        "UPDATE state_history SET scene = ?1 \
+                         WHERE session = ?2 AND zone = ?3 AND scene = ?4",
+                        params![new_name, session, zone, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += rewrite_path_column(
+                    &tx,
+                    "turns",
+                    "scene_id",
+                    session,
+                    2,
+                    &[(1, zone.as_str())],
+                    &old_name,
+                    new_name,
+                )?;
+                rewritten += rewrite_path_column(
+                    &tx,
+                    "clusters",
+                    "path",
+                    session,
+                    2,
+                    &[(1, zone.as_str())],
+                    &old_name,
+                    new_name,
+                )?;
+                rewritten += rewrite_pending_move_paths(
+                    &tx,
+                    session,
+                    2,
+                    &[(1, zone.as_str())],
+                    &old_name,
+                    new_name,
+                )?;
+            }
+            //  界：位置里的叫法是角色自己的词，不动。
+            _ => {}
+        }
+        tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(MapRename {
+            old_name,
+            new_name: new_name.to_owned(),
+            layer,
+            rewritten,
+        })
+    }
+
+    /// 按**位置路径**改一个场景节点（界/域/场/处），并级联所有按名字记位置的地方。
+    ///
+    /// 与 [`Self::rename_map_node`] 的区别：那个从**地图节点 id** 出发（审批链上
+    /// 的骨架），这个从**位置路径**出发（场景树页面看到的那棵树，是
+    /// `character_states` 的投影）。两者共用同一套段改写；位置路径这条**不要求
+    /// 地图上有对应节点** —— 世界可能从没审批过地图（初始站位直接写在位置里）；
+    /// 地图上有同名节点的，顺带同步。
+    ///
+    /// `level` 与 `path` 必须一致：1 = 界，2 = 域，3 = 场，4 = 处。
+    /// 改哪一层就只动那一层的位置列与路径段，别的层不碰。
+    pub fn rename_place(
+        &self,
+        session: &str,
+        level: i64,
+        path: &str,
+        new_name: &str,
+    ) -> Result<PlaceRename, StoreError> {
+        let segments: Vec<&str> = path.split('/').collect();
+        if !(1..=4).contains(&level)
+            || segments.len() != level as usize
+            || segments.iter().any(|segment| segment.trim().is_empty())
+        {
+            return Err(StoreError::Sqlite("路径与层数不一致".to_string()));
+        }
+        let old_name = segments[(level - 1) as usize];
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err(StoreError::Sqlite("场景节点的名字不能为空".to_string()));
+        }
+        if old_name == new_name {
+            return Ok(PlaceRename {
+                old_name: old_name.to_owned(),
+                new_name: new_name.to_owned(),
+                level,
+                rewritten: 0,
+            });
+        }
+        let realm = segments[0];
+        let zone = segments.get(1).copied().unwrap_or("");
+        let scene = segments.get(2).copied().unwrap_or("");
+
+        let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        //  同一层已经有叫新名字的地方 → 拒绝：改名会把两处并成一处，
+        //  而那些消息、轨迹、簇会从此分不清谁在哪。
+        let (clash_sql, clash_params) = match level {
+            1 => (
+                "SELECT COUNT(*) FROM character_states WHERE session = ?1 AND realm = ?2",
+                params![session, new_name],
+            ),
+            2 => (
+                "SELECT COUNT(*) FROM character_states \
+                 WHERE session = ?1 AND realm = ?2 AND zone = ?3",
+                params![session, realm, new_name],
+            ),
+            3 => (
+                "SELECT COUNT(*) FROM character_states \
+                 WHERE session = ?1 AND realm = ?2 AND zone = ?3 AND scene = ?4",
+                params![session, realm, zone, new_name],
+            ),
+            _ => (
+                "SELECT COUNT(*) FROM character_states \
+                 WHERE session = ?1 AND realm = ?2 AND zone = ?3 AND scene = ?4 AND detail = ?5",
+                params![session, realm, zone, scene, new_name],
+            ),
+        };
+        let clash: i64 = tx
+            .query_row(clash_sql, clash_params, |r| r.get(0))
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if clash > 0 {
+            return Err(StoreError::Sqlite(format!(
+                "同一层已经有叫「{new_name}」的地方了"
+            )));
+        }
+
+        let mut rewritten = 0usize;
+        match level {
+            1 => {
+                rewritten += tx
+                    .execute(
+                        "UPDATE character_states SET realm = ?1 \
+                         WHERE session = ?2 AND realm = ?3",
+                        params![new_name, session, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += tx
+                    .execute(
+                        "UPDATE state_history SET realm = ?1 \
+                         WHERE session = ?2 AND realm = ?3",
+                        params![new_name, session, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += rewrite_path_column(
+                    &tx,
+                    "turns",
+                    "scene_id",
+                    session,
+                    0,
+                    &[],
+                    old_name,
+                    new_name,
+                )?;
+                rewritten += rewrite_path_column(
+                    &tx,
+                    "clusters",
+                    "path",
+                    session,
+                    0,
+                    &[],
+                    old_name,
+                    new_name,
+                )?;
+                rewritten += rewrite_pending_move_paths(&tx, session, 0, &[], old_name, new_name)?;
+                // 界自己也在地图上：改界名要同步顶层节点，否则位置说「仙界」、
+                // 地图还叫「人界」，场景树会把角色挂到旧名字下面。
+                if map_realm_id(&tx, session, old_name)?.is_some() {
+                    rewritten += rename_map_child(&tx, session, "", old_name, new_name)?;
+                }
+            }
+            2 => {
+                rewritten += tx
+                    .execute(
+                        "UPDATE character_states SET zone = ?1 \
+                         WHERE session = ?2 AND realm = ?3 AND zone = ?4",
+                        params![new_name, session, realm, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += tx
+                    .execute(
+                        "UPDATE state_history SET zone = ?1 \
+                         WHERE session = ?2 AND realm = ?3 AND zone = ?4",
+                        params![new_name, session, realm, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                let guards = [(0usize, realm)];
+                rewritten += rewrite_path_column(
+                    &tx, "turns", "scene_id", session, 1, &guards, old_name, new_name,
+                )?;
+                rewritten += rewrite_path_column(
+                    &tx, "clusters", "path", session, 1, &guards, old_name, new_name,
+                )?;
+                rewritten +=
+                    rewrite_pending_move_paths(&tx, session, 1, &guards, old_name, new_name)?;
+                if let Some(realm_id) = map_realm_id(&tx, session, realm)? {
+                    rewritten += rename_map_child(&tx, session, &realm_id, old_name, new_name)?;
+                }
+            }
+            3 => {
+                rewritten += tx
+                    .execute(
+                        "UPDATE character_states SET scene = ?1 \
+                         WHERE session = ?2 AND realm = ?3 AND zone = ?4 AND scene = ?5",
+                        params![new_name, session, realm, zone, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += tx
+                    .execute(
+                        "UPDATE state_history SET scene = ?1 \
+                         WHERE session = ?2 AND realm = ?3 AND zone = ?4 AND scene = ?5",
+                        params![new_name, session, realm, zone, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                let guards = [(0usize, realm), (1usize, zone)];
+                rewritten += rewrite_path_column(
+                    &tx, "turns", "scene_id", session, 2, &guards, old_name, new_name,
+                )?;
+                rewritten += rewrite_path_column(
+                    &tx, "clusters", "path", session, 2, &guards, old_name, new_name,
+                )?;
+                rewritten +=
+                    rewrite_pending_move_paths(&tx, session, 2, &guards, old_name, new_name)?;
+                //  地图上的场挂在同名域下面；域不在图上时找不到，跳过。
+                if let Some(realm_id) = map_realm_id(&tx, session, realm)? {
+                    if let Some(zone_id) = map_child_id(&tx, session, &realm_id, zone)? {
+                        rewritten += rename_map_child(&tx, session, &zone_id, old_name, new_name)?;
+                    }
+                }
+            }
+            _ => {
+                rewritten += tx
+                    .execute(
+                        "UPDATE character_states SET detail = ?1 \
+                         WHERE session = ?2 AND realm = ?3 AND zone = ?4 AND scene = ?5 AND detail = ?6",
+                        params![new_name, session, realm, zone, scene, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                rewritten += tx
+                    .execute(
+                        "UPDATE state_history SET detail = ?1 \
+                         WHERE session = ?2 AND realm = ?3 AND zone = ?4 AND scene = ?5 AND detail = ?6",
+                        params![new_name, session, realm, zone, scene, old_name],
+                    )
+                    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(PlaceRename {
+            old_name: old_name.to_owned(),
+            new_name: new_name.to_owned(),
+            level,
+            rewritten,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)] // 待审批项的一行就是这些列，参数面即表结构
     pub fn add_pending_map_change(
         &self,
         session: &str,
@@ -2448,11 +2954,7 @@ impl SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
-    pub fn approve_pending_change(
-        &self,
-        session: &str,
-        id: i64,
-    ) -> Result<(), StoreError> {
+    pub fn approve_pending_change(&self, session: &str, id: i64) -> Result<(), StoreError> {
         let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let tx = conn
             .transaction()
@@ -2508,7 +3010,7 @@ impl SqliteCharacterMemoryRepository {
         session: &str,
     ) -> Result<Option<PendingMapChange>, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let row: Option<(i64, i64, String, String, String, String, String, String, String)> = conn
+        let row: Option<PendingChangeRow> = conn
             .query_row(
                 "SELECT id, layer, action, parent_id, name, reason, proposed_at, kind, requested_by FROM pending_map_changes WHERE session = ?1 ORDER BY id DESC LIMIT 1",
                 params![session],
@@ -2529,26 +3031,18 @@ impl SqliteCharacterMemoryRepository {
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(row.map(
-            |(
-                id,
-                layer,
-                action,
-                parent_id,
-                name,
-                reason,
-                proposed_at,
-                kind,
-                requested_by,
-            )| PendingMapChange {
-                id,
-                layer,
-                action,
-                parent_id,
-                name,
-                reason,
-                proposed_at,
-                kind,
-                requested_by,
+            |(id, layer, action, parent_id, name, reason, proposed_at, kind, requested_by)| {
+                PendingMapChange {
+                    id,
+                    layer,
+                    action,
+                    parent_id,
+                    name,
+                    reason,
+                    proposed_at,
+                    kind,
+                    requested_by,
+                }
             },
         ))
     }
@@ -2666,6 +3160,45 @@ pub struct TurnGroup {
     pub round_index: u32,
 }
 
+/// 一次地图改名的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapRename {
+    /// 改之前的名字。
+    pub old_name: String,
+    /// 改之后的名字。
+    pub new_name: String,
+    /// 1 = 界，2 = 域，3 = 场。
+    pub layer: i64,
+    /// 被改写的行数（四张位置表 + 排队请求的合计；界改名恒为 0）。
+    pub rewritten: usize,
+}
+
+/// 一次「场景」改名（从场景树页面按路径发起）的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceRename {
+    /// 改之前的名字。
+    pub old_name: String,
+    /// 改之后的名字。
+    pub new_name: String,
+    /// 1 = 界，2 = 域，3 = 场，4 = 处。
+    pub level: i64,
+    /// 被改写的行数（位置/轨迹/消息/簇/排队请求/地图节点合计）。
+    pub rewritten: usize,
+}
+
+/// 新建地图节点用的 id。
+///
+/// 主键是 `(session, id)`，所以只要同一会话内唯一即可；时间戳够用，且不像自增
+/// 计数那样需要先读一遍最大 id（读数与写入之间的竞争会让两个节点撞号）。
+fn mint_map_node_id(layer: i64) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("node_{nanos}_{layer}")
+}
+
 /// One map node (v9).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapState {
@@ -2678,8 +3211,23 @@ pub struct MapState {
     pub source: String,
 }
 
+/// `pending_map_changes` 一行的原始列：`(id, layer, action, parent_id, name,
+/// reason, proposed_at, kind, requested_by)`。别名只为让查询签名读得出来。
+type PendingChangeRow = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
 /// One pending map change (v9; `kind`/`requested_by` from v28).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+
 pub struct PendingMapChange {
     pub id: i64,
     pub layer: i64,
@@ -2707,6 +3255,219 @@ pub struct PendingMapChange {
 /// `Display` against a stored row silently never matches, which is how a
 /// "same value" dedup turns into a no-op that appends a duplicate history
 /// line on every pass.
+/// 地图上某个父节点下面、叫 `name` 的子节点 id（没有则 `None`）。
+///
+/// 用在地图同步上：位置的场景树改了名，图上同名节点跟着改——两套名字
+/// 各改各的，下一轮解析就会把同一处当成不存在的地方。
+fn map_child_id(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    parent_id: &str,
+    name: &str,
+) -> Result<Option<String>, StoreError> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM map_states \
+             WHERE session = ?1 AND parent_id = ?2 AND name = ?3 LIMIT 1",
+            params![session, parent_id, name],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(id)
+}
+
+/// 顶层界节点的 id：同名优先；顶层只有一个界时兜底到它（旧库）。
+///
+/// 与 `map_path::find_realm` 同一条规则，只是这里在事务里跑。改名要能在多界世界
+/// 里找到「仙界的域」，而不是一律往旧的那个唯一界下面找。
+fn map_realm_id(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    name: &str,
+) -> Result<Option<String>, StoreError> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT id, name FROM map_states \
+             WHERE session = ?1 AND parent_id = '' AND status = 'active'",
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    let rows = stmt
+        .query_map(params![session], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    let mut roots: Vec<(String, String)> = Vec::new();
+    for row in rows {
+        roots.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+    }
+    if let Some((id, _)) = roots.iter().find(|(_, root_name)| root_name == name) {
+        return Ok(Some(id.clone()));
+    }
+    if roots.len() == 1 {
+        return Ok(roots.into_iter().next().map(|(id, _)| id));
+    }
+    Ok(None)
+}
+
+/// 把地图上某个父节点下面叫 `old` 的子节点改名成 `new`（没有则无事）。
+///
+/// 只动 `map_states.name`：位置与路径的级联由调用方做完了。同层已有同名
+/// 节点时拒绝 —— 与位置表的同名拒绝同一条理由。
+fn rename_map_child(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    parent_id: &str,
+    old: &str,
+    new: &str,
+) -> Result<usize, StoreError> {
+    let Some(id) = map_child_id(tx, session, parent_id, old)? else {
+        return Ok(0);
+    };
+    if map_child_id(tx, session, parent_id, new)?.is_some() {
+        return Err(StoreError::Sqlite(format!(
+            "地图上同一层已经有叫「{new}」的地方了"
+        )));
+    }
+    tx.execute(
+        "UPDATE map_states SET name = ?1 WHERE session = ?2 AND id = ?3",
+        params![new, session, id],
+    )
+    .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(1)
+}
+
+/// 把一列「界/域/场」路径里的第 `index` 段从 `from` 换成 `to`。
+///
+/// `parent` 是场这一层要额外核对的父段（域的名字）：别处同名的场不是这一处。
+/// 路径不是三段、或那一段对不上，都不动 —— 改名只改它真能认出是自己的行。
+fn rename_segment(
+    path: &str,
+    index: usize,
+    guards: &[(usize, &str)],
+    from: &str,
+    to: &str,
+) -> Option<String> {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    for (at, expected) in guards {
+        if parts.get(*at).copied() != Some(*expected) {
+            return None;
+        }
+    }
+    if parts.get(index).copied() != Some(from) {
+        return None;
+    }
+    parts[index] = to;
+    Some(parts.join("/"))
+}
+
+/// 把 `table.column` 里所有路径的第 `index` 段改掉。返回改写的行数。
+///
+/// 表名与列名是调用方的常量（`turns.scene_id` / `clusters.path`），不从外部
+/// 进来；值一律走占位符。
+/// 表名与列名是调用方的常量（`turns.scene_id` / `clusters.path`），不从外部
+/// 进来；值一律走占位符。
+#[allow(clippy::too_many_arguments)] // 事务 + 四个定位参数 + 两个替换值，是这条级联改写的完整输入
+fn rewrite_path_column(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+    session: &str,
+    index: usize,
+    guards: &[(usize, &str)],
+    from: &str,
+    to: &str,
+) -> Result<usize, StoreError> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT id, {column} FROM {table} WHERE session = ?1"
+            ))
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mapped = stmt
+            .query_map(params![session], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        out
+    };
+    let mut rewritten = 0usize;
+    for (id, path) in rows {
+        if let Some(new_path) = rename_segment(&path, index, guards, from, to) {
+            tx.execute(
+                &format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"),
+                params![new_path, id],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            rewritten += 1;
+        }
+    }
+    Ok(rewritten)
+}
+
+/// 排队中的移动请求里，路径的那一段同样要改。
+///
+/// 只改 `kind = 'move'` 的行：它们的 `name` 是整条路径（批准时按它建地方、
+/// 放人）。地图提议（`kind = 'map'`）的 `name` 是要补的那一层的名字，且挂在
+/// `parent_id` 下面 —— 父节点的 id 不变，名字不用改。
+fn rewrite_pending_move_paths(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    index: usize,
+    guards: &[(usize, &str)],
+    from: &str,
+    to: &str,
+) -> Result<usize, StoreError> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, name FROM pending_map_changes WHERE session = ?1 AND kind = 'move'",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mapped = stmt
+            .query_map(params![session], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        out
+    };
+    let mut rewritten = 0usize;
+    for (id, path) in rows {
+        if let Some(new_path) = rename_segment(&path, index, guards, from, to) {
+            tx.execute(
+                "UPDATE pending_map_changes SET name = ?1 WHERE id = ?2",
+                params![new_path, id],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            rewritten += 1;
+        }
+    }
+    Ok(rewritten)
+}
+
+/// 读回 `state_history.health` 那一列。认不出的值按 `Normal` 处理：一行写坏
+/// 不该让整条轨迹变成「昏迷」，那会把角色的记忆静默清掉。
+pub fn health_from_str(raw: &str) -> dio_core::session::position::HealthStatus {
+    match raw {
+        "Injured" => dio_core::session::position::HealthStatus::Injured,
+        "Unconscious" => dio_core::session::position::HealthStatus::Unconscious,
+        "Dead" => dio_core::session::position::HealthStatus::Dead,
+        "Sleeping" => dio_core::session::position::HealthStatus::Sleeping,
+        _ => dio_core::session::position::HealthStatus::Normal,
+    }
+}
+
 pub fn health_to_str(health: dio_core::session::position::HealthStatus) -> String {
     match health {
         dio_core::session::position::HealthStatus::Normal => "Normal",

@@ -26,7 +26,8 @@ fn main() {
             }
             "--cards" => {
                 i += 1;
-                cards_dir = PathBuf::from(args.get(i).unwrap_or_else(|| panic!("--cards 需要路径")));
+                cards_dir =
+                    PathBuf::from(args.get(i).unwrap_or_else(|| panic!("--cards 需要路径")));
             }
             _ => {}
         }
@@ -37,18 +38,25 @@ fn main() {
     println!("卡目录: {}", cards_dir.display());
 
     let repo = SqliteCharacterMemoryRepository::open(&db_path).expect("开库失败");
-    repo.ensure_card_revisions_table().expect("建 card_revisions 表失败");
+    repo.ensure_card_revisions_table()
+        .expect("建 card_revisions 表失败");
 
     let mut migrated = 0usize;
     let mut skipped = 0usize;
     for entry in std::fs::read_dir(&cards_dir).expect("卡目录读不到") {
         let entry = entry.expect("目录项读不到");
         let p = entry.path();
-        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
-        let Some(stem) = name.strip_suffix(".json") else { continue };
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
         let id = stem.to_string();
         let is_card = id.starts_with("char_") || id.starts_with("user_");
-        if !is_card { continue; }
+        if !is_card {
+            continue;
+        }
 
         let character = dio_core::session::CharacterId::new(id.clone());
         // 已迁移（有 v0）跳过
@@ -72,7 +80,8 @@ fn main() {
             card.clone(),
             SqliteCharacterMemoryRepository::card_revision_now_millis(),
         );
-        repo.insert_card_revision(&revision).expect("写 baseline 失败");
+        repo.insert_card_revision(&revision)
+            .expect("写 baseline 失败");
         println!(
             "✓ {id}：补 baseline v0（{}），hash={}，卡体 {}→{}",
             card.core.name,

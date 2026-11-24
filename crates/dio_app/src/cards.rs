@@ -848,6 +848,8 @@ pub fn create_card(
 /// Unlike [`create_card`], which leaves personality/principles/role_anchors/
 /// long_term_goals empty and gender as `Unspecified`, this function accepts
 /// the full set of core fields so callers can populate them at creation time.
+/// 创建一张卡（全部核心字段一次给齐）。
+#[allow(clippy::too_many_arguments)] // 参数面就是卡的核心字段清单，收成结构体会与卡模型重复
 pub fn create_card_full(
     dir: impl AsRef<Path>,
     name: &str,

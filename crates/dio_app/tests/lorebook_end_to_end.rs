@@ -79,8 +79,13 @@ fn fixture() -> Fixture {
 
 fn write_world(f: &Fixture, canon: &str) {
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store opens");
-    repo.write_lorebook(&Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", canon, Vec::new())), "as authored", 1_000)
-        .expect("the world is written");
+    repo.write_lorebook(
+        &dio_core::session::SessionId::new("story_00000001"),
+        &Lorebook::with_entry(LoreEntry::new("lore_0001", "设定", canon, Vec::new())),
+        "as authored",
+        1_000,
+    )
+    .expect("the world is written");
 }
 
 fn args(f: &Fixture) -> ChatArgs {

@@ -103,7 +103,7 @@ fn the_schema_carries_the_cold_start_columns() {
     // A lower bound rather than a version number, for the reason the v12
     // guard was changed: an equality here is only ever satisfied by deleting
     // it when the schema moves on, and deleting it loses the ordering claim.
-    assert!(
+    const _: () = assert!(
         SCHEMA_VERSION > 13,
         "this phase added v13; anything above it also satisfies this"
     );
