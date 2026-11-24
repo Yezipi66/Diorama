@@ -1,0 +1,98 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { SettingsDialog } from "./SettingsDialog";
+
+const getSettings = vi.fn();
+const saveSettings = vi.fn();
+const listPromptTemplates = vi.fn();
+
+vi.mock("../api", () => ({
+  getSettings: () => getSettings(),
+  listPromptTemplates: () => listPromptTemplates(),
+  saveSettings: (value: unknown) => saveSettings(value),
+  clearApiKey: () => Promise.resolve(),
+}));
+
+const BASE = {
+  chat_api_key: "",
+  write_api_key: "",
+  director_api_key: "",
+  state_api_key: "",
+  card_api_key: "",
+  history_window: 20,
+  history_records_per_turn: 10,
+  delete_memories_with_session: false,
+  director_max_retries: 3,
+  director_retry_delay_ms: 500,
+  state_max_retries: 3,
+  state_retry_delay_ms: 500,
+  max_tool_calls_per_iteration: 4,
+  max_tool_iterations: 3,
+  hard_cap: 8,
+  decay_factor: 0.7,
+  divergence_threshold: 10,
+  role_anchor_unlock_turn: 50,
+};
+
+beforeEach(() => {
+  getSettings.mockReset();
+  getSettings.mockResolvedValue({ ...BASE });
+  saveSettings.mockReset();
+  saveSettings.mockResolvedValue(undefined);
+  listPromptTemplates.mockReset();
+  listPromptTemplates.mockResolvedValue([]);
+});
+
+async function openPage(label: string) {
+  render(<SettingsDialog open onOpenChange={() => {}} />);
+  await screen.findByRole("button", { name: "连接与模型" });
+  fireEvent.click(screen.getByRole("button", { name: label }));
+}
+
+describe("系统页数值控件接线", () => {
+  it("导演页展示已生效的重试与调度旋钮", async () => {
+    await openPage("导演");
+    expect(screen.getByTestId("field-director-retries")).toBeTruthy();
+    expect(screen.getByTestId("field-director-delay")).toBeTruthy();
+    expect(screen.getByTestId("field-hard-cap")).toBeTruthy();
+    expect(screen.getByTestId("field-decay-factor")).toBeTruthy();
+  });
+
+  it("状态页展示刚接线的重试旋钮", async () => {
+    await openPage("状态");
+    expect(screen.getByTestId("field-state-retries")).toBeTruthy();
+    expect(screen.getByTestId("field-state-delay")).toBeTruthy();
+  });
+
+  it("对话页展示工具预算旋钮", async () => {
+    await openPage("对话");
+    expect(screen.getByTestId("field-max-tool-calls")).toBeTruthy();
+    expect(screen.getByTestId("field-max-tool-iterations")).toBeTruthy();
+  });
+
+  it("保存状态重试次数时整包回传，只覆盖本页字段", async () => {
+    await openPage("状态");
+    const input = screen.getByTestId("field-state-retries");
+    fireEvent.change(input, { target: { value: "7" } });
+    const save = screen.getByTestId("number-fields-save");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.state_max_retries).toBe(7);
+    expect(payload.state_retry_delay_ms).toBe(500);
+    // 未展示的字段必须原样交回，否则一次保存会抹掉它们。
+    expect(payload.director_max_retries).toBe(3);
+    expect(payload.history_window).toBe(20);
+    expect(payload.chat_api_key).toBe("");
+  });
+
+  it("非法数值禁用保存", async () => {
+    await openPage("导演");
+    fireEvent.change(screen.getByTestId("field-decay-factor"), {
+      target: { value: "abc" },
+    });
+    const save = screen.getByTestId("number-fields-save");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(true));
+  });
+});

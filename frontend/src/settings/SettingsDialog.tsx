@@ -26,11 +26,37 @@ import {
   type AppSettingsDto,
   type PromptTemplate,
 } from "../api";
+import { ConnectionSection } from "./ConnectionSection";
 import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { KeySection, KEY_ROLES } from "./KeySection";
+import { NumberFieldSection, type NumberField } from "./NumberFieldSection";
 import { PromptSection } from "./PromptSection";
 import { SessionSection } from "./SessionSection";
 import { APPLIES_NEXT_HINT, DELETE_MEMORIES_LABEL } from "./sessionLabels";
+
+/**
+ * 导航按系统分，不按抽象的「UI 体验」分 —— 后者不是界面里的入口。
+ * 五个系统页是「模型配置」这张表的五行，提示词收在模型配置页里（给模型的指令），
+ * 世界与数据独立。与 demo `settings_panel_layout.html` 的 PAGES 对齐。
+ */
+type SettingsPage =
+  | "overview"
+  | "chat"
+  | "director"
+  | "state"
+  | "write"
+  | "card"
+  | "session";
+
+const SETTINGS_PAGES: ReadonlyArray<{ id: SettingsPage; label: string; child?: boolean }> = [
+  { id: "overview", label: "连接与模型" },
+  { id: "chat", label: "对话", child: true },
+  { id: "director", label: "导演", child: true },
+  { id: "state", label: "状态", child: true },
+  { id: "write", label: "写入", child: true },
+  { id: "card", label: "角色卡", child: true },
+  { id: "session", label: "世界与数据" },
+];
 
 /**
  * 设置页：密钥、上下文窗口、删除对话、Prompt 模板。
@@ -83,6 +109,121 @@ function draftsFrom(settings: AppSettingsDto): Record<ApiKeyRole, string> {
   return out;
 }
 
+/** 系统页顶部的只读引用：连接配置集中在「连接与模型」页，这里只指路，不重复画表单。 */
+function ConnectionRef({ label }: { label: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      <span>{label}使用独立的模型连接配置。</span>
+      <button
+        type="button"
+        className="shrink-0 text-foreground underline-offset-2 hover:underline"
+        onClick={() => {
+          const nav = document.querySelector<HTMLElement>('[data-settings-page="overview"]');
+          nav?.click();
+        }}
+      >
+        查看连接与模型
+      </button>
+    </div>
+  );
+}
+
+/** 尚未接线的参数只说明现状，不画成可改的输入框。 */
+function NoControlsYet({ note }: { note: string }) {
+  return (
+    <p className="rounded-md border border-dashed border-border/60 px-3 py-4 text-xs text-muted-foreground">
+      {note}
+    </p>
+  );
+}
+
+/**
+ * 各系统页的数值旋钮。只列有运行时读取点的字段：写死的步进阈值、刻意锁定
+ * 的结算等待不出现在这里。标签自带单位，避免「20 轮」那种差五倍的误读。
+ */
+const CHAT_FIELDS: NumberField[] = [
+  {
+    key: "max_tool_calls_per_iteration",
+    label: "单次工具调用上限（次）",
+    hint: "模型单次回复可调用的工具数量上限。超出的调用被忽略，结果段会列出已回答的调用。",
+    min: 1,
+    testId: "field-max-tool-calls",
+  },
+  {
+    key: "max_tool_iterations",
+    label: "工具循环次数（次）",
+    hint: "一次回复里最多连续调用工具的次数；用尽后强制收尾，输出台词。填写 0 时按最小值 2 计算。",
+    min: 0,
+    testId: "field-max-tool-iterations",
+  },
+];
+
+const DIRECTOR_FIELDS: NumberField[] = [
+  {
+    key: "director_max_retries",
+    label: "失败重试次数（次）",
+    hint: "导演模型单次选角的失败重试上限；用尽后由内置规则决定下一位发言者。",
+    min: 1,
+    testId: "field-director-retries",
+  },
+  {
+    key: "director_retry_delay_ms",
+    label: "两次重试间隔（毫秒）",
+    hint: "上一次调用失败后等待的时间，再发起下一次调用。首次调用不等待。",
+    min: 0,
+    testId: "field-director-delay",
+  },
+  {
+    key: "hard_cap",
+    label: "连续发言上限（角色发言）",
+    hint: "一个角色在一次用户回合内连续说出的台词条数；达到上限后切换发言者。",
+    min: 1,
+    testId: "field-hard-cap",
+  },
+  {
+    key: "decay_factor",
+    label: "接续概率衰减系数",
+    hint: "每多连续发言一次，同一角色继续发言的概率乘以该系数。",
+    min: 0,
+    decimal: true,
+    testId: "field-decay-factor",
+  },
+];
+
+const STATE_FIELDS: NumberField[] = [
+  {
+    key: "state_max_retries",
+    label: "失败重试次数（次）",
+    hint: "状态结算的单次调用失败重试上限；用尽后任务搁置并保留，待下次启动重放。填写 0 表示失败后不重试。",
+    min: 0,
+    testId: "field-state-retries",
+  },
+  {
+    key: "state_retry_delay_ms",
+    label: "两次重试间隔（毫秒）",
+    hint: "上一次状态结算失败后等待的时间，再发起下一次调用。首次调用不等待。",
+    min: 0,
+    testId: "field-state-delay",
+  },
+];
+
+const WRITE_FIELDS: NumberField[] = [
+  {
+    key: "divergence_threshold",
+    label: "立场重写阈值（次）",
+    hint: "同一角色的单一设定字段连续偏离设定基线达到该观测次数后，重写角色立场；未偏离时计数归零。",
+    min: 1,
+    testId: "field-divergence",
+  },
+  {
+    key: "role_anchor_unlock_turn",
+    label: "角色设定自改解锁（用户回合）",
+    hint: "角色在设定的用户回合数之后可以自行修改角色设定。",
+    min: 1,
+    testId: "field-anchor-unlock",
+  },
+];
+
 export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDialogProps) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [settings, setSettings] = useState<AppSettingsDto | null>(null);
@@ -97,6 +238,8 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   const [keyError, setKeyError] = useState<string | null>(null);
   /** 待确认的清除（点「清除」之后、真正调后端之前）。 */
   const [pendingClear, setPendingClear] = useState<ApiKeyRole | null>(null);
+  /** 当前导航页；从删除确认跳进来时直接落在「世界与数据」。 */
+  const [activePage, setActivePage] = useState<SettingsPage>(focusSection === "session" ? "session" : "overview");
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -127,6 +270,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   // 早滚会停在还没长出来的位置。
   useEffect(() => {
     if (!open || !focusSection || loading) return;
+    if (focusSection === "session") setActivePage("session");
     const target = contentRef.current?.querySelector<HTMLElement>(
       `[data-slot="settings-${focusSection}"]`,
     );
@@ -163,7 +307,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
     setKeyError(null);
     try {
       await clearApiKey(role);
-      toast.success(`「${KEY_ROLES.find((entry) => entry.role === role)?.label ?? role}」密钥已清除，从下一次开始新故事或切换会话起生效。`);
+      toast.success(`「${KEY_ROLES.find((entry) => entry.role === role)?.label ?? role}」密钥已清除，${APPLIES_NEXT_HINT}。`);
       await reload();
     } catch (error) {
       setKeyError(String(error));
@@ -238,46 +382,148 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent ref={contentRef} className="grid max-h-[85vh] gap-6 overflow-y-auto sm:max-w-2xl">
-          <DialogHeader>
+        <DialogContent
+          ref={contentRef}
+          className="flex h-[min(860px,90vh)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:w-[min(1180px,94vw)]"
+        >
+          <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
             <DialogTitle>设置</DialogTitle>
             <DialogDescription>
-              以下设置均保存在本机配置目录（默认 <code>~/.config/diorama/</code>）。
+              设置保存在本机配置目录（默认 <code>~/.config/diorama/</code>）；改动{APPLIES_NEXT_HINT}。
             </DialogDescription>
           </DialogHeader>
 
-          <KeySection
-            settings={settings}
-            drafts={drafts}
-            onDraft={(role, value) => setDrafts((prev) => ({ ...prev, [role]: value }))}
-            onClearRequest={setPendingClear}
-            onSave={() => void handleSaveKeys()}
-            saving={savingKeys}
-            error={keyError}
-          />
+          <div className="grid min-h-0 flex-1 grid-cols-[200px_minmax(0,1fr)]">
+            <nav className="min-h-0 overflow-y-auto border-r border-border/60 px-3 py-4" aria-label="设置导航">
+              {SETTINGS_PAGES.map((page) => (
+                <button
+                  key={page.id}
+                  type="button"
+                  data-settings-page={page.id}
+                  aria-current={activePage === page.id ? "page" : undefined}
+                  onClick={() => setActivePage(page.id)}
+                  className={`mb-0.5 w-full rounded-md px-3 py-1.5 text-left text-xs transition-colors ${
+                    page.child ? "pl-7" : ""
+                  } ${
+                    activePage === page.id
+                      ? "bg-muted font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                  }`}
+                >
+                  {page.label}
+                </button>
+              ))}
+            </nav>
 
-          <ContextSection
-            value={
-              settings
-                ? {
-                    window: settings.history_window,
-                    multiplier: settings.history_records_per_turn,
-                  }
-                : null
-            }
-            onSave={saveContext}
-            saving={savingContext}
-            error={contextError}
-          />
+            <div className="min-h-0 overflow-y-auto px-6 py-5">
+              {activePage === "overview" ? (
+                <div className="space-y-6">
+                  <KeySection
+                    settings={settings}
+                    drafts={drafts}
+                    onDraft={(role, value) => setDrafts((prev) => ({ ...prev, [role]: value }))}
+                    onClearRequest={setPendingClear}
+                    onSave={() => void handleSaveKeys()}
+                    saving={savingKeys}
+                    error={keyError}
+                  />
+                  <section className="border-t border-border/60 pt-5">
+                    <ConnectionSection settings={settings} onSaved={reload} />
+                  </section>
+                  <section className="border-t border-border/60 pt-5">
+                    <h3 className="mb-3 text-sm font-medium">提示词模板</h3>
+                    <PromptSection templates={templates} loading={loading} onReload={reload} />
+                  </section>
+                </div>
+              ) : null}
 
-          <SessionSection
-            value={settings ? settings.delete_memories_with_session : null}
-            onSave={saveDeleteMemories}
-            saving={savingSession}
-            error={sessionError}
-          />
+              {activePage === "chat" ? (
+                <div className="space-y-5">
+                  <ConnectionRef label="对话" />
+                  <section>
+                    <h3 className="mb-3 text-sm font-medium">上下文窗口</h3>
+                    <ContextSection
+                      value={
+                        settings
+                          ? {
+                              window: settings.history_window,
+                              multiplier: settings.history_records_per_turn,
+                            }
+                          : null
+                      }
+                      onSave={saveContext}
+                      saving={savingContext}
+                      error={contextError}
+                    />
+                  </section>
+                  <section className="border-t border-border/60 pt-5">
+                    <NumberFieldSection
+                      title="工具预算"
+                      fields={CHAT_FIELDS}
+                      settings={settings}
+                      onSaved={reload}
+                    />
+                  </section>
+                </div>
+              ) : null}
 
-          <PromptSection templates={templates} loading={loading} onReload={reload} />
+              {activePage === "director" ? (
+                <div className="space-y-5">
+                  <ConnectionRef label="导演" />
+                  <NumberFieldSection
+                    title="调度参数"
+                    fields={DIRECTOR_FIELDS}
+                    settings={settings}
+                    onSaved={reload}
+                  />
+                </div>
+              ) : null}
+
+              {activePage === "state" ? (
+                <div className="space-y-5">
+                  <ConnectionRef label="状态" />
+                  <NumberFieldSection
+                    title="结算重试"
+                    fields={STATE_FIELDS}
+                    settings={settings}
+                    onSaved={reload}
+                  />
+                </div>
+              ) : null}
+
+              {activePage === "write" ? (
+                <div className="space-y-5">
+                  <ConnectionRef label="写入" />
+                  <NumberFieldSection
+                    title="写入节奏"
+                    fields={WRITE_FIELDS}
+                    settings={settings}
+                    onSaved={reload}
+                  />
+                </div>
+              ) : null}
+
+              {activePage === "card" ? (
+                <div className="space-y-5">
+                  <ConnectionRef label="角色卡" />
+                  <NoControlsYet note="角色卡生成的开关与立绘接口将在字段接入后提供。" />
+                </div>
+              ) : null}
+
+              {activePage === "session" ? (
+                <SessionSection
+                  value={settings ? settings.delete_memories_with_session : null}
+                  onSave={saveDeleteMemories}
+                  saving={savingSession}
+                  error={sessionError}
+                />
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-3 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
+            <span>各节分别保存；改动{APPLIES_NEXT_HINT}。</span>
+          </div>
         </DialogContent>
       </Dialog>
 

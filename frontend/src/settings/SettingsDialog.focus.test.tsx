@@ -50,17 +50,28 @@ describe("设置页分区定位", () => {
     }
   });
 
-  it("顶栏入口不定位", async () => {
+  it("顶栏入口不定位，默认落在连接与模型页", async () => {
     const scrollIntoView = vi.fn();
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
       render(<SettingsDialog open onOpenChange={() => {}} />);
-      await screen.findByText("删除世界");
+      await screen.findByRole("button", { name: "连接与模型" });
       await waitFor(() => expect(getSettings).toHaveBeenCalled());
+      expect(
+        document.querySelector('[data-settings-page="overview"]')?.getAttribute("aria-current"),
+      ).toBe("page");
       expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       Element.prototype.scrollIntoView = original;
     }
+  });
+
+  it("导航按系统分，五个系统页在连接与模型之下", async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    for (const label of ["连接与模型", "对话", "导演", "状态", "写入", "角色卡", "世界与数据"]) {
+      expect(screen.getByRole("button", { name: label })).toBeTruthy();
+    }
+    expect(screen.queryByRole("button", { name: "UI 体验" })).toBeNull();
   });
 });

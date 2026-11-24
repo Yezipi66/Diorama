@@ -83,13 +83,21 @@ function violations(texts: string[]): string[] {
 const GATE_TIMEOUT = 20_000;
 
 describe("渲染后可见文案", () => {
-  it("设置页四节的可见文字无违规", async () => {
+  it("设置页各节的可见文字无违规", async () => {
     const { SettingsDialog } = await import("./settings/SettingsDialog");
     render(<SettingsDialog open onOpenChange={() => {}} />);
-    await screen.findByText("删除世界");
-    const dialog = screen.getByRole("dialog");
-    expect(visibleText(dialog).length).toBeGreaterThan(10);
-    expect(violations(visibleText(dialog))).toEqual([]);
+    await screen.findByRole("button", { name: "连接与模型" });
+
+    // 默认页 + 每个导航页都要扫：控件文案分布在各页，只扫默认页会漏掉
+    // 导演重试、状态重试、工具预算这些新接线的旋钮。
+    const pages = ["连接与模型", "对话", "导演", "状态", "写入", "角色卡", "世界与数据"];
+    const all: string[] = [];
+    for (const page of pages) {
+      fireEvent.click(screen.getByRole("button", { name: page }));
+      all.push(...visibleText(screen.getByRole("dialog")));
+    }
+    expect(all.length).toBeGreaterThan(10);
+    expect(violations(all)).toEqual([]);
   }, GATE_TIMEOUT);
 
   it("删除确认弹窗的可见文字无违规", async () => {
