@@ -1151,6 +1151,59 @@ impl EnvConf {
         result
     }
 
+    /// Merge a set of new values into an existing env.conf, keeping everything
+    /// the settings page does not know about.
+    ///
+    /// The old writer rebuilt the whole file from the form's fields. Anything
+    /// without a field — a hand-added key, a comment, a blank line — was
+    /// erased on the next save, even though the runtime still reads it. This
+    /// touches only the names handed in `updates`:
+    ///
+    /// - a name with `Some(value)` is replaced where it first appears, and any
+    ///   later duplicate is dropped; if it was absent, it is appended;
+    /// - a name with `None` is removed, which is how an emptied input clears a
+    ///   key (the old writer did the same by simply not emitting it);
+    /// - every other line is copied verbatim, in file order.
+    #[must_use]
+    pub fn merge(existing: &str, updates: &[(String, Option<String>)]) -> String {
+        let mut result: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("export ") {
+                if let Some(eq) = rest.find('=') {
+                    let key = rest[..eq].trim();
+                    if let Some((_, value)) = updates.iter().find(|(k, _)| k == key) {
+                        if !seen.iter().any(|k| k == key) {
+                            seen.push(key.to_string());
+                            if let Some(v) = value {
+                                result.push(format!("export {}=\"{}\"", key, v));
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            result.push(line.to_string());
+        }
+
+        for (key, value) in updates {
+            if seen.iter().any(|k| k == key) {
+                continue;
+            }
+            if let Some(v) = value {
+                result.push(format!("export {}=\"{}\"", key, v));
+            }
+        }
+
+        let mut out = result.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out
+    }
+
     /// A snapshot from pairs already in hand — for a test that must not touch
     /// this machine's config root, and for the settings page's own display of
     /// what is on disk.
@@ -1821,6 +1874,79 @@ export DIORAMA_UNRESOLVED_NAME
             ],
             "quotes stripped, unquoted kept, comment and value-less lines skipped"
         );
+    }
+
+    /// Saving one field must not erase keys the form has no field for. This is
+    /// the regression that let a save wipe hand-added keys and comments.
+    #[test]
+    fn env_conf_merge_keeps_unknown_keys_and_comments() {
+        let existing = "\
+# hand-added comment
+export DIORAMA_CHAT_MODEL=\"old-model\"
+export DIORAMA_HAND_WRITTEN=\"keep-me\"
+
+export DIORAMA_CARD_TOOL_ENABLED=\"on\"
+";
+        let updates = vec![(
+            "DIORAMA_CHAT_MODEL".to_owned(),
+            Some("new-model".to_owned()),
+        )];
+        let merged = EnvConf::merge(existing, &updates);
+        assert!(merged.contains("# hand-added comment"), "comment survives");
+        assert!(
+            merged.contains("export DIORAMA_HAND_WRITTEN=\"keep-me\""),
+            "unknown key survives"
+        );
+        assert!(
+            merged.contains("export DIORAMA_CARD_TOOL_ENABLED=\"on\""),
+            "key with no form field survives"
+        );
+        assert!(
+            merged.contains("export DIORAMA_CHAT_MODEL=\"new-model\""),
+            "known key replaced"
+        );
+        assert!(!merged.contains("old-model"), "old value gone");
+    }
+
+    /// An emptied box clears its key; a key the file lacks gets appended.
+    #[test]
+    fn env_conf_merge_removes_none_and_appends_new_keys() {
+        let existing = "export DIORAMA_CHAT_MODEL=\"old\"\nexport DIORAMA_WORLD_NAME=\"keep\"\n";
+        let updates = vec![
+            ("DIORAMA_CHAT_MODEL".to_owned(), None),
+            (
+                "DIORAMA_HISTORY_WINDOW".to_owned(),
+                Some("25".to_owned()),
+            ),
+        ];
+        let merged = EnvConf::merge(existing, &updates);
+        assert!(!merged.contains("DIORAMA_CHAT_MODEL"), "None removes the key");
+        assert!(
+            merged.contains("export DIORAMA_WORLD_NAME=\"keep\""),
+            "untouched key survives"
+        );
+        assert!(
+            merged.contains("export DIORAMA_HISTORY_WINDOW=\"25\""),
+            "absent key appended"
+        );
+    }
+
+    /// Duplicates of a managed key collapse to the one new value.
+    #[test]
+    fn env_conf_merge_drops_duplicates_of_managed_keys() {
+        let existing = "\
+export DIORAMA_HARD_CAP=\"4\"
+export DIORAMA_HARD_CAP=\"8\"
+export DIORAMA_HARD_CAP=\"12\"
+";
+        let updates = vec![("DIORAMA_HARD_CAP".to_owned(), Some("6".to_owned()))];
+        let merged = EnvConf::merge(existing, &updates);
+        assert_eq!(
+            merged.matches("DIORAMA_HARD_CAP").count(),
+            1,
+            "one line for the managed key"
+        );
+        assert!(merged.contains("export DIORAMA_HARD_CAP=\"6\""));
     }
 
     /// A line saved from an emptied box is the user saying "no opinion", and it

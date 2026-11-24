@@ -1821,6 +1821,34 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
     }
 }
 
+/// 收集一条 env.conf 更新：空串按删键处理（对应输入框清空）。
+/// 放在模块级而非 save_settings 内 —— tauri::command 的 proc macro 无法展开
+/// 函数体内定义的宏/函数。
+fn collect_env_update(updates: &mut Vec<(String, Option<String>)>, key: &str, value: Option<&str>) {
+    updates.push((
+        key.to_owned(),
+        value.filter(|v| !v.is_empty()).map(str::to_owned),
+    ));
+}
+
+/// 原子写 env.conf：同目录临时文件 + rename，写一半崩溃时留下完整旧文件。
+/// 不含密钥，权限走默认 umask（与 keys.toml 的 0600 不同）。
+fn write_env_conf(path: &std::path::Path, content: &str) -> Result<(), String> {
+    let tmp = path.with_extension(format!("conf.tmp{}", std::process::id()));
+    {
+        use std::io::Write as _;
+        let mut file = fs::File::create(&tmp)
+            .map_err(|e| format!("Failed to create {}: {}", tmp.display(), e))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to write {}: {}", tmp.display(), e))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to sync {}: {}", tmp.display(), e))?;
+    }
+    fs::rename(&tmp, path)
+        .map_err(|e| format!("Failed to replace {}: {}", path.display(), e))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn save_settings(settings: AppSettings) -> Result<(), String> {
     // Save API keys to keys.toml.
@@ -1843,178 +1871,130 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         let _ = fs::create_dir_all(parent);
     }
 
-    let mut lines: Vec<String> = Vec::new();
-
-    let push = |lines: &mut Vec<String>, key: &str, value: &str| {
-        if !value.is_empty() {
-            lines.push(format!("export {}=\"{}\"", key, value));
-        }
-    };
-
+    // 收集要改的键，再交给 EnvConf::merge 合并进盘上原文。
+    // 空值写 None（删键）—— 手写的 DIORAMA_CARD_TOOL_ENABLED 等没有表单字段，
+    // 全量重建会把它们抹掉；合并写只碰这里列出的名字。
+    let mut updates: Vec<(String, Option<String>)> = Vec::new();
     // Endpoints & models
-    push(&mut lines, "DIORAMA_CHAT_ENDPOINT", &settings.chat_endpoint);
-    push(&mut lines, "DIORAMA_CHAT_MODEL", &settings.chat_model);
-    push(
-        &mut lines,
-        "DIORAMA_WRITE_ENDPOINT",
-        &settings.write_endpoint,
-    );
-    push(&mut lines, "DIORAMA_WRITE_MODEL", &settings.write_model);
-    push(
-        &mut lines,
-        "DIORAMA_DIRECTOR_ENDPOINT",
-        &settings.director_endpoint,
-    );
-    push(
-        &mut lines,
-        "DIORAMA_DIRECTOR_MODEL",
-        &settings.director_model,
-    );
-    push(
-        &mut lines,
-        "DIORAMA_STATE_ENDPOINT",
-        &settings.state_endpoint,
-    );
-    push(&mut lines, "DIORAMA_STATE_MODEL", &settings.state_model);
-    push(&mut lines, "DIORAMA_CARD_ENDPOINT", &settings.card_endpoint);
-    push(&mut lines, "DIORAMA_CARD_MODEL", &settings.card_model);
+    collect_env_update(&mut updates, "DIORAMA_CHAT_ENDPOINT", Some(&settings.chat_endpoint));
+    collect_env_update(&mut updates, "DIORAMA_CHAT_MODEL", Some(&settings.chat_model));
+    collect_env_update(&mut updates, "DIORAMA_WRITE_ENDPOINT", Some(&settings.write_endpoint));
+    collect_env_update(&mut updates, "DIORAMA_WRITE_MODEL", Some(&settings.write_model));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_ENDPOINT", Some(&settings.director_endpoint));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_MODEL", Some(&settings.director_model));
+    collect_env_update(&mut updates, "DIORAMA_STATE_ENDPOINT", Some(&settings.state_endpoint));
+    collect_env_update(&mut updates, "DIORAMA_STATE_MODEL", Some(&settings.state_model));
+    collect_env_update(&mut updates, "DIORAMA_CARD_ENDPOINT", Some(&settings.card_endpoint));
+    collect_env_update(&mut updates, "DIORAMA_CARD_MODEL", Some(&settings.card_model));
 
     // Timeouts
-    if let Some(v) = settings.chat_timeout_secs {
-        push(&mut lines, "DIORAMA_CHAT_TIMEOUT_SECS", &v.to_string());
-    }
-    if let Some(v) = settings.write_timeout_secs {
-        push(&mut lines, "DIORAMA_WRITE_TIMEOUT_SECS", &v.to_string());
-    }
-    if let Some(v) = settings.director_timeout_secs {
-        push(&mut lines, "DIORAMA_DIRECTOR_TIMEOUT_SECS", &v.to_string());
-    }
-    if let Some(v) = settings.state_timeout_secs {
-        push(&mut lines, "DIORAMA_STATE_TIMEOUT_SECS", &v.to_string());
-    }
-    if let Some(v) = settings.card_timeout_secs {
-        push(&mut lines, "DIORAMA_CARD_TIMEOUT_SECS", &v.to_string());
-    }
+    collect_env_update(&mut updates,
+        "DIORAMA_CHAT_TIMEOUT_SECS", Some(&settings
+            .chat_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()));
+    collect_env_update(&mut updates,
+        "DIORAMA_WRITE_TIMEOUT_SECS", Some(&settings
+            .write_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()));
+    collect_env_update(&mut updates,
+        "DIORAMA_DIRECTOR_TIMEOUT_SECS", Some(&settings
+            .director_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()));
+    collect_env_update(&mut updates,
+        "DIORAMA_STATE_TIMEOUT_SECS", Some(&settings
+            .state_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()));
+    collect_env_update(&mut updates,
+        "DIORAMA_CARD_TIMEOUT_SECS", Some(&settings
+            .card_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()));
 
     // Retries
-    push(
-        &mut lines,
-        "DIORAMA_DIRECTOR_MAX_RETRIES",
-        &settings.director_max_retries.to_string(),
-    );
-    push(
-        &mut lines,
-        "DIORAMA_STATE_MAX_RETRIES",
-        &settings.state_max_retries.to_string(),
-    );
-    push(
-        &mut lines,
-        "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
-        &settings.director_retry_delay_ms.to_string(),
-    );
-    push(
-        &mut lines,
-        "DIORAMA_STATE_RETRY_DELAY_MS",
-        &settings.state_retry_delay_ms.to_string(),
-    );
+    collect_env_update(&mut updates,
+        "DIORAMA_DIRECTOR_MAX_RETRIES", Some(&settings.director_max_retries.to_string()));
+    collect_env_update(&mut updates,
+        "DIORAMA_STATE_MAX_RETRIES", Some(&settings.state_max_retries.to_string()));
+    collect_env_update(&mut updates,
+        "DIORAMA_DIRECTOR_RETRY_DELAY_MS", Some(&settings.director_retry_delay_ms.to_string()));
+    collect_env_update(&mut updates,
+        "DIORAMA_STATE_RETRY_DELAY_MS", Some(&settings.state_retry_delay_ms.to_string()));
 
-    // Thinking
+    // Thinking：关掉就是删键（读侧按 `on` 判定，缺键即 false）。
     if settings.chat_thinking {
-        push(&mut lines, "DIORAMA_CHAT_THINKING", "on");
+        collect_env_update(&mut updates, "DIORAMA_CHAT_THINKING", Some("on"));
+    } else {
+        collect_env_update(&mut updates, "DIORAMA_CHAT_THINKING", None);
     }
 
     // Tool budget
-    push(
-        &mut lines,
-        "DIORAMA_MAX_TOOL_ITERATIONS",
-        &settings.max_tool_iterations.to_string(),
-    );
-    push(
-        &mut lines,
-        "DIORAMA_MAX_TOOL_CALLS",
-        &settings.max_tool_calls_per_iteration.to_string(),
-    );
-    push(
-        &mut lines,
-        "DIORAMA_HARD_CAP",
-        &settings.hard_cap.to_string(),
-    );
-    push(
-        &mut lines,
-        "DIORAMA_DECAY_FACTOR",
-        &settings.decay_factor.to_string(),
-    );
+    collect_env_update(&mut updates,
+        "DIORAMA_MAX_TOOL_ITERATIONS", Some(&settings.max_tool_iterations.to_string()));
+    collect_env_update(&mut updates,
+        "DIORAMA_MAX_TOOL_CALLS", Some(&settings.max_tool_calls_per_iteration.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_HARD_CAP", Some(&settings.hard_cap.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_DECAY_FACTOR", Some(&settings.decay_factor.to_string()));
 
     // ⭐ debt-2 phase 10. Guarded rather than written blindly: the runtime
     // refuses zero, so persisting it would save a value the next launch ignores,
     // leaving the settings page showing a number nothing is running with.
     if settings.divergence_threshold > 0 {
-        push(
-            &mut lines,
-            "DIORAMA_DIVERGENCE_THRESHOLD",
-            &settings.divergence_threshold.to_string(),
-        );
+        collect_env_update(&mut updates,
+            "DIORAMA_DIVERGENCE_THRESHOLD", Some(&settings.divergence_threshold.to_string()));
+    } else {
+        collect_env_update(&mut updates, "DIORAMA_DIVERGENCE_THRESHOLD", None);
     }
 
     // ⭐ Written unguarded, unlike the threshold above: zero is a value the
     // runtime reads back as "no wait". Guarding it would mean the user could
     // set 0, see it in the box, and have it silently replaced by 50 at the
     // next launch — the box showing a number nothing is running with.
-    push(
-        &mut lines,
-        "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
-        &settings.role_anchor_unlock_turn.to_string(),
-    );
+    collect_env_update(&mut updates,
+        "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN", Some(&settings.role_anchor_unlock_turn.to_string()));
 
     // ⭐ Written unguarded, like the unlock turn above: zero is the control arm
     // ("no history"), the runtime honours it, and the box must be able to ask
     // for it.
-    push(
-        &mut lines,
-        "DIORAMA_HISTORY_WINDOW",
-        &settings.history_window.to_string(),
-    );
+    collect_env_update(&mut updates, "DIORAMA_HISTORY_WINDOW", Some(&settings.history_window.to_string()));
 
     // ⭐ Guarded at zero, like the divergence threshold above and unlike the
     // window right above it: the runtime refuses `records_per_turn: 0`, so
     // persisting it would leave a number in the file that the next launch
     // ignores — the box showing 0 while prompts are built with 10.
     if settings.history_records_per_turn > 0 {
-        push(
-            &mut lines,
-            "DIORAMA_HISTORY_RECORDS_PER_TURN",
-            &settings.history_records_per_turn.to_string(),
-        );
+        collect_env_update(&mut updates,
+            "DIORAMA_HISTORY_RECORDS_PER_TURN", Some(&settings.history_records_per_turn.to_string()));
+    } else {
+        collect_env_update(&mut updates, "DIORAMA_HISTORY_RECORDS_PER_TURN", None);
     }
 
     // Reply strategy
-    push(&mut lines, "DIORAMA_REPLY_STRATEGY", &settings.reply_order);
+    collect_env_update(&mut updates, "DIORAMA_REPLY_STRATEGY", Some(&settings.reply_order));
 
     // World name — skipped when empty, so an unnamed world leaves no key in
     // env.conf and reads back as empty rather than as `export X=""`, which
     // would make the top bar render an empty title.
-    push(&mut lines, "DIORAMA_WORLD_NAME", &settings.world_name);
-    push(
-        &mut lines,
-        "DIORAMA_UNRESOLVED_NAME",
-        &settings.unresolved_name,
-    );
+    collect_env_update(&mut updates, "DIORAMA_WORLD_NAME", Some(&settings.world_name));
+    collect_env_update(&mut updates, "DIORAMA_UNRESOLVED_NAME", Some(&settings.unresolved_name));
 
     // Delete-memories switch (issue #54). Written on every save, both ways:
     // unlike the world name this has a meaningful `false`, and a value that is
     // only written when true could never be turned off again.
-    push(
-        &mut lines,
-        "DIORAMA_DELETE_MEMORIES_WITH_SESSION",
-        if settings.delete_memories_with_session {
+    collect_env_update(&mut updates,
+        "DIORAMA_DELETE_MEMORIES_WITH_SESSION", Some(if settings.delete_memories_with_session {
             "true"
         } else {
             "false"
-        },
-    );
+        }));
 
-    fs::write(&env_path, lines.join("\n") + "\n")
-        .map_err(|e| format!("Failed to write env.conf: {}", e))?;
+    // 读盘上原文，合并刚才收集的名字，再原子写回。
+    let existing = fs::read_to_string(&env_path).unwrap_or_default();
+    let merged = dio_app::config::EnvConf::merge(&existing, &updates);
+    write_env_conf(&env_path, &merged)?;
 
     Ok(())
 }
