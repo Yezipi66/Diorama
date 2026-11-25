@@ -22,8 +22,15 @@ const LANES: ReadonlyArray<{
   endpoint: keyof AppSettingsDto;
   model: keyof AppSettingsDto;
   timeout: keyof AppSettingsDto;
+  thinking?: boolean;
 }> = [
-  { label: "对话", endpoint: "chat_endpoint", model: "chat_model", timeout: "chat_timeout_secs" },
+  {
+    label: "对话",
+    endpoint: "chat_endpoint",
+    model: "chat_model",
+    timeout: "chat_timeout_secs",
+    thinking: true,
+  },
   { label: "写入", endpoint: "write_endpoint", model: "write_model", timeout: "write_timeout_secs" },
   {
     label: "导演",
@@ -39,6 +46,7 @@ type Draft = {
   endpoint: string;
   model: string;
   timeout: string;
+  thinking: boolean;
 };
 
 function draftFrom(settings: AppSettingsDto): Record<string, Draft> {
@@ -51,6 +59,7 @@ function draftFrom(settings: AppSettingsDto): Record<string, Draft> {
         settings[lane.timeout] === null || settings[lane.timeout] === undefined
           ? ""
           : String(settings[lane.timeout]),
+      thinking: Boolean(settings.chat_thinking),
     };
   }
   return out;
@@ -73,8 +82,11 @@ export function ConnectionSection({ settings, onSaved }: ConnectionSectionProps)
     setDirty(false);
   }, [settings]);
 
-  const change = (lane: string, field: keyof Draft, value: string) => {
-    setDrafts((prev) => ({ ...prev, [lane]: { ...prev[lane], [field]: value } }));
+  const change = (lane: string, field: keyof Draft, value: string | boolean) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [lane]: { ...prev[lane], [field]: value } as Draft,
+    }));
     setDirty(true);
   };
 
@@ -93,6 +105,9 @@ export function ConnectionSection({ settings, onSaved }: ConnectionSectionProps)
         (next[lane.timeout] as number | null) =
           timeout === "" ? null : Number.parseInt(timeout, 10);
       }
+      const thinkingLane = LANES.find((lane) => lane.thinking);
+      const thinkingDraft = thinkingLane ? drafts[thinkingLane.label] : undefined;
+      if (thinkingDraft) next.chat_thinking = thinkingDraft.thinking;
       await saveSettings(next);
       setDirty(false);
       onSaved();
@@ -122,11 +137,11 @@ export function ConnectionSection({ settings, onSaved }: ConnectionSectionProps)
       <div className="space-y-3">
         {LANES.map((lane) => {
           const d = drafts[lane.label];
+          const rowClass = lane.thinking
+            ? "grid grid-cols-[64px_minmax(0,1.4fr)_minmax(0,1fr)_76px_92px] items-end gap-2 rounded-lg border border-border/60 p-3"
+            : "grid grid-cols-[64px_minmax(0,1.4fr)_minmax(0,1fr)_76px] items-end gap-2 rounded-lg border border-border/60 p-3";
           return (
-            <div
-              key={lane.label}
-              className="grid grid-cols-[64px_minmax(0,1.4fr)_minmax(0,1fr)_76px] items-end gap-2 rounded-lg border border-border/60 p-3"
-            >
+            <div key={lane.label} className={rowClass}>
               <div className="pb-1 text-xs text-muted-foreground">{lane.label}</div>
               <div className="space-y-1">
                 <Label className="text-[10px] text-muted-foreground">接口地址</Label>
@@ -158,10 +173,25 @@ export function ConnectionSection({ settings, onSaved }: ConnectionSectionProps)
                   className="h-8 text-xs"
                 />
               </div>
+              {lane.thinking ? (
+                <div className="space-y-1">
+                  <Label htmlFor="chat-thinking" className="text-[10px] text-muted-foreground">
+                    对话思考
+                  </Label>
+                  <input
+                    id="chat-thinking"
+                    type="checkbox"
+                    checked={d?.thinking ?? false}
+                    onChange={(e) => change(lane.label, "thinking", e.target.checked)}
+                    className="h-8 w-4 accent-primary"
+                  />
+                </div>
+              ) : null}
             </div>
           );
         })}
       </div>
+      <p className="text-[11px] text-muted-foreground">对话思考关闭时禁用；开启时由服务端决定。</p>
 
       {error ? (
         <p role="alert" className="text-xs text-destructive">

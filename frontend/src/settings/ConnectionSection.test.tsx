@@ -12,6 +12,7 @@ const BASE = {
   chat_endpoint: "https://chat.example/v1",
   chat_model: "chat-x",
   chat_timeout_secs: 30,
+  chat_thinking: false,
   write_endpoint: "",
   write_model: "",
   write_timeout_secs: null,
@@ -43,6 +44,14 @@ describe("连接与模型页", () => {
     }
   });
 
+  it("对话路显示两态的对话思考开关", () => {
+    render(<ConnectionSection settings={{ ...BASE, chat_thinking: true } as never} onSaved={() => {}} />);
+    const box = screen.getByLabelText("对话思考");
+    expect(box.getAttribute("type")).toBe("checkbox");
+    expect((box as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText("对话思考关闭时禁用；开启时由服务端决定。")).toBeTruthy();
+  });
+
   it("保存整包回传，空超时写成 null", async () => {
     const onSaved = vi.fn();
     render(<ConnectionSection settings={BASE as never} onSaved={onSaved} />);
@@ -60,7 +69,18 @@ describe("连接与模型页", () => {
     expect(payload.state_timeout_secs).toBeNull();
     // 没展示的字段原样交回。
     expect(payload.history_window).toBe(20);
+    expect(payload.chat_thinking).toBe(false);
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  });
+
+  it("切换对话思考后整包回传带新值", async () => {
+    render(<ConnectionSection settings={BASE as never} onSaved={() => {}} />);
+    fireEvent.click(screen.getByLabelText("对话思考"));
+    const save = screen.getByRole("button", { name: "保存连接配置" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    expect(saveSettings.mock.calls[0][0].chat_thinking).toBe(true);
   });
 
   it("超时填成非法值时禁用保存", async () => {
