@@ -87,6 +87,13 @@ describe("密钥一节：留空 ≠ 清空", () => {
     expect(text).toContain("留空");
     expect(text).toContain("保持");
     expect(text).toContain("清除");
+    // 前两句同义重复已合并；路径按辅助信息降级为小字。
+    expect(text).toContain("输入框留空时点「保存密钥」，原有密钥保持不变。");
+    expect(text).not.toContain("留空后保存，原来的密钥保持不变");
+    expect(text).not.toContain("车卡");
+    expect(screen.getByLabelText("角色卡")).toBeTruthy();
+    const path = screen.getByText("~/.config/diorama/keys.toml");
+    expect(path.parentElement?.className).toContain("text-[11px]");
   });
 
   it("每路各有一个「清除」按钮，且只有已设置的可以点", () => {

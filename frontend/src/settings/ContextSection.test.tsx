@@ -89,6 +89,8 @@ describe("窗口 0 是合法值，倍数 0 不是", () => {
     fireEvent.change(multiplierInput(), { target: { value: "0" } });
 
     expect(screen.getByRole("alert").textContent).toContain("倍数须为不小于 1 的整数。");
+    expect(document.body.textContent).toContain("该值须为不小于 1 的整数；0 不予保存。");
+    expect(document.body.textContent).not.toContain("按 10 计算");
     expect(saveButton().disabled).toBe(true);
     fireEvent.click(saveButton());
     expect(onSave).not.toHaveBeenCalled();

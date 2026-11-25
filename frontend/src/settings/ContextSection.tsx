@@ -152,7 +152,7 @@ export function ContextSection({
             aria-describedby="context-multiplier-hint"
           />
           <p id="context-multiplier-hint" className="text-[11px] text-muted-foreground">
-            前两个上限按用户回合计算，用户回合本身不决定发送量：20 个用户回合，在用户与一个角色在场时对应 40 条记录，在一个角色回合有 16 条发言时对应 320 条。消息上限倍数决定实际发送量的上限。该值取 1 及以上整数；填写 0 时按 10 计算。
+            前两个上限按用户回合计算，用户回合本身不决定发送量：20 个用户回合，在用户与一个角色在场时对应 40 条记录，在一个角色回合有 16 条发言时对应 320 条。消息上限倍数决定实际发送量的上限。该值须为不小于 1 的整数；0 不予保存。
           </p>
         </li>
       </ul>

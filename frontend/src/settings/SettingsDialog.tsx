@@ -534,7 +534,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           </div>
 
           <div className="flex shrink-0 items-center gap-3 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
-            <span>各节分别保存；改动{APPLIES_NEXT_HINT}。</span>
+            <span>各节分别保存。</span>
           </div>
         </DialogContent>
       </Dialog>

@@ -51,6 +51,14 @@ async function openPage(label: string) {
 }
 
 describe("系统页数值控件接线", () => {
+  it("生效时机只在标题下说一次，底部只说各节分别保存", async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    await screen.findByRole("button", { name: "连接与模型" });
+    expect(screen.getByText("各节分别保存。")).toBeTruthy();
+    const description = screen.getByText(/设置保存在本机配置目录/).textContent ?? "";
+    expect(description).toContain("从下一次新建世界或切换世界起生效");
+  });
+
   it("导演页展示已生效的重试与调度旋钮", async () => {
     await openPage("导演");
     expect(screen.getByTestId("field-director-retries")).toBeTruthy();

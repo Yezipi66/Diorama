@@ -8,7 +8,7 @@ import { APPLIES_NEXT_HINT } from "./sessionLabels";
 /**
  * 设置页第一节：每路 LLM 一份 API 密钥，以及「留空 ≠ 清空」这件事本身。
  *
- * 五路：对话 / 写入 / 导演 / 状态 / 车卡。车卡那一路是后加的，用来说明
+ * 五路：对话 / 写入 / 导演 / 状态 / 角色卡。角色卡那一路是后加的，用来说明
  * 「一个角色一份密钥」不是四条固定槽位，而是按 `Role::new` 的名字来（后端
  * `keys.toml` 是 `role = "key"` 的映射，加一路不需要改解析器）。
  *
@@ -79,7 +79,7 @@ export const KEY_ROLES: readonly {
   },
   {
     role: "card",
-    label: "车卡",
+    label: "角色卡",
     valueField: "card_api_key",
     setField: "card_key_set",
     envName: "DIORAMA_KEY_CARD",
@@ -117,14 +117,14 @@ export function KeySection({
       </h3>
 
       <p className="text-xs leading-relaxed text-muted-foreground">
-        <strong className="text-foreground">输入框留空不会清除原有密钥。</strong>
-        留空后保存，原来的密钥保持不变。框里的圆点只是遮挡显示，不是真实密钥，不改动也不会影响原密钥。
-        要删除密钥，用右侧的「清除」，确认后才会删除，删除后需要重新填写。
+        <strong className="text-foreground">输入框留空时点「保存密钥」，原有密钥保持不变。</strong>
+        框里的圆点只是遮挡显示，不是真实密钥。要删除密钥，用右侧的「清除」；确认后即删除，之后需要重新填写。
       </p>
-      <p className="text-xs text-muted-foreground">
-        密钥保存在本机配置目录（默认 <code>~/.config/diorama/keys.toml</code>），仅当前用户可读。保存或清除后，
-        <strong className="text-foreground">{APPLIES_NEXT_HINT}</strong>
-        ，当前对话不受影响。
+      <p className="text-[11px] text-muted-foreground">
+        密钥保存在本机配置目录（默认 <code>~/.config/diorama/keys.toml</code>），仅当前用户可读。
+      </p>
+      <p className="text-xs text-foreground">
+        保存或清除的结果{APPLIES_NEXT_HINT}，当前对话不受影响。
       </p>
 
       <ul className="grid gap-4">
