@@ -68,8 +68,8 @@ export function PromptSection({ templates, loading, onReload }: PromptSectionPro
         提示词模板
       </h3>
 
-      <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed">
-        <AlertTriangle className="mr-1 inline size-3.5 text-amber-600" />
+      <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs leading-relaxed">
+        <AlertTriangle className="mr-1 inline size-3.5 text-warning" />
         <strong className="text-foreground">提示词直接决定模型如何判断、如何说话。</strong>改错了<strong className="text-foreground">不会报错</strong>，
         只会让故事逐渐偏离。保存不会被拦截；如果修改后缺少 {"{%变量%}"}，下方会立即提示。保存后
         <strong className="text-foreground">{APPLIES_NEXT_HINT}</strong>
@@ -198,9 +198,9 @@ function PromptEditor({
       {blank && dirty ? (
         <p
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px]"
+          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
         >
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
           <span>
             内容为空。保存后将使用默认提示词。
           </span>
@@ -223,9 +223,9 @@ function PromptEditor({
       {misspelled.length > 0 ? (
         <p
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px]"
+          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
         >
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
           <span>
             {misspelled.map((name) => `{%${name}%}`).join("、")} 不是此提示词可用的变量，
             可能拼写有误。它会按原文发送给模型，可能出现在输出中。
@@ -241,7 +241,7 @@ function PromptEditor({
               className={
                 issue.severity === "high"
                   ? "text-[11px] text-destructive"
-                  : "text-[11px] text-amber-600"
+                  : "text-[11px] text-warning"
               }
             >
               {issue.severity === "high" ? "高风险：" : "提示："}

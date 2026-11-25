@@ -155,13 +155,7 @@ export function Composer({
         {menuOpen && slashMatches.length > 0 && (
           <div
             ref={menuRef}
-            className="absolute left-0 right-0 bottom-full mb-1.5 rounded-lg overflow-y-auto"
-            // 菜单浮层：深底完全不透明 + 细边框
-            style={{
-              background: "oklch(0.165 0.012 270)",
-              border: "1px solid oklch(1 0 0 / 12%)",
-              maxHeight: "min(56vh, 14rem)",
-            }}
+            className="absolute left-0 right-0 bottom-full mb-1.5 max-h-[min(56vh,14rem)] overflow-y-auto rounded-lg border border-border bg-popover shadow-lg"
           >
             <div className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-muted-foreground">
               <TerminalSquare className="h-3.5 w-3.5" />

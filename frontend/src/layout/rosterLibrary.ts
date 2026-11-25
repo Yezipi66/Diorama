@@ -19,9 +19,9 @@
 export function healthLampClass(health: string): string {
   switch (health) {
     case "Normal":
-      return "bg-emerald-500";
+      return "bg-success";
     case "Injured":
-      return "bg-amber-500";
+      return "bg-warning";
     case "Unconscious":
     case "Sleeping":
       return "bg-destructive";

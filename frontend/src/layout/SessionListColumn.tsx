@@ -52,7 +52,7 @@ export function SessionListColumn({
         <p className="text-[11px] leading-relaxed text-muted-foreground">正在读取世界列表…</p>
       ) : error ? (
         <div className="flex flex-col items-start gap-2">
-          <p className="text-[11px] leading-relaxed" style={{ color: "var(--cm-degraded)" }}>
+          <p className="text-[11px] leading-relaxed text-destructive">
             读取世界列表失败：{error}
           </p>
           {onRetry ? (

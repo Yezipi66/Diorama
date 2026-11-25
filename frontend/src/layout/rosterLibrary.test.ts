@@ -23,10 +23,10 @@ function row(
 
 describe("healthLampClass（灯的语义：类型才重要，名字不重要）", () => {
   it("绿 = 正常", () => {
-    expect(healthLampClass("Normal")).toContain("bg-emerald-500");
+    expect(healthLampClass("Normal")).toContain("bg-success");
   });
   it("黄 = 异常（受伤，但仍能说能动）", () => {
-    expect(healthLampClass("Injured")).toContain("bg-amber-500");
+    expect(healthLampClass("Injured")).toContain("bg-warning");
   });
   it("红 = 无法行动（昏迷、沉睡同档）", () => {
     expect(healthLampClass("Unconscious")).toContain("bg-destructive");
