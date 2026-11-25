@@ -17,6 +17,16 @@ export interface LorebookManagerProps {
   onClose: () => void;
 }
 
+/**
+ * 异常 → 界面文字。
+ *
+ * 后端失败给的是可展示的中文串；`Error` 只取 `message`，不把 `Error: ` 前缀
+ * 摊给用户（`String(e)` 会带上它）。
+ */
+function failureText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 const CSS_VARS = `
 ${MANAGER_TOKENS_CSS}
 .lb-root {
@@ -137,7 +147,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
     setBaseline("[]");
     void getWorldLorebook(selectedSession)
       .then((raw) => { if (!cancelled) acceptView(raw as WorldViewDto); })
-      .catch((e) => { if (!cancelled) setError(`读取世界设定失败：${e}`); })
+      .catch((e) => { if (!cancelled) setError(`读取世界设定失败：${failureText(e)}`); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [selectedSession]);
@@ -194,7 +204,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
       setMode("current");
       setSelectedVersion(null);
       setRevertReason("");
-    } catch (e) { setError(`读取世界设定失败：${e}`); }
+    } catch (e) { setError(`读取世界设定失败：${failureText(e)}`); }
     finally { endWrite(); }
   };
 
@@ -217,9 +227,9 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
         } : null);
         setCollapsed(new Set());
       } catch (e) {
-        setError(`保存已成功，但重新读取失败：${e}。重新读取后可继续编辑。`);
+        setError(`保存已成功，但重新读取失败：${failureText(e)}。重新读取后可继续编辑。`);
       }
-    } catch (e) { setError(`保存失败：${e}`); }
+    } catch (e) { setError(`保存失败：${failureText(e)}`); }
     finally { endWrite(); }
   };
 
@@ -237,9 +247,9 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
         setRevertReason("");
         setMode("current");
       } catch (e) {
-        setError(`回退已成功，但重新读取失败：${e}。重新读取后可继续编辑。`);
+        setError(`回退已成功，但重新读取失败：${failureText(e)}。重新读取后可继续编辑。`);
       }
-    } catch (e) { setError(`回退失败：${e}`); }
+    } catch (e) { setError(`回退失败：${failureText(e)}`); }
     finally { endWrite(); }
   };
 
@@ -248,7 +258,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
     try {
       await armWorldReplay(selectedSession);
       setNotice("已安排重播设定集，在下一个角色回合生效；生效时使用那一刻已保存的内容与开关状态。");
-    } catch (e) { setError(`安排重播失败：${e}`); }
+    } catch (e) { setError(`安排重播失败：${failureText(e)}`); }
     finally { endWrite(); }
   };
 
@@ -261,7 +271,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
       await setWorldEntryEnabled(selectedSession!, item.id, nextEnabled);
       setView((prev) => prev ? { ...prev, enabled: { ...prev.enabled, [item.id]: nextEnabled } } : prev);
       setNotice(nextEnabled ? "条目已启用（即时生效）" : "条目已停用（即时生效）");
-    } catch (e) { setError(`开关更新失败：${e}`); }
+    } catch (e) { setError(`开关更新失败：${failureText(e)}`); }
     finally { endWrite(); }
   };
 
