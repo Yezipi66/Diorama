@@ -1712,8 +1712,6 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         }
     };
 
-    let parse_u32 = |s: &str| -> u32 { s.parse::<u32>().unwrap_or_default() };
-
     // 与 `Settings::from_env` 同一个兜底：键没写过时显示出厂值，不是 0。
     // 接线之后 0 不再是「没配」的同义词 —— state 作业会在第一次失败就搁置，
     // 工具循环会少一轮 —— 所以这里必须把「没写」和「写了 0」分开。
@@ -1725,7 +1723,15 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         }
     };
 
-    let parse_f64 = |s: &str| -> f64 { s.parse::<f64>().unwrap_or_default() };
+    // 与 `parse_u32_or` 同一取向：键没写或写坏时显示出厂值，不是 0.0。
+    // 衰减系数 0.0 会把角色第二次发言的概率压成零，而它的出厂值是 0.7。
+    let parse_f64_or = |s: &str, default: f64| -> f64 {
+        if s.trim().is_empty() {
+            default
+        } else {
+            s.parse::<f64>().unwrap_or(default)
+        }
+    };
 
     let chat_timeout_str = get_env("DIORAMA_CHAT_TIMEOUT_SECS");
     let write_timeout_str = get_env("DIORAMA_WRITE_TIMEOUT_SECS");
@@ -1768,7 +1774,7 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         state_timeout_secs: parse_u64(&state_timeout_str),
         card_timeout_secs: parse_u64(&card_timeout_str),
 
-        director_max_retries: parse_u32(&get_env("DIORAMA_DIRECTOR_MAX_RETRIES")),
+        director_max_retries: parse_u32_or(&get_env("DIORAMA_DIRECTOR_MAX_RETRIES"), 3),
         state_max_retries: parse_u32_or(&get_env("DIORAMA_STATE_MAX_RETRIES"), 3),
         director_retry_delay_ms: parse_u64(&get_env("DIORAMA_DIRECTOR_RETRY_DELAY_MS"))
             .unwrap_or(500),
@@ -1777,9 +1783,15 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
 
         max_tool_iterations: parse_u32_or(&get_env("DIORAMA_MAX_TOOL_ITERATIONS"), 3),
-        max_tool_calls_per_iteration: parse_u32(&get_env("DIORAMA_MAX_TOOL_CALLS")),
-        hard_cap: parse_u32(&get_env("DIORAMA_HARD_CAP")),
-        decay_factor: parse_f64(&get_env("DIORAMA_DECAY_FACTOR")),
+        max_tool_calls_per_iteration: parse_u32_or(&get_env("DIORAMA_MAX_TOOL_CALLS"), 4),
+        hard_cap: parse_u32_or(
+            &get_env("DIORAMA_HARD_CAP"),
+            dio_app::multi_char::DEFAULT_HARD_CAP,
+        ),
+        decay_factor: parse_f64_or(
+            &get_env("DIORAMA_DECAY_FACTOR"),
+            dio_app::multi_char::DEFAULT_DECAY_FACTOR,
+        ),
         // ⭐ An unset or unusable value reads as the shipped default, which is
         // the same fallback `Settings::from_env` applies. Showing 0 here would
         // be a lie the user could not act on: they cannot set it to 0 (it is
@@ -10099,6 +10111,8 @@ mod settings_secret_tests {
             ),
             ("DIORAMA_CHAT_TIMEOUT_SECS".into(), "77".into()),
             ("DIORAMA_MAX_TOOL_ITERATIONS".into(), "9".into()),
+            ("DIORAMA_DIRECTOR_MAX_RETRIES".into(), "7".into()),
+            ("DIORAMA_MAX_TOOL_CALLS".into(), "6".into()),
             ("DIORAMA_STATE_MAX_RETRIES".into(), "5".into()),
             ("DIORAMA_STATE_RETRY_DELAY_MS".into(), "1200".into()),
             ("DIORAMA_HARD_CAP".into(), "13".into()),
@@ -10120,6 +10134,8 @@ mod settings_secret_tests {
         assert_eq!(settings.state_endpoint, "https://state.example.invalid/v1");
         assert_eq!(settings.chat_timeout_secs, Some(77));
         assert_eq!(settings.max_tool_iterations, 9);
+        assert_eq!(settings.director_max_retries, 7);
+        assert_eq!(settings.max_tool_calls_per_iteration, 6);
         assert_eq!(settings.state_max_retries, 5);
         assert_eq!(settings.state_retry_delay_ms, 1200);
         assert_eq!(settings.hard_cap, 13);
@@ -10132,14 +10148,19 @@ mod settings_secret_tests {
         assert_eq!(settings.world_name, "云隐剑冢");
     }
 
-    /// 接线之后这两个值真的会被消费：state 作业第一次失败就 park、工具循环
-    /// 少一轮。所以「键没写」必须读成出厂值，不能是 0 —— 界面显示 0 会让
-    /// 用户以为自己配了「零次重试」，而真相只是没配。
+    /// 接线之后这些值真的会被消费：state 作业第一次失败就 park、工具循环
+    /// 少一轮、衰减系数 0.0 会把第二次发言概率压成零。所以「键没写」必须
+    /// 读成出厂值，不能是 0 —— 界面显示 0 会让用户以为自己配了「零次重试」，
+    /// 而真相只是没配。
     #[test]
     fn unwired_retry_and_iteration_keys_read_as_shipped_defaults() {
         let settings = settings_from(KeysToml::default(), vec![]);
+        assert_eq!(settings.director_max_retries, 3);
         assert_eq!(settings.state_max_retries, 3);
         assert_eq!(settings.max_tool_iterations, 3);
+        assert_eq!(settings.max_tool_calls_per_iteration, 4);
+        assert_eq!(settings.hard_cap, 8);
+        assert_eq!(settings.decay_factor, 0.7);
 
         // 显式写 0 是用户的选择，必须保住 —— 兜底只针对「没写/写坏」。
         let zeroes = settings_from(
