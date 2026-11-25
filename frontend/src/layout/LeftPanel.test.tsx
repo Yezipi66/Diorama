@@ -15,7 +15,7 @@ beforeEach(() => {
       {
         id: "ch_geo",
         title: "地理",
-        entries: [{ id: "e1", name: "苍山", content: "苍山终年积雪。", keys: ["苍山"] }],
+        entries: [{ id: "e1", name: "苍山", content: "苍山终年积雪。", keys: ["苍山"], enabled: true }],
       },
       { id: "ch_rules", title: "规矩", entries: [] },
     ],
