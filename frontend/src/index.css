@@ -21,6 +21,12 @@
   --accent-foreground: hsl(240 5.9% 10%);
   --destructive: hsl(0 72.22% 50.59%);
   --destructive-foreground: hsl(0 0% 98%);
+  /* 三个语义色：警告（琥珀）、正常（绿）、未保存（蓝）。
+   * 取值分别沿用原 Tailwind amber-500、emerald-500 与管理页 --cm-dirty，
+   * 收敛写法而不改观感。 */
+  --warning: hsl(38 92% 50%);
+  --success: hsl(160 84% 39%);
+  --info: hsl(214 78% 56%);
   /* 「听不到的」两种颜色：星号标记的一色、括号标记的一色。
    * 渲染只分两类（说出来的话、听不到的），后两类共用同一种小字样式，
    * 只有颜色不同。名字按**标记**起，不按语义：模型经常拿括号写动作，
@@ -50,6 +56,9 @@
   --accent-foreground: hsl(0 0% 98%);
   --destructive: hsl(0 72% 58%);
   --destructive-foreground: hsl(0 0% 9%);
+  --warning: hsl(38 92% 50%);
+  --success: hsl(160 84% 39%);
+  --info: hsl(214 78% 56%);
   /* 暗色下的两个「听不到的」色：对 --background(#09090b) 分别是 8.88:1
    * （星号）与 8.46:1（括号），与 --muted-foreground(7.76:1) 同级 ——
    * 比正文（19:1）明显轻，但仍然可读。 */
@@ -77,6 +86,9 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  --color-info: var(--info);
   --color-unheard-star: var(--unheard-star);
   --color-unheard-paren: var(--unheard-paren);
   --color-border: var(--border);
