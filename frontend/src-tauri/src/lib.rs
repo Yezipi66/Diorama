@@ -864,6 +864,12 @@ pub struct AppSettings {
     pub state_retry_delay_ms: u64,
     // Thinking
     pub chat_thinking: bool,
+    /// 对话模型是否被提供「生成角色卡」调用。缺键 = 开；关必须写 `false`。
+    pub card_tool_enabled: bool,
+    /// ComfyUI 服务地址；空串 = 没有立绘步骤。
+    pub portrait_endpoint: String,
+    /// ComfyUI 工作流文件；空串 = 用内置最小图。
+    pub portrait_workflow: String,
     // Tool budget
     pub max_tool_iterations: u32,
     pub max_tool_calls_per_iteration: u32,
@@ -994,6 +1000,9 @@ impl Default for AppSettings {
             director_retry_delay_ms: 500,
             state_retry_delay_ms: 500,
             chat_thinking: false,
+            card_tool_enabled: true,
+            portrait_endpoint: String::new(),
+            portrait_workflow: String::new(),
             max_tool_iterations: 3,
             max_tool_calls_per_iteration: 4,
             hard_cap: 8,
@@ -1798,6 +1807,12 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
 
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
+        // 缺键 = 开，只有精确的 `true`（不分大小写）才开；与 `config.rs` 一致。
+        // 不能用 `get_env`：它把缺键也变成空串，会把默认开读成关。
+        card_tool_enabled: get_env_opt("DIORAMA_CARD_TOOL_ENABLED")
+            .map_or(true, |v| v.eq_ignore_ascii_case("true")),
+        portrait_endpoint: get_env("DIORAMA_PORTRAIT_ENDPOINT"),
+        portrait_workflow: get_env("DIORAMA_PORTRAIT_WORKFLOW"),
 
         max_tool_iterations: parse_u32_or(&get_env("DIORAMA_MAX_TOOL_ITERATIONS"), 3),
         max_tool_calls_per_iteration: parse_u32_or(&get_env("DIORAMA_MAX_TOOL_CALLS"), 4),
@@ -1984,6 +1999,13 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     } else {
         collect_env_update(&mut updates, "DIORAMA_CHAT_THINKING", None);
     }
+
+    // 角色卡生成开关与 thinking 相反：缺键是「开」，所以关掉必须写死
+    // `false` —— 删键会让下一次启动又把这个调用提供给模型。
+    collect_env_update(&mut updates,
+        "DIORAMA_CARD_TOOL_ENABLED", Some(if settings.card_tool_enabled { "true" } else { "false" }));
+    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_ENDPOINT", Some(&settings.portrait_endpoint));
+    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_WORKFLOW", Some(&settings.portrait_workflow));
 
     // Tool budget
     collect_env_update(&mut updates,
@@ -10157,6 +10179,9 @@ mod settings_secret_tests {
                 "https://state.example.invalid/v1".into(),
             ),
             ("DIORAMA_CHAT_TIMEOUT_SECS".into(), "77".into()),
+            ("DIORAMA_CARD_TOOL_ENABLED".into(), "false".into()),
+            ("DIORAMA_PORTRAIT_ENDPOINT".into(), "http://127.0.0.1:8188".into()),
+            ("DIORAMA_PORTRAIT_WORKFLOW".into(), "/workflows/portrait.json".into()),
             ("DIORAMA_MAX_TOOL_ITERATIONS".into(), "9".into()),
             ("DIORAMA_DIRECTOR_MAX_RETRIES".into(), "7".into()),
             ("DIORAMA_MAX_TOOL_CALLS".into(), "6".into()),
@@ -10181,6 +10206,9 @@ mod settings_secret_tests {
         assert_eq!(settings.write_model, "write-model-y");
         assert_eq!(settings.state_endpoint, "https://state.example.invalid/v1");
         assert_eq!(settings.chat_timeout_secs, Some(77));
+        assert!(!settings.card_tool_enabled);
+        assert_eq!(settings.portrait_endpoint, "http://127.0.0.1:8188");
+        assert_eq!(settings.portrait_workflow, "/workflows/portrait.json");
         assert_eq!(settings.max_tool_iterations, 9);
         assert_eq!(settings.director_max_retries, 7);
         assert_eq!(settings.max_tool_calls_per_iteration, 6);
@@ -10356,6 +10384,34 @@ mod settings_secret_tests {
             )],
         );
         assert_eq!(custom.no_reply_notice, "此刻无人回应。");
+    }
+
+    /// 角色卡生成开关缺键是开；关掉必须由 `false` 明确表达。立绘两字段
+    /// 缺键读成空串，与「没有立绘步骤」同一取向。
+    #[test]
+    fn card_tool_defaults_on_and_portrait_keys_read_back_as_written() {
+        let absent = settings_from(KeysToml::default(), vec![]);
+        assert!(absent.card_tool_enabled);
+        assert_eq!(absent.portrait_endpoint, "");
+        assert_eq!(absent.portrait_workflow, "");
+
+        let off = settings_from(
+            KeysToml::default(),
+            vec![
+                ("DIORAMA_CARD_TOOL_ENABLED".to_string(), "false".to_string()),
+                (
+                    "DIORAMA_PORTRAIT_ENDPOINT".to_string(),
+                    "http://127.0.0.1:8188".to_string(),
+                ),
+                (
+                    "DIORAMA_PORTRAIT_WORKFLOW".to_string(),
+                    "/workflows/portrait.json".to_string(),
+                ),
+            ],
+        );
+        assert!(!off.card_tool_enabled);
+        assert_eq!(off.portrait_endpoint, "http://127.0.0.1:8188");
+        assert_eq!(off.portrait_workflow, "/workflows/portrait.json");
     }
 }
 

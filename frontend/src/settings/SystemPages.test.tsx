@@ -34,6 +34,9 @@ const BASE = {
   divergence_threshold: 10,
   self_write_rounds: 50,
   no_reply_notice: "此刻没有可回应的角色。",
+card_tool_enabled: true,
+portrait_endpoint: "",
+portrait_workflow: "",
   role_anchor_unlock_turn: 50,
 };
 
@@ -125,6 +128,43 @@ describe("系统页数值控件接线", () => {
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
     expect(saveSettings.mock.calls[0][0].no_reply_notice).toBe("");
     expect(saveSettings.mock.calls[0][0].history_window).toBe(20);
+  });
+
+  it("角色卡页展示生成开关与立绘配置，关时整包回传 false", async () => {
+    await openPage("角色卡");
+    const toggle = screen.getByTestId("field-card-tool-enabled");
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByTestId("field-portrait-endpoint"), {
+      target: { value: "http://127.0.0.1:8188" },
+    });
+    fireEvent.change(screen.getByTestId("field-portrait-workflow"), {
+      target: { value: "/workflows/portrait.json" },
+    });
+    fireEvent.click(screen.getByTestId("card-settings-save"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.card_tool_enabled).toBe(false);
+    expect(payload.portrait_endpoint).toBe("http://127.0.0.1:8188");
+    expect(payload.portrait_workflow).toBe("/workflows/portrait.json");
+    expect(payload.no_reply_notice).toBe("此刻没有可回应的角色。");
+  });
+
+  it("连接引用按钮定位到连接配置锚点", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      await openPage("角色卡");
+      fireEvent.click(screen.getByRole("button", { name: "查看连接与模型" }));
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+      expect(document.querySelector('[data-slot="settings-connections"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-settings-page="overview"]')?.getAttribute("aria-current"),
+      ).toBe("page");
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it("对话页展示工具预算旋钮", async () => {

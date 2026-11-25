@@ -39,6 +39,9 @@ beforeEach(() => {
     delete_memories_with_session: false,
     self_write_rounds: 50,
     no_reply_notice: "此刻没有可回应的角色。",
+card_tool_enabled: true,
+portrait_endpoint: "",
+portrait_workflow: "",
   });
   listPromptTemplates.mockReset();
   listPromptTemplates.mockResolvedValue([]);

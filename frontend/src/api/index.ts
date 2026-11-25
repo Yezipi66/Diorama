@@ -889,6 +889,11 @@ export interface AppSettingsDto {
   /** 车卡的端点与模型。两条都空 = 没配，后端不注册 card 角色（不回退到 chat）。 */
   card_endpoint: string;
   card_model: string;
+  /** 对话模型是否被提供「生成角色卡」调用。默认开，关需要显式写 `false`。 */
+  card_tool_enabled: boolean;
+  /** 立绘服务地址与工作流文件。空串 = 没有立绘步骤 / 用内置工作流。 */
+  portrait_endpoint: string;
+  portrait_workflow: string;
   // 超时（秒；null = 后端默认）
   chat_timeout_secs: number | null;
   write_timeout_secs: number | null;
