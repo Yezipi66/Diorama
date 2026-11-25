@@ -4,8 +4,8 @@
 //!
 //! Phase 7 produces a [`LongTermEvaluation`] — a set of mechanically checked
 //! claims about a card, each pinned to the version it was checked against. This
-//! module turns the accepted ones into card revisions, and it does so through one
-//! narrow conversion: [`FieldChangeClaim`].
+//! module turns the accepted ones into a card, and it does so through one narrow
+//! conversion: [`FieldChangeClaim`].
 //!
 //! # Why the conversion is the whole design
 //!
@@ -19,16 +19,17 @@
 //!
 //! - the character is re-parsed through [`CharacterId`], so a claim cannot name
 //!   a character by an unchecked string;
-//! - the baseline is *re-read from the head*, not copied from the evaluation. An
-//!   evaluation's `base_card_version` is a statement about the past; the head is
-//!   the only thing that says what is true now.
-//! - the accepted list is walked in order, and the first refusal stops the batch.
+//! - the baseline is *re-read from the base card*, not copied from the
+//!   evaluation. An evaluation's `base_card_version` is a statement about the
+//!   past; the base card is the only thing that says what is true now.
+//! - the accepted list is walked in order, and each claim is applied to the
+//!   batch's own work so far.
 //!
 //! That last one is the important asymmetry. Within one evaluation several
 //! claims may be about the same card, and applying them one at a time against a
-//! head that each one does not see would let the second silently overwrite the
-//! first. Each claim is therefore applied to the head *plus everything already
-//! applied in this batch*, so a batch is one atomic step onto one version.
+//! base that each one does not see would let the second silently overwrite the
+//! first. Each claim is therefore applied to the base *plus everything already
+//! applied in this batch*, so a batch is one atomic step onto one card.
 //!
 //! # What this module must never do
 //!
@@ -43,9 +44,20 @@
 //! a bare `NotDeclared` from a card that happens to declare it mutable.
 //!
 //! **It never writes the card file.** The authoring file on disk is what an
-//! author wrote; the runtime card is the head of the version chain. Rewriting
-//! the file would make an LLM's evaluation an edit to a human's source, and
-//! there would be no way back to what was written.
+//! author wrote; the runtime card is the chain and the session's instance.
+//! Rewriting the file would make an LLM's evaluation an edit to a human's
+//! source, and there would be no way back to what was written.
+//!
+//! # The chain and the instance are separate writes
+//!
+//! The global chain is the character's one shared history, written only by
+//! user/author actions — a manual edit, a rollback, an import, a portrait save.
+//! A session's [`CardInstance`] is what one conversation talks to, and its card
+//! portion moves through exactly three entries: a rebase onto a chain version, a
+//! person's manual edit, and the State LLM's long-term evaluation. A global write
+//! never touches a session's interior or divergence counters, and an instance
+//! write never appends to the global chain. The two are reconciled only when a
+//! person explicitly rebases the session onto a version.
 
 use dio_core::card_field::{
     card_content_hash, card_field_value, diff_cards, ClaimSource, FieldChangeClaim,
@@ -57,7 +69,7 @@ use dio_core::card_revision::{
 use dio_core::character_card::CharacterCard;
 use dio_core::divergence::DivergenceStore;
 use dio_core::scope::EvolvedField;
-use dio_core::session::{CharacterId, EvolvedInterior, SessionId};
+use dio_core::session::{CardInstance, CharacterId, SessionId};
 use dio_store::SqliteCharacterMemoryRepository;
 
 use crate::long_term::{is_identity_field, is_relationship_field, LongTermEvaluation};
@@ -177,48 +189,29 @@ pub struct RefusedClaim {
     pub reason: String,
 }
 
-/// What applying one evaluation produced.
+/// What running one evaluation's accepted claims against a base card produced.
+///
+/// A pure value: no store, no revision, no write. The caller decides what the
+/// batch means — a session instance's new content, or nothing when the card did
+/// not move. `card` equals the base when every claim was refused, which is a
+/// conclusion and not a failure.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AppliedEvaluation {
-    /// The version the batch produced. `None` when every claim was refused, in
-    /// which case nothing was written at all.
-    pub revision: Option<CardRevision>,
-    /// Claims that did not become claims, each with the rule that stopped it.
+pub struct AppliedBatch {
+    /// The card after every accepted claim.
+    pub card: CharacterCard,
+    /// Claims that did not become part of the card, each with the rule that
+    /// stopped it.
     pub refused: Vec<RefusedClaim>,
+    /// Consequences the applied claims carry. Empty for a model's claims, and
+    /// the reason a person's hand edit is reported rather than refused.
+    pub warnings: Vec<ApplyWarning>,
 }
 
-impl AppliedEvaluation {
-    /// Whether the card moved.
+impl AppliedBatch {
+    /// Whether the batch moved the card off `base`.
     #[must_use]
-    pub fn applied(&self) -> bool {
-        self.revision.is_some()
-    }
-
-    /// A one-line report, for the chat loop's turn summary.
-    #[must_use]
-    pub fn summary(&self) -> String {
-        match &self.revision {
-            None => format!(
-                "{} 的长期变更未被应用（{} 项被拒）",
-                self.character_label(),
-                self.refused.len()
-            ),
-            Some(revision) => {
-                let changes: Vec<String> = revision.diff.iter().map(ToString::to_string).collect();
-                format!(
-                    "{} 的角色卡升到 v{}（{}）",
-                    self.character_label(),
-                    revision.version,
-                    changes.join("; ")
-                )
-            }
-        }
-    }
-
-    fn character_label(&self) -> String {
-        self.revision
-            .as_ref()
-            .map_or_else(|| "该角色".to_string(), |r| r.character.to_string())
+    pub fn applied(&self, base: &CharacterCard) -> bool {
+        self.card != *base
     }
 }
 
@@ -239,19 +232,20 @@ pub fn subject_of(evaluation: &LongTermEvaluation) -> Result<CharacterId, Handov
     })
 }
 
-/// What applying an evaluation did, in the few fields a caller reports.
+/// What applying an evaluation to one session's instance did, in the few fields
+/// a caller reports.
 ///
-/// A compact stand-in for [`AppliedEvaluation`] rather than the whole thing: the
-/// job outcome that carries this crosses a thread on every poll, and the full
-/// result holds a whole [`CardRevision`] — which holds a whole card. The history
-/// is one read away for anyone who wants the detail; a turn summary is not.
+/// A compact stand-in for the whole batch rather than the card itself: the job
+/// outcome that carries this crosses a thread on every poll, and the card is one
+/// read away for anyone who wants the detail; a turn summary is not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedSummary {
     /// Whose card moved.
     pub character: String,
-    /// The version the card moved to.
+    /// The chain version the instance is based on. The instance's own content
+    /// hash moved; this is the version it still claims provenance from.
     pub version: u64,
-    /// That version's content hash.
+    /// The instance's new content hash.
     pub content_hash: String,
     /// One line per field that changed, rendered.
     pub changes: Vec<String>,
@@ -260,23 +254,11 @@ pub struct AppliedSummary {
 }
 
 impl AppliedSummary {
-    /// The summary of an applied evaluation, or `None` when nothing applied.
-    #[must_use]
-    pub fn of(outcome: &AppliedEvaluation) -> Option<Self> {
-        outcome.revision.as_ref().map(|r| Self {
-            character: r.character.to_string(),
-            version: r.version,
-            content_hash: r.content_hash.clone(),
-            changes: r.diff.iter().map(ToString::to_string).collect(),
-            refused: outcome.refused.clone(),
-        })
-    }
-
     /// A one-line report for a turn summary.
     #[must_use]
     pub fn summary(&self) -> String {
         format!(
-            "{} 的角色卡升到 v{}（{}）",
+            "{} 的角色卡实例已更新（v{}：{}）",
             self.character,
             self.version,
             self.changes.join("; ")
@@ -344,53 +326,73 @@ pub fn claim_for(
     })
 }
 
-/// Apply every accepted claim in `evaluation`, as one step onto one version.
+/// Apply every accepted claim in `evaluation` to one base card, as one step.
+///
+/// Pure: the base is a value, and nothing is read from or written to a store.
+/// The batch is what the three instance entries share — a rebase, a hand edit
+/// and a model's evaluation all end with "here is the card that should now be in
+/// force", and none of them needs a chain to compute it.
 ///
 /// # Errors
 ///
-/// [`CardApplyError::History`] for a store that cannot be read or written, and
-/// [`CardApplyError::Handover`] when the evaluation's subject is not an id. A claim that fails any mechanical check is **not** an error: it is
-/// collected into [`AppliedEvaluation::refused`] and the rest of the batch still
-/// applies, because a batch with one bad claim in it is a batch with one less
-/// change, not a batch that must be retried whole.
+/// [`CardApplyError::Handover`] when the evaluation's subject is not an id. A
+/// claim that fails any mechanical check is **not** an error: it is collected
+/// into [`AppliedBatch::refused`] and the rest of the batch still applies,
+/// because a batch with one bad claim in it is a batch with one less change, not
+/// a batch that must be retried whole.
 ///
-/// # Why the first refusal does not stop the batch
+/// # Why a refusal does not stop the batch
 ///
 /// Two claims in one evaluation can both be legal against the card as it stands
 /// and still conflict with each other — a model asked for two changes to the
-/// same field. Each is checked against the head *plus what has already been
+/// same field. Each is checked against the base *plus what has already been
 /// applied in this batch*, so the second one sees the first one's result and is
 /// refused as a stale `before` if it disagrees. The one that survives is the one
 /// that matches the card; neither silently wins.
-pub fn apply_evaluation<S: CardRevisionStore + ?Sized>(
-    store: &S,
+pub fn apply_claims_against(
+    base: &CardInstance,
     evaluation: &LongTermEvaluation,
     recorded_at: i64,
-) -> Result<AppliedEvaluation, CardApplyError> {
+) -> Result<AppliedBatch, CardApplyError> {
     let subject = subject_of(evaluation)?;
-    let head = head_of(store, &subject)?;
+    // The base is a session's card, not a chain head, so the batch needs a
+    // one-element history for `apply_claim` to read. Its version and parent are
+    // provenance only: no revision is written from it, and the claims are
+    // checked against the base's content hash rather than its version number.
+    let base_revision = CardRevision {
+        character: subject.clone(),
+        version: base.base_version,
+        parent: None,
+        content_hash: base.content_hash.clone(),
+        card: base.card.clone(),
+        diff: Vec::new(),
+        reason: String::new(),
+        source_turn_ids: Vec::new(),
+        recorded_at,
+    };
     let mut refused = Vec::new();
+    let mut warnings = Vec::new();
     // The card as it stands *including this batch's work so far*. Each claim is
     // checked against this, so two claims about one field cannot both be right:
     // the second sees the first's result and is refused if it disagrees.
-    let mut working = working_head(&head);
+    let mut working = working_head(&base_revision);
 
     for accepted in &evaluation.accepted {
-        // The staleness rule is checked **once**, here, against the head the
+        // The staleness rule is checked **once**, here, against the base the
         // batch started from. It is not re-checked per claim: a batch of two
-        // claims legitimately moves the head by its own first edit, and
-        // re-pointing each claim at the *original* head would make the second
+        // claims legitimately moves the card by its own first edit, and
+        // re-pointing each claim at the *original* base would make the second
         // claim refuse itself for a move this function just made. One check,
-        // made before anything is applied, is what "the chain did not move
+        // made before anything is applied, is what "the card did not move
         // underneath us" actually means.
-        if !accepted.base_card_version.is_empty() && accepted.base_card_version != head.content_hash
+        if !accepted.base_card_version.is_empty() && accepted.base_card_version != base.content_hash
         {
             refused.push(RefusedClaim {
                 field: accepted.candidate.field.clone(),
                 reason: ApplyRefusal::StaleBase {
                     field: accepted.candidate.field.clone(),
                     claimed: accepted.base_card_version.clone(),
-                    actual: head.content_hash.clone(),
+                    actual: base.content_hash.clone(),
                 }
                 .to_string(),
             });
@@ -402,12 +404,15 @@ pub fn apply_evaluation<S: CardRevisionStore + ?Sized>(
                 reason: message,
             }),
             Ok(mut claim) => {
-                // Pinned to where the chain is *now* — which, after the first
+                // Pinned to where the card is *now* — which, after the first
                 // claim, is this batch's own work. Safe precisely because the
                 // check above already established that nothing else moved it.
                 claim.base_card_version = working.content_hash.clone();
                 match apply_claim(&[working.clone()], &claim, recorded_at) {
-                    Ok(applied) => working = working_head(&applied.revision),
+                    Ok(applied) => {
+                        warnings.extend(applied.warnings);
+                        working = working_head(&applied.revision);
+                    }
                     Err(e) => refused.push(RefusedClaim {
                         field: claim.field.clone(),
                         reason: e.to_string(),
@@ -417,60 +422,102 @@ pub fn apply_evaluation<S: CardRevisionStore + ?Sized>(
         }
     }
 
-    if working.content_hash == head.content_hash {
-        return Ok(AppliedEvaluation {
-            revision: None,
-            refused,
-        });
-    }
-    // The batch is one version: its diff is head -> final, so a reader sees the
-    // net change rather than two intermediate cards that never existed.
-    let diff = diff_cards(&head.card, &working.card);
-    let revision = CardRevision {
-        character: subject.clone(),
-        version: head.version.saturating_add(1),
-        parent: Some(head.version),
-        content_hash: working.content_hash,
+    Ok(AppliedBatch {
         card: working.card,
-        diff,
-        reason: evaluation.summary.clone(),
-        source_turn_ids: collect_source_turns(evaluation),
-        recorded_at,
-    };
-    store
-        .insert_card_revision(&revision)
-        .map_err(|message| HistoryError::Store { message })?;
-    Ok(AppliedEvaluation {
-        revision: Some(revision),
         refused,
+        warnings,
     })
 }
 
-/// Every turn id the accepted claims in this evaluation rest on, deduplicated
-/// and in order.
-///
-/// Deduplicated because two claims citing the same turn is one piece of
-/// evidence, and a list that repeats it reads as two.
-fn collect_source_turns(evaluation: &LongTermEvaluation) -> Vec<String> {
-    let mut turns: Vec<String> = Vec::new();
-    for accepted in &evaluation.accepted {
-        for turn in &accepted.candidate.source_turn_ids {
-            if !turns.contains(turn) {
-                turns.push(turn.clone());
-            }
-        }
-    }
-    turns
+/// What applying an evaluation to one session's instance produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceApply {
+    /// The summary when the card moved; `None` when nothing applied.
+    pub applied: Option<AppliedSummary>,
+    /// Claims that did not make it, whether or not the card moved. A refusal is
+    /// a conclusion the job's outcome carries even when the card stands still,
+    /// so it is not folded into `applied`'s `None`.
+    pub refused: Vec<RefusedClaim>,
 }
 
-/// Re-seat a version on a new card, keeping its identity fields.
+/// Apply one long-term evaluation to a session's card instance.
+///
+/// The State LLM's entry into the instance. It never touches the global chain:
+/// the evaluation is a session's own conclusion about the card that session is
+/// talking to, and appending it to the shared history would make one
+/// conversation's drift everybody's baseline.
+///
+/// The instance's `base_version` is deliberately kept. A model's edit is not a
+/// rebase: it moves the content and leaves the provenance claim where it was,
+/// so [`dio_core::session::CardInstance::tag`] reports the instance as detached
+/// from the version it was taken from — which is exactly the fact a reader
+/// needs in order to know the session has drifted off the chain.
+///
+/// A missing instance is an empty outcome, not an error: the evaluation
+/// happened and its verdict is in the job outcome, and a session that never took
+/// a snapshot has no card portion to move. The caller reports it, never fails
+/// the job.
+///
+/// # Errors
+///
+/// A store that cannot be read or written. A refused claim is not an error; it
+/// rides [`InstanceApply::refused`].
+pub fn apply_evaluation_to_instance(
+    store: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    character: &CharacterId,
+    evaluation: &LongTermEvaluation,
+    recorded_at: i64,
+) -> Result<InstanceApply, String> {
+    let Some(instance) = store.load_card_instance(session, character)? else {
+        return Ok(InstanceApply {
+            applied: None,
+            refused: Vec::new(),
+        });
+    };
+    let batch =
+        apply_claims_against(&instance, evaluation, recorded_at).map_err(|e| e.to_string())?;
+    if !batch.applied(&instance.card) {
+        return Ok(InstanceApply {
+            applied: None,
+            refused: batch.refused,
+        });
+    }
+    let diff = diff_cards(&instance.card, &batch.card);
+    let changed: Vec<String> = diff.iter().map(|d| d.field.clone()).collect();
+    let summary = AppliedSummary {
+        character: character.to_string(),
+        version: instance.base_version,
+        content_hash: card_content_hash(&batch.card),
+        changes: diff.iter().map(ToString::to_string).collect(),
+        refused: batch.refused.clone(),
+    };
+    let new_instance = CardInstance::new(instance.base_version, batch.card);
+    store.save_card_instance(session, character, &new_instance)?;
+    clear_divergence_for_fields(store, session, character, &changed)?;
+    Ok(InstanceApply {
+        applied: Some(summary),
+        // The refusals ride here too, not only in the summary: `InstanceApply`
+        // is what the job handler reads, and a batch that applied one claim and
+        // refused another must still report the refusal.
+        refused: batch.refused,
+    })
+}
+
+/// Re-seat a revision on a new card, keeping its identity fields.
 ///
 /// A claim is always applied against *some* head, and this is how the batch
 /// hands the mechanism a head that reflects the edits made so far. It is the
-/// head seen one edit later, not a version anybody will read: its `content_hash`
-/// is recomputed, its `diff` is emptied, and its number and parent stay put so
-/// the chain's shape is decided by the store at write time, not here.
-fn working_head(version: &CardRevision) -> CardRevision {
+/// head seen one edit later, not a version anybody will read: its
+/// `content_hash` is recomputed, its `diff` is emptied, and its number and
+/// parent stay put so the shape of the result is decided by the caller, not
+/// here.
+///
+/// Shared with [`crate::instance_edit`], whose hand edit builds the same
+/// one-element history from an instance. It is `pub(crate)` rather than `pub`
+/// because a caller outside this crate should be building a real base, not
+/// re-seating a revision by hand.
+pub(crate) fn working_head(version: &CardRevision) -> CardRevision {
     CardRevision {
         content_hash: card_content_hash(&version.card),
         card: version.card.clone(),
@@ -527,181 +574,53 @@ pub fn compare<S: CardRevisionStore + ?Sized>(
     compare_versions(&history(store, character)?, character, from, to)
 }
 
-/// A store a card change can be committed through.
+/// Delete the divergence counters of exactly the card fields that changed.
 ///
-/// The version chain and the two things a new version invalidates — the state's
-/// copy of the changed field, and that field's divergence streak — live in
-/// different tables but are written by the same event. Naming them as one
-/// bound is what lets [`commit_card_change`] be a single function rather than a
-/// convention every caller has to remember.
-pub trait CardChangeStore: CardRevisionStore + DivergenceStore {
-    /// Read this character's stored interior, if it has one.
-    fn load_interior(
-        &self,
-        session: &SessionId,
-        character: &CharacterId,
-    ) -> Result<Option<EvolvedInterior>, String>;
-
-    /// Write this character's whole interior.
-    fn save_interior(
-        &self,
-        session: &SessionId,
-        character: &CharacterId,
-        interior: &EvolvedInterior,
-    ) -> Result<(), String>;
-}
-
-/// Commit one card change, and re-base everything a new version invalidates.
+/// The one place an instance card-portion change ends a streak. All three
+/// entries — a rebase, a hand edit and a model's evaluation — end with "these
+/// fields moved, so the disagreement they were counting is over", and none of
+/// them should have to remember how to say it.
 ///
-/// # Why this is the only way to write a card
-///
-/// A card version is not just a new value. It is a new **baseline**, and two
-/// things were measured against the old one: the state's own copy of the field,
-/// and the divergence streak counting how long the character had disagreed with
-/// it. Both are wrong the moment the version lands — the state would report a
-/// personality the card no longer declares, and the counter would keep counting
-/// a disagreement that has just been resolved by the very mechanism that asked
-/// the question.
-///
-/// So the re-base cannot live in any one caller. There are three now
-/// ([`apply_evaluation`], [`apply_manual_edit`], [`rollback`]) and a fourth is a
-/// matter of time; a re-base attached to each is three chances to forget it and
-/// a fourth author who will not read the other three. Here there is one place,
-/// and a caller that forgets simply does not get a re-base because it did not
-/// come through here — which is the failure a test can see.
-///
-/// `write` produces and persists the version, and returns it alongside whatever
-/// else the caller needs — an [`AppliedEvaluation`]'s refusal list, a
-/// [`ManualEdit`]'s warnings. Handing the version in rather than the claim
-/// matters for [`rollback`], whose version is planned and inserted inside the
-/// store's own transaction and so cannot be built out here; what every entry has
-/// in common is the step that follows it, and that is what this function owns.
-///
-/// Returning the caller's own value rather than the revision is what keeps the
-/// entry points readable: each one still returns what it always returned, and
-/// none of them has to re-derive a result it already had.
-///
-/// # What it does, in order
-///
-/// 1. Runs `write`. A refusal propagates and **nothing** is re-based — a claim
-///    that did not become a version changed no baseline, and re-basing anyway
-///    would zero a live streak for a change that never happened.
-/// 2. For each field the new version changed: copies the card's new value into
-///    the stored interior, and clears that field's divergence streak.
-/// 3. Persists the interior and the counters.
+/// The row is **deleted**, not written as zero. `DivergenceCounter` drops a
+/// cleared field from its entries and `persist` only writes live entries, so
+/// re-persisting a cleared counter would leave the old number on disk untouched
+/// and the streak would resume at its old value on the next observation.
+/// Deleting says the honest thing — this field has no streak, and the next
+/// divergence starts counting from one.
 ///
 /// The clear is keyed on **the card field that changed**, not on "does this
 /// field have a state copy". `core.core_identity` has no state copy — nothing
 /// outside the card can write it — but it does have a streak, and that streak
-/// was measured against a value nothing will ever produce again. Leaving it
-/// running would mean an operator's edit to a character's identity kept the
-/// long-term evaluator asking about it forever.
+/// was measured against a value nothing will ever produce again.
 ///
 /// # Errors
 ///
-/// Whatever `write` returned, unchanged. A store that refuses the re-base
-/// reports through [`CardChangeError::Rebase`], which is deliberately *not* a
-/// rollback: the version is already written and re-writing history to undo a
-/// bookkeeping failure would lose a real change to fix a stale counter.
-pub fn commit_card_change<S, W, T>(
+/// Whatever the store's delete returned, verbatim: this layer adds no diagnosis
+/// it cannot support.
+pub fn clear_divergence_for_fields<S: DivergenceStore + ?Sized>(
     store: &S,
     session: &SessionId,
     character: &CharacterId,
-    write: W,
-) -> Result<T, CardChangeError>
-where
-    S: CardChangeStore + ?Sized,
-    W: FnOnce() -> Result<(T, CardRevision), CardApplyError>,
-{
-    let (value, revision) = write()?;
-    rebase_after_revision(store, session, character, &revision)?;
-    Ok(value)
+    changed_card_paths: &[String],
+) -> Result<(), String> {
+    for path in changed_card_paths {
+        if let Some(key) = divergence_key_of(path) {
+            store.delete_divergence_count(session, character, key)?;
+        }
+    }
+    Ok(())
 }
 
 /// The version a character is currently on, for a caller that has nothing to
 /// re-base against.
 ///
 /// A batch that changed nothing is not an error — "this drift is not a change to
-/// the card" is a conclusion, and the job's job is done either way. The re-base
-/// is then a no-op against the head that is already in force.
+/// the card" is a conclusion, and the job's job is done either way.
 pub fn head_revision<S: CardRevisionStore + ?Sized>(
     store: &S,
     character: &CharacterId,
 ) -> Result<CardRevision, HistoryError> {
     head_of(store, character)
-}
-
-/// Everything a card write can fail with, past the version itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CardChangeError {
-    /// The change did not become a version. Nothing was re-based.
-    Apply(CardApplyError),
-    /// The version landed but the re-base did not.
-    Rebase {
-        /// What the store said.
-        message: String,
-    },
-}
-
-impl From<CardApplyError> for CardChangeError {
-    fn from(e: CardApplyError) -> Self {
-        Self::Apply(e)
-    }
-}
-
-impl std::fmt::Display for CardChangeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Apply(e) => write!(f, "{e}"),
-            Self::Rebase { message } => write!(
-                f,
-                "the card changed but the state and counters did not follow: {message}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for CardChangeError {}
-
-/// Copy a new version's values into the state and clear the streaks it ends.
-///
-/// The one place this happens. Kept separate from [`commit_card_change`] only
-/// so the closure can be generic; nothing else calls it.
-fn rebase_after_revision<S: CardChangeStore + ?Sized>(
-    store: &S,
-    session: &SessionId,
-    character: &CharacterId,
-    revision: &CardRevision,
-) -> Result<(), CardChangeError> {
-    let mut interior = store
-        .load_interior(session, character)
-        .map_err(|message| CardChangeError::Rebase { message })?
-        .unwrap_or_default();
-
-    for change in &revision.diff {
-        if let Some(field) = EvolvedField::from_card_path(&change.field) {
-            interior.set(field, field.value_in_card(&revision.card));
-        }
-        // Every changed field, whether or not it has a state copy. See
-        // `commit_card_change`'s note on `core.core_identity`.
-        //
-        // The row is **deleted**, not written as zero. `DivergenceCounter`
-        // drops a cleared field from its entries and `persist` only writes live
-        // entries, so re-persisting a cleared counter would leave the old number
-        // on disk untouched and the streak would resume at its old value on the
-        // next observation. Deleting says the honest thing — this field has no
-        // streak, and the next divergence starts counting from one.
-        if let Some(key) = divergence_key_of(&change.field) {
-            store
-                .delete_divergence_count(session, character, key)
-                .map_err(|message| CardChangeError::Rebase { message })?;
-        }
-    }
-
-    store
-        .save_interior(session, character, &interior)
-        .map_err(|message| CardChangeError::Rebase { message })?;
-    Ok(())
 }
 
 /// The divergence counter key a card field path is counted under, or `None` for
@@ -710,7 +629,7 @@ fn rebase_after_revision<S: CardChangeStore + ?Sized>(
 /// Asked of the **path** rather than of [`EvolvedField`] on purpose: the fields
 /// the counter watches are a superset of the fields the state can hold, and
 /// conflating the two is what would leave an identity edit's streak running.
-fn divergence_key_of(card_path: &str) -> Option<&'static str> {
+pub(crate) fn divergence_key_of(card_path: &str) -> Option<&'static str> {
     if let Some(field) = EvolvedField::from_card_path(card_path) {
         return Some(field.as_key());
     }
@@ -720,27 +639,6 @@ fn divergence_key_of(card_path: &str) -> Option<&'static str> {
         "adaptive.default_relationship_state" => Some("relationship_state"),
         "adaptive.default_emotional_state" => Some("emotional_state"),
         _ => None,
-    }
-}
-
-impl CardChangeStore for SqliteCharacterMemoryRepository {
-    fn load_interior(
-        &self,
-        session: &SessionId,
-        character: &CharacterId,
-    ) -> Result<Option<EvolvedInterior>, String> {
-        self.load_evolved_interior(session, character)
-            .map_err(|e| e.to_string())
-    }
-
-    fn save_interior(
-        &self,
-        session: &SessionId,
-        character: &CharacterId,
-        interior: &EvolvedInterior,
-    ) -> Result<(), String> {
-        self.save_evolved_interior(session, character, interior)
-            .map_err(|e| e.to_string())
     }
 }
 
@@ -774,7 +672,11 @@ const MANUAL_EDIT_REASON: &str = "用户在前端手动编辑。 (edited by hand
 /// citation into the evidence column of an audit trail. A namespaced marker
 /// says "this came from a human" and is obviously not something the chat loop
 /// emitted.
-const MANUAL_EDIT_SOURCE_MARKER: &str = "user:manual-edit";
+///
+/// Shared with [`crate::instance_edit`], whose hand edit carries the same
+/// marker so a person's edit is recognizable whether it landed on the chain or
+/// on a session's instance.
+pub(crate) const MANUAL_EDIT_SOURCE_MARKER: &str = "user:manual-edit";
 
 /// Apply one field edit made by a person in the UI.
 ///

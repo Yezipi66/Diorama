@@ -368,6 +368,14 @@ mod tests {
             superseded_by: String::new(),
             created_at: None,
             tool_calls: Vec::new(),
+            //  These fixtures are about what the stub does with bodies. Nobody
+            //  is placed, and the round counters were never an input here — the
+            //  zeros are the same "not recorded" the column holds for a row
+            //  written before v32. A test that needs the coordinates has to set
+            //  them.
+            scene_id: String::new(),
+            user_round: 0,
+            actor_round: 0,
         }
     }
 
@@ -460,8 +468,8 @@ mod tests {
                     known: &[],
                     card: None,
                     marks: &[],
-                names: &names(),
-            })
+                    names: &names(),
+                })
                 .is_err());
         }
     }

@@ -24,6 +24,8 @@ export interface ChatOutputEvent {
     turn_id: string | null;
     /** 说话角色 id（char_xxx）；用户发言为 null。 */
     speaker_id: string | null;
+    /** 这条消息落下时记录的地点；空串 = 当时没人记录位置。 */
+    scene: string;
 }
 
 // LLM status event payload (mirrors LLMStatus from Rust)
@@ -55,6 +57,18 @@ export interface WorldStateEvent {
 export interface SpeakerChangeEvent {
     character_id: string;
     thought: string | null;
+}
+
+/**
+ * `chat-busy` 事件：模型正在回答这一回合，还是回到了等输入（#47）。
+ *
+ * 为什么要这个事件、而不是用 `speaker-change` 推：那个是按**角色**设和清
+ * 的，一轮里导演让两个角色说话时它会在中间清一次，转圈就会闪。而
+ * `chat-output` 也判不出轮末 —— 这一轮可能还有下一个角色要说话。轮次的
+ * 忙闲只有后端知道，所以由后端说。
+ */
+export interface ChatBusyEvent {
+    busy: boolean;
 }
 
 /**

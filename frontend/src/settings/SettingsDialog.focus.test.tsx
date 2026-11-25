@@ -1,0 +1,77 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import { SettingsDialog } from "./SettingsDialog";
+
+const getSettings = vi.fn();
+const listPromptTemplates = vi.fn();
+
+vi.mock("../api", () => ({
+  getSettings: () => getSettings(),
+  listPromptTemplates: () => listPromptTemplates(),
+  saveSettings: () => Promise.resolve(),
+  clearApiKey: () => Promise.resolve(),
+}));
+
+beforeEach(() => {
+  getSettings.mockReset();
+  getSettings.mockResolvedValue({
+    chat_api_key: "",
+    write_api_key: "",
+    director_api_key: "",
+    state_api_key: "",
+    card_api_key: "",
+    history_window: 20,
+    history_records_per_turn: 10,
+    delete_memories_with_session: false,
+  });
+  listPromptTemplates.mockReset();
+  listPromptTemplates.mockResolvedValue([]);
+});
+
+/**
+ * 从删除确认弹窗跳进来时，设置页要滚到「删除世界」那一节。
+ *
+ * 定位按 `data-slot` 查，不按标题文字——标题改名不能让跳转失效。
+ * 这一条锁住的就是这个选择：将来有人改成按文字找，这里会红。
+ */
+describe("设置页分区定位", () => {
+  it("focusSection=session 时把该节滚入视野", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      render(<SettingsDialog open onOpenChange={() => {}} focusSection="session" />);
+      await screen.findByText("删除世界");
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+      const target = document.querySelector('[data-slot="settings-session"]');
+      expect(target).not.toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("顶栏入口不定位，默认落在连接与模型页", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      render(<SettingsDialog open onOpenChange={() => {}} />);
+      await screen.findByRole("button", { name: "连接与模型" });
+      await waitFor(() => expect(getSettings).toHaveBeenCalled());
+      expect(
+        document.querySelector('[data-settings-page="overview"]')?.getAttribute("aria-current"),
+      ).toBe("page");
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("导航按系统分，五个系统页在连接与模型之下", async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    for (const label of ["连接与模型", "对话", "导演", "状态", "写入", "角色卡", "世界与数据"]) {
+      expect(screen.getByRole("button", { name: label })).toBeTruthy();
+    }
+    expect(screen.queryByRole("button", { name: "UI 体验" })).toBeNull();
+  });
+});

@@ -59,7 +59,7 @@ use crate::card_revision::CardRevision;
 /// `"v10"` against `"v9"` as strings answers it wrongly. The tests assert that
 /// the two agree, because a card stamped by one constant and migrated by the
 /// other is a card whose file and content disagree about their own version.
-pub const CURRENT_SCHEMA_NUMBER: u32 = 1;
+pub const CURRENT_SCHEMA_NUMBER: u32 = 2;
 
 /// The oldest card version this build can still read.
 ///
@@ -171,6 +171,16 @@ pub enum CardMigrationStep {
     /// filling it in would be the system deciding who they are, which is the one
     /// thing a schema migration must never do.
     V0ToV1,
+    /// v1 → v2: `cold_start` 收窄成三问。
+    ///
+    /// `initial_scene_hint` 是 `first_meeting_context` 的子集（场景只是相遇
+    /// 情境的一部分），`opening_behavior_guidance` 与 cold_start 本身同义
+    /// （「开场该怎么演」），且它与 `system.response_policy` 抢职责。
+    ///
+    /// **不丢字**：两个键的文本按固定顺序并进 `first_meeting_context`
+    /// （运行时本来就是无标签拼成一段，见 `render_cold_start_text`），
+    /// 再删键。这一步在 JSON 上做，因为结构体已经不认识那两个键了。
+    V1ToV2,
 }
 
 impl std::fmt::Display for CardMigrationStep {
@@ -178,6 +188,11 @@ impl std::fmt::Display for CardMigrationStep {
         match self {
             Self::UnversionedToV0 => write!(f, "unversioned -> v0"),
             Self::V0ToV1 => write!(f, "v0 -> v1 (core.long_term_goals added, empty)"),
+            Self::V1ToV2 => write!(
+                f,
+                "v1 -> v2 (cold_start 收窄成三问：initial_scene_hint 与 \
+                 opening_behavior_guidance 并进 first_meeting_context)"
+            ),
         }
     }
 }
@@ -343,6 +358,7 @@ fn migrate_declared_card(
                 steps.push(CardMigrationStep::UnversionedToV0);
             }
             0 => steps.push(CardMigrationStep::V0ToV1),
+            1 => steps.push(CardMigrationStep::V1ToV2),
             other => {
                 // Unreachable while `CURRENT_SCHEMA_NUMBER` is 1: the loop exits
                 // above `at == 1`. Written as a refusal rather than a panic so
@@ -369,6 +385,52 @@ fn migrate_declared_card(
         to,
         steps,
     })
+}
+
+/// v1 → v2 的 JSON 折叠：把 `initial_scene_hint` 与
+/// `opening_behavior_guidance` 的文本并进 `first_meeting_context`，再删掉两个键。
+///
+/// # 为什么在 JSON 上做，而不是在结构体上做
+///
+/// 因为结构体已经不认识那两个键了。`serde` 默认忽略未知字段，所以一张 v1
+/// 卡片在 `from_value` 的那一刻，作者写在那两个槽里的文本就静默蒸发了 ——
+/// 迁移函数再想「折叠」也没有东西可折。文本必须在下一次解析之前被搬到还活着
+/// 的槽里。
+///
+/// 顺序固定（existing → scene → guidance），因为运行时本来就无标签拼接
+/// （`crate::projection::render_cold_start_text`），作者写下的句子顺序必须保住。
+///
+/// 幂等：键不存在时什么都不做，所以老卡重复读不会叠加文本。
+pub fn fold_cold_start_into_first_meeting(raw: &mut Value) {
+    let Some(cold) = raw.get_mut("cold_start").and_then(Value::as_object_mut) else {
+        return;
+    };
+    fn take(map: &mut serde_json::Map<String, Value>, key: &str) -> Option<String> {
+        map.remove(key)
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|s| !s.trim().is_empty())
+    }
+    let scene = take(cold, "initial_scene_hint");
+    let guidance = take(cold, "opening_behavior_guidance");
+    if scene.is_none() && guidance.is_none() {
+        return;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(existing) = cold.get("first_meeting_context").and_then(Value::as_str) {
+        if !existing.trim().is_empty() {
+            parts.push(existing.to_string());
+        }
+    }
+    if let Some(v) = scene {
+        parts.push(v);
+    }
+    if let Some(v) = guidance {
+        parts.push(v);
+    }
+    cold.insert(
+        "first_meeting_context".to_string(),
+        Value::String(parts.join("\n")),
+    );
 }
 
 /// Read a card from JSON text and bring it to the current version.
@@ -416,7 +478,7 @@ pub fn migrate_card_json(json: &str) -> Result<CardMigration, CardSchemaError> {
     // `schema_version` is required on the struct, so without this an old card
     // is reported as "missing field `schema_version`" — a true statement about
     // a file that is perfectly valid, and useless to whoever has to fix it.
-    let raw = match declared {
+    let mut raw = match declared {
         Some(_) => raw,
         None => {
             let mut stamped = raw;
@@ -429,6 +491,13 @@ pub fn migrate_card_json(json: &str) -> Result<CardMigration, CardSchemaError> {
             stamped
         }
     };
+
+    //  v1 → v2 的折叠必须在 parse **之前**：结构体已经不认识
+    //  `initial_scene_hint` / `opening_behavior_guidance`，serde 会把作者
+    //  写在那两个槽里的文本静默丢掉。见 `fold_cold_start_into_first_meeting`。
+    if version_number(declared.as_deref())?.unwrap_or(OLDEST_SUPPORTED_SCHEMA_NUMBER) < 2 {
+        fold_cold_start_into_first_meeting(&mut raw);
+    }
 
     // The document is parsed with the version it actually carries. A card
     // written at v0 has no `long_term_goals`, and `serde`'s `#[serde(default)]`

@@ -17,11 +17,13 @@ use dio_core::transcript::{
 };
 use rusqlite::OptionalExtension;
 use rusqlite::{params, Row, TransactionBehavior};
+use std::collections::HashMap;
 
-use super::{ids, SqliteCharacterMemoryRepository};
+use super::{ids, SqliteCharacterMemoryRepository, StoreError};
 
 const TURN_COLS: &str =
-    "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, tool_calls";
+    "id, session, speaker, kind, body, attempt, seq, created_at, superseded_by, \
+                         tool_calls, scene_id, user_round, actor_round";
 
 fn bk<E: std::fmt::Display>(e: E) -> TranscriptError {
     TranscriptError::Backend(e.to_string())
@@ -41,6 +43,9 @@ struct TurnRaw {
     created_at: String,
     superseded_by: String,
     tool_calls: String,
+    scene_id: String,
+    user_round: i64,
+    actor_round: i64,
 }
 
 fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
@@ -55,6 +60,9 @@ fn row_to_turn_raw(row: &Row) -> rusqlite::Result<TurnRaw> {
         created_at: row.get("created_at")?,
         superseded_by: row.get("superseded_by")?,
         tool_calls: row.get("tool_calls")?,
+        scene_id: row.get("scene_id")?,
+        user_round: row.get("user_round")?,
+        actor_round: row.get("actor_round")?,
     })
 }
 
@@ -91,6 +99,13 @@ fn build_turn(raw: TurnRaw) -> TranscriptResult<TurnRecord> {
         created_at,
         superseded_by: raw.superseded_by,
         tool_calls,
+        scene_id: raw.scene_id,
+        // A negative count cannot come from `COUNT(*)`, so this is a corrupt
+        // row rather than an honest zero — but the three columns are advisory
+        // coordinates, and refusing to read a turn over them would lose the
+        // line itself. Clamped instead, and the clamp is visible in the value.
+        user_round: raw.user_round.max(0) as u64,
+        actor_round: raw.actor_round.max(0) as u64,
     })
 }
 
@@ -222,18 +237,10 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         // 角色回复 → `last_reply_at`。Narration 等其它 kind 两列都不动。
         match turn.kind {
             dio_core::memory::SourceType::UserMessage => {
-                Self::touch_session_wall_clock(
-                    &tx,
-                    &turn.session,
-                    "last_user_message_at",
-                )?;
+                Self::touch_session_wall_clock(&tx, &turn.session, "last_user_message_at")?;
             }
             dio_core::memory::SourceType::CharacterMessage => {
-                Self::touch_session_wall_clock(
-                    &tx,
-                    &turn.session,
-                    "last_reply_at",
-                )?;
+                Self::touch_session_wall_clock(&tx, &turn.session, "last_reply_at")?;
             }
             _ => {}
         }
@@ -241,11 +248,7 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         Ok(id)
     }
 
-    fn ensure_session(
-        &mut self,
-        session: &SessionId,
-        title: &str,
-    ) -> TranscriptResult<()> {
+    fn ensure_session(&mut self, session: &SessionId, title: &str) -> TranscriptResult<()> {
         let conn = self.conn().map_err(bk)?;
         // `created_at` 只在行不存在时写入；`title` 每次都更新（用户可能改名）。
         // 两个墙钟时间戳在这里不动——它们只由 `append_turn` 在同一事务里推进。
@@ -349,6 +352,60 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
 }
 
 impl SqliteCharacterMemoryRepository {
+    /// 给定一批 seq，回答「这条属于哪个簇、那个簇因何开出来」。
+    ///
+    /// 提示里的换场行要按**簇**判，而不是按路径判：路径没变、人变了，也是
+    /// 一段新的簇。`turns.cluster_id` 是归属的事实，`clusters.opened_by` 是
+    /// 那一段开出来的原因，两列在同一条只读查询里取回。
+    ///
+    /// 返回值是 `seq → (cluster_id, opened_by)`。没有簇的行（老数据、
+    /// `cluster_id = ''`）以两个空串回来，调用方据此留空、不猜。
+    ///
+    /// 分批：占位符个数随输入线性增长，SQLite 对一条语句的参数个数有上限，
+    /// 一次几百个 seq 是窗口的正常尺寸，不能拼一条几千占位符的 SQL。
+    pub fn cluster_marks(
+        &self,
+        session: &SessionId,
+        seqs: &[u64],
+    ) -> Result<HashMap<u64, (String, String)>, StoreError> {
+        let mut marks = HashMap::new();
+        if seqs.is_empty() {
+            return Ok(marks);
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        const BATCH: usize = 400;
+        for chunk in seqs.chunks(BATCH) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT t.seq, t.cluster_id, c.opened_by FROM turns t \
+                 LEFT JOIN clusters c ON c.id = t.cluster_id \
+                 WHERE t.session = ?1 AND t.seq IN ({placeholders})"
+            );
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let mut args: Vec<rusqlite::types::Value> = Vec::with_capacity(chunk.len() + 1);
+            args.push(session.as_str().to_owned().into());
+            args.extend(chunk.iter().map(|seq| (*seq as i64).into()));
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                    let seq: i64 = r.get(0)?;
+                    let cluster_id: String = r.get(1)?;
+                    let opened_by: Option<String> = r.get(2)?;
+                    Ok((
+                        seq.max(0) as u64,
+                        (cluster_id, opened_by.unwrap_or_default()),
+                    ))
+                })
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            for row in rows {
+                let (seq, mark) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                marks.insert(seq, mark);
+            }
+        }
+        Ok(marks)
+    }
+
     /// Insert a turn at an **explicit** position, taking over from `replaces`.
     ///
     /// An edit writes a new row that must read where the row it replaces read.
@@ -590,9 +647,15 @@ impl SqliteCharacterMemoryRepository {
     ) -> TranscriptResult<()> {
         let tool_calls_json = serde_json::to_string(&turn.tool_calls)
             .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
+        let (scene_id, user_round, actor_round) = Self::snapshot_coordinates(tx, turn)?;
+        //  它属于哪一段。**在同一个事务里解析**：簇的边界与这条消息要么一起
+        //  落库，要么一起不落 —— 否则会出现「有消息、没归属」的行。
+        let cluster_id = Self::resolve_cluster(tx, &turn.session, seq, &scene_id)?;
         tx.execute(
-            "INSERT INTO turns (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO turns \
+             (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls, \
+              scene_id, user_round, actor_round, cluster_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id.as_str(),
                 turn.session.as_str(),
@@ -606,10 +669,200 @@ impl SqliteCharacterMemoryRepository {
                 seq,
                 GameTime::to_storage(turn.created_at.as_ref()),
                 tool_calls_json,
+                scene_id,
+                user_round,
+                actor_round,
+                cluster_id,
             ],
         )
         .map_err(bk)?;
         Ok(())
     }
 
+    /// Which stretch this turn belongs to, opening a new one when the room
+    /// changed since the stretch began.
+    ///
+    /// # What counts as a change
+    ///
+    /// The user's place, or the set of people standing in it. Everything else —
+    /// a wound, a heal, a mood — writes `state_history` too but leaves the
+    /// occupancy alone, and must not open a new cluster.
+    ///
+    /// # Why the comparison is against the open cluster's start
+    ///
+    /// Because the question is "has anything changed *since this stretch
+    /// began*". Comparing with the previous turn would miss a change that
+    /// happened between the last line and this one but produced no line of its
+    /// own — exactly the case this whole thing exists for (A leaves, nobody
+    /// speaks, A comes back, someone speaks).
+    fn resolve_cluster(
+        tx: &rusqlite::Transaction<'_>,
+        session: &SessionId,
+        seq: i64,
+        own_path: &str,
+    ) -> TranscriptResult<String> {
+        let events = Self::presence_events(tx, session)?;
+        let user = events
+            .iter()
+            .map(|event| event.character.clone())
+            .find(|character| character.is_user());
+
+        let open: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT id, since_seq FROM clusters \
+                 WHERE session = ?1 AND until_seq IS NULL \
+                 ORDER BY since_seq DESC LIMIT 1",
+                params![session.as_str()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(bk)?;
+
+        let seq_u64 = seq.max(0) as u64;
+        let now = dio_core::cluster::occupancy_at(&events, user.as_ref(), own_path, seq_u64);
+
+        //  这一簇因何开出来：第一条记 `start`，之后是「成员变 / 场景变 / 都变」。
+        let mut opened_by = dio_core::cluster::OpenedBy::Start.as_str();
+        if let Some((id, since_seq)) = &open {
+            let began = dio_core::cluster::occupancy_at(
+                &events,
+                user.as_ref(),
+                own_path,
+                (*since_seq).max(0) as u64,
+            );
+            if began == now {
+                return Ok(id.clone());
+            }
+            opened_by =
+                dio_core::cluster::OpenedBy::between((&began.0, &began.1), (&now.0, &now.1))
+                    .as_str();
+            //  换段：旧的收在**这一条之前**。
+            tx.execute(
+                "UPDATE clusters SET until_seq = ?1 WHERE id = ?2",
+                params![seq_u64.saturating_sub(1) as i64, id],
+            )
+            .map_err(bk)?;
+        }
+
+        //  由 seq 派生：`seq` 是全库递增的，同一个 seq 只可能开一段，所以这个
+        //  id 天然唯一、可复现（回填与运行时同一个公式），而且按它排序就是按
+        //  时间排序。不要用「已有多条 + 1」——删过行就会撞主键。
+        let id = format!("C-{seq}");
+        tx.execute(
+            "INSERT INTO clusters (id, session, path, since_seq, until_seq, opened_by) \
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+            params![id, session.as_str(), now.0, seq, opened_by],
+        )
+        .map_err(bk)?;
+        Ok(id)
+    }
+
+    /// Every recorded move in this session, oldest first.
+    fn presence_events(
+        tx: &rusqlite::Transaction<'_>,
+        session: &SessionId,
+    ) -> TranscriptResult<Vec<dio_core::cluster::PresenceEvent>> {
+        let mut stmt = tx
+            .prepare(
+                "SELECT at_seq, character, realm, zone, scene, health FROM state_history \
+                 WHERE session = ?1 ORDER BY at_seq ASC, id ASC",
+            )
+            .map_err(bk)?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(bk)?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (at_seq, character, realm, zone, scene, health) = row.map_err(bk)?;
+            let path = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
+                String::new()
+            } else {
+                format!("{realm}/{zone}/{scene}")
+            };
+            let character = dio_core::session::CharacterId::new(character);
+            //  能不能参与对话与位置一样是簇的边界成因：昏过去 = 离开对话，
+            //  醒来 = 回来。用户永远算能参与（说话的是屏幕前的人）。
+            let active = character.is_user()
+                || dio_core::session::position::is_communicative(super::health_from_str(&health));
+            events.push(dio_core::cluster::PresenceEvent {
+                at_seq: at_seq.max(0) as u64,
+                character,
+                path,
+                active,
+            });
+        }
+        Ok(events)
+    }
+
+    /// The three frozen coordinates of a turn about to be written.
+    ///
+    /// Read inside the caller's transaction, so the counts cannot see a
+    /// concurrent append and mint a duplicate round number.
+    ///
+    /// # The scene
+    ///
+    /// The **speaker's** position, rendered `realm/zone/scene` — the same
+    /// string `CharacterPosition`'s `Display` produces and the same three tiers
+    /// `character_states` holds. A position with any empty tier is not a place
+    /// (`is_placed` says so), and writing `//` for it would read as agreement;
+    /// the column gets `''` instead, which every reader treats as "no scene on
+    /// record".
+    ///
+    /// # The rounds
+    ///
+    /// `superseded_by = ''` because these are the numbers "as of now": a
+    /// withdrawn line did not open a round that the next line counts. Whatever
+    /// `/retry` does afterwards must not move these numbers — that is the whole
+    /// reason they are stored instead of counted on read.
+    fn snapshot_coordinates(
+        tx: &rusqlite::Transaction<'_>,
+        turn: &NewTurn,
+    ) -> TranscriptResult<(String, i64, i64)> {
+        let placed: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT realm, zone, scene FROM character_states \
+                 WHERE session = ?1 AND character = ?2",
+                params![turn.session.as_str(), turn.speaker.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(bk)?;
+        let scene_id = match placed {
+            Some((realm, zone, scene))
+                if !realm.is_empty() && !zone.is_empty() && !scene.is_empty() =>
+            {
+                format!("{realm}/{zone}/{scene}")
+            }
+            _ => String::new(),
+        };
+
+        let user_turns: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM turns \
+                 WHERE session = ?1 AND superseded_by = '' AND kind = 'UserMessage'",
+                params![turn.session.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(bk)?;
+        let own_turns: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM turns \
+                 WHERE session = ?1 AND superseded_by = '' AND speaker = ?2",
+                params![turn.session.as_str(), turn.speaker.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(bk)?;
+
+        let opens_round = i64::from(turn.kind == SourceType::UserMessage);
+        Ok((scene_id, user_turns + opens_round, own_turns + 1))
+    }
 }

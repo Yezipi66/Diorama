@@ -805,18 +805,25 @@ pub fn gather_context(
             )
         })?;
 
-    // The baseline is the *head of the version chain* when there is one.
-    //
-    // Phase 8 made a card evolve at runtime without touching the authoring
-    // file, so an evaluation that read the file would compare against a version
-    // that is no longer in force — and every candidate it produced would be
-    // refused as stale, against a baseline the character has already moved past.
-    // Reading the head is also what keeps the two rules in step: `card_version`
-    // is the head's content hash, which is the same string a claim gets pinned
-    // to and the same string the handover re-reads.
-    let card = dio_core::card_revision::current_card(repo, &character, &authored);
-
     let session = SessionId::new(request.session_id.clone());
+
+    // The baseline is this session's card instance when one has been taken.
+    //
+    // The instance is the card the conversation is actually talking to, so an
+    // evaluation compares the character's drift against that snapshot rather
+    // than against a global head the session may never have adopted. A job with
+    // no instance on file falls back to the chain head — the same baseline the
+    // bind would have snapshotted — which keeps evaluations that predate the
+    // bind (or run outside one) meaningful instead of baseline-less.
+    //
+    // `card_version` is the baseline's content hash, the same string a claim is
+    // pinned to and the handover re-reads, so whichever source supplied the
+    // card the two rules stay in step.
+    let card = match repo.load_card_instance(&session, &character)? {
+        Some(instance) => instance.card,
+        None => dio_core::card_revision::current_card(repo, &character, &authored),
+    };
+
     let state = read_state(repo, &session, &character);
     let relationships = repo
         .load_relationships(&session, &character)
@@ -843,7 +850,12 @@ fn read_state(
     character: &CharacterId,
 ) -> CharacterState {
     match repo.load_character_state(session, character) {
-        Ok(Some((health, position))) => CharacterState::new(health, Some(position)),
+        //  空三级不是位子：这一行的位置列没写过， evaluator 读到的就应当是
+        //  "不知道"，而不是加载器补出来的一个地名。
+        Ok(Some((health, position))) => {
+            let position = position.is_placed().then_some(position);
+            CharacterState::new(health, position)
+        }
         // No row is the normal case for a character nobody has touched, not an
         // error: the state is Normal and unknown, and a field with no value is
         // something the evaluator reads rather than something we invent.
@@ -1034,18 +1046,22 @@ mod tests {
     }
 
     #[test]
-    fn identity_and_cold_start_are_locked() {
+    fn identity_fields_are_locked_but_cold_start_and_extensions_are_not() {
         for field in [
             "core.name",
             "core.species",
             "core.core_identity",
             "schema_version",
             "character_id",
-            "cold_start.relationship_premise",
-            "extensions.rule_hooks",
         ] {
             assert!(is_identity_field(field), "{field} must be locked");
         }
+        // v2 起这两个前缀不再算身份字段：`cold_start` 是作者写的开场设定
+        // （放开它才谈得上「开场设定可编辑」），`extensions` 是作者自己的
+        // 逃生舱。把它们归进「身份」会让每次编辑都背一条「你在改这个人是谁」
+        // 的警告，而那句话对开场白不成立。
+        assert!(!is_identity_field("cold_start.relationship_premise"));
+        assert!(!is_identity_field("extensions.rule_hooks"));
         assert!(!is_identity_field("core.role_anchors"));
     }
 

@@ -8,17 +8,30 @@
  * 参数和返回类型必须与 Rust 侧一致。
  */
 import { invoke } from "@tauri-apps/api/core";
+
+/**
+ * 没有正在运行的那一局时后端回的**状态**，不是错误。
+ *
+ * 与 `frontend/src-tauri/src/lib.rs` 的 `NO_ACTIVE_SESSION` 逐字一致：
+ * 改一边必须改另一边，两处都是拿它做字符串比对（`useNarrativeStream`、
+ * `MapApprovalPanel`），比对不上会被当成真错误弹给用户。
+ */
+export const NO_ACTIVE_SESSION = "没有检测到对话";
 import type { CharacterCardData } from "../character/types";
 import type { Message } from "../types/Message";
 import type { ToolCallMeta } from "../types/ToolCallMeta";
 import type { MemoryDto } from "../types/MemoryDto";
 import type { RetrievalAttributionDto } from "../types/RetrievalAttributionDto";
 import type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
+import type { SceneTreeDto } from "../types/SceneTreeDto";
 
 // ─── 角色卡 ───
 
-export async function getCharacterCard(characterId: string): Promise<CharacterCardData> {
-  return invoke<CharacterCardData>("get_character_card", { characterId });
+export async function getCharacterCard(
+  characterId: string,
+  cardsDir?: string,
+): Promise<CharacterCardData> {
+  return invoke<CharacterCardData>("get_character_card", { characterId, ...(cardsDir ? { cardsDir } : {}) });
 }
 
 export async function editCardField(
@@ -29,23 +42,102 @@ export async function editCardField(
   return invoke("edit_card_field", { characterId, field, value });
 }
 
-export async function getCardHistory(characterId: string): Promise<unknown[]> {
-  return invoke("get_card_history", { characterId });
+/**
+ * 会话卡实例 —— 一个会话对某个角色持有的工作副本（后端 `SessionCardInstanceDto`）。
+ *
+ * 和链上角色卡的区别全在 `tag`：内容还和 base 版本一致就是 `v{n}`，漂了
+ * （被这一局改过 / 评估过）就是 `detached`。`base_version` 是它声称的出处，
+ * detached 时只说明「上次对齐到哪」，不是内容的身份。
+ */
+export interface SessionCardInstanceDto {
+  character_id: string;
+  base_version: number;
+  tag: string;
+  card: CharacterCardData;
+  warnings: { field: string; message: string }[];
+}
+
+/**
+ * 读这一局对该角色的卡实例。
+ *
+ * 先发起对话才有实例（bind 路径建它）—— 后端没有实例时报错，界面据此提示，
+ * 不显示一张和这个角色无关的空卡。
+ */
+export async function getSessionCardInstance(characterId: string): Promise<SessionCardInstanceDto> {
+  return invoke<SessionCardInstanceDto>("get_session_card_instance", { characterId });
+}
+
+/**
+ * 把这一局的实例变基到链上某个版本：卡体换成目标版本，`base_version` 移到目标，
+ * `tag` 重新推导。全局链不动 —— 变基只搬这一局的副本。
+ */
+export async function rebaseSessionCardInstance(
+  characterId: string,
+  targetVersion: number,
+): Promise<SessionCardInstanceDto> {
+  return invoke<SessionCardInstanceDto>("rebase_session_card_instance", {
+    characterId,
+    targetVersion,
+  });
+}
+
+/**
+ * 手动改实例的一个字段。
+ *
+ * 和 `editCardField` 是两件事：链不动，只有这一局的副本动，`base_version`
+ * 也不动 —— 于是 `tag` 大概率读成 `detached`。返回的 warnings 是这次改动的
+ * 后果（改身份字段会牵动旧记忆），照原样显示。
+ */
+export async function editSessionCardInstanceField(
+  characterId: string,
+  field: string,
+  value: string,
+): Promise<SessionCardInstanceDto> {
+  return invoke<SessionCardInstanceDto>("edit_session_card_instance_field", {
+    characterId,
+    field,
+    value,
+  });
+}
+
+/** 版本链上的一条 revision（后端 `CardVersionView`，不含卡体）。 */
+export interface CardVersionDto {
+  version: number;
+  parent: number | null;
+  content_hash: string;
+  reason: string;
+  source_turn_ids: string[];
+  /** Unix 毫秒。 */
+  recorded_at: number;
+  changes: { field: string; before: string | null; after: string | null }[];
+  is_head: boolean;
+}
+
+export async function getCardHistory(characterId: string): Promise<CardVersionDto[]> {
+  return invoke<CardVersionDto[]>("get_card_history", { characterId });
 }
 
 export async function compareCardVersions(
   characterId: string,
-  v1: number,
-  v2: number,
-): Promise<unknown[]> {
-  return invoke("compare_card_versions", { characterId, v1, v2 });
+  from: number,
+  to: number,
+): Promise<{ field: string; before: string | null; after: string | null }[]> {
+  return invoke("compare_card_versions", { characterId, from, to });
 }
 
+/**
+ * 把卡片回滚到某个版本 —— 追加一条新 revision，不抹历史。
+ *
+ * 立绘感知：目标世代的图会从归档恢复回来（恢复不了会在返回的报告里明说）。
+ * `reason` 决定这条回滚在审计里怎么署名；从立绘管理发起时以 `portrait` 开头，
+ * 后端就靠它定位「目标之后第一条立绘变更」是哪一代归档取代的。
+ */
 export async function rollbackCardVersion(
   characterId: string,
-  version: number,
-): Promise<void> {
-  return invoke<void>("rollback_card_version", { characterId, version });
+  targetVersion: number,
+  reason: string,
+): Promise<string> {
+  return invoke<string>("rollback_card_version", { characterId, targetVersion, reason });
 }
 
 export async function createCharacter(params: {
@@ -66,8 +158,86 @@ export async function getCharacterAvatar(characterId: string): Promise<string | 
   return invoke<string | null>("get_character_avatar", { characterId });
 }
 
-export async function readCardImage(path: string): Promise<string | null> {
-  return invoke<string | null>("read_card_image", { path });
+/**
+ * 方形头像（`extensions.avatar_ref` 指向的 1:1 图）的 data URL。
+ * 聊天气泡、左栏、角色列表都用它，保证每个面都显示同一张取景好的头像。
+ * 没有头像 ref 时返回空串。
+ */
+export async function getCharacterAvatarSquare(characterId: string): Promise<string> {
+  return invoke<string>("get_character_avatar_square", { characterId });
+}
+
+/**
+ * 原图（`extensions.raw_ref`）的 data URL。裁剪器总是对它开：烤好的立绘/头像是
+ * 派生品，不是重裁的合法来源。没有 raw ref 时返回 `null`。
+ */
+export async function getCharacterPortraitRaw(characterId: string): Promise<string | null> {
+  const url = await invoke<string>("get_character_portrait_raw", { characterId });
+  return url === "" ? null : url;
+}
+
+/**
+ * 把角色的原图 / 立绘 / 方形头像落进角色卡目录，并让卡片 ref 指向它们。
+ *
+ * `raw` / `portrait` / `avatar` 各取三态：`null` = 不动；`""` = 清除；
+ * `data:...;base64,...` = 写入。这是一次「改角色」：保存即在版本链上记一笔
+ * revision（`reason` 如「portrait: 保存立绘」），被取代的一代整体归档进
+ * `{id}_old/v{n}/`（n = 本次 revision 版本号）。
+ *
+ * `portraitCrop` / `avatarCrop` 是该次保存的完整取景框状态（`null` = 移除），
+ * 写进 `extensions.portrait_crop` / `avatar_crop` 并随 revision 快照——回滚即恢复。
+ */
+export async function saveCharacterPortrait(
+  characterId: string,
+  raw: string | null,
+  portrait: string | null,
+  avatar: string | null,
+  portraitCrop: unknown | null,
+  avatarCrop: unknown | null,
+  reason: string,
+): Promise<{
+  summary: {
+    raw_ref: string | null;
+    profile_image_ref: string | null;
+    avatar_ref: string | null;
+    version: number;
+  };
+  archived_into: number | null;
+}> {
+  return invoke("save_character_portrait", {
+    characterId,
+    raw,
+    portrait,
+    avatar,
+    portraitCrop,
+    avatarCrop,
+    reason,
+  });
+}
+
+/** 立绘版本链里的一代。`card_version`/`reason`/`recorded_at` 为 null 的是旧实现（无 manifest）归档的。 */
+export interface PortraitVersionDto {
+  /** 归档目录号 `v{n}`（删除用它）。 */
+  version: number;
+  /** 取代这一代的那条 revision 版本号（回滚用它）；旧归档为 null。 */
+  card_version: number | null;
+  /** 那条 revision 的 reason。 */
+  reason: string | null;
+  /** 那条 revision 的记录时间（毫秒）。 */
+  recorded_at: number | null;
+  raw: string | null;
+  portrait: string | null;
+  avatar: string | null;
+}
+
+/** 列出某角色被归档的立绘版本（每次保存归档的一代），从旧到新。 */
+export async function listPortraitVersions(characterId: string): Promise<PortraitVersionDto[]> {
+  return invoke<PortraitVersionDto[]>("list_character_portrait_versions", { characterId });
+}
+
+/** 删掉某一代立绘版本（整个 `{id}_old/v{n}/`）；当前那代不受影响。 */
+export async function deletePortraitVersion(characterId: string, version: number): Promise<void> {
+  return invoke("delete_character_portrait_version", { characterId, version });
 }
 
 export async function getPortraitHue(characterId: string): Promise<{ hue: number | null }> {
@@ -147,6 +317,8 @@ export interface ChatOutputDto {
   character_name: string | null;
   turn_id: string | null;
   speaker_id: string | null;
+  /** 这条消息落下时记录的地点，形如「冥界/渡口/石阶」；空串 = 当时没人记录位置。 */
+  scene: string;
 }
 
 /** 后端 `get_chat_status` 的返回。 */
@@ -160,7 +332,7 @@ export interface ChatStatusDto {
 /**
  * 后端 `ChatOutput` 里混进来的**非台词**占位符。
  *
- * 真实 store 里存在这类历史行（`~/.diorama/memory.db` 的 turns 表里有
+ * 真实 store 里存在这类历史行（数据根目录下 memory.db 的 turns 表里有
  * `[role_reply]`），它们是早期的模板/协议标记，不是任何角色说的话。
  * 把它们当台词渲染就是把内部标记印在舞台上 —— 过滤掉，不是「数据的事实」。
  *
@@ -190,6 +362,8 @@ export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message 
     text: dto.text,
     character_id: dto.speaker_id,
     characterName: dto.character_name ?? undefined,
+    // 空串当没有：没有地点就不参与换场判断，不能拿「空」去比另一处。
+    scene: dto.scene === "" ? undefined : dto.scene,
     timestamp: 0,
   };
 }
@@ -219,7 +393,7 @@ export interface StartupInfoDto {
 
 /**
  * 开局前能问的东西。与 `list_characters` 的区别：后者要求 config 已存在
- * （只有 start_chat 会设），开局前调用会报「No active chat session」。
+ * （只有 start_chat 会设），开局前调用会回 [`NO_ACTIVE_SESSION`]。
  */
 export async function getStartupInfo(): Promise<StartupInfoDto> {
   return invoke<StartupInfoDto>("get_startup_info", {});
@@ -235,6 +409,8 @@ export interface StartChatParams {
   characters: string[];
   cards_dir: string;
   window?: number | null;
+  /** 新建世界时指定的标题；留空时沿用设置项或自动分配。 */
+  world_name?: string | null;
 }
 
 export async function startChat(params: StartChatParams): Promise<string> {
@@ -247,35 +423,181 @@ export async function getWorldState(): Promise<unknown> {
   return invoke("get_world_state", {});
 }
 
-export async function getSceneTree(): Promise<unknown> {
-  return invoke("get_scene_tree", {});
+/**
+ * 新建一个场景节点（地图上的地点）。
+ *
+ * 场景可以空着：节点先存在，角色站不站上去是另一件事。`parentPath` 为空 =
+ * 新建一个界；最深到第 4 层（处）之下不能再建。`sessionId` 不传 = 运行会话。
+ */
+export async function createSceneNode(
+  parentPath: string,
+  name: string,
+  sessionId?: string | null,
+): Promise<string> {
+  return invoke<string>("create_scene_node", {
+    parentPath,
+    name,
+    sessionId: sessionId ?? undefined,
+  });
+}
+
+/**
+ * 删除一个场景节点（连同它的子节点）。子树上有角色时后端会拒绝 ——
+ * 位置是按名字记的，人还站在旧名上时删节点等于撒谎。
+ */
+export async function deleteSceneNode(
+  path: string,
+  sessionId?: string | null,
+): Promise<string> {
+  return invoke<string>("delete_scene_node", {
+    path,
+    sessionId: sessionId ?? undefined,
+  });
+}
+
+export async function getSceneTree(sessionId?: string | null): Promise<SceneTreeDto> {
+  // `sessionId`：按会话读（场景管理页的会话列表）。不传 = 运行配置的会话。
+  return invoke<SceneTreeDto>("get_scene_tree", { sessionId: sessionId ?? undefined });
+}
+
+/**
+ * 改一个场景节点的名字（界/域/场/处）。
+ *
+ * 级联（当前位置、历史轨迹、消息地点、簇路径、排队中的移动路径、地图同名
+ * 节点）在后端同一个事务里完成；`path` 传节点的整条 `node_id`。
+ */
+export async function renamePlace(
+  level: number,
+  path: string,
+  newName: string,
+  sessionId?: string | null,
+): Promise<string> {
+  // `sessionId`：改哪个会话的位置。不传 = 运行配置的会话（旧调用兼容）。
+  return invoke<string>("rename_place", {
+    level,
+    path,
+    newName,
+    sessionId: sessionId ?? undefined,
+  });
 }
 
 export async function getStoryRuler(): Promise<unknown> {
   return invoke("get_story_ruler", {});
 }
 
-export async function getWorldLorebook(): Promise<unknown> {
-  return invoke("get_world_lorebook", {});
+/** 一个世界的设定集（按 session 读：左列选的是哪个世界，读的就是哪个）。 */
+export async function getWorldLorebook(sessionId: string): Promise<unknown> {
+  return invoke("get_world_lorebook", { sessionId });
 }
 
-export async function setWorldLorebook(params: {
-  canon: string;
-  rules: string | null;
-  reason: string;
-}): Promise<number> {
-  return invoke<number>("set_world_lorebook", params);
+export async function setWorldLorebook(
+  sessionId: string,
+  params: { canon: string; rules: string | null; reason: string },
+): Promise<number> {
+  return invoke<number>("set_world_lorebook", { sessionId, ...params });
 }
 
 export async function revertWorldLorebook(
+  sessionId: string,
   to: number,
   reason: string,
 ): Promise<number> {
-  return invoke<number>("revert_world_lorebook", { to, reason });
+  return invoke<number>("revert_world_lorebook", { sessionId, to, reason });
 }
 
-export async function armWorldReplay(): Promise<void> {
-  return invoke<void>("arm_world_replay", {});
+/** 安排一次重播：只对传进来的那个世界生效。 */
+export async function armWorldReplay(sessionId: string): Promise<void> {
+  return invoke<void>("arm_world_replay", { sessionId });
+}
+
+// ─── 世界设定（章节树）───
+
+/**
+ * 后端 `WorldEntry`（`lore_ui.rs`）的真实形状。
+ *
+ * `enabled` 是**这一版里**的开关（历史版本里它记的是当时的状态），不是
+ * 运行时开关 —— 运行时开关在 `WorldView.enabled` 里，按 entry id 索引。
+ */
+export interface WorldEntryDto {
+  id: string;
+  name: string;
+  content: string;
+  keys: string[];
+  enabled: boolean;
+}
+
+export interface WorldChapterDto {
+  id: string;
+  title: string;
+  entries: WorldEntryDto[];
+}
+
+/** 后端 `WorldVersion`：一条历史版本（含当时的章节树）。 */
+export interface WorldVersionDto {
+  version: number;
+  parent: number | null;
+  chapters: WorldChapterDto[];
+  reason: string;
+  /** Unix 秒。 */
+  recorded_at: number;
+}
+
+/**
+ * 后端 `WorldView`：现在的世界 + 运行时开关 + 版本链。
+ *
+ * `present` 为 false = 这个世界还没写过（和「写了空世界」不是一回事）。
+ * `enabled` 按 entry id 索引，缺键 = 开（后端默认开）。
+ */
+export interface WorldViewDto {
+  present: boolean;
+  chapters: WorldChapterDto[];
+  enabled: Record<string, boolean>;
+  /** 最新在前。 */
+  history: WorldVersionDto[];
+}
+
+/** 写侧条目：id 为空 = 新增（后端发号），非空 = 沿用（开关才找得到它）。 */
+export interface WorldEntryInputDto {
+  id: string;
+  name: string;
+  content: string;
+  keys: string[];
+}
+
+/** 写侧章节：同 `WorldEntryInputDto` 的 id 规则。 */
+export interface WorldChapterInputDto {
+  id: string;
+  title: string;
+  entries: WorldEntryInputDto[];
+}
+
+/**
+ * 把整棵章节树写成一个新版本（`save_world_lorebook`）。
+ *
+ * 这是**替换**不是合并：页面发的是「应该读成什么样」。空 id 的行后端发号，
+ * 已有 id 原样保留 —— 这样运行时开关（按 entry id 索引）不会在一次编辑后
+ * 指向不存在的条目。返回新版本号。
+ */
+export async function saveWorldLorebook(
+  sessionId: string,
+  chapters: WorldChapterInputDto[],
+  reason: string,
+): Promise<number> {
+  return invoke<number>("save_world_lorebook", { sessionId, chapters, reason });
+}
+
+/**
+ * 开关一个条目（`set_world_entry_enabled`）—— **不写版本**。
+ *
+ * 开关不是编辑：它不进版本链，也不推进版本号；回退不会丢掉它。所以这个
+ * 动作调完就生效，不用「保存」。
+ */
+export async function setWorldEntryEnabled(
+  sessionId: string,
+  entryId: string,
+  enabled: boolean,
+): Promise<void> {
+  return invoke<void>("set_world_entry_enabled", { sessionId, entryId, enabled });
 }
 
 // ─── 叙事 ───
@@ -307,12 +629,21 @@ export interface PendingMapChangeDto {
   name: string;
   reason: string;
   proposed_at: string;
+  /**
+   * `"map"` = 世界地图的提议；`"move"` = 某个角色想去某个地方。
+   *
+   * 两种在面板上长得不一样：一个移动请求带着提出它的角色，批准了它
+   * 也会把那个角色送到那儿去。
+   */
+  kind: string;
+  /** 提出移动请求的角色 id；`kind === "map"` 时为空。 */
+  requested_by: string;
 }
 
 /**
  * 待批准的地图改动。
  *
- * **要求有活跃会话** —— 没开局时后端回 `No active chat session`。
+ * **要求有活跃会话** —— 没开局时后端回 [`NO_ACTIVE_SESSION`]。
  * 调用方（右栏）必须自己处理这个错误，不能弹错误框：没开局是正常状态。
  */
 export async function listPendingChanges(): Promise<PendingMapChangeDto[]> {
@@ -326,6 +657,108 @@ export async function approveMapChange(changeId: number): Promise<string> {
 
 export async function rejectMapChange(changeId: number): Promise<string> {
   return invoke<string>("reject_map_change", { changeId });
+}
+
+/**
+ * 改一条待审批的路径，然后批准它。
+ *
+ * **整条路径一起改** —— 一个"要去某个还不存在的地方"的提议，不是某一段
+ * 对了，是整条路径对了或者不对；只改一段会得到一条谁也没提议过的路径。
+ *
+ * 后端把改后的请求写成**新的一条**，旧的那条被驳回：队列是只追加的，
+ * 就地改会把"用户改过主意"这件事抹掉。新的一条留着提出者，所以批准一条
+ * 改过的移动请求，移动的仍然是当初问的那个角色。
+ */
+export async function editMapChange(
+  changeId: number,
+  realm: string,
+  zone: string,
+  scene: string,
+): Promise<string> {
+  return invoke<string>("edit_map_change", { changeId, realm, zone, scene });
+}
+
+// ─── 心跳 lane（#71）───
+
+/**
+ * 右下角心跳区的一条 lane：一个不直接出话的模型此刻在干什么。
+ *
+ * `state` 的五个值：`idle`（灰）/ `working`（黄）/ `ok`（绿）/
+ * `retrying`（黄底转圈）/ `parked`（红，搁置但保留待下次启动重放）。
+ */
+export interface LlmLaneDto {
+  /** `memory` / `director` / `world`。 */
+  id: string;
+  /** 给人看的名字。 */
+  name: string;
+  state: string;
+  /** 一行细节，空串 = 没有可说的。 */
+  detail: string;
+}
+
+/**
+ * 三条 lane 的**现在时**。
+ *
+ * 和 `llm-lane` 事件的分工：事件讲变化，这个讲现状。页面重挂载时只有这个
+ * 能回答「上一次成功了吗」——事件是过去时，不会重播。
+ */
+export async function getLlmLanes(): Promise<LlmLaneDto[]> {
+  const rows = await invoke<LlmLaneDto[]>("get_llm_lanes", {});
+  return rows ?? [];
+}
+
+/** 一条导演状态迁移（明细页的时间线行）。 */
+export interface DirectorTransitionDto {
+  state: string;
+  detail: string;
+  /** Unix 毫秒。 */
+  at: number;
+}
+
+/** 队列 job 的时间线行。 */
+export interface LaneJobDto {
+  at: number;
+  status: string;
+  retry_count: number;
+  max_retries: number | null;
+}
+
+/** 「状态」通道的现在时：一个角色此刻的健康与位置。 */
+export interface LaneNowDto {
+  name: string;
+  health: string;
+  position: string;
+}
+
+export interface LaneTurnDto {
+  speaker: string;
+  body: string;
+}
+
+/** 一次处理读到的上下文（名册 + 它看的对话）。 */
+export interface LaneContextDto {
+  participants: string[];
+  turns: LaneTurnDto[];
+}
+
+/** hover 给摘要，点击给这个（#71）。 */
+export interface LaneDetailDto {
+  id: string;
+  transitions: DirectorTransitionDto[];
+  jobs: LaneJobDto[];
+  now: LaneNowDto[];
+  context: LaneContextDto | null;
+}
+
+/**
+ * 一条 lane 的明细。
+ *
+ * 数据源三条不一样：导演的迁移史在应用内存里（重启即清）；两条队列通道的
+ * 时间线和上下文（名册 + 它读的对话）来自队列表；「状态」通道的现在时是
+ * 各角色此刻的健康与位置。
+ */
+export async function getLaneDetail(id: string): Promise<LaneDetailDto> {
+  return invoke<LaneDetailDto>("get_lane_detail", { id });
 }
 
 // ─── 后台任务结算 ───
@@ -374,6 +807,13 @@ export async function getSpeakerStats(
 export interface SessionRosterEntryDto {
   character_id: string;
   name: string | null;
+  /** 存储的健康拼写：Normal / Injured / Unconscious / Sleeping / Dead。 */
+  health: string;
+  /** 四层位置（界/域/场/处）。占位符或全空 = 位置不可信。 */
+  realm: string;
+  zone: string;
+  scene: string;
+  detail: string;
 }
 
 /**
@@ -400,7 +840,7 @@ export async function getSessionRoster(
  * 切会话前必须先调它：一个世界在跑的时候切到另一个世界，旧进程的输出
  * 会继续往界面上灌，而界面已经显示的是新世界 —— 两段历史混在一起。
  *
- * 没有进程时后端回 `"No active chat session"`（不是错误），所以这里
+ * 没有进程时后端回 [`NO_ACTIVE_SESSION`]（不是错误），所以这里
  * 把那个字符串当成功处理。
  */
 export async function stopChat(): Promise<string> {
@@ -424,11 +864,19 @@ export interface AppSettingsDto {
   write_api_key: string;
   director_api_key: string;
   state_api_key: string;
+  /**
+   * 车卡（自动生成角色卡）这一路的密钥。
+   *
+   * 与 chat 分开的一路：车卡的提示词形状和对话演出完全不同（读世界设定 +
+   * 花名册，产出 JSON 卡体），共用一个模型意味着换车卡模型要连对话一起换。
+   */
+  card_api_key: string;
   /** 这一路是否已配好密钥（界面据此显示「已设置 / 未设置」，不必解析掩码）。 */
   chat_key_set: boolean;
   write_key_set: boolean;
   director_key_set: boolean;
   state_key_set: boolean;
+  card_key_set: boolean;
   // 端点与模型
   chat_endpoint: string;
   chat_model: string;
@@ -438,27 +886,84 @@ export interface AppSettingsDto {
   director_model: string;
   state_endpoint: string;
   state_model: string;
+  /** 车卡的端点与模型。两条都空 = 没配，后端不注册 card 角色（不回退到 chat）。 */
+  card_endpoint: string;
+  card_model: string;
+  /** 对话模型是否被提供「生成角色卡」调用。默认开，关需要显式写 `false`。 */
+  card_tool_enabled: boolean;
+  /** 立绘服务地址与工作流文件。空串 = 没有立绘步骤 / 用内置工作流。 */
+  portrait_endpoint: string;
+  portrait_workflow: string;
   // 超时（秒；null = 后端默认）
   chat_timeout_secs: number | null;
   write_timeout_secs: number | null;
   director_timeout_secs: number | null;
   state_timeout_secs: number | null;
+  card_timeout_secs: number | null;
   // 重试
   director_max_retries: number;
   state_max_retries: number;
   director_retry_delay_ms: number;
   state_retry_delay_ms: number;
   chat_thinking: boolean;
+  /** 一个用户回合内无人发言时显示的提示。空串表示不显示，不是「没填」。 */
+  no_reply_notice: string;
   // 工具预算
   max_tool_iterations: number;
   max_tool_calls_per_iteration: number;
   hard_cap: number;
   decay_factor: number;
   divergence_threshold: number;
+  /** 角色连续没有写入记忆的用户回合达到该值后补写一次；只在该角色说过话的用户回合计数。最小为 1。 */
+  self_write_rounds: number;
   role_anchor_unlock_turn: number;
+  /**
+   * 每个角色的上下文窗口保留自己多少条发言（角色回合）。
+   *
+   * 窗口取三个上限里最紧的一个：这个数目的自身发言所在回合、同样数目的
+   * 用户回合（不低于 10）、以及 `这个数 × history_records_per_turn` 条消息。
+   * 默认为 20，即 200 条消息的上限。
+   *
+   * 0 是合法值（「不要历史」），后端照办，不是打字错误。
+   */
+  history_window: number;
+  /**
+   * 一个窗口回合最多携带多少条记录 —— 消息上限的倍数。
+   *
+   * 前两个上限数的是「回合」，而回合不是代价单位：同样 20 个用户回合，
+   * 用户与一个角色在场时是 40 条，一轮有 16 条发言时是 320 条。这个数才是
+   * 唯一衡量真实发送量的。
+   *
+   * 0 会被后端拒绝并回落到默认值（它会乘出空窗口）。
+   */
+  history_records_per_turn: number;
   reply_order: string;
   unresolved_name: string;
   world_name: string;
+  /**
+   * 删对话时是否连该世界的记忆一起删（issue #54）。默认开。
+   *
+   * 后端以 `DIORAMA_DELETE_MEMORIES_WITH_SESSION` 持久化；缺这个键的旧配置
+   * 读回来是 `true`（默认），不是 `false`。
+   */
+  delete_memories_with_session: boolean;
+}
+
+/**
+ * 删掉一个世界（issue #54）。
+ *
+ * `deleteMemories` 对应设置页的开关：true = 连这个世界的记忆一起删，
+ * false = 只删掉这个世界的名字，记忆和台词留着。
+ *
+ * 后端会先停掉这一局的对话进程（如果删的正是当前世界），再在一个事务里删库，
+ * 最后删这个世界的队列文件。返回一句给用户看的结果说明 —— 里面是**实际删掉**
+ * 的行数，不是估算。
+ */
+export async function deleteSession(
+  sessionId: string,
+  deleteMemories: boolean,
+): Promise<string> {
+  return invoke<string>("delete_session", { sessionId, deleteMemories });
 }
 
 export async function getSettings(): Promise<AppSettingsDto> {
@@ -477,8 +982,8 @@ export async function saveSettings(settings: AppSettingsDto): Promise<void> {
   await invoke<void>("save_settings", { settings });
 }
 
-/** 密钥的四路名字，与后端 `clear_api_key` 的 `role` 一致。 */
-export type ApiKeyRole = "chat" | "write" | "director" | "state";
+/** 密钥的五路名字，与后端 `clear_api_key` 的 `role` 一致。 */
+export type ApiKeyRole = "chat" | "write" | "director" | "state" | "card";
 
 /**
  * 清掉某一路密钥（`keys.toml` 里那一行整个删掉）。
@@ -544,12 +1049,131 @@ export async function getDivergenceCounts(): Promise<unknown[]> {
   return invoke("get_divergence_counts", {});
 }
 
-export async function getColdStartStatus(characterId: string): Promise<{
+/**
+ * 冷启动的运行状态（是否还生效、剩几轮、策略）。
+ *
+ * `cards_dir` 是必需的：后端要从卡片文件读 `enabled` 与 `expiry_policy`。
+ * 旧封装只传了 `characterId`，后端会因缺参数直接报错 —— 也就是说这个
+ * 函数此前根本调不通。
+ */
+export async function getColdStartStatus(
+  characterId: string,
+  cardsDir: string,
+): Promise<{
   is_active: boolean;
   rounds_remaining: number | null;
   policy: string;
 }> {
-  return invoke("get_cold_start_status", { characterId });
+  return invoke("get_cold_start_status", { characterId, cardsDir });
+}
+
+/**
+ * 手动退役冷启动。
+ *
+ * 这是**状态机事件**，不是字段编辑：它把 `character_states` 里的
+ * `cold_start_active` 置 false。与「改开场设定」是两件事 —— 改散文不会
+ * 让开场立刻失效，退役也不会删掉作者写的那三问。
+ */
+export async function retireColdStart(characterId: string): Promise<void> {
+  return invoke<void>("retire_cold_start", { characterId });
+}
+
+// ─── 运行状态全量（角色状态 tab 的数据面）────────────────────────────────
+
+export interface RelationshipViewDto {
+  target_id: string;
+  /** 卡读不到就报 id，不编名字。 */
+  target_name: string | null;
+  summary: string;
+}
+
+export interface RuntimeStateDto {
+  health: string;
+  realm: string;
+  zone: string;
+  scene: string;
+  detail: string;
+  emotional_state: string | null;
+  relationships: RelationshipViewDto[];
+  /** 性格/原则/目标/定位的**当前运行值** —— 状态模型的领地，分歧计数盯着它与卡的差。 */
+  interior: {
+    personality: string[];
+    principles: string[];
+    long_term_goals: string[];
+    role_anchors: string[];
+  };
+  cold_start: {
+    is_active: boolean;
+    rounds_remaining: number | null;
+    policy: string;
+  } | null;
+}
+
+/**
+ * 一个角色在某个世界里的全部运行状态。
+ *
+ * 之前界面只有健康与位置 —— 不是运行时只有这两样，而是没有命令把其余的
+ * 读出来。这条是补上的那扇门。
+ */
+export async function getCharacterRuntimeState(
+  sessionId: string,
+  characterId: string,
+): Promise<RuntimeStateDto> {
+  return invoke<RuntimeStateDto>("get_character_runtime_state", { sessionId, characterId });
+}
+
+/**
+ * 手动改情绪状态。情绪平时归角色自己写（用他自己的话）；这是主人的改道，
+ * 同样被 StateLlm 任务闸挡住。空串 = 清掉（「还没有说过」）。
+ */
+export async function updateCharacterEmotionalState(
+  characterId: string,
+  emotionalState: string,
+): Promise<void> {
+  return invoke<void>("update_character_emotional_state", { characterId, emotionalState });
+}
+
+/** 改/加一条关系（upsert）。目标必须在本世界名册里，不能是自己。 */
+export async function updateCharacterRelationship(
+  characterId: string,
+  targetId: string,
+  summary: string,
+): Promise<void> {
+  return invoke<void>("update_character_relationship", { characterId, targetId, summary });
+}
+
+/** 删掉一条关系 —— 删的是「这条感觉不存在了」。 */
+export async function deleteCharacterRelationship(
+  characterId: string,
+  targetId: string,
+): Promise<void> {
+  return invoke<void>("delete_character_relationship", { characterId, targetId });
+}
+
+/**
+ * 手动改内在当前值（性格/原则/目标/定位，各字段「; 」分隔）。
+ *
+ * 语义：改这里 = 认定他现在就是这样 —— 卡不动，漂移即刻成立（分歧计数会
+ * 显示它）。要连卡一起改、重定基线，走「角色卡」tab 的字段编辑。
+ */
+export async function updateCharacterInterior(
+  characterId: string,
+  interior: { personality: string; principles: string; long_term_goals: string; role_anchors: string },
+): Promise<void> {
+  return invoke<void>("update_character_interior", { characterId, ...interior });
+}
+
+/**
+ * 把一张整库角色卡**导入当前世界**（加进这一局的名册）。
+ *
+ * 写了卡 ≠ 登场：登场要显式导入。导入才会建 character_states 行 ——
+ * 从那一刻起他才有这个世界的健康/位置/情绪/关系。
+ */
+export async function addCharacterToSession(
+  cardsDir: string,
+  characterId: string,
+): Promise<string> {
+  return invoke<string>("add_character_to_session", { cardsDir, characterId });
 }
 
 // ─── 收件箱 ───
@@ -578,17 +1202,101 @@ export async function getRoleWorld(characterId: string): Promise<string | null> 
   return invoke<string | null>("get_role_world", { characterId });
 }
 
-// ─── 导出/导入 ───
+// ─── 批量导出/导入（统一管理页）───
 
-export async function exportCharacterChar(path: string, characterId: string): Promise<void> {
-  return invoke<void>("export_character_char", { path, characterId });
+/**
+ * 失败回执：稳定码 + 可展示的具体对象。
+ *
+ * 句子住在前端（`layout/charExchangeText.ts`）；这里只收机器可读的部分，
+ * 后端不拼任何面向用户的英文或中文句子。
+ */
+export interface CharFailure {
+  /** 失败码，如 `missing_entry`。 */
+  code: string;
+  /** 具体对象（条目名 / 文件名 / 版本号）；没有时 null。 */
+  detail: string | null;
 }
 
-export async function importCharacterChar(path: string): Promise<{
-  message: string;
+/** 文件夹里一个 .char 包的预览（list_char_packages 的一行）。 */
+export interface CharPackageEntry {
+  /** 包绝对路径（导入时用它定位文件）。 */
+  path: string;
+  /** 文件名。 */
+  file_name: string;
+  /** 文件大小（字节）。 */
+  size_bytes: number;
+  /** 包内 baseline 卡的名字；读不出 / 无名 → null。 */
+  character_name: string | null;
+  /** 包携带的版本数；读不出 → null。 */
+  versions: number | null;
+  /** 读不出时的原因；null = 完整可读。 */
+  error: CharFailure | null;
+}
+
+/** 批量导入一行回执。 */
+export interface CharImportRow {
+  path: string;
+  ok: boolean;
+  character_id: string | null;
+  name: string | null;
+  versions: number | null;
+  /** 结果说明码：`clean` / `same_name` / `package_id_ignored` /
+   *  `same_name_and_package_id`；null = 失败。文案在前端拼。 */
+  note: string | null;
+  /** 失败原因；null = 成功。 */
+  error: CharFailure | null;
+}
+
+/** 批量导出一行回执。 */
+export interface CharExportRow {
+  character_id: string;
   name: string;
-}> {
-  return invoke("import_character_char", { path });
+  ok: boolean;
+  path: string | null;
+  versions: number | null;
+  /** 失败原因；null = 成功。 */
+  error: CharFailure | null;
+}
+
+/** 弹文件夹选择器（导入选源目录 / 导出选目标目录），取消 → null。 */
+export async function openCharFolderDialog(): Promise<string | null> {
+  return invoke<string | null>("open_char_folder_dialog", {});
+}
+
+/** 列一个文件夹里所有 .char 包的预览（导入页的批量清单）。 */
+export async function listCharPackages(folder: string): Promise<CharPackageEntry[]> {
+  return invoke<CharPackageEntry[]>("list_char_packages", { folder });
+}
+
+/** 批量导入：逐个串行发号，单文件失败不影响其余，每份回执独立。 */
+export async function importCharacterChars(paths: string[]): Promise<CharImportRow[]> {
+  return invoke<CharImportRow[]>("import_character_chars", { paths });
+}
+
+/** 批量导出：每个角色一个 .char 写进 outDir，同批重名自动加 id 后缀。 */
+export async function exportCharacterChars(
+  characterIds: string[],
+  outDir: string,
+): Promise<CharExportRow[]> {
+  return invoke<CharExportRow[]>("export_character_chars", {
+    characterIds,
+    outDir,
+  });
+}
+
+// ─── slash 命令元数据 ───
+
+export interface SlashCommandMeta {
+  /** 完整命令字面，如 `/move`。 */
+  command: string;
+  /** 一句话说明。 */
+  summary: string;
+  /** 用法模板，含参数占位。 */
+  usage: string;
+}
+
+export async function listSlashCommands(): Promise<SlashCommandMeta[]> {
+  return invoke("list_slash_commands", {});
 }
 
 // ─── 类型补充 ───
@@ -605,3 +1313,100 @@ export interface ActionItem {
 
 // Re-export types consumers may need
 export type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
+
+// ─── 自动车卡生成（提案暂存 + 审批） ───
+
+/**
+ * 一条待审批的车卡提案（后端 `CardProposal`，snake_case 序列化）。
+ *
+ * 阶段 1 纯文本：`raw` / `portrait_crop` / `avatar_crop` 都是 null。
+ * `card` 是卡体 —— 与 CharacterCardData 同形但没有 character_id（批准时才发号）。
+ */
+export interface CardProposalDto {
+  proposal_id: string;
+  session_id: string | null;
+  caller: "user" | "chat" | "director";
+  importance: "one_shot" | "minor" | "major" | "protagonist";
+  intent: string;
+  created_at: number;
+  source_turn_ids: string[];
+  card: Omit<CharacterCardData, "character_id">;
+  portrait_prompt: string | null;
+  portrait_crop: unknown;
+  avatar_crop: unknown;
+  raw: number[] | null;
+}
+
+/** 按意图生成一条车卡提案（只暂存，不落盘；批准在 approve_card_proposal）。 */
+export async function requestCardGeneration(
+  cardsDir: string,
+  intent: string,
+  importance: CardProposalDto["importance"],
+  nameHint?: string,
+  speciesHint?: string,
+): Promise<CardProposalDto> {
+  return invoke("request_card_generation", { cardsDir, intent, importance, nameHint, speciesHint });
+}
+
+/** 列当前所有待审批的车卡提案。 */
+export async function listCardProposals(cardsDir: string): Promise<CardProposalDto[]> {
+  return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir });
+}
+
+/**
+ * 读提案的原图 data URL（`get_card_proposal_raw`）。
+ *
+ * 返回**空字符串**表示这条提案没有原图（纯文本提案）——不是 null。
+ * 裁剪器只认原图，派生出来的立绘/头像不是重裁的合法来源。
+ */
+export async function getCardProposalRaw(cardsDir: string, proposalId: string): Promise<string> {
+  return invoke<string>("get_card_proposal_raw", { cardsDir, proposalId });
+}
+
+/**
+ * 批准提案：发号落盘，返回新角色 id。
+ *
+ * `portrait` / `avatar` 是烤好的派生图 data URL（没有原图时传 undefined）；
+ * `portraitCrop` / `avatarCrop` 是这次采用的取景框（null = 全图 / 不记）。
+ */
+export async function approveCardProposal(
+  cardsDir: string,
+  proposalId: string,
+  portrait?: string | null,
+  avatar?: string | null,
+  portraitCrop?: unknown | null,
+  avatarCrop?: unknown | null,
+): Promise<string> {
+  return invoke<string>("approve_card_proposal", {
+    cardsDir,
+    proposalId,
+    portrait,
+    avatar,
+    portraitCrop,
+    avatarCrop,
+  });
+}
+
+/** 拒绝提案：丢弃暂存。 */
+export async function rejectCardProposal(cardsDir: string, proposalId: string): Promise<void> {
+  return invoke<void>("reject_card_proposal", { cardsDir, proposalId });
+}
+
+/** 批准并加入世界：批准后用新角色重启对话，返回新角色 id。 */
+export async function approveAndJoin(
+  cardsDir: string,
+  proposalId: string,
+  portrait?: string | null,
+  avatar?: string | null,
+  portraitCrop?: unknown | null,
+  avatarCrop?: unknown | null,
+): Promise<string> {
+  return invoke<string>("approve_and_join", {
+    cardsDir,
+    proposalId,
+    portrait,
+    avatar,
+    portraitCrop,
+    avatarCrop,
+  });
+}

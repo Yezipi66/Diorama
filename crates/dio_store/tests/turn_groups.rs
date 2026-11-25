@@ -6,6 +6,7 @@
 //! interrupted reply.
 
 use dio_core::memory::SourceType;
+use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId};
 use dio_core::transcript::{NewTurn, TranscriptStore, TurnId};
 use dio_store::SqliteCharacterMemoryRepository;
@@ -138,7 +139,7 @@ fn replies_before_the_first_user_line_still_have_a_group() {
 
 #[test]
 fn an_empty_session_has_no_groups_rather_than_an_error() {
-    let (mut repo, _dir) = repo();
+    let (repo, _dir) = repo();
     let groups = repo
         .turn_groups(&SessionId::new(SESSION), 50)
         .expect("groups");
@@ -219,5 +220,51 @@ fn a_replaced_user_line_does_not_open_a_group() {
     assert_eq!(
         last.reply_count, 0,
         "the answer to the redone round was withdrawn with it: {groups:?}"
+    );
+}
+
+/// 分组头上的场景来自**开组那一行自己的场景**。
+///
+/// 这个字段从 v9 起就在契约里，后端一直给空串 —— 前端 `TurnGroup.tsx` 是
+/// `{sceneAtStart ? …}` 渲染的，于是那块标签从来没出现过。用户换一处地方继续
+/// 说话，分组头就该跟着换；不换等于告诉读者两组发生在同一间屋子。
+#[test]
+fn a_group_carries_the_scene_its_opening_line_was_said_in() {
+    let (mut repo, _dir) = repo();
+    let session = SessionId::new(SESSION);
+
+    let steps = CharacterPosition::new("冥界", "渡口", "石阶");
+    repo.save_character_state(
+        &session,
+        &CharacterId::new(USER),
+        Some(&steps),
+        Some(HealthStatus::Normal),
+    )
+    .expect("the user is placed");
+
+    user_turn(&mut repo, "第一问");
+    char_turn(&mut repo, CHAR_A, "第一答");
+
+    let bank = CharacterPosition::new("冥界", "渡口", "岸边");
+    repo.save_character_state(
+        &session,
+        &CharacterId::new(USER),
+        Some(&bank),
+        Some(HealthStatus::Normal),
+    )
+    .expect("the user moves");
+
+    user_turn(&mut repo, "第二问");
+    char_turn(&mut repo, CHAR_A, "第二答");
+
+    let groups = repo.turn_groups(&session, 10).expect("it groups");
+    assert_eq!(groups.len(), 2);
+    assert_eq!(
+        groups[0].scene_at_start, "冥界/渡口/石阶",
+        "the first group opened on the steps"
+    );
+    assert_eq!(
+        groups[1].scene_at_start, "冥界/渡口/岸边",
+        "and the second one opened on the bank, not where the story began"
     );
 }

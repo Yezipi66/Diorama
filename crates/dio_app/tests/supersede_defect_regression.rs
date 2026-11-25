@@ -62,7 +62,12 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("story.db");
-        let queue_path = dir.path().join("story.jobs.db");
+        // Since #53 the queue is one file per world: `<stem>.jobs/<session>.db`.
+        // Before that it was one shared `<stem>.jobs.db`, and this fixture kept
+        // building that name — so the edit path (which now resolves the
+        // per-session path) opened an empty file that did not exist and
+        // superseded nothing.
+        let queue_path = dir.path().join("story.jobs").join("story_00000001.db");
         let repo = SqliteCharacterMemoryRepository::open(&db).expect("store opens");
         Self {
             _dir: dir,
@@ -704,6 +709,11 @@ fn a_settlement_with_no_transcript_in_its_payload_reads_only_the_current_turns()
         None,
         std::time::Duration::from_millis(20),
         dio_app::bg_jobs::QueueBackoff::default(),
+        // No delegation: these fixtures drive one world explicitly and
+        // the runner's own store is a temp file with no sibling queues.
+        "s1".to_owned(),
+        // No card generation in this fixture.
+        None,
     );
 
     // Wait for the job to be answered.

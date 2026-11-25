@@ -63,16 +63,16 @@ fn position_shares_scene_and_zone() {
 }
 
 #[test]
-fn health_status_six_states() {
+fn health_status_five_states() {
+    // #45 现场裁决：缺席是视觉不是状态，`Absent` 已删 —— 五型四灯。
     let statuses = [
         HealthStatus::Normal,
         HealthStatus::Injured,
         HealthStatus::Unconscious,
         HealthStatus::Dead,
         HealthStatus::Sleeping,
-        HealthStatus::Absent,
     ];
-    assert_eq!(statuses.len(), 6);
+    assert_eq!(statuses.len(), 5);
     for (i, a) in statuses.iter().enumerate() {
         for (j, b) in statuses.iter().enumerate() {
             if i != j {
@@ -262,9 +262,7 @@ fn test_card() -> CharacterCard {
             enabled: true,
             relationship_premise: Some("You met at the market.".to_string()),
             first_meeting_context: None,
-            initial_scene_hint: None,
             initial_user_assumption: None,
-            opening_behavior_guidance: None,
             expiry_policy: ExpiryPolicy::AfterTurns(3),
         }),
         adaptive_interface: Default::default(),
@@ -424,15 +422,18 @@ fn multi_char_director_round_robin() {
 
     let r1 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r1, cid("char_00000001"));
-    director.record_speaker(&r1);
+    director.advance_round_robin();
+    director.record_speech(&r1);
 
     let r2 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r2, cid("char_00000002"));
-    director.record_speaker(&r2);
+    director.advance_round_robin();
+    director.record_speech(&r2);
 
     let r3 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r3, cid("char_00000003"));
-    director.record_speaker(&r3);
+    director.advance_round_robin();
+    director.record_speech(&r3);
 
     let r4 = director.decide_responder(&[], &known, &mut rng).unwrap();
     assert_eq!(r4, cid("char_00000001"));
@@ -481,7 +482,8 @@ fn multi_char_director_hard_cap_forces_user_input() {
     let mut rng = rand::thread_rng();
 
     for _ in 0..10 {
-        director.record_speaker(&cid("char_00000001"));
+        director.advance_round_robin();
+        director.record_speech(&cid("char_00000001"));
     }
 
     let responder = director.decide_responder(&[], &known, &mut rng);
@@ -504,7 +506,8 @@ fn multi_char_director_user_input_resets_counter() {
     let mut rng = rand::thread_rng();
 
     for _ in 0..10 {
-        director.record_speaker(&cid("char_00000001"));
+        director.advance_round_robin();
+        director.record_speech(&cid("char_00000001"));
     }
 
     assert!(director.decide_responder(&[], &known, &mut rng).is_none());
@@ -552,15 +555,20 @@ fn multi_char_director_witness_filtering() {
     director.set_position(cid("char_00000001"), position("Earth", "Paris", "Cafe"));
     director.set_position(cid("char_00000002"), position("Earth", "Paris", "Station"));
 
+    // 跨场景 = 听不到。以前这里返回剪过的 `"Hello 你好"`，而提示词那一头整段
+    // 不给，同一条话在两条通道上是两种事实。剪枝不再是跨场景的处理方式。
     let text = "Hello *looks around* (waves) 你好（挥手）";
-    let filtered = director.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
-    let trimmed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(trimmed, "Hello 你好");
-    assert!(!filtered.contains("looks around"));
-    assert!(!filtered.contains("waves"));
+    assert_eq!(
+        director.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+        None,
+        "Cafe 和 Station 三级不一致，观察者手里就没有这句话"
+    );
 
+    // 同场景 = 原样，一个字都不剪。
     director.set_position(cid("char_00000002"), position("Earth", "Paris", "Cafe"));
-    let unfiltered = director.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
+    let unfiltered = director
+        .filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"))
+        .expect("both are placed in the same scene");
     assert_eq!(unfiltered, text);
 }
 

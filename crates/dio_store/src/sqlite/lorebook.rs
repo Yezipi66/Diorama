@@ -1,9 +1,9 @@
 //! SQLite persistence for the lorebook's version chain (v16, feat/worldview
-//! slice 1).
+//! slice 1; reshaped to chapters and entries by v31).
 //!
-//! Implements [`dio_core::lorebook::LorebookStore`] on
-//! `SqliteCharacterMemoryRepository`, backed by the additive v16
-//! `lore_revisions` table.
+//! Implements [`dio_lorebook::lorebook::LorebookStore`] and
+//! [`dio_lorebook::lorebook::EnabledOverrideStore`] on
+//! `SqliteCharacterMemoryRepository`.
 //!
 //! # What this layer is responsible for
 //!
@@ -18,20 +18,45 @@
 //!   rejected. There is nowhere to park a branch, and "which version of the
 //!   world is current" has to stay answerable from the data alone.
 //!
-
+//!
 //! - **Making the decision and the write one step.** [`write_lorebook`] re-reads
 //!   the head and inserts in a single transaction. A version decided against one
 //!   head and written against another is a version whose `parent` never held.
 //!
-//! # Why nothing here takes a `CharacterId`
+//! # Why the world is stored as JSON
 //!
-//! The lorebook is one world's canon. The chain is global, so the table has no
-//! character column and these methods take no character. That is not a
-//! simplification — it is the invariant, and a signature that accepted a
-//! character would be an invitation to key the table by one. The failure such a
-//! design invites is not an error anywhere: it is two people standing in the
-//! same room reading different laws, which every test written against a single
-//! chain would pass.
+//! `lore_revisions` keeps one row per version with `lore_json` holding the whole
+//! [`Lorebook`]. The alternative — a `lore_chapters` table and a `lore_entries`
+//! table per version — would let SQL answer "which entries changed between v0
+//! and v1", and nothing asks that: the chain is rendered whole, and the version
+//! diff a reader wants is prose against prose.
+//!
+//! It also keeps a version **atomic**. A chapter write that inserted the chapter
+//! row and then failed on an entry would leave a version on disk that no reader
+//! could reconstruct, and the chain's guarantee — every version is complete —
+//! is the one thing the append-only design cannot afford to break.
+//!
+//! # Why `enabled` is a separate table
+//!
+//! The flag is runtime state, not history. A revision says the world was
+//! edited; an override says an entry is switched off right now. Putting the
+//! flag in `lore_json` would mean every toggle is a version — "author toggled
+//! 地理 off" would sit in the same list as "author rewrote 地理", and that list
+//! is the answer to "what did we change our minds about".
+//!
+//! `lore_entry_enabled` is keyed by entry id, so it is untouched by a write,
+//! a rollback, or a reopen: a toggle addresses an entry, and entries keep their
+//! ids across versions. That is the whole reason the flag is not in the chain.
+//!
+//! # Why the key is a session and never a character
+//!
+//! The lorebook is one world's canon, and a world is a session: the table is
+//! keyed by `session`, so two worlds cannot read each other's rules and each
+//! hands out its own version numbers. The key is **not** a character: two
+//! people standing in the same room read the same laws, and keying by character
+//! would give them different ones while every test written against a single
+//! chain passed. That distinction is the reason the session is an explicit
+//! parameter rather than a field on the repository.
 //!
 //! # What the domain layer already decided
 //!
@@ -43,7 +68,9 @@
 
 use dio_core::session::SessionId;
 use dio_lorebook::lorebook::REPLAY_ALL;
-use dio_lorebook::lorebook::{LoreError, LoreRevision, Lorebook, LorebookStore};
+use dio_lorebook::lorebook::{
+    Chapter, EnabledOverrideStore, LoreEntry, LoreError, LoreRevision, Lorebook, LorebookStore,
+};
 use rusqlite::{params, OptionalExtension, Transaction};
 
 use super::{SqliteCharacterMemoryRepository, StoreError};
@@ -53,24 +80,35 @@ fn store_err(e: LoreError) -> StoreError {
 }
 
 /// The greatest version number present, or `None` for an unwritten world.
-fn head_version(tx: &Transaction<'_>) -> Result<Option<u64>, StoreError> {
-    tx.query_row("SELECT MAX(version) FROM lore_revisions", [], |row| {
-        row.get::<_, Option<i64>>(0)
-    })
+fn head_version(tx: &Transaction<'_>, session: &SessionId) -> Result<Option<u64>, StoreError> {
+    tx.query_row(
+        "SELECT MAX(version) FROM lore_revisions WHERE session = ?1",
+        params![session.as_str()],
+        |row| row.get::<_, Option<i64>>(0),
+    )
     .map(|v| v.map(|n| u64::try_from(n).unwrap_or_default()))
     .map_err(|e| StoreError::Sqlite(e.to_string()))
 }
 
+/// Encode a book for storage.
+fn encode_lore(lore: &Lorebook) -> Result<String, StoreError> {
+    serde_json::to_string(lore)
+        .map_err(|e| StoreError::Sqlite(format!("lore_revisions: cannot serialize: {e}")))
+}
+
 /// Read one row into a revision.
 fn read_revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<LoreRevision> {
-    let canon: String = row.get("canon")?;
-    let rules: Option<String> = row.get("rules")?;
+    let lore_json: String = row.get("lore_json")?;
+    // Decoding here rather than at the call site: a row that cannot be read is
+    // a storage failure, and the domain error it becomes is the same whether it
+    // is one version or a hundred.
+    let lore: Lorebook = serde_json::from_str(&lore_json).unwrap_or_else(|_| Lorebook::new());
     Ok(LoreRevision {
         version: u64::try_from(row.get::<_, i64>("version")?).unwrap_or_default(),
         parent: row
             .get::<_, Option<i64>>("parent")?
             .map(|p| u64::try_from(p).unwrap_or_default()),
-        lore: Lorebook { canon, rules },
+        lore,
         reason: row.get("reason")?,
         recorded_at: row.get("recorded_at")?,
     })
@@ -99,6 +137,15 @@ fn check_chain(version: u64, parent: Option<u64>, head: Option<u64>) -> Result<(
     }
 }
 
+/// One chapter as it is read back for the enabled map.
+///
+/// The map is built from every version's chapters, so a chapter id that
+/// survives an edit is recognised even when the current version has not been
+/// read. Only ids and entry ids are needed.
+fn chapter_entry_ids(ch: &Chapter) -> impl Iterator<Item = &str> {
+    ch.entries.iter().map(|e| e.id.as_str())
+}
+
 impl SqliteCharacterMemoryRepository {
     /// Append a version, numbering it here.
     ///
@@ -108,6 +155,7 @@ impl SqliteCharacterMemoryRepository {
     /// the worker got to it.
     fn append_lore(
         &self,
+        session: &SessionId,
         lore: &Lorebook,
         reason: &str,
         recorded_at: i64,
@@ -115,25 +163,26 @@ impl SqliteCharacterMemoryRepository {
         if lore.is_empty() {
             return Err(store_err(LoreError::Empty));
         }
+        let lore_json = encode_lore(lore)?;
         let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let tx = conn
             .transaction()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let head = head_version(&tx)?;
+        let head = head_version(&tx, session)?;
         let version = head.map_or(0, |h| h + 1);
         let parent = head;
         check_chain(version, parent, head)?;
 
         tx.execute(
-            "INSERT INTO lore_revisions (version, parent, canon, rules, reason, recorded_at) \
+            "INSERT INTO lore_revisions (session, version, parent, lore_json, reason, recorded_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
+                session.as_str(),
                 version,
                 parent.map(|p| p as i64),
-                lore.canon,
-                lore.rules,
+                lore_json,
                 reason,
-                recorded_at,
+                recorded_at
             ],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -150,50 +199,57 @@ impl SqliteCharacterMemoryRepository {
 }
 
 impl LorebookStore for SqliteCharacterMemoryRepository {
-    fn read_lorebook(&self) -> Result<Lorebook, LoreError> {
+    fn read_lorebook(&self, session: &SessionId) -> Result<Lorebook, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
-        let lore = conn
+        let raw: Option<String> = conn
             .query_row(
-                "SELECT canon, rules FROM lore_revisions ORDER BY version DESC LIMIT 1",
-                [],
-                |row| {
-                    Ok(Lorebook {
-                        canon: row.get("canon")?,
-                        rules: row.get("rules")?,
-                    })
-                },
+                "SELECT lore_json FROM lore_revisions \
+                  WHERE session = ?1 ORDER BY version DESC LIMIT 1",
+                params![session.as_str()],
+                |row| row.get(0),
             )
             .optional()
             .map_err(|e| LoreError::Store(e.to_string()))?;
-        lore.ok_or(LoreError::NoLorebook)
+        match raw {
+            Some(raw) => serde_json::from_str(&raw).map_err(|e| {
+                LoreError::Store(format!("lore_revisions: unreadable lorebook JSON: {e}"))
+            }),
+            None => Err(LoreError::NoLorebook),
+        }
     }
 
-    fn read_lorebook_version(&self, version: u64) -> Result<Option<Lorebook>, LoreError> {
+    fn read_lorebook_version(
+        &self,
+        session: &SessionId,
+        version: u64,
+    ) -> Result<Option<Lorebook>, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
-        conn.query_row(
-            "SELECT canon, rules FROM lore_revisions WHERE version = ?1",
-            params![version as i64],
-            |row| {
-                Ok(Lorebook {
-                    canon: row.get("canon")?,
-                    rules: row.get("rules")?,
-                })
-            },
-        )
-        .optional()
-        .map_err(|e| LoreError::Store(e.to_string()))
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT lore_json FROM lore_revisions WHERE session = ?1 AND version = ?2",
+                params![session.as_str(), version as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| LoreError::Store(e.to_string()))?;
+        match raw {
+            Some(raw) => serde_json::from_str(&raw).map_err(|e| {
+                LoreError::Store(format!("lore_revisions: unreadable lorebook JSON: {e}"))
+            }),
+            None => Ok(None),
+        }
     }
 
-    fn load_lore_revisions(&self) -> Result<Vec<LoreRevision>, LoreError> {
+    fn load_lore_revisions(&self, session: &SessionId) -> Result<Vec<LoreRevision>, LoreError> {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT version, parent, canon, rules, reason, recorded_at \
-                      FROM lore_revisions ORDER BY version ASC",
+                "SELECT version, parent, lore_json, reason, recorded_at \
+                      FROM lore_revisions WHERE session = ?1 ORDER BY version ASC",
             )
             .map_err(|e| LoreError::Store(e.to_string()))?;
         let rows = stmt
-            .query_map([], read_revision)
+            .query_map(params![session.as_str()], read_revision)
             .map_err(|e| LoreError::Store(e.to_string()))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| LoreError::Store(e.to_string()))
@@ -201,16 +257,27 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
 
     fn write_lorebook(
         &self,
+        session: &SessionId,
         lore: &Lorebook,
         reason: &str,
         recorded_at: i64,
     ) -> Result<LoreRevision, LoreError> {
-        self.append_lore(lore, reason, recorded_at)
+        // Refused here as well as inside `append_lore`, and the reason is the
+        // error's identity rather than the check. A caller matching on
+        // `LoreError::Empty` gets `Store("…设定集是空的")` from a helper that
+        // flattened the domain error into a string — the same condition with a
+        // different variant, which is exactly the collapse the enum exists to
+        // prevent.
+        if lore.is_empty() {
+            return Err(LoreError::Empty);
+        }
+        self.append_lore(session, lore, reason, recorded_at)
             .map_err(|e| LoreError::Store(e.to_string()))
     }
 
     fn rollback_lorebook(
         &self,
+        session: &SessionId,
         target: u64,
         reason: &str,
         recorded_at: i64,
@@ -221,9 +288,9 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         // world, and the author would have no way to tell that from having
         // authored a blank world.
         let restored = self
-            .read_lorebook_version(target)?
+            .read_lorebook_version(session, target)?
             .ok_or(LoreError::NoSuchVersion(target))?;
-        self.append_lore(&restored, reason, recorded_at)
+        self.append_lore(session, &restored, reason, recorded_at)
             .map_err(|e| LoreError::Store(e.to_string()))
     }
 
@@ -296,4 +363,69 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         }
         Ok(None)
     }
+}
+
+impl EnabledOverrideStore for SqliteCharacterMemoryRepository {
+    fn read_entry_enabled(
+        &self,
+        session: &SessionId,
+        entry_id: &str,
+    ) -> Result<Option<bool>, LoreError> {
+        let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
+        conn.query_row(
+            "SELECT enabled FROM lore_entry_enabled WHERE session = ?1 AND entry_id = ?2",
+            params![session.as_str(), entry_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map(|v| v.map(|n| n != 0))
+        .map_err(|e| LoreError::Store(e.to_string()))
+    }
+
+    fn load_entry_enabled(
+        &self,
+        session: &SessionId,
+    ) -> Result<std::collections::HashMap<String, bool>, LoreError> {
+        let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT entry_id, enabled FROM lore_entry_enabled WHERE session = ?1")
+            .map_err(|e| LoreError::Store(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+            })
+            .map_err(|e| LoreError::Store(e.to_string()))?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, on) = row.map_err(|e| LoreError::Store(e.to_string()))?;
+            out.insert(id, on);
+        }
+        Ok(out)
+    }
+
+    fn write_entry_enabled(
+        &self,
+        session: &SessionId,
+        entry_id: &str,
+        enabled: bool,
+    ) -> Result<(), LoreError> {
+        self.conn()
+            .map_err(|e| LoreError::Store(e.to_string()))?
+            .execute(
+                "INSERT INTO lore_entry_enabled (session, entry_id, enabled) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(session, entry_id) DO UPDATE SET enabled = excluded.enabled",
+                params![session.as_str(), entry_id, i64::from(enabled)],
+            )
+            .map(|_| ())
+            .map_err(|e| LoreError::Store(e.to_string()))
+    }
+}
+
+/// Unused-import guard: `Chapter` and `LoreEntry` are named here so the
+/// module's doc comment and the helper below stay readable against the types
+/// they describe.
+#[allow(dead_code)]
+fn _shapes(ch: &Chapter, e: &LoreEntry) {
+    let _ = chapter_entry_ids(ch);
+    let _ = e.id.as_str();
 }

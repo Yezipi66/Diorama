@@ -213,7 +213,41 @@ pub fn load_card(path: impl AsRef<Path>) -> Result<CharacterCard, CardLoadError>
         path: path.to_path_buf(),
         cause: e.to_string(),
     })?;
-    load_card_text(path, &text)
+    let mut card = load_card_text(path, &text)?;
+    // Identity belongs to the file name, not the card body. When the name is a
+    // valid id, it is authoritative: a copied file *is* a new character under
+    // its new name, and a body hand-edited to claim another id is ignored.
+    //
+    // A name that is not an id (hand-written fixtures, legacy files) falls back
+    // to whatever the body declares, so the old behaviour still works for those.
+    if let Some(id) = id_from_file_name(path) {
+        card.character_id = id;
+    }
+    Ok(card)
+}
+
+/// The id a card file carries, when its file name is one.
+///
+/// Returns `None` for a name that is not a valid character id, which is how a
+/// hand-authored fixture keeps using the id it declares in its body.
+fn id_from_file_name(path: &Path) -> Option<CharacterId> {
+    let stem = path.file_stem().and_then(|s| s.to_str())?;
+    CharacterId::try_new(stem).ok()
+}
+
+/// Serialize a card for its on-disk authoring file.
+///
+/// The body carries no identity: `character_id` is the file name and the
+/// library key. Dropping it here means a copied file takes the new name's id
+/// and a hand-edited body cannot smuggle a second identity into the library.
+/// The revision store keeps the id (revisions are addressed by character), so
+/// only the authoring file omits it.
+pub(crate) fn card_json_for_disk(card: &CharacterCard) -> Result<String, String> {
+    let mut value = serde_json::to_value(card).map_err(|e| e.to_string())?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("character_id");
+    }
+    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
 }
 
 /// The migration, over text already in hand.
@@ -814,6 +848,8 @@ pub fn create_card(
 /// Unlike [`create_card`], which leaves personality/principles/role_anchors/
 /// long_term_goals empty and gender as `Unspecified`, this function accepts
 /// the full set of core fields so callers can populate them at creation time.
+/// 创建一张卡（全部核心字段一次给齐）。
+#[allow(clippy::too_many_arguments)] // 参数面就是卡的核心字段清单，收成结构体会与卡模型重复
 pub fn create_card_full(
     dir: impl AsRef<Path>,
     name: &str,
@@ -855,9 +891,9 @@ pub fn create_card_full(
     if path.exists() {
         return Err(MintError::CardExists { path });
     }
-    let json = serde_json::to_string_pretty(&card).map_err(|e| MintError::CardUnwritable {
+    let json = card_json_for_disk(&card).map_err(|cause| MintError::CardUnwritable {
         path: path.clone(),
-        cause: e.to_string(),
+        cause,
     })?;
     std::fs::write(&path, format!("{json}\n")).map_err(|e| MintError::CardUnwritable {
         path: path.clone(),
@@ -916,9 +952,9 @@ pub fn create_card_in(
     if path.exists() {
         return Err(MintError::CardExists { path });
     }
-    let json = serde_json::to_string_pretty(&card).map_err(|e| MintError::CardUnwritable {
+    let json = card_json_for_disk(&card).map_err(|cause| MintError::CardUnwritable {
         path: path.clone(),
-        cause: e.to_string(),
+        cause,
     })?;
     std::fs::write(&path, format!("{json}\n")).map_err(|e| MintError::CardUnwritable {
         path: path.clone(),

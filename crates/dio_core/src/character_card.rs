@@ -38,7 +38,7 @@ use crate::session::ids::CharacterId;
 /// The number behind it lives in [`crate::card_schema`], which is what reads and
 /// migrates it. Raising this constant to `v2` means adding one step there and
 /// nothing here — this is the label a writer stamps, not the ladder.
-pub const CARD_SCHEMA_VERSION: &str = "v1";
+pub const CARD_SCHEMA_VERSION: &str = "v2";
 
 /// A Character Card authoring asset.
 ///
@@ -66,6 +66,7 @@ pub struct CharacterCard {
     /// instead of being admitted and discovered later. A card is the main road
     /// by which an id reaches this system from outside, and the previous
     /// `String` let every one of them in unchecked.
+    #[serde(default)]
     pub character_id: CharacterId,
     /// Immutable core identity (§3.1).
     pub core: CharacterCore,
@@ -203,16 +204,16 @@ pub struct ColdStart {
     /// requirement for an [`ExpiryPolicy`]; it only means "not enabled by
     /// default".
     pub enabled: bool,
+    /// 你们开场时已经是什么关系。
     #[serde(default)]
     pub relationship_premise: Option<String>,
+    /// 何时何地、怎么碰上的（v2 起吸收原 `initial_scene_hint`：
+    /// 场景只是相遇情境的一部分，两个槽会让作者把同一句话写两遍）。
     #[serde(default)]
     pub first_meeting_context: Option<String>,
-    #[serde(default)]
-    pub initial_scene_hint: Option<String>,
+    /// 你以为我是谁、来做什么 —— 唯一能给定「错误信念」的槽。
     #[serde(default)]
     pub initial_user_assumption: Option<String>,
-    #[serde(default)]
-    pub opening_behavior_guidance: Option<String>,
     /// Required whenever a cold-start section exists. Parsed but NOT evaluated in
     /// B2; the expiry mechanism prevents cold start from degrading into a
     /// permanent pseudo-memory.
@@ -305,11 +306,21 @@ impl StateOwnership {
 /// Extensions — references/declarations for future systems only. Never inline
 /// heavy asset bodies (images, audio, plugin implementations, large runtime
 /// configuration).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// 只 PartialEq：`portrait_crop` / `avatar_crop` 存 `serde_json::Value`（前端自由
+/// 矩形/方形框的原样 JSON），`f64` 不是 Eq。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Extensions {
     /// Declarations / hook references for a future rule system.
     #[serde(default)]
     pub rule_hooks: Vec<String>,
+    /// The untouched original upload, kept separate from the framed 立绘 so the
+    /// crop can be re-done from source and the export carries the pristine bytes.
+    ///
+    /// `#[serde(default)]`: cards written before this field exist deserialize
+    /// with `None` — they simply have no separate raw copy yet.
+    #[serde(default)]
+    pub raw_ref: Option<String>,
     /// Reference to a character profile image (a ref string, not the image).
     #[serde(default)]
     pub profile_image_ref: Option<String>,
@@ -329,9 +340,30 @@ pub struct Extensions {
     /// References to custom modules (declarations only, no runtime objects).
     #[serde(default)]
     pub custom_modules: Vec<String>,
+    /// The crop box the author picked for the 立绘, normalized 0..1
+    /// (`{x, y, w, h}`), stored verbatim from the crop editor.
+    ///
+    /// Optional: cards written before the crop was persisted simply have no
+    /// box, and re-entering the crop editor falls back to the full image.
+    /// Kept in the card (not a sidecar) so every revision in the chain
+    /// snapshots it — 回滚即恢复取景。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_crop: Option<serde_json::Value>,
+    /// The 1:1 crop box the author picked for the avatar, normalized 0..1
+    /// (`{x, y, size}`), stored verbatim from the crop editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_crop: Option<serde_json::Value>,
 }
 
 fn presence(o: &Option<String>) -> &'static str {
+    if o.is_some() {
+        "present"
+    } else {
+        "absent"
+    }
+}
+
+fn presence_v(o: &Option<serde_json::Value>) -> &'static str {
     if o.is_some() {
         "present"
     } else {
@@ -404,6 +436,7 @@ impl CharacterCard {
 
         let ext = &self.extensions;
         out.push(format!("extensions.rule_hooks: {}", ext.rule_hooks.len()));
+        out.push(format!("extensions.raw_ref: {}", presence(&ext.raw_ref)));
         out.push(format!(
             "extensions.profile_image_ref: {}",
             presence(&ext.profile_image_ref)
@@ -411,6 +444,14 @@ impl CharacterCard {
         out.push(format!(
             "extensions.avatar_ref: {}",
             presence(&ext.avatar_ref)
+        ));
+        out.push(format!(
+            "extensions.portrait_crop: {}",
+            presence_v(&ext.portrait_crop)
+        ));
+        out.push(format!(
+            "extensions.avatar_crop: {}",
+            presence_v(&ext.avatar_crop)
         ));
         out.push(format!(
             "extensions.tts_profile_ref: {}",

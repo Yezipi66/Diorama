@@ -1,4 +1,4 @@
-schema_version: v0
+schema_version: v2
 character_id: char_00000001
 core.name: Aya
 core.species: human
@@ -15,7 +15,10 @@ adaptive.default_relationship_state: present
 adaptive.default_emotional_state: present
 adaptive.state_ownership: External
 extensions.rule_hooks: 0
+extensions.raw_ref: absent
 extensions.profile_image_ref: present
 extensions.avatar_ref: absent
+extensions.portrait_crop: absent
+extensions.avatar_crop: absent
 extensions.tts_profile_ref: present
 extensions.custom_modules: 0

@@ -139,10 +139,33 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         // standing fact, not a remembered one.
         75 => (Priority::HeadP2, Compressibility::Compressible), // character.role_world
         80 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
-        110 => (Priority::Low, Compressibility::Compressible),   // conversation.recent_context
+        //  #45 B: the conversation window is two blocks, not one flat list.
+        //  108 = the "these are your own lines" header, 109 = those lines.
+        //  110 carries the "these are other people's lines" header and the
+        //  lines themselves (it was `recent_context`'s slot when the window
+        //  was a single list, and keeping it means the ordering of a prompt
+        //  built before this change is unchanged relative to everything else).
+        108 => (Priority::Low, Compressibility::Compressible), // conversation.own_turns.header
+        109 => (Priority::Low, Compressibility::Compressible), // conversation.own_turns[i]
+        110 => (Priority::Low, Compressibility::Compressible), // conversation.other_turns
         120 => (Priority::Middle, Compressibility::Compressible), // conversation.conversation_cue
-        150 => (Priority::Tail, Compressibility::Forbidden),     // user.current_user_input
-        170 => (Priority::Tail, Compressibility::Low),           // generation_policy
+        150 => (Priority::Tail, Compressibility::Forbidden),   // user.current_user_input
+        170 => (Priority::Tail, Compressibility::Low),         // generation_policy
+        //  工具清单（180）。排在 generation_policy 之后，字节顺序与它进表之前
+        //  一致 —— `user.current_user_input` 仍是它前面那句用户话。
+        //  Tail：它是模型决定「这一轮要不要调用工具」时读到的最后一段说明。
+        //  `Forbidden`，不是 `Low`：工具名、参数名与调用格式是要逐字用出去的，
+        //  一段被压缩或被摘要掉的清单等于模型不会正确调用工具 —— 它会把参数
+        //  编出来，或者干脆不再调用，而这两种都比不调用更糟。跟 40 号
+        //  `output_format_contract` 同一个道理：契约不能改写，只能整段给。
+        //  它也不进 `axis_report`（B1 冻结接口），这里就是它唯一的位置声明。
+        180 => (Priority::Tail, Compressibility::Forbidden), // tools.available
+        //  开口前自查（185）：表上最后一行，压在清单之后。它讲的不是「有哪些
+        //  工具」，而是「你即将说出口的那句话」，所以它挨着生成位，让模型带着
+        //  它开口。这一段以前由 app 层手工 append，位置没有任何地方声明 ——
+        //  清单进表后被默默挤到了清单后面，而手工拼接的顺序说不动就不动。
+        //  `Forbidden`：它就是一句话，压缩它等于删掉它。
+        185 => (Priority::Tail, Compressibility::Forbidden), // character.pre_speech_self_check
         other => unreachable!("no static annotation for slot {other}"),
     }
 }
@@ -210,6 +233,61 @@ fn push_turn<T>(
     Ok(())
 }
 
+/// The single legend that opens the conversation column.
+///
+/// It is the whole vocabulary of the column: bold = the user, italics = the
+/// observer itself, plain = everyone else, `---` = a boundary. Nothing else is
+/// marked, so a reader who has this line needs no second key.
+const CONVERSATION_LEGEND: &str = "【对话记录】按时间顺序排列。**加粗**的是用户说的，*斜体*的是你自己说的，其余是别人说的。以 --- 开头的行表示这里换了场景或在场的人变了。";
+
+/// Render one line's speaker label + verbatim text.
+///
+/// The label is the id, not a name: a prompt is the one place an id is
+/// unambiguous, and the cast's names are a UI concern. Full-width `：` joins
+/// the label to the text with no space, matching how the current user input is
+/// presented.
+fn conversation_label(
+    speaker: &TurnSpeaker,
+    observer: &crate::session::ids::CharacterId,
+    text: &str,
+) -> String {
+    match speaker {
+        TurnSpeaker::User { id } => format!("**{id}**：{text}"),
+        TurnSpeaker::Character { id } if id == observer => format!("*{id}*：{text}"),
+        TurnSpeaker::Character { id } => format!("{id}：{text}"),
+    }
+}
+
+/// Whether two adjacent turns came from different clusters.
+///
+/// `cluster_id` is the fact; the fallback exists for callers (old data, hand
+/// built fixtures) that only know the reason a segment opened. Within one
+/// cluster both `scene` and `scene_opened_by` are constant, so the fallback
+/// cannot fire in the middle of a run.
+fn conversation_boundary(prev: &ConversationTurn, cur: &ConversationTurn) -> bool {
+    if !prev.cluster_id.is_empty() && !cur.cluster_id.is_empty() {
+        return prev.cluster_id != cur.cluster_id;
+    }
+    prev.scene_opened_by != cur.scene_opened_by || prev.scene != cur.scene
+}
+
+/// The one-line boundary marker for a cluster change, when the reason is known.
+///
+/// `start` and the empty string produce nothing: the opening segment has no
+/// previous run to be separated from, and 「不知道」 must not be guessed into a
+/// sentence.
+fn conversation_transition(prev: &ConversationTurn, cur: &ConversationTurn) -> Option<String> {
+    match cur.scene_opened_by.as_str() {
+        "cast" => Some("--- 在场的人变了，场景未变".to_owned()),
+        "scene" => Some(format!("--- 场景由 {} 切换至 {}", prev.scene, cur.scene)),
+        "both" => Some(format!(
+            "--- 在场的人变了；场景由 {} 切换至 {}",
+            prev.scene, cur.scene
+        )),
+        _ => None,
+    }
+}
+
 /// Lower a cold-start projection's materials into a single rendered text body.
 ///
 /// B4 renders only [`ColdStartMaterial::Text`]. Future/unknown materials fall
@@ -262,7 +340,10 @@ fn lower_cold_start_text(materials: &[ColdStartMaterial]) -> String {
 fn render_character_state(state: &CharacterState) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("Health: {}", state.health));
-    if let Some(pos) = &state.position {
+    //  没有位子的角色**没有**位置行。`Position: //` 不是"不知道"的诚实写法，
+    //  它是一行模型会当成事实读的字；而不写这一行，角色自己会说"我不知道我在
+    //  哪"（#45）。
+    if let Some(pos) = state.position.as_ref().filter(|p| p.is_placed()) {
         lines.push(format!("Position: {pos}"));
     }
     if let Some(species) = state.species.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -281,7 +362,8 @@ fn render_character_state(state: &CharacterState) -> String {
             rel.target_id, rel.summary
         ));
     }
-    if state.position.is_none()
+    let placed = state.position.as_ref().is_some_and(|pos| pos.is_placed());
+    if !placed
         && state.relationships.is_empty()
         && state.emotional_state.is_none()
         && state.health == HealthStatus::Normal
@@ -304,20 +386,31 @@ fn push_string(
 
 /// Flatten a `RuntimeInput` into `RenderNode`s in **structural** discovery order.
 ///
-/// Speaker positions map (if provided) enables witness filtering: when the target
-/// character is in a different scene from a speaker, visual content (`*...*`,
-/// `()`, `（）`) is stripped from that speaker's turns.
+/// # Who is believed to have said what
+///
+/// The composer does not decide that. With an `observer`, it splits the window
+/// into "what I said" and "what everyone else said" — a labelling job, not a
+/// judgement, because visibility has already been settled upstream by
+/// [`crate::memory::judge_turns`]: that rule reads each turn's own frozen scene
+/// against where the listener stood *at that seq*. Re-judging here, against
+/// where the speaker stands **now**, gave every question two answers — see the
+/// note at the split below for what it cost.
+///
+/// Without an `observer` there is nobody to split for, so the window stays the
+/// one flat list it was before perspectives existed, and `speaker_positions` is
+/// only used for the old action-stripping.
 ///
 /// # Parameters
 /// - `input`: the runtime input scope tree
 /// - `target_position`: position of the character whose prompt is being assembled
-/// - `speaker_positions`: map of character positions (for witness filtering)
+/// - `speaker_positions`: map of character positions (for the witness view)
 pub fn flatten_with_positions(
     input: &RuntimeInput,
     target_position: Option<&CharacterPosition>,
     speaker_positions: Option<
         &std::collections::HashMap<crate::session::ids::CharacterId, CharacterPosition>,
     >,
+    observer: Option<&crate::session::ids::CharacterId>,
 ) -> Result<Vec<RenderNode>, ComposeError> {
     let mut nodes = Vec::new();
 
@@ -446,29 +539,83 @@ pub fn flatten_with_positions(
 
     // Conversation (optional).
     if let Some(conv) = &input.conversation {
-        // Turns: slot 110, sub_index = i (collision-free, exactly like the
-        // memory candidates at slot 80). An empty turn list contributes no
-        // nodes at all rather than one empty node — empty is empty (JI-8).
         if let Some(rc) = &conv.recent_context {
-            for (i, turn) in rc.node.iter().enumerate() {
-                let path = format!("conversation.recent_context[{i}]");
-                // Apply witness filtering if positions are provided
-                let text = if let (Some(speaker_pos), Some(target_pos)) = (
-                    match &turn.speaker {
-                        TurnSpeaker::Character { id } => speaker_positions.and_then(|m| m.get(id)),
-                        _ => None,
-                    },
-                    target_position,
-                ) {
-                    filter_witness_view(&turn.text, speaker_pos, target_pos)
-                } else {
-                    turn.text.clone()
-                };
-                let turn_filtered = ConversationTurn {
-                    speaker: turn.speaker.clone(),
-                    text,
-                };
-                push_turn(&mut nodes, 110, i, &path, &turn_filtered, rc)?;
+            // ── 一列，按时间（#45 B → 簇 §5/§6）────────────────────────────
+            //
+            // #45 的现场里，鬼差把别人说的「我是鬼差」和自己说的「我是收簿
+            // 子的」混成一团，然后从那一团里推出了一个错的身份。分块治的是
+            // 这个：提示本身告诉它哪些话是它自己说的。
+            //
+            // 但两块打乱了时间：一段对白被拆成「我说过的」和「别人说过的」
+            // 两段，模型读到的先后已经不是事情发生的先后。改成一条按时间排
+            // 列的列表，靠标签保留归属（加粗=用户，斜体=自己，其余=别人），
+            // 再用 `---` 行标出换场。图例就是标签的全部词表，不再另写解释。
+            //
+            // **跨场景的人说的话，不出现。** 不是被过滤成只剩对白 —— 是整
+            // 段不给。这条职责在上游 `judge_turns`：`chat.rs` 先过滤再切窗，
+            // 交到这里的一串已经只是这个角色听得见的。组装器不再判一次。
+            //
+            // 没有观察者就没有视角：那些调用方（composer 的 golden、读路径）
+            // 拿到的是**原来的形状** —— 一列 `recent_context`，不带标签与
+            // 换场行。标签是"我知道这是谁在说话"的产物，不知道就别假装知道。
+            if let Some(observer) = observer {
+                if !rc.node.is_empty() {
+                    let mut lines: Vec<String> = vec![CONVERSATION_LEGEND.to_string()];
+                    let mut previous: Option<&ConversationTurn> = None;
+                    for turn in rc.node.iter() {
+                        if let Some(prev) = previous {
+                            if conversation_boundary(prev, turn) {
+                                if let Some(line) = conversation_transition(prev, turn) {
+                                    lines.push(line);
+                                }
+                            }
+                        }
+                        lines.push(conversation_label(&turn.speaker, observer, &turn.text));
+                        previous = Some(turn);
+                    }
+                    let (priority, compressibility) = static_annotation(110);
+                    // One node, not one per line: adjacent System segments are
+                    // joined with a blank line by `dio_llm::chat::to_messages`,
+                    // and the column's lines are one continuous transcript, not
+                    // paragraphs. The label is the segment's only identity, so
+                    // the text itself carries the per-line attribution.
+                    nodes.push(RenderNode {
+                        sort_key: SortKey {
+                            slot: 110,
+                            sub_index: 0,
+                        },
+                        path: "conversation.recent_context".to_string(),
+                        text: lines.join("\n"),
+                        priority,
+                        compressibility,
+                        speaker: None,
+                    });
+                }
+            } else {
+                for (i, turn) in rc.node.iter().enumerate() {
+                    let path = format!("conversation.recent_context[{i}]");
+                    let text = if let (Some(sp), Some(op)) = (
+                        match &turn.speaker {
+                            TurnSpeaker::Character { id } => {
+                                speaker_positions.and_then(|m| m.get(id))
+                            }
+                            _ => None,
+                        },
+                        target_position,
+                    ) {
+                        filter_witness_view(&turn.text, sp, op)
+                    } else {
+                        turn.text.clone()
+                    };
+                    let filtered = ConversationTurn {
+                        speaker: turn.speaker.clone(),
+                        text,
+                        scene: turn.scene.clone(),
+                        scene_opened_by: turn.scene_opened_by.clone(),
+                        cluster_id: turn.cluster_id.clone(),
+                    };
+                    push_turn(&mut nodes, 110, i, &path, &filtered, rc)?;
+                }
             }
         }
         if let Some(cue) = &conv.conversation_cue {
@@ -503,6 +650,36 @@ pub fn flatten_with_positions(
         )?;
     }
 
+    // Tool list (optional tail). The path is the label the caller used to hang
+    // on this section by hand, so a dumped prompt reads the same before and
+    // after; what changed is that its position now has a row here instead of
+    // being an accident of string concatenation order.
+    if let Some(tools) = &input.tools {
+        push_annotated(
+            &mut nodes,
+            180,
+            0,
+            "tools.available",
+            tools.node.text.clone(),
+            tools,
+        )?;
+    }
+
+    // Pre-speech self-check (optional tail, after the tool list). The label is
+    // the one `crate::self_check` hands out, so a dumped prompt reads the same
+    // as when this segment was appended by hand — what changed is that its
+    // position now has a row here too.
+    if let Some(check) = &input.self_check {
+        push_annotated(
+            &mut nodes,
+            185,
+            0,
+            crate::self_check::PRE_SPEECH_SELF_CHECK_LABEL,
+            check.node.text.clone(),
+            check,
+        )?;
+    }
+
     Ok(nodes)
 }
 
@@ -512,7 +689,7 @@ pub fn flatten_with_positions(
 /// *effective* (static-table) axes. Structural order — deliberately NOT the
 /// U-shape order (that is [`ordered`]).
 pub fn annotation_table(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> {
-    let nodes = flatten_with_positions(input, None, None)?;
+    let nodes = flatten_with_positions(input, None, None, None)?;
     Ok(nodes
         .iter()
         .map(|n| format!("{} | {:?} | {:?}", n.path, n.priority, n.compressibility))
@@ -524,7 +701,26 @@ pub fn annotation_table(input: &RuntimeInput) -> Result<Vec<String>, ComposeErro
 /// Same `RuntimeInput` → same ordered list. Stable sort on `SortKey`
 /// `(slot, sub_index)`.
 pub fn ordered(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
-    let mut nodes = flatten_with_positions(input, None, None)?;
+    let mut nodes = flatten_with_positions(input, None, None, None)?;
+    nodes.sort_by_key(|n| n.sort_key);
+    Ok(nodes)
+}
+
+/// The ordered node list, with the observer's perspective applied.
+///
+/// This is the production path: `render_binding_impl` has the character and the
+/// kernel, and passes both down here so the conversation history can be split
+/// into "what I said" and "what others said", and so turns from scenes this
+/// character is not in do not reach it at all.
+pub fn ordered_for_observer(
+    input: &RuntimeInput,
+    target_position: Option<&CharacterPosition>,
+    speaker_positions: Option<
+        &std::collections::HashMap<crate::session::ids::CharacterId, CharacterPosition>,
+    >,
+    observer: Option<&crate::session::ids::CharacterId>,
+) -> Result<Vec<RenderNode>, ComposeError> {
+    let mut nodes = flatten_with_positions(input, target_position, speaker_positions, observer)?;
     nodes.sort_by_key(|n| n.sort_key);
     Ok(nodes)
 }
@@ -543,5 +739,5 @@ pub fn ordered_lines(input: &RuntimeInput) -> Result<Vec<String>, ComposeError> 
 
 /// Backward-compatible wrapper: flatten without witness filtering.
 pub fn flatten(input: &RuntimeInput) -> Result<Vec<RenderNode>, ComposeError> {
-    flatten_with_positions(input, None, None)
+    flatten_with_positions(input, None, None, None)
 }

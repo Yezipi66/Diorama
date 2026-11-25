@@ -211,7 +211,7 @@ fn roster(f: &Fixture) -> Vec<CastMember> {
 /// shorter deadline defers the wait to the next round, it does not skip the
 /// state.
 fn play(f: &Fixture, script: &str, session: &str, move_to: Option<&str>) -> String {
-    let members = roster(&f);
+    let members = roster(f);
     let mut out: Vec<u8> = Vec::new();
     let llm = MovingStateLlm {
         a: f.a.clone(),

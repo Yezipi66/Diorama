@@ -63,26 +63,21 @@
 //! them — the one case where being wrong is invisible, because nothing is
 //! missing that anyone can point at.
 //!
-//! # What this module knowingly does not do
+//! # Presence is recorded now (v32)
 //!
-//! [`visible_turns`] returns **every** turn. That is not a claim that every
-//! character was present for every turn — it is a claim that nothing on disk
-//! records presence, so there is nothing to filter by. `turns` has eight
-//! columns and none of them is an audience.
+//! This module used to carry a paragraph saying what it knowingly did not do:
+//! [`visible_turns`] filtered by the speakers' **current** positions, because
+//! "nothing on disk records presence at a moment, so there is nothing to filter
+//! by". That was true, and it was the reason a player who followed a character
+//! offstage and overheard something could end up with that overheard turn filed
+//! into their memory — the moment they are told it later is then meaningless,
+//! because they already knew.
 //!
-//! The failure that leaves in place is real and has been observed in a live
-//! session: a player who follows a character offstage and overhears something,
-//! then *tells* someone about it later. If extraction files the overheard turn
-//! into the listener's memory, the moment they are told it is meaningless —
-//! they already knew.
-//!
-//! It is deliberate rather than overlooked, and it is deferred rather than
-//! denied, for one reason: unlike provenance, **it can be fixed later without
-//! data loss.** A single-character session's presence relation is derivable
-//! after the fact (there was only one of them), so no irreversible damage
-//! accrues while the column is missing. The pinning test in
-//! `tests/extraction_gate.rs` exists so that this stays a decision somebody
-//! made rather than a fact nobody noticed.
+//! v32 records presence. Every turn freezes the speaker's own scene, and
+//! `state_history.at_seq` says where the listener stood at that seq, so the
+//! question is answerable after the fact. The rule moved to
+//! [`super::visibility`] and this module re-exports it rather than keeping a
+//! second copy — a presence rule duplicated is a presence rule that drifts.
 
 use serde::{Deserialize, Serialize};
 
@@ -91,8 +86,6 @@ use super::error::{MemoryError, MemoryResult};
 use super::ids::{MemoryProposalId, RecorderBatchId};
 use super::proposal::NewProposal;
 use super::scope::CharacterMemoryScope;
-use crate::session::position::CharacterPosition;
-use crate::session::CharacterId;
 use crate::transcript::TurnRecord;
 
 /// A position in the store-wide transcript order.
@@ -212,48 +205,6 @@ pub fn arrears(turns: &[TurnRecord], watermark: Option<TurnSeq>) -> ExtractionAr
     }
 }
 
-/// Which of `turns` `character` is allowed to have extracted into their memory.
-///
-/// **Character-perspective filtering (feat/llm-tools Phase 1).** A memory is
-/// what the character experienced, not what happened: turns spoken in another
-/// scene are filtered out, user turns are always visible (the user is the
-/// narrator's voice every character can hear), and turns whose speaker has no
-/// recorded position are visible **fail-open** — an absent position means "we
-/// don't know", not "definitely elsewhere", and single-character sessions
-/// (which never write `character_states`) must keep their old behaviour of
-/// seeing everything.
-///
-/// **Known approximation**: `TurnRecord` carries no per-turn position
-/// snapshot, so the filter uses the *current* positions of the speakers. A
-/// character who moves and is then extracted will have older turns re-judged
-/// against the new position. The honest fix is a position column on the turn
-/// (or a position-history table); this is deliberately not invented here —
-/// see `docs/active/LLM_TOOLS_STATUS.md` (known limitations).
-///
-/// It is a function rather than the caller simply not filtering, because a
-/// function is a place the compiler can point at.
-pub fn visible_turns<'a>(
-    character: &CharacterId,
-    turns: &'a [TurnRecord],
-    positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
-) -> Vec<&'a TurnRecord> {
-    let observer_pos = positions.get(character);
-    turns
-        .iter()
-        .filter(|t| {
-            // The user's voice is the scene's narration: always audible.
-            if t.speaker.is_user() {
-                return true;
-            }
-            // No position recorded for the speaker → fail-open (see above).
-            let (Some(observer), Some(speaker)) = (observer_pos, positions.get(&t.speaker)) else {
-                return true;
-            };
-            speaker.shares_scene(observer)
-        })
-        .collect()
-}
-
 /// One extraction pass, offered to the repository as a single unit.
 ///
 /// The batch, the proposals it produced, and the watermark it advances are
@@ -354,7 +305,7 @@ pub struct ExtractionReceipt {
 mod tests {
     use super::*;
     use crate::memory::SourceType;
-    use crate::session::SessionId;
+    use crate::session::{CharacterId, SessionId};
     use crate::transcript::TurnId;
 
     fn turn(seq: u64, speaker: &str) -> TurnRecord {
@@ -373,6 +324,9 @@ mod tests {
             created_at: None,
             superseded_by: String::new(),
             tool_calls: vec![],
+            scene_id: String::new(),
+            user_round: 0,
+            actor_round: 0,
         }
     }
 

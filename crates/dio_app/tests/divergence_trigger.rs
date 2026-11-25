@@ -86,9 +86,7 @@ fn card_with_baseline() -> CharacterCard {
             enabled: false,
             relationship_premise: None,
             first_meeting_context: None,
-            initial_scene_hint: None,
             initial_user_assumption: None,
-            opening_behavior_guidance: None,
             expiry_policy: ExpiryPolicy::Manual,
         }),
         adaptive_interface: AdaptiveInterface {
@@ -308,6 +306,58 @@ fn the_counter_is_cleared_after_the_trigger() {
         queue.stats().unwrap().pending,
         1,
         "still one job: the evaluation it asked for has not been answered"
+    );
+}
+
+/// The clear at the threshold is durable **before** the job is submitted.
+///
+/// `observe_divergence` persists the counters first and submits second, so a
+/// queue that refuses the job cannot leave the streak running: the interval is
+/// over the moment the threshold is reached, and the worst case is one lost
+/// evaluation rather than a streak that re-fires every round until a submit
+/// finally lands. This drives that ordering over a real store and a real queue
+/// whose write lock is held by another connection.
+#[test]
+fn a_threshold_crossing_clears_the_streak_even_when_the_submit_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir.path().join("story.db"));
+    let queue_path = dir.path().join("story.jobs.db");
+    let mut queue = open_queue(&queue_path);
+    let mut w = watcher(2);
+    let card = card_with_baseline();
+
+    // Hold the queue's write lock from a second connection, so the trigger's
+    // submit fails the way a broken queue would.
+    let lock = rusqlite::Connection::open(&queue_path).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let mut failure = None;
+    for _ in 0..2 {
+        if let Err(e) = observe_divergence(
+            &repo,
+            &mut queue,
+            &session(),
+            &painter(),
+            &card,
+            &diverged_state(),
+            &mut w,
+            &[],
+        ) {
+            failure = Some(e);
+        }
+    }
+    drop(lock);
+
+    assert!(
+        failure.is_some(),
+        "the submit must fail against a queue whose write lock is held"
+    );
+    let counter =
+        dio_core::divergence::DivergenceCounter::restore(&repo, &session(), Default::default());
+    assert_eq!(
+        counter.get(&painter(), "relationship_state"),
+        0,
+        "the streak was cleared before the submit was attempted"
     );
 }
 
@@ -702,10 +752,11 @@ fn the_watcher_considers_every_comparable_field() {
 /// A state that has drifted from the card in personality *and* principles, so
 /// a test can tell "cleared the one it wrote" from "cleared everything".
 fn diverged_evolved_state() -> CharacterState {
-    let mut state = CharacterState::default();
-    state.personality = vec!["妩媚".to_string(), "狡黠".to_string()];
-    state.principles = vec!["有恩必还".to_string()];
-    state
+    CharacterState {
+        personality: vec!["妩媚".to_string(), "狡黠".to_string()],
+        principles: vec!["有恩必还".to_string()],
+        ..Default::default()
+    }
 }
 
 #[test]

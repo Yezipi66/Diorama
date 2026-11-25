@@ -365,6 +365,7 @@ impl dio_app::director_llm::DirectorLlm for CapturingDirector {
         )],
         _recent_turns: &[String],
         user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
         self.inputs
             .lock()
@@ -533,6 +534,7 @@ impl dio_app::director_llm::DirectorLlm for TimedDirector {
         )],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, dio_app::director_llm::DirectorError> {
         self.decisions.lock().unwrap().push(Instant::now());
         candidates
@@ -711,8 +713,20 @@ fn a_failed_settlement_stays_on_the_queue_for_replay() {
     )
     .unwrap_or_else(|e| panic!("a rate limit ended the conversation: {e}"));
 
-    // The jobs database sits beside the memory store, named after it.
-    let jobs = f.db.with_extension("jobs.db");
+    // Since #53 the queue is one file per world, in a directory beside the
+    // memory store: `<store>.jobs/<session>.db`. Before that it was one shared
+    // `memory.jobs.db`, and this test looked for that name — which after the
+    // redesign simply does not exist, so the assertion failed for a reason
+    // that had nothing to do with the behaviour it guards.
+    let jobs =
+        f.db.parent()
+            .expect("store has a parent")
+            .join("memory.jobs")
+            .join(format!(
+                "{}.db",
+                // The session this test drives, from the `--session` it passes.
+                "e2e_state_trouble_kept"
+            ));
     assert!(
         jobs.exists(),
         "no jobs database at {} — the settlement was never queued",
@@ -876,22 +890,28 @@ fn off_scene_turns_are_not_extracted_into_the_observers_memory() {
         m
     };
     let a_id = CharacterId::try_new(&f.a).unwrap();
-    let visible = dio_core::memory::extraction::visible_turns(&a_id, &turns, &positions);
+    // SuWan never moves in this fixture, so her trail is "no stops, standing
+    // where `character_states` says". The filter is asked with that trail, and
+    // then every line it hands back is checked against the **stored** position
+    // rather than against the filter itself — otherwise the assertion would be
+    // a tautology.
+    let a_scene = positions
+        .get(&a_id)
+        .map(|p| p.scene_path())
+        .unwrap_or_default();
+    let trail = dio_core::memory::SceneTrail::new(
+        repo.scene_trail(&session, &a_id).expect("trail"),
+        a_scene.clone(),
+    );
+    let visible = dio_core::memory::visible_turns(&a_id, &turns, &trail);
     for t in &visible {
         if t.speaker != a_id && t.speaker.as_str().starts_with("char_") {
-            // Another character's line reached SuWan's memory window: it must
-            // be because they share a scene.
-            let speaker_pos = positions.get(&t.speaker);
-            let self_pos = positions.get(&a_id);
-            let same_scene = matches!(
-                (speaker_pos, self_pos),
-                (Some(s), Some(o)) if s.shares_scene(o)
-            );
-            assert!(
-                same_scene || t.speaker.as_str() == f.me,
+            // Another character's line reached SuWan's window: it must have
+            // been said in the room she is standing in.
+            assert_eq!(
+                t.scene_id, a_scene,
                 "LinYue's off-scene line leaked into SuWan's memory: {} said {}",
-                t.speaker,
-                t.body
+                t.speaker, t.body
             );
         }
     }

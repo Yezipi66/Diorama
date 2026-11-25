@@ -1,0 +1,585 @@
+//! Staging and approval of generated card proposals (design §3/§4, stage 1).
+//! Proposals live in `<cards>/.pending/{proposal_id}/`; approval admits the card
+//! into the library only — no state, no memory, no session membership.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use dio_core::session::CharacterId;
+use dio_store::SqliteCharacterMemoryRepository;
+
+use crate::card_apply::seed_baseline;
+use crate::card_gen::CardProposal;
+use crate::cards::{card_json_for_disk, mint_id, IdNamespace, CARD_EXTENSION};
+
+/// Everything that can go wrong staging, reading, or approving a proposal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PendingError {
+    /// A filesystem operation failed. Carries the OS message.
+    Io(String),
+    /// A proposal file is not valid JSON, or not the shape it must be.
+    Json(String),
+    /// No proposal with that id is staged. Carries the id asked for.
+    NotFound(String),
+    /// The target proposal dir or card file already exists. Carries what.
+    AlreadyExists(String),
+    /// A character id could not be minted. Carries the mint error's message.
+    Mint(String),
+    /// The staged body is not a card, or the card file could not be written.
+    Card(String),
+    /// The v0 baseline could not be recorded. Carries the store's message.
+    Baseline(String),
+}
+
+impl fmt::Display for PendingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(msg) => write!(f, "pending proposal I/O failed: {msg}"),
+            Self::Json(msg) => write!(f, "pending proposal JSON is invalid: {msg}"),
+            Self::NotFound(id) => write!(f, "no staged proposal {id:?}"),
+            Self::AlreadyExists(what) => write!(f, "{what} already exists"),
+            Self::Mint(msg) => write!(f, "cannot mint a character id: {msg}"),
+            Self::Card(msg) => write!(f, "card approval failed: {msg}"),
+            Self::Baseline(msg) => write!(f, "cannot record the v0 baseline: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PendingError {}
+
+fn io_err(e: std::io::Error) -> PendingError {
+    PendingError::Io(e.to_string())
+}
+
+fn json_err(e: serde_json::Error) -> PendingError {
+    PendingError::Json(e.to_string())
+}
+
+fn read_json(path: &Path) -> Result<serde_json::Value, PendingError> {
+    let text = std::fs::read_to_string(path).map_err(io_err)?;
+    serde_json::from_str(&text).map_err(json_err)
+}
+
+fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), PendingError> {
+    let mut text = serde_json::to_string_pretty(value).map_err(json_err)?;
+    text.push('\n');
+    std::fs::write(path, text).map_err(io_err)
+}
+
+/// The `.pending/` staging area of one cards directory.
+#[derive(Debug, Clone)]
+pub struct PendingStore {
+    cards_dir: PathBuf,
+}
+
+impl PendingStore {
+    /// Bind to a cards directory. Creates nothing until [`Self::stage`] is called.
+    pub fn new(cards_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            cards_dir: cards_dir.into(),
+        }
+    }
+
+    /// The cards directory this store stages beside.
+    pub fn cards_dir(&self) -> &Path {
+        &self.cards_dir
+    }
+
+    fn proposal_dir(&self, proposal_id: &str) -> PathBuf {
+        self.cards_dir.join(".pending").join(proposal_id)
+    }
+
+    /// Write a proposal to `.pending/{proposal_id}/`: `card.json`, `meta.json`,
+    /// and `raw.png` only when `raw` is `Some`. Refuses an existing proposal dir.
+    pub fn stage(&self, proposal: &CardProposal) -> Result<(), PendingError> {
+        let root = self.cards_dir.join(".pending");
+        std::fs::create_dir_all(&root).map_err(io_err)?;
+        let dir = root.join(&proposal.proposal_id);
+        // create_dir, not create_dir_all: an existing dir is a collision to
+        // report, not a place to write into.
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(PendingError::AlreadyExists(proposal.proposal_id.clone()));
+            }
+            Err(e) => return Err(io_err(e)),
+        }
+        write_json(&dir.join("card.json"), &proposal.card)?;
+        let mut meta = serde_json::to_value(proposal).map_err(json_err)?;
+        if let Some(object) = meta.as_object_mut() {
+            object.remove("card");
+            object.remove("raw");
+        }
+        write_json(&dir.join("meta.json"), &meta)?;
+        if let Some(raw) = &proposal.raw {
+            std::fs::write(dir.join("raw.png"), raw).map_err(io_err)?;
+        }
+        Ok(())
+    }
+
+    /// Every staged proposal, oldest first. Unreadable entries are skipped;
+    /// a missing `.pending/` is an empty list, not an error.
+    pub fn list(&self) -> Result<Vec<CardProposal>, PendingError> {
+        let root = self.cards_dir.join(".pending");
+        let entries = match std::fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_err(e)),
+        };
+        let mut proposals = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Ok(proposal) = self.read(name) {
+                proposals.push(proposal);
+            }
+        }
+        proposals.sort_by_key(|p| p.created_at);
+        Ok(proposals)
+    }
+
+    /// Reconstruct one staged proposal from its directory.
+    pub fn read(&self, proposal_id: &str) -> Result<CardProposal, PendingError> {
+        let dir = self.proposal_dir(proposal_id);
+        if !dir.is_dir() {
+            return Err(PendingError::NotFound(proposal_id.to_owned()));
+        }
+        let card = read_json(&dir.join("card.json"))?;
+        let mut meta = read_json(&dir.join("meta.json"))?;
+        let raw = match std::fs::read(dir.join("raw.png")) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_err(e)),
+        };
+        let object = meta
+            .as_object_mut()
+            .ok_or_else(|| PendingError::Json("meta.json is not a JSON object".to_owned()))?;
+        object.insert("card".to_owned(), card);
+        object.insert(
+            "raw".to_owned(),
+            serde_json::to_value(raw).map_err(json_err)?,
+        );
+        serde_json::from_value(meta).map_err(json_err)
+    }
+
+    /// Delete a staged proposal (reject). A missing proposal is `NotFound`.
+    pub fn remove(&self, proposal_id: &str) -> Result<(), PendingError> {
+        match std::fs::remove_dir_all(self.proposal_dir(proposal_id)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(PendingError::NotFound(proposal_id.to_owned()))
+            }
+            Err(e) => Err(io_err(e)),
+        }
+    }
+}
+
+/// One image landed with an approval: bytes plus the extension (no dot).
+#[derive(Debug, Clone)]
+pub struct ApprovalImage {
+    /// The encoded image bytes, verbatim.
+    pub bytes: Vec<u8>,
+    /// The container extension without a dot: `png`, `jpeg`, or `webp`.
+    pub ext: String,
+}
+
+/// The images and crop boxes the frontend chose for the approved card.
+#[derive(Debug, Clone, Default)]
+pub struct ApprovalAssets {
+    /// The framed 立绘, when the author picked one.
+    pub portrait: Option<ApprovalImage>,
+    /// The square 头像, when the author picked one.
+    pub avatar: Option<ApprovalImage>,
+    /// The 立绘 crop box, verbatim from the crop editor.
+    pub portrait_crop: Option<serde_json::Value>,
+    /// The 头像 crop box, verbatim from the crop editor.
+    pub avatar_crop: Option<serde_json::Value>,
+}
+
+/// Sniff an image's container from its magic bytes; `png` when nothing matches.
+pub fn sniff_ext(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        "png"
+    }
+}
+
+/// Approve a staged proposal: mint an id, land the raw/portrait/avatar images,
+/// write the card, record its v0 baseline, then delete the staging dir.
+pub fn approve_proposal(
+    pending: &PendingStore,
+    proposal_id: &str,
+    revision_store: &SqliteCharacterMemoryRepository,
+    recorded_at: i64,
+    assets: ApprovalAssets,
+) -> Result<CharacterId, PendingError> {
+    let proposal = pending.read(proposal_id)?;
+    let id = mint_id(pending.cards_dir(), IdNamespace::Cast)
+        .map_err(|e| PendingError::Mint(e.to_string()))?;
+    let mut card = proposal
+        .to_card(&id)
+        .map_err(|e| PendingError::Card(e.to_string()))?;
+    let cards_dir = pending.cards_dir();
+    let path = cards_dir.join(format!("{id}.{CARD_EXTENSION}"));
+    if path.exists() {
+        return Err(PendingError::AlreadyExists(path.display().to_string()));
+    }
+
+    // Images first, then the card that references them. Every write is tracked
+    // so a failure takes back exactly what this call made. The three refs start
+    // cleared: a body the model wrote must not leave a dangling ref behind when
+    // this approval writes no asset for that slot.
+    card.extensions.raw_ref = None;
+    card.extensions.profile_image_ref = None;
+    card.extensions.avatar_ref = None;
+    let mut planned: Vec<(PathBuf, &Vec<u8>)> = Vec::new();
+    if let Some(raw) = &proposal.raw {
+        let ext = sniff_ext(raw);
+        planned.push((cards_dir.join(format!("{id}_raw.{ext}")), raw));
+        card.extensions.raw_ref = Some(format!("{id}_raw.{ext}"));
+    }
+    if let Some(img) = &assets.portrait {
+        planned.push((
+            cards_dir.join(format!("{id}_portrait.{}", img.ext)),
+            &img.bytes,
+        ));
+        card.extensions.profile_image_ref = Some(format!("{id}_portrait.{}", img.ext));
+    }
+    if let Some(img) = &assets.avatar {
+        planned.push((
+            cards_dir.join(format!("{id}_avatar.{}", img.ext)),
+            &img.bytes,
+        ));
+        card.extensions.avatar_ref = Some(format!("{id}_avatar.{}", img.ext));
+    }
+    card.extensions.portrait_crop = assets.portrait_crop;
+    card.extensions.avatar_crop = assets.avatar_crop;
+
+    let mut written: Vec<PathBuf> = Vec::new();
+    for (file, bytes) in &planned {
+        if let Err(e) = std::fs::write(file, bytes) {
+            for done in &written {
+                let _ = std::fs::remove_file(done);
+            }
+            return Err(io_err(e));
+        }
+        written.push(file.clone());
+    }
+
+    let json = card_json_for_disk(&card).map_err(PendingError::Card)?;
+    if let Err(e) = std::fs::write(&path, format!("{json}\n")) {
+        for done in &written {
+            let _ = std::fs::remove_file(done);
+        }
+        return Err(io_err(e));
+    }
+    if let Err(e) = seed_baseline(revision_store, &id, &card, recorded_at) {
+        // The card and its images are this call's own writes; taking them back
+        // leaves the proposal retryable instead of admitting a card with no chain.
+        let _ = std::fs::remove_file(&path);
+        for done in &written {
+            let _ = std::fs::remove_file(done);
+        }
+        return Err(PendingError::Baseline(e.to_string()));
+    }
+    pending.remove(proposal_id)?;
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use dio_core::card_gen::Importance;
+    use dio_core::character_card::{CharacterCore, Gender, CARD_SCHEMA_VERSION};
+    use dio_core::session::SessionId;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::card_gen::ProposalCaller;
+    use crate::cards::CardLibrary;
+
+    struct Fixture {
+        dir: TempDir,
+        cards: PathBuf,
+        repo: SqliteCharacterMemoryRepository,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).expect("cards dir");
+        let repo =
+            SqliteCharacterMemoryRepository::open(dir.path().join("store.db")).expect("store");
+        Fixture { dir, cards, repo }
+    }
+
+    fn sample_body() -> serde_json::Value {
+        let card = dio_core::character_card::CharacterCard {
+            schema_version: CARD_SCHEMA_VERSION.to_string(),
+            character_id: Default::default(),
+            core: CharacterCore {
+                name: "林晚".to_string(),
+                species: "人类".to_string(),
+                core_identity: "驿站的女驿丞".to_string(),
+                core_personality: vec!["沉静".to_string(), "记性极好".to_string()],
+                core_principles: vec![],
+                role_anchors: vec!["驿丞".to_string()],
+                long_term_goals: vec![],
+                gender: Gender::Female,
+            },
+            cold_start: None,
+            adaptive_interface: Default::default(),
+            extensions: Default::default(),
+        };
+        let mut value = serde_json::to_value(&card).expect("card json");
+        value
+            .as_object_mut()
+            .expect("card object")
+            .remove("character_id");
+        value
+    }
+
+    fn proposal(id: &str, created_at: i64) -> CardProposal {
+        CardProposal {
+            proposal_id: id.to_string(),
+            session_id: Some("story_00000001".to_string()),
+            caller: ProposalCaller::Chat,
+            importance: Importance::Minor,
+            intent: "一个在驿站帮忙的沉默女人".to_string(),
+            created_at,
+            source_turn_ids: vec!["t-1".to_string()],
+            card: sample_body(),
+            portrait_prompt: Some("a quiet woman at a relay station".to_string()),
+            portrait_crop: Some(serde_json::json!({"x": 0.1, "y": 0.0, "w": 0.8, "h": 1.0})),
+            avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
+            raw: Some(vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+        }
+    }
+
+    /// The 1x1 transparent PNG, as raw bytes.
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x64,
+        0x60, 0xF8, 0x5F, 0x0F, 0x00, 0x02, 0x87, 0x01, 0x80, 0xEB, 0x47, 0xBA, 0x92, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn stage_list_read_round_trip() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let p = proposal("prop-1", 100);
+        store.stage(&p).expect("stage");
+
+        let dir = f.cards.join(".pending/prop-1");
+        assert!(dir.join("card.json").is_file());
+        assert!(dir.join("raw.png").is_file());
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).expect("meta"))
+                .expect("meta json");
+        assert!(meta.get("card").is_none());
+        assert!(meta.get("raw").is_none());
+        assert_eq!(meta["proposal_id"], "prop-1");
+
+        assert_eq!(store.list().expect("list"), vec![p.clone()]);
+        assert_eq!(store.read("prop-1").expect("read"), p);
+    }
+
+    #[test]
+    fn staging_without_raw_writes_no_png() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let mut p = proposal("prop-2", 0);
+        p.raw = None;
+        store.stage(&p).expect("stage");
+        assert!(!f.cards.join(".pending/prop-2/raw.png").exists());
+        assert_eq!(store.read("prop-2").expect("read"), p);
+        assert_eq!(store.list().expect("list"), vec![p]);
+    }
+
+    #[test]
+    fn list_is_sorted_by_created_at_and_skips_malformed_entries() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("new", 200)).expect("stage new");
+        store.stage(&proposal("old", 100)).expect("stage old");
+        let bad = f.cards.join(".pending/bad");
+        std::fs::create_dir_all(&bad).expect("bad dir");
+        std::fs::write(bad.join("card.json"), "not json").expect("bad card");
+
+        let listed = store.list().expect("list");
+        let ids: Vec<&str> = listed.iter().map(|p| p.proposal_id.as_str()).collect();
+        assert_eq!(ids, vec!["old", "new"]);
+    }
+
+    #[test]
+    fn approval_admits_the_card_and_seeds_v0_only() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+
+        let id = approve_proposal(&store, "prop-1", &f.repo, 42, ApprovalAssets::default())
+            .expect("approve");
+        assert!(f.cards.join(format!("{id}.json")).is_file());
+        let library = CardLibrary::load_dir(&f.cards).expect("library");
+        assert_eq!(library.len(), 1);
+        let loaded = library.get(&id).expect("card loaded");
+        assert_eq!(loaded.card.character_id, id);
+        assert_eq!(loaded.card.core.name, "林晚");
+
+        assert!(!f.cards.join(".pending/prop-1").exists());
+        assert!(store.list().expect("list").is_empty());
+
+        let history = crate::card_apply::history(&f.repo, &id).expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].version, 0);
+        assert_eq!(history[0].recorded_at, 42);
+
+        let session = SessionId::new("story_00000001");
+        assert!(f
+            .repo
+            .all_character_states(&session)
+            .expect("states")
+            .is_empty());
+        let conn = rusqlite::Connection::open(f.dir.path().join("store.db")).expect("db");
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM character_states", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
+    fn approval_lands_raw_portrait_avatar_and_crops() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+        let assets = ApprovalAssets {
+            portrait: Some(ApprovalImage {
+                bytes: TINY_PNG.to_vec(),
+                ext: "png".to_string(),
+            }),
+            avatar: Some(ApprovalImage {
+                bytes: TINY_PNG.to_vec(),
+                ext: "png".to_string(),
+            }),
+            portrait_crop: Some(serde_json::json!({"x": 0.1, "y": 0.0, "w": 0.8, "h": 1.0})),
+            avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
+        };
+
+        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets).expect("approve");
+        let library = CardLibrary::load_dir(&f.cards).expect("library");
+        let loaded = library.get(&id).expect("card loaded");
+        assert_eq!(
+            loaded.card.extensions.raw_ref.as_deref(),
+            Some(format!("{id}_raw.png").as_str())
+        );
+        assert_eq!(
+            loaded.card.extensions.profile_image_ref.as_deref(),
+            Some(format!("{id}_portrait.png").as_str())
+        );
+        assert_eq!(
+            loaded.card.extensions.avatar_ref.as_deref(),
+            Some(format!("{id}_avatar.png").as_str())
+        );
+        assert_eq!(
+            loaded.card.extensions.portrait_crop,
+            Some(serde_json::json!({"x": 0.1, "y": 0.0, "w": 0.8, "h": 1.0}))
+        );
+        assert_eq!(
+            loaded.card.extensions.avatar_crop,
+            Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5}))
+        );
+        assert!(f.cards.join(format!("{id}_raw.png")).is_file());
+        assert!(f.cards.join(format!("{id}_portrait.png")).is_file());
+        assert!(f.cards.join(format!("{id}_avatar.png")).is_file());
+
+        let history = crate::card_apply::history(&f.repo, &id).expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].version, 0);
+        assert!(!f.cards.join(".pending/prop-1").exists());
+    }
+
+    #[test]
+    fn approval_without_raw_or_assets_is_text_only() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let mut p = proposal("prop-1", 0);
+        p.raw = None;
+        store.stage(&p).expect("stage");
+
+        let id = approve_proposal(&store, "prop-1", &f.repo, 42, ApprovalAssets::default())
+            .expect("approve");
+        let library = CardLibrary::load_dir(&f.cards).expect("library");
+        let loaded = library.get(&id).expect("card loaded");
+        assert_eq!(loaded.card.extensions.raw_ref, None);
+        assert_eq!(loaded.card.extensions.profile_image_ref, None);
+        assert_eq!(loaded.card.extensions.avatar_ref, None);
+        assert_eq!(loaded.card.extensions.portrait_crop, None);
+        assert_eq!(loaded.card.extensions.avatar_crop, None);
+        assert!(!f.cards.join(format!("{id}_raw.png")).exists());
+        assert!(!f.cards.join(format!("{id}_portrait.png")).exists());
+        assert!(!f.cards.join(format!("{id}_avatar.png")).exists());
+
+        let history = crate::card_apply::history(&f.repo, &id).expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].version, 0);
+        assert!(!f.cards.join(".pending/prop-1").exists());
+    }
+
+    #[test]
+    fn sniff_ext_recognizes_png_jpeg_webp_and_defaults() {
+        assert_eq!(sniff_ext(TINY_PNG), "png");
+        assert_eq!(sniff_ext(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]), "jpeg");
+        assert_eq!(sniff_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "webp");
+        assert_eq!(sniff_ext(&[1, 2, 3]), "png");
+    }
+
+    #[test]
+    fn reject_removes_the_proposal_and_leaves_the_library_empty() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+        store.remove("prop-1").expect("reject");
+        assert!(!f.cards.join(".pending/prop-1").exists());
+        assert!(store.list().expect("list").is_empty());
+        assert!(CardLibrary::load_dir(&f.cards).expect("library").is_empty());
+        assert!(matches!(
+            store.remove("prop-1"),
+            Err(PendingError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn staging_twice_refuses_to_clobber() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let p = proposal("prop-1", 0);
+        store.stage(&p).expect("first stage");
+        let mut changed = p.clone();
+        changed.intent = "another idea".to_string();
+        let err = store.stage(&changed).unwrap_err();
+        assert!(matches!(err, PendingError::AlreadyExists(_)), "{err:?}");
+        assert_eq!(store.read("prop-1").expect("read"), p);
+    }
+
+    #[test]
+    fn list_without_pending_dir_is_empty() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        assert!(!f.cards.join(".pending").exists());
+        assert!(store.list().expect("list").is_empty());
+        assert!(matches!(store.read("nope"), Err(PendingError::NotFound(_))));
+    }
+}

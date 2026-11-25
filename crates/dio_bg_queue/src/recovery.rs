@@ -50,6 +50,21 @@ pub fn recover_on_open(conn: &Connection, now: i64) -> Result<usize, QueueError>
 /// Shared by [`crate::Queue::lane_head_in_backoff`] (the worker side) and
 /// [`probe_lane_head_in_backoff`] (the read-only observer side) so the two can
 /// never answer the question differently.
+///
+/// # One world's file, so no scope
+///
+/// This used to take an `ActiveWorld` and skip switched-away worlds in both
+/// halves of the question — the candidate job and the "is anything older"
+/// probe. The second half mattered: a paused world's job would otherwise look
+/// like an older pending job and make this one's look like the head, which
+/// would then be reported as not-in-backoff and fetched straight through the
+/// filter the caller thought it had applied.
+///
+/// Since #53 each world has its own queue file, so the rows this query sees
+/// are one world's rows and neither half needs a scope. The filter is gone
+/// rather than left in place "for safety": a condition that is always true
+/// still has to be read, understood and maintained by everyone who touches
+/// this query, and it is now impossible to violate.
 pub fn head_in_backoff(conn: &Connection, kind: crate::JobKind) -> Result<bool, QueueError> {
     let now_ms = Utc::now().timestamp_millis();
     let blocked: Option<i64> = conn

@@ -140,19 +140,13 @@ pub struct ProbeCache {
 }
 
 impl ProbeCache {
-    /// The conventional cache path, if a cache/home directory can be found.
+    /// The conventional cache path, if a cache root can be resolved.
+    ///
+    /// `dio_core::paths` owns the root — same rule, same answer, everywhere in
+    /// the workspace; a disposable cache is still not something two call sites
+    /// should disagree about.
     pub fn default_path() -> Option<PathBuf> {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
-            if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("diorama").join("probe.json"));
-            }
-        }
-        std::env::var_os("HOME").map(|home| {
-            PathBuf::from(home)
-                .join(".cache")
-                .join("diorama")
-                .join("probe.json")
-        })
+        Some(dio_core::paths::cache_dir().ok()?.join("probe.json"))
     }
 
     /// Load the cache at `path`.

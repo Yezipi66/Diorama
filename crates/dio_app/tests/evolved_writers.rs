@@ -115,6 +115,13 @@ impl Fixture {
         }
     }
 
+    /// A shared default configuration, so the `&Settings` the context borrows
+    /// outlives it.
+    fn test_settings() -> &'static dio_app::Settings {
+        static SETTINGS: std::sync::OnceLock<dio_app::Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(dio_app::Settings::default)
+    }
+
     fn ctx(&self) -> ChatToolContext<'_> {
         ChatToolContext {
             session: &self.session,
@@ -127,6 +134,8 @@ impl Fixture {
             // work refuses in-character rather than reporting a success that
             // queued nothing.
             queue: None,
+            cards_dir: "",
+            settings: Self::test_settings(),
         }
     }
 }
@@ -545,14 +554,29 @@ fn a_character_bound_before_a_field_existed_gets_it_filled_in() {
         .restore_evolved(&who, Some(&old_shape))
         .unwrap();
 
-    // Before: the comparison has nothing to make.
+    // Before: **interior** 里没有这个字段 —— 这才是「老库」的事实。
+    //
+    // 注意不能拿投影（`character_state_with_identity`）来验这件事：
+    // `apply_card_identity` 在 #45 之后会给空字段补种，所以投影早就能看见
+    // 卡上的值（那是为了「卡上后补的原则/锚点要到达从未被写过的状态」，
+    // 否则提示里永远缺这两段）。补种只影响**看**，落库仍由 backfill 负责。
+    let stored_before = story
+        .repo
+        .load_evolved_interior(&session, &who)
+        .unwrap()
+        .expect("baselined");
+    assert!(
+        stored_before.role_anchors.is_empty(),
+        "the fixture has to actually be missing the field"
+    );
     let before = story
         .kernel
         .character_state_with_identity(&who, &card())
         .expect("state");
-    assert!(
-        before.role_anchors.is_empty(),
-        "the fixture has to actually be missing the field"
+    assert_eq!(
+        before.role_anchors,
+        card().core.role_anchors,
+        "补种让缺失的字段在投影里先可见（不落库）"
     );
 
     let written = story

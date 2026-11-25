@@ -315,7 +315,15 @@ impl dio_core::card_revision::CardRevisionStore for SqliteCharacterMemoryReposit
             // version: silently skipping it would present a broken chain as a
             // shorter one, and a rollback into the gap would restore the wrong
             // content.
-            let card: CharacterCard = serde_json::from_str(&card_json).map_err(|e| {
+            //  v1 → v2 的 cold_start 折叠必须在反序列化**之前**：v2 的结构体
+            //  不再认识 `initial_scene_hint` / `opening_behavior_guidance`，
+            //  serde 会把作者写在那两个槽里的文本静默丢掉。
+            let mut card_value: serde_json::Value =
+                serde_json::from_str(&card_json).map_err(|e| {
+                    format!("card_revisions: version {version} holds unreadable card JSON: {e}")
+                })?;
+            dio_core::card_schema::fold_cold_start_into_first_meeting(&mut card_value);
+            let card: CharacterCard = serde_json::from_value(card_value).map_err(|e| {
                 format!("card_revisions: version {version} holds an unreadable card: {e}")
             })?;
             let diff: Vec<CardFieldDiff> = serde_json::from_str(&diff_json).map_err(|e| {

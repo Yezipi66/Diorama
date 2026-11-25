@@ -39,7 +39,7 @@ fn golden(src: &str, expected: &str) {
 #[test]
 fn enabled_fixture_parses() {
     let card = parse(ENABLED);
-    assert_eq!(card.schema_version, "v0");
+    assert_eq!(card.schema_version, "v2");
     assert_eq!(card.character_id.as_str(), "char_00000001");
     assert_eq!(card.core.name, "Aya");
     let cs = card.cold_start.expect("cold_start present");

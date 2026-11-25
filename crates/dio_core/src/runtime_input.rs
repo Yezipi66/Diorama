@@ -14,8 +14,9 @@
 //! [`RuntimeInput::axis_report`], which walks nodes in **structural** order
 //! (explicitly not priority order). The U-shape ordering pipeline lives in
 //! [`crate::composer`] (B3a). Note `axis_report` is the stable B1 interface and
-//! deliberately does NOT include the B3a-added `generation_policy`; the Composer
-//! traversal (`composer::flatten`) is the only one that sees it.
+//! deliberately does NOT include the B3a-added `generation_policy` nor the two
+//! tail rows that came after it (the tool list, the pre-speech self-check); the
+//! Composer traversal (`composer::flatten`) is the only one that sees them.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,28 @@ use crate::scope::{CharacterScope, ConversationScope, SystemScope, UserScope, Wo
 /// verbatim into the ordered node list; it evaluates nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenerationPolicy {
+    pub text: String,
+}
+
+/// Tool list — the tail reference the model reads when it decides whether to
+/// call anything, after the generation policy.
+///
+/// A newtype for the same reason [`GenerationPolicy`] is one: the list is a
+/// rendered body today, and a future per-tool annotation needs structured fields
+/// rather than a string surgery. Nothing here evaluates it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolInventory {
+    pub text: String,
+}
+
+/// The pre-speech self-check — one conditional sentence, after the tool list.
+///
+/// [`crate::self_check`] decides *whether* a character is asked to carry what
+/// it already witnessed into how it speaks; this is the ask itself, so its
+/// position comes from the Composer's table like every other standing segment.
+/// Nothing here evaluates it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreSpeechSelfCheck {
     pub text: String,
 }
 
@@ -61,6 +84,17 @@ pub struct RuntimeInput {
     /// tests are unaffected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_policy: Option<Annotated<GenerationPolicy>>,
+    /// Optional tail tool list, ordered after `generation_policy`. Same `serde`
+    /// treatment as it: a fixture that predates this parses as `None`, and a
+    /// `None` emits no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Annotated<ToolInventory>>,
+    /// Optional one-sentence self-examination, ordered after the tool list —
+    /// it is about the utterance about to happen, so it is the last thing read
+    /// before it. Same `serde` treatment; absent whenever nobody else is on
+    /// stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_check: Option<Annotated<PreSpeechSelfCheck>>,
 }
 
 fn axis_line(path: &str, priority: Priority, compressibility: Compressibility) -> String {
@@ -76,9 +110,10 @@ impl RuntimeInput {
     /// ([`crate::composer`], B3a). This method exists only to make the
     /// three-axis annotation observable and golden-testable.
     ///
-    /// It intentionally does NOT include the B3a-added `generation_policy`: this
-    /// is the frozen B1 interface whose golden must stay stable. The Composer's
-    /// own traversal is the only one that includes `generation_policy`.
+    /// It intentionally does NOT include the B3a-added `generation_policy`, the
+    /// tool list or the pre-speech self-check: this is the frozen B1 interface
+    /// whose golden must stay stable. The Composer's own traversal is the only
+    /// one that includes them.
     #[must_use]
     #[allow(clippy::vec_init_then_push)] // node count varies with optional scopes
     pub fn axis_report(&self) -> Vec<String> {

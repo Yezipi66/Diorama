@@ -96,6 +96,33 @@ const V0_JSON: &str = r#"{
   }
 }"#;
 
+/// 一张 v1 卡：`cold_start` 还是五个槽（v2 收窄成三问之前的样子）。
+///
+/// 用来钉住「删槽不删字」：`initial_scene_hint` 与
+/// `opening_behavior_guidance` 的文本必须并进 `first_meeting_context`。
+const V1_COLD_START_JSON: &str = r#"{
+  "schema_version": "v1",
+  "character_id": "char_00000103",
+  "core": {
+    "name": "画师",
+    "species": "human",
+    "core_identity": "沉默的画师",
+    "core_personality": ["寡言"],
+    "core_principles": ["不欠人情"],
+    "role_anchors": ["画师"],
+    "long_term_goals": []
+  },
+  "cold_start": {
+    "enabled": true,
+    "relationship_premise": "你是常客。",
+    "first_meeting_context": "雨夜。",
+    "initial_scene_hint": "酒馆。",
+    "initial_user_assumption": "你以为我是来送画的。",
+    "opening_behavior_guidance": "先擦杯子再抬头。",
+    "expiry_policy": "Manual"
+  }
+}"#;
+
 // ---------------------------------------------------------------------------
 // Version spelling
 // ---------------------------------------------------------------------------
@@ -130,7 +157,10 @@ fn a_card_from_an_older_version_loads_with_the_new_field_at_its_default() {
 
     assert_eq!(migration.from, "v0");
     assert_eq!(migration.to, CARD_SCHEMA_VERSION);
-    assert_eq!(migration.steps, vec![CardMigrationStep::V0ToV1]);
+    assert_eq!(
+        migration.steps,
+        vec![CardMigrationStep::V0ToV1, CardMigrationStep::V1ToV2]
+    );
     // The added field arrives empty, not absent and not invented.
     assert!(
         migration.card.core.long_term_goals.is_empty(),
@@ -156,13 +186,66 @@ fn migrating_preserves_every_field_the_author_actually_wrote() {
 }
 
 #[test]
+fn a_v1_cold_start_is_folded_into_three_questions_without_losing_text() {
+    // v1 的 cold_start 有五个槽，v2 收窄成三问。删掉的不是文本而是槽位：
+    // 「场景提示」是「相遇情境」的子集，「开场行为指引」与 cold_start 本身
+    // 同义。文本按固定顺序并进 `first_meeting_context`，一个字都不许丢 ——
+    // 结构体已经不认识那两个键，所以折叠必须在 parse 之前完成。
+    let migrated = migrate_card_json(V1_COLD_START_JSON).expect("v1 is supported");
+
+    assert_eq!(migrated.from, "v1");
+    assert_eq!(migrated.steps, vec![CardMigrationStep::V1ToV2]);
+
+    let cold = migrated
+        .card
+        .cold_start
+        .as_ref()
+        .expect("cold_start survives");
+    assert_eq!(cold.relationship_premise.as_deref(), Some("你是常客。"));
+    assert_eq!(
+        cold.initial_user_assumption.as_deref(),
+        Some("你以为我是来送画的。")
+    );
+    assert_eq!(
+        cold.first_meeting_context.as_deref(),
+        // existing → scene → guidance，作者写下的顺序保住。
+        Some("雨夜。\n酒馆。\n先擦杯子再抬头。")
+    );
+    assert_eq!(
+        cold.expiry_policy,
+        dio_core::character_card::ExpiryPolicy::Manual
+    );
+}
+
+#[test]
+fn the_v1_to_v2_fold_is_idempotent() {
+    // 同一份 JSON 迁两次，文本不该叠成两遍（折叠是「搬走」不是「追加」）。
+    let once = migrate_card_json(V1_COLD_START_JSON)
+        .expect("v1 is supported")
+        .card;
+    let twice = migrate_card_json(V1_COLD_START_JSON)
+        .expect("v1 is supported")
+        .card;
+    assert_eq!(
+        once.cold_start.unwrap().first_meeting_context,
+        twice.cold_start.unwrap().first_meeting_context
+    );
+}
+
+#[test]
 fn a_card_with_no_version_at_all_is_treated_as_the_oldest_supported_one() {
     // The field is not `#[serde(default)]` on the struct, so a document without
     // it must be classified before it is parsed — not reported as malformed.
     let json = V0_JSON.replace("\"schema_version\": \"v0\",", "");
     let migration = migrate_card_json(&json).expect("an unversioned card is a v0 card");
     assert_eq!(migration.from, "unversioned");
-    assert_eq!(migration.steps, vec![CardMigrationStep::UnversionedToV0]);
+    assert_eq!(
+        migration.steps,
+        vec![
+            CardMigrationStep::UnversionedToV0,
+            CardMigrationStep::V1ToV2
+        ]
+    );
     assert_eq!(migration.card.schema_version, CARD_SCHEMA_VERSION);
 }
 

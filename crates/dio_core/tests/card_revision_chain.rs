@@ -187,10 +187,15 @@ fn relationship_and_identity_fields_are_recognised_however_they_are_spelled() {
     assert!(is_relationship_field("adaptive.default_relationship_state"));
     assert!(is_relationship_field("RelationShip_State"));
     assert!(!is_relationship_field("core.core_personality"));
+    // 开场关系前提是作者散文，不是运行时那个「我现在对你怎么想」。
+    assert!(!is_relationship_field("cold_start.relationship_premise"));
 
     assert!(is_identity_field("core.name"));
-    assert!(is_identity_field("cold_start.relationship_premise"));
-    assert!(is_identity_field("extensions.custom_modules"));
+    assert!(is_identity_field("core.core_identity"));
+    // `cold_start` 与 `extensions` **不再**算身份字段：前者是开场设定，
+    // 后者是作者自己的逃生舱。
+    assert!(!is_identity_field("cold_start.relationship_premise"));
+    assert!(!is_identity_field("extensions.custom_modules"));
     assert!(!is_identity_field("core.core_personality"));
 }
 
@@ -457,21 +462,90 @@ fn a_user_edit_of_an_ordinary_field_applies_without_a_warning() {
 }
 
 #[test]
-fn a_user_edit_may_not_touch_the_cold_start_lifecycle() {
-    // `cold_start` is not prose about a character: it carries thresholds,
-    // counters and an `active` flag that other code advances on its own
-    // schedule. A hand edit of it would leave the state machine and its
-    // persisted counters disagreeing with each other, and nothing in the chain
-    // could detect that. So the one field a person may not fix by hand is the
-    // one whose correctness does not live in its value.
+fn a_user_edit_may_write_cold_start_prose() {
+    // v2 起 `cold_start` 是作者配置（`enabled` / `expiry_policy` / 三问），
+    // 生命周期计数器（`cold_start_rounds` / `cold_start_active`）在
+    // `character_states` 表里，不在卡上 —— 所以手改开场散文不会让任何计数器
+    // 与维护它的代码对不上。旧规则一刀切拒绝整个 `cold_start` 前缀，结果是
+    // 谁都改不了开场设定（只能去改磁盘上的 JSON），而退役反倒可用。
+    //
+    // 这张卡的 fixture 还没有 cold_start 这一节，所以 `before` 是空串，
+    // 写一个非空值会把它建起来。
+    let applied = apply_claim(
+        &history(),
+        &user_claim(
+            "cold_start.first_meeting_context",
+            "",
+            "雨夜，酒馆打烊前，你推门进来。",
+        ),
+        2_000,
+    )
+    .expect("开场设定是作者能改的");
+    assert_eq!(
+        applied
+            .revision
+            .card
+            .cold_start
+            .as_ref()
+            .and_then(|c| c.first_meeting_context.as_deref()),
+        Some("雨夜，酒馆打烊前，你推门进来。")
+    );
+    assert_eq!(applied.revision.version, 1, "一次编辑写一个版本");
+}
+
+#[test]
+fn a_user_edit_may_clear_a_cold_start_line() {
+    // 「这条设定我不要了」是一条真实的作者决定。空值对**必填字段**仍然是
+    // NoopChange（把角色名字清空不是编辑），但对可选散文允许 —— 否则写一次
+    // 就锁死，界面上清空输入框会收到一句莫名其妙的「没有变化」。
+    let first = apply_claim(
+        &history(),
+        &user_claim("cold_start.first_meeting_context", "", "雨夜。"),
+        1_000,
+    )
+    .expect("先写上");
+    // 第二条 claim 必须钉在**新头**上：`user_claim` 助手把 base 钉在 fixture
+    // 卡上，而写完第一版之后头已经换了 —— 不换 base 会得到 StaleBase，
+    // 那是另一条规则在正确工作。
+    let head = vec![first.revision.clone()];
+    let mut clear = user_claim("cold_start.first_meeting_context", "雨夜。", "");
+    clear.base_card_version = first.revision.content_hash.clone();
+
+    let cleared = apply_claim(&head, &clear, 2_000).expect("清空是合法的编辑");
+    assert_eq!(
+        cleared
+            .revision
+            .card
+            .cold_start
+            .as_ref()
+            .and_then(|c| c.first_meeting_context.as_deref()),
+        None
+    );
+}
+
+#[test]
+fn clearing_a_required_field_is_still_refused_as_no_change() {
+    // 反向的边界：`core.name` 不是散文，清空它不是一次编辑。
+    let refusal = apply_claim(&history(), &user_claim("core.name", "画师", ""), 2_000)
+        .expect_err("必填字段不能清空");
+    assert!(
+        matches!(refusal, ApplyRefusal::NoopChange { .. }),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn a_cold_start_page_property_that_does_not_exist_is_not_a_field() {
+    // `threshold` 不是卡上的槽。写它不算「编辑」——算记错了一个字段，
+    // 所以按「卡片没有这个字段」拒绝，而不是按生命周期拒绝。
     let refusal = apply_claim(
         &history(),
         &user_claim("cold_start.threshold", "50", "5"),
         2_000,
     )
-    .expect_err("the cold-start lifecycle is not a text field");
+    .expect_err("卡上没有 threshold 这个槽");
     assert!(
-        matches!(refusal, ApplyRefusal::LifecycleState { .. }),
+        matches!(refusal, ApplyRefusal::NotDeclared { .. }),
         "{refusal:?}"
     );
 }

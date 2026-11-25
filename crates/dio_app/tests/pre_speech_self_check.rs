@@ -56,7 +56,10 @@ impl RecordingChat {
     /// the inversion that makes such a test worthless. That is not hypothetical;
     /// it is how this file's first version of the assertion was written, and it
     /// reported a working feature as broken.
-    const MARKER: &'static str = "take a moment to check yourself";
+    //  自查行在 #45 之后是**纯中文**（双语对照被判为重复，英文半句删掉了）。
+    //  标记跟着改成那句中文的片段 —— 它必须是模型真正看到的那一小段散文，
+    //  否则这个断言永远为假，而「永远为假」看起来和「功能坏了」一模一样。
+    const MARKER: &'static str = "先对照刚发生的事确认一下自己";
 
     fn prompts(&self) -> Vec<String> {
         self.seen.lock().expect("lock").clone()
@@ -222,6 +225,23 @@ fn a_character_in_a_shared_scene_is_asked_to_check_itself_before_answering() {
         "a character sharing a scene with someone else must be asked to check \
          its own state before speaking — this is the whole of S2"
     );
+
+    //  位置也是模型看到的东西：自查句排在工具清单**之后**，是开口前最后的
+    //  一句。这一段以前由 app 层手工 append，位置没人声明；清单进槽位表后
+    //  它被默默挤到了清单后面，正好是这里要钉住的那个位置。
+    let prompts = chat.prompts();
+    let asked = prompts
+        .iter()
+        .find(|p| p.contains(RecordingChat::MARKER))
+        .expect("a prompt carried the check");
+    let list_at = asked
+        .find("## 可用工具")
+        .expect("the same prompt carries the tool list");
+    let check_at = asked.find(RecordingChat::MARKER).expect("found above");
+    assert!(
+        list_at < check_at,
+        "the check closes the prompt, after the list: {asked}"
+    );
 }
 
 /// Alone on stage, the check is a character talking to itself. The plan's
@@ -253,8 +273,9 @@ fn a_character_alone_is_not_asked_to_check_itself() {
 /// count the surface; a count is a tripwire that fires on the next feature and
 /// invites somebody to bump the number without reading this. It asserts the
 /// thing that was actually decided, which is that no callable exists for
-/// checking — and that the surface is otherwise exactly the thirteen that
-/// shipped, plus the self-write.
+/// checking — and that the surface is otherwise exactly the fifteen that
+/// shipped, plus the world-recall read, the self-write and the card-generation
+/// tool.
 ///
 /// The count is written as a literal rather than derived from a constant in
 /// production code. A constant would make the assertion true by construction:
@@ -279,6 +300,7 @@ fn the_self_check_added_no_tool() {
                     | "mark_for_memory"
                     | "listen_to"
                     | "set_own_state"
+                    | "set_own_position"
                     | "set_own_emotional_state"
                     | "set_own_personality"
                     | "set_own_role_anchors"
@@ -290,9 +312,14 @@ fn the_self_check_added_no_tool() {
         .collect();
     assert_eq!(
         extra,
-        vec!["write_own_memory"],
-        "S2 is a prompt line, not a tool; the only addition to the thirteen that \
-         shipped is the self-write, and anything else is a check that became a \
+        vec![
+            "recall_world_lorebook",
+            "write_own_memory",
+            "request_card_generation"
+        ],
+        "S2 is a prompt line, not a tool; the additions to the tools that \
+         shipped are the world-understanding read, the self-write and the \
+         card-generation tool, and anything else is a check that became a \
          call: {names:?}"
     );
     assert!(

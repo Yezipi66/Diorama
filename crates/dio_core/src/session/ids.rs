@@ -217,6 +217,19 @@ fn canonicalize_character_id(raw: &str) -> Result<String, CharacterIdError> {
 #[serde(try_from = "String")]
 pub struct CharacterId(String);
 
+impl Default for CharacterId {
+    /// Placeholder used only when a card body omits the id.
+    ///
+    /// Identity is the file name / store key, not part of the card body. The
+    /// loader re-attaches the authoritative id from the file name, so this
+    /// value never escapes a real load path. It is deliberately empty rather
+    /// than a plausible-looking `char_...` so that any code that forgets to
+    /// re-attach fails loudly instead of addressing a ghost character.
+    fn default() -> Self {
+        Self(String::new())
+    }
+}
+
 impl CharacterId {
     /// Validate and normalise a raw character key.
     ///

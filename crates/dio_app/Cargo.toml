@@ -11,7 +11,7 @@ description = "Diorama orchestration layer: composes core + llm into runnable us
 # network stack; `judge` still runs end to end against the deterministic stub,
 # which is the point — the chain is provable without a socket.
 default = []
-llm-http = ["dio_llm/llm-http"]
+llm-http = ["dio_llm/llm-http", "dep:reqwest"]
 # Line editing on a real terminal. Off by default for the same reason
 # `llm-http` is: it pulls in a stack the offline build has no use for, and
 # every test in this workspace reads from a pipe, where it would do nothing.
@@ -60,6 +60,11 @@ rustyline = { version = "14", optional = true }
 # `flag::register_conditional_default`, and `low_level::raise` in one test).
 signal-hook = { version = "0.3", optional = true }
 rand = "0.8"
+# The ComfyUI portrait client. Optional, behind `llm-http`, because the offline
+# build has no use for a network stack. `blocking` is what makes the client
+# usable here without a tokio runtime: reqwest's default client is async, and
+# this crate has no runtime to drive it.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"], optional = true }
 # The `.char` exchange container. A zip, not a PNG with base64 wedged into a
 # metadata chunk: the format exists to be extended (a second expression, a
 # voice line), and every extra file is free in a zip and a schema change plus a

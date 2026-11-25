@@ -20,6 +20,7 @@ use dio_core::memory::{
     WriteAuthority, WriteMode,
 };
 use dio_core::scope::{ConversationTurn, TurnSpeaker};
+use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
 use dio_core::transcript::{NewTurn, TranscriptError, TranscriptStore, TurnId};
 use dio_store::SqliteCharacterMemoryRepository;
@@ -60,6 +61,32 @@ fn she_says(session: &str, body: &str, attempt: &str) -> NewTurn {
 
 fn bodies(turns: &[dio_core::transcript::TurnRecord]) -> Vec<&str> {
     turns.iter().map(|t| t.body.as_str()).collect()
+}
+
+/// 把某个角色钉在一个地点，并写一行状态历史。
+///
+/// 历史那一行不是可有可无的：`turns.scene_id` 的写入快照只看
+/// `character_states`，但读的时候「这句话说在哪」要靠 `state_history` 重建
+/// —— 没有开场那一行，角色的轨迹从第一次移动才开始，之前的话全读成它后来
+/// 搬去的地方。
+fn place(repo: &SqliteCharacterMemoryRepository, who: &str, realm: &str, zone: &str, scene: &str) {
+    let position = CharacterPosition::new(realm, zone, scene);
+    repo.save_character_state(
+        &SessionId::new("s1"),
+        &CharacterId::new(who),
+        Some(&position),
+        Some(HealthStatus::Normal),
+    )
+    .expect("the position is written");
+    repo.append_state_history_at(
+        &SessionId::new("s1"),
+        &CharacterId::new(who),
+        HealthStatus::Normal,
+        &position,
+        "开场位置",
+        0,
+    )
+    .expect("the opening position is recorded");
 }
 
 #[test]
@@ -260,12 +287,66 @@ fn a_stored_turn_renders_into_the_prompt_shape_that_had_no_producer() {
                     id: CharacterId::new("user_00000001"),
                 },
                 text: "你还好吗".to_string(),
+                // Nobody was placed in this test, so nobody recorded a place.
+                scene: String::new(),
+                scene_opened_by: String::new(),
+                cluster_id: String::new(),
             },
             ConversationTurn {
                 speaker: TurnSpeaker::Character { id: su_wan() },
                 text: "还好。".to_string(),
+                scene: String::new(),
+                scene_opened_by: String::new(),
+                cluster_id: String::new(),
             },
         ]
+    );
+}
+
+/// 地点是**写入时**取的快照，不是读的时候按当前站位补的。
+///
+/// 三句话分别在三处说的，说话人中途换了两次地方。三个断言逼出两件事：
+///
+/// * **读时补算会露馅。** 如果 `scene` 是读历史时按「说话人现在在哪」填的，
+///   三条都会读回最后一个地名，第一句就被搬到了它没在过的地方。
+/// * **别人的位置不能串过来。** 第二个说话人站在桥头，第一条和第三条是
+///   另一个人的句子。按观察者位置填、或者按会话共享的一个「当前场景」填，
+///   都会把这三条写成同一个地名。
+///
+/// 这正是 `turns.scene_id` 存进列里、而不是留给读的时候算的理由：`/move`
+/// 之后回读历史，读到的必须是当时那句话所在的地点。
+#[test]
+fn a_line_keeps_the_room_it_was_said_in_after_the_speaker_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let mut repo = open(&path);
+
+    place(&repo, "user_00000001", "冥界", "渡口", "石阶");
+    repo.append_turn(user_says("s1", "我在石阶上说的话"))
+        .unwrap();
+
+    place(&repo, "char_00000002", "冥界", "忘川", "桥头");
+    repo.append_turn(she_says("s1", "桥上风大。", "A-1"))
+        .unwrap();
+
+    place(&repo, "user_00000001", "冥界", "渡口", "岸边");
+    repo.append_turn(user_says("s1", "我到了岸边说的话"))
+        .unwrap();
+
+    let rendered: Vec<ConversationTurn> = repo
+        .recent_turns(&SessionId::new("s1"), 10)
+        .unwrap()
+        .iter()
+        .map(|turn| turn.to_conversation_turn())
+        .collect();
+
+    assert_eq!(
+        rendered
+            .iter()
+            .map(|turn| turn.scene.as_str())
+            .collect::<Vec<_>>(),
+        vec!["冥界/渡口/石阶", "冥界/忘川/桥头", "冥界/渡口/岸边"],
+        "each line must carry the room it was said in, and only that room"
     );
 }
 

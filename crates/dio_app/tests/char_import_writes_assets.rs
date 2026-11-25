@@ -4,12 +4,11 @@
 //! portrait packed into a `.char` was lost on import. The exporter wrote the
 //! bytes; the importer never put them back.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use dio_app::cards;
-use dio_app::char_exchange::{self, CharError, CARD_ENTRY, HISTORY_ENTRY};
-use dio_core::card_revision::CardRevisionStore;
+use dio_app::char_exchange::{self, CARD_ENTRY};
 use dio_core::session::CharacterId;
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -95,12 +94,16 @@ fn imported_portrait_lands_in_the_cards_directory() {
     )
     .expect("import");
 
-    // The images must be on disk in the target cast's cards directory.
-    let portrait_path = target_cards.join("portrait.png");
-    let avatar_path = target_cards.join("avatar.png");
+    // The images must be on disk in the target cast's cards directory — under
+    // the *minted* id's flat names, the same shape `save_portrait_revision`
+    // writes and the card's own references now carry. The package ships them
+    // id-free so no exporter's id leaks into another cast.
+    let new_id = format!("{}", imported.character);
+    let portrait_path = target_cards.join(format!("{new_id}_portrait.png"));
+    let avatar_path = target_cards.join(format!("{new_id}_avatar.png"));
     assert!(
         portrait_path.exists(),
-        "imported portrait must land in the cards directory"
+        "imported portrait must land under the minted id's flat name"
     );
     assert!(
         avatar_path.exists(),
@@ -126,7 +129,6 @@ fn imported_portrait_lands_in_the_cards_directory() {
 fn a_package_with_no_images_imports_fine() {
     let dir = tempfile::tempdir().unwrap();
     let repo = store(dir.path());
-    let cards = cards_dir(dir.path());
     let (cards, character) = seed(dir.path(), "无图");
 
     let out = dir.path().join("no-images.char");

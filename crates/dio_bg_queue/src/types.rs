@@ -34,6 +34,15 @@ pub enum JobKind {
     /// would move that mismatch to consumption time, where it is a silent
     /// skipped job rather than a refusal at submit time.
     RoleWorld,
+    /// A character-card generation request raised by the chat LLM through
+    /// `request_card_generation`.
+    ///
+    /// Its own kind, and not a write-lane job, because the payload is a
+    /// different shape again (`intent`/`importance`/`cards_dir`) and because
+    /// it runs on its own lane: a card generation is a bounded model loop that
+    /// stages a proposal for the user to approve, so it must not sit behind
+    /// memory extraction on the one model lease the write lane holds.
+    CardGen,
 }
 
 /// Job lifecycle status.
@@ -120,6 +129,29 @@ impl std::str::FromStr for JobStatus {
 /// depend on any frozen version of a turn.
 pub const TURN_DEPENDENCY_FIELD: &str = "depends_on_turns";
 
+/// The payload field that names the world a job belongs to.
+///
+/// Every handler already reads it to find the session whose data it is about
+/// (`bg_jobs.rs` handlers, `from_payload`). Naming it here means the queue's
+/// own session column and the handler's lookup cannot drift apart into two
+/// spellings of the same idea.
+pub const SESSION_FIELD: &str = "session_id";
+
+/// The world this payload belongs to, or `""` if it does not say.
+///
+/// Empty is not "no world": it is "unrecorded". A job written before the
+/// session column existed, or a payload that never carried a session, reads
+/// back as empty — and an unrecorded job is never paused, because there is
+/// nothing to say it belongs to.
+#[must_use]
+pub fn session_of(payload: &Value) -> String {
+    payload
+        .get(SESSION_FIELD)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
 /// The turn ids a job's payload depends on.
 ///
 /// Empty for a payload that records no dependency — a job written before the
@@ -155,6 +187,7 @@ impl std::str::FromStr for JobKind {
             "state_llm" => Ok(JobKind::StateLlm),
             "state_long_term" => Ok(JobKind::StateLongTerm),
             "role_world" => Ok(JobKind::RoleWorld),
+            "card_gen" => Ok(JobKind::CardGen),
             other => Err(format!("unknown job kind: {other}")),
         }
     }
@@ -171,6 +204,7 @@ impl JobKind {
             JobKind::StateLlm => "state_llm",
             JobKind::StateLongTerm => "state_long_term",
             JobKind::RoleWorld => "role_world",
+            JobKind::CardGen => "card_gen",
         }
     }
 }
@@ -191,7 +225,13 @@ mod tests {
     /// rather than trusted.
     #[test]
     fn every_kind_round_trips_through_its_stored_string() {
-        for kind in [JobKind::WriteLlm, JobKind::StateLlm, JobKind::StateLongTerm] {
+        for kind in [
+            JobKind::WriteLlm,
+            JobKind::StateLlm,
+            JobKind::StateLongTerm,
+            JobKind::RoleWorld,
+            JobKind::CardGen,
+        ] {
             let stored = kind.to_string();
             assert_eq!(
                 stored
@@ -253,6 +293,19 @@ pub struct Job {
 #[derive(Debug, Clone)]
 pub struct QueueConfig {
     /// Path to the SQLite database file.
+    ///
+    /// **Never guessed by this crate.** The queue belongs beside the world it
+    /// serves — in the interactive app that is
+    /// `<store-dir>/<stem>.jobs/<session>.db`, built by
+    /// `dio_app::store::resolve_bg_queue_path_for`, one file per session so that
+    /// a process opening its own world's queue cannot touch another's. Where the
+    /// file goes is therefore the caller's decision, and this layer's answer to
+    /// "where" used to be the string `"~/.diorama/background_jobs.db"` — an
+    /// unexpanded tilde, which any caller that trusted it would have created as a
+    /// directory named `~` inside the working directory it happened to have.
+    /// `Default` hands back an empty path instead: opening it fails loudly at the
+    /// call site that forgot to set it, rather than quietly making a database in
+    /// the wrong place.
     pub db_path: PathBuf,
     /// Maximum backoff delay (default: 5 minutes).
     pub max_backoff: Duration,
@@ -263,7 +316,7 @@ pub struct QueueConfig {
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
-            db_path: PathBuf::from("~/.diorama/background_jobs.db"),
+            db_path: PathBuf::new(),
             max_backoff: Duration::from_secs(300), // 5 minutes
             base_delay: Duration::from_millis(500),
         }

@@ -55,6 +55,9 @@ fn turn(seq: u64, speaker: &str, body: &str) -> TurnRecord {
         superseded_by: String::new(),
         created_at: None,
         tool_calls: Vec::new(),
+        scene_id: String::new(),
+        user_round: 0,
+        actor_round: 0,
     }
 }
 
@@ -234,8 +237,8 @@ fn a_backend_failure_is_an_error_the_caller_can_degrade_on() {
             known: &[],
             card: None,
             marks: &[],
-        names: &names(),
-    })
+            names: &names(),
+        })
         .expect_err("the faulted stub fails");
     assert!(matches!(e, WriteModelError::Transport(_)));
 }

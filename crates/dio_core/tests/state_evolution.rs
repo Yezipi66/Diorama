@@ -13,8 +13,10 @@
 //!
 //! Projection happens **once, at bind time**, and only as a baseline. After
 //! that the state carries its own value, and the two things that can move it
-//! are the character's own Chat LLM (`set_own_*`) and a card revision, which
-//! re-bases the field it changed (see `dio_app::card_apply::commit_card_change`).
+//! are the character's own Chat LLM (`set_own_*`) and a card change, which
+//! clears the divergence counter of the field it moved rather than copying a
+//! new card value in — the state is the character's own account, not a
+//! projection of whatever the card says now.
 //!
 //! `name`, `species`, `core_identity` and `role_anchors` are still read from
 //! the card on every projection, and that is not the same mistake: no mechanism

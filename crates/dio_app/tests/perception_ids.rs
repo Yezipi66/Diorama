@@ -57,7 +57,7 @@ struct Fixture {
     kernel: SessionKernel,
     session: SessionId,
     painter: CharacterId,
-    healer: CharacterId,
+    _healer: CharacterId,
     roster: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
 }
 
@@ -110,9 +110,16 @@ impl Fixture {
             kernel,
             session: SessionId::new("s1"),
             painter,
-            healer,
+            _healer: healer,
             roster,
         }
+    }
+
+    /// A shared default configuration, so the `&Settings` the context borrows
+    /// outlives it.
+    fn test_settings() -> &'static dio_app::Settings {
+        static SETTINGS: std::sync::OnceLock<dio_app::Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(dio_app::Settings::default)
     }
 
     fn ctx(&self) -> ChatToolContext<'_> {
@@ -124,6 +131,8 @@ impl Fixture {
             repo: &self.repo,
             current_seq: 3,
             queue: None,
+            cards_dir: "",
+            settings: Self::test_settings(),
         }
     }
 

@@ -49,7 +49,12 @@ fn chat(args: &[String]) -> ExitCode {
         }
     };
 
-    let settings = dio_app::Settings::from_env();
+    // The same two ambient sources the interface runs with: `env.conf` first,
+    // then the process environment. Reading only the environment here is what
+    // made the terminal and the window disagree about which gateway a role
+    // points at — the file was written by the settings page and read by nobody
+    // on this side of it.
+    let settings = dio_app::Settings::from_files();
 
     // The owner's prompt rewrites, read once for this conversation. A rewrite
     // saved while a conversation runs takes effect at the next one; the

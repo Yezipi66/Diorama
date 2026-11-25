@@ -594,6 +594,17 @@ impl CharacterState {
         // `role_anchors` used to be here, which made it a copy of the card
         // and its divergence counter unable to fire. It is an
         // [`EvolvedField`] now: seeded once, then written by the state model.
+        //
+        // #45 现场（苏晚接了鬼差的差事）的补种：卡上**后来**补写的原则与
+        // 锚点，要能到达一个「从未被写过」的状态。空 ≠ 写过 —— 补空不覆写
+        // 演进，也不触碰分歧计数（空字段的计数器本来就没法开火）；写过
+        // （哪怕被模型清掉）就不动，那是状态模型的领地。
+        if self.principles.is_empty() && !card.core.core_principles.is_empty() {
+            self.principles = card.core.core_principles.clone();
+        }
+        if self.role_anchors.is_empty() && !card.core.role_anchors.is_empty() {
+            self.role_anchors = card.core.role_anchors.clone();
+        }
     }
 
     /// A state with this card's identity and interior fields already projected.
@@ -846,6 +857,39 @@ pub struct ConversationTurn {
     pub speaker: TurnSpeaker,
     /// What they said, verbatim.
     pub text: String,
+    /// Where it was said, `realm/zone/scene` — empty when nobody recorded a
+    /// place for the speaker at that moment.
+    ///
+    /// It rides beside `text` rather than inside it because `text` is verbatim:
+    /// prefixing a place onto what somebody said would make the transcript a
+    /// paraphrase, and every later reader (the model included) would treat the
+    /// prefix as part of the line.
+    ///
+    /// Empty is not "here": the same convention as `turns.scene_id`, where an
+    /// unplaced speaker gets no place at all. A reader must not fill the gap
+    /// with the current scene — that is exactly the substitution this field
+    /// exists to stop.
+    ///
+    /// It does **not** decide visibility. That judgement runs before a turn
+    /// reaches this struct, against the scene stored on the record; by the time
+    /// a turn is here it has already been decided. This is the evidence shown to
+    /// the model, not the test applied to it.
+    #[serde(default)]
+    pub scene: String,
+    /// 这条消息所属的簇是**因为什么**开出来的：`start` / `cast` / `scene` /
+    /// `both`。
+    ///
+    /// 空串 = 不知道（老数据、或调用方没查）。不知道就不猜：提示里不会因此
+    /// 编出一行换场说明。
+    #[serde(default)]
+    pub scene_opened_by: String,
+    /// 这条消息所属簇的 id（`C-{since_seq}`）。
+    ///
+    /// 提示只按它判「相邻两条是不是同一段」；空串同样是不知道。`scene` 与
+    /// `scene_opened_by` 都能相同而簇不同的情形（连续两个 `cast` 簇），只有
+    /// id 能分辨。
+    #[serde(default)]
+    pub cluster_id: String,
 }
 
 /// Conversation Scope — MVP minimal.

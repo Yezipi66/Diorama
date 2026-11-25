@@ -115,16 +115,29 @@
 //! [`memory::NewProposal`] / [`memory::ForceWrite`]. The untrusted Recorder
 //! (`RawProposal`) and knowledge-visibility stay CharacterId-based: they do not
 //! choose the target Session.
+//!
+//! #45 adds [`paths`]: the single resolver for where the user's own files live.
+//! It is the one place in this crate — and, by design, in the workspace — that
+//! reads the environment to answer a filesystem question, and its doc comment
+//! argues why that exception is narrower than it looks: the read is confined to
+//! injected closures, so no test here consults the real process. It replaces the
+//! per-call-site guesses (`HOME.unwrap_or_default()` joins, an unexpanded `~`, a
+//! `.` fallback) that each meant a different answer to "where is my world", and
+//! it refuses to return a relative path at all.
 
 pub mod axes;
 pub mod card_field;
+pub mod card_gen;
 pub mod card_revision;
 pub mod card_schema;
 pub mod character_card;
+pub mod cluster;
 pub mod composer;
 pub mod divergence;
 pub mod memory;
+pub mod paths;
 pub mod placeholder;
+pub mod portrait;
 pub mod projection;
 pub mod render;
 pub mod runtime_input;
@@ -137,12 +150,13 @@ pub mod window;
 
 pub use axes::{Annotated, Compressibility, Compressible, Priority};
 pub use card_field::{
-    card_content_hash, card_field_value, declares_mutable, diff_cards, is_identity_field,
-    is_lifecycle_field, is_relationship_field, is_user_editable_identity_field,
+    card_content_hash, card_field_value, declares_mutable, diff_cards, expiry_policy_text,
+    is_identity_field, is_relationship_field, is_user_editable_identity_field, parse_expiry_policy,
     set_card_field_value, validate_machine_value, CardFieldDiff, ClaimSource, FieldChangeClaim,
     FieldWriteError, ValueRejected, CARD_FIELD_PATHS, LIST_FIELD_PATHS, LLM_WRITABLE_FIELDS,
     MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS,
 };
+pub use card_gen::{manifest, FieldManifest, Importance};
 pub use card_revision::{
     apply_claim, compare_versions, current_card, ensure_baseline, head_of, history_of,
     plan_rollback, warnings_for, AppliedClaim, ApplyRefusal, ApplyWarning, CardComparison,
@@ -171,6 +185,7 @@ pub use memory::{
 pub use placeholder::{
     reference, CastNames, NameSource, NoNames, Placeholder, PlaceholderError, UNNAMED_DISPLAY,
 };
+pub use portrait::{PortraitError, PortraitProvider, PortraitRequest};
 pub use projection::{
     core_summary, project_character, project_character_state_only, project_character_with_depth,
     ColdStartDecision, ColdStartRuntime, DiagnosticSubject, ManualState, OmitReason,
@@ -185,11 +200,11 @@ pub use scope::{
 };
 pub use self_check::{pre_speech_self_check, PRE_SPEECH_SELF_CHECK_LABEL};
 pub use session::{
-    AttemptRecord, BranchProvenance, ChapterNodeId, CharacterBinding, CharacterId,
+    AttemptRecord, BranchProvenance, CardInstance, ChapterNodeId, CharacterBinding, CharacterId,
     CharacterIdError, ColdStartFacts, ContinuousRecordingState, EvolvedInterior, FailureReason,
-    IdSource, InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime, OutputAttemptId,
-    OutputOutcome, OutputState, SequentialIds, SessionError, SessionId, SessionKernel,
-    SessionPhase, SessionResult, SessionSnapshot,
+    IdSource, InstanceTag, InvalidBranchReason, LifecycleMode, ManualOpError, ManualRuntime,
+    OutputAttemptId, OutputOutcome, OutputState, SequentialIds, SessionError, SessionId,
+    SessionKernel, SessionPhase, SessionResult, SessionSnapshot,
 };
 pub use transcript::{
     InMemoryTranscript, NewTurn, ToolCallMeta, TranscriptError, TranscriptResult, TranscriptStore,

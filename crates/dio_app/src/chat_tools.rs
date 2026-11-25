@@ -42,9 +42,11 @@ use dio_core::scope::EvolvedField;
 use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId, SessionKernel};
 use dio_core::CharacterCard;
+use dio_lorebook::roleworld::RoleWorldStore;
 use dio_retrieval::lexical::{prepare_query, score_document};
 use dio_store::SqliteCharacterMemoryRepository;
 
+use crate::config::Settings;
 use crate::tool_call::{ParamKind, ParamSpec, ToolCall, ToolSpec};
 
 /// How many memories `recall_memories` returns at most.
@@ -75,10 +77,21 @@ pub struct ChatToolContext<'a> {
     /// the same store path that fails to open leaves these tools unable to
     /// submit, and they must say so rather than pretend to have acted.
     pub queue: Option<&'a mut dio_bg_queue::Queue>,
+    /// The directory generated card proposals are staged in.
+    ///
+    /// Carried on the context rather than threaded through a special dispatch
+    /// arm: the card tool is one of the tools, and every other tool reaches its
+    /// own dependencies the same way — through the context the chat loop builds
+    /// once per turn.
+    pub cards_dir: &'a str,
+    /// The resolved runtime configuration, for tools whose behaviour is
+    /// configuration-gated. The card tool refuses when its role is not
+    /// configured rather than handing a job to a lane that can only fail.
+    pub settings: &'a Settings,
 }
 
 /// The legal `status` strings, in the order the model is told about them.
-const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping/absent";
+const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping";
 
 /// Strict status parser: no silent mapping, no fuzzy matching.
 ///
@@ -90,7 +103,6 @@ fn parse_health_status(raw: &str) -> Option<HealthStatus> {
         "unconscious" => Some(HealthStatus::Unconscious),
         "dead" => Some(HealthStatus::Dead),
         "sleeping" => Some(HealthStatus::Sleeping),
-        "absent" => Some(HealthStatus::Absent),
         _ => None,
     }
 }
@@ -508,7 +520,6 @@ pub fn format_health_status(health: HealthStatus) -> Option<&'static str> {
         HealthStatus::Unconscious => "unconscious",
         HealthStatus::Dead => "dead",
         HealthStatus::Sleeping => "sleeping",
-        HealthStatus::Absent => "absent",
         _ => return None,
     })
 }
@@ -534,6 +545,102 @@ pub fn self_state_marker(action: &SelfStateAction) -> Option<String> {
             "reason": action.reason,
         })
     ))
+}
+
+/// Opening delimiter of the internal move marker.
+pub const SELF_POSITION_MARKER_OPEN: &str = "[[DIO_SELF_POSITION:";
+/// Closing delimiter of the internal move marker.
+pub const SELF_POSITION_MARKER_CLOSE: &str = "]]";
+
+/// A character's request to stand somewhere.
+///
+/// The counterpart of [`SelfStateAction`]: the model says where it is going,
+/// and the engine decides whether it can go there yet. The decision is not the
+/// tool's, because the tool has no way to write a position and the engine
+/// does — and because "can it go there" is a question about the map, which
+/// changes under the tool's feet.
+///
+/// # Why the whole path travels, and not a scene id
+///
+/// The engine has to be able to *ask the user* about a place that does not
+/// exist yet ("she wants to go to 冥界/渡口/岸边 — approve?"). A scene id
+/// cannot be produced for a place that is not on the map, so the request
+/// carries the names and the engine resolves them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfPositionAction {
+    /// Always the observer — the tool refuses any other target.
+    pub character: CharacterId,
+    /// The realm the character names.
+    pub realm: String,
+    /// The zone the character names.
+    pub zone: String,
+    /// The scene the character names.
+    pub scene: String,
+    /// What within the scene, if anything.
+    pub detail: Option<String>,
+    /// The model's own account of why it moved.
+    pub reason: String,
+}
+
+/// Render a move request as the marker the engine intercepts.
+///
+/// `None` when any name is blank: a move to a nameless place is not a move,
+/// and a marker the engine cannot act on is worse than a refusal.
+pub fn self_position_marker(action: &SelfPositionAction) -> Option<String> {
+    if action.realm.trim().is_empty()
+        || action.zone.trim().is_empty()
+        || action.scene.trim().is_empty()
+    {
+        return None;
+    }
+    Some(format!(
+        "{SELF_POSITION_MARKER_OPEN}{}{SELF_POSITION_MARKER_CLOSE}",
+        serde_json::json!({
+            "realm": action.realm,
+            "zone": action.zone,
+            "scene": action.scene,
+            "detail": action.detail,
+            "reason": action.reason,
+        })
+    ))
+}
+
+/// Parse an internal move marker back into a request.
+///
+/// Returns `None` when the text is not a marker or does not carry all three
+/// names — an unparseable marker is never applied, the same rule
+/// [`parse_self_state_marker`] follows.
+pub fn parse_self_position_marker(text: &str, self_id: &CharacterId) -> Option<SelfPositionAction> {
+    let start = text.find(SELF_POSITION_MARKER_OPEN)? + SELF_POSITION_MARKER_OPEN.len();
+    // rfind, not find: a model's free-text `reason` may itself contain
+    // "]]", and the first one is not the end of the marker.
+    let end = start + text[start..].rfind(SELF_POSITION_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let realm = body.get("realm")?.as_str()?.trim().to_string();
+    let zone = body.get("zone")?.as_str()?.trim().to_string();
+    let scene = body.get("scene")?.as_str()?.trim().to_string();
+    if realm.is_empty() || zone.is_empty() || scene.is_empty() {
+        return None;
+    }
+    let detail = body
+        .get("detail")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some(SelfPositionAction {
+        character: self_id.clone(),
+        realm,
+        zone,
+        scene,
+        detail,
+        reason,
+    })
 }
 
 /// Parse an internal self-state marker back into an action.
@@ -645,6 +752,18 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                 },
             ],
         ),
+        // The design intent's second lorebook tool: after the opening window
+        // stops injecting the world's rules, this is how a character reads its
+        // own understanding of them back. It reads the **role-world** — the
+        // state slot the background lane fills at the fifth round — not the
+        // lorebook, and that split is the whole reason the two are separate
+        // stores: the rules are the world's, the understanding is the
+        // character's, and a tool that returned the first would be a second
+        // injection path for something the opening window already said.
+        ToolSpec::no_params(
+            "recall_world_lorebook",
+            "读回你自己对世界的理解（你在这个故事里形成的立场与结论；还没有形成时它会直说）",
+        ),
         ToolSpec::with_params(
             "mark_for_memory",
             "标记当前对话中值得记住的内容（是否真正入记忆由记忆系统判断）",
@@ -679,7 +798,7 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
             vec![
                 ParamSpec {
                     name: "status",
-                    description: "目标状态：normal/injured/unconscious/dead/sleeping/absent".into(),
+                    description: "目标状态：normal/injured/unconscious/dead/sleeping".into(),
                     required: true,
                     kind: ParamKind::String,
                 },
@@ -699,6 +818,44 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                     name: "timing",
                     description: "now 或 after_reply（默认 after_reply）".into(),
                     required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "set_own_position",
+            "移动你自己到另一个位置（只能是你自己）。三段都要写：界/域/场，\\
+             例如 冥界/渡口/石阶。如果那个地方还不存在，需要主人同意之后地图上才会有它，\
+             在那之前你并没有过去。",
+            vec![
+                ParamSpec {
+                    name: "realm",
+                    description: "第一段：界（例如 冥界）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "zone",
+                    description: "第二段：域（例如 渡口）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "scene",
+                    description: "第三段：场（例如 石阶）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "detail",
+                    description: "可选：场里的具体位置（例如 井边）".into(),
+                    required: false,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "reason",
+                    description: "你为什么走到那里".into(),
+                    required: true,
                     kind: ParamKind::String,
                 },
             ],
@@ -849,6 +1006,9 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                 },
             ],
         ),
+        // The card tool lives in its own module; the spec is included here so
+        // the prompt and the wire are rendered from one list.
+        crate::card_gen_tool::spec(),
     ]
     .into_iter()
     // The gate. Below the unlock turn the tool is not in the list at all,
@@ -878,6 +1038,35 @@ pub fn chat_tool_definitions() -> Vec<dio_llm::ToolDefinition> {
             description: spec.description.clone(),
             parameters: parameters_schema(&spec.params),
         })
+        .collect()
+}
+
+/// Whether a tool survives the card-tool switch.
+///
+/// The one predicate behind [`chat_tool_specs_gated`] and
+/// [`chat_tool_definitions_gated`], so the prompt text and the wire can never
+/// disagree about whether the card tool exists.
+fn card_tool_advertised(card_tool: bool, name: &str) -> bool {
+    card_tool || name != crate::card_gen_tool::TOOL_NAME
+}
+
+/// [`chat_tool_specs`], with the card tool withheld when the switch is off.
+pub fn chat_tool_specs_gated(
+    current_user_turn: u32,
+    unlock_at: u32,
+    card_tool: bool,
+) -> Vec<ToolSpec> {
+    chat_tool_specs(current_user_turn, unlock_at)
+        .into_iter()
+        .filter(|spec| card_tool_advertised(card_tool, spec.name))
+        .collect()
+}
+
+/// [`chat_tool_definitions`], with the card tool withheld when the switch is off.
+pub fn chat_tool_definitions_gated(card_tool: bool) -> Vec<dio_llm::ToolDefinition> {
+    chat_tool_definitions()
+        .into_iter()
+        .filter(|def| card_tool_advertised(card_tool, &def.name))
         .collect()
 }
 
@@ -940,6 +1129,7 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             Some(q) => recall_memories(ctx, q, call.arg_usize("limit")),
             None => (false, "缺少 query 参数".into()),
         },
+        "recall_world_lorebook" => recall_world_lorebook(ctx),
         "mark_for_memory" => match (call.arg_str("text"), call.arg_str("reason")) {
             (Some(text), Some(reason)) => mark_for_memory(ctx, text, reason),
             _ => (false, "缺少 text 或 reason 参数".into()),
@@ -958,6 +1148,17 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
                 reason,
             ),
             _ => (false, "缺少 status 或 reason 参数".into()),
+        },
+        "set_own_position" => match (
+            call.arg_str("realm"),
+            call.arg_str("zone"),
+            call.arg_str("scene"),
+            call.arg_str("reason"),
+        ) {
+            (Some(realm), Some(zone), Some(scene), Some(reason)) => {
+                set_own_position(ctx, realm, zone, scene, call.arg_str("detail"), reason)
+            }
+            _ => (false, "缺少 realm、zone、scene 或 reason 参数".into()),
         },
         "set_own_emotional_state" => match call.arg_str("emotional_state") {
             Some(state) => set_own_emotional_state(ctx, state, call.arg_str("target_id")),
@@ -1002,6 +1203,9 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
         // and not a model round trip, and the character's own reply is not held
         // up by the generation it schedules.
         crate::role_world_tool::TOOL_NAME => reconsider_the_world(ctx, call),
+        // Stage 1d: the card tool submits to its own lane, exactly like the
+        // role-world tool above — the model loop runs in `bg_jobs`, not here.
+        crate::card_gen_tool::TOOL_NAME => crate::card_gen_tool::execute(ctx, call),
         other => (false, format!("未知工具：{other}")),
     }
 }
@@ -1284,7 +1488,10 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
     // The interior is the character's **own** current value, not the card's:
     // it has evolved since the bind-time baseline, and reading the card here
     // would tell a character it had just become something it had not become.
-    // Only the four fields nothing else can write are filled in from the card.
+    // Only the four fields nothing else can write are filled in from the card —
+    // and that card is the roster's, which the bind path converged onto this
+    // session's instance, so the identity a character reads is the one this
+    // conversation is talking to rather than the global chain head.
     let card = ctx
         .roster
         .iter()
@@ -1292,17 +1499,19 @@ fn get_own_state(ctx: &ChatToolContext<'_>, target_id: Option<&str>) -> (bool, S
         .map(|(_, card, ..)| card);
     let state = match card {
         Some(card) => {
-            let current = dio_core::card_revision::current_card(ctx.repo, ctx.self_id, card);
             let mut with_identity = state;
-            with_identity.apply_card_identity(&current);
+            with_identity.apply_card_identity(card);
             with_identity
         }
         None => state,
     };
 
     let mut lines = vec![format!("状态：{}", state.health)];
-    if let Some(pos) = &state.position {
-        lines.push(format!("位置：{pos}"));
+    //  位置没有记录就直说没有记录。打印 `位置：//` 是谎报，整行不提是让一个
+    //  **主动来问**的角色自己猜 —— 两边都不选。
+    match state.position.as_ref().filter(|p| p.is_placed()) {
+        Some(pos) => lines.push(format!("位置：{pos}")),
+        None => lines.push("位置：还没有记录你在哪里。".to_string()),
     }
     if let Some(name) = state.name.as_deref().filter(|s| !s.trim().is_empty()) {
         lines.push(format!("你是 {name}"));
@@ -1397,6 +1606,57 @@ fn recall_memories(ctx: &ChatToolContext<'_>, query: &str, limit: Option<usize>)
     (true, lines.join("\n"))
 }
 
+/// Read the observer's own current understanding of the world.
+///
+/// The design intent's second lorebook tool: after the opening window stops
+/// injecting the world's rules (`lorebook_inject`), this is how a character
+/// reads its own understanding of them back. It reads the **role-world** — the
+/// state slot the background lane fills at `role_world_counter::FIRST_INTERVAL`
+/// — and not the lorebook, which is the world's rules rather than the
+/// character's reading of them.
+///
+/// # Why this is not redundant with the per-turn injection
+///
+/// `role_world_inject` renders the reading into every turn, so a character that
+/// is paying attention already holds it. What the tool adds is the *active*
+/// half: a character can ask for its own position on purpose — to quote it, to
+/// reason from it explicitly, to check whether it still holds — rather than
+/// only ever receiving it as context. The design intent asks for exactly that
+/// channel ("角色可经 recall_world_lorebook 工具返回来读"), and the cost of
+/// offering it is one line in the tool list.
+///
+/// # Why it takes no target
+///
+/// Self-owned like every other read of the character's own interior
+/// (`get_own_card`, `get_own_state`, `recall_memories`): the owner is the
+/// caller, and a parameter would be a way to aim at somebody else. The
+/// role-world is keyed by `(session, character)`, so there is no second
+/// character's reading to reach even by accident.
+///
+/// Absent is not blank. A character that has not formed a view is told so,
+/// because "has no position" and "holds a position that says nothing" are
+/// different states and only the first is one a caller can act on — the same
+/// distinction `RoleWorld::is_empty` draws.
+fn recall_world_lorebook(ctx: &ChatToolContext<'_>) -> (bool, String) {
+    match ctx.repo.read_role_world(ctx.session, ctx.self_id) {
+        Ok(Some(reading)) => {
+            let text = reading.content.trim();
+            if text.is_empty() {
+                (true, NO_READING.into())
+            } else {
+                (true, format!("你对这个世界的理解：\n{text}"))
+            }
+        }
+        Ok(None) => (true, NO_READING.into()),
+        Err(e) => (false, format!("读取失败：{e}")),
+    }
+}
+
+/// What a character is told when it has not formed a view of the world yet.
+///
+/// Bilingual-ready: the string reaches the model through the tool result.
+const NO_READING: &str = "你还没有对这个世界形成自己的看法。";
+
 /// Drop a hint for the write LLM. Never writes a memory directly.
 fn mark_for_memory(ctx: &ChatToolContext<'_>, text: &str, reason: &str) -> (bool, String) {
     match ctx
@@ -1478,6 +1738,49 @@ fn set_own_state(
         None => (
             false,
             format!("当前构建无法表示状态 '{status}'，合法值：{LEGAL_STATUSES}"),
+        ),
+    }
+}
+
+/// Record the model's request to move itself somewhere.
+///
+/// The tool does not move the character: it validates the request and hands
+/// it to the engine as a marker. The engine resolves the names against the
+/// map, and either moves the character (the place is on the map) or queues a
+/// proposal (it is not), because those two need the kernel and the store —
+/// neither of which the tool may write through.
+///
+/// # The realm is not checked against a map node
+///
+/// The one realm a world has is named after the world, and a character calls
+/// it by its own name; the realm a request names is therefore taken as a
+/// label, and the zone and scene are what the map is asked about. The engine
+/// resolves it the same way, so the two never disagree about which realm a
+/// request means.
+fn set_own_position(
+    ctx: &ChatToolContext<'_>,
+    realm: &str,
+    zone: &str,
+    scene: &str,
+    detail: Option<&str>,
+    reason: &str,
+) -> (bool, String) {
+    let action = SelfPositionAction {
+        character: ctx.self_id.clone(),
+        realm: realm.trim().to_string(),
+        zone: zone.trim().to_string(),
+        scene: scene.trim().to_string(),
+        detail: detail
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string),
+        reason: reason.trim().to_string(),
+    };
+    match self_position_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (
+            false,
+            "三段都要写：界、域、场（例如 冥界/渡口/石阶）；缺一段就不是一次移动".to_string(),
         ),
     }
 }
@@ -2023,6 +2326,13 @@ mod tests {
         (repo, kernel, roster)
     }
 
+    /// A shared default configuration for the fixture. `OnceLock` so the
+    /// `&'static` borrow outlives the `ChatToolContext` built from it.
+    fn test_settings() -> &'static Settings {
+        static SETTINGS: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(Settings::default)
+    }
+
     fn ctx<'a>(
         repo: &'a SqliteCharacterMemoryRepository,
         kernel: &'a SessionKernel,
@@ -2041,6 +2351,10 @@ mod tests {
             // work refuses in-character rather than reporting a success that
             // queued nothing.
             queue: None,
+            // No cards directory is exercised by these tests; the card tool
+            // refuses earlier, on the queue being absent.
+            cards_dir: "",
+            settings: test_settings(),
         }
     }
 
@@ -2289,10 +2603,13 @@ mod tests {
         // counters for personality, principles and long-term goals able to read
         // anything at all: without a writer outside the card, the state's value
         // for those fields was a copy of the baseline it was compared against.
-        // 14 → 15 with the role-anchor writer. Literal on purpose: see
-        // `pre_speech_self_check.rs` for why a count derived from a production
-        // constant could not catch the commit that added this tool.
-        assert_eq!(specs.len(), 15);
+        // 14 → 15 with the role-anchor writer, 15 → 16 with the move, 16 → 17
+        // with `request_card_generation`, 17 → 18 with `recall_world_lorebook`
+        // (the read-back channel for the stance a character wrote itself — a
+        // writer with no reader is a memory nobody consults). Literal on
+        // purpose: see `pre_speech_self_check.rs` for why a count derived from a
+        // production constant could not catch the commit that added this tool.
+        assert_eq!(specs.len(), 18);
         for name in [
             "perceive_nearby",
             "observe_target",
@@ -2308,6 +2625,7 @@ mod tests {
             "set_own_personality",
             "set_own_principles",
             "set_own_long_term_goals",
+            "set_own_position",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }

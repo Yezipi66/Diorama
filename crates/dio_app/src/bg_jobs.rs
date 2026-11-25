@@ -27,6 +27,8 @@
 //! - Store/model transport errors return `Err` → the queue schedules an
 //!   exponential-backoff retry (capped at 5min; the cap IS the breaker).
 //! - `max_retries = None` for LLM work: transient failures retry forever.
+//!   State settlement is the exception: it carries the configured retry
+//!   budget and parks as `failed` when exhausted (kept for replay).
 //! - A model refusal (`Extracted::Declined`) is a *successful* job.
 
 use std::path::PathBuf;
@@ -46,9 +48,12 @@ use dio_core::CharacterCard;
 use dio_llm::WriteModel;
 use dio_store::SqliteCharacterMemoryRepository;
 
+use crate::config::Settings;
 use crate::dump::{Dump, DumpObserver};
 use crate::extract::{extract_if_due, Extracted};
 use crate::state_llm::{StateChange, StateLlm};
+#[cfg(feature = "llm-http")]
+use dio_core::card_gen::Importance;
 
 /// What a finished background job reports back to the chat loop.
 ///
@@ -166,6 +171,27 @@ pub enum BgJobOutcome {
         /// User-safe description of the failure.
         error: String,
     },
+    /// A card generation finished and its proposal was staged.
+    ///
+    /// Carries no proposal: the proposal is on disk under
+    /// `<cards>/.pending/<id>/`, and the approval surface reads it from there.
+    /// This outcome says only "a proposal is waiting", which is what the chat
+    /// loop needs to tell the user; the panel already knows how to list it.
+    CardGenDone {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+    },
+    /// A card generation failed; the queue will retry it.
+    ///
+    /// A separate variant from `CardGenDone`, and not cosmetic: a generation
+    /// that never staged a proposal is work still owed, and reporting it as
+    /// done would tell the user a card was waiting when nothing is.
+    CardGenTrouble {
+        /// Persistent queue identity for correlation.
+        job_id: String,
+        /// User-safe description of the failure.
+        error: String,
+    },
     /// The job's result was **discarded**: the conversation it rested on was
     /// replaced while it ran, so the answer describes a world that no longer
     /// exists.
@@ -205,9 +231,13 @@ pub enum BgJobOutcome {
 /// status — and that status is `"superseded"`.
 #[derive(Serialize)]
 pub struct QueueStats {
+    /// Accepted and not yet started.
     pub pending: usize,
+    /// A worker is on it right now.
     pub running: usize,
+    /// Ended in an error; kept visible, never silently retried.
     pub failed: usize,
+    /// Finished successfully.
     pub done: usize,
 }
 
@@ -260,6 +290,8 @@ impl BgJobOutcome {
             | Self::LongTermTrouble { job_id, .. }
             | Self::RoleWorldSettled { job_id, .. }
             | Self::RoleWorldTrouble { job_id, .. }
+            | Self::CardGenDone { job_id, .. }
+            | Self::CardGenTrouble { job_id, .. }
             | Self::Superseded { job_id, .. } => job_id,
         }
     }
@@ -275,6 +307,8 @@ impl BgJobOutcome {
             Self::LongTermTrouble { .. } => "long_term_trouble",
             Self::RoleWorldSettled { .. } => "role_world_settled",
             Self::RoleWorldTrouble { .. } => "role_world_trouble",
+            Self::CardGenDone { .. } => "card_gen_done",
+            Self::CardGenTrouble { .. } => "card_gen_trouble",
             Self::Superseded { .. } => "superseded",
         }
     }
@@ -296,6 +330,7 @@ impl BgJobOutcome {
                 | Self::StateTrouble { .. }
                 | Self::LongTermTrouble { .. }
                 | Self::RoleWorldTrouble { .. }
+                | Self::CardGenTrouble { .. }
                 | Self::Superseded { .. }
         )
     }
@@ -376,6 +411,48 @@ impl From<Job> for BgJobOutcomeDto {
     }
 }
 
+/// Where a finished job's `@bg-job` line is written.
+///
+/// # Why this exists
+///
+/// The announcement used to be a `println!`, which is correct for a process
+/// whose stdout *is* the protocol and wrong for everything else: a caller that
+/// runs a conversation inside its own process has no stdout of its own to hand
+/// the engine, and a `println!` from a lane thread would bypass the writer the
+/// engine was handed and land wherever the host's standard output happens to
+/// go — which for a GUI host is nowhere. The line still has to arrive, because
+/// the panel that shows background work reads nothing else.
+///
+/// So the destination is passed in rather than assumed. The default is
+/// [`StdoutAnnouncer`], which prints exactly what the `println!` printed, and a
+/// host that collects protocol lines hands over something that appends to its
+/// own collection instead.
+///
+/// # The contract
+///
+/// `line` arrives **without** its newline: an implementation that writes bytes
+/// owns the newline, and one that forwards to a line-based consumer must not
+/// have to strip one. The string itself is byte-for-byte what stdout used to
+/// get: `@bg-job {json}`.
+///
+/// Called from lane threads, so it must be cheap and must not block on the
+/// conversation; it is allowed to fail silently, exactly as the best-effort
+/// `println!` was — the job's outcome is durable on disk either way.
+pub trait Announcer: Send + Sync + 'static {
+    /// Deliver one `@bg-job …` protocol line.
+    fn announce(&self, line: &str);
+}
+
+/// The announcer that prints to this process's stdout — what every caller got
+/// before [`Announcer`] existed, and the default every existing call site keeps.
+pub struct StdoutAnnouncer;
+
+impl Announcer for StdoutAnnouncer {
+    fn announce(&self, line: &str) {
+        println!("{line}");
+    }
+}
+
 /// The in-process queue consumer. Drop it to stop both lane threads
 /// (in-flight jobs finish first; anything left `running` is recovered by the
 /// next `Queue::open`).
@@ -385,6 +462,13 @@ pub struct BgJobRunner {
     handles: Vec<JoinHandle<()>>,
     /// Where the jobs live, so the chat loop can *ask* the state lane a question
     /// without joining it. `None` when the queue could not be opened at all.
+    ///
+    /// Since #53 this is one world's file, so the probe below answers about
+    /// this world's lane without being told which world this is. It used to
+    /// be paired with an `active_session` field, which narrowed the probe to
+    /// the worlds this process would actually take work from; with a file per
+    /// world, which world "this process" means is already answered by the
+    /// path, and the second field had nothing left to say.
     queue_path: Option<std::path::PathBuf>,
 }
 
@@ -399,6 +483,21 @@ pub struct QueueBackoff {
     pub base_delay: Duration,
     /// The ceiling doubling stops at.
     pub max_backoff: Duration,
+    /// State-lane-only first retry delay. `None` means "share `base_delay`",
+    /// which is what every other lane and every existing caller gets.
+    ///
+    /// The state lane has its own knob (`DIORAMA_STATE_RETRY_DELAY_MS`) because
+    /// it sits on a strict-order queue: a stuck settlement blocks every later
+    /// one, so retrying it faster than the write lane is a user-visible choice.
+    pub state_base_delay: Option<Duration>,
+}
+
+impl QueueBackoff {
+    /// `None` falls back to the shared base delay, keeping every caller that
+    /// does not opt in (including `Default`) on the previous behaviour.
+    pub fn state_base_delay(&self) -> Duration {
+        self.state_base_delay.unwrap_or(self.base_delay)
+    }
 }
 
 impl Default for QueueBackoff {
@@ -406,12 +505,49 @@ impl Default for QueueBackoff {
         Self {
             base_delay: dio_bg_queue::QueueConfig::default().base_delay,
             max_backoff: dio_bg_queue::QueueConfig::default().max_backoff,
+            state_base_delay: None,
         }
     }
 }
 
 impl BgJobRunner {
-    /// Spawn the lane consumers.
+    /// Spawn the lane consumers, announcing every finished job on stdout.
+    ///
+    /// This is [`Self::spawn_with_announcer`] with [`StdoutAnnouncer`] — the
+    /// behaviour every caller here had before the announcement could be
+    /// redirected. A host that does not own this process's stdout (a GUI
+    /// running a conversation in its own process) calls
+    /// [`Self::spawn_with_announcer`] instead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn<X>(
+        queue_path: PathBuf,
+        repo: SqliteCharacterMemoryRepository,
+        writer: Option<X>,
+        state_llm: Option<Box<dyn StateLlm>>,
+        cards: Option<crate::cards::CardLibrary>,
+        poll_interval: Duration,
+        queue_backoff: QueueBackoff,
+        main_session: String,
+        card_settings: Option<crate::config::Settings>,
+    ) -> Self
+    where
+        X: WriteModel + Send + Sync + Clone + 'static,
+    {
+        Self::spawn_with_announcer(
+            queue_path,
+            repo,
+            writer,
+            state_llm,
+            cards,
+            poll_interval,
+            queue_backoff,
+            main_session,
+            card_settings,
+            Arc::new(StdoutAnnouncer),
+        )
+    }
+
+    /// Spawn the lane consumers, announcing finished jobs through `announcer`.
     ///
     /// `poll_interval` is the write lane's poll; the state lane polls at
     /// half that (soft-real-time). `repo` is cloned per lane (the r2d2 pool
@@ -424,7 +560,14 @@ impl BgJobRunner {
     /// reads *now* — not a copy frozen when the trigger fired. Without a
     /// library there is nothing to evaluate against, and a job left pending on
     /// disk is far better than one evaluated against an invented baseline.
-    pub fn spawn<X>(
+    ///
+    /// `announcer` is where each `@bg-job {json}` line goes. It is a parameter
+    /// rather than a `println!` because a lane thread has no writer in hand —
+    /// the conversation's writer belongs to the thread that runs the loop — and
+    /// a job that finished after that thread's last write still owes its line
+    /// to the same protocol stream the UI reads. See [`Announcer`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_announcer<X>(
         queue_path: PathBuf,
         repo: SqliteCharacterMemoryRepository,
         writer: Option<X>,
@@ -441,6 +584,23 @@ impl BgJobRunner {
         // the five-minute one, and nothing failed. The override looked applied
         // and was not, in every lane that actually does the retrying.
         queue_backoff: QueueBackoff,
+        // The world this process is talking to (#53 step 3).
+        //
+        // The delegation thread must never drain *this* world — its work is
+        // the lanes' job, and it is the world whose quiet the drain measures.
+        // It also has to skip it when listing worlds, so the session is passed
+        // in rather than derived from the queue path: the path is a filename
+        // and parsing one back out would be a second opinion about identity.
+        main_session: String,
+        // The card generation lane's configuration. `None` means the lane is
+        // not spawned at all — the same "nothing to evaluate against" rule the
+        // long-term lane follows, here because a card job with no card role
+        // configured could only ever fail.
+        card_settings: Option<crate::config::Settings>,
+        // Where `@bg-job` lines go, cloned per lane before any thread starts:
+        // three lanes announce, and a lane cannot share a `dyn Write` with the
+        // conversation's thread. An `Arc` over a channel is the whole of it.
+        announcer: Arc<dyn Announcer>,
     ) -> Self
     where
         X: WriteModel + Send + Sync + Clone + 'static,
@@ -469,16 +629,24 @@ impl BgJobRunner {
         // write lane needs names for the two lanes it is allowed to name.
         let write_cards = cards.clone();
 
+        // Shared before any lane takes it: the state lane, the long-term lane
+        // and the delegation thread all talk to the same endpoint, and the
+        // delegation thread needs the handle even when the state lane failed
+        // to open its queue. One `Arc` for all three (#53 step 3).
+        let state_arc_for_drain: Option<Arc<dyn StateLlm>> = state_llm.map(Arc::from);
+
         // State lane: strict temporal order — an "injure" must never be
-        // applied after a later "heal". Faster poll (soft-real-time).
-        if let Some(state) = state_llm {
+        // applied after a later "heal". Faster poll (soft-real-time). Its
+        // retry delay is the state-only knob; the other lanes keep the shared
+        // one. See `QueueBackoff::state_base_delay`.
+        if let Some(state) = state_arc_for_drain.clone() {
             match Queue::open(QueueConfig {
                 db_path: queue_path.clone(),
-                base_delay: queue_backoff.base_delay,
+                base_delay: queue_backoff.state_base_delay(),
                 max_backoff: queue_backoff.max_backoff,
             }) {
                 Ok(mut queue) => {
-                    let state_arc: Arc<dyn StateLlm> = Arc::from(state);
+                    let state_arc: Arc<dyn StateLlm> = state;
                     // Cloned before either lane takes it: the state lane and
                     // the long-term lane share one model handle rather than
                     // each owning a second one over the same endpoint.
@@ -486,13 +654,14 @@ impl BgJobRunner {
                     let state_repo = repo.clone();
                     let state_tx = result_tx.clone();
                     let state_stop = stop.clone();
+                    let state_announcer = Arc::clone(&announcer);
                     let state_poll = poll_interval / 2;
                     handles.push(std::thread::spawn(move || {
                         while !state_stop.load(std::sync::atomic::Ordering::Relaxed) {
                             match queue.fetch_next_of(JobKind::StateLlm, true) {
                                 Ok(Some(job)) => {
                                     let outcome = handle_state(&job, &state_repo, &state_arc);
-                                    finish(&mut queue, &job, outcome, &state_tx);
+                                    finish(&mut queue, &job, outcome, &state_tx, &*state_announcer);
                                 }
                                 Ok(None) => std::thread::sleep(state_poll),
                                 Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -518,6 +687,7 @@ impl BgJobRunner {
                                 let long_repo = repo.clone();
                                 let long_tx = result_tx.clone();
                                 let long_stop = stop.clone();
+                                let long_announcer = Arc::clone(&announcer);
                                 let long_poll = poll_interval * 5;
                                 handles.push(std::thread::spawn(move || {
                                     while !long_stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -532,7 +702,13 @@ impl BgJobRunner {
                                                 let outcome = handle_long_term(
                                                     &job, &long_repo, &long_arc, &cards,
                                                 );
-                                                finish(&mut queue, &job, outcome, &long_tx);
+                                                finish(
+                                                    &mut queue,
+                                                    &job,
+                                                    outcome,
+                                                    &long_tx,
+                                                    &*long_announcer,
+                                                );
                                             }
                                             Ok(None) => std::thread::sleep(long_poll),
                                             Err(_) => {
@@ -559,9 +735,69 @@ impl BgJobRunner {
             }
         }
 
+        // Card generation lane (llm-http only). A character asked for somebody
+        // new through `request_card_generation`; the tool only *submits* the
+        // job, and this lane runs the bounded model loop that stages a proposal.
+        //
+        // Its own lane, and not the write lane, because a card generation is a
+        // multi-round model loop that ends in a user-approval panel — work of a
+        // different shape and latency than memory extraction, which must not
+        // have to wait behind it (or hold it up). `strict_order = false`: each
+        // request is independent, and one character's card must not be held
+        // behind another's.
+        #[cfg(feature = "llm-http")]
+        if let Some(card_settings) = card_settings {
+            match Queue::open(QueueConfig {
+                db_path: queue_path.clone(),
+                base_delay: queue_backoff.base_delay,
+                max_backoff: queue_backoff.max_backoff,
+            }) {
+                Ok(mut queue) => {
+                    let card_repo = repo.clone();
+                    let card_tx = result_tx.clone();
+                    let card_stop = stop.clone();
+                    let card_announcer = Arc::clone(&announcer);
+                    let card_poll = poll_interval;
+                    handles.push(std::thread::spawn(move || {
+                        while !card_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            match queue.fetch_next_of(JobKind::CardGen, false) {
+                                Ok(Some(job)) => {
+                                    let outcome = handle_card_gen(&job, &card_repo, &card_settings);
+                                    finish(&mut queue, &job, outcome, &card_tx, &*card_announcer);
+                                }
+                                Ok(None) => std::thread::sleep(card_poll),
+                                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                            }
+                        }
+                    }));
+                    any_lane = true;
+                }
+                Err(e) => {
+                    eprintln!("⚠ 后台队列车卡生成道启动失败（任务将保留在队列中）: {e}");
+                }
+            }
+        }
+        // The lane is compiled out offline, so the settings are consumed either
+        // way rather than left as an unused parameter.
+        #[cfg(not(feature = "llm-http"))]
+        let _ = card_settings;
+
         // Write lane: no strict order — the extraction watermark naturally
         // serializes passes (a later pass covers an earlier un-extracted
         // segment; the earlier job then returns Stale).
+        // Cloned before the write lane takes the originals: the delegation
+        // thread needs its own handle on both. `WriteModel: Clone` is already
+        // a bound on this function, and a clone of a model handle is a second
+        // client over the same endpoint — not a second lease.
+        let writer_for_drain: Option<X> = writer.clone();
+        let drain_repo = repo.clone();
+        let write_cards_for_drain = write_cards.clone();
+        // The store's own path, asked of the store. Deriving it from the queue
+        // path would mean stripping a known suffix and re-joining a guessed
+        // filename — a second opinion about which file this repository is,
+        // which is the class of bug this codebase keeps deleting.
+        let drain_store_path = drain_repo.database_path().to_path_buf();
+
         if let Some(w) = writer {
             match Queue::open(QueueConfig {
                 db_path: queue_path,
@@ -572,6 +808,7 @@ impl BgJobRunner {
                     let write_repo = repo;
                     let write_tx = result_tx;
                     let write_stop = stop.clone();
+                    let write_announcer = Arc::clone(&announcer);
                     let write_cards = write_cards.clone();
                     handles.push(std::thread::spawn(move || {
                         while !write_stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -590,7 +827,7 @@ impl BgJobRunner {
                             match queue.fetch_next_of(JobKind::RoleWorld, false) {
                                 Ok(Some(job)) => {
                                     let outcome = handle_role_world(&job, &write_repo, &w);
-                                    finish(&mut queue, &job, outcome, &write_tx);
+                                    finish(&mut queue, &job, outcome, &write_tx, &*write_announcer);
                                     idle = false;
                                 }
                                 Ok(None) => {}
@@ -608,7 +845,13 @@ impl BgJobRunner {
                                             &w,
                                             write_cards.as_ref(),
                                         );
-                                        finish(&mut queue, &job, outcome, &write_tx);
+                                        finish(
+                                            &mut queue,
+                                            &job,
+                                            outcome,
+                                            &write_tx,
+                                            &*write_announcer,
+                                        );
                                     }
                                     Ok(None) => std::thread::sleep(poll_interval),
                                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -623,6 +866,34 @@ impl BgJobRunner {
                 }
             }
         }
+
+        // Delegation (#53 step 3): when this world goes quiet for five
+        // minutes, spend the idle time on another world's backlog.
+        //
+        // Spawned after the lanes so its context can borrow their handles
+        // (`write_cards`, the state model) instead of cloning a second set.
+        // The stop flag is shared: dropping the runner stops the drain too.
+        //
+        // The store path is derived from the queue path's parent's parent —
+        // no: it is passed in below as `store_path`, because deriving a store
+        // from a queue path is exactly the kind of "second opinion about
+        // identity" this codebase keeps deleting.
+        let _drain_handle = if state_arc_for_drain.is_some() || writer_for_drain.is_some() {
+            crate::drain::spawn(
+                crate::drain::DrainContext {
+                    main_session: main_session.clone(),
+                    repo: drain_repo,
+                    writer: writer_for_drain,
+                    state_llm: state_arc_for_drain.clone(),
+                    cards: write_cards_for_drain,
+                    queue_backoff,
+                    store_path: drain_store_path,
+                },
+                stop.clone(),
+            )
+        } else {
+            None
+        };
 
         if !any_lane {
             return Self::broken();
@@ -659,6 +930,11 @@ impl BgJobRunner {
         let Some(path) = self.queue_path.as_deref() else {
             return false;
         };
+        // The probe reads this process's own queue file, which since #53 holds
+        // one world's jobs — so the question it answers is about this world's
+        // lane by construction. It used to be handed an `ActiveWorld` to skip
+        // switched-away worlds in the shared file; with one file per world
+        // that argument had nothing left to say and was removed.
         dio_bg_queue::recovery::probe_lane_head_in_backoff(path, dio_bg_queue::JobKind::StateLlm)
             .unwrap_or(false)
     }
@@ -691,6 +967,8 @@ impl BgJobRunner {
                 | BgJobOutcome::LongTermTrouble { job_id: id, .. }
                 | BgJobOutcome::RoleWorldSettled { job_id: id, .. }
                 | BgJobOutcome::RoleWorldTrouble { job_id: id, .. }
+                | BgJobOutcome::CardGenDone { job_id: id, .. }
+                | BgJobOutcome::CardGenTrouble { job_id: id, .. }
                 | BgJobOutcome::Superseded { job_id: id, .. } => id == job_id,
             };
             if matches {
@@ -762,7 +1040,13 @@ type Handled = Result<BgJobOutcome, (BgJobOutcome, String)>;
 /// moment the lane still owns the job: once the outcome is sent, the chat
 /// loop has a set of state changes with no way to ask whether they are still
 /// true.
-fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutcome>) {
+fn finish(
+    queue: &mut Queue,
+    job: &Job,
+    outcome: Handled,
+    tx: &Sender<BgJobOutcome>,
+    announcer: &dyn Announcer,
+) {
     // The premise can disappear while the handler runs. If it did, the
     // result is about a world that is gone.
     if queue.is_superseded(&job.id).unwrap_or(false) {
@@ -774,7 +1058,7 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
             job_id: job.id.clone(),
             lane: lane_of(&job.kind),
         };
-        announce(job, &o, false);
+        announce(job, &o, false, announcer);
         let _ = tx.send(o);
         return;
     }
@@ -803,7 +1087,7 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
                     let _ = queue.mark_consumed(&job.id);
                 }
             }
-            announce(job, &o, false);
+            announce(job, &o, false, announcer);
             let _ = tx.send(o);
         }
         Err((o, why)) => {
@@ -814,7 +1098,7 @@ fn finish(queue: &mut Queue, job: &Job, outcome: Handled, tx: &Sender<BgJobOutco
             // Either way the queue recorded one more attempt, so the count the
             // frontend sees is the attempt that just failed, not the one
             // before it.
-            announce(job, &o, parked);
+            announce(job, &o, parked, announcer);
             let _ = tx.send(o);
         }
     }
@@ -829,21 +1113,25 @@ fn lane_of(kind: &JobKind) -> &'static str {
         JobKind::StateLlm => "state",
         JobKind::StateLongTerm => "long_term",
         JobKind::RoleWorld => "role_world",
+        JobKind::CardGen => "card_gen",
         JobKind::WriteLlm => "write",
     }
 }
 
-/// Write one `@bg-job {json}` line to stdout for the Tauri reader to emit.
+/// Write one `@bg-job {json}` line through the runner's [`Announcer`].
 ///
 /// Best-effort by construction: stdout is already the protocol pipe for
 /// `@turn`/`@tools`/`@speaker`, so a write failure here is the same failure
 /// those already accept. The job's outcome is durable on disk either way.
-fn announce(job: &Job, outcome: &BgJobOutcome, parked: bool) {
+///
+/// The bytes are built here and not at the call site, so that the default
+/// `println!` path and a host-injected sink cannot drift apart on formatting.
+fn announce(job: &Job, outcome: &BgJobOutcome, parked: bool, announcer: &dyn Announcer) {
     let dto = announced_dto(job, outcome, parked);
-    println!(
+    announcer.announce(&format!(
         "@bg-job {}",
         serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string())
-    );
+    ));
 }
 
 /// What one announced line says, as the DTO the Tauri reader parses.
@@ -911,7 +1199,7 @@ fn card_from_payload(value: Option<&serde_json::Value>) -> Result<Option<Charact
 /// `cards` is the card directory, and it is read **per job** rather than
 /// once at spawn time: the cast this job may name depends on the job's own
 /// session, and a session is not known until the job arrives.
-fn handle_write<X: WriteModel>(
+pub(crate) fn handle_write<X: WriteModel>(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     writer: &X,
@@ -947,18 +1235,17 @@ fn handle_write<X: WriteModel>(
     //
     // 至于「玩家的 id 该是什么」—— 那是 `args.user`，由入队时写进载荷
     // （`chat.rs` 的 `"user_id": args.user.as_str()`）。这里不编。
-    let user: CharacterId = match job.payload.get("user_id").and_then(|v| v.as_str()) {
-        Some(u) => match CharacterId::try_new(u) {
-            Ok(id) => id,
-            Err(e) => return Err(trouble_no_retry(job, &format!("bad user_id: {e}"))),
-        },
-        None => {
-            return Err(trouble_no_retry(
+    let user: CharacterId =
+        match job.payload.get("user_id").and_then(|v| v.as_str()) {
+            Some(u) => match CharacterId::try_new(u) {
+                Ok(id) => id,
+                Err(e) => return Err(trouble_no_retry(job, &format!("bad user_id: {e}"))),
+            },
+            None => return Err(trouble_no_retry(
                 job,
                 "missing user_id in job payload — 旧任务（没有玩家）直接丢弃，不静默当成没有玩家",
-            ))
-        }
-    };
+            )),
+        };
 
     // A fresh clone per attempt: the r2d2 pool is shared, so this is cheap
     // and safe alongside the main thread's repo.
@@ -970,8 +1257,9 @@ fn handle_write<X: WriteModel>(
     // on the queue path.
     // feat/llm-tools Phase 1: build the current position map from
     // character_states so extraction filters by character perspective.
-    // Missing rows (single-character sessions never write them) simply
-    // stay absent → visible_turns fails open → old behaviour preserved.
+    // A character with no row, or a row whose tiers are empty, is unplaced:
+    // `visible_turns` then keeps only the user's lines and its own, which is
+    // what a single-character session holds anyway.
     let mut positions: std::collections::HashMap<
         CharacterId,
         dio_core::session::position::CharacterPosition,
@@ -987,6 +1275,27 @@ fn handle_write<X: WriteModel>(
             roster.push(id);
         }
     }
+
+    // Where this character stood over time, for the perspective filter.
+    //
+    // The filter used to compare every line against where its *speaker* stands
+    // now, which re-judged the past by the present. It now asks "was this
+    // listener in that room, at that seq" — a question `state_history.at_seq`
+    // can answer and `turns.scene_id` can be compared against. Only the
+    // observer's trail is needed: the speaker's scene is frozen on the row.
+    //
+    // A failed read is an empty trail, which reads as "never placed" and hides
+    // everyone else's lines rather than showing them. That is the same
+    // direction [`dio_core::session::position::is_audible`] takes, and it is the
+    // recoverable one: nothing was written, so the next pass can still be right.
+    let trail = {
+        let stops = repo.scene_trail(&session, &character).unwrap_or_default();
+        let present = positions
+            .get(&character)
+            .map(|pos| pos.scene_path())
+            .unwrap_or_default();
+        dio_core::memory::SceneTrail::new(stops, present)
+    };
 
     // The cast this job may name, on the two lanes: this world's roster and
     // the player. The card the job carries is the fresher truth about the
@@ -1039,7 +1348,7 @@ fn handle_write<X: WriteModel>(
             obs,
             card.as_ref(),
             &names,
-            &positions,
+            &trail,
             &marks,
             dump_chat_path.as_deref(),
         );
@@ -1072,7 +1381,7 @@ fn handle_write<X: WriteModel>(
             &mut (),
             card.as_ref(),
             &names,
-            &positions,
+            &trail,
             &marks,
             None,
         );
@@ -1260,6 +1569,105 @@ fn turn_is_replaced(repo: &SqliteCharacterMemoryRepository, turn_id: &str) -> bo
     }
 }
 
+/// Process one `CardGen` job: run the bounded card-generation loop and stage
+/// the resulting proposal.
+///
+/// The tool that accepts the request only *submits* it; this is the half that
+/// does the model work. It mirrors the other lanes' failure contract: a
+/// malformed payload and a model/transport failure are both troubles, and the
+/// queue retries with backoff (`max_retries = None` at submit, so LLM work
+/// retries until it lands). A staged proposal is `CardGenDone`; the proposal
+/// itself is on disk under `<cards>/.pending/`, not in the outcome, because the
+/// approval surface reads it from there and the chat loop only needs to know
+/// that one is waiting.
+#[cfg(feature = "llm-http")]
+fn handle_card_gen(
+    job: &Job,
+    repo: &SqliteCharacterMemoryRepository,
+    settings: &Settings,
+) -> Handled {
+    let trouble = |job: &Job, why: String| {
+        Err((
+            BgJobOutcome::CardGenTrouble {
+                job_id: job.id.clone(),
+                error: why.clone(),
+            },
+            why,
+        ))
+    };
+
+    let intent = match job.payload.get("intent").and_then(|v| v.as_str()) {
+        Some(s) => s.to_owned(),
+        None => return trouble(job, "missing intent in job payload".into()),
+    };
+    let importance = match job.payload.get("importance") {
+        Some(value) => match serde_json::from_value::<Importance>(value.clone()) {
+            Ok(importance) => importance,
+            Err(e) => return trouble(job, format!("bad importance: {e}")),
+        },
+        None => return trouble(job, "missing importance in job payload".into()),
+    };
+    let session_id = match job.payload.get("session_id").and_then(|v| v.as_str()) {
+        Some(s) => s.to_owned(),
+        None => return trouble(job, "missing session_id in job payload".into()),
+    };
+    let cards_dir = match job.payload.get("cards_dir").and_then(|v| v.as_str()) {
+        Some(s) => s.to_owned(),
+        None => return trouble(job, "missing cards_dir in job payload".into()),
+    };
+    let source_turn_ids: Vec<String> = job
+        .payload
+        .get("source_turn_ids")
+        .and_then(|v| v.as_array())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let tool = crate::card_gen_tools::SqliteCardGenTool::new(repo.clone(), &cards_dir);
+    let pending = crate::card_pending::PendingStore::new(&cards_dir);
+    let request = crate::card_gen_handler::CardGenRequest {
+        intent,
+        importance,
+        caller: crate::card_gen::ProposalCaller::Chat,
+        session_id: Some(SessionId::new(session_id)),
+        source_turn_ids,
+        created_at: chrono::Utc::now().timestamp_millis(),
+        name_hint: None,
+        species_hint: None,
+    };
+    match crate::card_gen_handler::generate_card_with_settings(settings, &tool, &pending, request) {
+        Ok(_) => Ok(BgJobOutcome::CardGenDone {
+            job_id: job.id.clone(),
+        }),
+        Err(e) => trouble(job, e.to_string()),
+    }
+}
+
+/// The offline stand-in for [`handle_card_gen`].
+///
+/// The card lane is compiled out without `llm-http`, so this exists only so
+/// the lane's call site has one shape to compile against. It can never be
+/// reached in a build that has no lane, and it reports the truth rather than
+/// pretending a card was staged.
+#[cfg(not(feature = "llm-http"))]
+#[allow(dead_code)]
+fn handle_card_gen(
+    job: &Job,
+    _repo: &SqliteCharacterMemoryRepository,
+    _settings: &Settings,
+) -> Handled {
+    Err((
+        BgJobOutcome::CardGenTrouble {
+            job_id: job.id.clone(),
+            error: "card generation needs the llm-http build".into(),
+        },
+        "card generation needs the llm-http build".into(),
+    ))
+}
+
 /// Process one StateLlm job (BUG-7: god's-eye view).
 ///
 /// The FULL recent conversation goes to the state LLM in ONE call — state is
@@ -1417,6 +1825,10 @@ fn handle_state(
         })
         .collect();
 
+    //  #53 activity stamp — the State lane. Stamped once before the branch:
+    //  both arms make exactly one model call, so this is one firing of the
+    //  lane whichever arm runs.
+    crate::world_activity::record_llm_activity();
     let evaluated = match &proposal {
         Some(p) => state_llm.evaluate_state_with_proposal_and_history(
             &observer,
@@ -1469,7 +1881,7 @@ fn handle_state(
 ///   the counter that scheduled this job has already been cleared, so a
 ///   dropped evaluation would leave a drifted character with no record that
 ///   anything was due.
-fn handle_long_term(
+pub(crate) fn handle_long_term(
     job: &Job,
     repo: &SqliteCharacterMemoryRepository,
     state_llm: &Arc<dyn StateLlm>,
@@ -1526,6 +1938,9 @@ fn handle_long_term(
         }
     };
 
+    //  #53 activity stamp — the long-term State lane, the fourth of the four
+    //  the owner's idle rule counts.
+    crate::world_activity::record_llm_activity();
     match state_llm.evaluate_long_term(&context) {
         Ok(verdict) => {
             let evaluation = crate::long_term::validate(&context, &verdict);
@@ -1540,7 +1955,7 @@ fn handle_long_term(
             // outcome, so re-running the model would only produce a second
             // opinion about an interval already judged. The refused claims ride
             // along in the summary instead.
-            let applied = apply_long_term(&repo, &evaluation, &context);
+            let applied = apply_long_term(&repo, &evaluation);
             Ok(BgJobOutcome::LongTermEvaluated {
                 job_id: job.id.clone(),
                 character,
@@ -1559,85 +1974,47 @@ fn handle_long_term(
     }
 }
 
-/// Apply one long-term evaluation to the character's card version chain.
-///
-/// Seeds the baseline first, so "restore the card as authored" is always
-/// expressible: without a v0 there is nothing to roll back *to*.
+/// Apply one long-term evaluation to the session's card instance.
 ///
 /// Never returns an error. An evaluation whose candidates cannot be applied is a
 /// conclusion — "this drift is not a change to the card" — and it is reported
 /// through the summary's refused list. The one thing it will not do is fail the
 /// job, because the job's job is done and re-running it would ask a model the
 /// same question twice.
+///
+/// The global chain is deliberately untouched. The evaluation is this session's
+/// conclusion about the card it is talking to; appending it to the shared
+/// history would make one conversation's drift everybody's baseline. The streak
+/// that scheduled the evaluation was already cleared by the trigger, so a job
+/// that lands, applies nothing, or finds no instance still leaves the counter
+/// honest.
 fn apply_long_term(
     repo: &SqliteCharacterMemoryRepository,
     evaluation: &crate::long_term::LongTermEvaluation,
-    context: &crate::long_term::LongTermContext,
 ) -> Option<Box<crate::card_apply::AppliedSummary>> {
     let recorded_at = SqliteCharacterMemoryRepository::card_revision_now_millis();
-    if let Err(e) =
-        crate::card_apply::seed_baseline(repo, &evaluation.character, &context.card, recorded_at)
-    {
-        eprintln!(
-            "⚠ 记录 {} 的角色卡基线失败，本次评估不写入新版本: {e} / \
-             could not record {}'s card baseline, so this evaluation writes no \
-             new version: {e}",
-            evaluation.character, evaluation.character
-        );
-        return None;
-    }
-    // Through `commit_card_change`, not `apply_evaluation` directly. The
-    // evaluation decided the card was out of date; the version it produces is a
-    // new baseline, and the state's copy of the changed field plus that field's
-    // divergence streak both have to follow it. The streak in particular is the
-    // counter this whole job was scheduled by — routing around the re-base
-    // would let it re-fire on every subsequent round for a field that has just
-    // been agreed with.
-    match crate::card_apply::commit_card_change(
+    match crate::card_apply::apply_evaluation_to_instance(
         repo,
         &evaluation.session,
         &evaluation.character,
-        || {
-            crate::card_apply::apply_evaluation(repo, evaluation, recorded_at).and_then(|outcome| {
-                // A batch that changed nothing has no version, and so nothing
-                // to re-base against. The closure still has to answer, and the
-                // answer is the head that is already in force — re-basing to
-                // it is a no-op, which is exactly right.
-                let revision = outcome
-                    .revision
-                    .clone()
-                    .or_else(|| crate::card_apply::head_revision(repo, &evaluation.character).ok())
-                    .ok_or(dio_core::card_revision::HistoryError::UnknownCharacter {
-                        character: evaluation.character.clone(),
-                    })?;
-                Ok((outcome, revision))
-            })
-        },
+        evaluation,
+        recorded_at,
     ) {
         Ok(outcome) => {
-            if !outcome.refused.is_empty() {
-                for refused in &outcome.refused {
-                    eprintln!(
-                        "⚠ 长期变更候选未被应用（{}）：{} / \
-                         a long-term change candidate was not applied ({}): {}",
-                        refused.field, refused.reason, refused.field, refused.reason
-                    );
-                }
+            for refused in &outcome.refused {
+                eprintln!(
+                    "⚠ 长期变更候选未被应用（{}）：{} / \
+                     a long-term change candidate was not applied ({}): {}",
+                    refused.field, refused.reason, refused.field, refused.reason
+                );
             }
-            crate::card_apply::AppliedSummary::of(&outcome).map(Box::new)
-        }
-        Err(crate::card_apply::CardChangeError::Apply(e)) => {
-            eprintln!(
-                "⚠ 应用长期评估失败，卡片未变: {e} / \
-                 could not apply the long-term evaluation; the card did not move: {e}"
-            );
-            None
+            outcome.applied.map(Box::new)
         }
         Err(e) => {
             eprintln!(
-                "⚠ 长期评估已写入新版本，但状态与计数器未跟随: {e} / \
-                 the evaluation wrote a new card version but the state and the \
-                 counters did not follow it: {e}"
+                "⚠ 应用长期评估失败，会话卡实例未变: {e} / \
+                 could not apply the long-term evaluation; the session's card \
+                 instance did not move: {e}"
             );
             None
         }
@@ -1648,6 +2025,42 @@ fn apply_long_term(
 mod tests {
     use super::*;
     use dio_core::memory::extraction::TurnSeq;
+
+    // ---------------------------------------------------------------------------
+    // State-lane retry wiring
+    // ---------------------------------------------------------------------------
+
+    #[test]
+    fn state_retry_delay_falls_back_to_the_shared_base_when_unset() {
+        let backoff = QueueBackoff {
+            base_delay: Duration::from_millis(700),
+            max_backoff: Duration::from_secs(30),
+            state_base_delay: None,
+        };
+        assert_eq!(
+            backoff.state_base_delay(),
+            Duration::from_millis(700),
+            "an unset state delay must not change the other lanes' behaviour"
+        );
+    }
+
+    #[test]
+    fn state_retry_delay_uses_its_own_value_when_set() {
+        let backoff = QueueBackoff {
+            base_delay: Duration::from_millis(700),
+            max_backoff: Duration::from_secs(30),
+            state_base_delay: Some(Duration::from_millis(120)),
+        };
+        assert_eq!(
+            backoff.state_base_delay(),
+            Duration::from_millis(120),
+            "the state knob must be applied to the state lane only"
+        );
+        assert_eq!(
+            backoff.base_delay, Duration::from_millis(700),
+            "the shared base must stay untouched for other lanes"
+        );
+    }
 
     // ---------------------------------------------------------------------------
     // BgJobOutcomeDto conversion tests
@@ -1828,6 +2241,76 @@ mod tests {
         assert_eq!(dto.kind, "role_world_trouble");
         assert_eq!(dto.status, "trouble");
         assert_eq!(dto.error_redacted.as_deref(), Some("role_world_trouble"));
+    }
+
+    fn card_gen_done_outcome() -> BgJobOutcome {
+        BgJobOutcome::CardGenDone {
+            job_id: "job-009".into(),
+        }
+    }
+
+    fn card_gen_trouble_outcome() -> BgJobOutcome {
+        BgJobOutcome::CardGenTrouble {
+            job_id: "job-010".into(),
+            error: format!("card model endpoint {SENSITIVE_MARKER} failed"),
+        }
+    }
+
+    #[test]
+    fn card_gen_done_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(card_gen_done_outcome());
+        assert_eq!(dto.job_id, "job-009");
+        assert_eq!(dto.kind, "card_gen_done");
+        assert_eq!(dto.status, "done");
+        assert!(dto.error_redacted.is_none());
+    }
+
+    #[test]
+    fn card_gen_trouble_converts_to_dto() {
+        let dto = BgJobOutcomeDto::from(card_gen_trouble_outcome());
+        assert_eq!(dto.job_id, "job-010");
+        assert_eq!(dto.kind, "card_gen_trouble");
+        assert_eq!(dto.status, "trouble");
+        assert_eq!(dto.error_redacted.as_deref(), Some("card_gen_trouble"));
+    }
+
+    /// The two accessors every variant must answer: the queue identity is the
+    /// same string the caller submitted, and the trouble half is not a success.
+    #[test]
+    fn card_gen_outcomes_answer_their_own_identity() {
+        let done = card_gen_done_outcome();
+        assert_eq!(done.job_id(), "job-009");
+        assert_eq!(done.kind(), "card_gen_done");
+        assert!(done.succeeded());
+
+        let trouble = card_gen_trouble_outcome();
+        assert_eq!(trouble.job_id(), "job-010");
+        assert_eq!(trouble.kind(), "card_gen_trouble");
+        assert!(!trouble.succeeded());
+    }
+
+    #[cfg(not(feature = "llm-http"))]
+    #[test]
+    fn offline_the_card_handler_reports_a_trouble_rather_than_a_phantom_success() {
+        let job = Job {
+            id: "job-card-offline".into(),
+            kind: JobKind::CardGen,
+            payload: serde_json::json!({}),
+            status: JobStatus::Pending,
+            retry_count: 0,
+            max_retries: None,
+            next_retry_at: None,
+            created_at: 0,
+            updated_at: 0,
+            consumed_at: None,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).expect("repo opens");
+        let (outcome, why) = handle_card_gen(&job, &repo, &Settings::default())
+            .expect_err("offline cannot generate a card");
+        assert!(matches!(outcome, BgJobOutcome::CardGenTrouble { .. }));
+        assert!(why.contains("llm-http"), "{why}");
     }
 
     #[test]
@@ -2234,21 +2717,12 @@ mod tests {
 
         // 走**真路径**：`handle_write` 真的会拒绝它。
         let dir = tempfile::tempdir().expect("temp dir");
-        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db"))
-            .expect("a store");
-        let handled = handle_write(
-            &job,
-            &repo,
-            &dio_llm::StubWriteModel::default(),
-            None,
-        );
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).expect("a store");
+        let handled = handle_write(&job, &repo, &dio_llm::StubWriteModel::default(), None);
 
         // 拒绝 + 留记录（不是静默成功，也不是静默丢弃）。
         let (outcome, why) = handled.expect_err("缺 user_id 的任务必须被拒绝");
-        assert!(
-            why.contains("user_id"),
-            "拒绝的理由要说出缺的是什么：{why}"
-        );
+        assert!(why.contains("user_id"), "拒绝的理由要说出缺的是什么：{why}");
         assert!(
             matches!(outcome, BgJobOutcome::WriteTrouble { .. }),
             "必须是留了记录的 trouble，不是静默丢弃"

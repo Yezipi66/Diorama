@@ -253,12 +253,10 @@ fn a_role_world_dependency_drops_a_turn_that_was_replaced() {
     assert_eq!(before, vec![turn.as_str().to_string()]);
 
     // The user edits it.
-    dio_app::chat::edit_turn(&mut repo, &turn.as_str(), "他说了另一句话").expect("edit succeeds");
+    dio_app::chat::edit_turn(&mut repo, turn.as_str(), "他说了另一句话").expect("edit succeeds");
 
     // The chain now says the turn is not current.
-    let record = repo
-        .turn(&turn)
-        .expect("the turn reads");
+    let record = repo.turn(&turn).expect("the turn reads");
     assert!(
         !record.superseded_by.is_empty(),
         "an edited turn is superseded: the chain says so"

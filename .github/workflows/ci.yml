@@ -1,8 +1,8 @@
 # 每个 PR 跑一遍测试（#36）。
 #
-# 三个检查 job 互不依赖、并行跑；最后的 report job 把三块的红汇总，覆盖写进
+# 四个检查 job 互不依赖、并行跑；最后的 report job 把各块的红汇总，覆盖写进
 # issue #38 的正文 —— Hark 的连接器读不到 Actions 日志，只读得到 issue 正文。
-# 只跑测试和类型检查；clippy 等这三块先全绿了再加，免得一次堆出一屏红。
+# 只跑测试、类型检查和包内容闸门的自检；clippy 等这几块先全绿了再加，免得一次堆出一屏红。
 #
 # **它拦不住合并** —— 仓库是私有的、账号在免费计划上，branch protection 和
 # rulesets 都是 Pro 功能（GitHub 返回 403："Upgrade to GitHub Pro or make this
@@ -88,6 +88,32 @@ jobs:
           name: summary-frontend
           path: summary-frontend.md
 
+  # 包内容闸门的回归。`scripts/package-portable.sh` 在打 tar.gz / zip **之前**逐个
+  # 文件扫 staged 目录，命中 keys.toml / env.conf / *.db 及其边车 / ui-dump.txt /
+  # 非空 cards/ 就 exit 非 0 并点名是哪个文件。release.yml 已经在调用它，但那是发布
+  # 时才有反馈；闸门被改坏的样子是「发布照常全绿，包里多带一个人的存档和凭据」——
+  # 这条 job 把它变成每个 PR 都拦得住的红。
+  #
+  # 自检不需要构建产物（脚本自己造一个脏 staged 目录和一个干净 staged 目录），
+  # 所以这里不装 Rust、不装系统依赖、不编译：几秒的事。
+  gate:
+    name: package gate self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: self-test
+        run: |
+          set -o pipefail
+          bash scripts/package-portable.sh --self-test 2>&1 | tee ../out.log
+      - name: summarize
+        if: always()
+        run: bash .github/ci-summarize.sh gate "${{ job.status }}" ../out.log > summary-gate.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: summary-gate
+          path: summary-gate.md
+
   tauri:
     name: cargo test (src-tauri)
     runs-on: ubuntu-latest
@@ -113,19 +139,14 @@ jobs:
           workspaces: frontend/src-tauri
       # src-tauri 是独立的 cargo workspace，编译时要嵌入前端产物，所以先 build 前端。
       #
-      # 还要**先编 CLI**：tauri.conf.json 的 `bundle.externalBin` 指着
-      # `binaries/diorama-<target-triple>`，而 `tauri-build` 的 build script
-      # 在编译期就要把它复制进 target/ —— 文件不在，**build script 直接失败**：
-      #
-      #     resource path `binaries/diorama-x86_64-unknown-linux-gnu` doesn't exist
-      #
-      # `build-sidecar.cjs` 就是干这个的（`beforeDevCommand` / `beforeBuildCommand`
-      # 都走它）。CI 直接调 `cargo test`、绕过了那两个 hook，所以必须自己跑一次。
+      # （这里原来还有一步 `node ./src-tauri/build-sidecar.cjs`：`tauri-build` 的 build
+      # script 在编译期就要把 `binaries/diorama-<target-triple>` 复制进 target/，文件不在
+      # 就直接失败。那是 sidecar 时代的机器 —— 界面已经在同进程里跑引擎，
+      # `bundle.externalBin` 删了，脚本也删了，这一步跟着没。）
       - name: test
         run: |
           set -o pipefail
           (cd frontend && npm ci && npm run build) 2>&1 | tee ../out.log
-          (cd frontend && node ./src-tauri/build-sidecar.cjs) 2>&1 | tee -a ../out.log
           (cd frontend/src-tauri && cargo test --no-fail-fast) 2>&1 | tee -a ../out.log
       - name: summarize
         if: always()
@@ -138,7 +159,7 @@ jobs:
 
   report:
     name: report to issue
-    needs: [workspace, frontend, tauri]
+    needs: [workspace, frontend, tauri, gate]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -162,8 +183,9 @@ jobs:
             echo "|---|---|"
             echo "| workspace | ${{ needs.workspace.result }} |"
             echo "| tauri | ${{ needs.tauri.result }} |"
+            echo "| gate | ${{ needs.gate.result }} |"
             echo "| frontend | ${{ needs.frontend.result }} |"
             echo
-            cat summary-workspace.md summary-tauri.md summary-frontend.md 2>/dev/null
+            cat summary-workspace.md summary-tauri.md summary-gate.md summary-frontend.md 2>/dev/null
           } | head -c 60000 > body.md
           gh issue edit "$REPORT_ISSUE" --body-file body.md

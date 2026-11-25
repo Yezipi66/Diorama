@@ -30,8 +30,26 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::character_card::{CharacterCard, Gender, CARD_SCHEMA_VERSION};
+use crate::character_card::{CharacterCard, ExpiryPolicy, Gender, CARD_SCHEMA_VERSION};
 use crate::session::CharacterId;
+
+/// The extension paths that participate in the *diff* but are **not** editable
+/// card fields.
+///
+/// 立绘是卡片的一部分（引用在 `extensions` 里），保存它 = 改角色，所以链上必须
+/// 看得见这些变更——否则立绘保存会记成一条「空 diff + 变 hash」的撒谎版本。
+///
+/// 这些路径刻意不进 [`CARD_FIELD_PATHS`]：那张表同时是「人可编辑字段」的白名单
+/// （字段 UI、claim 校验、警告位），立绘引用不该出现在字段编辑器里，也不该被
+/// State LLM 当成候选写入面。它们只用于 diff 的读取渲染，没有写入侧（写入走
+/// 立绘保存操作，直接操作结构体）。
+pub const EXTENSION_FIELD_PATHS: &[&str] = &[
+    "extensions.raw_ref",
+    "extensions.profile_image_ref",
+    "extensions.avatar_ref",
+    "extensions.portrait_crop",
+    "extensions.avatar_crop",
+];
 
 /// Every field path a candidate may be written against, in a fixed order.
 ///
@@ -53,6 +71,19 @@ pub const CARD_FIELD_PATHS: &[&str] = &[
     "core.long_term_goals",
     "adaptive.default_relationship_state",
     "adaptive.default_emotional_state",
+    //  cold_start 的五个可编辑面。
+    //
+    //  为什么现在允许：卡片上的 cold_start 只有「作者配置」——`enabled`、
+    //  `expiry_policy` 和三段散文。真正的生命周期计数器（`cold_start_rounds`
+    //  / `cold_start_active`）在 `character_states` 表里，不在卡上。旧规则
+    //  `field.starts_with("cold_start")` 一刀切拒绝，把「状态机」和「作者
+    //  配置」混为一谈，结果是**没有任何人能编辑开场设定**（只能去改磁盘
+    //  JSON），而退役反倒可用。那不符合心智模型。
+    "cold_start.enabled",
+    "cold_start.relationship_premise",
+    "cold_start.first_meeting_context",
+    "cold_start.initial_user_assumption",
+    "cold_start.expiry_policy",
 ];
 
 /// The separator a list-valued field renders with.
@@ -60,6 +91,39 @@ pub const CARD_FIELD_PATHS: &[&str] = &[
 /// A single named constant, because a round trip through two literals is a
 /// round trip that will one day stop holding.
 const LIST_SEPARATOR: &str = "; ";
+
+/// `ExpiryPolicy` 的字符串形式。
+///
+/// 与 [`parse_expiry_policy`] 互为逆，和列表字段的 `"; "` 往返是同一条规矩：
+/// 渲染再写回必须是一个 no-op，否则 `before` 的陈旧检查会误报。
+///
+/// 三个形状：`manual` / `on_first_relationship_memory` / `after_turns:N`。
+#[must_use]
+pub fn expiry_policy_text(policy: &ExpiryPolicy) -> String {
+    match policy {
+        ExpiryPolicy::Manual => "manual".to_string(),
+        ExpiryPolicy::OnFirstRelationshipMemory => "on_first_relationship_memory".to_string(),
+        ExpiryPolicy::AfterTurns(n) => format!("after_turns:{n}"),
+    }
+}
+
+/// 把 [`expiry_policy_text`] 的字符串解析回策略。
+///
+/// 认不得就 `None` —— 调用方把它报成 `BadValue`，而不是悄悄换成默认值：
+/// 一个拼错的 `after_turn:5` 变成 `manual` 会让开场设定永远不退役，而界面
+/// 上看起来保存成功了。
+#[must_use]
+pub fn parse_expiry_policy(value: &str) -> Option<ExpiryPolicy> {
+    let v = value.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "manual" => Some(ExpiryPolicy::Manual),
+        "on_first_relationship_memory" => Some(ExpiryPolicy::OnFirstRelationshipMemory),
+        other => other
+            .strip_prefix("after_turns:")
+            .and_then(|n| n.trim().parse::<u32>().ok())
+            .map(ExpiryPolicy::AfterTurns),
+    }
+}
 
 /// Why a field path could not be written.
 ///
@@ -156,7 +220,78 @@ pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
         "adaptive.default_emotional_state" => {
             card.adaptive_interface.default_emotional_state.clone()
         }
+        //  cold_start：卡片上没有这一节时也报得出「它的值」——
+        //  否则新卡永远加不上开场设定（写入口会说「不是卡片的字段」）。
+        //  默认值就是「没有这一节」的样子：未启用、策略 manual、散文为空。
+        "cold_start.enabled" => Some(
+            if card.cold_start.as_ref().is_some_and(|c| c.enabled) {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "cold_start.relationship_premise" => Some(cold_prose(card, |c| &c.relationship_premise)),
+        "cold_start.first_meeting_context" => Some(cold_prose(card, |c| &c.first_meeting_context)),
+        "cold_start.initial_user_assumption" => {
+            Some(cold_prose(card, |c| &c.initial_user_assumption))
+        }
+        "cold_start.expiry_policy" => Some(expiry_policy_text(
+            &card
+                .cold_start
+                .as_ref()
+                .map_or(ExpiryPolicy::Manual, |c| c.expiry_policy.clone()),
+        )),
+        // 立绘引用/取景框，仅读渲染，没有写入侧（见 EXTENSION_FIELD_PATHS）。
+        "extensions.raw_ref" => card.extensions.raw_ref.clone(),
+        "extensions.profile_image_ref" => card.extensions.profile_image_ref.clone(),
+        "extensions.avatar_ref" => card.extensions.avatar_ref.clone(),
+        "extensions.portrait_crop" => card.extensions.portrait_crop.as_ref().map(json_compact),
+        "extensions.avatar_crop" => card.extensions.avatar_crop.as_ref().map(json_compact),
         _ => None,
+    }
+}
+
+fn json_compact(v: &serde_json::Value) -> String {
+    serde_json::to_string(v).unwrap_or_default()
+}
+
+/// 一段 cold_start 散文的当前值；没有这一节或没写就是空串。
+fn cold_prose(
+    card: &CharacterCard,
+    pick: fn(&crate::character_card::ColdStart) -> &Option<String>,
+) -> String {
+    card.cold_start
+        .as_ref()
+        .and_then(|c| pick(c).clone())
+        .unwrap_or_default()
+}
+
+/// 取 `cold_start`，没有就按「未启用 / 手动退役 / 三问皆空」建一节。
+///
+/// 第一次写开场设定时才需要它存在，所以不在别处提前建：一张从没用过
+/// cold_start 的卡，编辑一个散文框不该顺手把「启用」也打开。
+fn ensure_cold_start(card: &mut CharacterCard) -> &mut crate::character_card::ColdStart {
+    card.cold_start
+        .get_or_insert(crate::character_card::ColdStart {
+            enabled: false,
+            relationship_premise: None,
+            first_meeting_context: None,
+            initial_user_assumption: None,
+            expiry_policy: ExpiryPolicy::Manual,
+        })
+}
+
+/// 散文写入：空白视为「没有这条设定」。
+///
+/// 与 `optional()` 的差别是**允许清空**。`optional()` 拒绝空串，因为它守的
+/// 是那两个 `adaptive_interface` 默认值；开场设定不一样：「我不想写这条」
+/// 本身是一个合法的作者决定，没有清空路径等于写一次就锁死。
+fn prose(value: &str) -> Option<String> {
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value.to_string())
     }
 }
 
@@ -224,6 +359,59 @@ pub fn set_card_field_value(
         "adaptive.default_emotional_state" => {
             card.adaptive_interface.default_emotional_state = optional(field)?;
         }
+        //  cold_start：五个可编辑面。生命周期计数器在
+        //  `character_states`（`cold_start_rounds` / `cold_start_active`），
+        //  这里写的是作者配置，改它只影响**下一局**的开场，不碰正在跑的
+        //  那一局 —— 退役是另一个动作（`retire_cold_start`）。
+        //
+        //  **写默认值不物化这一节**：卡片没有 cold_start 时，把 `false` /
+        //  `manual` / 空串写回去必须是一个 no-op。否则「渲染再写回」会让
+        //  卡片凭空多一节，`before` 的陈旧检查和 `diff_cards` 都会看到一次
+        //  没人做过的改动。写非默认值（或原本就有这一节）才建。
+        "cold_start.enabled" => {
+            let on = match value.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" => true,
+                "false" | "0" | "off" => false,
+                _ => {
+                    return Err(FieldWriteError::BadValue {
+                        field: field.to_string(),
+                        value: value.to_string(),
+                        expected: "true or false",
+                    })
+                }
+            };
+            if on || card.cold_start.is_some() {
+                ensure_cold_start(card).enabled = on;
+            }
+        }
+        "cold_start.relationship_premise" => {
+            let next = prose(value);
+            if next.is_some() || card.cold_start.is_some() {
+                ensure_cold_start(card).relationship_premise = next;
+            }
+        }
+        "cold_start.first_meeting_context" => {
+            let next = prose(value);
+            if next.is_some() || card.cold_start.is_some() {
+                ensure_cold_start(card).first_meeting_context = next;
+            }
+        }
+        "cold_start.initial_user_assumption" => {
+            let next = prose(value);
+            if next.is_some() || card.cold_start.is_some() {
+                ensure_cold_start(card).initial_user_assumption = next;
+            }
+        }
+        "cold_start.expiry_policy" => {
+            let policy = parse_expiry_policy(value).ok_or_else(|| FieldWriteError::BadValue {
+                field: field.to_string(),
+                value: value.to_string(),
+                expected: "manual, on_first_relationship_memory, or after_turns:<N>",
+            })?;
+            if policy != ExpiryPolicy::Manual || card.cold_start.is_some() {
+                ensure_cold_start(card).expiry_policy = policy;
+            }
+        }
         other => {
             return Err(FieldWriteError::UnknownField {
                 field: other.to_string(),
@@ -241,54 +429,50 @@ pub fn set_card_field_value(
 /// refusal say *why*.
 #[must_use]
 pub fn is_relationship_field(field: &str) -> bool {
+    //  `cold_start.relationship_premise` 是**作者写的开场关系前提**，不是
+    //  运行时那个「我现在对你怎么想」。后者归 Chat LLM 当场写，前者是卡片
+    //  散文 —— 前缀排除，否则作者连开场关系都填不了（子串匹配会把
+    //  `cold_start.relationship_premise` 判成运行时关系）。
+    if field.starts_with("cold_start") {
+        return false;
+    }
     let lower = field.to_ascii_lowercase();
     lower.contains("relationship") || lower.contains("relation")
 }
 
 /// Identity fields: locked because a character who stops being themselves is a
 /// different character, not an evolved one.
+///
+///  `cold_start` 与 `extensions` **不再**算身份字段。前者是开场设定（作者
+///  散文），后者是作者自己的逃生舱；把它们归进「身份」会让每一次编辑都背
+///  一条「你在改这个人是谁」的警告，而那句话对开场白不成立。
 #[must_use]
 pub fn is_identity_field(field: &str) -> bool {
     matches!(
         field,
         "core.name" | "core.species" | "core.core_identity" | "schema_version" | "character_id"
-    ) || field.starts_with("cold_start")
-        || field.starts_with("extensions")
+    )
 }
 
 /// The identity fields a *person* may still edit, with a warning.
 ///
-/// The same test as [`is_identity_field`] minus the two prefixes that are not
-/// card content at all. This split is the difference between "this field is
-/// about who the character is" — which an author may revise, at a cost the
-/// author deserves to be told about — and "this field is a state machine or a
-/// free-form extension area", where a hand edit has no defined meaning and the
-/// code that maintains it would be left disagreeing with what is stored.
-///
-/// `extensions` is deliberately *not* in the refusal set: it is the escape
-/// hatch a card author uses for anything this schema has no slot for, and
-/// refusing to edit your own escape hatch would make the extension area
-/// write-once. `cold_start` is the opposite — it carries an `active` flag and
-/// counters that other code advances, so it is governed by
-/// [`crate::card_revision`] rather than by the author's text.
+/// 现在与 [`is_identity_field`] 同一集合：`cold_start` 已经不算身份字段
+/// （它是开场设定，不是「这个人是谁」），所以这里不再需要把它减掉。
+/// 保留这个别名是因为调用点（`card_revision::warnings_for`）问的是
+/// 「**人**改这一条要不要提醒」，那是另一个问题，将来也可能再分叉。
 #[must_use]
 pub fn is_user_editable_identity_field(field: &str) -> bool {
-    is_identity_field(field) && !field.starts_with("cold_start")
+    is_identity_field(field)
 }
 
-/// Fields whose correctness lives in a state machine rather than in their
-/// value.
+/// Whether an empty value is a *meaningful* value for this field.
 ///
-/// `cold_start` is not prose about a character: it holds thresholds, counters
-/// and an `active` flag that the runtime advances on its own schedule. Writing
-/// it by hand would leave the stored counters and the code that maintains them
-/// disagreeing, with nothing in the version chain able to notice. It is refused
-/// for *every* source, including the author, for that reason alone — the
-/// author's standing over the character's prose does not extend over the
-/// lifecycle machinery the runtime owns.
+/// 「清空」对可选散文是一条真实的作者决定（「这条设定我不要了」），所以它
+/// 不该被当成 `NoopChange` 拒掉。必填字段相反：把 `core.name` 清空不是
+/// 编辑，是把角色变成没有名字的东西。
 #[must_use]
-pub fn is_lifecycle_field(field: &str) -> bool {
-    field.starts_with("cold_start")
+pub fn allows_empty(field: &str) -> bool {
+    field.starts_with("cold_start.") || field.starts_with("adaptive.")
 }
 
 /// Whether the card itself declared `field` mutable.
@@ -367,6 +551,7 @@ impl std::fmt::Display for CardFieldDiff {
 pub fn diff_cards(before: &CharacterCard, after: &CharacterCard) -> Vec<CardFieldDiff> {
     CARD_FIELD_PATHS
         .iter()
+        .chain(EXTENSION_FIELD_PATHS.iter())
         .filter_map(|field| {
             let from = card_field_value(before, field);
             let to = card_field_value(after, field);

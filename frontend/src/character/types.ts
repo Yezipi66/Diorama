@@ -5,6 +5,30 @@
 // inside somebody else's file: keeping its types in the shell would leave the
 // page unable to be read without reading the whole chat UI first.
 
+/**
+ * v2 的开场设定：三个提问角度 + 能否启用 + 过期策略。
+ *
+ * 删掉的是 `initial_scene_hint`（相遇情境的子集）与
+ * `opening_behavior_guidance`（与 cold_start 本身同义，且与
+ * `system.response_policy` 抢职责）；它们的文本由 schema 迁移并进
+ * `first_meeting_context`。
+ *
+ * 生命周期计数器（轮次 / 是否仍生效）**不在这里** —— 它在
+ * `character_states` 表里，由运行时推进；这张卡只存作者配置。
+ */
+export interface ColdStartData {
+  enabled: boolean;
+  relationship_premise?: string | null;
+  first_meeting_context?: string | null;
+  initial_user_assumption?: string | null;
+  /**
+   * serde 的外部标记写法：`"Manual"` / `"OnFirstRelationshipMemory"` /
+   * `{ "AfterTurns": n }`。界面用点号形式（`manual` / `after_turns:n`）
+   * 走 `edit_card_field`，两者由后端互转。
+   */
+  expiry_policy?: unknown;
+}
+
 export interface CharacterCardData {
   schema_version: string;
   character_id: string;
@@ -25,7 +49,7 @@ export interface CharacterCardData {
      */
     gender?: "female" | "male" | "neutral" | "unspecified";
   };
-  cold_start: any;
+  cold_start?: ColdStartData | null;
   adaptive_interface: any;
   extensions: any;
 }
@@ -71,6 +95,29 @@ export interface CardFieldSpec {
  * every source, and offering an input that can only fail would teach the user
  * that this screen is unreliable.
  */
+/**
+ * 卡上的 serde 写法 → 点号写法（`manual` / `on_first_relationship_memory` /
+ * `after_turns:N`）。
+ *
+ * 卡片 JSON 里 `expiry_policy` 是外部标记枚举（`"Manual"` 或
+ * `{ "AfterTurns": 5 }`），而 `edit_card_field` 收的是点号形式。界面只认
+ * 后者，转换放在这里，读一次就够。
+ */
+export function readExpiryPolicy(card: CharacterCardData): string {
+  const raw = card.cold_start?.expiry_policy;
+  if (typeof raw === "string") {
+    if (raw === "OnFirstRelationshipMemory" || raw === "on_first_relationship_memory") {
+      return "on_first_relationship_memory";
+    }
+    return "manual";
+  }
+  if (raw && typeof raw === "object") {
+    const n = (raw as { AfterTurns?: unknown }).AfterTurns;
+    if (typeof n === "number") return `after_turns:${n}`;
+  }
+  return "manual";
+}
+
 export const CARD_FIELDS: CardFieldSpec[] = [
   {
     label: "姓名",
@@ -139,6 +186,58 @@ export const CARD_FIELDS: CardFieldSpec[] = [
     // Optional on the card, so absent reads as an em dash rather than
     // "undefined" pasted into a text input the user may then save back.
     read: (c) => (c.core.long_term_goals ?? []).join("; "),
+    write: (v) => v,
+  },
+  // ── v2：开场设定（cold_start 收窄成三问）───────────────────────────────
+  //
+  // 三段散文在运行时被无标签拼成一段（`render_cold_start_text`），所以
+  // 这里保留三个槽位只是为了**给作者三个提问角度**，不是为了模型。
+  // 后端 `set_card_field_value` 允许清空（空串 = 没有这条设定）。
+  {
+    label: "启用开场设定",
+    path: "cold_start.enabled",
+    counterKey: null,
+    read: (c) => (c.cold_start?.enabled ? "true" : "false"),
+    write: (v) => v,
+    choices: [
+      { value: "true", label: "启用" },
+      { value: "false", label: "关闭" },
+    ],
+  },
+  {
+    label: "过期策略",
+    path: "cold_start.expiry_policy",
+    counterKey: null,
+    read: readExpiryPolicy,
+    write: (v) => v,
+  },
+  {
+    label: "开场·关系前提",
+    path: "cold_start.relationship_premise",
+    counterKey: null,
+    read: (c) => c.cold_start?.relationship_premise ?? "",
+    write: (v) => v,
+  },
+  {
+    label: "开场·相遇情境",
+    path: "cold_start.first_meeting_context",
+    counterKey: null,
+    read: (c) => c.cold_start?.first_meeting_context ?? "",
+    write: (v) => v,
+  },
+  {
+    label: "开场·玩家预设",
+    path: "cold_start.initial_user_assumption",
+    counterKey: null,
+    read: (c) => c.cold_start?.initial_user_assumption ?? "",
+    write: (v) => v,
+  },
+  // ── adaptive：不是 core，但同样是人可以改的 ────────────────────────────
+  {
+    label: "默认情绪状态",
+    path: "adaptive.default_emotional_state",
+    counterKey: null,
+    read: (c) => c.adaptive_interface?.default_emotional_state ?? "",
     write: (v) => v,
   },
 ];

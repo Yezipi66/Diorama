@@ -45,7 +45,7 @@ use serde_json::Value;
 /// contains tool lines (they are stripped, see [`strip_tool_lines`]).
 ///
 /// Use [`max_tool_iterations`] to read the configured value (env var
-/// `DIORAMA_MAX_TOOL_ITERATIONS` overrides this default).
+/// [`ENV_MAX_TOOL_ITERATIONS`] overrides this default).
 pub const MAX_TOOL_ITERATIONS: usize = 3;
 
 /// How many tool calls survive from one model message.
@@ -54,24 +54,52 @@ pub const MAX_TOOL_ITERATIONS: usize = 3;
 /// which calls were answered, so a dropped call is visible as a missing entry.
 ///
 /// Use [`max_tool_calls_per_iteration`] to read the configured value (env var
-/// `DIORAMA_MAX_TOOL_CALLS` overrides this default).
+/// [`ENV_MAX_TOOL_CALLS`] overrides this default).
 pub const MAX_TOOL_CALLS_PER_ITERATION: usize = 4;
 
-/// Get the max tool iterations from `DIORAMA_MAX_TOOL_ITERATIONS` env var,
+/// Environment variable overriding [`MAX_TOOL_ITERATIONS`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the tool budget
+/// a user sets in the app is the one the next `diorama chat` process spends.
+/// Worth overriding because the shipped number is a guess about a model's
+/// manners, not a law: a provider that queries once per turn wants a longer
+/// leash, and one that loops wants a shorter and cheaper one.
+pub const ENV_MAX_TOOL_ITERATIONS: &str = "DIORAMA_MAX_TOOL_ITERATIONS";
+
+/// Environment variable overriding [`MAX_TOOL_CALLS_PER_ITERATION`].
+///
+/// Present for the same reason [`ENV_MAX_TOOL_ITERATIONS`] is, and settable
+/// from the same place. The cap is what a runaway model hits first, so the
+/// person paying for the calls should own it.
+pub const ENV_MAX_TOOL_CALLS: &str = "DIORAMA_MAX_TOOL_CALLS";
+
+/// Get the max tool iterations from [`ENV_MAX_TOOL_ITERATIONS`],
 /// falling back to [`MAX_TOOL_ITERATIONS`] if absent or unparseable.
 pub fn max_tool_iterations() -> usize {
-    std::env::var("DIORAMA_MAX_TOOL_ITERATIONS")
-        .ok()
-        .and_then(|s| s.parse().ok())
+    parse_max_tool_iterations(crate::config::env_conf_value(ENV_MAX_TOOL_ITERATIONS))
+}
+
+fn parse_max_tool_iterations(raw: Option<String>) -> usize {
+    raw.and_then(|s| s.parse().ok())
         .unwrap_or(MAX_TOOL_ITERATIONS)
 }
 
-/// Get the max tool calls per iteration from `DIORAMA_MAX_TOOL_CALLS` env var,
+/// Get the max tool calls per iteration from [`ENV_MAX_TOOL_CALLS`],
 /// falling back to [`MAX_TOOL_CALLS_PER_ITERATION`] if absent or unparseable.
+///
+/// Read by [`parse_tool_calls`], which is what the chat loop, the director and
+/// the state role call — none of them carries a `Settings` down to that point,
+/// so this is the one pacing knob still resolved from the surroundings rather
+/// than handed over as data. Until that threading happens, the honest
+/// consequence is that a test exercising more calls than the machine's saved
+/// number sees them trimmed; the parse tests above therefore use
+/// [`parse_tool_calls_with_limit`] and pin the constant themselves.
 pub fn max_tool_calls_per_iteration() -> usize {
-    std::env::var("DIORAMA_MAX_TOOL_CALLS")
-        .ok()
-        .and_then(|s| s.parse().ok())
+    parse_max_tool_calls(crate::config::env_conf_value(ENV_MAX_TOOL_CALLS))
+}
+
+fn parse_max_tool_calls(raw: Option<String>) -> usize {
+    raw.and_then(|s| s.parse().ok())
         .unwrap_or(MAX_TOOL_CALLS_PER_ITERATION)
 }
 
@@ -185,7 +213,12 @@ impl ToolSpec {
     }
 }
 
-/// Parse the tool calls out of one model message.
+/// Parse the tool calls out of one model message, with the shipped budget.
+///
+/// The budget is the configured one — [`max_tool_calls_per_iteration`], read
+/// from `env.conf` first and the process environment after. A caller that must
+/// be independent of what the machine happens to have saved uses
+/// [`parse_tool_calls_with_limit`] and hands the number in.
 ///
 /// A line is a tool call when it starts (after whitespace) with `{"tool":`.
 /// Lines that fail to parse are left alone — they are ordinary prose that
@@ -194,11 +227,19 @@ impl ToolSpec {
 ///
 /// At most [`MAX_TOOL_CALLS_PER_ITERATION`] calls are returned; the rest are
 /// dropped.
-/// Parse tool calls from model output text.
-///
-/// At most [`MAX_TOOL_CALLS_PER_ITERATION`] calls are returned; the rest are
-/// dropped.
 pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
+    parse_tool_calls_with_limit(text, max_tool_calls_per_iteration())
+}
+
+/// The same parse with the per-message budget as an argument.
+///
+/// This exists because a test of *parsing* cannot afford the ambient version:
+/// under [`parse_tool_calls`], a machine whose `env.conf` held
+/// `DIORAMA_MAX_TOOL_CALLS="2"` — a number its owner typed into a box on
+/// purpose — turned the assertion that a runaway message yields four calls into
+/// a failure that mentions nothing about the setting behind it. The production
+/// callers below still read the configuration; the tests hand over the constant.
+pub fn parse_tool_calls_with_limit(text: &str, max_calls: usize) -> Vec<ToolCall> {
     let mut calls = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -220,7 +261,7 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
             name: name.to_owned(),
             args,
         });
-        if calls.len() >= max_tool_calls_per_iteration() {
+        if calls.len() >= max_calls {
             break;
         }
     }
@@ -251,18 +292,18 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
 /// not ours to dictate.
 ///
 /// So the decision is made on **structure**, not position: scan the whole text
-/// for a JSON object, and cut out the ones that name a tool this build has.
-/// Where the object sat, how it was indented, and whether it shared a line with
+/// for a JSON object, and cut out the ones that are protocol by shape. Where
+/// the object sat, how it was indented, and whether it shared a line with
 /// speech are all irrelevant by construction.
 ///
-/// # Why the evidence rule still applies
+/// # Why the evidence rule is a recognised form, not a position
 ///
-/// A block counts as protocol only when it names a function this build actually
-/// exposes. That is the same rule the foreign-dialect scrubber below uses, and
-/// for the same reason: a character may legitimately talk *about* markup or
-/// about a tool that does not exist here, and eating that would delete
-/// dialogue. The rule fails safe — a name missing from
-/// [`default_known_tool_names`] is treated as the character speaking.
+/// A block counts as protocol only when it carries a machine form this build
+/// can recognise on sight. That holds for the JSON objects below and for the
+/// foreign-dialect tags the next layer handles, and for the same reason: a
+/// character may legitimately talk *about* markup or about a tool, and eating
+/// that would delete dialogue. Anything that is not a recognised machine form
+/// is the character speaking — the rule fails safe.
 ///
 /// # What is deliberately *not* here
 ///
@@ -273,17 +314,17 @@ pub fn parse_tool_calls(text: &str) -> Vec<ToolCall> {
 /// keeping protocol out of the transcript, and conflating them would make the
 /// transcript guarantee depend on the executor accepting a shape.
 pub fn strip_tool_lines(text: &str) -> String {
-    let known = default_known_tool_names();
-    let after_json = strip_json_tool_objects(text, &known);
-    strip_foreign_tool_protocol(&after_json, &known)
+    let after_json = strip_json_tool_objects(text);
+    strip_foreign_tool_protocol(&after_json)
 }
 
-/// Cut out every embedded JSON object that names a tool in `known`.
+/// Cut out every embedded JSON object that has the **shape of a tool call**.
 ///
 /// Structure-based, so where the object sits in the text is not consulted. An
-/// object is cut only when it **parses** and its `tool` field is a string naming
-/// something this build has: a lookalike that fails to parse, or that names a
-/// tool we do not have, is the character speaking and stays.
+/// object is cut only when it **parses** and carries both a name field and an
+/// arguments field (see [`is_protocol_call_object`]): a lookalike that fails to
+/// parse, or an object with only one of the two, is the character speaking and
+/// stays.
 ///
 /// A cut takes the run of spaces immediately before it with it. Those spaces
 /// were the model's separation between narration and call, and leaving them
@@ -293,7 +334,7 @@ pub fn strip_tool_lines(text: &str) -> String {
 /// A line emptied by a cut is dropped rather than left blank: a leftover empty
 /// line is a paragraph break nobody wrote, and it is one more artifact of the
 /// protocol in the character's voice.
-fn strip_json_tool_objects(text: &str, known: &[String]) -> String {
+fn strip_json_tool_objects(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     // Line indices a cut touched, so the blank-line cleanup can be limited to
     // lines that lost their content to a call and leave authored blank lines —
@@ -315,7 +356,7 @@ fn strip_json_tool_objects(text: &str, known: &[String]) -> String {
                 // resumes one character in, so a real call later in the same
                 // line is still found.
                 if let Ok(value) = serde_json::from_str::<Value>(&text[i..end]) {
-                    if names_a_known_tool(&value, known) {
+                    if is_protocol_call_object(&value) {
                         while out.ends_with(' ') {
                             out.pop();
                         }
@@ -382,12 +423,26 @@ fn json_object_end(text: &str, start: usize) -> Option<usize> {
     None
 }
 
-/// Whether this parsed object is a call to something `known` can execute.
-fn names_a_known_tool(value: &Value, known: &[String]) -> bool {
-    value
-        .get("tool")
-        .and_then(Value::as_str)
-        .is_some_and(|name| known.iter().any(|k| k == name))
+/// Whether this parsed object has the **shape of a tool call**, independent of
+/// whether the named tool is one this build has.
+///
+/// The signature is the pairing, not either key alone: a name field
+/// (`tool`/`function`/`name`) with a string value **and** an arguments field
+/// (`args`/`arguments`/`parameters`). A bare `{"tool": "锤子"}` is a character
+/// writing JSON about a tool; `{"tool": "send_email", "args": {…}}` is a call
+/// to a tool this build may not have. Requiring the pair is what keeps the
+/// first in the transcript while still catching the second.
+fn is_protocol_call_object(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    let names_the_call = ["tool", "function", "name"]
+        .iter()
+        .any(|key| obj.get(*key).and_then(Value::as_str).is_some());
+    let carries_arguments = ["args", "arguments", "parameters"]
+        .iter()
+        .any(|key| obj.contains_key(*key));
+    names_the_call && carries_arguments
 }
 
 /// Drop lines a cut emptied, and trim the tail of the lines it touched.
@@ -414,37 +469,6 @@ fn drop_emptied_lines(text: &str, cut_lines: &[usize]) -> String {
     kept.join("\n")
 }
 
-/// Tool names this build actually exposes, for the foreign-dialect scrubber.
-///
-/// The one function that decides what counts as "a real tool" for protocol
-/// detection, kept next to the code that uses it. It is deliberately *not* the
-/// full spec list: the scrubber only needs the names, and coupling it to
-/// `chat_tools` (which already imports this module) would be a cycle. When a
-/// tool is added, its name goes here; a name missing from this list is treated
-/// as the character speaking, which fails safe — it leaves text alone rather
-/// than deleting a line of dialogue.
-fn default_known_tool_names() -> Vec<String> {
-    [
-        "perceive_nearby",
-        "observe_target",
-        "get_own_card",
-        "get_own_state",
-        "recall_memories",
-        "mark_for_memory",
-        "listen_to",
-        "set_own_state",
-        "set_own_relationship",
-        "set_own_emotional_state",
-        "set_own_personality",
-        "set_own_principles",
-        "set_own_long_term_goals",
-        crate::self_write::WRITE_OWN_MEMORY,
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
-}
-
 /// Remove tool-call syntax written in a dialect other than ours.
 ///
 /// A model that was trained on some other protocol (OpenAI-style `<tool_call>`,
@@ -455,9 +479,12 @@ fn default_known_tool_names() -> Vec<String> {
 /// nothing in those, and the raw protocol is recorded as the character's line
 /// and later extracted as dialogue — a self-sustaining corruption.
 ///
-/// A block counts as protocol only on evidence: it must name a function in
-/// `known`. Markup in prose, and a block naming a tool this build does not
-/// have, are both speech and are left untouched.
+/// A block counts as protocol on a **machine signature**, independent of
+/// whether the named tool is one this build has: the opener must be
+/// `<tool_call` (a keyword no in-world tag borrows) or `<function=` (the
+/// `key=value` attribute form — a character writing markup writes
+/// `<function>…</function>`, never `function=…`). A bare `<function>` or
+/// `<信件>` is the character speaking and is left untouched.
 /// Drop the invisible characters a model may slip into a tag.
 ///
 /// U+200B (zero-width space) is the one that actually showed up inside
@@ -483,14 +510,14 @@ fn is_invisible(c: char) -> bool {
     )
 }
 
-fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
+fn strip_foreign_tool_protocol(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0;
 
     while i < lines.len() {
         let clean = strip_invisible(lines[i]);
-        let opens = is_protocol_open(&clean);
+        let opens = count_protocol_opens(&clean) > 0;
 
         if !opens {
             out.push(lines[i].to_string());
@@ -512,8 +539,8 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
         let mut saw_close = false;
         while j < lines.len() {
             let c = strip_invisible(lines[j]);
-            depth += i32::from(is_protocol_open(&c)) - i32::from(is_protocol_close(&c));
-            if depth <= 0 && j > start {
+            depth += count_protocol_opens(&c) - count_protocol_closes(&c);
+            if depth <= 0 {
                 saw_close = true;
                 break;
             }
@@ -524,18 +551,7 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
         // argument block becomes a paragraph of nonsense in the transcript.
         let end = if saw_close { j + 1 } else { lines.len() };
 
-        let block: String = lines[start..end]
-            .iter()
-            .map(|l| strip_invisible(l))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let names_known_tool = known.iter().any(|name| block.contains(name.as_str()));
-
-        if !names_known_tool {
-            // No known tool named: this is the character speaking about markup
-            // or a tool we do not have. Keep it verbatim.
-            out.extend(lines[start..end].iter().map(|l| (*l).to_string()));
-        } else if start + 1 == end {
+        if start + 1 == end {
             // The whole block sat on one line, so the line is not the block.
             //
             // Models do not reserve a line for the call any more than they
@@ -546,8 +562,13 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
             // destroyed by protocol rather than protocol recorded as dialogue.
             //
             // Only the tag span goes. What the character said on either side of
-            // it stays, in order.
-            out.push(cut_inline_block(lines[start]));
+            // it stays, in order. A line the cut emptied is dropped; an authored
+            // blank line is a pause and stays — the same rule the JSON layer's
+            // `drop_emptied_lines` follows.
+            let cut = cut_inline_block(lines[start]);
+            if !cut.trim().is_empty() {
+                out.push(cut);
+            }
         } else {
             // A block that owns its lines takes them with it; the character
             // never said them.
@@ -555,7 +576,6 @@ fn strip_foreign_tool_protocol(text: &str, known: &[String]) -> String {
         i = end;
     }
 
-    out.retain(|line| !line.trim().is_empty());
     out.join("\n")
 }
 
@@ -584,14 +604,22 @@ fn cut_inline_block(line: &str) -> String {
         if is_invisible(c) {
             continue;
         }
-        for step in 1..=c.len_utf8() {
+        // `offsets[n]` is where byte `n` of `clean` **starts** in `line`: a
+        // 3-byte hanzi at line byte `at` contributes starts `at, at+1, at+2`.
+        // (Emitting `at+step` instead recorded the *end* of each byte, so a
+        // cut kept the tag's leading `<` whenever the tag followed a
+        // multi-byte character.)
+        for step in 0..c.len_utf8() {
             offsets.push(at + step);
         }
     }
     offsets.push(line.len());
     debug_assert_eq!(offsets.len(), clean.len() + 1);
 
-    let Some(open_at) = clean.find("<tool_call").or_else(|| clean.find("<function")) else {
+    let Some(open_at) = clean
+        .find("<tool_call")
+        .or_else(|| clean.find("<function="))
+    else {
         // No tag in the stripped copy means no tag in the line, so the line is
         // the character's own.
         return line.to_string();
@@ -621,12 +649,22 @@ fn closing_tag_len(s: &str) -> usize {
     s.find('>').map_or(s.len(), |at| at + 1)
 }
 
-fn is_protocol_open(line: &str) -> bool {
-    line.contains("<tool_call") || line.contains("<function")
+/// How many protocol **openers** a line carries.
+///
+/// Counted, not merely detected: a line can open a dialect block and close a
+/// nested one (`<tool_call><function=x></function>`), and the depth must see
+/// that difference. A boolean presence test reads such a line as balanced, so
+/// the block boundary lands one line late and the line after a single-line
+/// block is swallowed.
+fn count_protocol_opens(line: &str) -> i32 {
+    // `<function=` (with the `key=value` attribute) is machine syntax; a bare
+    // `<function>` is an in-world noun tag and must survive.
+    line.matches("<tool_call").count() as i32 + line.matches("<function=").count() as i32
 }
 
-fn is_protocol_close(line: &str) -> bool {
-    line.contains("</tool_call") || line.contains("</function")
+/// How many protocol **closers** a line carries. See [`count_protocol_opens`].
+fn count_protocol_closes(line: &str) -> i32 {
+    line.matches("</tool_call").count() as i32 + line.matches("</function>").count() as i32
 }
 
 /// Render the tools section that gets appended to a prompt.
@@ -679,8 +717,9 @@ mod tests {
 
     #[test]
     fn parses_one_call() {
-        let calls = parse_tool_calls(
+        let calls = parse_tool_calls_with_limit(
             "前面是台词\n{\"tool\": \"recall_memories\", \"args\": {\"query\": \"那把刀\"}}\n",
+            MAX_TOOL_CALLS_PER_ITERATION,
         );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "recall_memories");
@@ -690,7 +729,7 @@ mod tests {
     #[test]
     fn parses_multiple_calls_across_lines() {
         let text = "{\"tool\": \"a\", \"args\": {}}\n普通文本\n{\"tool\": \"b\", \"args\": {}}";
-        let calls = parse_tool_calls(text);
+        let calls = parse_tool_calls_with_limit(text, MAX_TOOL_CALLS_PER_ITERATION);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "a");
         assert_eq!(calls[1].name, "b");
@@ -698,7 +737,10 @@ mod tests {
 
     #[test]
     fn missing_args_defaults_to_empty() {
-        let calls = parse_tool_calls("{\"tool\": \"perceive_nearby\"}");
+        let calls = parse_tool_calls_with_limit(
+            "{\"tool\": \"perceive_nearby\"}",
+            MAX_TOOL_CALLS_PER_ITERATION,
+        );
         assert_eq!(calls.len(), 1);
         assert!(calls[0].args.is_empty());
     }
@@ -721,12 +763,22 @@ mod tests {
     }
 
     #[test]
-    fn lookalike_in_prose_is_not_stripped() {
-        // A character quoting the syntax inside dialogue: parses as JSON but
-        // has no "tool" string → dialogue, kept everywhere.
+    fn a_call_shaped_object_in_prose_is_stripped_though_the_executor_ignores_it() {
+        // A character quoting the syntax inside dialogue: the shape is a call, so
+        // the scrubber cuts it — but the executor still refuses the unknown name,
+        // so nothing was run either. The transcript guarantee does not depend on
+        // the executor accepting the shape.
         let text = "他说：{\"tool\": \"不是真的调用\", \"args\": {}} 然后笑了。";
         assert!(parse_tool_calls(text).is_empty());
-        assert_eq!(strip_tool_lines(text), text);
+        let cleaned = strip_tool_lines(text);
+        assert!(
+            !cleaned.contains("不是真的调用"),
+            "call shape leaked: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("他说：") && cleaned.contains("然后笑了。"),
+            "prose lost: {cleaned}"
+        );
     }
 
     #[test]
@@ -768,8 +820,8 @@ mod tests {
     ///
     /// The risk in a dialect-agnostic scrubber is over-reach: a model that
     /// *talks about* markup, or a character reading a letter that contains
-    /// angle brackets, must keep its line. Only a block that actually names a
-    /// tool is protocol.
+    /// angle brackets, must keep its line. Only a block carrying a machine
+    /// signature is protocol.
     #[test]
     fn markup_in_prose_is_not_scrubbed() {
         let text = "（他念着信上的字）<信件>父亲大人安好</信件>";
@@ -780,20 +832,51 @@ mod tests {
         );
     }
 
-    /// Angle brackets alone are not enough to condemn a block.
-    ///
-    /// This is the line between the two tests above: the dialect is only
-    /// protocol when it names something the system actually has. A block whose
-    /// function name is not a known tool is a character talking about a tool
-    /// that does not exist here.
+    /// The `function=` attribute is the machine signature, and it condemns the
+    /// block even when the tool is one this build does not have: no in-world
+    /// character writes `function=…` inside a tag, so a hallucinated tool name
+    /// is still protocol, not speech.
     #[test]
-    fn a_block_naming_an_unknown_function_is_kept_as_prose() {
+    fn a_block_with_function_attribute_is_stripped_even_when_the_tool_is_unknown() {
         let text = "（她低声）<function=send_email>寄给远方</function>";
-        assert_eq!(
-            strip_tool_lines(text),
-            text,
-            "we have no send_email; that is the character speaking"
-        );
+        assert_eq!(strip_tool_lines(text), "（她低声）");
+    }
+
+    /// The flip side: a bare `<function>` tag — no `=` attribute — is an
+    /// in-world noun tag, exactly like `<信件>`. It must survive.
+    #[test]
+    fn a_bare_function_tag_without_attribute_is_kept_as_prose() {
+        let text = "（他翻着笔记）<function>解析几何</function>这一章。";
+        assert_eq!(strip_tool_lines(text), text);
+    }
+
+    /// A single-line block must not swallow the line after it: its depth hits
+    /// zero on the opening line, and the boundary has to land there.
+    #[test]
+    fn a_single_line_block_does_not_swallow_the_next_line() {
+        let text = "<tool_call>x</tool_call>\n她笑了。";
+        assert_eq!(strip_tool_lines(text), "她笑了。");
+    }
+
+    /// Same for the `function=` dialect, mid-sentence.
+    #[test]
+    fn a_single_line_function_block_does_not_swallow_the_next_line() {
+        let text = "（她低声）<function=send_email>寄给远方</function>\n她笑了。";
+        assert_eq!(strip_tool_lines(text), "（她低声）\n她笑了。");
+    }
+
+    /// An authored blank line is a pause, not protocol debris: it survives.
+    #[test]
+    fn an_authored_blank_line_survives() {
+        let text = "第一段\n\n第二段";
+        assert_eq!(strip_tool_lines(text), text);
+    }
+
+    /// The blank lines around a block survive too; only the block's line goes.
+    #[test]
+    fn blank_lines_around_a_block_survive() {
+        let text = "第一段\n\n<tool_call>x</tool_call>\n\n第二段";
+        assert_eq!(strip_tool_lines(text), "第一段\n\n\n第二段");
     }
 
     #[test]
@@ -885,12 +968,29 @@ mod tests {
         assert_eq!(strip_tool_lines(text), text);
     }
 
-    /// A well-formed object naming a tool this build does not have is a
-    /// character talking about a tool that does not exist here. Same evidence
-    /// rule as the foreign-dialect scrubber: known name or it is speech.
+    /// A well-formed object with the call shape is stripped even when the tool
+    /// is one this build does not have: the shape, not the name, is the
+    /// evidence. (A character talking about a tool writes prose; a
+    /// `{"tool": …, "args": …}` object is a call.)
     #[test]
-    fn an_embedded_object_naming_an_unknown_tool_is_kept() {
+    fn an_embedded_object_with_call_shape_is_stripped_even_when_the_tool_is_unknown() {
         let text = "她说：{\"tool\": \"send_letter\", \"args\": {\"to\": \"母亲\"}} 然后笑了。";
+        let cleaned = strip_tool_lines(text);
+        assert!(
+            !cleaned.contains("send_letter"),
+            "unknown-tool call shape leaked: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("她说：") && cleaned.contains("然后笑了。"),
+            "prose lost: {cleaned}"
+        );
+    }
+
+    /// The pair is what condemns: a name field alone, with no arguments field,
+    /// is a character writing JSON about a tool, not a call to one.
+    #[test]
+    fn an_object_without_call_shape_is_kept() {
+        let text = "他取出{\"tool\": \"锤子\"}掂了掂。";
         assert_eq!(strip_tool_lines(text), text);
     }
 
@@ -917,13 +1017,25 @@ mod tests {
         assert!(cleaned.contains("真的吗？"), "prose lost: {cleaned}");
     }
 
+    /// The cap trims, and it trims to the number it was handed.
+    ///
+    /// `parse_tool_calls_with_limit`, not `parse_tool_calls`: the wrapper reads
+    /// `DIORAMA_MAX_TOOL_CALLS` from the owner's saved settings, so a test of the
+    /// trimming rule run through it would fail on the machine of whoever set that
+    /// box — and say nothing about why.
     #[test]
     fn budget_caps_calls_per_iteration() {
         let mut text = String::new();
         for i in 0..10 {
             text.push_str(&format!("{{\"tool\": \"t{i}\", \"args\": {{}}}}\n"));
         }
-        assert_eq!(parse_tool_calls(&text).len(), MAX_TOOL_CALLS_PER_ITERATION);
+        assert_eq!(
+            parse_tool_calls_with_limit(&text, MAX_TOOL_CALLS_PER_ITERATION).len(),
+            MAX_TOOL_CALLS_PER_ITERATION
+        );
+        assert_eq!(parse_tool_calls_with_limit(&text, 2).len(), 2);
+        // Fewer calls than the budget: nothing is trimmed, nothing is invented.
+        assert_eq!(parse_tool_calls_with_limit(&text, 99).len(), 10);
     }
 
     #[test]
@@ -987,42 +1099,46 @@ mod tests {
     }
 
     #[test]
-    fn max_tool_iterations_from_env_var() {
-        std::env::set_var("DIORAMA_MAX_TOOL_ITERATIONS", "5");
-        assert_eq!(max_tool_iterations(), 5);
-        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
+    fn max_tool_iterations_parses_the_configured_value() {
+        assert_eq!(parse_max_tool_iterations(Some("5".to_owned())), 5);
     }
 
     #[test]
-    fn max_tool_iterations_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_MAX_TOOL_ITERATIONS", "not_a_number");
-        assert_eq!(max_tool_iterations(), MAX_TOOL_ITERATIONS);
-        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
+    fn max_tool_iterations_invalid_value_uses_default() {
+        assert_eq!(
+            parse_max_tool_iterations(Some("not_a_number".to_owned())),
+            MAX_TOOL_ITERATIONS
+        );
     }
 
     #[test]
-    fn max_tool_calls_from_env_var() {
-        std::env::set_var("DIORAMA_MAX_TOOL_CALLS", "7");
-        assert_eq!(max_tool_calls_per_iteration(), 7);
-        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
+    fn max_tool_calls_parses_the_configured_value() {
+        assert_eq!(parse_max_tool_calls(Some("7".to_owned())), 7);
     }
 
     #[test]
-    fn max_tool_calls_invalid_env_var_uses_default() {
-        std::env::set_var("DIORAMA_MAX_TOOL_CALLS", "xyz");
-        assert_eq!(max_tool_calls_per_iteration(), MAX_TOOL_CALLS_PER_ITERATION);
-        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
+    fn max_tool_calls_invalid_value_uses_default() {
+        assert_eq!(
+            parse_max_tool_calls(Some("xyz".to_owned())),
+            MAX_TOOL_CALLS_PER_ITERATION
+        );
     }
 
     #[test]
-    fn env_var_absent_uses_default_iterations() {
-        std::env::remove_var("DIORAMA_MAX_TOOL_ITERATIONS");
-        assert_eq!(max_tool_iterations(), MAX_TOOL_ITERATIONS);
+    fn an_absent_knob_uses_default_iterations() {
+        assert_eq!(
+            parse_max_tool_iterations(None),
+            MAX_TOOL_ITERATIONS,
+            "no file line and no exported variable must not mean zero"
+        );
     }
 
     #[test]
-    fn env_var_absent_uses_default_calls() {
-        std::env::remove_var("DIORAMA_MAX_TOOL_CALLS");
-        assert_eq!(max_tool_calls_per_iteration(), MAX_TOOL_CALLS_PER_ITERATION);
+    fn an_absent_knob_uses_default_calls() {
+        assert_eq!(
+            parse_max_tool_calls(None),
+            MAX_TOOL_CALLS_PER_ITERATION,
+            "no file line and no exported variable must not mean zero"
+        );
     }
 }

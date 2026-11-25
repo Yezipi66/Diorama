@@ -123,13 +123,15 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
         user: userId,
         characters: chosenIds.map((id) => characterSpec(id, selected[id])),
         cards_dir: info.cardsDir,
-        window: 20,
+        // 不传 window：这个数只有一个来源（设置 › 对话 › 上下文窗口 /
+        // DIORAMA_HISTORY_WINDOW）。写死 20 在这里，等于把设置页那个控件
+        // 变成摆设 —— 后端优先用命令行给的值，`Some(20)` 会盖住设置。
       });
       toast.success("对话已开始");
       setOpen(false);
       onStarted?.();
     } catch (e) {
-      toast.error(`开局失败：${String(e)}`);
+      toast.error(`开始对话失败：${String(e)}`);
     } finally {
       setStarting(false);
     }
@@ -140,12 +142,12 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="gap-1.5">
           <Plus className="h-3.5 w-3.5" />
-          开新故事
+          新建世界
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>开新故事</DialogTitle>
+          <DialogTitle>新建世界</DialogTitle>
           <DialogDescription>
             选一个玩家角色，再勾选要出场的角色。位置可以不填。
           </DialogDescription>

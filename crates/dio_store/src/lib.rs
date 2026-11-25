@@ -78,6 +78,7 @@
 //! -- so old and new derived data coexist with no schema change and no rewrite
 //! here. A guard test enforces the neutrality.
 
+pub mod map_path;
 pub mod payload;
 pub mod sqlite;
 
@@ -86,6 +87,5 @@ pub use payload::{
     CONFLICT_DIR, PAYLOAD_ROOT_SUFFIX, STAGING_DIR,
 };
 pub use sqlite::{
-    diagnose, CastRemoval, FailureKind, SqliteCharacterMemoryRepository, StoreError,
-    SCHEMA_VERSION,
+    diagnose, CastRemoval, FailureKind, SqliteCharacterMemoryRepository, StoreError, SCHEMA_VERSION,
 };

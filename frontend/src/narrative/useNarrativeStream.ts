@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getSessionHistory, groupTurns, sendMessage } from "../api";
+import { getSessionHistory, groupTurns, sendMessage, NO_ACTIVE_SESSION } from "../api";
 import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
 import type { Message } from "../types/Message";
@@ -62,6 +62,13 @@ export function useNarrativeStream(
   /** 正在输入的角色 id。speaker-change 设，chat-output 或换人时清。 */
   const [typingCharacterId, setTypingCharacterId] = useState<string | null>(null);
   /**
+   * 这一回合正在被回答（#47）。
+   *
+   * 来自后端的 `chat-busy`，不是从前端事件推的 —— 见
+   * `types/TauriEvents.ts` 里 `ChatBusyEvent` 的说明。
+   */
+  const [generating, setGenerating] = useState(false);
+  /**
    * 运行时状态行（`chat-note`）：`…世界正在变化...` 这类进程自己打印的行。
    *
    * **按 key 存（Map），不是数组** —— key 就是正文本身。结算**落地**时后端
@@ -117,7 +124,13 @@ export function useNarrativeStream(
 
   // ── 收到新消息（chat-output 事件）──
   const appendOutput = useCallback(
-    (characterName: string, text: string, turnId: string | null, speakerId: string | null) => {
+    (
+      characterName: string,
+      text: string,
+      turnId: string | null,
+      speakerId: string | null,
+      scene?: string,
+    ) => {
       nextIdRef.current += 1;
       const id = `live_${nextIdRef.current}`;
       setMessages((prev) => [
@@ -129,6 +142,8 @@ export function useNarrativeStream(
           text,
           character_id: speakerId,
           characterName,
+          // 空串当没有：没有地点就不参与换场判断。
+          scene: scene ? scene : undefined,
           timestamp: Date.now(),
         },
       ]);
@@ -146,6 +161,14 @@ export function useNarrativeStream(
   const setSpeaker = useCallback((characterId: string) => {
     // 换人时上一个思考点必然清除，不留悬挂。
     setTypingCharacterId(characterId);
+  }, []);
+
+  // ── 这一回合在不在被回答（chat-busy 事件）──
+  //
+  // 只有后端知道：一轮里可能先一个角色、再另一个角色，中间那段
+  // `speaker-change` 是空的，从它推会闪；`chat-output` 也判不出轮末。
+  const setBusy = useCallback((busy: boolean) => {
+    setGenerating(busy);
   }, []);
 
   // ── 运行时状态行（chat-note 事件）──
@@ -202,8 +225,8 @@ export function useNarrativeStream(
         const message = String(e);
         // 后端说没有对话在跑 —— 这是后端的判断，比前端的派生值更权威，
         // 让 App 去重新问一次状态，而不是在这一层再造一个会过期的标记。
-        if (message.includes("No active chat session")) {
-          setError("当前没有进行中的对话，先开始一个故事再发送。");
+        if (message.includes(NO_ACTIVE_SESSION)) {
+          setError("当前没有进行中的对话，先新建一个世界再发送。");
           onSessionLost?.();
           return;
         }
@@ -248,6 +271,7 @@ export function useNarrativeStream(
     loading,
     error,
     typingCharacterId,
+    generating,
     typingCharacterName,
     runtimeNotes,
     noSession,
@@ -255,6 +279,7 @@ export function useNarrativeStream(
     appendOutput,
     appendNote,
     setSpeaker,
+    setBusy,
     send,
     setError,
   };

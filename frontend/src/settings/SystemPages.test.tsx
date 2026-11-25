@@ -1,0 +1,267 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { SettingsDialog } from "./SettingsDialog";
+
+const getSettings = vi.fn();
+const saveSettings = vi.fn();
+const listPromptTemplates = vi.fn();
+
+vi.mock("../api", () => ({
+  getSettings: () => getSettings(),
+  listPromptTemplates: () => listPromptTemplates(),
+  saveSettings: (value: unknown) => saveSettings(value),
+  clearApiKey: () => Promise.resolve(),
+}));
+
+const BASE = {
+  chat_api_key: "",
+  write_api_key: "",
+  director_api_key: "",
+  state_api_key: "",
+  card_api_key: "",
+  history_window: 20,
+  history_records_per_turn: 10,
+  delete_memories_with_session: false,
+  director_max_retries: 3,
+  director_retry_delay_ms: 500,
+  state_max_retries: 3,
+  state_retry_delay_ms: 500,
+  max_tool_calls_per_iteration: 4,
+  max_tool_iterations: 3,
+  hard_cap: 8,
+  decay_factor: 0.7,
+  reply_order: "natural",
+  divergence_threshold: 10,
+  self_write_rounds: 50,
+  no_reply_notice: "此刻没有可回应的角色。",
+card_tool_enabled: true,
+portrait_endpoint: "",
+portrait_workflow: "",
+  role_anchor_unlock_turn: 50,
+};
+
+beforeEach(() => {
+  getSettings.mockReset();
+  getSettings.mockResolvedValue({ ...BASE });
+  saveSettings.mockReset();
+  saveSettings.mockResolvedValue(undefined);
+  listPromptTemplates.mockReset();
+  listPromptTemplates.mockResolvedValue([]);
+});
+
+async function openPage(label: string) {
+  render(<SettingsDialog open onOpenChange={() => {}} />);
+  await screen.findByRole("button", { name: "连接与模型" });
+  fireEvent.click(screen.getByRole("button", { name: label }));
+}
+
+/** 七页同时挂载，保存按钮按所在页取，避免拿到隐藏页的同名按钮。 */
+function pageSave(page: string) {
+  return within(screen.getByTestId(`settings-page-${page}`)).getByTestId("number-fields-save");
+}
+
+describe("系统页数值控件接线", () => {
+  it("生效时机只在标题下说一次，底部只说各节分别保存", async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    await screen.findByRole("button", { name: "连接与模型" });
+    expect(screen.getByText("各节分别保存。")).toBeTruthy();
+    const description = screen.getByText(/设置保存在本机配置目录/).textContent ?? "";
+    expect(description).toContain("从下一次新建世界或切换世界起生效");
+  });
+
+  it("导演页展示已生效的重试与调度旋钮", async () => {
+    await openPage("导演");
+    expect(screen.getByTestId("field-director-retries")).toBeTruthy();
+    expect(screen.getByTestId("field-director-delay")).toBeTruthy();
+    expect(screen.getByTestId("field-hard-cap")).toBeTruthy();
+    expect(screen.getByTestId("field-decay-factor")).toBeTruthy();
+  });
+
+  it("导演页的发言者选择策略只有两种真正不同的取值", async () => {
+    await openPage("导演");
+    const select = screen.getByTestId("field-reply-order");
+    expect(select.tagName).toBe("SELECT");
+    expect(Array.from(select.querySelectorAll("option")).map((o) => o.textContent)).toEqual([
+      "按名单顺序",
+      "优先发言少者",
+    ]);
+  });
+
+  it("切换发言者选择策略后整包回传，只覆盖该字段", async () => {
+    await openPage("导演");
+    fireEvent.change(screen.getByTestId("field-reply-order"), {
+      target: { value: "auto" },
+    });
+    const save = pageSave("director");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.reply_order).toBe("auto");
+    expect(payload.hard_cap).toBe(8);
+    expect(payload.history_window).toBe(20);
+  });
+
+  it("状态页展示刚接线的重试旋钮", async () => {
+    await openPage("状态");
+    expect(screen.getByTestId("field-state-retries")).toBeTruthy();
+    expect(screen.getByTestId("field-state-delay")).toBeTruthy();
+  });
+
+  it("写入页展示自动写入间隔，并随整包回传", async () => {
+    await openPage("写入");
+    const input = screen.getByTestId("field-self-write-rounds");
+    expect((input as HTMLInputElement).value).toBe("50");
+    fireEvent.change(input, { target: { value: "12" } });
+    fireEvent.click(pageSave("write"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    expect(saveSettings.mock.calls[0][0].self_write_rounds).toBe(12);
+    expect(saveSettings.mock.calls[0][0].history_window).toBe(20);
+  });
+
+  it("对话页的无人回应提示可清空，空串随整包回传", async () => {
+    await openPage("对话");
+    const input = screen.getByTestId("field-no-reply-notice");
+    expect((input as HTMLInputElement).value).toBe("此刻没有可回应的角色。");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("notice-save"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    expect(saveSettings.mock.calls[0][0].no_reply_notice).toBe("");
+    expect(saveSettings.mock.calls[0][0].history_window).toBe(20);
+  });
+
+  it("角色卡页展示生成开关与立绘配置，关时整包回传 false", async () => {
+    await openPage("角色卡");
+    const toggle = screen.getByTestId("field-card-tool-enabled");
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByTestId("field-portrait-endpoint"), {
+      target: { value: "http://127.0.0.1:8188" },
+    });
+    fireEvent.change(screen.getByTestId("field-portrait-workflow"), {
+      target: { value: "/workflows/portrait.json" },
+    });
+    fireEvent.click(screen.getByTestId("card-settings-save"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.card_tool_enabled).toBe(false);
+    expect(payload.portrait_endpoint).toBe("http://127.0.0.1:8188");
+    expect(payload.portrait_workflow).toBe("/workflows/portrait.json");
+    expect(payload.no_reply_notice).toBe("此刻没有可回应的角色。");
+  });
+
+  it("连接引用按钮定位到连接配置锚点", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      await openPage("角色卡");
+      fireEvent.click(screen.getByRole("button", { name: "查看连接与模型" }));
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+      expect(document.querySelector('[data-slot="settings-connections"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-settings-page="overview"]')?.getAttribute("aria-current"),
+      ).toBe("page");
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("对话页展示工具预算旋钮", async () => {
+    await openPage("对话");
+    expect(screen.getByTestId("field-max-tool-calls")).toBeTruthy();
+    expect(screen.getByTestId("field-max-tool-iterations")).toBeTruthy();
+  });
+
+  it("保存状态重试次数时整包回传，只覆盖本页字段", async () => {
+    await openPage("状态");
+    const input = screen.getByTestId("field-state-retries");
+    fireEvent.change(input, { target: { value: "7" } });
+    const save = pageSave("state");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.state_max_retries).toBe(7);
+    expect(payload.state_retry_delay_ms).toBe(500);
+    // 未展示的字段必须原样交回，否则一次保存会抹掉它们。
+    expect(payload.director_max_retries).toBe(3);
+    expect(payload.history_window).toBe(20);
+    expect(payload.chat_api_key).toBe("");
+  });
+
+  it("非法数值禁用保存", async () => {
+    await openPage("导演");
+    fireEvent.change(screen.getByTestId("field-decay-factor"), {
+      target: { value: "abc" },
+    });
+    const save = pageSave("director");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(true));
+  });
+});
+
+describe("设置页草稿的生命周期", () => {
+  const openDialog = async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    await screen.findByRole("button", { name: "连接与模型" });
+  };
+
+  it("导航往返后，各页输入到一半的值仍在", async () => {
+    await openDialog();
+    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.click(screen.getByRole("button", { name: "导演" }));
+    fireEvent.change(screen.getByTestId("field-director-retries"), {
+      target: { value: "9" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    fireEvent.change(screen.getByTestId("context-multiplier-input"), {
+      target: { value: "7" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "连接与模型" }));
+    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("sk-half");
+    fireEvent.click(screen.getByRole("button", { name: "导演" }));
+    expect((screen.getByTestId("field-director-retries") as HTMLInputElement).value).toBe("9");
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect((screen.getByTestId("context-multiplier-input") as HTMLInputElement).value).toBe("7");
+  });
+
+  it("一页保存后，其它页未提交的草稿不被重置", async () => {
+    await openDialog();
+    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.click(screen.getByRole("button", { name: "导演" }));
+    fireEvent.change(screen.getByTestId("field-director-retries"), {
+      target: { value: "9" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "写入" }));
+    fireEvent.change(screen.getByTestId("field-divergence"), {
+      target: { value: "17" },
+    });
+    // 在状态页保存，走完整的 reload() 链路。
+    fireEvent.click(screen.getByRole("button", { name: "状态" }));
+    fireEvent.change(screen.getByTestId("field-state-retries"), {
+      target: { value: "6" },
+    });
+    fireEvent.click(pageSave("state"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "连接与模型" }));
+    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("sk-half");
+    fireEvent.click(screen.getByRole("button", { name: "导演" }));
+    expect((screen.getByTestId("field-director-retries") as HTMLInputElement).value).toBe("9");
+    fireEvent.click(screen.getByRole("button", { name: "写入" }));
+    expect((screen.getByTestId("field-divergence") as HTMLInputElement).value).toBe("17");
+  });
+
+  it("关闭再打开时草稿按设计归零", async () => {
+    const onOpenChange = vi.fn();
+    const view = render(<SettingsDialog open onOpenChange={onOpenChange} />);
+    await screen.findByRole("button", { name: "连接与模型" });
+    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+
+    view.rerender(<SettingsDialog open={false} onOpenChange={onOpenChange} />);
+    view.rerender(<SettingsDialog open onOpenChange={onOpenChange} />);
+    await screen.findByRole("button", { name: "连接与模型" });
+    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("");
+  });
+});

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理页左栏 · 设置页做法对照</title>
+<!--
+  配色对照样机，不是真机截图。只画左栏骨架，用于裁决是否把管理页左栏
+  从「整条实底」改成设置页那种「透明底 + 选中行高亮」。
+
+  左 = 当前：左栏 var(--muted) 实底，选中行 var(--accent) + 左边框
+  右 = 提议：左栏透明（与右栏同为 --background），只留右边框；选中行仍用 --accent + 左边框
+  取值仍来自 shadcn token，但沿用管理页自己的写法，不照抄设置页的 utility 串。
+-->
+<style>
+  :root {
+    --background: hsl(240 10% 3.9%);
+    --foreground: hsl(0 0% 98%);
+    --muted: hsl(240 3.7% 15.9%);
+    --accent: hsl(240 3.7% 15.9%);
+    --muted-foreground: hsl(240 5% 64.9%);
+    --border: hsl(240 3.7% 15.9%);
+    --primary: hsl(0 0% 98%);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 26px 32px;
+    background: var(--background); color: var(--foreground);
+    font-family: "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+    font-size: 12px; line-height: 1.55;
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
+  .sub { font-size: 11px; color: var(--muted-foreground); margin: 0 0 18px; }
+  .cols { display: flex; gap: 20px; align-items: flex-start; }
+  .col { flex: 1; min-width: 0; }
+  .colhead { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+  .colhead span { display: block; font-weight: 400; color: var(--muted-foreground); font-size: 10px; }
+  .values { font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--muted-foreground); margin-bottom: 8px; }
+  .values b { color: var(--foreground); font-weight: 500; }
+
+  .page { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; height: 290px; display: flex; flex-direction: column; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 38px; flex: none;
+            border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); font-weight: 600; }
+  .body { flex: 1; display: grid; grid-template-columns: 150px minmax(0,1fr); min-height: 0; }
+  .rail { padding: 10px 8px; border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .label { font-size: 10; color: var(--muted-foreground); padding: 2px 8px 8px; }
+  .row { display: block; width: 100%; text-align: left; padding: 7px 9px; border-radius: 5px; font-size: 11px;
+         border-left: 2px solid transparent; color: var(--muted-foreground); margin-bottom: 3px; }
+  .row:hover { background: var(--accent); color: var(--foreground); }
+  .row.on { border-left-color: var(--primary); background: var(--accent); color: var(--foreground); }
+  .content { padding: 12px 14px; }
+  .content h3 { margin: 0 0 10px; font-size: 12px; }
+  .content .line { height: 7px; border-radius: 3px; background: var(--muted); margin-bottom: 9px; }
+  .content .line.w70 { width: 70%; }
+  .content .line.w45 { width: 45%; }
+
+  /* 当前：左栏实底 */
+  .a .rail { background: var(--muted); }
+  .a .topbar { background: var(--muted); }
+
+  /* 提议：左栏透明，选中行高亮 */
+  .b .rail { background: transparent; }
+  .b .topbar { background: var(--muted); }
+
+  .note { margin-top: 18px; font-size: 11px; color: var(--muted-foreground); }
+  .note div { margin: 3px 0; }
+</style>
+</head>
+<body>
+
+<h1>管理页左栏 · 设置页做法对照</h1>
+<p class="sub">左 = 当前整条实底；右 = 改成透明底、选中行高亮。两栏都用同一组 shadcn 取值。</p>
+
+<div class="cols">
+  <div class="col a">
+    <div class="colhead">当前 <span>整条左栏实底</span></div>
+    <div class="values">容器 <b>var(--muted)</b> · 选中行 <b>var(--accent)</b></div>
+    <div class="page">
+      <div class="topbar">世界设定</div>
+      <div class="body">
+        <div class="rail">
+          <div class="label">世界</div>
+          <div class="row on">世界1 · 当前</div>
+          <div class="row">世界2</div>
+          <div class="row">世界3</div>
+        </div>
+        <div class="content"><h3>章节</h3><div class="line"></div><div class="line w70"></div><div class="line w45"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col b">
+    <div class="colhead">提议 <span>透明底，选中行高亮（设置页做法）</span></div>
+    <div class="values">容器 <b>transparent</b> · 选中行 <b>var(--accent)</b></div>
+    <div class="page">
+      <div class="topbar">世界设定</div>
+      <div class="body">
+        <div class="rail">
+          <div class="label">世界</div>
+          <div class="row on">世界1 · 当前</div>
+          <div class="row">世界2</div>
+          <div class="row">世界3</div>
+        </div>
+        <div class="content"><h3>章节</h3><div class="line"></div><div class="line w70"></div><div class="line w45"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="note">
+  <div>后者与设置页左栏同做法：容器透明，靠选中行的底色与左边框标记当前项，未选中行悬停才亮。</div>
+  <div>沿用管理页现有取值（选中行 var(--accent)、边框 color-mix），不照抄设置页的 utility 串。</div>
+</div>
+
+</body>
+</html>

@@ -560,12 +560,37 @@ fn a_turn_that_recalled_nothing_files_no_attribution() {
 // 10. 段秩序与「你是谁」：身份段、并进工具节的【指代他人】、说话人前缀
 // ---------------------------------------------------------------------------
 
+/// 工具名。清单里合法地列着它们，散文里出现它们不合法 —— 角色读到的
+/// 是一句话，一句里冒出的 `get_own_card` 会被当成可说的词，直接漏进台词。
+const TOOL_NAMES: &[&str] = &[
+    "get_own_card",
+    "get_own_state",
+    "observe_target",
+    "perceive_nearby",
+    "recall_memories",
+    "mark_for_memory",
+    "listen_to",
+    "write_own_memory",
+    "propose_state_change",
+    "set_own_",
+];
+
+/// 一段散文里点名的工具。空 = 这段只说事，不派活。
+fn tools_named_in(text: &str) -> Vec<&'static str> {
+    TOOL_NAMES
+        .iter()
+        .copied()
+        .filter(|name| text.contains(name))
+        .collect()
+}
+
 /// 2026-10-22 重构之后的契约（原来只测「指代他人段在输入之前」）：
 ///
 /// - **❸**「指代他人」并进 `tools.available`（独立的
 ///   `system.reference_others` 段取消），工具清单仍是最后一段、
 ///   `user.current_user_input` 仍在它之前；
-/// - **❷** 工具清单末尾说清卡不在提示里 ——「已注入」那句假话必须绝迹；
+/// - **❷** 工具清单末尾说清卡不在提示里 ——「已注入」那句假话必须绝迹，
+///   而这句缺席声明**一个工具名都不提**；
 /// - **❶** 身份段 `character.character_core` 在 `character.character_state`
 ///   之前（slot 60 < 70 的位置），正文的名字/种族来自**角色状态**；
 /// - **❷** handshake 里「你就是那个人」被替换成真名；
@@ -617,37 +642,47 @@ fn the_prompt_carries_the_identity_and_the_reference_section_inside_the_tools_li
         !tools.contains("已注入"),
         "the old lie must be gone from the prompt: {tools}"
     );
+    //  ❷ 缺席声明是清单的末尾一句：它说清卡不在提示里，并且不提名任何工具。
+    //  工具名要出现在清单里（那里是列名字的地方），不能出现在这句里 ——
+    //  散文点了名，模型就把名字演成台词。
+    let absence = tools
+        .trim_end()
+        .lines()
+        .last()
+        .expect("the tools list ends with the absence sentence");
     assert!(
-        tools.contains("其余需要时用 get_own_card 读"),
-        "the card-absence note is the tools list's tail: {tools}"
+        absence.contains("角色卡") && absence.contains("不在提示里"),
+        "the tail sentence says the card is absent: {absence}"
+    );
+    assert!(
+        tools_named_in(absence).is_empty(),
+        "the absence note names no tool: {absence}"
+    );
+    assert!(
+        tools.contains("## 可用工具") && tools.contains("get_own_card"),
+        "the list itself is where the tool names live: {tools}"
     );
 
-    // ❶ 身份段在 state 之前（slot 60 的位置），三句话从角色状态来。
-    let core_at = labels
-        .iter()
-        .position(|l| *l == "character.character_core")
-        .expect("the identity section is in the prompt");
-    let state_at = labels
-        .iter()
-        .position(|l| *l == "character.character_state")
-        .expect("the state section is in the prompt");
-    assert!(core_at < state_at, "identity before state: {labels:?}");
-    let core = &request.segments[core_at].text;
+    // ❶ 卡 A 没有锚点/原则 —— 事实段整段缺席，介绍不重复第二遍。
     assert!(
-        core.contains("你叫A。") && core.contains("你是human。"),
-        "name and species reach the prompt through the character state: {core}"
+        !labels
+            .iter()
+            .any(|l| l == &"character.character_core".to_string()),
+        "no facts section when the card has none: {labels:?}"
     );
-    assert!(core.contains("character A"), "identity text: {core}");
 
-    // ❷ handshake 里的「你就是那个人」已被真名替换。
+    // ❷ handshake 里的 marker 被合并自我介绍句替换（名字/id/种族/设定）。
     let handshake = request
         .segments
         .iter()
         .find(|s| s.label == "system.handshake_protocol")
         .expect("the handshake is in the prompt");
     assert!(
-        handshake.text.contains("你就是A") && !handshake.text.contains("你就是那个人"),
-        "the handshake names the character: {}",
+        handshake.text.contains("你的名字是A，id是")
+            && handshake.text.contains("种族是human")
+            && handshake.text.contains("你的设定是character A")
+            && !handshake.text.contains("你就是那个人"),
+        "the handshake carries the merged introduction: {}",
         handshake.text
     );
 

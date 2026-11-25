@@ -29,7 +29,7 @@
 use std::path::PathBuf;
 
 use dio_core::session::SessionId;
-use dio_lorebook::lorebook::{Lorebook, LorebookStore};
+use dio_lorebook::lorebook::{Chapter, LoreEntry, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
 use crate::{store, AppError, DEFAULT_SESSION};
@@ -217,7 +217,7 @@ pub fn run_lore(args: &LoreArgs) -> Result<String, AppError> {
     match args.action {
         LoreAction::Replay => run_replay(&repo, args),
         LoreAction::Set => run_set(&repo, args),
-        LoreAction::Log => run_log(&repo),
+        LoreAction::Log => run_log(&repo, args),
         LoreAction::Revert => run_revert(&repo, args),
         LoreAction::Help => Ok(USAGE.to_owned()),
     }
@@ -225,6 +225,7 @@ pub fn run_lore(args: &LoreArgs) -> Result<String, AppError> {
 
 /// Write a new version of the world.
 fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
+    let session = SessionId::new(&args.session);
     // Neither field given is a no-op that still costs a revision. The write
     // is append-only, so nothing is lost — but the version number moves and
     // every `revert --to` after it is off by one from what the author counted.
@@ -237,23 +238,29 @@ fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<St
     }
     // `--text` alone is no longer the whole write. It used to be required,
     // because there was nothing else to give it. Now that `--rules` exists, a
-    // missing `--text` means "leave the canon as it is" — which is what an
+    // missing `--text` means "leave the rules as they are" — which is what an
     // author adding one detail to a finished world actually wants, and refusing
-    // it would make them restate the canon to add a rule and hope they match it.
-    let canon = args
+    // it would make them restate the world to add a rule and hope they match it.
+    //
+    // Both flags name **entries**, so a write keeps the entry ids it is editing
+    // and adds one for the field that is new. That is what lets a toggle
+    // survive the edit: an entry rewritten in place is the same entry, and a
+    // flag pointing at it still points at it.
+    let current = repo.read_lorebook(&session).ok();
+    let text = args
         .text
         .clone()
         .or_else(|| {
-            // No canon given: read the current one so a rules-only write keeps
-            // the world instead of blanking it.
-            repo.read_lorebook()
-                .ok()
-                .map(|l| l.canon)
+            // No text given: keep the world's first entry so a rules-only write
+            // keeps it instead of blanking it.
+            current
+                .as_ref()
+                .and_then(|l| l.entries().next().map(|e| e.content.clone()))
                 .filter(|c| !c.trim().is_empty())
         })
         .ok_or_else(|| {
             AppError::Usage(
-                "lore set: this project has no canon yet — pass --text <TEXT>".to_owned(),
+                "lore set: this project has no world yet — pass --text <TEXT>".to_owned(),
             )
         })?;
 
@@ -262,7 +269,7 @@ fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<St
     // author who clears the text to "start over" would get a project that
     // silently stops telling the model anything, and the prompt would look the
     // same as one that never had rules.
-    if canon.trim().is_empty() {
+    if text.trim().is_empty() {
         return Err(AppError::Usage(
             "lore set: --text must not be blank — a world with no rules is not a world".to_owned(),
         ));
@@ -271,33 +278,102 @@ fn run_set(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<St
         .rules
         .clone()
         .filter(|r| !r.trim().is_empty())
-        .or_else(|| repo.read_lorebook().ok().and_then(|l| l.rules));
+        .or_else(|| {
+            // No rules given: the world's second entry, if it had one. A
+            // book with a single entry keeps one, rather than gaining a blank
+            // second one the author never asked for.
+            current.as_ref().and_then(|l| {
+                l.entries()
+                    .nth(1)
+                    .map(|e| e.content.clone())
+                    .filter(|c| !c.trim().is_empty())
+            })
+        });
     let reason = args.reason.as_deref().unwrap_or("未说明原因").to_owned();
-    let text = &canon;
 
+    let lore = build_book(&current, &text, rules.as_deref());
     let revision = repo
-        .write_lorebook(
-            &Lorebook {
-                canon: canon.clone(),
-                rules,
-            },
-            &reason,
-            now(),
-        )
+        .write_lorebook(&session, &lore, &reason, now())
         .map_err(|e| AppError::Turn(e.to_string()))?;
 
     Ok(format!(
         "已写入设定集版本 {}（{} 字符）：{}\n",
         revision.version,
-        text.chars().count(),
+        lore.entries()
+            .map(|e| e.content.chars().count())
+            .sum::<usize>(),
         reason
     ))
 }
 
+/// The book a `lore set` writes: the current entries with up to two replaced.
+///
+/// Ids are carried over for the entries that keep their position, and a fresh
+/// id is minted for the field that did not exist. Carrying the id is the whole
+/// reason a toggle survives an edit — see [`dio_lorebook::lorebook`].
+fn build_book(current: &Option<Lorebook>, text: &str, rules: Option<&str>) -> Lorebook {
+    let mut entries: Vec<LoreEntry> = current
+        .as_ref()
+        .map(|l| l.entries().cloned().collect())
+        .unwrap_or_default();
+    if entries.is_empty() {
+        entries.push(LoreEntry::new(
+            next_entry_id(&entries),
+            "设定",
+            text,
+            Vec::new(),
+        ));
+    } else {
+        entries[0].content = text.to_owned();
+    }
+    match rules {
+        Some(r) => {
+            if entries.len() > 1 {
+                entries[1].content = r.to_owned();
+            } else {
+                entries.push(LoreEntry::new(
+                    next_entry_id(&entries),
+                    "细则",
+                    r,
+                    Vec::new(),
+                ));
+            }
+        }
+        None => {
+            // A rules-only write that had no rules leaves the book alone; a
+            // write that had them and did not name them keeps them, which is
+            // what "leave the rest as it is" means.
+        }
+    }
+    Lorebook {
+        chapters: vec![Chapter {
+            id: "ch_world".to_owned(),
+            title: String::new(),
+            entries,
+        }],
+    }
+}
+
+/// An id no current entry is using.
+///
+/// Derived from the entries present rather than a counter: the CLI is one
+/// process per command, and a counter would have to be stored to be stable.
+fn next_entry_id(entries: &[LoreEntry]) -> String {
+    let mut n = entries.len() as u64 + 1;
+    loop {
+        let id = format!("lore_{n:04}");
+        if entries.iter().all(|e| e.id != id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
 /// List the version chain, newest first.
-fn run_log(repo: &SqliteCharacterMemoryRepository) -> Result<String, AppError> {
+fn run_log(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
+    let session = SessionId::new(&args.session);
     let revisions = repo
-        .load_lore_revisions()
+        .load_lore_revisions(&session)
         .map_err(|e| AppError::Turn(e.to_string()))?;
     if revisions.is_empty() {
         return Ok("这个项目还没有设定集。\n".to_owned());
@@ -307,15 +383,25 @@ fn run_log(repo: &SqliteCharacterMemoryRepository) -> Result<String, AppError> {
         out.push_str(&format!(
             "v{:<4} {:>6} 字符  {}\n",
             r.version,
-            r.lore.canon.chars().count(),
+            book_chars(&r.lore),
             r.reason
         ));
     }
     Ok(out)
 }
 
+/// The prose a book holds, across its chapters.
+///
+/// The number the version list reports, and deliberately not the number of
+/// entries: it is what an author compares between versions, and "this version is
+/// 4000 characters" is the fact they are asking for.
+fn book_chars(lore: &Lorebook) -> usize {
+    lore.entries().map(|e| e.content.chars().count()).sum()
+}
+
 /// Restore an earlier version, by appending it as a new one.
 fn run_revert(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result<String, AppError> {
+    let session = SessionId::new(&args.session);
     let target = args
         .to
         .ok_or_else(|| AppError::Usage("lore revert requires --to <VERSION>".to_owned()))?;
@@ -330,14 +416,14 @@ fn run_revert(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
     // undoable. A revert that deleted would be one `lore revert` away from
     // unrecoverable.
     let revision = repo
-        .rollback_lorebook(target, &reason, now())
+        .rollback_lorebook(&session, target, &reason, now())
         .map_err(|e| AppError::Turn(e.to_string()))?;
 
     Ok(format!(
         "已回退：版本 {} 现在是版本 {}（{} 字符）。\n被回退掉的版本仍在 `diorama lore log` 里。\n",
         target,
         revision.version,
-        revision.lore.canon.chars().count()
+        book_chars(&revision.lore)
     ))
 }
 
@@ -349,7 +435,7 @@ fn run_replay(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
     // would spend the next turn's injection on nothing and report success — the
     // user would see a confirmation and no change in the character.
     let world: Lorebook = repo
-        .read_lorebook()
+        .read_lorebook(&session)
         .map_err(|e| AppError::Turn(e.to_string()))?;
     if world.is_empty() {
         return Ok(
@@ -370,7 +456,7 @@ fn run_replay(repo: &SqliteCharacterMemoryRepository, args: &LoreArgs) -> Result
 
     Ok(format!(
         "已设定下一轮重播设定集（{} 字符，session: {}）。\n下一轮对话里，角色会重新看到这个世界的规则。\n",
-        world.canon.chars().count(),
+        book_chars(&world),
         session.as_str()
     ))
 }

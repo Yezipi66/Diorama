@@ -117,14 +117,20 @@
 
 use dio_lorebook::lorebook::LorebookStore;
 use std::io::{BufRead, Write};
+// Shared handle for the background-job [`crate::bg_jobs::Announcer`] that the
+// conversation's driver hands down to the lane threads. `Arc` rather than a
+// `&dyn` because a lane thread outlives every borrow the loop could make.
+use std::sync::Arc;
 
 use dio_core::axes::Annotated;
 use dio_core::divergence::DivergenceField;
 use dio_core::memory::{CharacterMemoryScope, SourceType};
-use dio_core::scope::{CharacterState, ConversationScope, ConversationTurn, TurnSpeaker};
-use dio_core::session::{CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel};
+use dio_core::scope::{CharacterState, ConversationScope, TurnSpeaker};
+use dio_core::session::{
+    CardInstance, CharacterId, LifecycleMode, SequentialIds, SessionId, SessionKernel,
+};
 use dio_core::transcript::{NewTurn, ToolCallMeta, TranscriptStore, TurnId};
-use dio_core::window::{older_turns_for_summary, ConversationWindow, WindowedHistory};
+use dio_core::window::{ConversationWindow, WindowedHistory};
 use dio_core::CharacterCard;
 use dio_llm::{ChatModel, ChatModelMetadata, ChatRequest, Hub, Role};
 use dio_retrieval::{retrieve_and_render, RetrievalAttribution, RetrievalQuery};
@@ -146,59 +152,21 @@ use dio_llm::{StubChatModel, StubWriteModel};
 use crate::dump::DumpObserver;
 use crate::extract::Extracted;
 use crate::multi_char::MultiCharDirector;
+use crate::slash::{self, CmdError};
 use crate::{cards, memory, store, AppError, Settings};
-use dio_core::session::position::{filter_witness_view, CharacterPosition, HealthStatus};
+use dio_core::session::position::{CharacterPosition, HealthStatus};
 
-/// How many past turns reach the prompt when `--window` is not given.
+/// How many past turns reach the prompt when neither `--window` nor
+/// [`crate::Settings::history_window`] says otherwise.
 ///
-/// A turn count, not a token budget — see [`ConversationWindow`], which is
-/// explicit that the two are not the same thing. Twenty is enough for a scene
-/// to hold together and small enough that the default cannot quietly become
-/// expensive; `--window` exists for anyone who disagrees, and the choice is not
-/// recorded anywhere, so disagreeing costs nothing later.
-pub const DEFAULT_WINDOW_TURNS: usize = 20;
+/// An alias, not a second number: the window is a setting now, and two constants
+/// that are both `20` would agree until one of them was edited. The doc that
+/// explains the value — three boundaries, why twenty, what it costs — is
+/// [`crate::config::DEFAULT_HISTORY_WINDOW`]'s.
+pub const DEFAULT_WINDOW_TURNS: usize = crate::config::DEFAULT_HISTORY_WINDOW;
 
 /// The prefix minted story ids carry.
 pub const SESSION_PREFIX: &str = "story_";
-
-/// How many rows beyond the window the chat loop fetches when it needs the
-/// turn **records** back rather than only the prompt-side turns.
-///
-/// A mirror of `dio_core`'s private `SUPERSEDED_SLACK`. It exists because
-/// `ConversationTurn` refuses to carry an id, so recording a visibility
-/// verdict means re-deriving the window from the records the window was built
-/// from — and a bound chosen here would otherwise be a second, independent
-/// truncation policy. `kept_records` is what turns the mirror into an
-/// assertion: if the window ever keeps a different number of turns than this
-/// bound accounts for, that function returns an empty pairing and the filter
-/// runs without recording rather than attributing verdicts to the wrong rows.
-const VISIBILITY_WINDOW_SLACK: usize = 8;
-
-/// The subset of `fetched` the window keeps, oldest first — the same turns
-/// [`dio_core::window::ConversationWindow::apply`] keeps, in the same order.
-///
-/// The pairing this enables is the whole reason the function exists:
-/// `ConversationTurn` deliberately carries no id, so a verdict recorded
-/// against a turn has to be matched to a record by something. `zip`ing by
-/// index would be one way and it is wrong — `apply` drops superseded rows, so
-/// every turn after the first `/retry` would be attributed to its neighbour's
-/// id. The *ids* themselves never enter: only the count is used to slice, and
-/// the slices are index-aligned because both come from the same filtered
-/// sequence.
-///
-/// Returns an empty vector when the slice does not line up, which the caller
-/// treats as "record nothing" rather than as a silent misalignment.
-fn kept_records<'a>(
-    fetched: &'a [dio_core::transcript::TurnRecord],
-    window: ConversationWindow,
-) -> Vec<&'a dio_core::transcript::TurnRecord> {
-    let current: Vec<&dio_core::transcript::TurnRecord> = fetched
-        .iter()
-        .filter(|t| t.superseded_by.is_empty())
-        .collect();
-    let start = current.len().saturating_sub(window.max_turns());
-    current[start..].to_vec()
-}
 
 /// What the user types to leave.
 pub const QUIT_COMMAND: &str = "/quit";
@@ -420,8 +388,15 @@ pub struct ChatArgs {
     pub session: Option<String>,
     /// Start a new story instead of resuming.
     pub new_story: bool,
-    /// How many past turns reach the prompt.
-    pub window: usize,
+    /// How many past turns reach the prompt, or `None` to take
+    /// [`crate::Settings::history_window`].
+    ///
+    /// `Option` rather than a resolved number because the two answers are not
+    /// interchangeable: an explicit `--window 20` and no flag at all mean
+    /// different things once the setting exists, and collapsing them at parse
+    /// time is exactly how a stored preference gets silently ignored. The flag
+    /// wins — it is an override for one process, which is what a flag is for.
+    pub window: Option<usize>,
     /// Database path override.
     pub store: Option<String>,
     /// Where to append a readable record of every extraction, if anywhere.
@@ -529,7 +504,6 @@ impl ChatArgs {
                                     "昏迷" | "unconscious" => HealthStatus::Unconscious,
                                     "死亡" | "dead" => HealthStatus::Dead,
                                     "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                                    "缺席" | "absent" => HealthStatus::Absent,
                                     _ => HealthStatus::Normal,
                                 }
                             } else {
@@ -617,12 +591,12 @@ impl ChatArgs {
         }
 
         let window = match window {
-            None => DEFAULT_WINDOW_TURNS,
-            Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
+            None => None,
+            Some(raw) => Some(raw.trim().parse::<usize>().map_err(|_| {
                 AppError::Usage(format!(
                     "--window takes a whole number of turns, not '{raw}'"
                 ))
-            })?,
+            })?),
         };
 
         Ok(ChatArgs {
@@ -819,7 +793,7 @@ fn turn_inputs(
 /// 排出来的位置正是 slot 60。
 const IDENTITY_SEGMENT_LABEL: &str = "character.character_core";
 
-/// ❷ 工具清单末尾那句：说清角色卡**不在**提示里，要用 `get_own_card` 读。
+/// ❷ 工具清单末尾那句：说清角色卡**不在**提示里。
 ///
 /// 原先这里是按轮次分的两句，前 5 轮那句「你的角色卡已注入提示」是**假话**
 /// —— 什么都没注入，与另一处「不会自动出现在提示里」直接矛盾，而 OOC
@@ -827,8 +801,12 @@ const IDENTITY_SEGMENT_LABEL: &str = "character.character_core";
 /// 所有者 2026-10-22：说清缺席，比装作有更诚实。不再按轮次分两句 ——
 /// 轮次只该决定工具解锁，不该决定「提示里有什么」，那是能在同一轮里
 /// 自相矛盾的东西。
+///
+/// 这一句**不点名任何工具**。工具清单本身就合法地列着所有工具名，而散文里
+/// 出现工具名是会漏进台词的 —— 角色读到的是一句话，不是一段表。指向清单
+/// 就够了：清单是它上面那段，读得到。
 const CARD_ABSENCE_NOTE: &str =
-    "你的角色卡里有你的性格、原则与关系基线；上面只给了你的名字与身份，其余需要时用 get_own_card 读。";
+    "你的角色卡里有你的性格、原则与关系基线；这里只给了你的名字与身份，其余那些不在提示里 —— 读卡的办法在上面的清单里。";
 
 /// 问题 3：世界状态结算进行中的运行时行（`@note` 通道）。
 ///
@@ -874,35 +852,133 @@ const WORLD_CHANGING_DONE_SUFFIX: &str = "（已结算）";
 /// 人话是给 CLI 用户看的，标记是给机器看的。
 const HISTORY_CHANGED_NOTE: &str = "history-changed";
 
-/// ❶ 身份段的正文：名字 / 种族 / 身份三句，逐字段来自**角色状态**。
+/// The protocol line that says whether a round is being answered right now.
+///
+/// `@busy 1` when a user line has been accepted and the model is working on
+/// it, `@busy 0` when the loop is back to waiting for the next line. The
+/// desktop app paints its send button from this (#47), and it exists because
+/// nothing else could answer the question: `speaker-change` is set and cleared
+/// per *character*, so a round where the director lets two characters speak
+/// clears it in the middle and a spinner driven by it would flicker; and
+/// `chat-output` arrives once per reply, which cannot say "the round is over"
+/// either, because the round may have another speaker coming.
+///
+/// It is a protocol line rather than an event of its own for the same reason
+/// `@turn` and `@speaker` are: the chat loop already writes to stdout, and a
+/// second channel would be a second thing to keep in step.
+///
+/// `@busy 0` is written at the top of the loop, before the prompt — so every
+/// path that comes back around (a command, a failed round, a normal round)
+/// clears it without having to remember to. A command is not a round: it
+/// never sets busy in the first place.
+const BUSY_ON: &str = "@busy 1";
+const BUSY_OFF: &str = "@busy 0";
+
+/// 心跳区的一条 lane 状态（`@lane <lane> <state> [detail]`）。
+///
+/// 桌面端右下角画三个不直接出话的模型的状态（记忆提取 / 导演 / 世界状态）。
+/// 队列里的那两个（记忆提取 / 世界状态）由队列表自己回答；**导演是内联跑在
+/// 这个循环里的**，没有表可查，所以由这里说。
+///
+/// 状态词表，和队列的 `JobStatus` 对得上：
+///
+/// | state | 意思 |
+/// |---|---|
+/// | `working` | 正在请求 |
+/// | `ok` | 上一次请求成功 |
+/// | `retrying` | 上一次失败，正在退避重试（detail 带 `n/max` 和下次间隔） |
+/// | `parked` | 连续失败到上限，搁置 |
+const LANE_DIRECTOR: &str = "@lane director";
+
+/// ❶ 身份段的正文：名字 / 种族 / 身份，加上**你自己的锚点**。
 ///
 /// 为什么不是从卡拿：所有者 2026-10-22 的更正 ——「不应该从卡里拿，从
 /// 角色状态里面拿姓名」。角色状态（kernel 的 [`CharacterState`]，即
 /// `get_own_state` 读到的那份）才是模型与工具共享的同一来源；提示写一套、
 /// 工具给另一套，两者就可能互相矛盾。
 ///
-/// 三个字段都是 `Option`：哪一项缺席（`None`，或空白 —— 卡上的空字段被
+/// # 锚点为什么必须在提示里（#45）
+///
+/// 锚点是「你身上一直有的东西」：鬼差的卡写的是「手里那本翻旧了的簿子」，
+/// 吟游诗人的卡写的是「那把旧琴」。这两个字段原来**只**出现在
+/// `get_own_state` 工具的返回值里（`chat_tools.rs`），也就是模型得主动去查
+/// 才看得见 —— 而一个不觉得自己有疑问的模型没有理由去查。
+///
+/// 结果是 2026-10-22 的现场：鬼差在场上看到有人弹琴，回头翻自己的身份描述
+/// （只有名字、种族、身份三句），**里面没写它有什么**，于是它借了一把琴。
+/// 它下一轮说「路的话，是吟游诗人说的，不是我的」—— 它纠正的是用词，不是
+/// 那把琴，因为它真的不觉得自己手里有什么不对。
+///
+/// 所以锚点写在这里，用第二人称、作为「你身上的东西」陈述，而不是一句
+/// 「你的角色卡里有这些」。模型读到的是事实，不是一条要去查的线索。
+///
+/// 每一项都是 `Option`：哪一项缺席（`None`，或空白 —— 卡上的空字段被
 /// `apply_card_identity` 投影成 `Some("")`，空白与没写过在这里是同一件事）
-/// 就**不写**那一句，不编一个。三项全空则整个段不给（返回 `None`）——
+/// 就**不写**那一句，不编一个。全部为空则整个段不给（返回 `None`）——
 /// 「不知道自己是谁」必须能表达成缺席，而不是一段空文字。
-fn identity_summary(state: &CharacterState) -> Option<String> {
-    // 嵌套 fn 而不是闭包：闭包的签名表达不了「返回值借自参数」，
-    // 借用检查会拒绝。
+/// 自我介绍句：名字、id、种族、设定，一句说完（#45 现场裁决 ——
+/// handshake 与身份段合并，名字不许出现两次）。
+/// 名字是这一句的地基，缺席就返回 None —— 保留 handshake 原句，不编。
+fn role_identity_line(state: &CharacterState, self_id: &str) -> Option<String> {
     fn clean(s: &Option<String>) -> Option<&str> {
         s.as_deref().map(str::trim).filter(|t| !t.is_empty())
     }
-    let mut head = String::new();
-    if let Some(name) = clean(&state.name) {
-        head.push_str(&format!("你叫{name}。"));
-    }
+    let name = clean(&state.name)?;
+    let mut line = format!("从现在起，你的名字是{name}，id是{self_id}");
     if let Some(species) = clean(&state.species) {
-        head.push_str(&format!("你是{species}。"));
+        line.push_str(&format!("，种族是{species}"));
     }
-    match (clean(&state.core_identity), head.is_empty()) {
-        (Some(identity), false) => Some(format!("{head}\n\n{identity}")),
-        (Some(identity), true) => Some(identity.to_owned()),
-        (None, false) => Some(head),
-        (None, true) => None,
+    if let Some(identity) = clean(&state.core_identity) {
+        line.push_str(&format!("，你的设定是{identity}"));
+    }
+    line.push('。');
+    Some(line)
+}
+
+/// 身份**事实**段：锚点、原则、健康语义。名字/种族/设定已并入 handshake
+/// 一句（`role_identity_line`），这里只剩「模型手里拿着什么」—— 每一样
+/// 都是一句事实，不是一条要走过去查的线索。
+fn identity_summary(state: &CharacterState) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let anchors: Vec<&str> = state
+        .role_anchors
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .collect();
+    if !anchors.is_empty() {
+        // 「你身上有的是」而不是「你的设定是」：前者是一句事实，后者是一
+        // 条要走过去查的线索。
+        parts.push(format!("你身上有的是：{}。", anchors.join("；")));
+    }
+    let principles: Vec<&str> = state
+        .principles
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !principles.is_empty() {
+        parts.push(format!("你做事的原则：{}。", principles.join("；")));
+    }
+    //  健康的行动语义（#72 的 OOC：断了两只手的角色说「我来拉一下」）。
+    //  Normal 不说 —— 默认即是，不该每轮都念一遍没发生的事。其余每档都说
+    //  清「还能做什么」：受伤的角色要知道自己拉不了井绳但还能开口。
+    if state.health != HealthStatus::Normal {
+        let condition = match state.health {
+            HealthStatus::Injured => "受伤——你仍能说话与行动，但伤势会体现在你的言行里",
+            HealthStatus::Unconscious => "昏迷——你说不出话，也无法行动",
+            HealthStatus::Sleeping => "沉睡——你说不出话，也无法行动",
+            HealthStatus::Dead => "已经死亡——你无法说话，也无法行动",
+            _ => "",
+        };
+        if !condition.is_empty() {
+            parts.push(format!("你现在的状态：{condition}。"));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
     }
 }
 
@@ -939,22 +1015,22 @@ fn apply_user_speaker_to_current_input(
 /// 两件事读同一份角色状态、发生在同一个位置：
 /// - ❶ 身份段插在 `character.cold_start`(65) / `character.character_state`(70)
 ///   之前 —— slot 60 的位置。名字/种族/身份哪一项缺席就不写哪一句。
-/// - ❷ handshake「你就是那个人」→「你就是<角色名>」。名字缺席时保持原文：
+/// - ❷ handshake「从现在起，你就是那个人。」→ 合并自我介绍句（名字/id/种族/设定）。
+///   名字缺席时保持原文：
 ///   编一个名字比说「那个人」更坏。
 fn inject_role_identity(
     rendered: &mut dio_core::render::RenderedInput,
     state: Option<&CharacterState>,
+    self_id: &str,
 ) {
     let Some(state) = state else { return };
-    if let Some(name) = state
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
+    //  #45 现场裁决：handshake 与身份段合并成一句。名字/id/种族/设定是一句
+    //  自我介绍，不是两个段；拆开必然重复（名字出现两次）。名字缺席时保留
+    //  原句 —— 不编。
+    if let Some(line) = role_identity_line(state, self_id) {
         for segment in &mut rendered.segments {
             if segment.label == "system.handshake_protocol" {
-                segment.text = segment.text.replace("你就是那个人", &format!("你就是{name}"));
+                segment.text = segment.text.replace("从现在起，你就是那个人。", &line);
             }
         }
     }
@@ -964,9 +1040,7 @@ fn inject_role_identity(
     let at = rendered
         .segments
         .iter()
-        .position(|s| {
-            s.label == "character.cold_start" || s.label == "character.character_state"
-        })
+        .position(|s| s.label == "character.cold_start" || s.label == "character.character_state")
         .unwrap_or(rendered.segments.len());
     rendered.segments.insert(
         at,
@@ -1020,6 +1094,40 @@ where
     L: LineSource + ?Sized,
     W: Write,
 {
+    run_chat_source_announcing(
+        settings,
+        args,
+        source,
+        out,
+        Arc::new(crate::bg_jobs::StdoutAnnouncer),
+    )
+}
+
+/// [`run_chat_source`], with a destination for the `@bg-job` lines.
+///
+///  The one difference is `announcer`: where a background job's finished line
+/// goes. The default (built by [`run_chat_source`]) prints to this process's
+/// stdout, which is what a `diorama chat` process has and what every existing
+/// caller keeps. A host that runs the conversation **inside** its own process
+/// has no stdout to hand over — it collects protocol lines from the `out`
+/// writer instead — and lane threads do not have that writer in hand, so the
+/// destination has to come in as data. See [`crate::bg_jobs::Announcer`].
+///
+///  Deliberately *not* read from the environment, and deliberately not a
+/// thread-local: one conversation's sink is passed to the threads that
+/// announce into it, and nothing about a second conversation can influence the
+/// first.
+pub fn run_chat_source_announcing<L, W>(
+    settings: &Settings,
+    args: &ChatArgs,
+    source: &mut L,
+    out: &mut W,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+{
     if args.characters.len() > 1 {
         let hub: Hub = settings.build_hub()?;
         let role = Role::chat();
@@ -1067,14 +1175,17 @@ where
                             Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered)))
                         }
                         Err(_) => {
-                            writeln!(out, "⚠ 导演 LLM 不可用，回退到 round-robin 模式")
+                            writeln!(out, "@note ⚠ 导演 LLM 不可用，回退到 round-robin 模式")
                                 .map_err(io_failed)?;
                             None
                         }
                     },
                     Err(e) => {
-                        writeln!(out, "⚠ 无法构建导演 Hub: {e}，回退到 round-robin 模式")
-                            .map_err(io_failed)?;
+                        writeln!(
+                            out,
+                            "@note ⚠ 无法构建导演 Hub: {e}，回退到 round-robin 模式"
+                        )
+                        .map_err(io_failed)?;
                         None
                     }
                 }
@@ -1103,8 +1214,11 @@ where
                         }
                     },
                     Err(e) => {
-                        writeln!(out, "⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
-                            .map_err(io_failed)?;
+                        writeln!(
+                            out,
+                            "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发"
+                        )
+                        .map_err(io_failed)?;
                         None
                     }
                 }
@@ -1114,7 +1228,7 @@ where
         #[cfg(not(feature = "llm-http"))]
         let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
 
-        return run_chat_multi_char::<L, W, _, _>(
+        return run_chat_multi_char_announcing::<L, W, _, _>(
             args,
             settings,
             source,
@@ -1125,10 +1239,11 @@ where
             director_llm,
             state_llm,
             all_cards,
+            announcer,
         );
     }
 
-    run_chat_single(settings, args, source, out)
+    run_chat_single(settings, args, source, out, announcer)
 }
 
 /// Run single-character mode (original implementation).
@@ -1137,6 +1252,7 @@ fn run_chat_single<L, W>(
     args: &ChatArgs,
     source: &mut L,
     out: &mut W,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
 ) -> Result<usize, AppError>
 where
     L: LineSource + ?Sized,
@@ -1170,7 +1286,7 @@ where
     #[cfg(not(feature = "llm-http"))]
     let writer = hub.meter(&Role::write(), StubWriteModel::new())?;
 
-    run_chat_extracting(
+    run_chat_extracting_announcing(
         args,
         settings,
         source,
@@ -1178,6 +1294,7 @@ where
         &model,
         hub.resolve(&role)?.base_url(),
         Some(writer),
+        announcer,
     )
 }
 
@@ -1282,6 +1399,42 @@ where
     M: ChatModel,
     X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
 {
+    run_chat_extracting_announcing(
+        args,
+        settings,
+        source,
+        out,
+        model,
+        base_url,
+        writer,
+        Arc::new(crate::bg_jobs::StdoutAnnouncer),
+    )
+}
+
+/// [`run_chat_extracting`], with a destination for the `@bg-job` lines.
+///
+///  Same single difference as [`run_chat_source_announcing`]: the runner this
+/// loop spawns announces through `announcer` instead of printing to stdout.
+/// Every other line still goes to `out`, so a host that owns neither the
+/// process's stdout nor its stdin gets the whole protocol through one stream —
+/// which is the point: two destinations would be two orderings to reconcile.
+#[allow(clippy::too_many_arguments)] // 四条输出/输入通道 + 编译期泛型，拆结构体只会把签名搬个地方
+pub fn run_chat_extracting_announcing<L, W, M, X>(
+    args: &ChatArgs,
+    settings: &Settings,
+    source: &mut L,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+    writer: Option<X>,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+    M: ChatModel,
+    X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
+{
     // Load the single character's card.
     let library = cards::CardLibrary::load_dir(&args.cards)?;
     let card = library
@@ -1317,8 +1470,11 @@ where
                     }
                 },
                 Err(e) => {
-                    writeln!(out, "⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发")
-                        .map_err(io_failed)?;
+                    writeln!(
+                        out,
+                        "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发"
+                    )
+                    .map_err(io_failed)?;
                     None
                 }
             }
@@ -1328,7 +1484,7 @@ where
     #[cfg(not(feature = "llm-http"))]
     let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
 
-    run_chat_multi_char::<L, W, _, _>(
+    run_chat_multi_char_announcing::<L, W, _, _>(
         args,
         settings,
         source,
@@ -1339,6 +1495,7 @@ where
         None, // director LLM: no director for single-char
         state_llm,
         one_character,
+        announcer,
     )
 }
 
@@ -1425,8 +1582,8 @@ fn persist_retrieval_attributions(
 /// # Why only current turns are in it
 ///
 /// A superseded turn is **history**, not "now this version of the
-/// conversation". The window skips it ([`kept_records`],
-/// [`dio_core::window`]), so the settlement must skip it too — otherwise the
+/// conversation". The window skips it ([`dio_core::window`] drops
+/// `superseded_by` rows), so the settlement must skip it too — otherwise the
 /// model is shown the same sentence twice, in two versions, and the
 /// settlement is about a world that no longer exists.
 ///
@@ -1544,19 +1701,205 @@ fn record_world_settlement(
 /// skips them: `/retry` and `/edit` leave the replaced line on disk as
 /// evidence, and a settlement anchored to text nobody said any more would point
 /// the header at a row the window no longer shows.
+/// 给一个新世界写第一张地图：开局角色填下的地点。
+///
+/// # 节点从哪来
+///
+/// 地图是 界(1) / 域(2) / 场(3) / 处(4) 四层，`detail` 不是节点。**界可以有很多个**
+/// —— 仙界、人界、妖界 —— 所以界按角色位置里的 `realm` 名字建，不再固定成世界名。
+/// 世界名只当世界列表里的标题用。
+///
+/// zone/scene 来自开局 `--characters id@realm:zone:scene` 里用户明确填写的部分：
+/// 填了就是授权，不必再走运行时的 `/approve` 审批。
+///
+/// 运行时的新地点仍需提议 + 审批（`ensure_named_path`）；本函数不能用
+/// `ensure_path`，那需要一条并不存在的审批行来生成节点 id。
+///
+/// # 幂等与失败
+///
+/// id 由层级与名字派生，`insert_map_state` 的 `ON CONFLICT DO NOTHING` 让重复
+/// 开局不产生第二份节点。写不进去就静默继续：地图是开局的可选设施，不该因为
+/// 骨架写失败就让用户说不了话。真正该报错的是 `/approve`、`/pending` 那些
+/// 明确在问地图的命令。
+///
+/// # 场景可以完全为空
+///
+/// 没有任何角色站在已知位置，就**一个节点都不建**。地图从空开始，用户画了才有。
+fn seed_the_first_map(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    session: &dio_core::session::SessionId,
+    cast_positions: &[dio_core::session::position::CharacterPosition],
+) {
+    use dio_store::map_path::{LAYER_REALM, LAYER_SCENE, LAYER_ZONE};
+
+    // 部分位置不是位置：三级不全等于「不知道站在哪」，不建半条路。
+    let placed: Vec<_> = cast_positions
+        .iter()
+        .filter(|position| position.is_placed())
+        .collect();
+    if placed.is_empty() {
+        return;
+    }
+
+    // 界按名字建，同名复用。两个角色都在「人间」就共用一个界节点。
+    let mut realms: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for position in placed {
+        let realm = position.realm.as_str().trim();
+        let zone = position.zone.as_str().trim();
+        let scene = position.scene.as_str().trim();
+
+        let realm_id = match realms.get(realm) {
+            Some(id) => id.clone(),
+            None => {
+                let existing =
+                    repo.list_map_children(session.as_str(), "")
+                        .ok()
+                        .and_then(|roots| {
+                            roots
+                                .into_iter()
+                                .find(|node| node.name == realm && node.status == "active")
+                        });
+                let id = match existing {
+                    Some(node) => node.id,
+                    None => {
+                        let id = format!("seed_realm:{realm}");
+                        let _ = repo.insert_map_state(
+                            session.as_str(),
+                            LAYER_REALM,
+                            &id,
+                            None,
+                            realm,
+                            None,
+                            "tmpl",
+                        );
+                        id
+                    }
+                };
+                realms.insert(realm.to_owned(), id.clone());
+                id
+            }
+        };
+
+        let zone_id = format!("seed_zone:{realm}:{zone}");
+        let scene_id = format!("seed_scene:{realm}:{zone}:{scene}");
+        let _ = repo.insert_map_state(
+            session.as_str(),
+            LAYER_ZONE,
+            &zone_id,
+            Some(&realm_id),
+            zone,
+            None,
+            "tmpl",
+        );
+        let _ = repo.insert_map_state(
+            session.as_str(),
+            LAYER_SCENE,
+            &scene_id,
+            Some(&zone_id),
+            scene,
+            None,
+            "tmpl",
+        );
+    }
+}
+
 fn latest_user_turn_id(
     repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
     session: &SessionId,
 ) -> Option<String> {
-    // Bounded, not "the whole transcript": the newest user line is at the end,
-    // and `recent_turns` stops after its LIMIT. A window large enough to span
-    // a long round of replies between two user lines is enough.
+    latest_user_turn_record(repo, session).map(|turn| turn.id.as_str().to_string())
+}
+
+/// The newest user line, as a record rather than just an id.
+///
+/// A candidate's audibility is judged against **the moment the user said the
+/// line**, and that question needs the record's `seq` and `scene_id`, not its
+/// id. `recent_turns` already excludes superseded rows, so the last
+/// `UserMessage` in this window is the line the current round is answering.
+///
+/// Bounded for the same reason [`latest_user_turn_id`] was: the newest user
+/// line is at the end, and the window only has to span the replies since the
+/// previous one.
+fn latest_user_turn_record(
+    repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Option<dio_core::transcript::TurnRecord> {
     let turns = repo.recent_turns(session, 64).ok()?;
     turns
-        .iter()
+        .into_iter()
         .rev()
-        .find(|turn| matches!(turn.kind, SourceType::UserMessage) && turn.superseded_by.is_empty())
-        .map(|turn| turn.id.as_str().to_string())
+        .find(|turn| matches!(turn.kind, SourceType::UserMessage))
+}
+
+/// Whether `character` heard `user_turn` **when it was said**.
+///
+/// The trail answers where the character stood at the user line's `seq`, which
+/// is the whole point: `hears_now` compares *current* positions, so somebody
+/// who left and came back is audible again even though the line was said while
+/// it was away. Falling back to `hears_now` is deliberate — a missing user
+/// record or a trail that could not be read must not empty the pool.
+fn heard_when_user_spoke(
+    character: &CharacterId,
+    user_turn: Option<&dio_core::transcript::TurnRecord>,
+    trail: Option<&dio_core::memory::SceneTrail>,
+    player_pos: Option<&CharacterPosition>,
+    listener: Option<&CharacterPosition>,
+) -> bool {
+    match (user_turn, trail) {
+        (Some(record), Some(trail)) => {
+            dio_core::memory::judge_turns(character, std::slice::from_ref(record), trail)
+                .iter()
+                .any(|(_, verdict)| verdict.is_visible())
+        }
+        // No user line to judge against, or no trail for this character:
+        // keep the old "can it hear the player now" rule rather than
+        // silently emptying the candidate pool.
+        _ => dio_core::session::position::hears_now(player_pos, listener),
+    }
+}
+
+/// The `@note` text for a round nobody answered, if that round ended because
+/// the candidate pool was empty and the user asked for the notice.
+///
+/// `None` for every other reason a round can be silent — a model error, decay,
+/// `/quit`, or a normal end after somebody spoke — so the notice cannot be
+/// mistaken for an error report. An empty setting also yields `None`.
+fn no_reply_notice(
+    settings: &Settings,
+    pool_was_empty: bool,
+    somebody_spoke: bool,
+) -> Option<&str> {
+    let text = settings.no_reply_notice.trim();
+    (pool_was_empty && !somebody_spoke && !text.is_empty()).then_some(text)
+}
+
+/// 从窗口里去掉「本轮正在回答的用户话」：按**行**、不按位置。
+///
+/// 它已经以 `user.current_user_input` 进提示，留在 `recent_context` 会重复。
+/// 以前按位置砍最后一条，赌「窗口最后一条就是刚写进来的用户话」——@ 远程时
+/// 赌注输掉：那条用户话对观察者不可见（不同场景），最后一条是角色**自己的
+/// 上一句**，被顺手砍掉（story11：被 @ 的人忘掉自己刚说的话）。
+fn without_answering_turn(
+    turns: &[dio_core::scope::ConversationTurn],
+    visible: &[dio_core::transcript::TurnRecord],
+    answering: Option<&TurnId>,
+) -> Vec<dio_core::scope::ConversationTurn> {
+    let Some(id) = answering else {
+        return turns.to_vec();
+    };
+    let at = visible
+        .iter()
+        .filter(|t| t.superseded_by.is_empty())
+        .position(|t| t.id.as_str() == id.as_str());
+    match at {
+        Some(at) => turns
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != at)
+            .map(|(_, turn)| turn.clone())
+            .collect(),
+        None => turns.to_vec(),
+    }
 }
 
 /// 这个角色现在能不能说话（可交流）。
@@ -1582,7 +1925,6 @@ fn can_speak(kernel: &SessionKernel, id: &CharacterId) -> bool {
 /// 2. Round-robin rotation
 /// 3. Interaction limiter (force user input if characters interact too much)
 #[allow(clippy::too_many_arguments)]
-#[allow(unused_variables)]
 pub fn run_chat_multi_char<L, W, M, X>(
     args: &ChatArgs,
     settings: &crate::Settings,
@@ -1592,8 +1934,58 @@ pub fn run_chat_multi_char<L, W, M, X>(
     base_url: &str,
     writer: Option<X>,
     director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
-    mut state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
+    state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
     characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
+) -> Result<usize, AppError>
+where
+    L: LineSource + ?Sized,
+    W: Write,
+    M: ChatModel,
+    X: dio_llm::WriteModel + Send + Sync + Clone + 'static,
+{
+    run_chat_multi_char_announcing(
+        args,
+        settings,
+        source,
+        out,
+        model,
+        base_url,
+        writer,
+        director_llm,
+        state_llm,
+        characters,
+        Arc::new(crate::bg_jobs::StdoutAnnouncer),
+    )
+}
+
+/// [`run_chat_multi_char`], with a destination for the `@bg-job` lines.
+///
+///  The loop spawns a [`crate::bg_jobs::BgJobRunner`], whose lane threads
+/// announce finished jobs on the protocol. Those threads have no `out` in hand
+/// — it belongs to this thread — so the destination arrives as data and is
+/// cloned into the runner. With [`crate::bg_jobs::StdoutAnnouncer`] this is
+/// byte-for-byte the `println!` the lanes always did; a host that collects the
+/// protocol through a channel passes an announcer over that same channel, and
+/// `@bg-job` then arrives interleaved with everything else rather than being
+/// lost to a stdout the host never reads.
+///
+///  Everything about a round — the director rotation, the queue, the session
+/// kernel — is identical. Only where one line is delivered differs, and only
+/// when a caller asks.
+#[allow(clippy::too_many_arguments)]
+#[allow(unused_variables)]
+pub fn run_chat_multi_char_announcing<L, W, M, X>(
+    args: &ChatArgs,
+    settings: &crate::Settings,
+    source: &mut L,
+    out: &mut W,
+    model: &M,
+    base_url: &str,
+    writer: Option<X>,
+    director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>>,
+    mut state_llm: Option<Box<dyn crate::state_llm::StateLlm>>,
+    mut characters: Vec<(CharacterId, CharacterCard, CharacterPosition, HealthStatus)>,
+    announcer: Arc<dyn crate::bg_jobs::Announcer>,
 ) -> Result<usize, AppError>
 where
     L: LineSource + ?Sized,
@@ -1622,14 +2014,36 @@ where
     let persona_name = persona.card.core.name.clone();
 
     let resolved = resolve_session(&repo, args)?;
-    crate::session::ensure_session_row(&mut repo, &resolved.session, &settings.world_name)?;
+    let created_world =
+        crate::session::ensure_session_row(&mut repo, &resolved.session, &settings.world_name)?;
+    if created_world.is_some() {
+        // 新世界的第一张地图（#60）。
+        //
+        // 界按角色位置里的 realm 名字建（可以有多个：仙界 / 人界 / 妖界），
+        // 开局角色填下的 zone/scene 同时落地 —— 角色一旦有位置，那个位置必须
+        // 指向已存在的地图节点。世界标题只做列表标题，不再当作界名。
+        let cast_positions: Vec<_> = args
+            .characters
+            .iter()
+            .map(|spec| spec.position.clone())
+            .collect();
+        seed_the_first_map(&repo, &resolved.session, &cast_positions);
+    }
     let mut ids = SequentialIds::new();
     let mut kernel = SessionKernel::new(resolved.session.as_str(), &mut ids);
     kernel
         .start()
         .map_err(|e| AppError::Turn(format!("cannot start the session: {e}")))?;
 
-    // Bind all characters, restoring state from DB if available
+    // Bind all characters, restoring state from DB if available.
+    //
+    // Each character's roster card is swapped for this session's card instance
+    // as it is bound, so every downstream roster reader — the per-round clone,
+    // the prompt identity, the divergence baseline, the tool context — converges
+    // on the snapshot this conversation is actually talking to rather than on
+    // the global chain head. Collected here and applied after the loop because
+    // the loop borrows `characters`.
+    let mut instance_cards: Vec<(CharacterId, CharacterCard)> = Vec::new();
     for (id, card, position, health) in &characters {
         //  Restore state from DB if it exists (persistence across restarts)
         let saved_state = repo
@@ -1700,8 +2114,40 @@ where
         // card's values instead would silently return a moved character to its
         // baseline on restart — zeroing a live divergence streak for a reason
         // that has nothing to do with the character. No stored interior means it
-        // never has, and the card is the only thing that can supply a baseline.
-        let current = dio_core::card_revision::current_card(&repo, id, card);
+        // never has, and the instance card is the only thing that can supply a
+        // baseline.
+        //
+        //  The baseline card is this session's instance, not the chain head. A
+        // stored instance is restored verbatim: re-snapshotting from the head on
+        // restart would move the card back under a conversation already talking
+        // to the old one. No instance means this session — or an old session
+        // predating instances — has never taken one, so snapshot the current
+        // head. That backfills old sessions without touching their evolved
+        // interior or divergence counters, which are restored above regardless.
+        let instance = match repo
+            .load_card_instance(&resolved.session, id)
+            .map_err(|e| AppError::Turn(format!("cannot read the card instance of {id}: {e}")))?
+        {
+            Some(stored) => stored,
+            None => {
+                let now = SqliteCharacterMemoryRepository::card_revision_now_millis();
+                crate::card_apply::seed_baseline(&repo, id, card, now).map_err(|e| {
+                    AppError::Turn(format!("cannot seed the baseline of {id}: {e}"))
+                })?;
+                let head = crate::card_apply::head_revision(&repo, id)
+                    .map_err(|e| AppError::Turn(format!("cannot read the head of {id}: {e}")))?;
+                let instance = CardInstance::new(head.version, head.card);
+                if let Err(e) = repo.save_card_instance(&resolved.session, id, &instance) {
+                    eprintln!("⚠ 无法持久化 {id} 的会话卡实例: {e}");
+                }
+                instance
+            }
+        };
+        kernel
+            .initialize_instance(id, instance.clone())
+            .map_err(|e| AppError::Turn(format!("cannot snapshot the instance of {id}: {e}")))?;
+        let current = instance.card.clone();
+        instance_cards.push((id.clone(), instance.card));
         let stored = repo
             .load_evolved_interior(&resolved.session, id)
             .map_err(|e| AppError::Turn(format!("cannot read the interior of {id}: {e}")))?;
@@ -1756,6 +2202,84 @@ where
             Some(health),
         ) {
             eprintln!("⚠ 无法持久化角色状态到数据库: {e}");
+        }
+        //  v32：把「开场时它在这里」也记进历史。
+        //
+        //  `character_states` 只有**现在**。没有这一行，一个角色的路线里第一
+        //  站就是它第一次移动 —— 而站在那之前的位置谁都没记过，于是可见性
+        //  判定只能把它当成「一开始就在新地方」，让它继承走进这间屋子之前
+        //  的所有对话。
+        //
+        //  只在一条历史都没有时写。重复进同一个会话不该每次都追加一行；
+        //  开场时 `latest_turn_seq` 是 0，这一行因此读作「从第一句起就在」，
+        //  正是它对的意思。中途被拉进会话的角色拿到的是当时的 seq，也对。
+        if repo
+            .state_history_for(&resolved.session, id, 1)
+            .is_ok_and(|rows| rows.is_empty())
+        {
+            if let Ok(position) = kernel.position(id) {
+                let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+                if let Err(e) = repo.append_state_history_at(
+                    &resolved.session,
+                    id,
+                    health,
+                    &position,
+                    "开场位置",
+                    at_seq,
+                ) {
+                    eprintln!("⚠ 无法记录开场位置: {e}");
+                }
+            }
+        }
+    }
+
+    //  Converge the roster on the instances just bound. Every reader downstream
+    // takes the card from this vec, so swapping the content here is what makes
+    // the whole session speak to its own snapshot instead of the chain head.
+    for (id, instance_card) in instance_cards {
+        if let Some(entry) = characters.iter_mut().find(|(cid, ..)| *cid == id) {
+            entry.1 = instance_card;
+        }
+    }
+
+    //  用户与角色同构（#72 所有者裁决）：位置也入库、也能被 /move 移动。
+    //  差别只剩一条，而且是**结构性**的：user 永远不进导演候选与下一轮轮转
+    //  —— 轮转池来自命令行的角色表，user 本来就不在其中，没有过滤可漏。
+    //
+    //  种子位置 = 第一位角色的位置：故事从哪里开始，用户就从哪里站着。
+    //  只在**没有**这一行时写 —— 重启绝不覆盖用户自己 /move 出来的位置。
+    //
+    //  不进 kernel：绑定会牵动轮转/结算/memory 提取的候选面，而这里要的
+    //  只是「一行位置」。仓库表本身按 (session, character) 寻址，不要求绑定。
+    if repo
+        .load_character_state(&resolved.session, &args.user)
+        .map_err(|e| AppError::Turn(format!("cannot read the user's state: {e}")))?
+        .is_none()
+    {
+        let seed = characters
+            .first()
+            .map(|(_, _, pos, _)| pos.clone())
+            .unwrap_or_else(|| CharacterPosition::new("", "", ""));
+        if let Err(e) = repo.save_character_state(
+            &resolved.session,
+            &args.user,
+            Some(&seed),
+            Some(dio_core::session::position::HealthStatus::Normal),
+        ) {
+            eprintln!("⚠ 无法为用户写入位置行: {e}");
+        }
+        //  v32：同一条种子行进历史。用户也是说话人，它说的话按它所在的场景
+        //  判断 —— 没有这一行，用户的路线是空的，可见性判定只能一律当它
+        //  「不在任何地方」。
+        if let Err(e) = repo.append_state_history_at(
+            &resolved.session,
+            &args.user,
+            dio_core::session::position::HealthStatus::Normal,
+            &seed,
+            "开场位置",
+            repo.latest_turn_seq(&resolved.session).unwrap_or(0),
+        ) {
+            eprintln!("⚠ 无法记录用户的出场位置: {e}");
         }
     }
 
@@ -1833,7 +2357,9 @@ where
         }
     }
 
-    let window = ConversationWindow::new(args.window);
+    let window_turns = args.window.unwrap_or(settings.history_window);
+    let window = ConversationWindow::new(window_turns)
+        .with_records_per_turn(settings.history_records_per_turn);
     let dump = args.dump.as_deref().map(crate::dump::Dump::new);
 
     let mut director = MultiCharDirector::new(
@@ -1843,7 +2369,9 @@ where
             .map(|(id, _, _, _)| id.clone())
             .collect(),
     )
-    .with_reply_strategy(settings.reply_strategy);
+    .with_reply_strategy(settings.reply_strategy)
+    .with_hard_cap(settings.hard_cap)
+    .with_decay_factor(settings.decay_factor);
     let known: Vec<(CharacterId, String)> = characters
         .iter()
         .map(|(id, card, _, _)| (id.clone(), card.core.name.clone()))
@@ -1887,8 +2415,8 @@ where
             card_name,
             args.user,
             persona_name,
-            args.window,
-            if args.window == 1 { "" } else { "s" },
+            window_turns,
+            if window_turns == 1 { "" } else { "s" },
             note,
             QUIT_COMMAND,
         )
@@ -1914,7 +2442,7 @@ where
                 .join(", "),
             args.user,
             persona_name,
-            args.window,
+            window_turns,
             if director_llm.is_some() {
                 "llm"
             } else {
@@ -2018,7 +2546,12 @@ where
     // below and cannot be read twice.
     let mut role_world_speakers: Vec<CharacterId> = Vec::new();
     if writer.is_some() || state_llm.is_some() {
-        let queue_path = store::resolve_bg_queue_path(args.store.as_deref()).ok();
+        //  One queue file per session (#53): this process works on
+        //  `resolved.session`, so it opens that world's file. Other worlds'
+        //  jobs are not filtered out of the results, they are not in this
+        //  file at all.
+        let queue_path =
+            store::resolve_bg_queue_path_for(args.store.as_deref(), resolved.session.as_str()).ok();
         if let Some(path) = queue_path {
             //  The backoff is overridable so a test can exercise the retry
             // path without waiting out the real five minutes. `None` everywhere
@@ -2037,7 +2570,7 @@ where
             bg_queue = dio_bg_queue::Queue::open(queue_config).ok();
             // The runner owns the state LLM from here on (BUG-3: state jobs
             // must be consumed in-process, not by an external binary).
-            bg_runner = Some(crate::bg_jobs::BgJobRunner::spawn(
+            bg_runner = Some(crate::bg_jobs::BgJobRunner::spawn_with_announcer(
                 path,
                 repo.clone(),
                 writer.clone(),
@@ -2058,14 +2591,30 @@ where
                     max_backoff: settings
                         .queue_retry_max_backoff
                         .unwrap_or(dio_bg_queue::QueueConfig::default().max_backoff),
+                    // 状态结算的独立重试间隔。QUEUE 的 base delay 归所有通道
+                    // 共用；只有状态通道读这个字段，避免改它波及写入与长评。
+                    state_base_delay: Some(settings.state_retry_base_delay),
                 },
+                //  #53 step 3: which world this process is talking to. The
+                //  delegation thread must never drain it (its work is the
+                //  lanes'), and it is the world whose quiet the drain measures.
+                resolved.session.as_str().to_owned(),
+                //  Stage 1d: the card generation lane. `Some` whenever the
+                //  loop has settings; the lane itself refuses a job whose card
+                //  role is unconfigured, so a caller with no card role simply
+                //  never submits one.
+                Some(settings.clone()),
+                //  Where this loop's `@bg-job` lines go. The conversation's
+                // thread owns the protocol writer; the lanes do not, so the
+                // destination is handed over rather than assumed to be stdout.
+                announcer,
             ));
         }
     }
 
     //  M6: the id → name map for every user-visible string this loop prints.
     // Built once from the roster because the roster is the only place a name
-    // lives, and rebuilt nowhere: a rename goes through `commit_card_change`
+    // lives, and rebuilt nowhere: a rename goes through the global card chain
     // and a new process, so a stale map here costs one process's worth of
     // display and a live rebuild would mean a re-read of the cast on every
     // line printed.
@@ -2078,6 +2627,11 @@ where
     let leaving = loop {
         crate::interrupt::arm();
 
+        //  Back to waiting for the next line: whatever the last round did,
+        //  it is over. Written here rather than at each round's end so a
+        //  command, a failed round and a finished round all clear it the same
+        //  way — there is no path out of the body that skips this line.
+        writeln!(out, "{BUSY_OFF}").map_err(io_failed)?;
         let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
             Spoken::Line(line) => line,
             Spoken::EndOfInput => {
@@ -2124,106 +2678,114 @@ where
         }
 
         if let Some(rest) = said.strip_prefix("/move ") {
-            let parts: Vec<&str> = rest.splitn(2, ' ').collect();
-            if parts.len() == 2 {
-                if let Ok(target) = CharacterId::try_new(parts[0]) {
-                    if !kernel.is_bound(&target) {
-                        writeln!(out, "⚠ 角色 {} 不在当前会话中", parts[0]).map_err(io_failed)?;
-                        continue;
-                    }
-                    let pos_parts: Vec<&str> = parts[1].splitn(5, ':').collect();
-                    let mut pos = CharacterPosition::new(
-                        pos_parts.first().copied().unwrap_or(""),
-                        pos_parts.get(1).copied().unwrap_or(""),
-                        pos_parts.get(2).copied().unwrap_or(""),
-                    );
-                    if let Some(d) = pos_parts.get(3) {
-                        pos = pos.with_detail(*d);
-                    }
-                    kernel
-                        .set_position(&target, pos.clone())
-                        .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
-                    // Persist to DB, otherwise position is lost after restart
-                    repo.save_character_state(&resolved.session, &target, Some(&pos), None)
-                        .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
-                    if let Ok(health) = kernel.health(&target) {
-                        repo.append_state_history(
-                            &resolved.session,
-                            &target,
-                            health,
-                            &pos,
-                            "手动 /move",
-                        )
-                        .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
-                    }
-                    writeln!(out, "→ {} 移动成功", parts[0]).map_err(io_failed)?;
-                } else {
-                    writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+            let move_args = match slash::parse_move(rest) {
+                Ok(a) => a,
+                Err(CmdError::Usage(_)) | Err(CmdError::BadValue(_)) => {
+                    writeln!(out, "{}", slash::parse_move(rest).unwrap_err().message())
+                        .map_err(io_failed)?;
+                    continue;
                 }
-            } else {
-                writeln!(out, "⚠ 用法: /move <角色ID> <realm:zone:scene:detail>")
-                    .map_err(io_failed)?;
+            };
+            let target = &move_args.target;
+            let pos = move_args.position;
+            //  user 与角色同构（#72）：user 也能被移动。它没绑进
+            //  kernel（绑定会牵动轮转/结算的候选面），下面的落库对
+            //  它走纯仓库路径。
+            if !kernel.is_bound(target) && *target != args.user {
+                writeln!(out, "⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
+                continue;
             }
+            //  user 没绑进 kernel（绑定会牵动轮转/结算的候选面），
+            //  user 的移动走纯仓库路径；健康恒为 Normal —— user 不
+            //  参与健康结算。
+            let bound = kernel.is_bound(target);
+            if bound {
+                kernel
+                    .set_position(target, pos.clone())
+                    .map_err(|e| AppError::Turn(format!("cannot move {target}: {e}")))?;
+            }
+            // Persist to DB, otherwise position is lost after restart
+            repo.save_character_state(
+                &resolved.session,
+                target,
+                Some(&pos),
+                if bound {
+                    None
+                } else {
+                    Some(dio_core::session::position::HealthStatus::Normal)
+                },
+            )
+            .map_err(|e| AppError::Turn(format!("cannot persist move: {e}")))?;
+            let health = if bound {
+                kernel.health(target).unwrap_or(HealthStatus::Normal)
+            } else {
+                HealthStatus::Normal
+            };
+            //  Stamp the move with the transcript's own "now". Without it the
+            //  row says `at_seq = 0`, which is the value a character that was
+            //  here since the first line also has — and the perspective filter
+            //  cannot tell "walked in at round 12" from "was always here".
+            let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+            repo.append_state_history_at(
+                &resolved.session,
+                target,
+                health,
+                &pos,
+                "手动 /move",
+                at_seq,
+            )
+            .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
+            writeln!(out, "→ {target} 移动成功").map_err(io_failed)?;
             continue;
         }
 
         if let Some(rest) = said.strip_prefix("/heal ") {
-            let parts: Vec<&str> = rest.splitn(2, ' ').collect();
-            if parts.len() == 2 {
-                if let Ok(target) = CharacterId::try_new(parts[0]) {
-                    if !kernel.is_bound(&target) {
-                        writeln!(out, "⚠ 角色 {} 不在当前会话中", parts[0]).map_err(io_failed)?;
-                        continue;
-                    }
-                    let health = match &*parts[1].to_lowercase() {
-                        "正常" | "normal" => HealthStatus::Normal,
-                        "受伤" | "injured" => HealthStatus::Injured,
-                        "昏迷" | "unconscious" => HealthStatus::Unconscious,
-                        "死亡" | "dead" => HealthStatus::Dead,
-                        "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                        "缺席" | "absent" => HealthStatus::Absent,
-                        _ => {
-                            writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
-                                .map_err(io_failed)?;
-                            continue;
-                        }
-                    };
-                    kernel
-                        .set_health(&target, health)
-                        .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
-                    // Persist to DB
-                    repo.save_character_state(&resolved.session, &target, None, Some(health))
-                        .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
-                    if let Ok(pos) = kernel.position(&target) {
-                        repo.append_state_history(
-                            &resolved.session,
-                            &target,
-                            health,
-                            &pos,
-                            "手动 /heal",
-                        )
-                        .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
-                    }
-                    // Sync director rotation: non-communicative characters removed, communicative characters added back
-                    if dio_core::session::position::is_communicative(health) {
-                        director.add_character(target.clone());
-                    } else {
-                        director.remove_character(&target);
-                    }
-                    writeln!(out, "→ {} 状态已更新为 {}", parts[0], health).map_err(io_failed)?;
-                } else {
-                    writeln!(out, "⚠ 无效的角色 ID").map_err(io_failed)?;
+            let heal_args = match slash::HealArgs::parse(rest) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
                 }
-            } else {
-                writeln!(out, "⚠ 用法: /heal <角色ID> <状态>").map_err(io_failed)?;
+            };
+            let target = &heal_args.target;
+            let health = heal_args.health;
+            if !kernel.is_bound(target) {
+                writeln!(out, "⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
+                continue;
             }
+            kernel
+                .set_health(target, health)
+                .map_err(|e| AppError::Turn(format!("cannot heal {target}: {e}")))?;
+            // Persist to DB
+            repo.save_character_state(&resolved.session, target, None, Some(health))
+                .map_err(|e| AppError::Turn(format!("cannot persist heal: {e}")))?;
+            if let Ok(pos) = kernel.position(target) {
+                //  A heal does not move anybody, but the row it writes is the
+                //  one a later reader will read the position from — so it
+                //  carries the seq like any other. `0` here would claim the
+                //  change happened before the story started.
+                let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+                repo.append_state_history_at(
+                    &resolved.session,
+                    target,
+                    health,
+                    &pos,
+                    "手动 /heal",
+                    at_seq,
+                )
+                .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
+            }
+            // Sync director rotation: non-communicative characters removed, communicative characters added back
+            if dio_core::session::position::is_communicative(health) {
+                director.add_character(target.clone());
+            } else {
+                director.remove_character(target);
+            }
+            writeln!(out, "→ {target} 状态已更新为 {health}").map_err(io_failed)?;
             continue;
         }
 
-        // /set command: manually modify state + optional dialogue injection
-        // Usage: /set <character-id> <status> (optional dialogue text)
-        // Example: /set char_00000101 injured (stabbed at him, he dodged but still got injured)
-        // Use /status first to view character ID
+        // /set: 手动改状态 + 可选括号对话注入。解析收进 slash，副作用原地。
         if said == "/set" {
             writeln!(out, "用法: /set <角色ID> <状态> （可选对话文本）").map_err(io_failed)?;
             writeln!(out, "示例: /set char_00000101 injured （一刀捅向他）").map_err(io_failed)?;
@@ -2231,124 +2793,450 @@ where
             continue;
         }
         if let Some(rest) = said.strip_prefix("/set ") {
-            let text = rest.trim();
-
-            // First check if there is dialogue text in parentheses
-            let (main_part, inject_text) = if let Some(paren_start) = text.find('（') {
-                let (main, paren) = text.split_at(paren_start);
-                let paren = paren.trim();
-                let paren_content = paren.trim_start_matches('（').trim_end_matches('）').trim();
-                (
-                    main.trim(),
-                    if paren_content.is_empty() {
-                        None
-                    } else {
-                        Some(paren_content.to_string())
-                    },
-                )
-            } else if let Some(paren_start) = text.find('(') {
-                let (main, paren) = text.split_at(paren_start);
-                let paren = paren.trim();
-                let paren_content = paren.trim_start_matches('(').trim_end_matches(')').trim();
-                (
-                    main.trim(),
-                    if paren_content.is_empty() {
-                        None
-                    } else {
-                        Some(paren_content.to_string())
-                    },
-                )
-            } else {
-                (text, None)
+            let set_args = match slash::SetArgs::parse(rest) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
+                }
             };
+            let target_id_str = &set_args.target_id;
+            let health = set_args.health;
+            let inject_text = set_args.inject.clone();
 
-            // Parse main_part: <character-id> <status>
-            let parts: Vec<&str> = main_part.splitn(3, ' ').collect();
-            if parts.len() >= 2 {
-                let target_id_str = parts[0];
-                let status_str = parts[1].to_lowercase();
+            // Find character: must use ID
+            if let Ok(target) = CharacterId::try_new(target_id_str) {
+                // Check if character exists
+                let found = characters.iter().any(|(id, _, _, _)| id == &target);
+                if found {
+                    // Modify status
+                    kernel.set_health(&target, health).map_err(|e| {
+                        AppError::Turn(format!("cannot set health for {target}: {e}"))
+                    })?;
 
-                // Parse status
-                let health = match &*status_str {
-                    "正常" | "normal" => HealthStatus::Normal,
-                    "受伤" | "injured" => HealthStatus::Injured,
-                    "昏迷" | "unconscious" => HealthStatus::Unconscious,
-                    "死亡" | "dead" => HealthStatus::Dead,
-                    "睡眠" | "沉睡" | "sleeping" => HealthStatus::Sleeping,
-                    "缺席" | "absent" => HealthStatus::Absent,
-                    _ => {
-                        writeln!(out, "⚠ 无效的状态 (正常/受伤/昏迷/死亡/沉睡/缺席)")
-                            .map_err(io_failed)?;
-                        continue;
+                    // Persist to DB
+                    if let Err(e) =
+                        repo.save_character_state(&resolved.session, &target, None, Some(health))
+                    {
+                        eprintln!("⚠ 无法持久化状态到数据库: {e}");
                     }
-                };
-
-                // Find character: must use ID
-                if let Ok(target) = CharacterId::try_new(target_id_str) {
-                    // Check if character exists
-                    let found = characters.iter().any(|(id, _, _, _)| id == &target);
-                    if found {
-                        // Modify status
-                        kernel.set_health(&target, health).map_err(|e| {
-                            AppError::Turn(format!("cannot set health for {target}: {e}"))
-                        })?;
-
-                        // Persist to DB
-                        if let Err(e) = repo.save_character_state(
+                    if let Ok(pos) = kernel.position(&target) {
+                        let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+                        if let Err(e) = repo.append_state_history_at(
                             &resolved.session,
                             &target,
-                            None,
-                            Some(health),
+                            health,
+                            &pos,
+                            "手动 /set",
+                            at_seq,
                         ) {
-                            eprintln!("⚠ 无法持久化状态到数据库: {e}");
+                            eprintln!("⚠ 无法记录状态历史: {e}");
                         }
-                        if let Ok(pos) = kernel.position(&target) {
-                            if let Err(e) = repo.append_state_history(
-                                &resolved.session,
-                                &target,
-                                health,
-                                &pos,
-                                "手动 /set",
-                            ) {
-                                eprintln!("⚠ 无法记录状态历史: {e}");
-                            }
-                        }
+                    }
 
-                        // Sync director rotation
-                        if dio_core::session::position::is_communicative(health) {
-                            director.add_character(target.clone());
-                        } else {
-                            director.remove_character(&target);
-                        }
-
-                        writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
-                            .map_err(io_failed)?;
-
-                        // If there is injected text, send it as user input to the Chat LLM
-                        if let Some(inject) = inject_text {
-                            writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
-                        }
+                    // Sync director rotation
+                    if dio_core::session::position::is_communicative(health) {
+                        director.add_character(target.clone());
                     } else {
-                        writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str)
-                            .map_err(io_failed)?;
+                        director.remove_character(&target);
+                    }
+
+                    writeln!(out, "→ {} 状态已更新为 {}", target_id_str, health)
+                        .map_err(io_failed)?;
+
+                    // If there is injected text, send it as user input to the Chat LLM
+                    if let Some(inject) = inject_text {
+                        writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
                     }
                 } else {
-                    writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
+                    writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str).map_err(io_failed)?;
                 }
             } else {
-                writeln!(out, "⚠ 用法: /set <角色ID> <状态> （可选对话文本）")
-                    .map_err(io_failed)?;
-                writeln!(out, "  示例: /set char_00000101 injured （一刀捅向他）")
-                    .map_err(io_failed)?;
-                writeln!(out, "  提示: 用 /status 查看角色 ID").map_err(io_failed)?;
+                writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
             }
             continue;
         }
 
         // Map change approval command — single-character is a special case of multi-character, commands are uniformly available
+        //  The map's approval commands, under one name.
+        //
+        //  `/map pending`, `/map approve <id>`, `/map reject <id>` and
+        //  `/map edit <id> <界/域/场>`. The old `/approve` / `/reject` /
+        //  `/pending` still work — they are the same commands, and a user who
+        //  learned the old ones should not have to relearn them — but the
+        //  map's commands are gathered under one word because there are now
+        //  two kinds of thing to approve (a world-map proposal and a
+        //  character's request to move), and `/approve` alone no longer says
+        //  which.
+        if said == "/map" || said == "/map pending" {
+            let pending = repo
+                .list_pending_map_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            if pending.is_empty() {
+                writeln!(out, "（没有待审批的地图变更）").map_err(io_failed)?;
+            } else {
+                writeln!(out, "━━━ 待审批地图变更 ━━━").map_err(io_failed)?;
+                for p in &pending {
+                    let layer_name = match p.layer {
+                        1 => "realm",
+                        2 => "zone",
+                        3 => "scene",
+                        _ => "?",
+                    };
+                    //  A move request names a character and a place; a map
+                    //  proposal names a place and nobody. They are told apart
+                    //  by `kind`, and the list says which is which — a line
+                    //  that read the same for both would leave the user
+                    //  approving a move without knowing whose it was.
+                    if p.kind == "move" {
+                        writeln!(
+                            out,
+                            "  #{} [{}] {} 要去 {}（角色 {}；原因：{}）",
+                            p.id,
+                            layer_name,
+                            p.requested_by,
+                            p.name,
+                            p.requested_by,
+                            if p.reason.is_empty() {
+                                "—"
+                            } else {
+                                &p.reason
+                            }
+                        )
+                        .map_err(io_failed)?;
+                    } else {
+                        writeln!(
+                            out,
+                            "  #{} [{}] {} {}（原因：{}）",
+                            p.id,
+                            layer_name,
+                            p.action,
+                            p.name,
+                            if p.reason.is_empty() {
+                                "—"
+                            } else {
+                                &p.reason
+                            }
+                        )
+                        .map_err(io_failed)?;
+                    }
+                }
+                writeln!(
+                    out,
+                    "  /map approve <id>  批准  |  /map reject <id>  驳回  |  /map edit <id> <界/域/场>  |  /map add <段>[/<段>...]"
+                )
+                .map_err(io_failed)?;
+            }
+            continue;
+        }
+
+        //  /map edit <id> <realm>/<zone>/<scene>[/<detail>]
+        //
+        //  The whole path, because a proposal to stand in a place that does
+        //  not exist is not right in one of its parts — it is right or wrong
+        //  as a path. Editing one segment of it and leaving the others alone
+        //  would produce a path nobody proposed.
+        if let Some(rest) = said.strip_prefix("/map edit ") {
+            // 解析 <id> + <界/域/场>[/<详情>] 收进 slash；副作用（登记新提案/驳回旧项）原地。
+            let mut parts = rest.splitn(2, ' ');
+            let id: i64 = match parts.next().unwrap_or("").trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(
+                        out,
+                        "{}",
+                        slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()
+                    )
+                    .map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let path = parts.next().unwrap_or("").trim();
+            let segments: Vec<String> = path.split('/').map(|seg| seg.trim().to_string()).collect();
+            if segments.len() < 3 || segments.len() > 4 || segments.iter().any(|s| s.is_empty()) {
+                writeln!(
+                    out,
+                    "{}",
+                    slash::CmdError::Usage("/map edit <id> <界/域/场>[/<详情>]").message()
+                )
+                .map_err(io_failed)?;
+                continue;
+            }
+            let (realm, zone, scene) = (
+                segments[0].as_str(),
+                segments[1].as_str(),
+                segments[2].as_str(),
+            );
+            let pending = repo
+                .list_pending_map_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            let Some(target) = pending.iter().find(|p| p.id == id).cloned() else {
+                writeln!(out, "⚠ 没有待审批项 #{id}").map_err(io_failed)?;
+                continue;
+            };
+            //  The edit is written as a **new** proposal for the same layer:
+            //  the queue is append-only, so replacing a row in place would
+            //  lose the fact that the user changed their mind. The old row is
+            //  rejected and the new one carries the reason.
+            let edited_path = format!("{realm}/{zone}/{scene}");
+            let new_id = repo
+                .add_pending_map_change(
+                    resolved.session.as_str(),
+                    target.layer,
+                    "add",
+                    Some(target.parent_id.as_str()),
+                    &edited_path,
+                    Some(&format!("由 {} 改来", target.name)),
+                    &target.kind,
+                    &target.requested_by,
+                )
+                .map_err(|e| AppError::Turn(format!("无法登记编辑: {e}")))?;
+            repo.reject_pending_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法驳回原项: {e}")))?;
+            writeln!(
+                out,
+                "✓ 已将 #{} 改为 #{}（{realm}/{zone}/{scene}）",
+                id, new_id
+            )
+            .map_err(io_failed)?;
+            writeln!(out, "  → 批准 #{} 后才会落地", new_id).map_err(io_failed)?;
+            continue;
+        }
+
+        //  /map add <段>[/<段>...]
+        //
+        //  写进地图一条路径。地图本来就是建节点用的，缺哪层就建哪层 —— 空世界
+        //  也能一条命令从零补齐。
+        //
+        //  # 输入按「右边对齐到第 4 级」解释
+        //
+        //  段数决定输入占最深的几级，左边缺的层用**用户当前所在位置**补：
+        //  用户在 人间/长安/杂货铺/后院 时，
+        //    长安            → 人间/长安/杂货铺/长安
+        //    人间/长安        → 人间/长安/人间/长安
+        //    人间/长安/长乐坊  → 人间/人间/长安/长乐坊
+        //    界/域/场/处      → 原样写入，不看用户位置
+        //  用户没有立足之地、或位置不满所需层数时报错，并指出缺哪几级 —— 那时只有
+        //  写满四段才能确定挂在哪。
+        if said == "/map add" {
+            writeln!(
+                out,
+                "用法：/map add <段>[/<段>...]（1–4 段，靠右对齐到第 4 级）"
+            )
+            .map_err(io_failed)?;
+            writeln!(out, "左边缺的层用你当前所在位置补；写满四段则原样写入。")
+                .map_err(io_failed)?;
+            continue;
+        }
+        if let Some(rest) = said.strip_prefix("/map add ") {
+            let names: Vec<&str> = rest.split('/').map(str::trim).collect();
+            if names.is_empty() || names.iter().any(|name| name.is_empty()) || names.len() > 4 {
+                writeln!(
+                    out,
+                    "用法：/map add <段>[/<段>...]（1–4 段，靠右对齐到第 4 级）"
+                )
+                .map_err(io_failed)?;
+                continue;
+            }
+
+            let need = 4 - names.len();
+            let mut full: Vec<String> = Vec::new();
+            if need > 0 {
+                let position = repo
+                    .load_character_state(&resolved.session, &args.user)
+                    .map_err(|e| AppError::Turn(format!("cannot read the user's state: {e}")))?
+                    .map(|(_, position)| position);
+                let Some(position) = position else {
+                    writeln!(
+                        out,
+                        "用户还没有位置，补不出「{}」前面的 {need} 级。请写满四级：/map add 界/域/场/处",
+                        names.join("/")
+                    )
+                    .map_err(io_failed)?;
+                    continue;
+                };
+                // Display 是 realm/zone/scene[/detail]，空的层会留成空串。
+                let shown = position.to_string();
+                let parts: Vec<&str> = shown.split('/').map(str::trim).collect();
+                let missing: Vec<String> = (0..need)
+                    .filter(|index| parts.get(*index).map_or(true, |part| part.is_empty()))
+                    .map(|index| format!("第 {} 级", index + 1))
+                    .collect();
+                if !missing.is_empty() {
+                    writeln!(
+                        out,
+                        "缺少{}：用户当前只站在 {shown}，补不出「{}」前面的 {need} 级。请写满四级：/map add 界/域/场/处",
+                        missing.join("、"),
+                        names.join("/")
+                    )
+                    .map_err(io_failed)?;
+                    continue;
+                }
+                full.extend(parts[..need].iter().map(|part| (*part).to_string()));
+            }
+            full.extend(names.iter().map(|name| (*name).to_string()));
+
+            let segments: Vec<&str> = full.iter().map(|name| name.as_str()).collect();
+            match repo.ensure_map_path(resolved.session.as_str(), &segments, "manual") {
+                Ok(ids) => {
+                    // 按**实际节点名**回报（界可能叫世界名，跟输入的第 1 段不同）。
+                    let mut written = Vec::new();
+                    for id in &ids {
+                        if let Ok(Some(node)) = repo.load_map_state(resolved.session.as_str(), id) {
+                            written.push(node.name);
+                        }
+                    }
+                    writeln!(out, "✓ 已写入地图：{}", written.join("/")).map_err(io_failed)?;
+                }
+                Err(e) => {
+                    writeln!(out, "写入地图失败：{e}").map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
+
+        //  /map approve <id>
+        //
+        //  A move request is not only a node to create: the character asked to
+        //  stand there, so approving it also puts them there. A map proposal
+        //  with nobody attached creates the node and stops there.
+        if let Some(rest) = said.strip_prefix("/map approve ") {
+            let id: i64 = match rest.trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(
+                        out,
+                        "{}",
+                        slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()
+                    )
+                    .map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let pending = repo
+                .list_pending_map_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
+            let Some(target) = pending.iter().find(|p| p.id == id).cloned() else {
+                writeln!(out, "⚠ 没有待审批项 #{id}").map_err(io_failed)?;
+                continue;
+            };
+            if target.kind == "move" {
+                //  The row carries the whole path the character named, and
+                //  the character who named it. The place goes on the map
+                //  first, and the character goes there second — the order is
+                //  in `map_moves`, so the desktop app's button does the same
+                //  thing this command does.
+                let outcome = crate::map_moves::approve_move(
+                    &repo,
+                    resolved.session.as_str(),
+                    id,
+                    &target.name,
+                    &target.requested_by,
+                )
+                .map_err(|e| AppError::Turn(format!("无法创建地图节点: {e}")))?;
+                repo.reject_pending_change(resolved.session.as_str(), id)
+                    .map_err(|e| AppError::Turn(format!("无法清理待审批项: {e}")))?;
+                match outcome {
+                    crate::map_moves::MoveOutcome::Moved {
+                        scene_id,
+                        character,
+                        position,
+                    } => {
+                        writeln!(out, "✓ 已批准移动请求 #{}（{}）", id, target.name)
+                            .map_err(io_failed)?;
+                        if let Ok(Some(state)) =
+                            repo.load_map_state(resolved.session.as_str(), &scene_id)
+                        {
+                            writeln!(out, "  → 已创建 scene【{}】", state.name)
+                                .map_err(io_failed)?;
+                        }
+                        //  The place exists; now the character goes into it.
+                        let mover = CharacterId::try_new(character.as_str())
+                            .map_err(|e| AppError::Turn(format!("无效的角色 ID: {e}")))?;
+                        match kernel.set_position(&mover, position.clone()) {
+                            Ok(()) => {
+                                if let Ok(health) = kernel.health(&mover) {
+                                    let reason = format!("主人批准了移动请求 #{id}");
+                                    if let Err(e) = crate::map_moves::persist_position(
+                                        &repo,
+                                        &resolved.session,
+                                        &mover,
+                                        &position,
+                                        health,
+                                        &reason,
+                                    ) {
+                                        eprintln!("⚠ cannot record the approved move: {e}");
+                                    }
+                                }
+                                writeln!(out, "  → {} 已移动到 {}", mover, position)
+                                    .map_err(io_failed)?;
+                            }
+                            Err(e) => {
+                                writeln!(out, "  → 移动未生效：{e}").map_err(io_failed)?;
+                            }
+                        }
+                    }
+                    crate::map_moves::MoveOutcome::NotMoved { reason } => {
+                        writeln!(out, "✓ 已批准移动请求 #{}（{}）", id, target.name)
+                            .map_err(io_failed)?;
+                        let why = match reason {
+                            crate::map_moves::NotMovedReason::Rejected => "已驳回",
+                            crate::map_moves::NotMovedReason::NoSuchCharacter => {
+                                "提出请求的角色不在当前会话中，未移动"
+                            }
+                            crate::map_moves::NotMovedReason::UnreadablePath => {
+                                "路径无法解析，未移动"
+                            }
+                            crate::map_moves::NotMovedReason::StoreFailed(e) => {
+                                writeln!(out, "  → 写入失败：{e}").map_err(io_failed)?;
+                                "写入失败"
+                            }
+                        };
+                        writeln!(out, "  → {why}").map_err(io_failed)?;
+                    }
+                }
+            } else {
+                repo.approve_pending_change(resolved.session.as_str(), id)
+                    .map_err(|e| AppError::Turn(format!("无法批准: {e}")))?;
+                writeln!(out, "✓ 已批准地图变更 #{}", id).map_err(io_failed)?;
+                let new_id = format!("map_{:08}", id);
+                if let Ok(Some(state)) = repo.load_map_state(resolved.session.as_str(), &new_id) {
+                    let layer_name = match state.layer {
+                        1 => "realm",
+                        2 => "zone",
+                        3 => "scene",
+                        _ => "?",
+                    };
+                    writeln!(out, "  → 已创建 {}【{}】", layer_name, state.name)
+                        .map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
+
+        //  /map reject <id>
+        if let Some(rest) = said.strip_prefix("/map reject ") {
+            let id: i64 = match rest.trim().parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    writeln!(
+                        out,
+                        "{}",
+                        slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()
+                    )
+                    .map_err(io_failed)?;
+                    continue;
+                }
+            };
+            repo.reject_pending_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法驳回: {e}")))?;
+            writeln!(out, "✗ 已驳回地图变更 #{}", id).map_err(io_failed)?;
+            continue;
+        }
+
         if said == "/pending" {
             let pending = repo
-                .list_pending_map_changes()
+                .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             if pending.is_empty() {
                 writeln!(out, "（没有待审批的地图变更）").map_err(io_failed)?;
@@ -2385,7 +3273,7 @@ where
             // Always show the usage; hint at /pending if there are any.
             writeln!(out, "用法: /approve <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
-                .list_pending_map_changes()
+                .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             if pending.is_empty() {
                 writeln!(out, "（当前没有待审批的地图变更）").map_err(io_failed)?;
@@ -2397,15 +3285,20 @@ where
             let id: i64 = match rest.trim().parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    writeln!(
+                        out,
+                        "{}",
+                        slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()
+                    )
+                    .map_err(io_failed)?;
                     continue;
                 }
             };
-            repo.approve_pending_change(id)
+            repo.approve_pending_change(resolved.session.as_str(), id)
                 .map_err(|e| AppError::Turn(format!("无法批准: {e}")))?;
             writeln!(out, "✓ 已批准地图变更 #{}", id).map_err(io_failed)?;
             let new_id = format!("map_{:08}", id);
-            if let Ok(Some(state)) = repo.load_map_state(&new_id) {
+            if let Ok(Some(state)) = repo.load_map_state(resolved.session.as_str(), &new_id) {
                 let layer_name = match state.layer {
                     1 => "realm",
                     2 => "zone",
@@ -2420,7 +3313,7 @@ where
         if said == "/reject" {
             writeln!(out, "用法: /reject <id>  （使用 /pending 查看 ID）").map_err(io_failed)?;
             let pending = repo
-                .list_pending_map_changes()
+                .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             if pending.is_empty() {
                 writeln!(out, "（当前没有待审批的地图变更）").map_err(io_failed)?;
@@ -2432,11 +3325,16 @@ where
             let id: i64 = match rest.trim().parse() {
                 Ok(n) => n,
                 Err(_) => {
-                    writeln!(out, "⚠ 无效的 ID（需要数字）").map_err(io_failed)?;
+                    writeln!(
+                        out,
+                        "{}",
+                        slash::CmdError::BadValue("无效的 ID（需要数字）".into()).message()
+                    )
+                    .map_err(io_failed)?;
                     continue;
                 }
             };
-            repo.reject_pending_change(id)
+            repo.reject_pending_change(resolved.session.as_str(), id)
                 .map_err(|e| AppError::Turn(format!("无法驳回: {e}")))?;
             writeln!(out, "✗ 已驳回地图变更 #{}", id).map_err(io_failed)?;
             continue;
@@ -2489,13 +3387,14 @@ where
         //  them — so the conversation changes without the record lying about
         //  what was typed.
         if said.starts_with("/edit") {
-            let rest = said.strip_prefix("/edit").unwrap_or_default().trim();
-            if rest.is_empty() {
+            let edit_args = slash::EditArgs::parse(said).unwrap();
+            if edit_args.sub == slash::EditSub::Help {
                 writeln!(out, "用法: /edit <改写后的内容>").map_err(io_failed)?;
                 writeln!(out, "改写的是最近一轮：你那句话，加上这一轮角色的回答。")
                     .map_err(io_failed)?;
                 continue;
             }
+            let rest = &edit_args.text;
             let round = match latest_round(&repo, &resolved.session)
                 .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
             {
@@ -2553,7 +3452,8 @@ where
         //  argument form was the confusing one: it looked like a third way to
         //  say something, when it was a way to *change* something.
         if said == "/retry" || said.starts_with("/retry ") {
-            if said.starts_with("/retry ") {
+            let retry_args = slash::RetryArgs::parse(said).unwrap();
+            if retry_args.sub == slash::RetrySub::Misused {
                 writeln!(out, "/retry 是重发，不是改写。").map_err(io_failed)?;
                 writeln!(out, "要改内容请用：/edit <新内容>").map_err(io_failed)?;
                 continue;
@@ -2623,15 +3523,16 @@ where
         // director, and does not advance any counter — the same treatment
         // `/status` gets.
         if said == "/lore" || said.starts_with("/lore ") {
-            let rest = said.strip_prefix("/lore").unwrap_or_default().trim();
-            let mut parts = rest.splitn(2, char::is_whitespace);
-            let wanted = parts.next().unwrap_or_default().trim();
-            let given = parts.next().unwrap_or_default().trim();
+            let lore_args = match slash::LoreArgs::parse(said) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let wanted = lore_args.actor_id.as_str();
+            let given = &lore_args.text;
 
-            if wanted.is_empty() {
-                writeln!(out, "用法: /lore <角色ID> [@文件 | 文本]").map_err(io_failed)?;
-                continue;
-            }
             // `@` in the first position is a mistyped filename, not an actor.
             // Saying so beats reporting "no such character: @story.md".
             let Some((actor, card, _, _)) = characters
@@ -2660,10 +3561,10 @@ where
             // this on the `@` and not on the shape of the path means
             // `/lore id /etc/passwd` injects that string as prose rather than
             // handing the CLI a filename the user did not mean as one.
-            let payload: Option<String> = if given.is_empty() {
-                None
-            } else if let Some(path) = given.strip_prefix('@') {
-                match std::fs::read_to_string(path.trim()) {
+            let payload: Option<String> = match &lore_args.payload_kind {
+                slash::PayloadKind::Default => None,
+                slash::PayloadKind::Text => Some(given.to_string()),
+                slash::PayloadKind::File(path) => match std::fs::read_to_string(path) {
                     Ok(text) if !text.trim().is_empty() => Some(text),
                     Ok(_) => {
                         writeln!(out, "文件是空的：{path}").map_err(io_failed)?;
@@ -2673,9 +3574,7 @@ where
                         writeln!(out, "读不到文件 {path}：{e}").map_err(io_failed)?;
                         continue;
                     }
-                }
-            } else {
-                Some(given.to_owned())
+                },
             };
 
             //  `Some("")` is refused above rather than stored: an empty
@@ -2706,22 +3605,19 @@ where
         }
 
         if said == "/as" || said.starts_with("/as ") {
-            //  trim BEFORE splitting: `splitn` does not skip leading
-            // whitespace, so `/as char_x line` yields an empty first part and
-            // every call looked malformed. Silent, and it looked like the
-            // feature refusing valid input rather than a parser bug.
-            let rest = said.strip_prefix("/as").unwrap_or_default().trim();
-            let mut parts = rest.splitn(2, char::is_whitespace);
-            let wanted = parts.next().unwrap_or_default().trim();
-            let line = parts.next().unwrap_or_default().trim();
+            let as_args = match slash::AsArgs::parse(said) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let wanted = as_args.actor_id.as_str();
+            let line = &as_args.line;
 
             // Always show usage on a malformed call — including the id that
             // nobody is playing. Naming the characters on stage is what makes
             // the next attempt correct.
-            if wanted.is_empty() || line.is_empty() {
-                writeln!(out, "用法: /as <角色ID> <台词>").map_err(io_failed)?;
-                continue;
-            }
             let Some((actor, card, _, _)) = characters
                 .iter()
                 .find(|(id, _, _, _)| id.as_str() == wanted)
@@ -2806,7 +3702,8 @@ where
         // same turn" — not "silence it forever".
         if director_degraded_this_turn {
             director_degraded_this_turn = false;
-            writeln!(out, "⚠ 导演 LLM 重新启用（新的一轮）").map_err(io_failed)?;
+            //  闲聊走 stderr；它和「恢复」是同一条时间线，玩家不需要看。
+            eprintln!("⚠ 导演 LLM 重新启用（新的一轮）");
         }
 
         //  BUG-3 fix: collect finished background jobs. State changes are
@@ -2965,6 +3862,17 @@ where
                         writeln!(out, "…{character} 的世界理解生成失败（将重试）: {error}")
                             .map_err(io_failed)?;
                     }
+                    //  Stage 1d: a card proposal was staged. Reported because
+                    // the character asked for somebody new and the user is
+                    // waiting to approve them; the proposal itself is read from
+                    // the pending store by the approval surface.
+                    crate::bg_jobs::BgJobOutcome::CardGenDone { .. } => {
+                        writeln!(out, "…一张新的角色卡已生成，等待你在「车卡提案」里审批")
+                            .map_err(io_failed)?;
+                    }
+                    crate::bg_jobs::BgJobOutcome::CardGenTrouble { error, .. } => {
+                        writeln!(out, "…车卡生成失败（将重试）: {error}").map_err(io_failed)?;
+                    }
                 }
             }
         }
@@ -2983,6 +3891,10 @@ where
         //  marker is already on it (the redo wrote that too, in the same
         //  transaction). The marker is what makes the second `/retry` find
         //  this round instead of walking back to the one before it.
+        //  本轮正在回答的那条用户话（redo 时就是被重写的那一行）。窗口组装
+        //  之后要按它把重复的那条从 `recent_context` 里去掉 —— 按行、不按
+        //  位置（理由见窗口组装处）。
+        let mut answering: Option<TurnId> = redone.as_ref().map(|(_, id)| id.clone());
         match &redone {
             Some((_, turn_id)) => {
                 //  The line is on disk already; make sure the marker still
@@ -3025,9 +3937,22 @@ where
                 //  the turn *counts* as a round is decided elsewhere, from the characters
                 //  who produced output; conflating the two would report a failed round as
                 //  a successful one.
+                //  The model is about to answer this line. Said before the
+                //  write so the spinner covers the store work too — from the
+                //  reader's side the round began the moment they pressed
+                //  Enter.
+                //  The prompt line (`> `) was written without a trailing
+                //  newline by `PipedLines::next_line`; close it so `@busy`
+                //  stands alone on its line. The Tauri parser matches with
+                //  `strip_prefix("@busy ")`, which fails when the marker
+                //  shares a line with the prompt — the same trap `@turn`
+                //  documents right below.
+                writeln!(out).map_err(io_failed)?;
+                writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
                 let turn_id = repo
                     .append_turn(user_turn.take().expect("just built"))
                     .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
+                answering = Some(turn_id.clone());
                 recorded += 1;
                 //  Named as the unanswered line until a character answers. `/retry`
                 //  and `/edit` act on this, which is why it is recorded here rather than
@@ -3045,6 +3970,10 @@ where
         let initial_mentions = crate::director::resolvable_mentions(said, &known);
         let mut mentions = initial_mentions;
         let mut round_counted = false;
+        //  This round ended because the candidate pool ran out, not because
+        //  decay/model failure stopped it. Only that case gets the no-reply
+        //  notice below.
+        let mut pool_was_empty = false;
         // A `timing=now` action cancels only the current character. The
         // following loop iteration must get one fresh selection opportunity;
         // normal probabilistic decay still controls all other turns.
@@ -3056,6 +3985,52 @@ where
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
+
+        //  The line this round is answering, and where each candidate stood
+        //  **when it was said**. Both are read once per user turn, not once per
+        //  selection: the trail is a history query, and repeating it inside the
+        //  loop would put a store read between every attempt to pick a speaker.
+        //
+        //  `None` in either place falls back to the old "hear the player now"
+        //  rule. A missing user row or an unreadable trail is a reason to be
+        //  conservative, not a reason to empty the pool.
+        let user_echo = latest_user_turn_record(&repo, &resolved.session);
+        let listening_trails: std::collections::HashMap<CharacterId, dio_core::memory::SceneTrail> =
+            match user_echo.as_ref() {
+                Some(_) => known
+                    .iter()
+                    .filter_map(|(id, _)| match repo.scene_trail(&resolved.session, id) {
+                        Ok(stops) => {
+                            let present = kernel
+                                .position(id)
+                                .ok()
+                                .map(|p| p.scene_path())
+                                .unwrap_or_default();
+                            Some((
+                                id.clone(),
+                                dio_core::memory::SceneTrail::new(stops, present),
+                            ))
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "⚠ 无法读取 {id} 的场景轨迹，本回合对它退回「此刻」判据: {e}"
+                            );
+                            None
+                        }
+                    })
+                    .collect(),
+                None => std::collections::HashMap::new(),
+            };
+        //  玩家的位置不在 kernel 里（注释见 `chat.rs` 种子那段：*不进
+        //  kernel*，绑定了会牵动轮转与结算的候选面）。所以这里从仓库读
+        //  它自己那一行 —— 和写入 `turns.scene_id` 的那段用的是同一张表，
+        //  不存在第二个真相。它只用于「找不到用户那条消息 / 没有轨迹」时的
+        //  旧判据兜底；正常情况下判的是那句话说出时的站位。
+        let player_pos = repo
+            .load_character_state(&resolved.session, &args.user)
+            .ok()
+            .flatten()
+            .map(|(_, pos)| pos);
         loop {
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
@@ -3074,12 +4049,50 @@ where
             //  **会话累计**发言次数（`replies`），它没有「本回合」这个视角，因此
             //  没有依据知道自己刚刚点过谁 —— owner 实测到鬼差连答三条、内容几乎
             //  逐字重复。规则给确定性；提示词将来可以再加自然度。
+            //  候选 = 本回合没说过 ∧ 状态能开口 ∧ **用户那句话说出时听得见**。
+            //
+            //  第三条以前判的是「此刻」：站在桥头的人可以被选中去回答石阶上的
+            //  那句话 —— 它其实听不见，提示里的历史又全被场景过滤掉了，结果
+            //  它只能接着自己上一句往下说。更隐蔽的一种是**离开又回来**的人：
+            //  此刻它听得见，但用户那句话是在它不在场时说的，于是它被叫起来
+            //  回答一句它没听见的话。判据改为那条用户消息的 `seq` 上的站位，
+            //  与 `judge_turns` 同源；两侧都没位置（没有地图的会话）按「一屋」
+            //  算，否则没地图的会话谁都接不了话。
             let still_able: Vec<(CharacterId, String)> = known
                 .iter()
-                .filter(|(id, _)| !spoken_this_turn.contains(id) && can_speak(&kernel, id))
+                .filter(|(id, name)| {
+                    //  「一次说完」对 @ 也成立：说过的人不再开口。
+                    if spoken_this_turn.contains(id) {
+                        return false;
+                    }
+                    //  @ 点名强拉（owner 2026-11-18）：「哪怕不在场，哪怕昏迷，都要
+                    //  强答」。它绕过的是导演与候选池，所以这里必须**先放行**，
+                    //  否则池子被过滤空之后循环在下面直接 break，@ 永远走不到。
+                    //  窗口照常按簇组装 —— 强拉只决定谁开口，不改变它听见了什么。
+                    //
+                    //  `@` 后面写的可能是 id，也可能是卡上的名字，两样都认。
+                    if current_mentions
+                        .iter()
+                        .any(|mention| mention.name == id.as_str() || mention.name == name.as_str())
+                    {
+                        return true;
+                    }
+                    if !can_speak(&kernel, id) {
+                        return false;
+                    }
+                    let listener = kernel.position(id).ok();
+                    heard_when_user_spoke(
+                        id,
+                        user_echo.as_ref(),
+                        listening_trails.get(id),
+                        player_pos.as_ref(),
+                        listener.as_ref(),
+                    )
+                })
                 .cloned()
                 .collect();
             if still_able.is_empty() {
+                pool_was_empty = true;
                 break;
             }
             let able_ids: Vec<CharacterId> = still_able.iter().map(|(id, _)| id.clone()).collect();
@@ -3155,22 +4168,59 @@ where
                     //  真实的导演实现在解析响应时已经拿候选校验过
                     //  （`InvalidResponse`），这一层让别的实现 —— 测试替身、将来
                     //  换的模型 —— 也绕不过这条规则。
-                    let decision = llm.decide(&candidates, &recent_turns, said).and_then(|id| {
-                        if able_ids.contains(&id) {
-                            Ok(id)
-                        } else {
-                            Err(crate::director_llm::DirectorError::InvalidResponse(
-                                format!("{} has already spoken in this turn", id.as_str()),
-                            ))
-                        }
-                    });
+                    //  #53 activity stamp: the owner's idle rule counts ANY of
+                    //  the four lanes firing, and the director's decision is
+                    //  one of them. Stamped before the call rather than after
+                    //  so a slow or failing request still counts as "the user
+                    //  was active just now" — a timeout is not quiet.
+                    crate::world_activity::record_llm_activity();
+                    //  心跳区：黄色「处理请求中」。写在**每次**尝试之前，所以退避
+                    //  之后的重试也会亮回来 —— 那一格该一直亮着，直到这一次有结果。
+                    writeln!(out, "{LANE_DIRECTOR} working").map_err(io_failed)?;
+                    //  Stage 1d: the director gets the same card tool as the
+                    // chat LLM, but only when the switch is on and a queue is
+                    // open — otherwise the prompt must not advertise it.
+                    let card_gen = if settings.card_tool_enabled {
+                        bg_queue
+                            .as_mut()
+                            .map(|q| crate::director_llm::CardGenSubmitter {
+                                settings,
+                                cards_dir: args.cards.as_str(),
+                                session: &resolved.session,
+                                queue: q,
+                            })
+                    } else {
+                        None
+                    };
+                    let decision = llm
+                        .decide(&candidates, &recent_turns, said, card_gen)
+                        .and_then(|id| {
+                            if able_ids.contains(&id) {
+                                Ok(id)
+                            } else {
+                                Err(crate::director_llm::DirectorError::InvalidResponse(
+                                    format!("{} has already spoken in this turn", id.as_str()),
+                                ))
+                            }
+                        });
                     match decision {
                         Ok(id) => {
+                            //  心跳区：上一次请求成功了（#71）。detail 带上选中的
+                            //  人 —— hover 时「上轮点了谁」是玩家最想看的一格。
+                            let chosen = characters
+                                .iter()
+                                .find(|(cid, ..)| *cid == id)
+                                .map(|(_, card, ..)| card.core.name.clone())
+                                .unwrap_or_else(|| id.as_str().to_string());
                             director_result = Some(id);
+                            writeln!(out, "{LANE_DIRECTOR} ok {chosen}\n").map_err(io_failed)?;
                             // Success after retry — notify user recovery
                             if attempt > 0 {
-                                writeln!(out, "⚠ 导演 LLM 恢复（第 {} 次重试成功）", attempt + 1)
-                                    .map_err(io_failed)?;
+                                //  重试闲聊走 stderr：它是运维诊断，对玩家零价值。
+                                //  写到 stdout 会被 Tauri 读线程当成上一条回复的
+                                //  续行，粘进角色台词里（所有者 2026-10-26 真机看到
+                                //  的就是这个）。
+                                eprintln!("⚠ 导演 LLM 恢复（第 {} 次重试成功）", attempt + 1);
                             }
                             break;
                         }
@@ -3181,13 +4231,21 @@ where
                                 let delay_ms = (base_delay.as_millis() as u64)
                                     .saturating_mul(2u64.saturating_pow(attempt))
                                     .min(8000);
-                                writeln!(
-                                    out,
+                                eprintln!(
                                     "⚠ 导演 LLM 失败（第 {}/{} 次），{}ms 后重试: {}",
                                     attempt + 1,
                                     max_retries,
                                     delay_ms,
                                     last_err_msg
+                                );
+                                //  心跳区：黄色的「重试中」——这一格正是所有者描述
+                                //  的「一次请求失败了，正在指数退避重试」。
+                                writeln!(
+                                    out,
+                                    "{LANE_DIRECTOR} retrying {}/{} {}ms",
+                                    attempt + 1,
+                                    max_retries,
+                                    delay_ms
                                 )
                                 .map_err(io_failed)?;
                                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -3244,16 +4302,27 @@ where
                     ));
                     if let Err(err) = crate::dump_chat::append_section(dump_path, "director", &body)
                     {
-                        let _ = writeln!(out, "!! director dump write failed: {err}");
+                        eprintln!("!! director dump write failed: {err}");
                     }
                 }
 
                 if director_result.is_some() {
                     director_result.clone()
                 } else {
+                    //  `@note`：这是**行为变化**（这一轮改成轮转选人），玩家该
+                    //  知道，但必须以运行时小字出现 —— 不带前缀会被拼进上一条
+                    //  台词，读起来像角色说了句警告。
+                    //
+                    //  前面那句 `writeln!(out)` 是必须的：提示符 `> ` 由
+                    //  `next_line` 写出、**没有换行**，不先关掉这行，实际输出是
+                    //  `> @note ⚠ …` —— 前缀对不上，前端照样当成续行。`@turn`
+                    //  踩过同一个坑。
+                    //  心跳区：红色「搁置」——连续失败到上限，这一轮不再问它。
+                    writeln!(out, "{LANE_DIRECTOR} parked {max_retries}").map_err(io_failed)?;
+                    writeln!(out).map_err(io_failed)?;
                     writeln!(
                         out,
-                        "⚠ 导演 LLM 持续失败（{} 次），本轮降级 round-robin: {}",
+                        "@note ⚠ 导演 LLM 持续失败（{} 次），本轮降级 round-robin: {}",
                         max_retries, last_err_msg
                     )
                     .map_err(io_failed)?;
@@ -3325,20 +4394,37 @@ where
             // `windowed_history` does exactly two things — `recent_turns` with
             // the window's bound, then `window.apply` — so doing them here
             // instead of calling it yields the *same* `WindowedHistory` with
-            // the records still in hand. `apply` decides everything from what
+            // the records still in hand. The window decides everything from what
             // it is given, so the two paths cannot disagree about which turns
             // are kept.
             //
             // # The bound
             //
-            // `fetch_limit` is public (`max_turns + 1`); the window's second
-            // over-fetch — `SUPERSEDED_SLACK`, covering the rows `/retry` and
-            // `/edit` leave behind — is private to `dio_core` and cannot be
-            // named from here. It is mirrored by `VISIBILITY_WINDOW_SLACK`
-            // below, and `kept_records` is the assertion that the mirror
-            // still holds: it returns `None` rather than a silently short or
-            // long pairing, which would attribute a verdict to the wrong
-            // turn and read as truth.
+            // The window is per **observer** (`apply_for_observer`): it counts
+            // this character's own lines, because a record count covers ten
+            // rounds with one character on stage and five with three. That makes
+            // the bound a different number from `fetch_limit`'s — twenty of one
+            // character's lines are spread across as many records as the other
+            // participants fill in between. `fetch_span(participants)` is
+            // `dio_core`'s answer, not one chosen here, and it is the reason
+            // this call no longer needs a slack constant of its own to mirror:
+            // the window owns the whole bound, so there is nothing local left to
+            // drift from it.
+            //
+            // It also does not have to bound the *rounds* or the *records*:
+            // `apply_for_observer` takes the tightest of three boundaries — the
+            // turn budget, a cap in rounds, and a cap in records — so a character
+            // that has been silent for hundreds of rounds cannot spend its one
+            // remaining turn on a window that reaches back to where it last
+            // spoke, and a scene with sixteen voices a round cannot turn twenty
+            // rounds into three hundred records of prompt. `fetch_span` already
+            // includes the record cap in its own arithmetic, which is why adding
+            // that cap needed no new number here.
+            //
+            // `participants` counts the user plus everyone on the roster, not
+            // just who is in this scene: the roster is the larger number, so the
+            // span errs long, and the surplus rows are dropped by the window
+            // like any other.
             //
             // # Why the write is batched
             //
@@ -3347,61 +4433,99 @@ where
             // time — and one synchronous INSERT per pair would put a lock
             // acquire and a disk sync on every one of them.
             let mut visibility_verdicts: Vec<(String, String, &str)> = Vec::new();
-            let fetched = repo
-                .recent_turns(
-                    &resolved.session,
-                    window.fetch_limit() + VISIBILITY_WINDOW_SLACK,
-                )
-                .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
-            let history = window.apply(&fetched);
-            let records = kept_records(&fetched, window);
-            // Asserted, not assumed: if the two disagree the pairing is
-            // meaningless, and a silently short `zip` would attribute the
-            // last verdict to whichever turn happened to line up.
-            let turns = if records.len() == history.turns.len() {
-                history
-                    .turns
-                    .iter()
-                    .zip(records.iter().copied())
-                    .map(|(turn, record)| match &turn.speaker {
-                        TurnSpeaker::User { .. } => turn.clone(),
-                        TurnSpeaker::Character { id } => {
-                            let sp = kernel.character_positions().get(id).cloned();
-                            let op = kernel.position(&target_character).ok();
-                            match (sp, op) {
-                                (Some(sp), Some(op)) => {
-                                    let verdict = if id == &target_character {
-                                        // The observer is the speaker. The filter
-                                        // never asks about this pair — a
-                                        // character's own line is never filtered
-                                        // for itself — so the verdict is decided
-                                        // here, where the pair is in hand.
-                                        "own"
-                                    } else if sp.shares_scene(&op) {
-                                        "full"
-                                    } else {
-                                        "filtered"
-                                    };
-                                    visibility_verdicts.push((
-                                        record.id.as_str().to_string(),
-                                        target_character.as_str().to_string(),
-                                        verdict,
-                                    ));
-                                    let filtered = filter_witness_view(&turn.text, &sp, &op);
-                                    ConversationTurn {
-                                        speaker: turn.speaker.clone(),
-                                        text: filtered,
-                                    }
-                                }
-                                _ => turn.clone(),
-                            }
-                        }
-                    })
-                    .collect()
-            } else {
-                history.turns.clone()
+            let trail = {
+                let stops = repo
+                    .scene_trail(&resolved.session, &target_character)
+                    .unwrap_or_default();
+                let present = kernel
+                    .position(&target_character)
+                    .map(|p| p.scene_path())
+                    .unwrap_or_default();
+                dio_core::memory::SceneTrail::new(stops, present)
             };
-            let history = WindowedHistory { turns, ..history };
+            //  # 读多少行：按需要读，不按我估的固定跨度
+            //
+            //  以前一次读 `fetch_span(人数)` 行，读回什么算什么。那个数是
+            //  「一次读够、别每轮多次查库」的估计，v32 之前成立 —— 每一行都
+            //  能用。加上可见性过滤之后不成立了：一个大部分时间不在场的
+            //  角色，一页里只挑得出几句，切点找不到，而找不到的原因不是
+            //  「他没听过」，是「没读到」。
+            //
+            //  改成往回读：切点没落在已取到的范围里，就再往前读一页；读到
+            //  会话开头就停。界是历史本身，不是某个常数。
+            let mut span = window.fetch_span(characters.len().saturating_add(1));
+            let (visible, history, verdict_of, records) = loop {
+                let fetched = repo
+                    .recent_turns(&resolved.session, span)
+                    .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
+                //  读回来的行数少于要的，只有一种解释：已经读到会话开头。
+                //  这是唯一可靠的「到底了」信号 —— 下面那个 `more_before` 说
+                //  的是「窗口在切片里砍掉了东西」，不是「前面没有东西」。
+                let reached_start = fetched.len() < span;
+                //  # 先数后筛（owner 2026-11-19）：窗口判定范围，经历判定看不看
+                //  ①② 数轮数、切点吸附用户话都在**未筛**的流上：轮数与消息帽
+                //  数的是对话本身的轮 —— 别人在另一间屋子的话占范围的名额、
+                //  不给内容。缺席者的窗口因此是「最近 N 轮里他经历过的部分」；
+                //  更早的经历由滚动总结（同一条判据）携带，不让旧场景的内容
+                //  顶进窗口（轮数下限的本意是回答当前场景）。
+                let raw: Vec<&dio_core::transcript::TurnRecord> = fetched
+                    .iter()
+                    .filter(|t| t.superseded_by.is_empty())
+                    .collect();
+                let start = window.window_start_index(&raw, &target_character);
+                let cut_seq = raw.get(start).map(|t| t.seq);
+                let judged = dio_core::memory::judge_turns(&target_character, &fetched, &trail);
+                let verdicts: std::collections::HashMap<String, &'static str> = judged
+                    .iter()
+                    .map(|(record, verdict)| (record.id.as_str().to_string(), verdict.as_str()))
+                    .collect();
+                //  ③④ 取交集：经历判定（`judge_turns`，簇成员的等价判据）∧
+                //  范围（切点之后）。筛子必须是场景判定而不是簇成员 —— 远程
+                //  消息（`@` 强拉）的 `scene_id` 是说话人自己的站位，却落在
+                //  玩家所在段里，按簇成员筛会把没听见的人算进来。
+                let visible: Vec<dio_core::transcript::TurnRecord> = judged
+                    .iter()
+                    .filter(|(_, verdict)| verdict.is_visible())
+                    .filter(|(record, _)| cut_seq.map_or(true, |cut| record.seq >= cut))
+                    .map(|(record, _)| (*record).clone())
+                    .collect();
+                let history = dio_core::window::WindowedHistory {
+                    turns: visible.iter().map(|t| t.to_conversation_turn()).collect(),
+                    more_before: start > 0,
+                    first_seq: cut_seq,
+                    summary: None,
+                };
+                //  审计写的是「这个窗口跨过的那一段里的每一条」，不是「给出去
+                //  的那些」。只记给出去的，表里永远不会有一条 `dropped` —— 而
+                //  「谁没听到什么」正是这张表要回答的问题，开发者视图和事后
+                //  审计都靠它。`unknown` 同样要记：它说的是缺数据，不是跨场景。
+                let records: Vec<dio_core::transcript::TurnRecord> = match cut_seq {
+                    Some(first_seq) => fetched
+                        .iter()
+                        .filter(|t| t.superseded_by.is_empty() && t.seq >= first_seq)
+                        .cloned()
+                        .collect(),
+                    None => Vec::new(),
+                };
+                //  切点落在已取到的范围里（窗口砍掉了东西）就没有再读的必要；
+                //  没落在且还没到底，说明前面还有没读到的，一页一页往前翻。
+                if reached_start || history.more_before {
+                    break (visible, history, verdicts, records);
+                }
+                span = span.saturating_mul(2);
+            };
+            //  审计与视角在这里分开：`records` 是窗口跨过的那一段（含被挡掉
+            //  的），只用来写审计；`visible` 决定模型看到什么。两者不再互相
+            //  决定 —— 以前审计跟着可见行走，于是"没听到"永远没有记录。
+            for record in &records {
+                if let Some(verdict) = verdict_of.get(record.id.as_str()) {
+                    visibility_verdicts.push((
+                        record.id.as_str().to_string(),
+                        target_character.as_str().to_string(),
+                        verdict,
+                    ));
+                }
+            }
 
             if !visibility_verdicts.is_empty() {
                 if let Err(e) =
@@ -3418,10 +4542,31 @@ where
             let history = if let Some(writer) = writer.as_ref() {
                 if history.more_before && history.summary.is_none() {
                     let before_seq = history.first_seq.unwrap_or(0);
-                    match older_turns_for_summary(&repo, &resolved.session, before_seq, 20) {
-                        Ok(older_turns) => {
-                            let summary = writer.summarize(&older_turns).ok();
-                            WindowedHistory { summary, ..history }
+                    //  # 总结读的是这个角色听过的，不是这场对话发生过的
+                    //
+                    //  窗口那一段已经按 `judge_turns` 过滤了，窗外的旧行一直是
+                    //  原样交给总结器的。总结进 120 槽（对话提示），于是没听过
+                    //  的内容经摘要重新渗回提示 —— 和窗口那一道正好相反方向：
+                    //  那边丢，这边渗，两边都不报错，只是模型记错了自己知道
+                    //  什么。判据用同一条 `trail`，窗内窗外一个规则。
+                    match dio_core::window::audible_turns_before(
+                        &repo,
+                        &resolved.session,
+                        &target_character,
+                        before_seq,
+                        20,
+                        &trail,
+                    ) {
+                        Ok(heard) => {
+                            if heard.is_empty() {
+                                //  窗外没有一句是他听过的。不调模型：没有内容可
+                                //  总结，而一句「摘要：无」进提示只会让模型以为
+                                //  自己漏了什么。窗口就是他听过的全部。
+                                history
+                            } else {
+                                let summary = writer.summarize(&heard).ok();
+                                WindowedHistory { summary, ..history }
+                            }
                         }
                         Err(_) => history,
                     }
@@ -3449,17 +4594,66 @@ where
             // `max_turns` turns of the most recent conversation while the
             // compressed remainder went unread.
             //
-            //  By position, not by text: the window is read newest-last, a
-            // user line is written newest, and the perspective filter above
-            // passes user turns through untouched — so the last turn is the one
-            // just persisted. Matching on the body instead would drop an
-            // earlier identical line, which is exactly what `/retry` produces.
+            //  By **row**, not by position. The old rule dropped the last turn
+            //  on the theory that "the window is read newest-last and a user
+            //  line is written newest, so the last turn is the one just
+            //  persisted". That assumed the perspective filter always passes
+            //  the user's line through — false for a remote `@` reply: the
+            //  user's line is said where the player stands, so it is dropped
+            //  for an observer elsewhere, and the last visible turn is the
+            //  observer's own previous line. The positional rule ate it
+            //  (story11: the forced speaker forgot what it had just said).
+            //  Removing by id leaves a window that never contained the line
+            //  untouched.
             let past: WindowedHistory = WindowedHistory {
-                turns: history.turns[..history.turns.len().saturating_sub(1)].to_vec(),
+                turns: without_answering_turn(&history.turns, &visible, answering.as_ref()),
                 ..history.clone()
             };
 
+            //  `ConversationTurn` deliberately carries no seq, so the seqs that
+            //  line up with `past.turns` are recovered from the window's kept
+            //  records: `apply_for_observer` builds its turns from exactly the
+            //  non-superseded visible rows at or after `first_seq`, in order.
+            //  The in-flight user line is the one dropped above, so it is
+            //  dropped here too.
+            let past_seqs: Vec<u64> = match history.first_seq {
+                Some(first_seq) => visible
+                    .iter()
+                    .filter(|t| t.superseded_by.is_empty() && t.seq >= first_seq)
+                    .map(|t| t.seq)
+                    .collect(),
+                None => Vec::new(),
+            };
+
             let mut inputs = turn_inputs(&card, said, &past)?;
+            //  Fill each turn's cluster provenance. The composer uses it to
+            //  decide where a new segment starts and which marker to write; a
+            //  line the store cannot answer for keeps an empty string, and the
+            //  composer does not guess.
+            if let Some(rc) = inputs
+                .conversation
+                .as_mut()
+                .and_then(|conv| conv.recent_context.as_mut())
+            {
+                let seqs: Vec<u64> = past_seqs.iter().copied().take(rc.node.len()).collect();
+                if seqs.len() == rc.node.len() {
+                    match repo.cluster_marks(&resolved.session, &seqs) {
+                        Ok(marks) => {
+                            for (turn, seq) in rc.node.iter_mut().zip(seqs.iter()) {
+                                if let Some((cluster_id, opened_by)) = marks.get(seq) {
+                                    turn.cluster_id = cluster_id.clone();
+                                    turn.scene_opened_by = opened_by.clone();
+                                }
+                            }
+                        }
+                        //  A missing marker is "unknown", which the composer
+                        //  already renders as no transition line. Failing the
+                        //  whole turn over a read that only sharpens wording
+                        //  would be the worse trade.
+                        Err(e) => eprintln!("⚠ 读取簇标记失败：{e}"),
+                    }
+                }
+            }
             //  The world's rules, on the first turn of the session and never
             // again. After this the sliding window carries them out on its own,
             // so nothing here — or anywhere else — has to keep them pinned.
@@ -3503,12 +4697,14 @@ where
                 &mut inputs,
                 &past,
                 &path,
+                &resolved.session,
                 //  Passed through whole. `map(...unwrap_or_default())` would
                 // turn `Some(None)` and `Some(Some(""))` into the same value,
                 // which is the collapse the store's return type exists to
                 // prevent — replay the world and inject nothing are not the
                 // same prompt.
                 lore_replay.clone(),
+                &target_character,
             );
             //  `is_some()` on a clone rather than the moved value: the flag
             // has to stay readable after being handed to the injector, because
@@ -3556,6 +4752,130 @@ where
             // a few hundred characters of context.
             let role_world =
                 role_world_inject::current_reading(&repo, &resolved.session, &target_character);
+
+            //  工具清单在渲染**之前**就位。它是 Composer 槽位表上的一行
+            //  （slot 180），而 Composer 跑在下面那条渲染路径里 —— 原来它是
+            //  渲染之后被手工拼成最后一段的，于是它的顺序与压缩语义没有任何
+            //  地方声明，全靠拼接位置碰巧对。下面那条自检句（slot 185）同一
+            //  个道理：它原本也是渲染后手工 append 的，清单进表后被默默挤到
+            //  了清单后面。
+            //
+            //  How many user turns this session has already had. This is the
+            // same unit the divergence counter and the self-write backstop both
+            // use — one user turn, however many characters answered it — so the
+            // role-anchor gate and those two agree on what "turn 50" is without
+            // any of them being rescaled to character replies.
+            //  Counted from the transcript rather than kept in a counter of
+            // our own, so it survives a restart and cannot drift from the
+            // record. Only user turns count — a turn where three characters all
+            // answered is still one turn, which is the same unit the divergence
+            // counter and the self-write backstop use.
+            //  Read at most `unlock_at + 1` turns, not the whole session. The
+            // count only has to distinguish "before the gate" from "at or after
+            // it", so anything past that is a number nobody looks at — and
+            // reading a 700-turn transcript on every turn is a cost that grows
+            // with the story for no gain. `+ 1` is what makes the comparison
+            // exact: a session with `unlock_at` user turns already has the
+            // tool, and that case is distinguished from one turn short of it.
+            let user_turns_so_far = {
+                // Zero means the gate is off and the count is unused.
+                let cap = settings.role_anchor_unlock_turn.saturating_add(1);
+                let mut seen = 0_u32;
+                if cap > 0 {
+                    if let Ok(turns) = repo.recent_turns(
+                        &resolved.session,
+                        // A user turn plus its replies, generously.
+                        cap as usize * 8 + 64,
+                    ) {
+                        for turn in &turns {
+                            if turn.kind == dio_core::memory::SourceType::UserMessage {
+                                seen += 1;
+                                if seen >= cap {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                seen
+            };
+
+            let tool_list =
+                crate::tool_call::render_tools_section(&crate::chat_tools::chat_tool_specs_gated(
+                    //  The turn this reply belongs to. `user_turns_so_far`
+                    // counts what is already on disk, and this reply's user turn
+                    // is persisted before the model is called, so it is already
+                    // included — adding one would skip the tool's first turn.
+                    user_turns_so_far,
+                    settings.role_anchor_unlock_turn,
+                    //  The card tool is withheld here and in the native list by
+                    // the same predicate, so the prompt and the wire agree.
+                    settings.card_tool_enabled,
+                ));
+
+            //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
+            //
+            //  ❸ 「指代他人」并进工具清单（Goose 的做法：讲工具用法的文字
+            //  跟工具在一起）。它讲的写法来自 `perceive_nearby` 的返回 ——
+            //  角色模型能拿到的合法 id 只有那些，这一节必须与那份清单同处
+            //  一段。原来的独立段 `system.reference_others` 取消：它不在
+            //  Composer 的槽位表里，吊在清单后面既不伦不类，又把
+            //  `user.current_user_input` 挤到了两段系统文字中间。
+            //
+            //  自己的 id 与名字运行时才知道 —— 名字取名册给这个角色用的
+            //  那个（与历史台词前缀同源），不硬编码。
+            let reference_section = dio_llm::prompt::reference_others_section(
+                &target_character,
+                reference_names.label_for(&target_character),
+            );
+            //  ❷ 末尾那句说清卡不在提示里（原先后半句是「已注入」的假话，
+            //  按轮次分两句还会在同一轮里自相矛盾）。
+            inputs.tools = Some(Annotated::new(
+                dio_core::runtime_input::ToolInventory {
+                    text: format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n"),
+                },
+                //  这两个值必须与 `composer::static_annotation` 的 180 号行
+                //  一致 —— 表是唯一真源，带错的轴是一个硬错误，不是一个警告。
+                dio_core::axes::Priority::Tail,
+                dio_core::axes::Compressibility::Forbidden,
+            ));
+
+            //  **S2: the pre-speech self-check.** Table row 185 — the last
+            // standing segment of the prompt, right after the tool list it
+            // answers to. It used to be pushed onto the finished render, which
+            // meant the one segment that says "before you open your mouth" sat
+            // wherever the concatenation happened to leave it.
+            //
+            // Appended to the base render, not to the per-iteration request,
+            // so it survives every iteration of the tool loop rather than
+            // appearing on the first pass and vanishing once a tool result
+            // pushed it off the end.
+            //
+            // The condition is co-scene company, and it is deliberately coarse —
+            // see `dio_core::self_check` for why a named-or-mentioned rule was
+            // rejected: every way it misses does so silently, while a
+            // false-positive costs one sentence of self-examination. The
+            // position comes from the kernel rather than from the roster
+            // argument, because the kernel is what the Director and the state
+            // settlement read, and a check keyed on a different source would
+            // be a check about a different world.
+            //
+            // No tool is called and no state is written here. The character is
+            // asked to carry what it already knows into how it speaks; the
+            // state tools remain the path for a state that genuinely changed,
+            // exactly as before.
+            if let Some(line) = dio_core::self_check::pre_speech_self_check(
+                &target_character,
+                kernel.position(&target_character).ok().as_ref(),
+                &kernel.character_positions(),
+            ) {
+                inputs.self_check = Some(Annotated::new(
+                    dio_core::runtime_input::PreSpeechSelfCheck { text: line },
+                    //  与 185 号行同一对值；自检句是不可改写的整句。
+                    dio_core::axes::Priority::Tail,
+                    dio_core::axes::Compressibility::Forbidden,
+                ));
+            }
 
             let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
             //  Phase 5.1: kept aside so it can be written once this turn has an
@@ -3636,52 +4956,21 @@ where
                 .character_state_with_identity(&target_character, &card)
                 .ok();
             apply_user_speaker_to_current_input(&mut render.rendered, &args.user);
-            inject_role_identity(&mut render.rendered, speaking_state.as_ref());
+            inject_role_identity(
+                &mut render.rendered,
+                speaking_state.as_ref(),
+                target_character.as_str(),
+            );
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
-
-            //  **S2: the pre-speech self-check.**
-            //
-            // Appended to the base render, not to the per-iteration request,
-            // so it survives every iteration of the tool loop rather than
-            // appearing on the first pass and vanishing once a tool result
-            // pushed it off the end.
-            //
-            // The condition is co-scene company, and it is deliberately coarse —
-            // see `dio_core::self_check` for why a named-or-mentioned rule was
-            // rejected: every way it misses does so silently, while a
-            // false-positive costs one sentence of self-examination. The
-            // position comes from the kernel rather than from the roster
-            // argument, because the kernel is what the Director and the state
-            // settlement read, and a check keyed on a different source would
-            // be a check about a different world.
-            //
-            // No tool is called and no state is written here. The character is
-            // asked to *carry* what it already knows into how it speaks; the
-            // `set_own_*` tools remain the path for a state that genuinely
-            // changed, exactly as before.
-            if let Some(line) = dio_core::self_check::pre_speech_self_check(
-                &target_character,
-                kernel.position(&target_character).ok().as_ref(),
-                &kernel.character_positions(),
-            ) {
-                render
-                    .rendered
-                    .segments
-                    .push(dio_core::render::RenderedSegment {
-                        label: dio_core::self_check::PRE_SPEECH_SELF_CHECK_LABEL.into(),
-                        text: line,
-                        speaker: None,
-                    });
-            }
 
             let request = ChatRequest::new(&render.rendered).with_names(&reference_names);
 
             //  feat/llm-tools Phase 8 fix: the dump must capture what the
             // model is actually asked each tool-loop iteration — the base
-            // prompt alone never shows the tools section or tool results, so
-            // `--dump-chat` could not observe the tool pipeline at all. The
-            // pre-loop write is gone; the loop below dumps every iteration.
+            // prompt alone never shows the tool results, so `--dump-chat`
+            // could not observe the tool pipeline at all. The pre-loop write
+            // is gone; the loop below dumps every iteration.
             let dump_chat_path = args.dump_chat.clone();
 
             //  feat/llm-tools Phase 4: the tool loop. The chat LLM may spend
@@ -3689,80 +4978,6 @@ where
             // Tool injection — always enabled (single-character is a special case of multi-character).
             // Early design restricted tool injection to characters.len() > 1,
             // now single-character goes through run_chat_multi_char(vec![one]), behavior should be unified.
-            //  How many user turns this session has already had. This is the
-            // same unit the divergence counter and the self-write backstop both
-            // use — one user turn, however many characters answered it — so the
-            // role-anchor gate and those two agree on what "turn 50" is without
-            // any of them being rescaled to character replies.
-            //  Counted from the transcript rather than kept in a counter of
-            // our own, so it survives a restart and cannot drift from the
-            // record. `u32::MAX` as the limit rather than a real number: this
-            // reads the whole session, and a session that overflowed a u32
-            // would have to be one where the gate was already satisfied long
-            // ago. Only user turns count — a turn where three characters all
-            // answered is still one turn, which is the same unit the divergence
-            // counter and the self-write backstop use.
-            //  Read at most `unlock_at + 1` turns, not the whole session. The
-            // count only has to distinguish "before the gate" from "at or after
-            // it", so anything past that is a number nobody looks at — and
-            // reading a 700-turn transcript on every tool-loop iteration is a
-            // cost that grows with the story for no gain. `+ 1` is what makes
-            // the comparison exact: a session with `unlock_at` user turns
-            // already has the tool, and that case is distinguished from one
-            // turn short of it.
-            let user_turns_so_far = {
-                // Zero means the gate is off and the count is unused.
-                let cap = settings.role_anchor_unlock_turn.saturating_add(1);
-                let mut seen = 0_u32;
-                if cap > 0 {
-                    if let Ok(turns) = repo.recent_turns(
-                        &resolved.session,
-                        // A user turn plus its replies, generously.
-                        cap as usize * 8 + 64,
-                    ) {
-                        for turn in &turns {
-                            if turn.kind == dio_core::memory::SourceType::UserMessage {
-                                seen += 1;
-                                if seen >= cap {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                seen
-            };
-
-            let tools_section = Some(crate::tool_call::render_tools_section(
-                &crate::chat_tools::chat_tool_specs(
-                    //  The turn this reply belongs to. `user_turns_so_far`
-                    // counts what is already on disk, and this reply's user turn
-                    // is persisted before the model is called, so it is already
-                    // included — adding one would skip the tool's first turn.
-                    user_turns_so_far,
-                    settings.role_anchor_unlock_turn,
-                ),
-            ));
-
-            //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
-            //
-            //  ❸ 「指代他人」并进工具清单（Goose 的做法：讲工具用法的文字
-            //  跟工具在一起）。它讲的写法来自 `perceive_nearby` 的返回 ——
-            //  角色模型能拿到的合法 id 只有那些，这一节必须与那份清单同处
-            //  一段。原来的独立段 `system.reference_others` 取消：它不在
-            //  Composer 的槽位表里，吊在清单后面既不伦不类，又把
-            //  `user.current_user_input` 挤到了两段系统文字中间。
-            //
-            //  自己的 id 与名字运行时才知道 —— 名字取名册给这个角色用的
-            //  那个（与历史台词前缀同源），不硬编码。
-            let reference_section = dio_llm::prompt::reference_others_section(
-                &target_character,
-                reference_names.label_for(&target_character),
-            );
-            //  ❷ 末尾那句说清卡不在提示里（原先后半句是「已注入」的假话，
-            //  按轮次分两句还会在同一轮里自相矛盾）。
-            let tools_section = tools_section
-                .map(|s| format!("{s}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n"));
 
             //  Self-owned state actions. The chat LLM may change its own
             // health; `set_own_state` returns a validated internal marker
@@ -3772,6 +4987,13 @@ where
             // waits until the turn is on disk.
             let mut now_self_state: Option<crate::chat_tools::SelfStateAction> = None;
             let mut deferred_self_state: Option<crate::chat_tools::SelfStateAction> = None;
+
+            //  A character asking to stand somewhere. Unlike a health change,
+            //  a move does **not** interrupt the sentence: "I'm walking over to
+            //  the bank" is a whole sentence, and the walking happens while it
+            //  is said. So there is one slot and no timing, and the move lands
+            //  with the rest of the round's writes.
+            let mut self_position: Option<crate::chat_tools::SelfPositionAction> = None;
 
             //  debt-2 phase 5: the owning character's own relationship update.
             // It has no `now` timing — a feeling is not a physical event, so
@@ -3828,31 +5050,18 @@ where
                 // can show what tools were called.
 
                 loop {
-                    let rendered = if tools_section.is_some() {
-                        let mut segments = render.rendered.segments.clone();
-                        segments.append(&mut tool_segments);
-                        //  工具清单是提示的**最后一段**说明：它现在自带
-                        //  「### 指代他人」小节（见上面 reference_section 的
-                        //  拼装），不再需要一个独立的
-                        //  `system.reference_others` 段。`current_user_input`
-                        //  因此回到了紧挨末尾的位置 —— 它是 Tail 优先级的
-                        //  最后一句用户话，工具清单压轴。
-                        if let Some(section) = &tools_section {
-                            segments.push(dio_core::render::RenderedSegment {
-                                label: "tools.available".into(),
-                                text: section.clone(),
-                                speaker: None,
-                            });
-                        }
-                        dio_core::render::RenderedInput { segments }
-                    } else {
-                        render.rendered.clone()
-                    };
-                    //  The second chance's instruction. Outside the tools
-                    // branch on purpose: a cast with no tools cannot spend a
-                    // budget on them, so this only ever fires where tools exist,
-                    // but putting it inside meant the shape of the fix depended
-                    // on a branch it does not belong to.
+                    //  每轮的工具结果接在渲染好的提示之后。工具清单不再在这里
+                    //  手工拼：它是 Composer 表上的一行，已经随基础提示渲染好了
+                    //  （slot 180，排在 `user.current_user_input` 之后），所以
+                    //  它的位置与压缩语义由那张表声明，而不是由这段拼接的顺序
+                    //  决定。
+                    let mut segments = render.rendered.segments.clone();
+                    segments.append(&mut tool_segments);
+                    let rendered = dio_core::render::RenderedInput { segments };
+                    //  The second chance's instruction, appended after this
+                    // iteration's tool results: a cast that never got a line in
+                    // its budget is being asked to speak now, and the ask is the
+                    // last thing it reads.
                     let rendered = if forced_speech {
                         let mut segments = rendered.segments.clone();
                         segments.push(dio_core::render::RenderedSegment {
@@ -3883,7 +5092,9 @@ where
                     } else {
                         ChatRequest::new(&rendered)
                             .with_names(&reference_names)
-                            .with_tools(crate::chat_tools::chat_tool_definitions())
+                            .with_tools(crate::chat_tools::chat_tool_definitions_gated(
+                                settings.card_tool_enabled,
+                            ))
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     };
 
@@ -3897,6 +5108,10 @@ where
                         }
                     }
 
+                    //  #53 activity stamp — the chat reply is the lane the user
+                    //  is directly waiting on, so it is the one that most
+                    //  obviously must keep the world non-idle.
+                    crate::world_activity::record_llm_activity();
                     let reply = match model.reply(&request) {
                         Ok(r) => r,
                         Err(err) => {
@@ -3964,7 +5179,11 @@ where
                             }];
                         }
                     }
-                    if calls.is_empty() || iterations >= crate::tool_call::MAX_TOOL_ITERATIONS - 1 {
+                    // 工具循环轮数走 env.conf 读取的 helper（与状态结算共用
+                    // 同一个旋钮）。下限 2：末轮要留给「强制收尾」那一次，
+                    // 且 `- 1` 在 0 上会下溢 panic。
+                    let max_iterations = crate::tool_call::max_tool_iterations().max(2);
+                    if calls.is_empty() || iterations >= max_iterations - 1 {
                         // No calls, or the budget is spent: this is the answer.
                         //  The scrubber still runs on a structured turn, and
                         // not defensively: a model that narrates and calls in
@@ -3997,8 +5216,7 @@ where
                             // That is not a degraded answer, it is a missing one,
                             // and a user watching their own conversation go
                             // silent cannot tell it from a crash.
-                            if !forced_speech && iterations < crate::tool_call::MAX_TOOL_ITERATIONS
-                            {
+                            if !forced_speech && iterations < max_iterations {
                                 //  Asked through the prompt, not as a tool
                                 // result: a tool result must carry the id of a
                                 // call the model made, and there is no call to
@@ -4042,6 +5260,11 @@ where
                         // refuses in-character rather than reporting a success
                         // that queued nothing.
                         queue: bg_queue.as_mut(),
+                        //  The card tool stages proposals here and refuses when
+                        //  its role is not configured; both are configuration
+                        //  the chat loop already holds.
+                        cards_dir: args.cards.as_str(),
+                        settings,
                     };
                     //  One place that records "this call was answered with
                     // this text", because there are six branches below that
@@ -4104,6 +5327,36 @@ where
                         // intercepted here and applied below once the reply is
                         // persisted. Deferred, never `now`: a feeling does not
                         // interrupt a sentence the way a collapse does.
+                        //  A move request is an instruction to the engine, not
+                        //  transcript text, so it is intercepted here and the
+                        //  raw marker never reaches the prompt. Whether the
+                        //  character actually got there is decided below, and
+                        //  told to the model there — telling it it moved when
+                        //  it did not would be a lie the next turn has to live
+                        //  with.
+                        if ok {
+                            if let Some(action) = crate::chat_tools::parse_self_position_marker(
+                                &result,
+                                &target_character,
+                            ) {
+                                //  First request in a round wins, for the same
+                                //  reason the self-state path takes only one:
+                                //  a second one is the model arguing with
+                                //  itself mid-reply.
+                                if self_position.is_none() {
+                                    self_position = Some(action);
+                                }
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(
+                                        call,
+                                        true,
+                                        "（你要去的地方已记下）",
+                                    )
+                                );
+                                continue;
+                            }
+                        }
                         if ok {
                             if let Some(action) = crate::chat_tools::parse_self_emotional_marker(
                                 &result,
@@ -4337,6 +5590,129 @@ where
                     continue;
                 }
 
+                //  A move request, landing. The place is resolved against the
+                //  map: if it is there, the character goes; if it is not, the
+                //  place goes to the user, and the character does **not** move
+                //  until they say yes.
+                //
+                //  This sits outside the self-state block above on purpose: a
+                //  character that changed its health and a character that
+                //  moved are two independent events, and the second must not
+                //  be conditional on the first.
+                if let Some(action) = self_position.take() {
+                    let position = CharacterPosition::new(
+                        action.realm.as_str(),
+                        action.zone.as_str(),
+                        action.scene.as_str(),
+                    );
+                    let position = match &action.detail {
+                        Some(detail) => position.with_detail(detail.as_str()),
+                        None => position,
+                    };
+                    let resolved_path = dio_store::map_path::resolve_path(
+                        &repo,
+                        resolved.session.as_str(),
+                        &position,
+                    );
+                    match resolved_path {
+                        Ok(dio_store::map_path::MapPath::Complete { .. }) => {
+                            match kernel.set_position(&action.character, position.clone()) {
+                                Ok(()) => {
+                                    if let Err(e) = repo.save_character_state(
+                                        &resolved.session,
+                                        &action.character,
+                                        Some(&position),
+                                        None,
+                                    ) {
+                                        eprintln!(
+                                            "⚠ cannot persist the move of {}: {e}",
+                                            action.character
+                                        );
+                                    }
+                                    if let Ok(health) = kernel.health(&action.character) {
+                                        let reason = format!("角色自述移动：{}", action.reason);
+                                        //  The seq this move happened at, so a
+                                        //  perspective can later ask what had
+                                        //  been said before this character
+                                        //  arrived. The newest recorded turn is
+                                        //  the transcript's own idea of "now" —
+                                        //  `recorded` is a per-round counter and
+                                        //  would not compare against `turns.seq`.
+                                        let at_seq = repo
+                                            .recent_turns(&resolved.session, 1)
+                                            .ok()
+                                            .and_then(|t| t.first().map(|r| r.seq))
+                                            .unwrap_or(0);
+                                        if let Err(e) = repo.append_state_history_at(
+                                            &resolved.session,
+                                            &action.character,
+                                            health,
+                                            &position,
+                                            &reason,
+                                            at_seq,
+                                        ) {
+                                            eprintln!(
+                                                "⚠ cannot record the move history of {}: {e}",
+                                                action.character
+                                            );
+                                        }
+                                    }
+                                    writeln!(out, "（{} 移动到了 {}）", card.core.name, position)
+                                        .map_err(io_failed)?;
+                                }
+                                Err(e) => {
+                                    writeln!(out, "（移动未生效：{e}）").map_err(io_failed)?;
+                                }
+                            }
+                        }
+                        Ok(missing) => {
+                            //  The place is not on the map. It becomes a
+                            //  proposal the user answers — and until they do,
+                            //  the character has not gone anywhere.
+                            let (layer, name, parent_id) = match &missing {
+                                dio_store::map_path::MapPath::Missing {
+                                    missing_layer,
+                                    missing_name,
+                                    parent_id,
+                                } => (*missing_layer, missing_name.clone(), parent_id.clone()),
+                                _ => unreachable!("only a missing path reaches here"),
+                            };
+                            //  The queue row carries the **whole path**, not
+                            //  just the missing leaf: approving it has to be
+                            //  able to put the character somewhere, and a leaf
+                            //  alone does not say where.
+                            let path = format!("{}/{}/{}", action.realm, action.zone, action.scene);
+                            let queued = repo.add_pending_map_change(
+                                resolved.session.as_str(),
+                                layer,
+                                "add",
+                                Some(parent_id.as_str()),
+                                &path,
+                                Some(action.reason.as_str()),
+                                "move",
+                                action.character.as_str(),
+                            );
+                            match queued {
+                                Ok(id) => {
+                                    writeln!(
+                                        out,
+                                        "（{} 想去的地方还不在这张地图上，已列入待审批 #{}）",
+                                        card.core.name, id
+                                    )
+                                    .map_err(io_failed)?;
+                                }
+                                Err(e) => {
+                                    writeln!(out, "（移动未生效：无法登记待审批：{e}）")
+                                        .map_err(io_failed)?;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            writeln!(out, "（移动未生效：{e}）").map_err(io_failed)?;
+                        }
+                    }
+                }
+
                 match final_reply {
                     Some(r) => r,
                     None if forced_silence => {
@@ -4418,6 +5794,13 @@ where
             let character_turn_id = repo
                 .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            //  这句话说在哪。从刚写下的行里读回，而不是拿 kernel 再算一遍：
+            //  `append_turn` 里的 `snapshot_coordinates` 是唯一写入点，第二个
+            //  公式就是第二个真相。空串照原样下发 —— 没有位置不是「到处都是」。
+            let reply_scene = repo
+                .turn(&character_turn_id)
+                .map(|turn| turn.scene_id)
+                .unwrap_or_default();
             //  一次说完（owner 裁决）：这句话已经落库，这个角色在本回合里说完了 ——
             //  之后不再进候选。放在落库之后而不是选中之后：模型没产出台词的那条
             //  路径不算“说过话”，不该因此把这个人从本回合里划掉。
@@ -4429,6 +5812,10 @@ where
             // with the prompt.
             writeln!(out).map_err(io_failed)?;
             writeln!(out, "@turn {}", character_turn_id.as_str()).map_err(io_failed)?;
+            //  地点跟着 `@turn` 走，且**总是**写：空串也是一次显式重置，
+            //  前端按「上一条 @scene 属于下一条台词」消费，缺行会让上一句的
+            //  地点漏到这一句上。`@` 开头，所以它同时是上一条回复的结束信号。
+            writeln!(out, "@scene {}", reply_scene).map_err(io_failed)?;
             // Signal only: stdout is the *user-visible* channel, and the tool
             // protocol must never be echoed into it (that is the whole contract
             // `tool_rounds_are_hidden_and_results_reach_the_model` asserts).
@@ -4445,11 +5832,7 @@ where
             //  `display::for_user` 是那**唯一**的一处人侧渲染（见该模块的
             //  头注释：模型侧的渲染走 `expand_for_model`，两边不能混）。
             let shown_body = crate::display::for_user(&checked_body, &name_resolver);
-            if characters.len() == 1 {
-                writeln!(out, "[{}] {}", card.core.name, shown_body).map_err(io_failed)?;
-            } else {
-                writeln!(out, "[{}] {}", card.core.name, shown_body).map_err(io_failed)?;
-            }
+            writeln!(out, "[{}] {}", card.core.name, shown_body).map_err(io_failed)?;
             //  Phase 5.1: the recall that fed this reply now has a turn to be
             // filed under, so write its provenance — before anything below can
             // end the round early. `stderr`, not `out`: the reply is already on
@@ -4804,13 +6187,20 @@ where
                             }
                         } else {
                             // Fallback: spawn thread if queue unavailable.
-                            //  feat/llm-tools Phase 1: positions snapshot for
-                            // perspective filtering, built from the kernel.
-                            let positions: std::collections::HashMap<_, _> = kernel
-                                .character_positions()
-                                .iter()
-                                .map(|(id, p)| (id.clone(), p.clone()))
-                                .collect();
+                            //  Perspective filtering needs this character's own
+                            //  trail through the session plus where it stands
+                            //  now — not everybody's position, because the
+                            //  speaker's scene is already on the turn.
+                            let trail = {
+                                let stops = repo
+                                    .scene_trail(&resolved.session, character)
+                                    .unwrap_or_default();
+                                let present = kernel
+                                    .position(character)
+                                    .map(|p| p.scene_path())
+                                    .unwrap_or_default();
+                                dio_core::memory::SceneTrail::new(stops, present)
+                            };
                             let repo_clone = repo.clone();
                             let session = resolved.session.clone();
                             let character = character.clone();
@@ -4844,7 +6234,7 @@ where
                                     &mut observer,
                                     Some(&card_clone),
                                     &bg_names,
-                                    &positions,
+                                    &trail,
                                     &marks,
                                     bg_dump_chat.as_deref().map(std::path::Path::new),
                                 );
@@ -4885,6 +6275,27 @@ where
             }
         } // end inner director loop
 
+        //  A round where nobody could hear the user ends silently as far as the
+        //  transcript is concerned — the line is stored, no reply is. That is
+        //  correct (there is nobody to answer), but the player is left looking
+        //  at a prompt with no indication anything happened. This is the one
+        //  visible acknowledgement, and it says so in the runtime-note channel
+        //  rather than in a character's mouth.
+        //
+        //  Only the empty-pool path qualifies: a model error, decay, or `/quit`
+        //  already produce their own signals, and a notice there would read as
+        //  a second, contradictory error report.
+        if let Some(notice) = no_reply_notice(settings, pool_was_empty, round_counted) {
+            //  Close the prompt line first. `> ` is written by `next_line`
+            //  without a trailing newline, and the redo path does not pass
+            //  through the `@busy` write that closes it on a fresh turn. Without
+            //  this the note becomes `> @note …` and the Tauri parser — which
+            //  matches with `strip_prefix("@note ")` — reads it as a
+            //  continuation of the previous reply.
+            writeln!(out).map_err(io_failed)?;
+            writeln!(out, "@note {notice}").map_err(io_failed)?;
+        }
+
         // State LLM settlement runs once after every completed user round.
         // It is deliberately independent of keyword matching: the complete
         // transcript and current roster are the settlement input.
@@ -4896,7 +6307,7 @@ where
                 //  it, or asked for it again, and the row stays on disk as the
                 //  evidence of what was said. It is not part of "now this
                 //  version of the conversation", and the conversation window
-                //  already skips it (see `kept_records`), so the settlement
+                //  already skips it (see `dio_core::window`), so the settlement
                 //  must skip the same rows: a state LLM shown two versions of
                 //  one sentence is reading a conversation that never
                 //  happened.
@@ -4935,8 +6346,15 @@ where
                     transcript.len()
                 );
                 let state_dump_outcome;
+                // 重试预算来自设置页，不再是写死的「永久重试」。用尽的作业
+                // 由队列 park 成 failed 并保留待重放 —— 状态是客观事实，
+                // 丢了比慢一步严重，所以失败必须看得见，不能静默丢。
                 let settlement_job = queue
-                    .submit(dio_bg_queue::JobKind::StateLlm, payload, None)
+                    .submit(
+                        dio_bg_queue::JobKind::StateLlm,
+                        payload,
+                        Some(settings.state_max_retries),
+                    )
                     .map_err(|e| AppError::Turn(format!("cannot queue state settlement: {e}")))?;
                 //  `@note` 前缀：这是运行时状态行，不是任何角色说的话。
                 //
@@ -5128,26 +6546,26 @@ where
                 // aborting a conversation over one would be a worse failure
                 // than the one it prevents.
                 for (id, card, _, _) in &characters {
-                    //  debt-2 phase 2: the state compared here is the *current*
-                    // card's projection, and the baseline is the current card.
+                    //  Both sides of the comparison come from this session's
+                    // instance: the state is projected with the instance's
+                    // identity fields, and the baseline is the instance card
+                    // itself (the roster was converged onto it at bind).
                     //
-                    // Both sides must come from the same version. Comparing a
-                    // state projected from the authored file against a head that
-                    // has since evolved would report drift for a character that
-                    // had merely been revised — and the revision is the thing
-                    // this whole mechanism is supposed to produce. Reading the
-                    // head is also what makes "a new baseline clears the streak"
-                    // true: after the State LLM writes a version, the next
-                    // observation compares the new value against the new
-                    // baseline and matches.
-                    let current = dio_core::card_revision::current_card(&repo, id, card);
+                    // Reading the instance rather than the chain head is what
+                    // keeps a global revision this session has not adopted from
+                    // registering as drift — the character is compared against
+                    // the card this conversation is actually talking to. It also
+                    // keeps "a new baseline clears the streak" true: when the
+                    // instance's card is replaced, the next observation compares
+                    // the new value against the new baseline and matches.
+                    //
                     //  The card-aware read fills in only the four fields
                     // nothing else can write. The three evolvable fields come
                     // from the state, which is what makes this comparison
                     // falsifiable: re-projecting them from the card here is
                     // what made every counter in this loop a mathematical
                     // certainty rather than an observation.
-                    let Ok(state) = kernel.character_state_with_identity(id, &current) else {
+                    let Ok(state) = kernel.character_state_with_identity(id, card) else {
                         continue;
                     };
                     match crate::divergence::observe_divergence(
@@ -5155,7 +6573,7 @@ where
                         queue,
                         &resolved.session,
                         id,
-                        &current,
+                        card,
                         &state,
                         &mut divergence_watcher,
                         &self_written_fields,
@@ -5199,8 +6617,8 @@ where
                 // reading is finally submitted.
                 //
                 // Writing it only at submit time made `FIRST_INTERVAL` unreachable
-                // across a restart: nineteen rounds wrote nothing, so a user who
-                // closed the app before the twentieth started again from zero —
+                // across a restart: four rounds wrote nothing, so a user who
+                // closed the app before the fifth started again from zero —
                 // and nothing looked wrong until the one moment it mattered. The
                 // counter's own docs already claimed this count "must survive a
                 // restart", so the code was contradicting its own contract.
@@ -5225,10 +6643,13 @@ where
                 ) {
                     eprintln!("⚠ 无法持久化 {id} 的世界观轮次计数: {e}");
                 }
-                // Whether a reading exists decides the interval: 20 rounds to
+                // Whether a reading exists decides the interval: 5 rounds to
                 // the first, 50 between later ones. Read per character, not
-                // once for the round — two characters at 19 and 41 rounds are
-                // in different intervals.
+                // once for the round — two characters at 4 and 41 rounds are
+                // in different intervals. The threshold is named in
+                // `role_world_counter::FIRST_INTERVAL` rather than repeated
+                // here, because this comment said "20" for a week after the
+                // constant moved to 5 and nothing failed.
                 let interval = match repo.read_role_world(&resolved.session, &id) {
                     Ok(Some(_)) => RoleWorldInterval::BetweenReadings,
                     _ => RoleWorldInterval::BeforeFirst,
@@ -5395,7 +6816,7 @@ where
                                     &mut kernel,
                                     &resolved.session,
                                     bg_queue.as_mut(),
-                                    &job_id,
+                                    job_id,
                                     changes.clone(),
                                 );
                                 if fate == crate::state_llm::SettlementFate::Discarded {
@@ -5485,6 +6906,17 @@ where
                                 "…{character} 的世界理解生成失败（将重试）（尾扫）: {error}"
                             )
                             .map_err(io_failed)?;
+                        }
+                        crate::bg_jobs::BgJobOutcome::CardGenDone { .. } => {
+                            writeln!(
+                                out,
+                                "…一张新的角色卡已生成，等待你在「车卡提案」里审批（尾扫）"
+                            )
+                            .map_err(io_failed)?;
+                        }
+                        crate::bg_jobs::BgJobOutcome::CardGenTrouble { error, .. } => {
+                            writeln!(out, "…车卡生成失败（将重试）（尾扫）: {error}")
+                                .map_err(io_failed)?;
                         }
                     },
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -5643,7 +7075,7 @@ pub fn edit_turn(
     let new_turn = NewTurn::new(
         old_turn.session.clone(),
         old_turn.speaker.clone(),
-        old_turn.kind.clone(),
+        old_turn.kind,
         new_text,
     )
     .map_err(|e| format!("cannot create new turn: {e}"))?;
@@ -6061,7 +7493,7 @@ pub fn redo_round(
     let replacement = NewTurn::new(
         old_user.session.clone(),
         old_user.speaker.clone(),
-        old_user.kind.clone(),
+        old_user.kind,
         new_user_text,
     )
     .map_err(|e| format!("cannot record what you said: {e}"))?;
@@ -6290,12 +7722,16 @@ pub fn invalidate_jobs_depending_on(
 
     // The queue lives beside the memory store, named after it. Resolved the
     // same way the chat loop resolves it, so the edit path and the runtime
-    // are looking at the same file.
-    let queue_path = store::resolve_bg_queue_path(Some(&repo.database_path().to_string_lossy()))
-        .map_err(|e| QueueFailure::NotInvalidated {
-            count: StrandedJobs::Unknown,
-            why: format!("cannot locate the job queue: {e}"),
-        })?;
+    // are looking at the same file — which, since #53, is this session's own
+    // file rather than one shared by every world.
+    let queue_path = store::resolve_bg_queue_path_for(
+        Some(&repo.database_path().to_string_lossy()),
+        session.as_str(),
+    )
+    .map_err(|e| QueueFailure::NotInvalidated {
+        count: StrandedJobs::Unknown,
+        why: format!("cannot locate the job queue: {e}"),
+    })?;
     if !queue_path.exists() {
         // No queue file means no queued work to invalidate. Not an error:
         // a session that never queued anything has nothing to supersede.
@@ -6488,8 +7924,7 @@ fn is_removal_marker(marker: &str) -> bool {
 ///
 /// A superseded turn is history: the user edited it, deleted it, or asked for
 /// it again, and the row survives as the evidence of what was said. The
-/// conversation *window* already skips those rows (see [`kept_records`] and
-/// [`dio_core::window`]), and the settlement has to skip exactly the same
+/// conversation *window* already skips those rows (see [`dio_core::window`]), and the settlement has to skip exactly the same
 /// ones — the settlement is the state LLM reading the conversation, and a
 /// reader that shows two versions of one sentence is reading a conversation
 /// that never happened.
@@ -6878,7 +8313,10 @@ fn strip_leading_vocative_prefix(text: &str) -> (String, usize) {
         let after = &trimmed[close + 2..];
         let after_trimmed = after.trim_start();
         let ws_len = after.len() - after_trimmed.len();
-        let Some(colon) = after_trimmed.chars().next().filter(|c| matches!(c, '：' | ':'))
+        let Some(colon) = after_trimmed
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '：' | ':'))
         else {
             break;
         };
@@ -7311,6 +8749,134 @@ pub fn referable_cast_for_test(
 mod tests {
     use super::*;
 
+    // 开局地图 seed：角色一旦填了位置，那个位置必须已经是地图节点，
+    // 否则场景树只能凭空造节点来兜底 —— 那正是在未知场景上站着。
+    #[test]
+    fn seeding_a_world_places_the_cast_positions_on_the_map() {
+        use dio_store::map_path::{resolve_path, MapPath};
+
+        let store = std::env::temp_dir().join(format!(
+            "dio-seed-positions-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut repo = store::open(&store).expect("store opens");
+        let session = dio_core::session::SessionId::new("story_seed_test");
+        dio_core::transcript::TranscriptStore::ensure_session(&mut repo, &session, "世界1")
+            .expect("the world is written");
+
+        let positions = vec![
+            CharacterPosition::new("终南", "山门", "后山石阶"),
+            CharacterPosition::new("终南", "山门", "藏经阁"),
+        ];
+        seed_the_first_map(&repo, &session, &positions);
+
+        // 界按角色位置里的 realm 名字建；两个角色同界，只建一个。
+        let roots: Vec<_> = repo
+            .list_map_nodes(session.as_str())
+            .unwrap()
+            .into_iter()
+            .filter(|node| node.parent_id.is_empty())
+            .collect();
+        assert_eq!(roots.len(), 1, "两个角色都在同一个界里");
+        assert_eq!(roots[0].name, "终南");
+        assert_eq!(roots[0].layer, 1);
+
+        // 两个角色的 zone/scene 都在地图上，且 resolve_path 判定完整。
+        // 只断言「落在地图上的完整路径」，不绑节点 id 的生成方式。
+        for position in &positions {
+            let path = resolve_path(&repo, session.as_str(), position).unwrap();
+            assert!(
+                matches!(path, MapPath::Complete { .. }),
+                "{} resolves on the map, got {path:?}",
+                position
+            );
+            if let MapPath::Complete {
+                realm_id,
+                zone_id,
+                scene_id,
+            } = path
+            {
+                assert_eq!(realm_id, roots[0].id, "解析到同一个界");
+                let nodes = repo.list_map_nodes(session.as_str()).unwrap();
+                let name_of = |id: &str| {
+                    nodes
+                        .iter()
+                        .find(|n| n.id == id)
+                        .map(|n| n.name.clone())
+                        .unwrap_or_default()
+                };
+                assert_eq!(name_of(&zone_id), position.zone.as_str());
+                assert_eq!(name_of(&scene_id), position.scene.as_str());
+            }
+        }
+
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn seeding_with_unplaced_cast_leaves_an_empty_map() {
+        let store = std::env::temp_dir().join(format!(
+            "dio-seed-empty-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut repo = store::open(&store).expect("store opens");
+        let session = dio_core::session::SessionId::new("story_seed_empty");
+        dio_core::transcript::TranscriptStore::ensure_session(&mut repo, &session, "世界1")
+            .expect("the world is written");
+
+        seed_the_first_map(&repo, &session, &[CharacterPosition::new("", "", "")]);
+        assert!(
+            repo.list_map_nodes(session.as_str()).unwrap().is_empty(),
+            "no position means no map at all — not even a seeded root"
+        );
+        let _ = std::fs::remove_file(&store);
+    }
+
+    /// 界可以有很多个：两个角色分处仙界与人界，就该长出两个顶层节点。
+    #[test]
+    fn two_realms_grow_two_roots() {
+        let store = std::env::temp_dir().join(format!(
+            "dio-seed-realms-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut repo = store::open(&store).expect("store opens");
+        let session = dio_core::session::SessionId::new("story_seed_realms");
+        dio_core::transcript::TranscriptStore::ensure_session(&mut repo, &session, "三界")
+            .expect("the world is written");
+
+        seed_the_first_map(
+            &repo,
+            &session,
+            &[
+                CharacterPosition::new("仙界", "瑶池", "蟠桃园"),
+                CharacterPosition::new("人界", "长安", "东市"),
+            ],
+        );
+
+        let mut roots: Vec<String> = repo
+            .list_map_nodes(session.as_str())
+            .unwrap()
+            .into_iter()
+            .filter(|node| node.parent_id.is_empty())
+            .map(|node| node.name)
+            .collect();
+        roots.sort();
+        assert_eq!(roots, ["人界", "仙界"], "两个界各是一个顶层节点");
+        let _ = std::fs::remove_file(&store);
+    }
+
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -7327,40 +8893,143 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // ❶ 身份段：三个字段全部来自角色状态，缺席就一个字都不写
+    // ❶ 自我介绍句 + 身份事实段：名字/种族/设定进 handshake 一句，
+    //    事实段只装锚点/原则/健康。缺席就不写，不编。
     // -----------------------------------------------------------------------
 
     #[test]
-    fn the_identity_section_writes_only_the_fields_the_state_actually_has() {
-        let mut state = CharacterState::default();
-        state.name = Some("吟游诗人".to_owned());
-        state.species = Some("亡魂".to_owned());
-        // core_identity 缺席 —— 那一段不写，也不编。
+    fn the_role_identity_line_says_name_id_species_and_identity_once() {
+        let state = CharacterState {
+            name: Some("苏晚".to_owned()),
+            species: Some("人类".to_owned()),
+            core_identity: Some("灯塔镇的守夜人，替整座镇子记着每一个夜里发生过的事".to_owned()),
+            ..Default::default()
+        };
         assert_eq!(
-            identity_summary(&state).as_deref(),
-            Some("你叫吟游诗人。你是亡魂。")
+            role_identity_line(&state, "char_00000001").as_deref(),
+            Some("从现在起，你的名字是苏晚，id是char_00000001，种族是人类，你的设定是灯塔镇的守夜人，替整座镇子记着每一个夜里发生过的事。")
         );
     }
 
     #[test]
-    fn the_identity_section_is_absent_when_every_field_is_absent_or_blank() {
+    fn the_role_identity_line_needs_a_name_and_skips_blank_fields() {
         let mut state = CharacterState::default();
-        assert_eq!(identity_summary(&state), None, "三个都 None → 不给这个段");
-        // 卡上的空字段被 `apply_card_identity` 投影成 `Some("")` ——
-        // 空白与「没写过」在这里是同一件事，同样不编。
-        state.name = Some("  ".to_owned());
-        state.species = Some(String::new());
-        state.core_identity = Some("\n".to_owned());
-        assert_eq!(identity_summary(&state), None, "全空白 → 不给这个段");
+        assert_eq!(role_identity_line(&state, "char_x"), None, "没名字 → 不编");
+        state.name = Some("苏晚".to_owned());
+        // 种族/设定缺席 —— 句子短一些，但不撒谎。
+        assert_eq!(
+            role_identity_line(&state, "char_x").as_deref(),
+            Some("从现在起，你的名字是苏晚，id是char_x。")
+        );
     }
 
     #[test]
-    fn the_identity_section_can_carry_the_identity_text_alone() {
+    fn the_identity_section_carries_facts_not_the_introduction() {
+        let state = CharacterState {
+            name: Some("吟游诗人".to_owned()),
+            species: Some("亡魂".to_owned()),
+            core_identity: Some("流浪的琴师".to_owned()),
+            ..Default::default()
+        };
+        // 名字/种族/设定都在 handshake 一句里了 —— 只有三样时，事实段为空。
+        assert_eq!(identity_summary(&state), None, "介绍不重复第二遍");
+    }
+
+    #[test]
+    fn the_identity_section_is_absent_when_every_fact_is_absent_or_blank() {
         let mut state = CharacterState::default();
-        state.core_identity = Some("在冥界渡口弹琴的亡魂。".to_owned());
+        assert_eq!(identity_summary(&state), None, "全 None → 不给这个段");
+        // 卡上的空字段被投影成空白 —— 空白与「没写过」是同一件事，不编。
+        state.role_anchors = vec!["  ".to_owned()];
+        state.principles = vec![String::new()];
+        assert_eq!(identity_summary(&state), None, "全空白 → 不给这个段");
+    }
+
+    /// #45 的现场：鬼差的卡里写的是「手里那本翻旧了的簿子」，而它演了一个
+    /// 拨弦弹琴的鬼差 —— 因为锚点只出现在 `get_own_state` 的返回里，一个不
+    /// 觉得自己有疑问的模型没有理由去查。
+    ///
+    /// 锚点必须在**每一轮**的提示里，和名字一样。
+    #[test]
+    fn the_identity_section_says_what_the_character_is_carrying() {
+        let mut state = CharacterState {
+            name: Some("鬼差".to_owned()),
+            species: Some("亡魂".to_owned()),
+            core_identity: Some("冥界渡口的当值鬼差。".to_owned()),
+            ..Default::default()
+        };
+        state.role_anchors = vec![
+            "渡口石阶上那个不动的人影".to_owned(),
+            "手里那本翻旧了的簿子".to_owned(),
+            "井水一样冷的声音".to_owned(),
+        ];
+
+        let summary = identity_summary(&state).expect("there is a section");
+        // 锚点在里面，而且是作为"你身上有的是"陈述的。
+        assert!(summary.contains("手里那本翻旧了的簿子"), "{summary}");
+        assert!(summary.contains("你身上有的是"), "{summary}");
+        // 介绍句不在这里 —— 它在 handshake 一句里。
+        assert!(!summary.contains("你叫鬼差"), "{summary}");
+    }
+
+    /// 吟游诗人的锚点是「那把旧琴」—— 这才是琴应该出现的地方。
+    #[test]
+    fn the_anchors_of_two_characters_do_not_mix() {
+        let ghost = CharacterState {
+            name: Some("鬼差".to_owned()),
+            role_anchors: vec!["手里那本翻旧了的簿子".to_owned()],
+            ..Default::default()
+        };
+
+        let minstrel = CharacterState {
+            name: Some("吟游诗人".to_owned()),
+            role_anchors: vec!["那把旧琴".to_owned()],
+            ..Default::default()
+        };
+
+        let ghost_text = identity_summary(&ghost).expect("a section");
+        let minstrel_text = identity_summary(&minstrel).expect("a section");
+
+        assert!(ghost_text.contains("簿子"), "{ghost_text}");
+        assert!(!ghost_text.contains("琴"), "鬼差手里没有琴: {ghost_text}");
+        assert!(minstrel_text.contains("那把旧琴"), "{minstrel_text}");
+        assert!(!minstrel_text.contains("簿子"), "{minstrel_text}");
+    }
+
+    /// 锚点是唯一的内容时，这一段也要在 —— 一个只有锚点、没有名字的
+    /// 角色仍然是"知道自己手里有什么"的角色。
+    #[test]
+    fn anchors_alone_are_enough_for_the_section() {
+        let state = CharacterState {
+            role_anchors: vec!["一把旧琴".to_owned()],
+            ..Default::default()
+        };
+        let summary = identity_summary(&state).expect("there is a section");
+        assert!(summary.contains("一把旧琴"), "{summary}");
+    }
+
+    /// 空白锚点不写 —— 没有事实就没有段，介绍留在 handshake 一句里。
+    #[test]
+    fn blank_anchors_are_not_written() {
+        let state = CharacterState {
+            name: Some("鬼差".to_owned()),
+            role_anchors: vec!["  ".to_owned(), String::new()],
+            ..Default::default()
+        };
+        assert_eq!(identity_summary(&state), None, "只有空白锚点 → 没有段");
+    }
+
+    #[test]
+    fn the_identity_section_carries_principles_as_well_as_anchors() {
+        let state = CharacterState {
+            core_identity: Some("在冥界渡口弹琴的亡魂。".to_owned()),
+            principles: vec!["不替人写曲子".to_owned()],
+            ..Default::default()
+        };
         assert_eq!(
             identity_summary(&state).as_deref(),
-            Some("在冥界渡口弹琴的亡魂。")
+            Some("你做事的原则：不替人写曲子。"),
+            "设定在 handshake 一句里；事实段装原则"
         );
     }
 
@@ -7371,7 +9040,7 @@ mod tests {
             segments: vec![
                 dio_core::render::RenderedSegment {
                     label: "system.handshake_protocol".into(),
-                    text: "Diorama：这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。"
+                    text: "这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。你的角色卡不在这段提示里，读卡的办法在下面那份工具清单里；提示里同时给出你此刻的状态和你的记忆。"
                         .to_owned(),
                     speaker: None,
                 },
@@ -7393,42 +9062,40 @@ mod tests {
     #[test]
     fn inject_role_identity_puts_the_section_before_the_state_and_names_the_speaker() {
         let mut rendered = rendered_prompt_fixture();
-        let mut state = CharacterState::default();
-        state.name = Some("吟游诗人".to_owned());
-        state.species = Some("亡魂".to_owned());
-        state.core_identity = Some("在冥界渡口弹琴。".to_owned());
+        let mut state = CharacterState {
+            name: Some("吟游诗人".to_owned()),
+            species: Some("亡魂".to_owned()),
+            core_identity: Some("在冥界渡口弹琴。".to_owned()),
+            ..Default::default()
+        };
 
-        inject_role_identity(&mut rendered, Some(&state));
+        state.role_anchors = vec!["那把旧琴".to_owned()];
+        inject_role_identity(&mut rendered, Some(&state), "char_00000001");
 
-        let labels: Vec<&str> = rendered
-            .segments
-            .iter()
-            .map(|s| s.label.as_str())
-            .collect();
-        let core_at = labels
-            .iter()
-            .position(|l| *l == IDENTITY_SEGMENT_LABEL)
-            .expect("身份段在提示里");
-        let state_at = labels
-            .iter()
-            .position(|l| *l == "character.character_state")
-            .expect("状态段在提示里");
-        assert!(core_at < state_at, "身份段排在状态段之前：{labels:?}");
-        assert_eq!(
-            rendered.segments[core_at].text,
-            "你叫吟游诗人。你是亡魂。\n\n在冥界渡口弹琴。"
-        );
         let handshake = rendered
             .segments
             .iter()
             .find(|s| s.label == "system.handshake_protocol")
             .expect("handshake 在提示里");
-        assert!(
-            handshake.text.contains("你就是吟游诗人")
-                && !handshake.text.contains("你就是那个人"),
-            "「你就是那个人」被真名替换：{}",
-            handshake.text
-        );
+        //  核对三件事：marker 没了、合并介绍句在了、品牌前缀没了。
+        assert!(!handshake.text.contains("你就是那个人"));
+        assert!(handshake.text.contains(
+            "从现在起，你的名字是吟游诗人，id是char_00000001，种族是亡魂，你的设定是在冥界渡口弹琴。"
+        ));
+        assert!(!handshake.text.contains("Diorama："), "品牌前缀已删");
+
+        //  事实段（锚点）插在状态段之前。
+        let labels: Vec<&str> = rendered.segments.iter().map(|s| s.label.as_str()).collect();
+        let core_at = labels
+            .iter()
+            .position(|l| *l == IDENTITY_SEGMENT_LABEL)
+            .expect("事实段在提示里");
+        let state_at = labels
+            .iter()
+            .position(|l| *l == "character.character_state")
+            .expect("状态段在提示里");
+        assert!(core_at < state_at, "事实段排在状态段之前：{labels:?}");
+        assert_eq!(rendered.segments[core_at].text, "你身上有的是：那把旧琴。");
     }
 
     /// 状态读不到（角色未绑定）就整个跳过 —— 不编一个身份。
@@ -7436,13 +9103,9 @@ mod tests {
     fn inject_role_identity_writes_nothing_when_the_state_is_unreadable() {
         let mut rendered = rendered_prompt_fixture();
 
-        inject_role_identity(&mut rendered, None);
+        inject_role_identity(&mut rendered, None, "char_00000001");
 
-        let labels: Vec<&str> = rendered
-            .segments
-            .iter()
-            .map(|s| s.label.as_str())
-            .collect();
+        let labels: Vec<&str> = rendered.segments.iter().map(|s| s.label.as_str()).collect();
         assert!(
             !labels.contains(&IDENTITY_SEGMENT_LABEL),
             "读不到状态就不给身份段：{labels:?}"
@@ -7541,9 +9204,18 @@ mod tests {
     }
 
     #[test]
-    fn the_window_defaults_rather_than_being_unbounded() {
+    fn an_absent_window_flag_is_not_the_same_as_the_default_value() {
+        // The flag and the setting are two different answers, and collapsing
+        // them here is how a stored preference gets silently ignored: `--window
+        // 20` must stay distinguishable from no flag at all, because only the
+        // second one may fall back to `Settings::history_window`.
         let parsed = ChatArgs::parse(&ok_args()).expect("parses");
-        assert_eq!(parsed.window, DEFAULT_WINDOW_TURNS);
+        assert_eq!(parsed.window, None, "no flag, so the setting decides");
+        assert_eq!(
+            crate::Settings::default().history_window,
+            DEFAULT_WINDOW_TURNS,
+            "and the setting's default is the documented number"
+        );
     }
 
     #[test]
@@ -7551,7 +9223,7 @@ mod tests {
         let mut args = ok_args();
         args.push("--window".to_owned());
         args.push("0".to_owned());
-        assert_eq!(ChatArgs::parse(&args).expect("parses").window, 0);
+        assert_eq!(ChatArgs::parse(&args).expect("parses").window, Some(0));
     }
 
     #[test]
@@ -7718,5 +9390,182 @@ mod tests {
                 Spoken::Line(_) => {}
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    //  候选池：判的是「用户那句话说出时」，不是「此刻」。
+    // -----------------------------------------------------------------------
+
+    fn a_user_line(seq: u64, scene: &str) -> dio_core::transcript::TurnRecord {
+        dio_core::transcript::TurnRecord {
+            id: TurnId::new(format!("T-{seq}")),
+            session: SessionId::new("story_00000001"),
+            speaker: CharacterId::new("user_00000001"),
+            kind: SourceType::UserMessage,
+            body: "你刚才在吗？".to_owned(),
+            attempt: None,
+            seq,
+            created_at: None,
+            superseded_by: String::new(),
+            tool_calls: Vec::new(),
+            scene_id: scene.to_owned(),
+            user_round: 1,
+            actor_round: 1,
+        }
+    }
+
+    /// 离开又回来的人：此刻在石阶上，但用户说那句话时它在岸边。
+    /// 旧的 `hears_now` 只看「此刻」，会把它叫起来回答一句它没听见的话。
+    #[test]
+    fn a_character_that_left_and_came_back_did_not_hear_the_line_said_while_away() {
+        let character = CharacterId::new("char_00000002");
+        let record = a_user_line(10, "冥界/渡口/石阶");
+        let trail = dio_core::memory::SceneTrail::new(
+            vec![
+                (2, "冥界/渡口/石阶".to_owned(), true),
+                (8, "冥界/渡口/岸边".to_owned(), true),
+                // 第 12 条时才回到石阶 —— 用户那句话在第 10 条。
+                (12, "冥界/渡口/石阶".to_owned(), true),
+            ],
+            "",
+        );
+
+        assert!(
+            !heard_when_user_spoke(&character, Some(&record), Some(&trail), None, None),
+            "此刻在场不等于那句话说出时在场"
+        );
+    }
+
+    /// 反过来：那句话说出时在场，之后走开也不影响它听见了。
+    #[test]
+    fn a_character_present_when_the_line_was_said_still_hears_it_after_leaving() {
+        let character = CharacterId::new("char_00000002");
+        let record = a_user_line(10, "冥界/渡口/石阶");
+        let trail = dio_core::memory::SceneTrail::new(
+            vec![
+                (2, "冥界/渡口/石阶".to_owned(), true),
+                (12, "冥界/渡口/岸边".to_owned(), true),
+            ],
+            "",
+        );
+
+        assert!(
+            heard_when_user_spoke(&character, Some(&record), Some(&trail), None, None),
+            "听见了就是听见了，后来的移动不能改写这一点"
+        );
+    }
+
+    /// 没有用户那条消息、或没有轨迹：退回旧判据，不整池清空。
+    #[test]
+    fn a_missing_user_line_or_trail_falls_back_to_the_hear_now_rule() {
+        let character = CharacterId::new("char_00000002");
+        let here = CharacterPosition::new("冥界", "渡口", "石阶");
+        let record = a_user_line(10, "冥界/渡口/石阶");
+
+        assert!(
+            heard_when_user_spoke(&character, None, None, Some(&here), Some(&here)),
+            "找不到用户那条消息 → 旧判据说此刻听得见"
+        );
+        assert!(
+            heard_when_user_spoke(&character, Some(&record), None, Some(&here), Some(&here)),
+            "没有轨迹 → 旧判据说此刻听得见"
+        );
+        let elsewhere = CharacterPosition::new("冥界", "渡口", "岸边");
+        assert!(
+            !heard_when_user_spoke(&character, None, None, Some(&here), Some(&elsewhere)),
+            "旧判据仍然区分两个场景"
+        );
+    }
+
+    /// 系统提示只属于「池子空且没人说话」这一种沉默。
+    #[test]
+    fn the_no_reply_notice_is_only_for_an_empty_pool_with_no_speaker() {
+        let mut settings = Settings::default();
+        let default = settings.no_reply_notice.clone();
+        assert_eq!(
+            no_reply_notice(&settings, true, false),
+            Some(default.as_str()),
+            "空池 + 没人说话 → 显示默认那句"
+        );
+        assert_eq!(
+            no_reply_notice(&settings, true, true),
+            None,
+            "有人说过话就不是「没有回应」"
+        );
+        assert_eq!(
+            no_reply_notice(&settings, false, false),
+            None,
+            "模型报错 / 衰减 / 正常结束不走这条提示"
+        );
+
+        settings.no_reply_notice = String::new();
+        assert_eq!(
+            no_reply_notice(&settings, true, false),
+            None,
+            "空串 = 不显示"
+        );
+        settings.no_reply_notice = "   ".to_owned();
+        assert_eq!(
+            no_reply_notice(&settings, true, false),
+            None,
+            "只有空白也等于不显示"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    //  去掉「本轮正在回答的用户话」：按行，不按位置（@ 远程的坑）。
+    // -----------------------------------------------------------------------
+
+    fn a_conversation_turn(speaker: &str, text: &str) -> dio_core::scope::ConversationTurn {
+        let id = CharacterId::new(speaker);
+        let speaker = if speaker.starts_with("user_") {
+            dio_core::scope::TurnSpeaker::User { id }
+        } else {
+            dio_core::scope::TurnSpeaker::Character { id }
+        };
+        dio_core::scope::ConversationTurn {
+            speaker,
+            text: text.to_owned(),
+            scene: String::new(),
+            scene_opened_by: String::new(),
+            cluster_id: String::new(),
+        }
+    }
+
+    /// 常规情形：用户话是窗口最后一条，按 id 去掉它，历史保持原样。
+    #[test]
+    fn the_answering_user_line_is_dropped_from_the_window() {
+        let turns = vec![
+            a_conversation_turn("user_00000001", "一"),
+            a_conversation_turn("char_00000002", "二"),
+            a_conversation_turn("user_00000001", "三"),
+        ];
+        let visible = vec![
+            a_user_line(1, "城/钟楼/夜"),
+            a_user_line(2, "城/钟楼/夜"),
+            a_user_line(3, "城/钟楼/夜"),
+        ];
+        let out = without_answering_turn(&turns, &visible, Some(&visible[2].id));
+        assert_eq!(
+            out.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            vec!["一", "二"],
+            "正在回答的那条去掉，其余不动"
+        );
+    }
+
+    /// `@` 远程的坑（story11）：正在回答的用户话对观察者不可见（不同场景），
+    /// 窗口的最后一条是角色**自己的上一句**。按位置砍最后一条会把它吃掉；
+    /// 按 id 去掉则什么都不该少。
+    #[test]
+    fn a_window_that_never_held_the_answering_line_is_left_whole() {
+        let turns = vec![a_conversation_turn("char_00000003", "酒馆这边没事")];
+        let visible = vec![a_user_line(4, "城/酒馆/夜")];
+        let answering = TurnId::new("T-5"); // 用户那条说在钟楼，不在 visible 里
+        let out = without_answering_turn(&turns, &visible, Some(&answering));
+        assert_eq!(
+            out.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            vec!["酒馆这边没事"],
+            "自己的上一句不能被当成用户话砍掉"
+        );
     }
 }

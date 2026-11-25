@@ -77,18 +77,11 @@ pub const PRE_SPEECH_SELF_CHECK_LABEL: &str = "character.pre_speech_self_check";
 
 /// The prompt line itself, or `None` when the check does not apply.
 ///
-/// Bilingual-ready: this string goes into a model prompt, so it is written
-/// as instruction with no persona in it, and it names no tool — a line that
-/// read "check your state" would be an instruction to call `get_own_state`,
-/// which is the cost this whole design exists to avoid. Bilingual because the
-/// prompt scaffold around it is, and because the model may be reasoning in
-/// either language.
+/// Written as instruction with no persona in it, and it names no tool — a
+/// line that read "check your state" would be an instruction to call
+/// `get_own_state`, which is the cost this whole design exists to avoid.
+/// 中文单语：提示词脚手架是中文，双语对照是重复（#45 现场裁决）。
 const SELF_CHECK_LINE: &str = "\
-Before you answer, take a moment to check yourself against what just happened: \
-if anything in it left a mark on your body, your mood, or your standing with \
-whoever is here, let that show in how you speak and what you do. You already \
-know your own state — you do not need to look anything up to answer this, and \
-you should not call a tool just to check. / \
 在开口之前，先对照刚发生的事确认一下自己：\
 如果其中任何一件事在你身上留下了痕迹——身体、心情，或你与在场之人的关系——\
 让你的语气和举动把那痕迹带出来。\
@@ -213,16 +206,15 @@ mod tests {
                  call it: {line}"
             );
         }
-        // Both halves are asserted, not one: the English clause and the
-        // Chinese one carry the same instruction, and a future edit that drops
-        // one of them leaves a prompt that tells the model two different things
-        // about whether it needs to look anything up.
-        for clause in ["do not need to look anything up", "不必为此去查"] {
-            assert!(
-                line.contains(clause),
-                "the line must say the character already knows its own state, in both \
-                 languages; missing {clause:?}: {line}"
-            );
-        }
+        // 中文单语（#45 现场裁决：双语对照是重复）。钉住这一句，防止未来
+        // 的编辑把「不必去查」丢掉。
+        assert!(
+            line.contains("不必为此去查"),
+            "the line must say the character already knows its own state; missing it: {line}"
+        );
+        assert!(
+            !line.contains("Before you answer"),
+            "英文半句已删，别让它回来: {line}"
+        );
     }
 }

@@ -432,12 +432,14 @@ impl HttpChatModel {
 /// would put the identity on both sides of the colon and name nobody.
 fn speaker_prefix(m: &ChatMessage, names: &CastNames) -> Option<String> {
     match (&m.role, &m.speaker) {
-        (ChatRole::User, Some(TurnSpeaker::User { id })) => {
-            Some(format!("{}：", dio_core::placeholder::reference(id, names.label_for(id))))
-        }
-        (ChatRole::Assistant, Some(TurnSpeaker::Character { id })) => {
-            Some(format!("{}：", dio_core::placeholder::reference(id, names.label_for(id))))
-        }
+        (ChatRole::User, Some(TurnSpeaker::User { id })) => Some(format!(
+            "{}：",
+            dio_core::placeholder::reference(id, names.label_for(id))
+        )),
+        (ChatRole::Assistant, Some(TurnSpeaker::Character { id })) => Some(format!(
+            "{}：",
+            dio_core::placeholder::reference(id, names.label_for(id))
+        )),
         _ => None,
     }
 }
@@ -581,44 +583,29 @@ fn extract_reply(value: &Value) -> Result<String, ChatModelError> {
         ));
     }
 
-    // A reasoning trace under any of the names providers use for it. Only ever
-    // read to *explain an empty answer* — never returned, never stored, never
-    // concatenated onto the reply.
-    let thought = ["reasoning", "reasoning_content", "thinking"]
-        .iter()
-        .filter_map(|k| message.get(*k).and_then(Value::as_str))
-        .any(|s| !s.trim().is_empty());
-
-    let empty = |thought: bool| {
-        if thought {
-            ChatModelError::ReasoningOnly
-        } else {
-            ChatModelError::EmptyReply
+    // 优先读取标准 `content` 字段（OpenAI 标准端点的正常路径）。
+    if let Some(Value::String(s)) = message.get("content") {
+        if !s.trim().is_empty() {
+            // Returned untrimmed on purpose: `ChatReply` is documented as
+            // verbatim, and the emptiness test above deliberately does not
+            // become a mutation.
+            return Ok(s.clone());
         }
-    };
-
-    let content = match message.get("content") {
-        // Absent or null: the provider answered, with no text in it. Not
-        // malformed — this is a shape providers legitimately produce when the
-        // completion budget went entirely into thinking.
-        None | Some(Value::Null) => return Err(empty(thought)),
-        Some(Value::String(s)) => s,
-        // Anything else (a parts array, a number) is a shape we did not agree
-        // on, and guessing at it would invent text nobody generated.
-        Some(_) => {
-            return Err(ChatModelError::MalformedReply(
-                "message content was not a string".to_owned(),
-            ))
-        }
-    };
-
-    if content.trim().is_empty() {
-        return Err(empty(thought));
     }
 
-    // Returned untrimmed on purpose: `ChatReply` is documented as verbatim, and
-    // the emptiness test above deliberately does not become a mutation.
-    Ok(content.clone())
+    // Provider quirk: some endpoints (e.g. sensenova) put the whole reply
+    // into `reasoning`/`reasoning_content`/`thinking` instead of `content`,
+    // even when `reasoning_effort: "none"` is requested. Fall back to those
+    // so a real answer is not discarded as an empty reply.
+    let reasoning: Option<&str> = ["reasoning", "reasoning_content", "thinking"]
+        .iter()
+        .filter_map(|k| message.get(*k).and_then(Value::as_str))
+        .find(|s| !s.trim().is_empty());
+
+    match reasoning {
+        Some(s) => Ok(s.to_owned()),
+        None => Err(ChatModelError::EmptyReply),
+    }
 }
 
 /// One failed attempt: the error to report, plus what the provider said about
@@ -1287,15 +1274,19 @@ mod tests {
 
     #[test]
     fn a_reply_that_is_only_a_reasoning_trace_is_not_a_blank_line() {
-        // The exact shape Ollama produces for a thinking model whose budget went
-        // entirely into the trace.
+        // Provider quirk: sensenova puts the whole reply into `reasoning`
+        // instead of `content`. Fall back to reasoning so a real answer is
+        // not discarded as empty.
         let v = json!({"choices":[{"message":{"content":"","reasoning":"Okay, so the user..."}}]});
-        assert_eq!(extract_reply(&v).err(), Some(ChatModelError::ReasoningOnly));
+        assert_eq!(
+            extract_reply(&v).expect("reasoning fall back"),
+            "Okay, so the user..."
+        );
 
         let null_content = json!({"choices":[{"message":{"content":null,"reasoning":"hm"}}]});
         assert_eq!(
-            extract_reply(&null_content).err(),
-            Some(ChatModelError::ReasoningOnly)
+            extract_reply(&null_content).expect("reasoning fall back"),
+            "hm"
         );
     }
 
@@ -1303,6 +1294,13 @@ mod tests {
     fn an_empty_reply_with_no_trace_stays_empty_reply() {
         let v = json!({"choices":[{"message":{"content":"   "}}]});
         assert_eq!(extract_reply(&v).err(), Some(ChatModelError::EmptyReply));
+
+        // 既没有 content 也没有 reasoning：真正的空回复。
+        let nothing = json!({"choices":[{"message":{"role":"assistant"}}]});
+        assert_eq!(
+            extract_reply(&nothing).err(),
+            Some(ChatModelError::EmptyReply)
+        );
     }
 
     #[test]

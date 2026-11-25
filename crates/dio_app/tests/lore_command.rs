@@ -11,10 +11,11 @@
 //!
 //! # Why this exists at all, given that it was deferred
 //!
-//! Slice 5's own test prints the segment list for turn 1 and turn 2, and the
-//! lorebook is in turn 1's world scope and in **no segment of turn 2**. It does
-//! not even persist into the history. The plan assumed the world would ride the
-//! window out and still be there; it is gone, entirely, from turn 2.
+//! Slice 5's own test prints the segment list for turn 1 and turn 6, and the
+//! lorebook is in the opening turns' world scope and in **no segment of turn
+//! 6**. It does not even persist into the history. The plan assumed the world
+//! would ride the window out and still be there; it is gone, entirely, from
+//! turn 6.
 //!
 //! The plan named the consequence itself — "model's memory of world rules depends on RoleWorld
 //! summary" — and made `/lore` the fallback for exactly that. So this is not a new
@@ -31,7 +32,8 @@
 use std::path::PathBuf;
 
 use dio_app::dispatch;
-use dio_lorebook::lorebook::{Lorebook, LorebookStore};
+use dio_core::session::SessionId;
+use dio_lorebook::lorebook::{LoreEntry, Lorebook, LorebookStore};
 use dio_store::SqliteCharacterMemoryRepository;
 
 struct Fixture {
@@ -53,8 +55,18 @@ fn fixture() -> Fixture {
     let db = dir.path().join("story.db");
     // A session that exists, so `/lore` has something to attach to.
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
-    repo.write_lorebook(&Lorebook::new("钟楼敲十三下表示宵禁。"), "authored", 1_000)
-        .expect("world");
+    repo.write_lorebook(
+        &SessionId::new(dio_app::DEFAULT_SESSION),
+        &Lorebook::with_entry(LoreEntry::new(
+            "lore_0001",
+            "设定",
+            "钟楼敲十三下表示宵禁。",
+            Vec::new(),
+        )),
+        "authored",
+        1_000,
+    )
+    .expect("world");
     drop(repo);
     Fixture { _dir: dir, db }
 }
@@ -165,8 +177,18 @@ fn the_armed_flag_reaches_the_next_prompt() {
 
     {
         let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
-        repo.write_lorebook(&Lorebook::new("钟楼敲十三下表示宵禁。"), "authored", 1_000)
-            .expect("world");
+        repo.write_lorebook(
+            &SessionId::new(&session),
+            &Lorebook::with_entry(LoreEntry::new(
+                "lore_0001",
+                "设定",
+                "钟楼敲十三下表示宵禁。",
+                Vec::new(),
+            )),
+            "authored",
+            1_000,
+        )
+        .expect("world");
     }
 
     let world_in = |p: &RenderedInput| p.segments.iter().any(|s| s.text.contains("钟楼敲十三下"));
@@ -208,13 +230,19 @@ fn the_armed_flag_reaches_the_next_prompt() {
         prompts
     };
 
-    // Turn 1 is the opening, so the world is there by the ordinary rule.
-    let opening = run("第一句\n");
-    assert!(world_in(&opening[0]), "the opening turn carries the world");
+    // The opening is five rounds; each round is one user input. The world is
+    // sent on each of the first five, and gone from the sixth.
+    for i in 1..=5 {
+        let prompt = run(&format!("第{i}句\n"));
+        assert!(
+            world_in(&prompt[0]),
+            "turn {i} of the opening carries the world"
+        );
+    }
 
-    // Turn 2 does not: the world left the prompt entirely after the first turn.
-    let after = run("第二句\n");
-    assert!(!world_in(&after[0]), "and it is gone by turn 2");
+    // The sixth round is past the opening: the world is gone.
+    let after = run("第六句\n");
+    assert!(!world_in(&after[0]), "the world is gone by turn 6");
 
     // Arm, then the very next turn.
     // Arm through the real command, with the same store the conversation uses.
@@ -231,32 +259,27 @@ fn the_armed_flag_reaches_the_next_prompt() {
         "the command should say it armed something: {arm}"
     );
 
-    let replayed = run("第三句\n");
+    let replayed = run("第七句\n");
     assert!(
         world_in(&replayed[0]),
         "the whole point: after /lore the world is back in the prompt"
     );
 
     // And it is spent — one turn only, so the token cost is not permanent.
-    let spent = run("第四句\n");
+    let spent = run("第八句\n");
     assert!(
         !world_in(&spent[0]),
-        "the replay is one-shot; turn 4 must not carry it again"
+        "the replay is one-shot; turn 8 must not carry it again"
     );
 }
 
 #[test]
 fn a_detail_can_be_written_without_replacing_the_canon() {
-    // `lore set --text` builds a `Lorebook::new`, which fills canon and leaves
-    // `rules` as None. So the detail field existed in the store, in the composer
-    // and on the page — and there was no way to write it from the command line.
-    // A test that only ever wrote canon could not see this: slot 55 simply never
-    // fired, which reads the same as slot 55 being broken.
-    //
-    // The two fields answer different questions and both are wanted. canon is
-    // what everyone treats as true; rules is true but not widely held. Writing
-    // one must not silently clear the other, or an author adding a detail would
-    // lose the world.
+    // `lore set --text` alone writes one entry; `--rules` writes a second. The
+    // two fields answer different questions and both are wanted: the first is
+    // what everyone treats as true, the second is true but not widely held.
+    // Writing one must not silently clear the other, or an author adding a
+    // detail would lose the world.
     // A project with no world yet, so the first write is the one under test.
     let f = empty();
     run(
@@ -274,10 +297,13 @@ fn a_detail_can_be_written_without_replacing_the_canon() {
     let db = f.db.clone();
 
     let repo = SqliteCharacterMemoryRepository::open(&db).expect("store");
-    let lore = repo.read_lorebook().expect("read");
-    assert_eq!(lore.canon, "魏国危在旦夕");
+    let lore = repo
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("read");
+    let entries: Vec<String> = lore.entries().map(|e| e.content.clone()).collect();
+    assert_eq!(entries[0], "魏国危在旦夕");
     assert_eq!(
-        lore.rules.as_deref(),
+        entries.get(1).map(String::as_str),
         Some("钟楼敲十三下是城破"),
         "the detail survives the write instead of being dropped"
     );
@@ -285,28 +311,39 @@ fn a_detail_can_be_written_without_replacing_the_canon() {
 
 #[test]
 fn a_second_write_can_add_a_detail_to_an_existing_world() {
-    // The case the first test does not cover: the author already has a canon
-    // and comes back to add one rule. `--text` alone would replace the canon,
-    // which is what the flag says it does — so this test pins that adding a
-    // detail without naming `--text` leaves the canon standing.
+    // The case the first test does not cover: the author already has a world
+    // and comes back to add one rule. `--text` alone would replace the first
+    // entry, which is what the flag says it does — so this test pins that
+    // adding a detail without naming `--text` leaves it standing.
     let f = empty();
     run(&f, &["lore", "set", "--text", "魏国危在旦夕"]).expect("first write");
 
     let repo = SqliteCharacterMemoryRepository::open(&f.db).expect("store");
-    let before = repo.read_lorebook().expect("read").canon;
+    let before = repo
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
+        .expect("read")
+        .entries()
+        .next()
+        .unwrap()
+        .content
+        .clone();
     assert_eq!(before, "魏国危在旦夕");
 
     run(&f, &["lore", "set", "--rules", "钟楼敲十三下是城破"]).expect("second write");
 
     let after = SqliteCharacterMemoryRepository::open(&f.db)
         .expect("store")
-        .read_lorebook()
+        .read_lorebook(&SessionId::new(dio_app::DEFAULT_SESSION))
         .expect("read");
+    let after_entries: Vec<String> = after.entries().map(|e| e.content.clone()).collect();
     assert_eq!(
-        after.canon, before,
-        "adding a detail must not blank the canon"
+        after_entries[0], before,
+        "adding a detail must not blank the first entry"
     );
-    assert_eq!(after.rules.as_deref(), Some("钟楼敲十三下是城破"));
+    assert_eq!(
+        after_entries.get(1).map(String::as_str),
+        Some("钟楼敲十三下是城破")
+    );
 }
 
 // ── Two things the CLI used to do by accident ────────────────────────────────

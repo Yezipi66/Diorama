@@ -94,11 +94,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use dio_core::memory::{
     arrears, visible_turns, ActiveMemoryHeadSource, BatchIdempotencyKey, CharacterMemoryRepository,
     CharacterMemoryScope, ExtractionPass, MemoryContent, MemoryProposalId, ProposalStatus,
-    RawProposal, RecorderBatchInput, RevisionProvenance, SourceRef, SubjectRef, TurnSeq, WriteMode,
+    RawProposal, RecorderBatchInput, RevisionProvenance, SceneTrail, SourceRef, SubjectRef,
+    TurnSeq, WriteMode,
 };
 use dio_core::placeholder;
 use dio_core::placeholder::CastNames;
-use dio_core::session::position::CharacterPosition;
 use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
 use dio_core::transcript::{TranscriptStore, TurnRecord};
 use dio_core::CharacterCard;
@@ -436,7 +436,7 @@ pub fn segment_for<'a>(
     watermark: Option<TurnSeq>,
     character: &CharacterId,
     reached_limit: bool,
-    positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
+    trail: &SceneTrail,
 ) -> Segment<'a> {
     // Checked before the gate, not after. A window that does not reach back
     // to the watermark under-counts the arrears, so both "the gate has not
@@ -473,7 +473,7 @@ pub fn segment_for<'a>(
     // it answers everywhere else — "what could this character have seen" — and
     // not a question about the tail.
     let mark = watermark.map_or(0, TurnSeq::value);
-    let visible: Vec<&TurnRecord> = visible_turns(character, turns, positions)
+    let visible: Vec<&TurnRecord> = visible_turns(character, turns, trail)
         .into_iter()
         .filter(|t| t.seq > mark)
         .collect();
@@ -508,7 +508,7 @@ pub fn extract_if_due<S, M, O>(
     observer: &mut O,
     card: Option<&CharacterCard>,
     names: &CastNames,
-    positions: &std::collections::HashMap<CharacterId, CharacterPosition>,
+    trail: &SceneTrail,
     marks: &[dio_llm::MarkedSpan],
     dump_chat_path: Option<&std::path::Path>,
 ) -> Result<Extracted, AppError>
@@ -531,11 +531,10 @@ where
         .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
     let reached_limit = turns.len() >= BACKLOG_FETCH_LIMIT;
 
-    let (segment, through) =
-        match segment_for(&turns, watermark, character, reached_limit, positions) {
-            Segment::Skip(outcome) => return Ok(outcome),
-            Segment::Read { turns, through } => (turns, through),
-        };
+    let (segment, through) = match segment_for(&turns, watermark, character, reached_limit, trail) {
+        Segment::Skip(outcome) => return Ok(outcome),
+        Segment::Read { turns, through } => (turns, through),
+    };
 
     // Step 3: ask.
     let known = known_bodies(repo, &scope)?;
@@ -596,7 +595,7 @@ where
     let dump_outcome = |outcome: &str| {
         if let Some((path, body)) = &dump_input {
             let written = crate::dump_chat::append_section(
-                *path,
+                path,
                 "write",
                 &format!("{body}--- outcome ---\n{outcome}\n"),
             );
@@ -605,6 +604,13 @@ where
             }
         }
     };
+    //  #53 activity stamp — the Write lane. This runs in the worker binary as
+    //  well as in the chat process, and that is fine: the stamp is per-process
+    //  and the rule it feeds ("don't drain another world's backlog until this
+    //  one is quiet") is only ever asked by a process that is talking to a
+    //  world. A worker that stamps its own clock is answering the same
+    //  question for its own process.
+    crate::world_activity::record_llm_activity();
     let extraction = match model.extract(&request) {
         Ok(extraction) => {
             observer.answered(&request, Ok(&extraction));
@@ -771,10 +777,24 @@ mod tests {
         )
     }
 
+    /// The scene both fixtures stand in. One room: the tests here are about
+    /// how much is owed, not about who could hear whom — that question has its
+    /// own tests in `dio_core::memory::visibility`.
+    const SCENE: &str = "world/tavern/hall";
+
+    /// A listener that was in `SCENE` from the first line and never moved.
+    fn trail() -> SceneTrail {
+        SceneTrail::new(vec![], SCENE)
+    }
+
     /// `n` exchanges: one user turn and one reply each, in speaking order.
     fn exchanges(n: usize) -> Vec<TurnRecord> {
         let (session, hero, me) = ids();
         let mut store = InMemoryTranscript::default();
+        // Both sides placed, or the perspective filter drops the user's lines
+        // and the segment under test would be half of what it claims.
+        store.set_position(&session, &hero, SCENE);
+        store.set_position(&session, &me, SCENE);
         for i in 0..n {
             for (speaker, kind, body) in [
                 (&me, SourceType::UserMessage, format!("问{i}")),
@@ -792,13 +812,7 @@ mod tests {
     fn the_gate_trips_and_the_whole_conversation_is_the_segment() {
         let (_, hero, _) = ids();
         let turns = exchanges(5);
-        match segment_for(
-            &turns,
-            None,
-            &hero,
-            false,
-            &std::collections::HashMap::new(),
-        ) {
+        match segment_for(&turns, None, &hero, false, &trail()) {
             Segment::Read {
                 turns: seg,
                 through,
@@ -814,13 +828,7 @@ mod tests {
     fn a_watermarked_conversation_only_offers_what_is_owed() {
         let (_, hero, _) = ids();
         let turns = exchanges(11);
-        match segment_for(
-            &turns,
-            Some(TurnSeq::new(12)),
-            &hero,
-            false,
-            &std::collections::HashMap::new(),
-        ) {
+        match segment_for(&turns, Some(TurnSeq::new(12)), &hero, false, &trail()) {
             Segment::Read {
                 turns: seg,
                 through,
@@ -889,13 +897,7 @@ mod tests {
         let all = exchanges(11);
         // Pretend the read was truncated: the caller only got the tail.
         let tail = all[8..].to_vec();
-        match segment_for(
-            &tail,
-            Some(TurnSeq::new(2)),
-            &hero,
-            true,
-            &std::collections::HashMap::new(),
-        ) {
+        match segment_for(&tail, Some(TurnSeq::new(2)), &hero, true, &trail()) {
             Segment::Skip(Extracted::OutOfReach { watermark, oldest }) => {
                 assert_eq!(watermark.value(), 2);
                 assert_eq!(oldest.value(), 9);
@@ -913,13 +915,7 @@ mod tests {
         // The watermark sits exactly at the turn below the window: nothing is
         // missing, so a full window is not by itself a reason to refuse.
         assert!(matches!(
-            segment_for(
-                &tail,
-                Some(TurnSeq::new(8)),
-                &hero,
-                true,
-                &std::collections::HashMap::new()
-            ),
+            segment_for(&tail, Some(TurnSeq::new(8)), &hero, true, &trail()),
             Segment::Read { .. }
         ));
     }

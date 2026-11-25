@@ -99,7 +99,12 @@ fn a_redo_withdraws_the_reply_rewrites_the_line_and_marks_it_unanswered() {
     )
     .expect("a valid turn");
     let new_id = repo
-        .redo_round_atomically(replacement, &question, &[answer.clone()], RETRACTED)
+        .redo_round_atomically(
+            replacement,
+            &question,
+            std::slice::from_ref(&answer),
+            RETRACTED,
+        )
         .expect("the redo lands");
 
     //  1. The answer was withdrawn.
@@ -176,7 +181,7 @@ fn a_redo_that_fails_leaves_the_round_exactly_as_it_was() {
     let second = NewTurn::new(session(), user(), SourceType::UserMessage, "第二次改写")
         .expect("a valid turn");
     let err = repo
-        .redo_round_atomically(second, &question, &[answer.clone()], RETRACTED)
+        .redo_round_atomically(second, &question, std::slice::from_ref(&answer), RETRACTED)
         .expect_err("a line that is already history cannot be rewritten");
     assert!(
         err.to_string().contains("already superseded"),

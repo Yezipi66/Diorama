@@ -31,6 +31,9 @@ fn turn(speaker: TurnSpeaker, text: &str) -> ConversationTurn {
     ConversationTurn {
         speaker,
         text: text.to_owned(),
+        scene: String::new(),
+        scene_opened_by: String::new(),
+        cluster_id: String::new(),
     }
 }
 

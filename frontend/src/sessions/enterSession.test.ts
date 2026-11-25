@@ -136,8 +136,8 @@ describe("enterSession", () => {
   it("名册里有但没说过话的角色不会被丢掉", async () => {
     const deps = makeDeps({
       getSessionRoster: vi.fn(async () => [
-        { character_id: "char_00000001", name: "云锦" },
-        { character_id: "char_00000003", name: "剑修" },
+        { character_id: "char_00000001", name: "云锦", realm: "冥界", zone: "渡口", scene: "石阶", detail: "", health: "Normal" },
+        { character_id: "char_00000003", name: "剑修", realm: "冥界", zone: "渡口", scene: "石阶", detail: "", health: "Normal" },
       ]),
       getSpeakerStats: vi.fn(async () => [
         { character_id: "char_00000001", count: 5 },
@@ -155,8 +155,8 @@ describe("enterSession", () => {
   it("磁盘上没有卡的角色不带进去（CLI 遇到它会直接退出）", async () => {
     const deps = makeDeps({
       getSessionRoster: vi.fn(async () => [
-        { character_id: "char_00000001", name: "云锦" },
-        { character_id: "char_99999999", name: null },
+        { character_id: "char_00000001", name: "云锦", realm: "冥界", zone: "渡口", scene: "石阶", detail: "", health: "Normal" },
+        { character_id: "char_99999999", name: null, realm: "冥界", zone: "渡口", scene: "石阶", detail: "", health: "Normal" },
       ]),
     });
     await enterSession(SESSION, deps);
@@ -168,7 +168,7 @@ describe("enterSession", () => {
   it("报给用户的名字来自名册", async () => {
     const deps = makeDeps({
       getSessionRoster: vi.fn(async () => [
-        { character_id: "char_00000001", name: "云锦" },
+        { character_id: "char_00000001", name: "云锦", realm: "冥界", zone: "渡口", scene: "石阶", detail: "", health: "Normal" },
       ]),
     });
     const result = await enterSession(SESSION, deps);
@@ -189,7 +189,7 @@ describe("enterSession", () => {
     expect(result.ok).toBe(true);
     expect(deps.calls).toContain("speakerStats");
     expect(result.castSource).toBe("speakers");
-    expect(result.message).toContain("不一定齐");
+    expect(result.message).toContain("可能不完整");
   });
 
   /** 名册和发言统计都空 → 兜底：带磁盘上第一个卡，并**说明**。 */
@@ -203,7 +203,7 @@ describe("enterSession", () => {
     expect(result.ok).toBe(true);
     expect(deps.started[0].characters).toEqual(["char_00000001"]);
     expect(result.castSource).toBe("fallback");
-    expect(result.message).toContain("没查到名册");
+    expect(result.message).toContain("未读取到角色名册");
   });
 
   it("停不掉当前对话就不起新会话", async () => {
@@ -253,6 +253,6 @@ describe("enterSession", () => {
     const result = await enterSession(SESSION, deps);
 
     expect(result.ok).toBe(false);
-    expect(result.message).toContain("进入会话失败");
+    expect(result.message).toContain("进入世界失败");
   });
 });

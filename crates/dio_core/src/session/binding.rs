@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ids::CharacterId;
+use super::instance::CardInstance;
 use super::lifecycle::{LifecycleMode, ManualRuntime};
 use super::output::AttemptRecord;
 use super::position::{CharacterPosition, HealthStatus};
@@ -41,7 +42,10 @@ pub enum ColdStartFacts {
 }
 
 /// One character's binding within a session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Only `PartialEq` is derived, not `Eq`: the binding may carry a
+/// [`CardInstance`], whose [`crate::character_card::CharacterCard`] is not `Eq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CharacterBinding {
     pub character: CharacterId,
     pub completed_turns: u32,
@@ -116,6 +120,16 @@ pub struct CharacterBinding {
     /// it changed.
     #[serde(default)]
     pub evolved: Option<EvolvedInterior>,
+    /// This session's own snapshot of the character card, if one has been
+    /// taken.
+    ///
+    /// `None` until the instance is initialized — a binding can exist before
+    /// its first dialogue, and a snapshot taken before anything was said would
+    /// claim a provenance the session never established. Decoupled from the
+    /// global revision chain: the chain keeps the character's shared history,
+    /// this keeps what *this* session is talking to.
+    #[serde(default)]
+    pub instance: Option<CardInstance>,
 }
 
 /// The three interior fields a character holds a current value for.
@@ -257,6 +271,7 @@ impl CharacterBinding {
             cold_start_active: true,
             emotional_state: None,
             evolved: None,
+            instance: None,
         }
     }
 

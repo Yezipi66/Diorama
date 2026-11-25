@@ -84,7 +84,13 @@ fn write_world(f: &Fixture, canon: &str) {
     let store = dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("store");
     store
         .write_lorebook(
-            &dio_lorebook::lorebook::Lorebook::new(canon),
+            &dio_core::session::SessionId::new(&f.session),
+            &dio_lorebook::lorebook::Lorebook::with_entry(dio_lorebook::lorebook::LoreEntry::new(
+                "lore_0001",
+                "设定",
+                canon,
+                Vec::new(),
+            )),
             "as authored",
             1_000,
         )

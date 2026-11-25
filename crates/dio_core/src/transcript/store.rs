@@ -33,7 +33,8 @@
 use std::collections::BTreeMap;
 
 use super::turn::{NewTurn, TurnError, TurnId, TurnRecord};
-use crate::session::SessionId;
+use crate::memory::SourceType;
+use crate::session::{CharacterId, SessionId};
 
 /// Why a transcript operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +74,10 @@ impl std::error::Error for TranscriptError {}
 
 /// Result alias for transcript operations.
 pub type TranscriptResult<T> = Result<T, TranscriptError>;
+
+/// 一行 `sessions`：`(session_id, title, created_at_ms, last_user_message_at_ms,
+/// last_reply_at_ms)`。别名只为让 trait 签名读得出来，不是新契约。
+pub type SessionRow = (SessionId, String, i64, Option<i64>, Option<i64>);
 
 /// Append-only storage for recorded turns.
 ///
@@ -178,9 +183,7 @@ pub trait TranscriptStore {
     /// timestamps are `NULL` when nothing of that kind has happened yet.
     /// A store without a `sessions` table (the in-memory oracle) returns
     /// empty; `summarize_sessions` is responsible for falling back.
-    fn session_rows(
-        &self,
-    ) -> TranscriptResult<Vec<(SessionId, String, i64, Option<i64>, Option<i64>)>>;
+    fn session_rows(&self) -> TranscriptResult<Vec<SessionRow>>;
 }
 
 /// Reference in-memory transcript, used as the parity oracle for the
@@ -191,6 +194,13 @@ pub struct InMemoryTranscript {
     by_id: BTreeMap<TurnId, usize>,
     next: u64,
     prefix: String,
+    /// Where each speaker stands, keyed `(session, character)`, rendered
+    /// `realm/zone/scene`.
+    ///
+    /// The persistent store reads this from `character_states`; this oracle has
+    /// no such table, so a test that needs scenes seeds them here. Unset means
+    /// "no position on record", which is the same `''` the column holds.
+    positions: BTreeMap<(String, String), String>,
 }
 
 impl InMemoryTranscript {
@@ -216,6 +226,23 @@ impl InMemoryTranscript {
     /// Whether nothing has been recorded yet.
     pub fn is_empty(&self) -> bool {
         self.turns.is_empty()
+    }
+
+    /// Put a speaker somewhere, for the next append to snapshot.
+    ///
+    /// The oracle's stand-in for `character_states`. An empty `scene` means the
+    /// speaker is not placed, and the next turn it says gets `scene_id = ''` —
+    /// which is what the persistent store writes for a character with no row.
+    pub fn set_position(
+        &mut self,
+        session: &SessionId,
+        character: &CharacterId,
+        scene: impl Into<String>,
+    ) {
+        self.positions.insert(
+            (session.as_str().to_string(), character.as_str().to_string()),
+            scene.into(),
+        );
     }
 }
 
@@ -275,6 +302,36 @@ impl TranscriptStore for InMemoryTranscript {
     fn append_turn(&mut self, turn: NewTurn) -> TranscriptResult<TurnId> {
         self.next += 1;
         let id = TurnId::new(format!("{}T-{}", self.prefix, self.next));
+        // The same three coordinates the persistent store freezes inside its
+        // transaction. Computed before the push, so "including this one" is an
+        // increment rather than a subtraction, and so a test comparing the two
+        // stores sees the same numbers rather than two conventions.
+        let scene_id = self
+            .positions
+            .get(&(
+                turn.session.as_str().to_string(),
+                turn.speaker.as_str().to_string(),
+            ))
+            .cloned()
+            .unwrap_or_default();
+        let user_round = self
+            .turns
+            .iter()
+            .filter(|t| {
+                t.session == turn.session
+                    && t.superseded_by.is_empty()
+                    && t.kind == SourceType::UserMessage
+            })
+            .count() as u64
+            + u64::from(turn.kind == SourceType::UserMessage);
+        let actor_round = self
+            .turns
+            .iter()
+            .filter(|t| {
+                t.session == turn.session && t.superseded_by.is_empty() && t.speaker == turn.speaker
+            })
+            .count() as u64
+            + 1;
         let record = TurnRecord {
             id: id.clone(),
             session: turn.session,
@@ -289,6 +346,9 @@ impl TranscriptStore for InMemoryTranscript {
             // old row.
             superseded_by: String::new(),
             tool_calls: turn.tool_calls,
+            scene_id,
+            user_round,
+            actor_round,
         };
         self.by_id.insert(id.clone(), self.turns.len());
         self.turns.push(record);

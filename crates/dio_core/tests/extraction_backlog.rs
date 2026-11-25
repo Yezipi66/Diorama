@@ -8,10 +8,13 @@
 //! off-by-one at the boundary turn re-reads the same turn for ever, and a
 //! watermark that does not survive a reopen re-reads the whole conversation.
 //!
-//! It also carries the honest name for something that is **not** right yet: see
-//! `visible_turns_today_hands_back_every_turn_including_ones_the_character_was_absent_for`.
+//! The perspective filter used to compare every line against where its speaker
+//! stands **now**, and this file said so in the name of a test. v32 froze each
+//! turn's own scene, so the tests below place their speakers before speaking and
+//! the question becomes "was the listener in that room at that seq".
 
-use dio_core::memory::extraction::{arrears, visible_turns, ExtractionPass, TurnSeq};
+use dio_core::memory::extraction::{arrears, ExtractionPass, TurnSeq};
+use dio_core::memory::visibility::{visible_turns, SceneTrail};
 use dio_core::memory::{
     BatchIdempotencyKey, CharacterMemoryRepository, CharacterMemoryScope,
     InMemoryCharacterMemoryRepository, MemoryContent, RawProposal, RecorderBatchInput, SourceRef,
@@ -198,100 +201,123 @@ fn a_character_who_joins_late_owes_the_conversation_that_happened_before_it() {
     );
 }
 
+/// Put somebody in a place, so the turns they say from now on carry it.
+fn place(store: &mut InMemoryTranscript, who: &CharacterId, scene: &str) {
+    store.set_position(&SessionId::new("s1"), who, scene);
+}
+
+/// A listener that stood in `scene` from the first line and never moved.
+fn trail(scene: &str) -> SceneTrail {
+    SceneTrail::new(Vec::new(), scene)
+}
+
 #[test]
 fn visible_turns_filters_turns_from_another_scene() {
-    // feat/llm-tools Phase 1: memory is what the character *experienced*.
-    // Su Wan and Lin Yue are in different scenes; Lin Yue's turns must not
-    // reach Su Wan's extraction, and vice versa.
+    // Memory is what the character *experienced*. Su Wan and Lin Yue are in
+    // different scenes, so neither one's lines reach the other's extraction.
     let mut store = InMemoryTranscript::new();
+    place(&mut store, &user(), "realm/zone/scene_a");
+    place(&mut store, &su_wan(), "realm/zone/scene_a");
+    place(&mut store, &lin_yue(), "realm/zone/scene_b");
     user_says(&mut store, "别告诉苏晚");
     su_wan_says(&mut store, "我什么都没听见。");
     lin_yue_says(&mut store, "（在隔壁房间低声说）计划继续。");
     let turns = all_turns(&store);
 
-    let mut positions = std::collections::HashMap::new();
-    positions.insert(
-        su_wan(),
-        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a"),
-    );
-    positions.insert(
-        lin_yue(),
-        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_b"),
-    );
-
     // Su Wan sees the user turn and her own turn, NOT Lin Yue's.
-    let su_visible = visible_turns(&su_wan(), &turns, &positions);
+    let su_visible = visible_turns(&su_wan(), &turns, &trail("realm/zone/scene_a"));
     assert_eq!(su_visible.len(), 2, "user + own turn only");
     assert!(su_visible.iter().all(|t| t.speaker != lin_yue()));
 
-    // Lin Yue sees the user turn and her own turn, NOT Su Wan's.
-    let lin_visible = visible_turns(&lin_yue(), &turns, &positions);
-    assert_eq!(lin_visible.len(), 2);
-    assert!(lin_visible.iter().all(|t| t.speaker != su_wan()));
+    // Lin Yue sees her own turn and not Su Wan's. The user is *not* exempt any
+    // more: the user was speaking in scene_a, and Lin Yue was in scene_b.
+    let lin_visible = visible_turns(&lin_yue(), &turns, &trail("realm/zone/scene_b"));
+    assert_eq!(lin_visible.len(), 1, "own turn only");
+    assert_eq!(lin_visible[0].speaker, lin_yue());
 }
 
 #[test]
 fn visible_turns_keeps_same_scene_turns() {
     let mut store = InMemoryTranscript::new();
+    for who in [user(), su_wan(), lin_yue()] {
+        place(&mut store, &who, "realm/zone/scene_a");
+    }
     user_says(&mut store, "大家都在。");
     su_wan_says(&mut store, "嗯。");
     lin_yue_says(&mut store, "好。");
     let turns = all_turns(&store);
 
-    let mut positions = std::collections::HashMap::new();
-    let scene = dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a");
-    positions.insert(su_wan(), scene.clone());
-    positions.insert(lin_yue(), scene);
-
-    assert_eq!(visible_turns(&su_wan(), &turns, &positions).len(), 3);
-    assert_eq!(visible_turns(&lin_yue(), &turns, &positions).len(), 3);
+    let scene = trail("realm/zone/scene_a");
+    assert_eq!(visible_turns(&su_wan(), &turns, &scene).len(), 3);
+    assert_eq!(visible_turns(&lin_yue(), &turns, &scene).len(), 3);
 }
 
 #[test]
-fn visible_turns_user_input_is_always_visible() {
-    // Even a character alone in a far scene hears the user (the narrator).
+fn a_listener_in_another_room_does_not_hear_the_user() {
+    // The old rule exempted the user's lines outright, so a character in the
+    // next room “heard” everything the player typed. The scene belongs to
+    // whoever spoke, and the player is a speaker like any other.
     let mut store = InMemoryTranscript::new();
+    place(&mut store, &user(), "realm/zone/scene_a");
+    place(&mut store, &su_wan(), "realm/zone/scene_b");
     user_says(&mut store, "旁白声音回荡。");
-    lin_yue_says(&mut store, "（在很远的地方）嗯？");
+    su_wan_says(&mut store, "（在另一间屋子）嗯？");
     let turns = all_turns(&store);
 
-    let mut positions = std::collections::HashMap::new();
-    positions.insert(
-        su_wan(),
-        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a"),
-    );
-    positions.insert(
-        lin_yue(),
-        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_b"),
-    );
-
-    let visible = visible_turns(&su_wan(), &turns, &positions);
-    assert_eq!(visible.len(), 1, "only the user turn");
-    assert!(visible[0].speaker.is_user());
+    let visible = visible_turns(&su_wan(), &turns, &trail("realm/zone/scene_b"));
+    assert_eq!(visible.len(), 1, "only its own line");
+    assert_eq!(visible[0].speaker, su_wan());
 }
 
 #[test]
-fn visible_turns_fails_open_when_positions_are_unknown() {
-    // No positions recorded at all (single-character sessions never write
-    // character_states): behaviour must match the old all-visible contract.
+fn a_transcript_with_no_places_is_one_room() {
+    //  没有地图的会话：玩家和角色都"不在任何地方"，也就是在同一间屋子里。
+    //  以前这条靠"用户的话一律可见"绕过去 —— 保护对了，理由是错的。现在按
+    //  "没有地方 = 只有一个地方"处理，保护范围和以前一样：这句话和它自己的话
+    //  都能提取。
     let mut store = InMemoryTranscript::new();
     user_says(&mut store, "别告诉苏晚");
     su_wan_says(&mut store, "我什么都没听见。");
     let turns = all_turns(&store);
 
-    let empty = std::collections::HashMap::new();
-    assert_eq!(visible_turns(&su_wan(), &turns, &empty).len(), turns.len());
-    assert_eq!(visible_turns(&lin_yue(), &turns, &empty).len(), turns.len());
+    let no_place = SceneTrail::default();
+    assert_eq!(visible_turns(&su_wan(), &turns, &no_place).len(), 2);
+    // Lin Yue said nothing here, so both lines are somebody else's — and in one
+    // room that is both of them.
+    assert_eq!(visible_turns(&lin_yue(), &turns, &no_place).len(), 2);
+}
 
-    // Observer known, speaker unknown → still fail-open for the speaker.
-    let mut partial = std::collections::HashMap::new();
-    partial.insert(
-        su_wan(),
-        dio_core::session::position::CharacterPosition::new("realm", "zone", "scene_a"),
-    );
+#[test]
+fn a_placed_listener_does_not_hear_an_unplaced_speaker() {
+    //  观察者站得出位置、说话人站不出：那位说话人不算被这个人看见过。
+    //  这里"不知道"就是"不在场"，和 `is_audible` 同一个方向。
+    let mut store = InMemoryTranscript::new();
+    place(&mut store, &user(), "realm/zone/scene_a");
+    place(&mut store, &su_wan(), "realm/zone/scene_a");
+    user_says(&mut store, "别告诉苏晚");
+    su_wan_says(&mut store, "我什么都没听见。");
+    lin_yue_says(&mut store, "（在不知道哪个房间）计划继续。");
+    let turns = all_turns(&store);
+
+    let su_visible = visible_turns(&su_wan(), &turns, &trail("realm/zone/scene_a"));
+    assert_eq!(su_visible.len(), 2, "own turn + the user in the same room");
+    assert!(su_visible.iter().all(|t| t.speaker != lin_yue()));
+}
+
+#[test]
+fn a_single_character_session_extracts_everything_it_heard() {
+    //  最容易受伤的是单角色会话：它没有名册、没有地图。它说过的话和用户说过
+    //  的话必须全部仍然可提取，否则「停止谎报未知位置」就变成了「让角色忘掉
+    //  自己的对话」。
+    let mut store = InMemoryTranscript::new();
+    user_says(&mut store, "今天风很大。");
+    su_wan_says(&mut store, "是，檐下的铃一直响。");
+    user_says(&mut store, "你在做什么？");
+    su_wan_says(&mut store, "在补一张网。");
+    let turns = all_turns(&store);
+
     assert_eq!(
-        visible_turns(&su_wan(), &turns, &partial).len(),
-        turns.len(),
-        "speaker without a position is treated as present, not absent"
+        visible_turns(&su_wan(), &turns, &SceneTrail::default()).len(),
+        turns.len()
     );
 }

@@ -148,14 +148,26 @@ mod tests {
 
     #[test]
     fn busy_and_locked_are_busy() {
-        assert_eq!(FailureKind::of(&sqlite_failure(ffi::SQLITE_BUSY)), FailureKind::Busy);
-        assert_eq!(FailureKind::of(&sqlite_failure(ffi::SQLITE_LOCKED)), FailureKind::Busy);
+        assert_eq!(
+            FailureKind::of(&sqlite_failure(ffi::SQLITE_BUSY)),
+            FailureKind::Busy
+        );
+        assert_eq!(
+            FailureKind::of(&sqlite_failure(ffi::SQLITE_LOCKED)),
+            FailureKind::Busy
+        );
     }
 
     #[test]
     fn corrupt_and_not_a_database_are_corrupt() {
-        assert_eq!(FailureKind::of(&sqlite_failure(ffi::SQLITE_CORRUPT)), FailureKind::Corrupt);
-        assert_eq!(FailureKind::of(&sqlite_failure(ffi::SQLITE_NOTADB)), FailureKind::Corrupt);
+        assert_eq!(
+            FailureKind::of(&sqlite_failure(ffi::SQLITE_CORRUPT)),
+            FailureKind::Corrupt
+        );
+        assert_eq!(
+            FailureKind::of(&sqlite_failure(ffi::SQLITE_NOTADB)),
+            FailureKind::Corrupt
+        );
     }
 
     #[test]

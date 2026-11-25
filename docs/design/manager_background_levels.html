@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理页背景层次 · 三方案对照</title>
+<!--
+  这是配色对照样机，不是真机截图。只画世界设定页的背景骨架，
+  用于裁决「左栏灰块显突兀」的处理方向。三栏用同一份结构，只有背景取值不同。
+
+  色值来自 frontend/src/index.css 的 .dark：
+  --background hsl(240 10% 3.9%) ≈ #09090b
+  --muted      hsl(240 3.7% 15.9%) ≈ #27272a
+-->
+<style>
+  :root {
+    --background: hsl(240 10% 3.9%);
+    --foreground: hsl(0 0% 98%);
+    --muted: hsl(240 3.7% 15.9%);
+    --muted-foreground: hsl(240 5% 64.9%);
+    --border: hsl(240 3.7% 15.9%);
+    --primary: hsl(0 0% 98%);
+    --destructive: hsl(0 72% 58%);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 26px 32px;
+    background: var(--background); color: var(--foreground);
+    font-family: "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+    font-size: 12px; line-height: 1.55;
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
+  .sub { font-size: 11px; color: var(--muted-foreground); margin: 0 0 18px; }
+  .cols { display: flex; gap: 16px; align-items: flex-start; }
+  .col { flex: 1; min-width: 0; }
+  .colhead { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+  .colhead span { display: block; font-weight: 400; color: var(--muted-foreground); font-size: 10px; }
+  .values { font-family: ui-monospace, monospace; font-size: 9.5px; color: var(--muted-foreground); margin-bottom: 8px; }
+  .values b { color: var(--foreground); font-weight: 500; }
+
+  /* 页面骨架 */
+  .page { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; height: 300px; display: flex; flex-direction: column; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 36px; flex: none;
+         background: var(--muted); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .bar .title { font-weight: 600; }
+  .bar .spacer { margin-left: auto; }
+  .btn { border: 1px solid var(--border); background: var(--secondary); color: var(--muted-foreground);
+         border-radius: 5px; padding: 3px 8px; font-size: 10px; }
+  .statusline { display: flex; align-items: center; gap: 8px; padding: 5px 12px; font-size: 10px; flex: none; }
+  .statusline .err { color: var(--destructive); }
+  .body { flex: 1; display: grid; grid-template-columns: 110px minmax(0,1fr); min-height: 0; }
+  .rail { padding: 10px; border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .rail .row { padding: 6px 7px; border-radius: 4px; margin-bottom: 4px; font-size: 10px; }
+  .rail .row.on { background: var(--accent); border-left: 2px solid var(--primary); }
+  .content { padding: 10px 12px; }
+  .content .line { height: 7px; border-radius: 3px; background: var(--muted); margin-bottom: 8px; }
+  .content .line.w70 { width: 70%; }
+  .content .line.w45 { width: 45%; }
+  .content .card { border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-top: 12px; font-size: 10px; color: var(--muted-foreground); }
+
+  /* 三个方案的取值 */
+  .a .body { background: var(--background); }
+  .a .rail, .a .bar { background: var(--muted); }
+  .a .card { background: var(--muted); }
+
+  .b .body { background: color-mix(in srgb, var(--muted) 65%, var(--background)); }
+  .b .rail, .b .bar { background: var(--muted); }
+  .b .card { background: var(--muted); }
+
+  .c .body { background: var(--background); }
+  .c .rail, .c .bar { background: color-mix(in srgb, var(--muted) 55%, var(--background)); }
+  .c .card { background: color-mix(in srgb, var(--muted) 55%, var(--background)); }
+
+  .note { margin-top: 18px; font-size: 11px; color: var(--muted-foreground); }
+  .note div { margin: 3px 0; }
+</style>
+</head>
+<body>
+
+<h1>管理页背景层次 · 三方案对照</h1>
+<p class="sub">同一段世界设定页骨架，只有背景取值不同。左 = 当前；中 = 右栏回一档；右 = 左栏压暗。</p>
+
+<div class="cols">
+  <div class="col a">
+    <div class="colhead">当前 <span>左 #27272a / 右 #09090b</span></div>
+    <div class="values">左 <b>--muted</b> · 右 <b>--background</b></div>
+    <div class="page">
+      <div class="bar"><span class="title">世界设定</span><span class="spacer"></span><button class="btn">放弃修改</button><button class="btn">保存</button></div>
+      <div class="statusline"><span class="err">读取世界设定失败：连接不可用</span><button class="btn">重新读取</button></div>
+      <div class="body">
+        <div class="rail"><div class="row on">世界1 · 当前</div><div class="row">世界2</div></div>
+        <div class="content"><div class="line"></div><div class="line w70"></div><div class="line w45"></div><div class="card">章节列表区域</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col b">
+    <div class="colhead">右栏回一档 <span>左 #27272a / 右 ≈ #1c1c1f</span></div>
+    <div class="values">左 <b>--muted</b> · 右 <b>color-mix(--muted 65%, --background)</b></div>
+    <div class="page">
+      <div class="bar"><span class="title">世界设定</span><span class="spacer"></span><button class="btn">放弃修改</button><button class="btn">保存</button></div>
+      <div class="statusline"><span class="err">读取世界设定失败：连接不可用</span><button class="btn">重新读取</button></div>
+      <div class="body">
+        <div class="rail"><div class="row on">世界1 · 当前</div><div class="row">世界2</div></div>
+        <div class="content"><div class="line"></div><div class="line w70"></div><div class="line w45"></div><div class="card">章节列表区域</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col c">
+    <div class="colhead">左栏压暗 <span>左 ≈ #1a1a1d / 右 #09090b</span></div>
+    <div class="values">左 <b>color-mix(--muted 55%, --background)</b> · 右 <b>--background</b></div>
+    <div class="page">
+      <div class="bar"><span class="title">世界设定</span><span class="spacer"></span><button class="btn">放弃修改</button><button class="btn">保存</button></div>
+      <div class="statusline"><span class="err">读取世界设定失败：连接不可用</span><button class="btn">重新读取</button></div>
+      <div class="body">
+        <div class="rail"><div class="row on">世界1 · 当前</div><div class="row">世界2</div></div>
+        <div class="content"><div class="line"></div><div class="line w70"></div><div class="line w45"></div><div class="card">章节列表区域</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="note">
+  <div>三者都只用 shadcn token 与 color-mix，没有引入新色值，也没有恢复 oklch 体系。</div>
+  <div>「右栏回一档」恢复原先「右栏比左栏稍暗一点」的柔和关系；「左栏压暗」让整体更统一，但两栏区分变弱。</div>
+</div>
+
+</body>
+</html>

@@ -41,9 +41,10 @@ use crate::axes::{Annotated, Compressibility, Priority};
 use crate::character_card::CharacterCard;
 use crate::composer::ComposeError;
 use crate::projection::{ColdStartRuntime, ManualState, ProjectionDiagnostic, ProjectionOutput};
-use crate::render::{rendered, RenderedInput};
+use crate::render::RenderedInput;
 use crate::runtime_input::{
-    GenerationPolicy, RuntimeInput, RuntimeScopePlaceholder, SceneScopePlaceholder,
+    GenerationPolicy, PreSpeechSelfCheck, RuntimeInput, RuntimeScopePlaceholder,
+    SceneScopePlaceholder, ToolInventory,
 };
 use crate::scope::{
     CharacterScope, ConversationScope, MemoryCandidate, SystemScope, UserScope, WorldScope,
@@ -104,6 +105,14 @@ pub struct TurnInputs {
     pub runtime: Option<RuntimeScopePlaceholder>,
     /// Optional tail generation-control position.
     pub generation_policy: Option<Annotated<GenerationPolicy>>,
+    /// Optional tail tool list. A caller that has tools to advertise hands the
+    /// rendered list over here, so its position comes from the Composer's table
+    /// rather than from wherever a string happened to be appended.
+    pub tools: Option<Annotated<ToolInventory>>,
+    /// Optional tail self-examination line, ordered after the tool list. Same
+    /// reason as `tools`: the ask to carry what it witnessed into how it speaks
+    /// is a standing segment, and a standing segment's position is on the table.
+    pub self_check: Option<Annotated<PreSpeechSelfCheck>>,
 }
 
 impl TurnInputs {
@@ -120,6 +129,8 @@ impl TurnInputs {
             user: input.user,
             runtime: input.runtime,
             generation_policy: input.generation_policy,
+            tools: input.tools,
+            self_check: input.self_check,
         }
     }
 
@@ -133,6 +144,8 @@ impl TurnInputs {
             user: self.user,
             runtime: self.runtime,
             generation_policy: self.generation_policy,
+            tools: self.tools,
+            self_check: self.self_check,
         }
     }
 }
@@ -361,7 +374,22 @@ fn render_binding_impl(
         .map(|r| Annotated::new(r, Priority::HeadP2, Compressibility::Compressible));
 
     let runtime_input = inputs.into_runtime_input(scope);
-    let rendered = rendered(&runtime_input)?;
+    //  The production render carries the observer's perspective: which turns
+    //  are its own, which belong to others, and which happened in a scene it
+    //  was not in. `rendered` (the plain one) is kept for the callers that
+    //  genuinely have no observer — the composer's own goldens and the read
+    //  path — and for them the history stays one flat list.
+    let positions = kernel.character_positions();
+    let target_position = kernel.position(character).ok();
+    let rendered = {
+        let nodes = crate::composer::ordered_for_observer(
+            &runtime_input,
+            target_position.as_ref(),
+            Some(&positions),
+            Some(character),
+        )?;
+        crate::render::rendered_from_ordered(&nodes)
+    };
 
     Ok(TurnRender {
         character: character.clone(),

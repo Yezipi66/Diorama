@@ -56,11 +56,12 @@ export interface TitleBarProps {
   /** 下拉开合时通知外层。 */
   onWorldMenuOpenChange?: (open: boolean) => void;
   /**
-   * 右上 ⚙️ 设置。设置页还没做（切片 2 第三批），所以留一个口子。
+   * 右上 ⚙️ 设置。`App` 把设置页的开关交给它。
    *
-   * **不给也能点**：不给的时候按钮照样在（裁决要的是那个位置的入口），
-   * 但它会说明「设置页还没做」而不是**什么都不发生** —— 一个按了没
-   * 反应的按钮比一个说「还没做」的按钮糟糕得多。
+   * **不给也能看见**：裁决要的是那个位置的入口，所以按钮无条件渲染。
+   * 没接上动作时按钮是禁用的 —— 一个看起来能点、点了什么都不发生的按钮
+   * 比一个明确不可点的按钮糟糕得多。这里不再挂「设置页还没做」之类的说明：
+   * 设置页早已落地，那句话在没人接动作时会变成假话。
    */
   onSettingsClick?: () => void;
   /** 当前会话 id（界面上显示用，不当名字用）。 */
@@ -78,7 +79,6 @@ export function TitleBar({
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const [settingsNotice, setSettingsNotice] = useState(false);
   // 最大化按钮的悬停计时器（Win11 贴靠布局）。离开、点击、卸载都要清。
   const snapTimer = useRef<number | null>(null);
   const cancelSnap = () => {
@@ -145,7 +145,7 @@ export function TitleBar({
               className="h-6 gap-1 px-1.5 font-serif text-xs font-normal"
               aria-label="切换世界"
             >
-              <span className="max-w-[16rem] truncate">{worldName ?? "未开局"}</span>
+              <span className="max-w-[16rem] truncate">{worldName ?? "没有检测到对话"}</span>
               <ChevronDown className="size-3 opacity-60" />
             </Button>
           </PopoverTrigger>
@@ -155,7 +155,7 @@ export function TitleBar({
         </Popover>
       ) : (
         <span className="font-serif text-xs text-muted-foreground">
-          {worldName ?? "未开局"}
+          {worldName ?? "没有检测到对话"}
         </span>
       )}
 
@@ -183,27 +183,11 @@ export function TitleBar({
           size="icon-xs"
           aria-label="设置"
           title="设置"
-          onClick={() => {
-            if (onSettingsClick) {
-              onSettingsClick();
-              return;
-            }
-            // 设置页还没做。诚实的做法是**说出来**，不是装作没有这个
-            // 按钮：按了没反应 = 界面坏了；说了「还没做」= 界面正常。
-            setSettingsNotice((v) => !v);
-          }}
+          disabled={!onSettingsClick}
+          onClick={() => onSettingsClick?.()}
         >
           <Settings className="size-3.5" />
         </Button>
-
-        {settingsNotice ? (
-          <span
-            role="status"
-            className="mr-1 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-[11px] text-muted-foreground"
-          >
-            设置页还没做（切片 2 第三批）
-          </span>
-        ) : null}
 
         <Button
           variant="ghost"

@@ -1,5 +1,5 @@
 {
-  "schema_version": "v0",
+  "schema_version": "v2",
   "character_id": "char_00000003",
   "core": {
     "name": "陆迟",
@@ -22,9 +22,7 @@
     "enabled": false,
     "relationship_premise": null,
     "first_meeting_context": null,
-    "initial_scene_hint": null,
     "initial_user_assumption": null,
-    "opening_behavior_guidance": null,
     "expiry_policy": "Manual"
   },
   "adaptive_interface": {

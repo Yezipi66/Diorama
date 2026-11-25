@@ -468,6 +468,7 @@ fn branch_rejects_self_inconsistent_manual_snapshot() {
         cold_start_active: true,
         emotional_state: None,
         evolved: None,
+        instance: None,
     });
     let err = SessionKernel::branch(&parent, snap, None, &mut ids).unwrap_err();
     match branch_reason(err) {

@@ -1,5 +1,5 @@
 {
-  "schema_version": "v0",
+  "schema_version": "v2",
   "character_id": "char_00000004",
   "core": {
     "name": "掌灯人",
@@ -21,10 +21,8 @@
   "cold_start": {
     "enabled": true,
     "relationship_premise": null,
-    "first_meeting_context": "开场:一行人刚踏进城门。",
-    "initial_scene_hint": "黄昏,城门口的灯刚点上。",
+    "first_meeting_context": "开场:一行人刚踏进城门。\n黄昏,城门口的灯刚点上。\n只描写环境,不描写任何人的内心。",
     "initial_user_assumption": null,
-    "opening_behavior_guidance": "只描写环境,不描写任何人的内心。",
     "expiry_policy": "Manual"
   },
   "adaptive_interface": {

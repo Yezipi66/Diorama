@@ -192,12 +192,14 @@ pub const WRITE_JUDGE: TemplateSpec = TemplateSpec {
         Slot {
             name: "max",
             carries: "最多可挑几个类目",
-            if_missing: "模型不知道上限；挑多了程序整条拒收（不截断），这条候选记忆被丢弃，界面上没有提示。",
+            if_missing:
+                "模型不知道上限；挑多了程序整条拒收（不截断），这条候选记忆被丢弃，界面上没有提示。",
         },
         Slot {
             name: "vocab",
             carries: "封闭类目表",
-            if_missing: "模型看不到可选的类目，会自己编词；程序拒收表外的词，带类目的候选记忆整条被丢弃。\
+            if_missing:
+                "模型看不到可选的类目，会自己编词；程序拒收表外的词，带类目的候选记忆整条被丢弃。\
                          结果是记忆大多写不进去，界面上没有提示。",
         },
     ],
@@ -215,7 +217,10 @@ pub const TEMPLATES: &[&TemplateSpec] = &[&WRITE_JUDGE];
 pub fn system_prompt() -> String {
     let max = vocab::MAX_CATEGORIES.to_string();
     let vocab = vocabulary_block();
-    crate::template::render(&WRITE_JUDGE, &[("max", max.as_str()), ("vocab", vocab.as_str())])
+    crate::template::render(
+        &WRITE_JUDGE,
+        &[("max", max.as_str()), ("vocab", vocab.as_str())],
+    )
 }
 
 /// The per-candidate user message for the **judging** call.
@@ -493,6 +498,12 @@ mod tests {
             superseded_by: String::new(),
             created_at: None,
             tool_calls: Vec::new(),
+            //  Place and round counters are not what these cases are about.
+            //  Zero is the column's own "not recorded" — the value every row
+            //  written before v32 carries — not a stand-in for a real one.
+            scene_id: String::new(),
+            user_round: 0,
+            actor_round: 0,
         }
     }
 
@@ -637,10 +648,7 @@ mod tests {
         let cast = vec![character(), user()];
         let out = extraction_user_prompt(&cast, &turns, &[], &[], &names());
 
-        let list: Vec<&str> = out
-            .lines()
-            .filter(|l| l.starts_with("- {{"))
-            .collect();
+        let list: Vec<&str> = out.lines().filter(|l| l.starts_with("- {{")).collect();
         assert_eq!(list.len(), 2, "{out}");
         for line in list {
             assert!(

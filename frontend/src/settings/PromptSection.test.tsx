@@ -184,7 +184,7 @@ describe("Prompt 模板一节", () => {
       />,
     );
     const text = document.body.textContent ?? "";
-    expect(text).toContain("请谨慎修改");
+    expect(text).toContain("提示词直接决定模型如何判断");
     expect(text).toContain("生效");
   });
 });

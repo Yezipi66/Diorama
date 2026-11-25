@@ -13,7 +13,9 @@ pub const SESSION_PREFIX: &str = "story_";
 /// A concise summary of one story, for the frontend's session list.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionSummary {
+    /// The session id (`story_XXXXXXXX`).
     pub session_id: String,
+    /// Transcript rows in this session — rows, not user turns.
     pub turn_count: usize,
     /// The world name displayed in the session picker.
     pub title: String,
@@ -146,7 +148,7 @@ pub fn ensure_session_row<S>(
     store: &mut S,
     session: &SessionId,
     settings_world_name: &str,
-) -> Result<(), AppError>
+) -> Result<Option<String>, AppError>
 where
     S: TranscriptStore + ?Sized,
 {
@@ -170,9 +172,20 @@ where
         store
             .ensure_session(session, &world_name)
             .map_err(|e| AppError::Memory(format!("cannot record the session: {e}")))?;
+        // 把刚写进去的标题一起交出去，而不是只说「建过了」。
+        //
+        // 调用方拿它做一次性初始化（#60 的地图骨架）：地图根必须与
+        // `sessions` 行同名。让调用方自己再算一次 `next_world_name` 会出事 ——
+        // 那一行已经在表里，重算会跳过它（世界1 → 世界2），于是世界叫
+        // 「世界1」、场景根叫「世界2」。
+        //
+        // 判据仍是「这一行本来不存在」，不是「这一轮是 --new」：`--new` 之外
+        // 还有一条路会走到这里（自动挑最近的世界），那条路对已存在的世界
+        // 也必须返回 None，否则每次开局都会重写一次骨架。
+        return Ok(Some(world_name));
     }
     // 行已存在 → 不碰 title。用户可能改过名，覆盖它是错的。
-    Ok(())
+    Ok(None)
 }
 
 /// Which story this run is in, and whether it had to be created.

@@ -33,22 +33,26 @@ fn title_of(repo: &SqliteCharacterMemoryRepository, session: &SessionId) -> Stri
 #[test]
 fn a_turn_without_a_session_row_names_the_world_not_the_id() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut repo = SqliteCharacterMemoryRepository::open(&dir.path().join("story.db"))
-        .expect("store opens");
+    let mut repo =
+        SqliteCharacterMemoryRepository::open(dir.path().join("story.db")).expect("store opens");
     let s = SessionId::new("story_00000031");
 
     say(&mut repo, &s, SourceType::UserMessage);
 
     let title = title_of(&repo, &s);
-    assert_ne!(title, s.as_str(), "the fallback must not use the session id as the name");
+    assert_ne!(
+        title,
+        s.as_str(),
+        "the fallback must not use the session id as the name"
+    );
     assert_eq!(title, "世界1");
 }
 
 #[test]
 fn the_fallback_name_skips_names_already_taken() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut repo = SqliteCharacterMemoryRepository::open(&dir.path().join("story.db"))
-        .expect("store opens");
+    let mut repo =
+        SqliteCharacterMemoryRepository::open(dir.path().join("story.db")).expect("store opens");
     let first = SessionId::new("story_00000001");
     let second = SessionId::new("story_00000002");
     repo.ensure_session(&first, "世界1").expect("ensure");
@@ -61,8 +65,8 @@ fn the_fallback_name_skips_names_already_taken() {
 #[test]
 fn the_fallback_row_still_records_the_wall_clock() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut repo = SqliteCharacterMemoryRepository::open(&dir.path().join("story.db"))
-        .expect("store opens");
+    let mut repo =
+        SqliteCharacterMemoryRepository::open(dir.path().join("story.db")).expect("store opens");
     let s = SessionId::new("story_00000001");
 
     say(&mut repo, &s, SourceType::CharacterMessage);
@@ -73,15 +77,18 @@ fn the_fallback_row_still_records_the_wall_clock() {
         .into_iter()
         .find(|(sid, _, _, _, _)| sid == &s)
         .expect("row");
-    assert!(row.4.is_some(), "last_reply_at must be set by the fallback insert");
+    assert!(
+        row.4.is_some(),
+        "last_reply_at must be set by the fallback insert"
+    );
     assert!(row.3.is_none(), "last_user_message_at must stay untouched");
 }
 
 #[test]
 fn an_existing_row_keeps_the_name_the_user_gave_it() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut repo = SqliteCharacterMemoryRepository::open(&dir.path().join("story.db"))
-        .expect("store opens");
+    let mut repo =
+        SqliteCharacterMemoryRepository::open(dir.path().join("story.db")).expect("store opens");
     let s = SessionId::new("story_00000001");
     repo.ensure_session(&s, "长安夜").expect("ensure");
 

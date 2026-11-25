@@ -3,33 +3,29 @@
 use std::collections::HashMap;
 
 use crate::config::ReplyStrategy;
-use dio_core::session::position::{filter_witness_view, CharacterPosition};
+use dio_core::session::position::{is_audible, CharacterPosition};
 use dio_core::session::CharacterId;
 
-/// Hard ceiling: characters may respond at most this many consecutive responses
-/// before the director *must* hand the conversation back to the user.
-const DEFAULT_HARD_CAP: u32 = 8;
+/// Shipped ceiling on how many consecutive responses the characters may hold
+/// the floor before the director *must* hand the conversation back to the user.
+///
+/// [`crate::Settings::hard_cap`] carries the override into
+/// [`MultiCharDirector::new`]'s callers rather than this module reading it.
+/// A ceiling is a taste judgement about pacing — the number differs between a
+/// scene-driven story and a banter one — but the director must not be the one
+/// to go looking for it: a scheduling decision that depends on the ambient
+/// environment is a test that passes or fails by accident.
+pub const DEFAULT_HARD_CAP: u32 = 8;
 
-/// Default decay factor for Geometric decay.
-const DEFAULT_DECAY_FACTOR: f64 = 0.7;
-
-/// Get the hard cap from `DIORAMA_HARD_CAP` env var,
-/// falling back to [`DEFAULT_HARD_CAP`] if absent or unparseable.
-pub fn hard_cap() -> u32 {
-    std::env::var("DIORAMA_HARD_CAP")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_HARD_CAP)
-}
-
-/// Get the decay factor from `DIORAMA_DECAY_FACTOR` env var,
-/// falling back to [`DEFAULT_DECAY_FACTOR`] if absent or unparseable.
-pub fn decay_factor() -> f64 {
-    std::env::var("DIORAMA_DECAY_FACTOR")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_DECAY_FACTOR)
-}
+/// Shipped decay factor for [`DecayFunction::Geometric`].
+///
+/// [`crate::Settings::decay_factor`] carries the override, for the reason
+/// [`DEFAULT_HARD_CAP`] gives. This one is not merely a taste knob: the
+/// geometric rule rolls a random number against `factor^n` whenever a character
+/// has already spoken this turn, so a director that read the factor from its
+/// surroundings was a director whose behaviour a test could only pin by mutating
+/// the whole process's environment.
+pub const DEFAULT_DECAY_FACTOR: f64 = 0.7;
 
 /// Decay function presets for the interaction limiter.
 ///
@@ -95,7 +91,8 @@ impl DecayFunction {
     /// Evaluate the decay function at `n` (consecutive character responses
     /// since last user turn). Returns probability in [0, 1].
     ///
-    /// For `Geometric`, uses `factor` (the configured `DIORAMA_DECAY_FACTOR`).
+    /// For `Geometric`, uses `factor` (the configured
+    /// [`crate::Settings::decay_factor`]).
     pub fn evaluate(&self, n: u32, factor: f64) -> f64 {
         match self {
             Self::Geometric => factor.powi(n as i32),
@@ -153,7 +150,15 @@ pub struct MultiCharDirector {
 }
 
 impl MultiCharDirector {
-    /// Create a new director with the given characters.
+    /// Create a new director with the given characters and the shipped pacing
+    /// defaults.
+    ///
+    /// A caller holding a [`crate::Settings`] — which is every production
+    /// caller — chains [`Self::with_hard_cap`] and [`Self::with_decay_factor`]
+    /// onto this. Nothing here reads an environment variable any more, so a
+    /// director's behaviour is decided entirely by what it was handed: the two
+    /// values the settings page owns used to arrive by a side door, and the
+    /// conversation that ran past them reported nothing.
     pub fn new(characters: Vec<CharacterId>) -> Self {
         Self {
             characters,
@@ -161,9 +166,9 @@ impl MultiCharDirector {
             consecutive_responses: 0,
             round_robin_index: 0,
             decay: DecayFunction::Geometric,
-            hard_cap: hard_cap(),
+            hard_cap: DEFAULT_HARD_CAP,
             step_threshold: 4,
-            decay_factor: decay_factor(),
+            decay_factor: DEFAULT_DECAY_FACTOR,
             reply_strategy: ReplyStrategy::default(),
             speech_counts: HashMap::new(),
         }
@@ -434,9 +439,9 @@ impl MultiCharDirector {
     /// # Why this records nothing
     ///
     /// The v24 visibility matrix wants a verdict recorded wherever this filter
-    /// runs, and this is one of the `filter_witness_view` call sites. Three
-    /// things about it make recording the wrong move here rather than a
-    /// missing one:
+    /// runs, and this is one of the three places that decide whether a line
+    /// reaches another character. Three things about it make recording the wrong
+    /// move here rather than a missing one:
     ///
     /// 1. **It has no production caller.** `MultiCharDirector`'s positions are
     ///    a *scheduling* view — the director decides who speaks next — and
@@ -456,16 +461,26 @@ impl MultiCharDirector {
     /// `dio_core::composer` holds the third `filter_witness_view` call site
     /// (prompt assembly) and records nothing for the same reason plus one: it
     /// is inside `dio_core`, which has no dependency on `dio_store`.
+    ///
+    /// # `None` 是"听不到"，不是"没有答案"
+    ///
+    /// 判据只有一个：[`dio_core::session::position::is_audible`]。定位不到（这张
+    /// 调度视图里没有这个人）和**定位到了但三级皆空**是同一种不知道，所以都算
+    /// 不在场；跨场景也照样不在场 —— 那句话不是这个观察者的，没有文本可给。
+    ///
+    /// 以前这里跨场景走 [`filter_witness_view`]：剪掉动作与旁白，把台词给出去，
+    /// 而提示词那一头（`chat.rs` 的历史重建、`dio_core::composer`）整段都不给。
+    /// 同一个人在三条通道上听见不同的东西，就是同一句话有三种事实。现在三个
+    /// 调用点共用 `is_audible`，剪枝只留给"同场景"这一种它本来就不需要的情形。
     pub fn filter_transcript(
         &self,
         text: &str,
         speaker: &CharacterId,
         observer: &CharacterId,
-    ) -> String {
-        match (self.positions.get(speaker), self.positions.get(observer)) {
-            (Some(s), Some(o)) => filter_witness_view(text, s, o),
-            _ => text.to_string(),
-        }
+    ) -> Option<String> {
+        let speaker_pos = self.positions.get(speaker).filter(|pos| pos.is_placed());
+        let observer_pos = self.positions.get(observer).filter(|pos| pos.is_placed());
+        is_audible(speaker_pos, observer_pos).then(|| text.to_string())
     }
 }
 
@@ -488,26 +503,6 @@ impl Clone for MultiCharDirector {
 
 #[cfg(test)]
 mod tests {
-    /// These four tests set and remove the same two process-global variables.
-    ///
-    /// The test harness runs them on separate threads, and the environment is
-    /// shared by the whole process, so `decay_factor_from_env_var` could read a
-    /// value another test had just removed and fall back to the default — the
-    /// assertion then fails, or passes, depending on the interleaving. It was
-    /// a coin flip rather than a bug in either test.
-    ///
-    /// `std::env::set_var` is process-wide, so there is no way to scope this
-    /// per-test. Holding one mutex across each set/assert/remove is the fix:
-    /// it cannot make the tests wrong, only unable to overlap.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Take the environment lock, run `f`, and release it — including when `f`
-    /// panics, so a failing assertion does not leave every later test blocked.
-    fn with_env_lock(f: impl FnOnce()) {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        f();
-    }
-
     use super::*;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -538,8 +533,12 @@ mod tests {
         assert_eq!(responder.unwrap().as_str(), "char_00000002");
     }
 
+    /// 跨场景 = 听不到，不是"听到剪过的版本"。
+    ///
+    /// 这一支以前返回 `"你好"`（剪掉动作与旁白），而提示词那一头整段不给 ——
+    /// 同一个人在这条通道上听见了另一条通道上没有的东西。
     #[test]
-    fn witness_filter_strips_content_for_distant_observers() {
+    fn a_cross_scene_line_is_not_audible_rather_than_stripped() {
         let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
         d.set_position(
             cid("char_00000001"),
@@ -551,8 +550,44 @@ mod tests {
         );
 
         let text = "你好*看看四周*(挥了挥手)";
-        let filtered = d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
-        assert_eq!(filtered, "你好");
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+            None,
+            "三级场景不一致就是听不到，没有剪过的文本可给"
+        );
+    }
+
+    /// 定位不到的那一方 = 不在场，所以**没有文本可给**。
+    ///
+    /// 这一支以前原样返回文本，是这道泄漏里最短的一条：一个说不出自己站在哪
+    /// 的说话人，成了每个人都能听见的人。
+    #[test]
+    fn an_unplaceable_speaker_or_observer_is_not_audible_at_all() {
+        let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
+        d.set_position(
+            cid("char_00000001"),
+            CharacterPosition::new("realm", "zone", "scene"),
+        );
+
+        let text = "你好*看看四周*";
+        // 观察者没位置。
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+            None
+        );
+        // 说话人没位置 —— 反过来的同一条判断。
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000002"), &cid("char_00000001")),
+            None
+        );
+
+        // 有位置、但三级皆空（加载器现在就是这么如实交出来的）= 同一种不知道。
+        d.set_position(cid("char_00000002"), CharacterPosition::new("", "", ""));
+        assert_eq!(
+            d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002")),
+            None,
+            "空三级不是「站在某个场景里」，别和真场景比出个相同来"
+        );
     }
 
     #[test]
@@ -569,20 +604,16 @@ mod tests {
 
         let text = "你好*看看四周*(挥了挥手)";
         let filtered = d.filter_transcript(text, &cid("char_00000001"), &cid("char_00000002"));
-        assert_eq!(filtered, "你好*看看四周*(挥了挥手)");
+        assert_eq!(filtered.unwrap(), "你好*看看四周*(挥了挥手)");
     }
 
     #[test]
     fn hard_cap_forces_user_input() {
-        // Pin the cap explicitly rather than relying on the env-derived default:
-        // `DIORAMA_HARD_CAP` is process-global, and another test in this module
-        // sets and removes it. This test asserts the cap's *behaviour*, not its
-        // default value (that is `hard_cap_invalid_env_var_uses_default`'s job),
-        // so pinning makes the outcome independent of test interleaving.
         let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")])
             .with_hard_cap(8);
         for _ in 0..10 {
-            d.record_speaker(&cid("char_00000001"));
+            d.advance_round_robin();
+            d.record_speech(&cid("char_00000001"));
         }
         let known = vec![
             (cid("char_00000001"), "药师".to_string()),
@@ -594,6 +625,21 @@ mod tests {
             responder.is_none(),
             "Should require user input after hard cap"
         );
+    }
+
+    /// A fresh director holds the shipped pacing values and nothing else.
+    ///
+    /// This is the seam that used to be missing: `new()` read
+    /// `DIORAMA_HARD_CAP`/`DIORAMA_DECAY_FACTOR` off the process, so which
+    /// schedule a test got depended on what the machine's environment happened
+    /// to say, and the settings page's copy of both names reached the engine
+    /// only by accident. Both now arrive as data from [`crate::Settings`], and
+    /// the only way a director acquires them is the caller handing them over.
+    #[test]
+    fn a_fresh_director_holds_the_shipped_pacing_and_no_ambient_value() {
+        let d = MultiCharDirector::new(vec![cid("char_00000001")]);
+        assert_eq!(d.hard_cap, DEFAULT_HARD_CAP);
+        assert_eq!(d.decay_factor, DEFAULT_DECAY_FACTOR);
     }
 
     #[test]
@@ -628,42 +674,6 @@ mod tests {
     }
 
     #[test]
-    fn hard_cap_from_env_var() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_HARD_CAP", "12");
-            assert_eq!(super::hard_cap(), 12);
-            std::env::remove_var("DIORAMA_HARD_CAP");
-        });
-    }
-
-    #[test]
-    fn hard_cap_invalid_env_var_uses_default() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_HARD_CAP", "not_a_number");
-            assert_eq!(super::hard_cap(), DEFAULT_HARD_CAP);
-            std::env::remove_var("DIORAMA_HARD_CAP");
-        });
-    }
-
-    #[test]
-    fn decay_factor_from_env_var() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_DECAY_FACTOR", "0.5");
-            assert!((super::decay_factor() - 0.5).abs() < 0.001);
-            std::env::remove_var("DIORAMA_DECAY_FACTOR");
-        });
-    }
-
-    #[test]
-    fn decay_factor_invalid_env_var_uses_default() {
-        with_env_lock(|| {
-            std::env::set_var("DIORAMA_DECAY_FACTOR", "not_a_float");
-            assert!((super::decay_factor() - DEFAULT_DECAY_FACTOR).abs() < 0.001);
-            std::env::remove_var("DIORAMA_DECAY_FACTOR");
-        });
-    }
-
-    #[test]
     fn director_with_decay_function() {
         let chars = vec![cid("char_00000001"), cid("char_00000002")];
         let d = MultiCharDirector::new(chars)
@@ -676,8 +686,10 @@ mod tests {
     #[test]
     fn user_input_resets_consecutive_counter() {
         let mut d = MultiCharDirector::new(vec![cid("char_00000001"), cid("char_00000002")]);
-        d.record_speaker(&cid("char_00000001"));
-        d.record_speaker(&cid("char_00000002"));
+        d.advance_round_robin();
+        d.record_speech(&cid("char_00000001"));
+        d.advance_round_robin();
+        d.record_speech(&cid("char_00000002"));
         d.record_user_input();
         let known = vec![
             (cid("char_00000001"), "药师".to_string()),

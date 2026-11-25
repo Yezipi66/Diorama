@@ -48,7 +48,7 @@ describe("SessionPicker", () => {
     render(<SessionPicker />);
 
     await waitFor(() => expect(screen.getByText("云隐剑冢")).toBeTruthy());
-    expect(screen.getByText(/12 轮/)).toBeTruthy();
+    expect(screen.getByText(/12 条发言记录/)).toBeTruthy();
   });
 
   it("按最后活跃倒序：新的在前", async () => {
@@ -137,43 +137,41 @@ describe("SessionPicker", () => {
     await waitFor(() => expect(screen.getByText("还没有任何世界。")).toBeTruthy());
   });
 
-  it("读不到列表时说明原因，但页面还能用", async () => {
+  it("读取列表失败时说明原因，但页面还能用", async () => {
     listSessionsMock.mockRejectedValue(new Error("db locked"));
 
     render(<SessionPicker />);
     await waitFor(() =>
-      expect(screen.getByText(/读不到会话列表/)).toBeTruthy(),
+      expect(screen.getByText(/读取世界列表失败/)).toBeTruthy(),
     );
   });
 
   /**
-   * 「已有对话」与「开新故事」必须**看起来是两组**。
+   * 「已有世界」与「新建世界」必须**看起来是两组**。
    *
    * 真机验收的原话：「`世界7` 和 `开始新故事` 的布局上没有做分割」——
    * 之前两块之间只有一条 `border-t`，底部按钮看着像列表的最后一行。
-   * 现在两块各有分组标签，且「开新故事」那块是 `session-picker` 的
+   * 现在两块各有分组标签，且「新建世界」那块是 `session-picker` 的
    * 直接子元素（不在滚动区里）：列表再长也滚不到它，空列表时它
    * 也不会被裁掉。
    */
-  it("已有对话与开新故事是两块：各有分组标签，开新故事在滚动区外面", async () => {
+  it("已有世界与新建世界是两块：新建世界在滚动区外面，且只出现一次", async () => {
     listSessionsMock.mockResolvedValue([s("story_1", "云隐剑冢")]);
     const { container } = render(<SessionPicker />);
     await waitFor(() => expect(screen.getByText("云隐剑冢")).toBeTruthy());
 
-    // 两块各有分组标签。「开新故事」这个名字在标签和按钮上都有，
-    // 所以标签要按位置找（滚动区后面的那块的第一个子元素）。
-    expect(screen.getByText("已有对话")).toBeTruthy();
+    // 已保存的世界有分组标签；新建世界那块不再重复一个同名标签，
+    // 否则同一个名字在一屏里出现两次。
+    expect(screen.getByText("已有世界")).toBeTruthy();
+    expect(screen.getAllByText("新建世界")).toHaveLength(1);
     const picker = container.querySelector(
       "[data-slot='session-picker']",
     ) as HTMLElement;
-    expect(
-      picker.querySelector("[data-slot='session-group-new'] > div")?.textContent,
-    ).toBe("开新故事");
 
     const newStory = picker.querySelector(
       "[data-slot='session-group-new']",
     ) as HTMLElement;
-    // 「开新故事」那块是 picker 的直接子元素 —— 不在滚动区里，滚不到它。
+    // 「新建世界」那块是 picker 的直接子元素 —— 不在滚动区里，滚不到它。
     expect(newStory.parentElement).toBe(picker);
     // 且它在滚动区**之后**（视觉上在下面）。方向别搞反：
     // `a.compareDocumentPosition(b) & FOLLOWING` 问的是「b 在 a 后面吗」，
@@ -234,7 +232,7 @@ describe("SessionPicker", () => {
     expect(newStory.className).toContain("shrink-0");
   });
 
-  it("空列表时「开新故事」那块还在（不是被裁掉的一部分）", async () => {
+  it("空列表时「新建世界」那块还在（不是被裁掉的一部分）", async () => {
     listSessionsMock.mockResolvedValue([]);
 
     const { container } = render(<SessionPicker />);
@@ -246,7 +244,7 @@ describe("SessionPicker", () => {
     expect(newStory).toBeTruthy();
     // `shrink-0`：上面那块塌了它也保持自己的尺寸，不被 flex 压扁。
     expect(newStory.className).toContain("shrink-0");
-    // 「开新故事」按钮在这一块里面。
-    expect(newStory.textContent).toContain("开新故事");
+    // 「新建世界」按钮在这一块里面。
+    expect(newStory.textContent).toContain("新建世界");
   });
 });

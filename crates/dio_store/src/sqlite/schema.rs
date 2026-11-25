@@ -1,6 +1,6 @@
 //! Schema definition and hand-managed `PRAGMA user_version` migration (D4).
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::StoreError;
 
@@ -31,6 +31,25 @@ use super::StoreError;
 /// `24` = additive witness-visibility matrix (`turn_visibility`).
 /// `25` = rename `cold_start_turns` to `cold_start_rounds`.
 /// `26` = additive `sessions` table — world name + two wall-clock timestamps.
+/// `28` = additive `pending_map_changes.kind` plus
+/// `pending_map_changes.requested_by` — a pending change is either a world-map
+/// proposal or a character's request to move somewhere.
+/// `29` = additive `state_history.at_seq` — the transcript seq a state change
+/// happened at, so a perspective can say "before I got here" without a clock.
+/// `30` = additive per-session card instance on `character_states`
+/// (`instance_card_json`, `instance_base_version`) — a session's own card
+/// snapshot, decoupled from the global revision chain.
+/// `31` = the lorebook becomes chapters and entries; `enabled` moves to the
+/// runtime `lore_entry_enabled` table and out of the version chain.
+/// `32` = additive `turns.scene_id` (the speaker's own position, rendered
+/// `realm/zone/scene`) plus `turns.user_round` and `turns.actor_round` — the
+/// three frozen coordinates that turn perspective filtering into a predicate.
+/// Written once at append time; see [`apply_v32`] for why they are frozen and
+/// why the scene is a name path rather than a map node id.
+/// `39` = the lorebook is **per session** — `lore_revisions` and
+/// `lore_entry_enabled` gain a `session` key, each world gets its own version
+/// chain and its own entry switches. See [`apply_v39`] for where the old
+/// chain goes.
 ///
 /// v15 is what makes the divergence counters for personality, principles and
 /// long-term goals capable of reading anything. Until these three columns
@@ -49,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 39;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -685,13 +704,25 @@ CREATE TABLE IF NOT EXISTS world_settlements (
 /// those are gone, because a character moves. The verdict is a fact about a
 /// render, and it is either stored at the time or not recoverable.
 ///
-/// # The three verdicts
+/// # The four verdicts
 ///
 /// - `full` — same scene (`shares_scene`), so the body was shown verbatim.
-/// - `filtered` — cross scene, so `*italics*`, `(parens)` and `（fullwidth）`
-///   action/narration spans were stripped.
+/// - `dropped` — both positions are known and at least one of the three tiers
+///   differs, so **nothing** of the line entered that observer's prompt.
+/// - `unknown` — the line could not be judged, because the speaker or the
+///   observer has no place to judge from (not bound, or stored with empty
+///   tiers). Also a whole line kept out, for the same reason as `dropped`: not
+///   knowing where somebody stands is not the same as knowing they can hear.
 /// - `own` — the observer is the speaker, which is the one case the filter
 ///   never sees (a character's own line is never filtered for itself).
+///
+/// There is no `filtered`. Until 步骤 3 the cross-scene row said the body had
+/// been *stripped* (`*italics*` / `(parens)` narration spans removed), but the
+/// prompt-side rule had already become "out of scene means out of the prompt",
+/// so the verdict described work that no longer happened. Rows written before
+/// the rename keep their `filtered` value — the table is not rewritten for a
+/// word, and a reader that needs one honest bucket treats `filtered` as
+/// `dropped`.
 ///
 /// # Upsert, not append
 ///
@@ -767,6 +798,1035 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_reply_at        INTEGER
 ) STRICT;
 ";
+
+/// v27 — one map per world (#60).
+///
+/// `map_states` and `pending_map_changes` were created in v9 **without** a
+/// `session` column, which made them global: every world read and wrote the same
+/// map, so a change proposed in one story appeared in the approval list of every
+/// other story. The owner ruled 「一个世界一张地图」 in #60.
+///
+/// This migration rebuilds both tables with `session` in the primary key rather
+/// than adding a column, because a column add cannot change a primary key and
+/// `session` alone is not the key — `map_states.id` was `PRIMARY KEY` on its own
+/// (`map_{:08}`), and that is exactly what made the rows collide across worlds.
+///
+/// The one exception is `pending_map_changes.id`: SQLite only allows
+/// `AUTOINCREMENT` on a lone `INTEGER PRIMARY KEY`, so that column keeps being
+/// the primary key and `(session, id)` is a `UNIQUE` constraint instead. The
+/// scoping this migration is for comes from the `session` column on every read
+/// and write, not from which pair of columns the engine calls the key — and the
+/// rowid is still per-table, so `map_{:08}` stays unique per world because the
+/// world is in the key of `map_states`, not because of how the id was minted.
+///
+/// # What happens to the rows that exist today
+///
+/// They are dropped. Not preserved, not attributed to a session. This is the
+/// owner's ruling (option a in #60), and it is safe here for a reason worth
+/// stating precisely rather than as "there is no data": both tables have had
+/// **zero production write callers** since v9 — `insert_map_state` and
+/// `add_pending_map_change` are unreachable from the runtime. So the rows on an
+/// existing database are not world data the user built; they are leftovers from
+/// whichever path created the tables. Keeping them would mean inventing an owner
+/// for facts nobody authored.
+///
+/// # Why the guards are per-object
+///
+/// `map_states` may already be gone: `delete_session` (#54) deletes map rows with
+/// the rest of a world, so a database whose only world was deleted arrives here
+/// with no `map_states` table at all. The rebuild has to tolerate that — it is a
+/// normal state, not damage. The `sessions` guard is not decoration either: the
+/// new `map_states.session` references it, so the order of these two checks is
+/// what decides whether the foreign key can be satisfied.
+const SCHEMA_V27: &str = "\
+CREATE TABLE map_states_new (
+    session     TEXT    NOT NULL,
+    layer       INTEGER NOT NULL,
+    id          TEXT    NOT NULL,
+    parent_id   TEXT,
+    name        TEXT    NOT NULL,
+    description TEXT    NOT NULL DEFAULT '',
+    status      TEXT    NOT NULL DEFAULT 'active',
+    source      TEXT    NOT NULL DEFAULT 'tmpl',
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (session, id),
+    FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX idx_map_parent_v27 ON map_states_new(session, parent_id);
+
+CREATE TABLE pending_map_changes_new (
+    session     TEXT    NOT NULL,
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    layer       INTEGER NOT NULL,
+    action      TEXT    NOT NULL,
+    parent_id   TEXT,
+    name        TEXT    NOT NULL,
+    reason      TEXT,
+    proposed_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (session, id),
+    FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
+) STRICT;
+
+";
+
+/// v27 — one map per world (#60).
+///
+/// The DDL lives in `SCHEMA_V27`; this function is the rebuild itself. The old
+/// tables are **not** copied into the new ones, by the owner's ruling — see the
+/// constant's doc comment for why the dropped rows are not user data.
+///
+/// The rename happens after the drop rather than by creating the final table
+/// name directly, so that a database interrupted between the two batches still
+/// has exactly one `map_states` table (the old one) and the migration simply
+/// runs again on the next open.
+fn apply_v27(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    // Both guards mean "nothing to do", not an error. A database whose map table
+    // was already rebuilt fails the first one; one that predates v26's
+    // `sessions` table fails the second, and rebuilding the map tables against a
+    // missing parent table is not something this function should paper over.
+    if !table_exists(tx, "map_states")? || !table_exists(tx, "sessions")? {
+        return Ok(());
+    }
+    // The third guard is the one that matters: "map_states exists" is not the
+    // same as "map_states still has the v9 shape". `column_exists` is the real
+    // test, because `user_version` can be wound back without the table going
+    // back with it — the v19→v20 regression test does exactly that, and the
+    // first version of this migration (guarding on table existence only) failed
+    // there with "index idx_map_parent_v27 already exists". Rebuilding an
+    // already-rebuilt table would also drop rows a world had legitimately
+    // written since v27.
+    if column_exists(tx, "map_states", "session")? {
+        return Ok(());
+    }
+    tx.execute_batch(SCHEMA_V27)
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    tx.execute_batch("DROP TABLE map_states; DROP TABLE pending_map_changes;")
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    tx.execute_batch(
+        "ALTER TABLE map_states_new RENAME TO map_states;
+         ALTER TABLE pending_map_changes_new RENAME TO pending_map_changes;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// v28 — a pending map change is either a map proposal or a move request.
+///
+/// # Why two columns and not a new table
+///
+/// `pending_map_changes` already is "something about the map that a human has
+/// to answer before it happens". The move request is the same kind of thing:
+/// a character asked to stand somewhere, and the place may not exist yet, so a
+/// human has to say yes before the character goes there. Putting both in one
+/// table keeps one queue, one list, one approve/reject path — and the two kinds
+/// are told apart by `kind`, not by which table a row happens to live in.
+///
+/// # Why `ALTER TABLE` and not another rebuild
+///
+/// v27 rebuilt these tables, and it did so by dropping the old ones: the
+/// rows it dropped were leftovers with no world behind them, and the owner
+/// ruled that they were not user data. The rows written *since* v27 are
+/// different — they are map nodes a human approved, in a world that exists.
+/// Rebuilding the table again to add two columns would throw those away, so
+/// this migration adds columns in place.
+///
+/// A column that already exists means the work is done, and the guard is
+/// per column rather than per version for the same reason v27's is: a
+/// `user_version` can be wound back without the table going back with it.
+///
+/// # `kind` and `requested_by` are both optional in the old rows' terms
+///
+/// `kind` defaults to `'map'`, which is what every row written before this
+/// version was. `requested_by` is empty for those rows, and stays empty for
+/// every `'map'` row: only a move request has an author.
+fn apply_v28(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "pending_map_changes")? {
+        return Ok(());
+    }
+    if !column_exists(tx, "pending_map_changes", "kind")? {
+        tx.execute(
+            "ALTER TABLE pending_map_changes ADD COLUMN kind TEXT NOT NULL DEFAULT 'map'",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if !column_exists(tx, "pending_map_changes", "requested_by")? {
+        tx.execute(
+            "ALTER TABLE pending_map_changes ADD COLUMN requested_by TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v29 — a state change remembers which turn it happened at.
+///
+/// # Why a seq and not a timestamp
+///
+/// The question this answers is "what had happened before this character got
+/// here", and it has to be answered inside the window the prompt is built
+/// from. A wall clock cannot answer it: `turns.created_at` is empty on every
+/// row the current code writes (the transcript is ordered by `seq` precisely
+/// so it never depends on a timestamp, and `TurnRecord`'s own documentation
+/// says so), so a position recorded "at 1792691675 ms" cannot be placed
+/// against a transcript that carries no time at all.
+///
+/// `turns.seq` is store-wide and monotonic, which makes it the one ordering
+/// two tables can agree on. `at_seq` is the seq of the newest turn that had
+/// been written when the state changed; `0` means "before anything was said",
+/// which is the honest value for the seeded row and for any writer that
+/// predates this column.
+///
+/// # Why nullable-by-default rather than a rebuild
+///
+/// Same reason as v28: the rows already there are a record of what happened,
+/// and rewriting the table to add a column would throw them away. An old row
+/// reads `0`, and `0` is true of it in the only sense that matters — nobody
+/// recorded which turn it belonged to.
+fn apply_v29(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    if column_exists(tx, "state_history", "at_seq")? {
+        return Ok(());
+    }
+    tx.execute(
+        "ALTER TABLE state_history ADD COLUMN at_seq INTEGER NOT NULL DEFAULT 0",
+        [],
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// v30 — a session's own card snapshot, on `character_states`.
+///
+/// # Why columns here and not a new table
+///
+/// The instance is one more fact about a `(session, character)` binding, with
+/// the same key and the same lifetime as the health, position and interior
+/// already in this table. A separate table would be a second place a binding's
+/// state lives, and a deletion path that forgets it would leave an instance
+/// behind for a character the world no longer has.
+///
+/// # Why nullable rather than a default
+///
+/// NULL is the truth about every row written before this version: no instance
+/// was ever taken for it. A default card would be inventing a snapshot — and a
+/// `base_version` of 0 would be claiming a provenance nobody established. The
+/// instance is taken lazily, at a session's first dialogue, so "not yet" is a
+/// real state the reader must be able to see.
+///
+/// # Why no hash column
+///
+/// The content hash is derived from the card, and a stored copy could disagree
+/// with the content it claims to describe. The reader recomputes it from
+/// `instance_card_json` on load, so there is exactly one source for it.
+///
+/// Guarded per column rather than per version, the way v28/v29 are: a
+/// `user_version` can be wound back without the table going back with it, and
+/// SQLite has no `ADD COLUMN IF NOT EXISTS` — running a bare batch on a
+/// database that already has one of the columns raises `duplicate column
+/// name`, which is also what a genuinely wrong table raises.
+fn apply_v30(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "character_states")? {
+        return Ok(());
+    }
+    if !column_exists(tx, "character_states", "instance_card_json")? {
+        tx.execute(
+            "ALTER TABLE character_states ADD COLUMN instance_card_json TEXT",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if !column_exists(tx, "character_states", "instance_base_version")? {
+        tx.execute(
+            "ALTER TABLE character_states ADD COLUMN instance_base_version INTEGER",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v31 — the world's rules become chapters and entries, and `enabled` moves out
+/// of the chain into its own runtime table.
+///
+/// # Why the row is rebuilt
+///
+/// v16's `lore_revisions` stored `canon` and `rules` as two columns. The world
+/// is now `Lorebook { chapters }`, which is not a pair of strings, and there is
+/// no column that can hold it. The shape has to change, so the table is.
+///
+/// # Why the old rows are dropped rather than migrated
+///
+/// This is the one migration in this file that loses data, and it is worth
+/// saying why rather than leaving it to look like an oversight.
+///
+/// The old row holds `canon` and `rules`. Mapping it to the new model is
+/// *possible* — one untitled chapter, two entries — and doing so would put a
+/// book the author never wrote on screen: an entry named after its position, a
+/// chapter id derived from nothing, and `keys` empty because there was nowhere
+/// to put them. The author's canon would survive as prose and every structure
+/// around it would be invented.
+///
+/// The alternative is losing the chain and keeping the current version. That is
+/// chosen here: the world's *rules* are what the model is told, and a history
+/// whose entries have ids nobody chose is worse than no history. An existing
+/// installation opens with an empty chain and writes v0 again.
+///
+/// # Why `lore_entry_enabled` is a table and not a column
+///
+/// The flag is runtime state. A revision is history: append-only, versioned,
+/// and the answer to "what did we change our minds about". A toggle is not an
+/// edit — nothing was rewritten — and putting it in `lore_json` would make
+/// every switch a version. So it lives in a table keyed by entry id, which a
+/// write, a rollback and a reopen all leave alone.
+///
+/// An absent row means **enabled**. Only the entries someone has toggled are
+/// here, so a book nobody has touched reads as entirely on, and no migration
+/// has to invent a row per entry to say so.
+/// An empty table is a database nobody has written to, not a schema error, and
+/// the migration below distinguishes the two by shape rather than by version
+/// number — the same reason v18/v19's checks ask `pragma_table_info` rather
+/// than trusting the stamp.
+fn apply_v31(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    // Rebuilt rather than altered: the two columns this table had are not a
+    // subset of the new one, and `ALTER TABLE ... DROP COLUMN` on a STRICT table
+    // would leave a table whose shape no reader expects.
+    //
+    // A pre-v31 table always has `canon` and never has `lore_json`, so the
+    // guard is the column rather than the table. On a fresh database the table
+    // does not exist at all, and creating it is the whole of the stage.
+    let needs_rebuild = match table_exists(tx, "lore_revisions")? {
+        false => false,
+        true => !column_exists(tx, "lore_revisions", "lore_json")?,
+    };
+    if needs_rebuild {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS lore_revisions;
+             CREATE TABLE lore_revisions (
+                 version     INTEGER PRIMARY KEY,
+                 parent      INTEGER,
+                 lore_json   TEXT    NOT NULL,
+                 reason      TEXT    NOT NULL,
+                 recorded_at INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX lore_revisions_parent ON lore_revisions(parent);",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    // The runtime switch. Created here rather than in the version chain, and
+    // deliberately outside the rebuild above: an existing book's toggles are
+    // not carried over — the old model had no toggles — but a *fresh* create of
+    // the chain table must not be the thing that decides whether this table
+    // exists.
+    if !table_exists(tx, "lore_entry_enabled")? {
+        tx.execute_batch(
+            "CREATE TABLE lore_entry_enabled (
+                 entry_id TEXT    NOT NULL PRIMARY KEY,
+                 enabled  INTEGER NOT NULL
+             ) STRICT;",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The objects v31 promises, checked by the fast path.
+///
+/// Both are asked about rather than the table alone. A database can have the
+/// table with the pre-v31 columns — which is what an export restored at the
+/// current number looks like — and every read would then fail on a missing
+/// `lore_json` long after the open that should have caught it.
+fn v31_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let has_revisions: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'lore_revisions'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_revisions == 0 {
+        return Ok(false);
+    }
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('lore_revisions') \
+             WHERE name IN ('lore_json', 'recorded_at')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if cols != 2 {
+        return Ok(false);
+    }
+    let has_enabled: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'lore_entry_enabled'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(has_enabled > 0)
+}
+
+/// v32 — every turn records the scene it was said in, and its round numbers.
+///
+/// Three columns, all written **once, at append time**, and never recomputed:
+///
+/// * `scene_id` — the speaker's own position at that moment, rendered
+///   `realm/zone/scene`, the same string [`CharacterPosition`]'s `Display`
+///   produces and the same three tiers `character_states` holds in three
+///   columns. A node id (`map_s1`) was the alternative; it was declined because
+///   nothing in this store has ever persisted one, `map_path::ensure_named_path`
+///   is find-or-create so a name path is already stable within a session, and a
+///   name path needs no join to be read by a human in a `sqlite3` shell. If a
+///   rename ever lands, adding a node-id column is *adding* a column, not
+///   changing this one.
+/// * `user_round` / `actor_round` — the count of user turns in the session, and
+///   of this speaker's own turns, **including this one, at the moment it was
+///   written**.
+///
+/// # Why the round numbers are frozen rather than counted on read
+///
+/// Counting on read answers a different question than the one being asked.
+/// `/retry` and `/edit` mark the old row `superseded_by` and append a new one;
+/// a count taken today therefore shifts every later round down by one, so the
+/// same line reports "round 7" before an edit and "round 6" after it. Interface
+/// wants the current view; a record of what was said needs the number it had
+/// when it was said. Two questions, two numbers — `turn_groups.round_index`
+/// stays the current view, these columns are the frozen coordinate.
+///
+/// # What the columns are for
+///
+/// `scene_id` is what makes perspective filtering a predicate instead of a
+/// table: a character sees a line when the line's scene equals the character's
+/// own scene at that seq (or when the character said it). Without it, the only
+/// available filter is "compare every line against where the speaker stands
+/// *now*", which re-judges the past by the present — a character who moves has
+/// its older lines re-read as if it had always been in the new room.
+///
+/// `user_round` is the axis the two readers meet on: the window counts user
+/// rounds, and a scene question is asked "where was X at round r". `actor_round`
+/// is the per-character ordinal, so a model can be told "this is your third
+/// line" without the reader counting the whole transcript.
+///
+/// An empty `scene_id` means **recorded before this column existed**, not "no
+/// scene". Nothing reads that as agreement: absence is not presence anywhere
+/// else in this store, and it is not here either.
+fn apply_v32(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    // A database that has not got `turns` yet has nothing to widen, and
+    // `ALTER TABLE` on it would be the error rather than the migration. Same
+    // guard as v29's, for the same reason.
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    // Guarded per column rather than per version, the same way v18/v19/v32's
+    // neighbours are: an export restored at the current stamp can be missing
+    // one of the three, and a whole-stage guard would then skip all three.
+    for (name, decl) in [
+        ("scene_id", "TEXT NOT NULL DEFAULT ''"),
+        ("user_round", "INTEGER NOT NULL DEFAULT 0"),
+        ("actor_round", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !column_exists(tx, "turns", name)? {
+            tx.execute_batch(&format!("ALTER TABLE turns ADD COLUMN {name} {decl}"))
+                .map_err(|e| StoreError::Migration(e.to_string()))?;
+        }
+    }
+    // The predicate's own index: "this session's lines in this scene, in order".
+    // Declared with `IF NOT EXISTS` because the stage is re-run on databases
+    // that already have the columns.
+    //
+    // Guarded on `seq`, which this stage does **not** add and therefore cannot
+    // assume: it arrives in v5, twenty-seven versions back. A `turns` table
+    // from before it — and every fixture that reconstructs one, `v10_relationships`
+    // being the one that caught this — has no such column, and `CREATE INDEX`
+    // naming it fails with "no such column", taking the whole open down with
+    // it. v26 meets the same wall for its `MIN(seq)` backfill and answers it
+    // the same way: do what can be done here, do not invent what cannot be
+    // done. A database in that state is unreadable for turns either way; the
+    // place to say so is the read that needs the column, not the open.
+    if column_exists(tx, "turns", "seq")? {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_turns_scene ON turns(session, scene_id, seq);",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v33 — the clusters: one place, one set of people, one stretch of time.
+///
+/// The definition lives in `dio_core::cluster`; this stage only gives it a home
+/// and fills in the history. A **cluster** starts and ends at an *event* — the
+/// user moves, somebody enters the user's place, somebody leaves — never at a
+/// length and never at a round. Two speakers in one cluster hear each other;
+/// that is the whole rule.
+///
+/// # Why the column is denormalised onto `turns`
+///
+/// A turn belongs to exactly one cluster, and every reader that asks "was this
+/// heard" asks it per turn. Storing the id on the row keeps that a column read
+/// instead of a range query per turn. `path` stays on the turn as well: it is
+/// what was written at the time, and a rename of the place must not rewrite
+/// history.
+///
+/// # Why the backfill is allowed to guess
+///
+/// The history was written before clusters existed, so the borders have to be
+/// re-derived from `state_history` (who moved when) and `turns.scene_id` (where
+/// each line was said). That is exactly the function the runtime uses, so the
+/// backfilled borders are the borders the runtime would have drawn. Nothing is
+/// invented: a database with no moves gets one cluster, which is the truth
+/// about it.
+fn apply_v33(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(SCHEMA_V33)
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    if !column_exists(tx, "turns", "cluster_id")? {
+        tx.execute_batch("ALTER TABLE turns ADD COLUMN cluster_id TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    //  `CREATE TABLE IF NOT EXISTS` 在一个已经有 `clusters` 的库上什么都不做，
+    //  而那个表可能来自 v33 时代——那时还没有 `opened_by`。补列，否则下面的
+    //  回填第一条 INSERT 就死在 `no column named opened_by`。
+    //
+    //  补在这里而不是只靠 v37 重建：v37 只在 `turns` 存在时才跑，而 v33 的
+    //  回填在同一把锁里、跑在它前面。一条 `ALTER TABLE ADD COLUMN` 加在
+    //  v33 头上，两种形状的库走的是同一条路。
+    if table_exists(tx, "clusters")? && !column_exists(tx, "clusters", "opened_by")? {
+        tx.execute_batch("ALTER TABLE clusters ADD COLUMN opened_by TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    backfill_clusters(tx)
+}
+
+/// Re-derive the borders for every session that has turns but no clusters.
+///
+/// Runs once per database: a store that already has clusters is left alone, so
+/// re-opening a migrated file does not renumber anything.
+fn backfill_clusters(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    //  没有 turns 就没有「消息属于哪一段」这回事。调用方各有各的 guard，
+    //  这里再挡一次：漏一个 guard 的代价是 open 直接失败（v18 那条用例就这样红过）。
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    let already: i64 = tx
+        .query_row("SELECT COUNT(*) FROM clusters", [], |row| row.get(0))
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if already > 0 {
+        return Ok(());
+    }
+    //  这条 INSERT 要写 `opened_by`，而表可能是 v33 时代的形状（没有这一列）。
+    //  三个调用方里两个（v33 / v34）在版本上早于 v37 重建，所以它们看到的表
+    //  是旧的。补列而不是要求调用方先补：回填是这段数据的唯一来源，它自己
+    //  保证能写，才不会出现「表建好了、数据没进去、下次 open 再炸」。
+    if !column_exists(tx, "clusters", "opened_by")? {
+        tx.execute_batch("ALTER TABLE clusters ADD COLUMN opened_by TEXT NOT NULL DEFAULT ''")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    let sessions: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT DISTINCT session FROM turns ORDER BY session ASC")
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?
+    };
+
+    for session in sessions {
+        let turns: Vec<(u64, String)> = {
+            let mut stmt = tx
+                .prepare("SELECT seq, scene_id FROM turns WHERE session = ?1 ORDER BY seq ASC")
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![session.as_str()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            rows.map(|row| {
+                let (seq, scene) = row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                Ok((seq.max(0) as u64, scene))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?
+        };
+        if turns.is_empty() {
+            continue;
+        }
+        let events: Vec<dio_core::cluster::PresenceEvent> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT at_seq, character, realm, zone, scene, health FROM state_history \
+                     WHERE session = ?1 ORDER BY at_seq ASC, id ASC",
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![session.as_str()], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                })
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            rows.map(|row| {
+                let (at_seq, character, realm, zone, scene, health) =
+                    row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                let path = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
+                    String::new()
+                } else {
+                    format!("{realm}/{zone}/{scene}")
+                };
+                let character = dio_core::session::CharacterId::new(character);
+                //  回填与运行时同一句：昏过去 = 离开对话，醒来 = 回来；
+                //  用户永远算能参与。
+                let active = character.is_user()
+                    || dio_core::session::position::is_communicative(super::health_from_str(
+                        &health,
+                    ));
+                Ok(dio_core::cluster::PresenceEvent {
+                    at_seq: at_seq.max(0) as u64,
+                    character,
+                    path,
+                    active,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?
+        };
+
+        for span in dio_core::cluster::derive_spans(&turns, &events, None).iter() {
+            //  `C-{since_seq}`：seq 是**全库**递增的，所以这个 id 在整张表里
+            //  唯一，不需要会话前缀（`T-{seq}` 也没有）。同一个数字空间还带来
+            //  一个方便：`T-12` 是第 12 条消息，`C-12` 是从第 12 条开始的那段。
+            let id = format!("C-{}", span.since_seq);
+            tx.execute(
+                "INSERT OR REPLACE INTO clusters \
+                 (id, session, path, since_seq, until_seq, opened_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    session.as_str(),
+                    span.path,
+                    span.since_seq as i64,
+                    span.until_seq.map(|until| until as i64),
+                    span.opened_by.as_str(),
+                ],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            tx.execute(
+                "UPDATE turns SET cluster_id = ?1 \
+                 WHERE session = ?2 AND seq >= ?3 AND seq <= ?4",
+                params![
+                    id,
+                    session.as_str(),
+                    span.since_seq as i64,
+                    span.until_seq.unwrap_or(span.since_seq) as i64,
+                ],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+const SCHEMA_V33: &str = "\
+CREATE TABLE IF NOT EXISTS clusters (
+    id        TEXT    NOT NULL PRIMARY KEY,
+    session   TEXT    NOT NULL,
+    path      TEXT    NOT NULL,
+    since_seq INTEGER NOT NULL,
+    until_seq INTEGER,
+    --  v37 补的：因何开出来（start / cast / scene / both）。放在 v33 的建表
+    --  语句里，回填才有一个完整的表可写；已经有表的库由 v37 重建。
+    opened_by TEXT    NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_clusters_session ON clusters(session, since_seq);
+";
+
+/// v34 — 簇的 id 改成由 seq 派生（`C-12` = 从第 12 条开始的那一段）。
+///
+/// v33 用的是 `{session}#c{n}`（第几段）。三个问题：编号不可复现（回填按序号、
+/// 运行时按「已有几条 + 1」）、删过行会撞主键、字符串排序也不对（`#c10` 排在
+/// `#c9` 前面）。`seq` 是全库递增的，由它派生的 id 天然唯一、可复现、可排序。
+///
+/// 重建而不是改名：编号与顺序绑定，改名要逐行映射；而这段数据完全可以从
+/// `state_history` + `turns` 重推出来，重推一遍就是最干净的迁移。
+fn apply_v34(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "clusters")? {
+        return Ok(());
+    }
+    tx.execute_batch("DELETE FROM clusters")
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    if table_exists(tx, "turns")? && column_exists(tx, "turns", "cluster_id")? {
+        tx.execute("UPDATE turns SET cluster_id = ''", [])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    }
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    backfill_clusters(tx)
+}
+
+/// v35 — 簇的两条查询索引。
+///
+/// 簇会一直堆积：每次有人进出、每次用户换地方都是一条。行很小（id + 会话 +
+/// 路径 + 两个整数），一万条不到一兆，所以「堆积」本身不是问题；**没有索引的
+/// 查询**才是。
+///
+/// 两个真正会跑热的形状：
+///
+/// * **这一段里有哪些消息** —— `WHERE cluster_id = ?`。窗口按簇取之后每次组装
+///   都要走它。`turns` 上没有这个索引，就是全表扫。
+/// * **现在开着的是哪一段** —— `WHERE session = ? AND until_seq IS NULL`。
+///   每次写入都要问一次。部分索引（只索引还开着的那几行）比全表索引更小，
+///   而且正好只服务这一种问法。
+fn apply_v35(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if table_exists(tx, "turns")? {
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_turns_cluster ON turns(cluster_id);")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    if table_exists(tx, "clusters")? {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_clusters_open \
+             ON clusters(session) WHERE until_seq IS NULL;",
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v36 — `idx_turns_cluster` 带上 `seq`，把排序也吃掉。
+///
+/// 量出来的：一万条消息、一百条簇，`WHERE cluster_id = ? ORDER BY seq` 在单列
+/// 索引下要 `USE TEMP B-TREE FOR ORDER BY`（0.224 ms），换成 `(cluster_id, seq)`
+/// 之后那一行消失（0.165 ms）。取一段话必然要按顺序读，索引就该按顺序存。
+///
+/// 重建而不是并存：旧索引完全被新索引覆盖（同一个前缀），留着只是多一份写入
+/// 成本。
+fn apply_v36(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    tx.execute_batch("DROP INDEX IF EXISTS idx_turns_cluster;")
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    //  两条列都要在。`seq` 属 v5、`cluster_id` 属 v33：更早的 `turns` 表可能
+    //  一条都没有（`v10_relationships` 的夹具就是），索引建不起来 —— 与 v32
+    //  的 `idx_turns_scene` 同一面墙，同一个处理：能建就建，建不了不编。
+    if column_exists(tx, "turns", "cluster_id")? && column_exists(tx, "turns", "seq")? {
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_turns_cluster ON turns(cluster_id, seq);")
+            .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v37 — 每条簇记下「因何开出来」：成员变 / 场景变 / 都变 / 第一条。
+///
+/// 三种变化本来就是簇的全部边界成因，只是从前要靠两段现算。记下来之后，拼接
+/// 上下文时按它选标记，筛簇时也变成一个条件。
+///
+/// 重建而不是加列：`opened_by` 要靠「两段的成员集合」比出来，而成员不落库
+/// （它是轨迹的投影）。加一列却算不出历史值，只能把边界重推一遍——重推本来就是
+/// 这份数据的来源。
+fn apply_v37(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turns")? {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS clusters; \
+         CREATE TABLE clusters ( \
+             id        TEXT    NOT NULL PRIMARY KEY, \
+             session   TEXT    NOT NULL, \
+             path      TEXT    NOT NULL, \
+             since_seq INTEGER NOT NULL, \
+             until_seq INTEGER, \
+             opened_by TEXT    NOT NULL DEFAULT '' \
+         ) STRICT; \
+         CREATE INDEX IF NOT EXISTS idx_clusters_session ON clusters(session, since_seq); \
+         CREATE INDEX IF NOT EXISTS idx_clusters_open \
+             ON clusters(session) WHERE until_seq IS NULL;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    if column_exists(tx, "turns", "cluster_id")? {
+        tx.execute("UPDATE turns SET cluster_id = ''", [])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    }
+    if !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    backfill_clusters(tx)
+}
+
+/// v38：簇的边界把「能不能参与」也算进去 —— 昏迷/死亡/睡着 = 暂时离开对话，
+/// 醒来 = 回来。
+///
+/// 与 v37 同理，重建而不是加列：成员不落库（它是轨迹的投影），旧库的段是按
+/// 旧判据推的，只能把边界重推一遍。重推是幂等的，所以不判断「这个库到底有
+/// 没有状态变化」—— 一律重推，与 v37 同一做法。
+fn apply_v38(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if !table_exists(tx, "turns")? || !table_exists(tx, "state_history")? {
+        return Ok(());
+    }
+    if !table_exists(tx, "clusters")? {
+        return Ok(());
+    }
+    if column_exists(tx, "turns", "cluster_id")? {
+        tx.execute("UPDATE turns SET cluster_id = ''", [])
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    }
+    tx.execute("DELETE FROM clusters", [])
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    backfill_clusters(tx)
+}
+
+/// v39：设定集按世界（会话）拆开 —— 每个世界一条版本链、一套条目开关。
+///
+/// # 为什么不要再共用
+///
+/// 「世界设定」这个页面的左栏列的是世界，用户看到的是一个世界一份设定；
+/// 而链是库级一条，点哪个世界都不会换内容。要让它可点，链就必须有归属。
+/// 位置、轨迹、簇边界早已按会话分开，设定集是最后一块共用的。
+///
+/// # 旧链归谁
+///
+/// 归**最早建的那个世界**（`sessions.created_at` 最小）。一个世界都没有时
+/// 归 CLI 的默认会话 `story_00000001`：空库上的 `dio lore set` 写的就是这个
+/// 会话，等第一个世界以同一 id 建起来时，那份设定还在。
+///
+/// 这不是「猜一个所有者」，而是「这条链在升级前本来就没有所有者」——它属于
+/// 整个项目。归给第一个世界是最小惊讶的选择：那个世界里的人本来就一直在读它。
+fn apply_v39(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    let owner = earliest_session(tx)?.unwrap_or_else(|| "story_00000001".to_owned());
+    let owner = owner.replace('\'', "''");
+
+    if table_exists(tx, "lore_revisions")? && !column_exists(tx, "lore_revisions", "session")? {
+        // 改名会把旧索引一起带过去（索引名不变），先删掉再建新形状的索引。
+        tx.execute_batch(&format!(
+            "DROP INDEX IF EXISTS lore_revisions_parent;
+             ALTER TABLE lore_revisions RENAME TO lore_revisions_v38;
+             CREATE TABLE lore_revisions (
+                 session     TEXT    NOT NULL,
+                 version     INTEGER NOT NULL,
+                 parent      INTEGER,
+                 lore_json   TEXT    NOT NULL,
+                 reason      TEXT    NOT NULL,
+                 recorded_at INTEGER NOT NULL,
+                 PRIMARY KEY (session, version)
+             ) STRICT;
+             INSERT INTO lore_revisions (session, version, parent, lore_json, reason, recorded_at)
+                 SELECT '{owner}', version, parent, lore_json, reason, recorded_at
+                   FROM lore_revisions_v38;
+             DROP TABLE lore_revisions_v38;
+             CREATE INDEX lore_revisions_parent ON lore_revisions(session, parent);"
+        ))
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+
+    if table_exists(tx, "lore_entry_enabled")?
+        && !column_exists(tx, "lore_entry_enabled", "session")?
+    {
+        tx.execute_batch(&format!(
+            "ALTER TABLE lore_entry_enabled RENAME TO lore_entry_enabled_v38;
+             CREATE TABLE lore_entry_enabled (
+                 session  TEXT    NOT NULL,
+                 entry_id TEXT    NOT NULL,
+                 enabled  INTEGER NOT NULL,
+                 PRIMARY KEY (session, entry_id)
+             ) STRICT;
+             INSERT INTO lore_entry_enabled (session, entry_id, enabled)
+                 SELECT '{owner}', entry_id, enabled FROM lore_entry_enabled_v38;
+             DROP TABLE lore_entry_enabled_v38;"
+        ))
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// 最早建的世界，没有就 `None`。迁移用它决定旧链的归属。
+fn earliest_session(tx: &rusqlite::Transaction<'_>) -> Result<Option<String>, StoreError> {
+    if !table_exists(tx, "sessions")? {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT session FROM sessions ORDER BY created_at ASC, session ASC LIMIT 1",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(|e| StoreError::Sqlite(e.to_string()))
+}
+
+/// v39 承诺的对象，供只读快路径检查：两张 lore 表都带 session 列。
+fn v39_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let has = |table: &str| -> Result<bool, StoreError> {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = 'session'",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(n > 0)
+    };
+    Ok(has("lore_revisions")? && has("lore_entry_enabled")?)
+}
+
+/// The objects v35 promises, checked by the fast path.
+fn v35_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    let count = |name: &str| -> Result<i64, StoreError> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))
+    };
+    //  没有对应的表就没有对应的索引：只查表存在时的那一个。
+    let has_turns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_turns > 0 {
+        //  没有 `cluster_id` / `seq` 就建不了这个索引，也就不该在这里要它 ——
+        //  否则每次 open 都判「未就绪」、每次开写事务，那正是快路径要避开的自锁。
+        let columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('turns') \
+                 WHERE name IN ('cluster_id', 'seq')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if columns == 2 && count("idx_turns_cluster")? == 0 {
+            return Ok(false);
+        }
+    }
+    let has_clusters: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'clusters'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_clusters > 0 && count("idx_clusters_open")? == 0 {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// The objects v33 promises, checked by the fast path.
+fn v33_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    //  Raw lookups, the same shape as v32's: the `table_exists` helpers take a
+    //  transaction, and the fast path deliberately runs outside one.
+    let table = |name: &str| -> Result<i64, StoreError> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))
+    };
+    if table("clusters")? == 0 {
+        return Ok(false);
+    }
+    if table("turns")? > 0 {
+        let columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'cluster_id'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        if columns == 0 {
+            return Ok(false);
+        }
+    }
+    //  v37 也在这张表里加了一列，所以这个判据替它一起问。不问的话，一个
+    //  v33 时代建的 `clusters`（有表、没 `opened_by`）会在这里答「就绪」，
+    //  走快路径跳过整段迁移，然后死在第一次读簇上 —— 正是这条判据存在的
+    //  理由：版本号说不了表长什么样。
+    let opened_by: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('clusters') WHERE name = 'opened_by'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if opened_by == 0 {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// The objects v32 promises, checked by the fast path.
+fn v32_objects_present(conn: &Connection) -> Result<bool, StoreError> {
+    // No `turns` table, nothing promised — the same convention the caller
+    // already uses for that table (`has_turns == 0 -> up to date`).
+    let has_turns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_turns == 0 {
+        return Ok(true);
+    }
+    let cols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') \
+             WHERE name IN ('scene_id', 'user_round', 'actor_round')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if cols != 3 {
+        return Ok(false);
+    }
+    // No `seq`, no index to promise. The stage above declines to build it on a
+    // table that has no such column, so demanding it here would report "not up
+    // to date" on every single open — which is not merely slow: it takes a
+    // write transaction each time and contends with the caller's own writer,
+    // which is the deadlock this whole fast path exists to avoid. Nothing is
+    // being hidden by answering `true`: what v32 can promise on that table, it
+    // has delivered.
+    let has_seq: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'seq'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    if has_seq == 0 {
+        return Ok(true);
+    }
+    let idx: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'index' AND name = 'idx_turns_scene'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(idx > 0)
+}
 
 const SCHEMA_V16: &str = "\
 CREATE TABLE lore_revisions (
@@ -1290,6 +2350,18 @@ fn v18_objects_present(conn: &Connection) -> Result<bool, StoreError> {
     if !v26_objects_present(conn)? {
         return Ok(false);
     }
+    if !v31_objects_present(conn)? {
+        return Ok(false);
+    }
+    if !v32_objects_present(conn)? {
+        return Ok(false);
+    }
+    if !v33_objects_present(conn)? {
+        return Ok(false);
+    }
+    if !v35_objects_present(conn)? {
+        return Ok(false);
+    }
 
     let n: i64 = conn
         .query_row(
@@ -1411,7 +2483,9 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
         // its own reader. That surfaced as `database is locked` on open rather
         // than on the write that was blocked in the first place, which points
         // at the wrong line entirely.
-        v if v == SCHEMA_VERSION && v18_objects_present(conn)? => Ok(()),
+        v if v == SCHEMA_VERSION && v18_objects_present(conn)? && v39_objects_present(conn)? => {
+            Ok(())
+        }
         v if (0..SCHEMA_VERSION).contains(&v) || v == SCHEMA_VERSION => {
             let tx = conn
                 .transaction()
@@ -1511,6 +2585,19 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v24(&tx)?;
                     apply_v25(&tx)?;
                     apply_v26(&tx)?;
+                    apply_v27(&tx)?;
+                    apply_v28(&tx)?;
+                    apply_v29(&tx)?;
+                    apply_v30(&tx)?;
+                    apply_v31(&tx)?;
+                    apply_v32(&tx)?;
+                    apply_v33(&tx)?;
+                    apply_v34(&tx)?;
+                    apply_v35(&tx)?;
+                    apply_v36(&tx)?;
+                    apply_v37(&tx)?;
+                    apply_v38(&tx)?;
+                    apply_v39(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

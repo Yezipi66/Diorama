@@ -65,7 +65,11 @@ fn build_state_prompt_with_proposal(
          character by mistake is worse than doing nothing.\n\
          - You have GOD'S-EYE VIEW: you see objective world facts, never character memories.\n\
          - The `health` options form a spectrum: Normal → Injured → Unconscious → Dead. \
-         Sleeping and Absent are special states.\n\n",
+         Sleeping is a special state.\n\
+         - Action semantics: Injured characters CAN still speak and act (the injury \
+         shows in their behaviour); Unconscious and Sleeping characters CANNOT speak \
+         or act; Dead is final. Never pick or describe an unactionable character as \
+         acting.\n\n",
     );
 
     // Character roster — decision basis
@@ -112,7 +116,7 @@ fn build_state_prompt_with_proposal(
         "## Decision required\n\
          Reply with EXACTLY ONE JSON object:\n\n\
          To change a character's health (choose ONE from the dropdown):\n\
-         {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"<ONE OF: Normal | Injured | Unconscious | Dead | Sleeping | Absent>\"}\n\n\
+         {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"<ONE OF: Normal | Injured | Unconscious | Dead | Sleeping>\"}\n\n\
          To change a character's position:\n\
          {\"type\": \"set_position\", \"character\": \"char_xxxx\", \"position\": \"realm:zone:scene:detail\"}\n\n\
          To describe a scene event:\n\
@@ -266,10 +270,9 @@ fn parse_state_response(text: &str) -> Result<StateChange, StateError> {
             "unconscious" => HealthStatus::Unconscious,
             "dead" => HealthStatus::Dead,
             "sleeping" => HealthStatus::Sleeping,
-            "absent" => HealthStatus::Absent,
             _other => {
                 return Err(StateError::InvalidResponse(format!(
-                    "unknown health value '{}' — expected one of: Normal, Injured, Unconscious, Dead, Sleeping, Absent",
+                    "unknown health value '{}' — expected one of: Normal, Injured, Unconscious, Dead, Sleeping",
                     health_str.trim()
                 )));
             }
@@ -413,7 +416,11 @@ impl<M: ChatModel> HttpStateLlm<M> {
         };
 
         let mut tool_results = String::new();
-        for _round in 0..=crate::tool_call::MAX_TOOL_ITERATIONS {
+        // 状态结算没有 `Settings` 传进来，工具轮数走 env.conf 读取的 helper
+        // （与对话页同一个旋钮）。保持原来的 inclusive 轮数语义；下限 1
+        // 保证即使配置成 0 也评估一轮，不会静默跳过结算。
+        let max_rounds = crate::tool_call::max_tool_iterations().max(1);
+        for _round in 0..=max_rounds {
             // BUG-A: always two messages — system (role+roster+tools+output
             // contract) and user (conversation+proposal+ask, plus tool
             // results). A system-only request is rejected by strict

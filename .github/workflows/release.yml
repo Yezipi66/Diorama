@@ -1,5 +1,23 @@
 name: Release
 
+# 分发模型只有三种产物：Windows zip、Linux tar.gz、Android APK。
+#
+# 没有 macOS、没有 iOS，也没有任何安装包 —— `.deb` / `.rpm` / `.AppImage` /
+# `.msi` / `.exe` 安装器 / `.dmg` / `.app` 这一整条路线是**退掉**，不是保留兼容。
+# 理由：界面和聊天引擎现在同在 Tauri 进程里（`src-tauri/src/lib.rs` 直接跑
+# `dio_app::chat_session::ChatSession`），不再 spawn CLI 子进程，所以「把 `diorama`
+# 当 sidecar 打进包」已经没有运行时意义；而「便携」的定义是一个文件夹，不是单文件，
+# 安装器解决不了任何这里需要解决的问题。
+#
+# 于是这里跑的每一步都是：`tauri build --no-bundle` 的裸可执行文件 →
+# staged 目录（exe + `.portable` + 空 `data/` + `dist/`）→ 内容闸门 → tar.gz / zip。
+# 布局和闸门都在 `scripts/package-portable.sh` 里，CI 只调用它 —— 把校验写在 YAML
+# 里的那一版（解包 deb / AppImage 找 `usr/bin/diorama`）随安装包一起作废了。
+#
+# Android APK 不在这里构建：它要 Android SDK / NDK、`tauri android build` 和一整套
+# 签名配置，现有 matrix 里没有这一项。**owner 决定**是否补一个 android job；在补上
+# 之前，APK 仍然是手工产物。
+
 on:
   push:
     tags:
@@ -19,10 +37,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: x86_64-apple-darwin
-          - os: macos-14
-            target: aarch64-apple-darwin
 
     runs-on: ${{ matrix.os }}
 
@@ -32,7 +46,9 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # 24，和 ci.yml 的 frontend / tauri job 同一个版本：一个仓库里两个 job
+          # 用两个大版本编同一份前端，出了差别没人能归因。
+          node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -51,78 +67,29 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build (release)
-        working-directory: frontend
-        run: npm run tauri build -- --target ${{ matrix.target }}
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-      # 守门：装出来的包里必须有 `diorama` CLI。
-      #
-      # 这个缺陷上过一次真机：`externalBin` 一直是空的，包里没有 CLI，于是
-      # 任何用户的机器上「开新对话」都报「没有那个文件或目录」—— 而构建全绿，
-      # 因为没有任何一步检查包里有什么。这条检查就是补上那一步。
-      #
-      # 只查 deb / AppImage（Linux 的两种产物）：它们都能用 `ar` / `tar` 就地
-      # 展开，不需要装包管理器。msi / dmg 的展开要额外工具，本轮不在 CI 里做
-      # （Windows / macOS 的 sidecar 文件名也还没准备，见交接说明）。
-      - name: Verify the bundled app ships the diorama CLI
-        if: matrix.os == 'ubuntu-latest'
-        working-directory: frontend
+      # 闸门自己也得有回归：它一旦被改坏（比如 find 表达式打错、少扫一层子目录），
+      # 表现是「发布照常绿，包里多带一个别人的 keys.toml」。所以先花两秒跑一遍
+      # 它的自检 —— 自检红了就别浪费二十分钟编译了。
+      - name: Gate self-test
         shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob globstar
-          fail=0
+        run: bash scripts/package-portable.sh --self-test
 
-          for deb in src-tauri/target/**/bundle/**/*.deb; do
-            tmp=$(mktemp -d)
-            (cd "$tmp" && ar x "$OLDPWD/$deb" && tar -xf data.tar.*) \
-              || { echo "::error::cannot unpack $deb"; fail=1; continue; }
-            if [ -x "$tmp/usr/bin/diorama" ]; then
-              echo "OK  $deb -> usr/bin/diorama"
-            else
-              echo "::error::$deb has no usr/bin/diorama — the app would fail to start a chat"
-              fail=1
-            fi
-            rm -rf "$tmp"
-          done
-
-          for appimage in src-tauri/target/**/bundle/**/*.AppImage; do
-            # AppImage 是 squashfs，**压缩过** —— `strings` 在包体里找不到明文
-            # ELF，那样查等于查了个寂寞（只会假失败）。用它自带的
-            # `--appimage-extract` 解开：这一步不需要 FUSE，也不需要 root。
-            tmp=$(mktemp -d)
-            chmod +x "$appimage"
-            if (cd "$tmp" && "$OLDPWD/$appimage" --appimage-extract >/dev/null 2>&1); then
-              if [ -x "$tmp/squashfs-root/usr/bin/diorama" ]; then
-                echo "OK  $appimage -> usr/bin/diorama"
-              else
-                echo "::error::$appimage has no usr/bin/diorama — the app would fail to start a chat"
-                fail=1
-              fi
-            else
-              echo "::error::cannot extract $appimage (--appimage-extract failed)"
-              fail=1
-            fi
-            rm -rf "$tmp"
-          done
-
-          exit $fail
+      - name: Package portable build
+        shell: bash
+        # 脚本内部：`tauri build --no-bundle` → stage → 逐个文件扫闸门 → tar.gz / zip。
+        # 命中禁区就 exit 非 0 并点名文件，所以这一步红 = 包里有东西不该在。
+        #
+        # 不再传 TAURI_SIGNING_PRIVATE_KEY：那是给 bundle / updater 产物签名的，
+        # 现在不产 bundle，也没有 updater plugin 在验签。
+        run: bash scripts/package-portable.sh --target ${{ matrix.target }}
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: |
-            frontend/src-tauri/target/release/bundle/**/*.AppImage
-            frontend/src-tauri/target/release/bundle/**/*.deb
-            frontend/src-tauri/target/release/bundle/**/*.rpm
-            frontend/src-tauri/target/release/bundle/**/*.msi
-            frontend/src-tauri/target/release/bundle/**/*.exe
-            frontend/src-tauri/target/release/bundle/**/*.dmg
-            frontend/src-tauri/target/release/bundle/**/*.app
+            target/portable/*.tar.gz
+            target/portable/*.zip
           if-no-files-found: error
 
   release:

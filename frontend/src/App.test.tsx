@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 
 /**
- * 「进入这个会话」的二次确认。
+ * 「进入世界」的二次确认。
  *
  * 裁决（#11 第 2 条）：**仅在角色正在生成回复时**二次确认。
  *
@@ -59,6 +59,24 @@ vi.mock("./sessions/enterSession", () => ({
   enterSession: (session: unknown) => enterSessionMock(session),
 }));
 
+vi.mock("./sessions/WorldCreationWizard", () => ({
+  WorldCreationWizard: ({
+    open,
+    onCreated,
+  }: {
+    open: boolean;
+    onCreated: (sessionId: string) => void;
+    onOpenLorebook: (sessionId: string) => void;
+  }) =>
+    open ? (
+      <div data-testid="wizard">
+        <button data-testid="stub-created" onClick={() => onCreated("story_00000099")}>
+          创建完成
+        </button>
+      </div>
+    ) : null,
+}));
+
 import App from "./App";
 
 /** 后端推的事件：让 App 收到 speaker-change / chat-output。 */
@@ -96,7 +114,7 @@ const SESSION = {
   last_reply_at: 1_700_000_001_000,
 };
 
-describe("App：进入会话的二次确认", () => {
+describe("App：进入世界的二次确认", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listeners.clear();
@@ -117,15 +135,15 @@ describe("App：进入会话的二次确认", () => {
     fireEvent.click(trigger);
     const row = await screen.findByText("云隐剑冢");
     fireEvent.click(row);
-    await waitFor(() => expect(screen.getByText("进入这个会话")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("进入世界")).toBeTruthy());
   }
 
-  it("空闲时进入会话：不问，直接切", async () => {
+  it("空闲时进入世界：不问，直接切", async () => {
     render(<App />);
     await waitFor(() => expect(screen.getByLabelText("切换世界")).toBeTruthy());
     await openPreview();
 
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入世界"));
 
     await waitFor(() => expect(enterSessionMock).toHaveBeenCalledTimes(1));
     // 没有确认框：不该问。
@@ -144,7 +162,7 @@ describe("App：进入会话的二次确认", () => {
     });
 
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入世界"));
 
     // 确认框出现了，而且**还没有**切。
     expect(
@@ -159,7 +177,7 @@ describe("App：进入会话的二次确认", () => {
 
     emit("speaker-change", { character_id: "char_001", thought: null });
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入世界"));
 
     const confirm = await screen.findByText("切过去");
     fireEvent.click(confirm);
@@ -174,7 +192,7 @@ describe("App：进入会话的二次确认", () => {
 
     emit("speaker-change", { character_id: "char_001", thought: null });
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入世界"));
 
     const cancel = await screen.findByText("先说完");
     fireEvent.click(cancel);
@@ -198,34 +216,43 @@ describe("App：进入会话的二次确认", () => {
     });
 
     await openPreview();
-    fireEvent.click(screen.getByText("进入这个会话"));
+    fireEvent.click(screen.getByText("进入世界"));
 
     await waitFor(() => expect(enterSessionMock).toHaveBeenCalledTimes(1));
     expect(screen.queryByText("现在切过去会打断正在生成的回答")).toBeNull();
   });
 
-  /**
-   * 「开新故事」在**下拉里面**，而 Radix 的 Popover 关闭时会卸载自己的
-   * 内容 —— 触发器住在里面的话，对话框刚要开就没了。
-   *
-   * 这条测试锁住「点下拉里的「开新故事」真的能打开开局对话框」。
-   */
-  it("下拉里的「开新故事」能打开开局对话框", async () => {
+  /** 下拉里的「新建世界」打开四步向导，不再走旧的启动后引导。 */
+  it("下拉里的「新建世界」能打开四步向导", async () => {
     render(<App />);
     await waitFor(() => expect(screen.getByLabelText("切换世界")).toBeTruthy());
 
     fireEvent.click(screen.getByLabelText("切换世界"));
-    // 界面上有两个「开新故事」：下拉里的那个，和（挂在别处的）开局对话框
-    // 自己的触发器。所以要按位置找，别按文字找。
-    const picker = await screen.findByText("开新故事", {
+    const picker = await screen.findByText("新建世界", {
       selector: '[data-slot="session-picker"] button',
     });
     fireEvent.click(picker);
 
-    // 对话框打开了：标题 + 「我扮演」那一段。
-    await waitFor(() =>
-      expect(screen.getByText("开新故事", { selector: "h2" })).toBeTruthy(),
-    );
-    expect(screen.getByText("我扮演")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("wizard")).toBeTruthy());
+  });
+});
+
+describe("App：新建世界完成", () => {
+  it("创建成功后刷新状态，并且不再摆出旧的准备面板", async () => {
+    getChatStatusMock.mockResolvedValue({ running: false, session_id: null, roster: [] });
+    listSessionsMock.mockResolvedValue([]);
+    render(<App />);
+    await waitFor(() => expect(getChatStatusMock).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByLabelText("切换世界"));
+    const picker = await screen.findByText("新建世界", {
+      selector: '[data-slot="session-picker"] button',
+    });
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByTestId("stub-created"));
+
+    await waitFor(() => expect(getChatStatusMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(screen.queryByTestId("world-setup")).toBeNull();
+    expect(screen.queryByText("进入世界前的准备")).toBeNull();
   });
 });

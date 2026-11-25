@@ -1,0 +1,589 @@
+/**
+ * 角色包管理页 —— 角色的导入 / 导出统一管理（都是批量口）。
+ *
+ * 角色导入：选文件夹 → 列出其中所有 .char 包（角色名 / 版本数 / 大小 / 读不出的原因）
+ *      → 勾选 → 批量导入 → 逐文件回执（正常 / 同名并存 / 被拒原因）。
+ * 角色导出：勾选角色 → 选输出目录 → 批量导出 → 逐角色回执（写到了哪 / 失败原因）。
+ *
+ * 作为角色管理页面的子页面渲染，复用全站的 shadcn token。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { FolderOpen } from "lucide-react";
+import {
+  openCharFolderDialog,
+  listCharPackages,
+  importCharacterChars,
+  exportCharacterChars,
+  type CharPackageEntry,
+  type CharImportRow,
+  type CharExportRow,
+  type CharacterSummaryDto,
+} from "../api";
+import { charFailureText, charImportNoteText } from "./charExchangeText";
+
+export interface CharExchangeProps {
+  /** 整库角色卡（角色导出 tab 的来源列表）。 */
+  characters: CharacterSummaryDto[];
+  /** 导入成功后让父级刷新角色列表。 */
+  onCastChanged: () => void;
+  /** 页面打开时默认的 tab：import（角色导入）/ export（角色导出）。 */
+  initialTab?: "import" | "export";
+  /** 从角色卡「导出角色」进来时，默认勾选的角色 ID（让导出页醒血该导出谁，而不是空降一页）。 */
+  preSelectedIds?: string[];
+}
+
+export function CharExchange({ characters, onCastChanged, initialTab, preSelectedIds }: CharExchangeProps) {
+  const [tab, setTab] = useState<"import" | "export">(initialTab ?? "import");
+
+  // 父级切 tab 进来的时候（从角色卡右上角「导出角色」进来），把 tab 切过去。
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+
+  /** 角色导出 tab 里已勾选 ID 的集合。 */
+  const selectedExportRef = useRef<Set<string>>(new Set());
+  /**
+   * 从角色卡「导出角色」进来：tab 切换到 export 时，把该角色预勾选，
+   * 而不是把用户送到一个要你重新从名单里找角色的空页。
+   */
+  useEffect(() => {
+    if (tab === "export" && preSelectedIds && preSelectedIds.length > 0) {
+      const next = new Set(preSelectedIds);
+      selectedExportRef.current = next;
+      setSelectedExport(next);
+      setAllExportSelected(false);
+    }
+  }, [tab, preSelectedIds]);
+
+  // ── 批量导入 ──
+  const [folder, setFolder] = useState<string | null>(null);
+  const [packages, setPackages] = useState<CharPackageEntry[] | null>(null);
+  const [listing, setListing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importRows, setImportRows] = useState<CharImportRow[] | null>(null);
+
+  // 可选的包 = 没有读错误的。选中集合按 path 记。
+  const importablePaths = useMemo(
+    () => (packages ?? []).filter((p) => !p.error).map((p) => p.path),
+    [packages],
+  );
+  const [selectedImport, setSelectedImport] = useState<Set<string>>(new Set());
+  const [allImportSelected, setAllImportSelected] = useState(false);
+
+  // 操作（导入/导出）的失败回执：任何来自后端的 reject 都展示出来，
+  // 绝不允许 "点了没反应"。
+  const [importError, setImportError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const pickFolder = useCallback(async () => {
+    const dir = await openCharFolderDialog();
+    if (!dir) return;
+    setFolder(dir);
+    setListing(true);
+    setImportRows(null);
+    setAllImportSelected(false);
+    try {
+      const rows = await listCharPackages(dir);
+      setPackages(rows);
+      // 默认全选可读的包。
+      setSelectedImport(new Set(rows.filter((p) => !p.error).map((p) => p.path)));
+      setAllImportSelected(true);
+    } finally {
+      setListing(false);
+    }
+  }, []);
+
+  const toggleImport = useCallback((path: string) => {
+    setSelectedImport((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const toggleAllImport = useCallback(
+    (checked: boolean) => {
+      setAllImportSelected(checked);
+      setSelectedImport(checked ? new Set(importablePaths) : new Set());
+    },
+    [importablePaths],
+  );
+
+  const doBatchImport = useCallback(async () => {
+    if (selectedImport.size === 0) return;
+    setImporting(true);
+    setImportError(null);
+    try {
+      const rows = await importCharacterChars(Array.from(selectedImport));
+      setImportRows(rows);
+      if (rows.some((r) => r.ok)) onCastChanged();
+    } catch (e: any) {
+      setImportError(`批量导入失败：${e?.reason ?? e?.message ?? String(e)}`);
+    } finally {
+      setImporting(false);
+    }
+  }, [selectedImport, onCastChanged]);
+
+  // ── 批量导出 ──
+  const [selectedExport, setSelectedExport] = useState<Set<string>>(new Set());
+  const [allExportSelected, setAllExportSelected] = useState(false);
+  const [outDir, setOutDir] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportRows, setExportRows] = useState<CharExportRow[] | null>(null);
+
+  const toggleExport = useCallback((id: string) => {
+    setSelectedExport((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleAllExport = useCallback(
+    (checked: boolean) => {
+      setAllExportSelected(checked);
+      setSelectedExport(checked ? new Set(characters.map((c) => c.character_id)) : new Set());
+    },
+    [characters],
+  );
+
+  const pickOutDir = useCallback(async () => {
+    const dir = await openCharFolderDialog();
+    if (!dir) return;
+    setOutDir(dir);
+    setExportRows(null);
+  }, []);
+
+  const doBatchExport = useCallback(async () => {
+    if (selectedExport.size === 0) {
+      setExportError("没有选中任何角色：点一行角色或左上角「全选」后再点「导出选中」");
+      return;
+    }
+    if (!outDir) {
+      setExportError("未选择导出目录：先点「选择导出目录」，再点「导出选中」");
+      return;
+    }
+    setExporting(true);
+    setExportError(null);
+    try {
+      const rows = await exportCharacterChars(Array.from(selectedExport), outDir);
+      setExportRows(rows);
+    } catch (e: any) {
+      setExportError(`导出失败：${e?.reason ?? e?.message ?? String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  }, [selectedExport, outDir]);
+
+  const importCount = selectedImport.size;
+
+  return (
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden" style={{ background: "var(--background)" }}>
+      {/* tab 行 */}
+      <div
+        className="flex items-center gap-4 border-b px-4"
+        style={{ height: 40, borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}
+      >
+        {(["import", "export"] as const).map((t) => (
+          <button
+            key={t}
+            onClick={() => setTab(t)}
+            className="transition-colors"
+            style={{
+              fontSize: 13,
+              padding: "8px 2px",
+              border: "none",
+              background: "transparent",
+              color: tab === t ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+              fontWeight: tab === t ? 600 : 400,
+              borderBottom: `2px solid ${tab === t ? "var(--primary)" : "transparent"}`,
+              cursor: "pointer",
+            }}
+          >
+            {t === "import" ? "角色导入" : "角色导出"}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 py-3">
+        {tab === "import" ? (
+          /* ── 批量导入面板 ── */
+          <div>
+            {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
+            <p style={{ margin: "0 0 12px", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.5 }}>
+              角色包包含角色卡及其历史版本，不含运行时状态。
+            </p>
+            {/* 文件夹选择行 */}
+            <button
+              onClick={() => void pickFolder()}
+              className="flex items-center gap-2 rounded-lg transition-colors"
+              style={{
+                padding: "8px 12px",
+                border: "1px dashed var(--border)",
+                background: "transparent",
+                color: "var(--muted-foreground)",
+                fontSize: 12,
+                cursor: "pointer",
+                marginBottom: 10,
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)";
+                e.currentTarget.style.color = "var(--foreground)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.borderColor = "var(--border)";
+                e.currentTarget.style.color = "var(--muted-foreground)";
+              }}
+              title="选一个放 .char 包的文件夹"
+            >
+              <FolderOpen size={14} style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
+              {folder ? (
+                <span className="truncate" style={{ fontFamily: "monospace", fontSize: 11 }}>
+                  {folder}
+                </span>
+              ) : (
+                "选择文件夹（.char 包所在目录）"
+              )}
+            </button>
+
+            {listing && <p style={hintStyle}>{folder ? "正在读取…" : ""}</p>}
+
+            {/* 包清单 */}
+            {packages && packages.length > 0 && (
+              <div
+                style={{
+                  border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                  borderRadius: 8,
+                  marginBottom: 10,
+                  overflow: "hidden",
+                }}
+              >
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 12px",
+                    fontSize: 11,
+                    color: "var(--muted-foreground)",
+                    cursor: "pointer",
+                    borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                    background: "var(--muted)",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={allImportSelected}
+                    onChange={(e) => toggleAllImport(e.target.checked)}
+                    style={{ margin: 0, accentColor: "var(--primary)" }}
+                  />
+                  全选（{importablePaths.length} 个可读，{packages.length - importablePaths.length} 个读不出）
+                </label>
+                {packages.map((p) => {
+                  const checked = selectedImport.has(p.path);
+                  const disabled = !!p.error;
+                  return (
+                    <label
+                      key={p.path}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "7px 12px",
+                        fontSize: 12,
+                        cursor: disabled ? "not-allowed" : "pointer",
+                        borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                        opacity: disabled ? 0.55 : 1,
+                        color: "var(--foreground)",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={() => toggleImport(p.path)}
+                        style={{ margin: 0, accentColor: "var(--primary)" }}
+                      />
+                      <span className="flex-1 truncate">
+                        {p.character_name ?? p.file_name}
+                        {p.versions != null && (
+                          <span style={hintStyle}>
+                            {" "}
+                            · {p.versions} 个版本 · {fmtSize(p.size_bytes)}
+                          </span>
+                        )}
+                      </span>
+                      {p.error ? (
+                        <span style={{ fontSize: 10, color: "var(--destructive)", maxWidth: 220 }} className="truncate">
+                          {charFailureText(p.error)}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", maxWidth: 160 }} className="truncate">
+                          {p.file_name}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            {packages && packages.length === 0 && !listing && (
+              <p style={hintStyle}>所选文件夹中没有 .char 角色包。</p>
+            )}
+
+            {/* 导入按钮 + 回执 */}
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <button
+                onClick={() => void doBatchImport()}
+                disabled={importCount === 0 || importing}
+                style={{
+                  padding: "8px 18px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: importCount > 0 && !importing ? "var(--accent)" : "var(--muted)",
+                  color: importCount > 0 && !importing ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: importCount > 0 && !importing ? "pointer" : "not-allowed",
+                }}
+              >
+                {importing ? "导入中…" : `导入选中（${importCount}）`}
+              </button>
+            </div>
+
+            {/* 导入的错误回执 / 未选文件夹提示：点击不会被静默吞掉 */}
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+              {!folder && (
+                <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
+                  未选择文件夹：点「选择文件夹」后，「导入选中」才可用。
+                </div>
+              )}
+              {importError && (
+                <div style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.4 }}>
+                  {importError}
+                </div>
+              )}
+            </div>
+
+            {importRows && (
+              <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginBottom: 4 }}>
+                  导入回执（{importRows.filter((r) => r.ok).length} 成 /{" "}
+                  {importRows.length} 试）：
+                </div>
+                {importRows.map((r) => (
+                  <div
+                    key={r.path}
+                    style={{
+                      fontSize: 11,
+                      padding: "5px 10px",
+                      borderRadius: 6,
+                      background: r.ok ? "color-mix(in srgb, var(--primary) 8%, transparent)" : "color-mix(in srgb, var(--destructive) 10%, transparent)",
+                      color: r.ok ? "var(--foreground)" : "var(--destructive)",
+                    }}
+                  >
+                    {r.ok ? "✓" : "✗"}{" "}
+                    {r.name ?? r.path.split(/[\\/]/).pop()}
+                    {r.ok && (
+                      <span style={{ color: "var(--muted-foreground)" }}>
+                        {" "}
+                        → {r.character_id}
+                        {r.versions != null && `（${r.versions} 个版本）`}
+                      </span>
+                    )}
+                    {r.ok && r.note && charImportNoteText(r.note) ? (
+                      <span style={{ color: "var(--muted-foreground)" }}> · {charImportNoteText(r.note)}</span>
+                    ) : null}
+                    {r.error && <span> · {charFailureText(r.error)}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* ── 批量导出面板 ── */
+          <div>
+            {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
+            <p style={{ margin: "0 0 12px", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.5 }}>
+              角色包包含角色卡及其历史版本，不含运行时状态。
+            </p>
+            {/* 角色清单 */}
+            {characters.length === 0 ? (
+              <p style={hintStyle}>角色库里还没有角色。</p>
+            ) : (
+              <div
+                style={{
+                  border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                  borderRadius: 8,
+                  marginBottom: 10,
+                  overflow: "hidden",
+                }}
+              >
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 12px",
+                    fontSize: 11,
+                    color: "var(--muted-foreground)",
+                    cursor: "pointer",
+                    borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                    background: "var(--muted)",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={allExportSelected}
+                    onChange={(e) => toggleAllExport(e.target.checked)}
+                    style={{ margin: 0, accentColor: "var(--primary)" }}
+                  />
+                  全选（{characters.length} 个角色）
+                </label>
+                {characters.map((c) => {
+                  const checked = selectedExport.has(c.character_id);
+                  return (
+                    <label
+                      key={c.character_id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "7px 12px",
+                        fontSize: 12,
+                        cursor: "pointer",
+                        borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                        color: "var(--foreground)",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleExport(c.character_id)}
+                        style={{ margin: 0, accentColor: "var(--primary)" }}
+                      />
+                      <span className="flex-1 truncate">{c.name || c.character_id}</span>
+                      <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>{c.character_id}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 输出目录 + 导出按钮 */}
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <button
+                onClick={() => void pickOutDir()}
+                className="flex items-center gap-2 rounded-lg transition-colors"
+                style={{
+                  padding: "8px 12px",
+                  border: "1px dashed var(--border)",
+                  background: "transparent",
+                  color: "var(--muted-foreground)",
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)";
+                  e.currentTarget.style.color = "var(--foreground)";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.borderColor = "var(--border)";
+                  e.currentTarget.style.color = "var(--muted-foreground)";
+                }}
+                title="选导出目录"
+              >
+                <FolderOpen size={14} style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
+                {outDir ? (
+                  <span className="truncate" style={{ fontFamily: "monospace", fontSize: 11, maxWidth: 320 }}>
+                    {outDir}
+                  </span>
+                ) : (
+                  "选择导出目录"
+                )}
+              </button>
+              <button
+                onClick={() => void doBatchExport()}
+                disabled={selectedExport.size === 0 || !outDir || exporting}
+                style={{
+                  padding: "8px 18px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: selectedExport.size > 0 && outDir && !exporting ? "var(--accent)" : "var(--muted)",
+                  color: selectedExport.size > 0 && outDir && !exporting ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: selectedExport.size > 0 && outDir && !exporting ? "pointer" : "not-allowed",
+                }}
+              >
+                {exporting ? "导出中…" : `导出选中（${selectedExport.size}）`}
+              </button>
+            </div>
+
+            {/* 导出的错误回执 / 未选目录提示：点击不会被静默吞掉 */}
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+              {!outDir && (
+                <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
+                  未选择导出目录
+                </div>
+              )}
+              {exportError && (
+                <div style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.4 }}>
+                  {exportError}
+                </div>
+              )}
+            </div>
+
+            {/* 导出回执 */}
+            {exportRows && (
+              <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginBottom: 4 }}>
+                  导出回执（{exportRows.filter((r) => r.ok).length} 成 / {exportRows.length} 试）：
+                </div>
+                {exportRows.map((r) => (
+                  <div
+                    key={r.character_id}
+                    style={{
+                      fontSize: 11,
+                      padding: "5px 10px",
+                      borderRadius: 6,
+                      background: r.ok
+                        ? "color-mix(in srgb, var(--primary) 8%, transparent)"
+                        : "color-mix(in srgb, var(--destructive) 10%, transparent)",
+                      color: r.ok ? "var(--foreground)" : "var(--destructive)",
+                    }}
+                  >
+                    {r.ok ? "✓" : "✗"} {r.name}
+                    {r.ok && r.path && (
+                      <span style={{ color: "var(--muted-foreground)" }}>
+                        {" "}
+                        → {r.path}
+                        {r.versions != null && `（${r.versions} 个版本）`}
+                      </span>
+                    )}
+                    {r.error && <span> · {charFailureText(r.error)}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const hintStyle: CSSProperties = {
+  fontSize: 11,
+  color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+  padding: "4px 2px",
+};
+
+function fmtSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}

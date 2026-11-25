@@ -55,7 +55,7 @@
 //! costs.
 
 use crate::card_field::{
-    card_content_hash, card_field_value, declares_mutable, diff_cards, is_lifecycle_field,
+    allows_empty, card_content_hash, card_field_value, declares_mutable, diff_cards,
     is_relationship_field, is_user_editable_identity_field, set_card_field_value,
     validate_machine_value, CardFieldDiff, ClaimSource, FieldChangeClaim, FieldWriteError,
     LLM_WRITABLE_FIELDS, WARN_IDENTITY_FIELD,
@@ -212,16 +212,6 @@ pub enum ApplyRefusal {
         /// The field it named.
         field: String,
     },
-    /// A field whose correctness lives in a state machine, not in its value.
-    ///
-    /// Distinct from `NotMachineWritable` because no source may write it: the
-    /// author is not refused here for being a machine, but because the runtime
-    /// advances this field on its own schedule and a hand edit would leave the
-    /// stored counters disagreeing with the code that maintains them.
-    LifecycleState {
-        /// The field it named.
-        field: String,
-    },
     /// The card never declared this field mutable.
     NotDeclared {
         /// The field it named.
@@ -299,11 +289,6 @@ impl std::fmt::Display for ApplyRefusal {
                 "{field} is not a field a machine may write: a State LLM proposes \
                  changes to a character's evolving personality, principles and goals, \
                  and a person editing in the UI may write this field"
-            ),
-            Self::LifecycleState { field } => write!(
-                f,
-                "{field} is lifecycle state the runtime maintains (thresholds, counters, \
-                 an active flag), not card prose, so no source may write it by hand"
             ),
             Self::ValueRejected { field, reason } => {
                 write!(f, "{field} cannot take this value: {reason}")
@@ -472,14 +457,6 @@ pub fn apply_claim(
             field: claim.field.clone(),
         });
     }
-    // Checked before the source split, because it is not a question about who
-    // is asking: the runtime advances this field itself, so no claim from
-    // anybody is a statement about it.
-    if is_lifecycle_field(&claim.field) {
-        return Err(ApplyRefusal::LifecycleState {
-            field: claim.field.clone(),
-        });
-    }
     if claim.source == ClaimSource::Llm {
         if !LLM_WRITABLE_FIELDS.contains(&claim.field.as_str()) {
             return Err(ApplyRefusal::NotMachineWritable {
@@ -532,7 +509,12 @@ pub fn apply_claim(
             actual,
         });
     }
-    if claim.after.trim().is_empty() || claim.after == actual {
+    if !allows_empty(&claim.field) && claim.after.trim().is_empty() {
+        return Err(ApplyRefusal::NoopChange {
+            field: claim.field.clone(),
+        });
+    }
+    if claim.after == actual {
         return Err(ApplyRefusal::NoopChange {
             field: claim.field.clone(),
         });

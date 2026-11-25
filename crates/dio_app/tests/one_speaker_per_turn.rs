@@ -109,6 +109,7 @@ impl DirectorLlm for InsistsOn {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         record(&self.seen, candidates);
         Ok(self.id.clone())
@@ -126,6 +127,7 @@ impl DirectorLlm for FirstCandidate {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         record(&self.seen, candidates);
         candidates
@@ -146,6 +148,7 @@ impl DirectorLlm for AlwaysFails {
         candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
         _recent_turns: &[String],
         _user_input: &str,
+        _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         record(&self.seen, candidates);
         Err(DirectorError::LlmFailed("stub: offline".to_owned()))
@@ -220,6 +223,10 @@ fn fixture() -> Fixture {
 /// 衰减是**概率**（默认 q=0.7：每多一轮有 30% 概率提前收尾），直接跑会让测试
 /// 时好时坏。这里把它设成 1.0 —— 一直继续，直到「本回合能说话的人」空了才收尾，
 /// 而那正是被验的东西。
+///
+/// 设法是往 `Settings` 里写一个数，而不是 `set_var`。那个变量是进程全局的，
+/// 而且 `env.conf` 里的同名行**优先于**进程环境，所以任何一台存过设置的机器都会
+/// 把这里的 1.0 压掉，测试重新变成掷硬币。导演现在由调用方把节奏交进去。
 fn play(
     f: &Fixture,
     director: Option<Box<dyn DirectorLlm>>,
@@ -240,8 +247,6 @@ fn play_with_model<M: dio_llm::ChatModel>(
     script: &str,
     session: &str,
 ) -> String {
-    std::env::set_var("DIORAMA_DECAY_FACTOR", "1.0");
-
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("library loads");
     let members: Vec<_> = f
         .ids()
@@ -264,6 +269,8 @@ fn play_with_model<M: dio_llm::ChatModel>(
         director_max_retries: 3,
         director_retry_base_delay: Duration::from_millis(1),
         reply_strategy: strategy,
+        // 见 `play` 的说明：q=1.0 关掉概率收尾，让回合只由「还能说话的人」结束。
+        decay_factor: 1.0,
         ..dio_app::Settings::default()
     };
     let args = ChatArgs::parse(&[
@@ -387,6 +394,50 @@ fn the_degrade_path_never_picks_an_unconscious_character() {
         out.contains("降级 round-robin"),
         "这条测试要走的就是降级路径：\n{out}"
     );
+
+    //  所有者 2026-10-26 真机看到的：导演重试的每一句都被 Tauri 读线程当成
+    //  上一条回复的**续行**，粘进了角色台词里。
+    //
+    //  两条规矩：重试闲聊是运维诊断，走 stderr，不该出现在 stdout 上；而
+    //  「降级」是行为变化，玩家该知道，但必须是 `@note` —— 不带前缀就会被
+    //  粘进台词，读起来像角色说了句警告。
+    assert!(
+        !out.contains("导演 LLM 失败"),
+        "重试闲聊不该出现在协议通道上（它会粘进台词）：\n{out}"
+    );
+    assert!(!out.contains("导演 LLM 恢复"), "恢复提示同理：\n{out}");
+    assert!(
+        out.lines()
+            .filter(|l| l.contains("降级 round-robin"))
+            .all(|l| l.trim_start().starts_with("@note ")),
+        "降级那句必须以 @note 出现，否则会粘进台词：\n{out}"
+    );
+
+    //  ── 心跳区（#71）：导演这条 lane 的四种状态，全在这一场里走过 ──
+    //
+    //  AlwaysFails 的时序是：working → 失败 → retrying → 失败 → retrying →
+    //  失败到上限 → parked。桌面端右下角画的就是这几行。
+    assert!(
+        out.contains("@lane director working"),
+        "每次尝试之前都该亮黄：\n{out}"
+    );
+    assert!(
+        out.contains("@lane director retrying 1/3"),
+        "第一次失败后该报退避中：\n{out}"
+    );
+    assert!(
+        out.contains("@lane director retrying 2/3"),
+        "第二次失败后同理：\n{out}"
+    );
+    assert!(
+        out.contains("@lane director parked 3"),
+        "失败到上限该报搁置：\n{out}"
+    );
+    //  永远没有 ok：这个导演一次都没成功过。
+    assert!(
+        !out.contains("@lane director ok"),
+        "AlwaysFails 不该报成功：\n{out}"
+    );
 }
 
 /// 没有导演 LLM 时规则也要生效（Hark 阻塞 2），Natural 与 Auto 各一遍。
@@ -402,7 +453,7 @@ fn the_rule_based_path_never_picks_an_unconscious_character() {
         let out = play(
             &f,
             None,
-            strategy.clone(),
+            strategy,
             healths,
             "这是哪？\n/quit\n",
             &format!("rule_based_{strategy:?}"),

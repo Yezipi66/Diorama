@@ -15,7 +15,6 @@ pub enum HealthStatus {
     Unconscious,
     Dead,
     Sleeping,
-    Absent,
 }
 
 impl std::fmt::Display for HealthStatus {
@@ -26,7 +25,6 @@ impl std::fmt::Display for HealthStatus {
             Self::Unconscious => write!(f, "昏迷"),
             Self::Dead => write!(f, "死亡"),
             Self::Sleeping => write!(f, "沉睡"),
-            Self::Absent => write!(f, "缺席"),
         }
     }
 }
@@ -137,12 +135,61 @@ impl CharacterPosition {
         self
     }
 
+    /// Whether the three tiers actually name a place.
+    ///
+    /// `--characters id` with no `@realm:zone:scene`, a card that never says
+    /// where its character stands, a `character_states` row written before
+    /// anyone moved: all three leave the tiers empty, and empty is the answer
+    /// "we do not know where they are". It is not a place. Until 步骤 3 the
+    /// sqlite loaders turned those empty columns into the literals
+    /// `realm`/`zone`/`scene`, so an unknown character was reported as standing
+    /// in a place that is the same for every unknown character in every world —
+    /// which made them mutually audible, and printed `Position: realm/zone/scene`
+    /// in the prompt as a fact the system never had.
+    ///
+    /// A partially-known position counts as unknown: a character placed at a
+    /// realm and a zone, but at no scene, is not standing somewhere a voice can
+    /// reach.
+    #[must_use]
+    pub fn is_placed(&self) -> bool {
+        !self.realm.as_str().is_empty()
+            && !self.zone.as_str().is_empty()
+            && !self.scene.as_str().is_empty()
+    }
+
+    /// The place as `realm/zone/scene`, or `""` when this is not a place.
+    ///
+    /// The same string `turns.scene_id` freezes and the same one
+    /// `character_states`' three columns render to, so a comparison between
+    /// them is one string equality rather than three. `Display` is not reused
+    /// because it prints the tiers even when they are empty (`//`), and a place
+    /// made of nothing must not read as agreement — see [`Self::shares_scene`].
+    #[must_use]
+    pub fn scene_path(&self) -> String {
+        if !self.is_placed() {
+            return String::new();
+        }
+        format!("{}/{}/{}", self.realm, self.zone, self.scene)
+    }
+
+    /// Whether two positions name the same scene.
+    ///
+    /// Two characters nobody can place do **not** share a scene: `""` equals
+    /// `""`, but a place made of nothing is not a place, and "they are both
+    /// nowhere" is not a fact about the world that a prompt may state.
     pub fn shares_scene(&self, other: &Self) -> bool {
-        self.realm == other.realm && self.zone == other.zone && self.scene == other.scene
+        self.is_placed()
+            && other.is_placed()
+            && self.realm == other.realm
+            && self.zone == other.zone
+            && self.scene == other.scene
     }
 
     pub fn shares_zone(&self, other: &Self) -> bool {
-        self.realm == other.realm && self.zone == other.zone
+        self.is_placed()
+            && other.is_placed()
+            && self.realm == other.realm
+            && self.zone == other.zone
     }
 }
 
@@ -156,6 +203,57 @@ impl std::fmt::Display for CharacterPosition {
     }
 }
 
+/// Whether an observer can hear a speaker at all — the presence rule (#45).
+///
+/// 声音的边界就是场景的边界：realm、zone、scene **三级全等**才算在场，任何一级
+/// 不同都不。所有者 2026-11-06：「三级场景以内的才能听到」。这里用一个函数
+/// 而不是各调用点各自比两次，是因为这条规矩一旦被复制三份，就已经有三份可以
+/// 各自漂移 —— 步骤 2 之前它们确实漂移了。
+///
+/// # 取不到位置 = 不在场
+///
+/// 两个 `Option` 不是"也许有位置"的推脱，是会话的真实状态：说话人根本没绑定
+/// 在这个会话里（角色被删了，而它说过的行还在转录里），或者位置这一列写在还没
+/// 有位置的版本里。把"我们不知道它站在哪"读成"它听得见"，就是这道泄漏：那句
+/// 话原样进了每个人的提示，连带场景都不给的那条规矩一起绕过。
+///
+/// `Some(未落地)` 走的是同一条判据 —— [`CharacterPosition::is_placed`] 之下，
+/// 三级里有空串的位子不是位子，`shares_scene` 对它一律返回 `false`。所以"绑定
+/// 过，但没人说过它站在哪"和"根本没绑定"在听觉上没有区别。
+///
+/// 所以未知 = 沉默。方向是有意选的：什么都没听到的角色还能说"我不知道"
+/// （#45 的「不知道就不假装知道」），被塞了一句秘密的角色没法把它退回去。
+#[must_use]
+pub fn is_audible(
+    speaker_pos: Option<&CharacterPosition>,
+    observer_pos: Option<&CharacterPosition>,
+) -> bool {
+    matches!((speaker_pos, observer_pos), (Some(s), Some(o)) if s.shares_scene(o))
+}
+
+/// 此刻听得见吗 —— 「现在」这一半的判据。
+///
+/// 判定历史用的是一条记录自己的场景（`memory::judge_turns`）：那问的是「那会
+/// 儿在不在同一处」。这里问的是「现在能不能接话」，所以两侧都取当前位置。
+///
+/// 三支，和判定层同一套：
+/// - 两侧都落了地：三级全等；
+/// - 两侧都没落地：**一屋**。没有地图的会话里所有人本来就在一起；判成听不见
+///   会让谁都接不了话，整个对话就锁死了；
+/// - 只有一侧落地：听不见。说不出自己在哪的人不能冒充在场。
+#[must_use]
+pub fn hears_now(
+    speaker_pos: Option<&CharacterPosition>,
+    listener_pos: Option<&CharacterPosition>,
+) -> bool {
+    match (speaker_pos, listener_pos) {
+        (Some(s), Some(l)) => s.shares_scene(l),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether an observer can hear a speaker at all — the presence rule (#45).
 pub fn filter_witness_view(
     text: &str,
     speaker_pos: &CharacterPosition,
@@ -264,13 +362,30 @@ mod tests {
     }
 
     #[test]
+    fn hears_now_is_the_same_rule_judged_at_the_present_moment() {
+        let hall = CharacterPosition::new("长安", "酒馆", "大厅");
+        let yard = CharacterPosition::new("长安", "酒馆", "后院");
+        //  两侧都落了地：三级全等才听得见。
+        assert!(hears_now(Some(&hall), Some(&hall)));
+        assert!(!hears_now(Some(&hall), Some(&yard)));
+        //  两侧都没落地：一屋。没有地图的会话里所有人本来就在一起，判成听不见
+        //  会让谁都接不了话。
+        assert!(hears_now(None, None));
+        //  只有一侧落地：听不见。说不出自己在哪的人不能冒充在场。
+        assert!(!hears_now(Some(&hall), None));
+        assert!(!hears_now(None, Some(&yard)));
+        //  有行但三级是空的，等于没落地 —— `shares_scene` 自己不认。
+        let unplaced = CharacterPosition::new("", "", "");
+        assert!(!hears_now(Some(&hall), Some(&unplaced)));
+    }
+
+    #[test]
     fn is_communicative_filters_correctly() {
         assert!(is_communicative(HealthStatus::Normal));
         assert!(is_communicative(HealthStatus::Injured));
         assert!(!is_communicative(HealthStatus::Unconscious));
         assert!(!is_communicative(HealthStatus::Dead));
         assert!(!is_communicative(HealthStatus::Sleeping));
-        assert!(!is_communicative(HealthStatus::Absent));
     }
 
     #[test]
@@ -298,5 +413,61 @@ mod tests {
         let text = "你好*看看四周*（挥了挥手）";
         let filtered = filter_witness_view(text, &a, &b);
         assert_eq!(filtered, "你好");
+    }
+
+    // ─── 在场判断（步骤 2）───────────────────────────────────────────────────
+
+    /// 三级全等才听得到：同一 realm、同一 zone、**不同 scene** 已经算不在场。
+    #[test]
+    fn a_scene_apart_is_out_of_earshot() {
+        let here = CharacterPosition::new("冥界", "渡口", "石阶");
+        let there = CharacterPosition::new("冥界", "渡口", "岸边");
+        assert!(is_audible(Some(&here), Some(&here)));
+        assert!(!is_audible(Some(&there), Some(&here)));
+    }
+
+    /// 取不到位置 = 不在场。两侧各试一次：说话人站不出自己在哪，观察者同样
+    /// 收不到；反过来（观察者位置未知）也不能变成"什么都听得见"。
+    #[test]
+    fn an_unresolvable_position_is_absence_not_presence() {
+        let here = CharacterPosition::new("冥界", "渡口", "石阶");
+        assert!(!is_audible(None, Some(&here)), "a speaker nobody can place");
+        assert!(
+            !is_audible(Some(&here), None),
+            "an observer nobody can place"
+        );
+        assert!(!is_audible(None, None), "neither of them can be placed");
+    }
+
+    // ─── 空三级不是位子（步骤 3）─────────────────────────────────────────────
+
+    /// 空串就是"不知道它在哪"的答案本身，而它不是一个地方。半空的也不算：
+    /// 说得出界、说得出域、说不出景，仍然说不出它站在哪。
+    #[test]
+    fn an_unplaced_position_is_not_a_place() {
+        assert!(!CharacterPosition::new("", "", "").is_placed());
+        assert!(
+            !CharacterPosition::new("冥界", "渡口", "").is_placed(),
+            "a missing scene is still no place"
+        );
+        assert!(CharacterPosition::new("冥界", "渡口", "石阶").is_placed());
+    }
+
+    /// 两个都说不出自己站在哪的角色**不**算在同一场景里。
+    ///
+    /// 这是 `"" == ""` 的一次比较，所以判据必须先看位子存不存在：否则"谁都没
+    /// 位置"会变成"所有人都在同一个场景"，听觉、`self_check` 的"有没有别人在
+    /// 场"、`observe_target` 的距离措辞都跟着一起谎报。步骤 3 之前 sqlite 加载
+    /// 器用字面量 `realm/zone/scene` 顶替空列，走的是同一条漏口的另一头。
+    #[test]
+    fn two_characters_nobody_can_place_are_not_together() {
+        let a = CharacterPosition::new("", "", "");
+        let b = CharacterPosition::new("", "", "");
+        assert!(!a.shares_scene(&b), "nowhere and nowhere is not a scene");
+        assert!(!a.shares_zone(&b), "nowhere and nowhere is not a zone");
+        assert!(
+            !is_audible(Some(&a), Some(&b)),
+            "and so neither hears the other"
+        );
     }
 }

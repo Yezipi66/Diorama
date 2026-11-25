@@ -16,10 +16,26 @@
 //! intermittent failure that gets "fixed" with `--test-threads=1` and hides
 //! real races forever.
 //!
-//! So the env read is confined to [`Settings::from_env`], and everything below
-//! it takes a plain [`Settings`] value. Tests construct one directly and never
-//! touch the environment at all.
+//! So the ambient read is confined to two wrappers around
+//! [`Settings::from_lookup`] — which holds the rules but consults only the
+//! lookup it is handed — and everything below them takes a plain [`Settings`]
+//! value. [`Settings::from_env`] consults the process environment and is what
+//! tests and the parity checks use; [`Settings::from_files`] consults
+//! [`EnvConf`] first and is what a human actually runs. Tests construct a
+//! `Settings` directly, hand a lookup closure to `from_lookup`, and never touch
+//! the environment at all.
+//!
+//! # Why there is a second wrapper at all
+//!
+//! The settings page writes `<config root>/env.conf`; until [`EnvConf`] existed
+//! the only reader of that file was the Tauri crate, which fed it to
+//! [`Settings::from_lookup`] through a hand-written list of names. Everything
+//! outside that list — the CLI, `doctor`, and every knob read with
+//! `std::env::var` — silently saw only the process environment, so the same
+//! world resolved to two different configurations depending on which door you
+//! came in through, and neither door reported the disagreement.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dio_core::divergence::DivergenceConfig;
@@ -88,6 +104,12 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
 
+/// Environment variable overriding [`Settings::card_tool_enabled`].
+///
+/// `true` (the default) advertises the chat LLM's `request_card_generation`
+/// tool; `false` removes it from both the prompt and the native tool list.
+pub const ENV_CARD_TOOL_ENABLED: &str = "DIORAMA_CARD_TOOL_ENABLED";
+
 /// Environment variable overriding [`Settings::divergence_threshold`].
 ///
 /// The name the Tauri settings page writes into `env.conf`, so the value a user
@@ -119,14 +141,172 @@ pub const ENV_ROLE_ANCHOR_UNLOCK_TURN: &str = "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN";
 /// early is one it then defends for the rest of the session.
 pub const DEFAULT_ROLE_ANCHOR_UNLOCK_TURN: u32 = 50;
 
+/// Environment variable overriding [`Settings::history_window`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the window a
+/// user types in the app is the window the next `diorama chat` process reads.
+/// `--window` still wins on the command line: an override for one process is
+/// what a flag is for, and a stored value that silently beat it would make the
+/// flag a lie.
+pub const ENV_HISTORY_WINDOW: &str = "DIORAMA_HISTORY_WINDOW";
+
+/// Environment variable overriding [`Settings::history_records_per_turn`].
+///
+/// The multiplier behind the message ceiling — `history_window × this` records.
+/// Separate from the window because the two answer different questions (how many
+/// of my own lines do I remember, versus how much text am I willing to pay for)
+/// and a single value cannot hold both once the cast changes size.
+pub const ENV_HISTORY_RECORDS_PER_TURN: &str = "DIORAMA_HISTORY_RECORDS_PER_TURN";
+
+/// The shipped default for [`Settings::history_window`].
+///
+/// Twenty of the character's own utterances, capped at twenty user rounds and
+/// two hundred records. See [`dio_core::window`] for why all three exist.
+pub const DEFAULT_HISTORY_WINDOW: usize = 20;
+
+/// The shipped default for [`Settings::history_records_per_turn`].
+///
+/// Ten records per window turn, so the shipped window of twenty is a message
+/// ceiling of two hundred — owner's number (2026-11-17).
+pub const DEFAULT_HISTORY_RECORDS_PER_TURN: usize = 10;
+
+/// Environment variable overriding [`Settings::director_endpoint`].
+///
+/// The name the Tauri settings page writes into `env.conf`, so the gateway a
+/// user picks in the app is the one the next `diorama chat` process dials.
+/// Unlike the write and chat roles there is no default behind it: unset means
+/// the director role is never registered, and multi-character mode keeps the
+/// round-robin fallback that existed before the decision layer did.
+pub const ENV_DIRECTOR_ENDPOINT: &str = "DIORAMA_DIRECTOR_ENDPOINT";
+
+/// Environment variable overriding [`Settings::director_model`].
+///
+/// [`Settings::build_hub`] registers the director only when this **and**
+/// [`ENV_DIRECTOR_ENDPOINT`] are both set, which is why a blank here is worth
+/// naming: the symptom is a director that silently does not exist, with no
+/// error and no fallback note anywhere.
+pub const ENV_DIRECTOR_MODEL: &str = "DIORAMA_DIRECTOR_MODEL";
+
+/// Environment variable overriding [`Settings::director_timeout`], in whole
+/// seconds.
+///
+/// A budget on how long a turn may wait for a scheduling decision, not on a
+/// reply: the director runs one round ahead of the text it feeds, so this is
+/// the knob for "the director is costing me visible time". An unparseable or
+/// zero value falls back to the endpoint default, because a mistyped optional
+/// knob must not stop a session.
+pub const ENV_DIRECTOR_TIMEOUT_SECS: &str = "DIORAMA_DIRECTOR_TIMEOUT_SECS";
+
+/// Environment variable overriding [`Settings::director_max_retries`].
+///
+/// How many times the director asks before giving up and letting the rules
+/// layer schedule the turn. Tunable from the environment rather than fixed in
+/// source because both halves of the trade — what a retry costs the provider
+/// bill, and what it costs the user in visible waiting — belong to whoever is
+/// running the story, and the fallback is lossless, so a low number is a
+/// legitimate choice rather than a mistake.
+pub const ENV_DIRECTOR_MAX_RETRIES: &str = "DIORAMA_DIRECTOR_MAX_RETRIES";
+
+/// Environment variable overriding [`Settings::director_retry_base_delay`], in
+/// milliseconds.
+///
+/// Milliseconds rather than seconds because the useful range is in the
+/// hundreds: the retry exists to cover a provider that blinked, and a full
+/// second spent waiting before a lossless fallback is a turn the user watches
+/// sit empty. The base doubles (capped at 8s) with ±25% jitter.
+pub const ENV_DIRECTOR_RETRY_DELAY_MS: &str = "DIORAMA_DIRECTOR_RETRY_DELAY_MS";
+
+/// Environment variable overriding [`Settings::state_endpoint`].
+///
+/// The name the Tauri settings page writes into `env.conf`. The state role is
+/// the world-evolution layer — health, position, card mutations, scene events —
+/// and, like the director, unset means unregistered: state changes then come
+/// only from explicit `/heal` and `/move` commands.
+pub const ENV_STATE_ENDPOINT: &str = "DIORAMA_STATE_ENDPOINT";
+
+/// Environment variable overriding [`Settings::state_model`].
+///
+/// Registered only together with [`ENV_STATE_ENDPOINT`], for the reason
+/// [`ENV_DIRECTOR_MODEL`] gives: a half-configured role is a feature that
+/// quietly is not there.
+pub const ENV_STATE_MODEL: &str = "DIORAMA_STATE_MODEL";
+
+/// Environment variable overriding [`Settings::state_timeout`], in whole
+/// seconds.
+///
+/// Its own knob rather than a reuse of [`ENV_DIRECTOR_TIMEOUT_SECS`] for the
+/// reason the two roles are separate settings at all: they are usually
+/// different models on different gateways, and one shared timeout is the wrong
+/// length for at least one of them.
+pub const ENV_STATE_TIMEOUT_SECS: &str = "DIORAMA_STATE_TIMEOUT_SECS";
+
+/// Environment variable overriding [`Settings::state_max_retries`].
+///
+/// The retry budget before the state role gives up and leaves the change to
+/// the explicit `/heal` and `/move` commands. The operator sets it for the same
+/// reason they set [`ENV_DIRECTOR_MAX_RETRIES`]: a retry costs the bill and
+/// costs the wait, and giving up is lossless.
+pub const ENV_STATE_MAX_RETRIES: &str = "DIORAMA_STATE_MAX_RETRIES";
+
+/// Environment variable overriding [`Settings::state_retry_base_delay`], in
+/// milliseconds.
+///
+/// Milliseconds for the same reason [`ENV_DIRECTOR_RETRY_DELAY_MS`] is, and it
+/// doubles on the same schedule.
+pub const ENV_STATE_RETRY_DELAY_MS: &str = "DIORAMA_STATE_RETRY_DELAY_MS";
+
+/// Environment variable overriding [`Settings::card_endpoint`].
+///
+/// The card-generation role: it writes *new* character cards and never edits
+/// one, so it is a role of its own rather than a second use of `write`. Unset
+/// means unregistered, and a manual "generate character" request then fails
+/// with "no card role configured" rather than silently borrowing the chat
+/// model — a card is an authoring artifact, and the model that authors it
+/// should be a choice the operator made.
+pub const ENV_CARD_ENDPOINT: &str = "DIORAMA_CARD_ENDPOINT";
+
+/// Environment variable overriding [`Settings::card_model`].
+///
+/// Registered only together with [`ENV_CARD_ENDPOINT`], for the reason
+/// [`ENV_DIRECTOR_MODEL`] gives: a half-configured role is a feature that
+/// quietly is not there.
+pub const ENV_CARD_MODEL: &str = "DIORAMA_CARD_MODEL";
+
+/// Environment variable overriding [`Settings::card_timeout`], in whole
+/// seconds.
+///
+/// Generous relative to the chat timeout by design: a card is not read in a
+/// turn, so the user is not watching a bubble wait, and a truncated card is
+/// worse than a slow one — the fields the model did not finish are the fields
+/// the character will be missing for the rest of the story.
+pub const ENV_CARD_TIMEOUT_SECS: &str = "DIORAMA_CARD_TIMEOUT_SECS";
+
+/// Environment variable overriding [`Settings::portrait_endpoint`].
+///
+/// The ComfyUI server the portrait step talks to. Unset means
+/// [`dio_core::portrait::PortraitError::Unset`]: no image is generated and
+/// the card text is unaffected, because design §7 makes a failed image
+/// non-fatal rather than a failed card.
+pub const ENV_PORTRAIT_ENDPOINT: &str = "DIORAMA_PORTRAIT_ENDPOINT";
+
+/// Environment variable overriding [`Settings::portrait_workflow`].
+///
+/// Path to a ComfyUI workflow JSON file. `None` selects the provider's
+/// built-in minimal txt2img graph, which is the right default for a first run
+/// and the reason the knob is a path rather than a blob of JSON in
+/// `env.conf` — a workflow is something a user edits in an editor and saves,
+/// not something they type into a settings box.
+pub const ENV_PORTRAIT_WORKFLOW: &str = "DIORAMA_PORTRAIT_WORKFLOW";
+
 /// Reply strategy for multi-character conversations.
 ///
 /// Controls how the system picks which character responds next in a
 /// multi-character scene. The setting travels from the Tauri settings
 /// page through `env.conf` and is read here by [`Settings::from_env`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReplyStrategy {
     /// Natural order: director LLM decides, fallback to round-robin.
+    #[default]
     Natural,
     /// List order: strict round-robin by character list order.
     List,
@@ -139,7 +319,7 @@ impl ReplyStrategy {
     ///
     /// Returns `None` for unrecognised values so the caller can fall back
     /// to [`ReplyStrategy::default`].
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "natural" => Some(Self::Natural),
             "list" => Some(Self::List),
@@ -149,11 +329,27 @@ impl ReplyStrategy {
     }
 }
 
-impl Default for ReplyStrategy {
-    fn default() -> Self {
-        Self::Natural
-    }
-}
+/// Environment variable overriding [`Settings::hard_cap`], in whole responses.
+///
+/// The name the Tauri settings page writes into `env.conf`, so the ceiling a
+/// user sets in the app is the ceiling the next `diorama chat` process obeys.
+/// A knob worth overriding because it is a taste judgement about pacing: how
+/// many lines a character may hold the floor before the user gets it back is
+/// not the same number in a scene-driven story and in a banter one.
+pub const ENV_HARD_CAP: &str = "DIORAMA_HARD_CAP";
+
+/// Environment variable overriding [`Settings::decay_factor`].
+///
+/// Present for the same reason [`ENV_HARD_CAP`] is, and it travels through the
+/// same `env.conf` block. A factor, so the override is a decimal — `0.5` makes
+/// the characters hand the floor back sooner than the shipped `0.7`.
+///
+/// It is a `Settings` field rather than a variable the director reads itself
+/// because the geometric rule rolls a random number against it. A director that
+/// consulted its surroundings made every multi-character test a coin flip that
+/// only `set_var` could quiet — and `set_var` is process-global, so quieting one
+/// test corrupted its neighbours.
+pub const ENV_DECAY_FACTOR: &str = "DIORAMA_DECAY_FACTOR";
 
 /// Environment variable overriding [`Settings::reply_strategy`].
 ///
@@ -186,6 +382,22 @@ pub const ENV_WORLD_NAME: &str = "DIORAMA_WORLD_NAME";
 /// put nothing where a person should be.
 pub const ENV_UNRESOLVED_NAME: &str = "DIORAMA_UNRESOLVED_NAME";
 
+/// 一轮里没有任何角色回应时，写给玩家的那一行系统提示。
+///
+/// **空串是有效值**：它关掉这条提示。这与本文件里其它字符串旋钮的
+/// 「空 = 未设置」不同 —— 一个池子空了却没人开口的回合，玩家有权选择
+/// 不被一句系统话安慰。
+pub const ENV_NO_REPLY_NOTICE: &str = "DIORAMA_NO_REPLY_NOTICE";
+
+/// [`Settings::no_reply_notice`] 的默认值。
+///
+/// 一句话，不是协议标记：它走 `@note` 通道，前端把它渲染成一行独立的小字。
+///
+/// 文案受 `frontend/src/copyRules.ts` 的语域约束（陈述句、无人称、无语气词），
+/// 测试 `the_default_no_reply_notice_is_product_prose` 钉住这份约束在 Rust 侧
+/// 的回潮。
+pub const DEFAULT_NO_REPLY_NOTICE: &str = "此刻没有可回应的角色。";
+
 /// Resolved configuration for the roles this layer can reach.
 ///
 /// A plain value with no I/O in it, so every layer above can be tested by
@@ -195,7 +407,12 @@ pub const ENV_UNRESOLVED_NAME: &str = "DIORAMA_UNRESOLVED_NAME";
 /// one endpoint. Splitting them is the first thing anybody does -- a small local
 /// model judging candidate memories while a larger one does the talking -- and a
 /// shared field would have to be split later by every caller at once.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `PartialEq` and not `Eq`: [`Settings::decay_factor`] is an `f64`, and
+/// pretending otherwise would be a `bool` that lies. Nothing keys a map or
+/// deduplicates on a `Settings`; the equality that exists is for tests that
+/// compare a resolved configuration against an expected one.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// OpenAI-compatible base URL for the write role.
     pub write_endpoint: String,
@@ -258,6 +475,12 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// Whether the chat LLM is offered `request_card_generation`.
+    ///
+    /// `true` by default. When `false` the tool is absent from both the text
+    /// tools section and the native `tools` list — never advertised in one and
+    /// withheld from the other.
+    pub card_tool_enabled: bool,
     /// Optional endpoint for the director LLM role. When `Some`, the director
     /// role is registered in the hub and the director LLM decision layer is
     /// available in multi-character mode.
@@ -289,6 +512,28 @@ pub struct Settings {
     /// Base delay for the first retry. Each subsequent retry doubles this value
     /// (capped at 8s, with ±25% jitter).
     pub state_retry_base_delay: Duration,
+    /// Optional endpoint for the card-generation role. When `Some` together
+    /// with [`Self::card_model`], [`Self::build_hub`] registers
+    /// [`Role::card`](dio_llm::Role::card) and both card-generation entry
+    /// points (manual and LLM tool) become usable.
+    ///
+    /// A role of its own rather than a second use of `write`: the write role
+    /// authors *prose*, and a card is a structured artifact whose schema the
+    /// caller validates. Sharing a role would make the choice of model for one
+    /// silently apply to the other.
+    pub card_endpoint: Option<String>,
+    /// Model name for the card role, as the provider spells it.
+    pub card_model: Option<String>,
+    /// Per-request timeout for the card role.
+    pub card_timeout: Option<Duration>,
+    /// Base URL of the ComfyUI server portraits are generated on, e.g.
+    /// `http://127.0.0.1:8188`. `None` means no portrait step: a proposal is
+    /// staged with its text and no `raw.png`, and approval writes a card with
+    /// no portrait assets.
+    pub portrait_endpoint: Option<String>,
+    /// Path to a ComfyUI workflow JSON to submit for each portrait. `None`
+    /// selects the provider's built-in minimal txt2img graph.
+    pub portrait_workflow: Option<PathBuf>,
     /// debt-2 phase 10: how many consecutive divergent observations a
     /// character's field must accumulate before a long-term evaluation is due.
     ///
@@ -328,6 +573,65 @@ pub struct Settings {
     ///
     /// Defaults to [`DEFAULT_ROLE_ANCHOR_UNLOCK_TURN`].
     pub role_anchor_unlock_turn: u32,
+    /// How many of a character's own utterances its context window keeps.
+    ///
+    /// The window is the **tightest** of three boundaries — this many of the
+    /// character's own lines, the same number of user rounds, and a ceiling in
+    /// records derived from [`Self::history_records_per_turn`] — and this is the
+    /// number the other two are derived from.
+    ///
+    /// Zero is legal and means "no history at all": it is the control arm for
+    /// measuring what the history actually buys, which is why it is not filtered
+    /// out the way a zero threshold is.
+    ///
+    /// Defaults to [`DEFAULT_HISTORY_WINDOW`].
+    pub history_window: usize,
+    /// How many records one window turn may carry — the message ceiling, as a
+    /// multiplier.
+    ///
+    /// The first two boundaries count rounds, and a round is not a unit of cost:
+    /// twenty rounds is forty records in a solo scene and three hundred and
+    /// twenty with fifteen characters on stage. Both of those windows are
+    /// "twenty rounds" and one of them is four times the prompt. This is the only
+    /// one of the three that measures what is actually sent, which is why it is
+    /// a separate number rather than a constant folded into the window.
+    ///
+    /// Defaults to [`DEFAULT_HISTORY_RECORDS_PER_TURN`] — ten, so the shipped
+    /// window of twenty is a ceiling of two hundred records.
+    pub history_records_per_turn: usize,
+    /// How many consecutive character responses the director may allow before
+    /// it *must* hand the conversation back to the user.
+    ///
+    /// A `Settings` field, and the director is *handed* the value rather than
+    /// reading it, because both halves of that sentence are load-bearing: the
+    /// ceiling is a choice the owner makes in the settings page, and a scheduler
+    /// that went looking for its own configuration would be a conversation whose
+    /// pacing depends on which door the process came in through — and a test
+    /// whose outcome depends on the environment of the machine running it.
+    ///
+    /// Zero falls back to the default instead of being honoured: a ceiling of
+    /// zero means no character may ever speak, which is a typo for "8" and not a
+    /// pacing anyone would choose. (A single-character session is the way to
+    /// actually ask for that.)
+    ///
+    /// Defaults to [`crate::multi_char::DEFAULT_HARD_CAP`].
+    pub hard_cap: u32,
+    /// The base of the geometric decay that decides whether *another* character
+    /// answers before the user does.
+    ///
+    /// `0.7` per extra response already spoken this turn. Like
+    /// [`Settings::hard_cap`] it arrives as data: the roll it feeds is random,
+    /// so an ambient read here is the one knob that could turn a deterministic
+    /// test into an intermittent one — which is what it was, and why the
+    /// multi-character suite used to `set_var` it.
+    ///
+    /// Not range-checked. `1.0` means "never decay, stop only at the ceiling" —
+    /// the value a test that must see the whole roster speak uses — and `0.0`
+    /// means "exactly one response per user turn". Both are coherent readings,
+    /// so a filter would only make the knob harder to turn.
+    ///
+    /// Defaults to [`crate::multi_char::DEFAULT_DECAY_FACTOR`].
+    pub decay_factor: f64,
     /// Reply strategy for multi-character mode: which character speaks next.
     ///
     /// `Natural` (default) lets the director LLM or round-robin decide;
@@ -358,6 +662,11 @@ pub struct Settings {
     /// (`dio_core::placeholder::UNNAMED_DISPLAY`): a model is told a *state*,
     /// a person is shown a *word for a person*.
     pub unresolved_name: String,
+    /// 这一轮一个角色都没说话（因为候选池为空）时，写给玩家看的一行系统提示。
+    ///
+    /// 空串 = 不显示。它不是任何角色说的话，所以走 `@note` 通道；默认那句话
+    /// 只描述事实，不假装是剧情的一部分。
+    pub no_reply_notice: String,
 }
 
 impl Default for Settings {
@@ -373,6 +682,7 @@ impl Default for Settings {
             queue_retry_base_delay: None,
             queue_retry_max_backoff: None,
             chat_thinking: false,
+            card_tool_enabled: true,
             director_endpoint: None,
             director_model: None,
             director_timeout: None,
@@ -383,35 +693,68 @@ impl Default for Settings {
             state_timeout: None,
             state_max_retries: 3,
             state_retry_base_delay: Duration::from_millis(500),
+            card_endpoint: None,
+            card_model: None,
+            card_timeout: None,
+            portrait_endpoint: None,
+            portrait_workflow: None,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
+            history_window: DEFAULT_HISTORY_WINDOW,
+            history_records_per_turn: DEFAULT_HISTORY_RECORDS_PER_TURN,
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
+            hard_cap: crate::multi_char::DEFAULT_HARD_CAP,
+            decay_factor: crate::multi_char::DEFAULT_DECAY_FACTOR,
             reply_strategy: ReplyStrategy::default(),
             world_name: String::new(),
             unresolved_name: crate::display::UNRESOLVED.to_owned(),
+            no_reply_notice: DEFAULT_NO_REPLY_NOTICE.to_owned(),
         }
     }
 }
 
 impl Settings {
-    /// Read overrides from the process environment, falling back to defaults.
+    /// Apply the override rules to an injected name/value lookup, falling back
+    /// to defaults.
     ///
-    /// The **only** function in this crate that reads the environment. An
-    /// unparseable or zero timeout is ignored rather than fatal: a typo in an
-    /// optional tuning knob should not stop the program from running, and the
-    /// value it would have replaced is a sane default anyway.
-    pub fn from_env() -> Self {
+    /// This is the function that knows the rules; [`Settings::from_env`] is the
+    /// one wrapper that feeds them to the process environment. An in-process
+    /// conversation is configured from `DIORAMA_*` pairs the host already
+    /// composes — from `<config root>/env.conf` plus `keys.toml` — and
+    /// `set_var`ing them into the real environment is not thread-safe and is
+    /// explicitly not wanted for keys, so the pairs arrive through this lookup
+    /// instead. The injectable closure is the same idiom as
+    /// [`dio_core::paths::resolve_with`]: the rules live in one function that
+    /// consults nothing ambient by itself.
+    ///
+    /// The parsing rules are byte-identical to the ones `from_env` has always
+    /// applied — this is not a second, drifting copy of them. An unparseable or
+    /// zero timeout is ignored rather than fatal: a typo in an optional tuning
+    /// knob should not stop the program from running, and the value it would
+    /// have replaced is a sane default anyway.
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Self {
         let d = Settings::default();
+        // A hit, set, non-empty, trimmed — the rule `from_env` applied to the
+        // process environment (`FOO=` in a shell profile is how people disable
+        // an override, and taking it literally would configure an endpoint of
+        // `""`), now applied to whatever the lookup returns. A `""` from an
+        // `env.conf` parse is the same "unset" as one from the environment, so
+        // the rule belongs with the lookup, not with the environment.
+        let var = |name: &str| {
+            lookup(name)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
         Settings {
-            write_endpoint: non_empty_var(ENV_WRITE_ENDPOINT).unwrap_or(d.write_endpoint),
-            write_model: non_empty_var(ENV_WRITE_MODEL).unwrap_or(d.write_model),
-            write_timeout: non_empty_var(ENV_WRITE_TIMEOUT_SECS)
+            write_endpoint: var(ENV_WRITE_ENDPOINT).unwrap_or(d.write_endpoint),
+            write_model: var(ENV_WRITE_MODEL).unwrap_or(d.write_model),
+            write_timeout: var(ENV_WRITE_TIMEOUT_SECS)
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs),
-            chat_endpoint: non_empty_var(ENV_CHAT_ENDPOINT).unwrap_or(d.chat_endpoint),
-            chat_model: non_empty_var(ENV_CHAT_MODEL).unwrap_or(d.chat_model),
-            chat_timeout: non_empty_var(ENV_CHAT_TIMEOUT_SECS)
+            chat_endpoint: var(ENV_CHAT_ENDPOINT).unwrap_or(d.chat_endpoint),
+            chat_model: var(ENV_CHAT_MODEL).unwrap_or(d.chat_model),
+            chat_timeout: var(ENV_CHAT_TIMEOUT_SECS)
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs)
@@ -437,41 +780,53 @@ impl Settings {
             state_settle_wait: d.state_settle_wait,
             queue_retry_base_delay: d.queue_retry_base_delay,
             queue_retry_max_backoff: d.queue_retry_max_backoff,
-            chat_thinking: non_empty_var(ENV_CHAT_THINKING)
-                .is_some_and(|v| v.eq_ignore_ascii_case("on")),
-            director_endpoint: non_empty_var("DIORAMA_DIRECTOR_ENDPOINT"),
-            director_model: non_empty_var("DIORAMA_DIRECTOR_MODEL"),
-            director_timeout: non_empty_var("DIORAMA_DIRECTOR_TIMEOUT_SECS")
+            chat_thinking: var(ENV_CHAT_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            // Default true: unset means the tool is offered. Only the exact
+            // word `true` (any case) enables it; `false` — and anything else,
+            // which is treated as a typo'd `false` — withholds it.
+            card_tool_enabled: var(ENV_CARD_TOOL_ENABLED)
+                .map_or(true, |v| v.eq_ignore_ascii_case("true")),
+            director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
+            director_model: var(ENV_DIRECTOR_MODEL),
+            director_timeout: var(ENV_DIRECTOR_TIMEOUT_SECS)
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs),
-            director_max_retries: non_empty_var("DIORAMA_DIRECTOR_MAX_RETRIES")
+            director_max_retries: var(ENV_DIRECTOR_MAX_RETRIES)
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(d.director_max_retries),
-            director_retry_base_delay: non_empty_var("DIORAMA_DIRECTOR_RETRY_DELAY_MS")
+            director_retry_base_delay: var(ENV_DIRECTOR_RETRY_DELAY_MS)
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(Duration::from_millis)
                 .unwrap_or(d.director_retry_base_delay),
-            state_endpoint: non_empty_var("DIORAMA_STATE_ENDPOINT"),
-            state_model: non_empty_var("DIORAMA_STATE_MODEL"),
-            state_timeout: non_empty_var("DIORAMA_STATE_TIMEOUT_SECS")
+            state_endpoint: var(ENV_STATE_ENDPOINT),
+            state_model: var(ENV_STATE_MODEL),
+            state_timeout: var(ENV_STATE_TIMEOUT_SECS)
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs),
-            state_max_retries: non_empty_var("DIORAMA_STATE_MAX_RETRIES")
+            state_max_retries: var(ENV_STATE_MAX_RETRIES)
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(d.state_max_retries),
-            state_retry_base_delay: non_empty_var("DIORAMA_STATE_RETRY_DELAY_MS")
+            state_retry_base_delay: var(ENV_STATE_RETRY_DELAY_MS)
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(Duration::from_millis)
                 .unwrap_or(d.state_retry_base_delay),
+            card_endpoint: var(ENV_CARD_ENDPOINT),
+            card_model: var(ENV_CARD_MODEL),
+            card_timeout: var(ENV_CARD_TIMEOUT_SECS)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
+            portrait_endpoint: var(ENV_PORTRAIT_ENDPOINT),
+            portrait_workflow: var(ENV_PORTRAIT_WORKFLOW).map(PathBuf::from),
             // Zero is ignored rather than clamped to 1. Clamping would make
             // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
             // every single round, which looks like a working feature and costs a
             // State LLM call per field per turn. Falling back to the default
             // makes the typo invisible instead — the honest failure for an
             // optional tuning knob, and the same policy as every timeout above.
-            divergence_threshold: non_empty_var(ENV_DIVERGENCE_THRESHOLD)
+            divergence_threshold: var(ENV_DIVERGENCE_THRESHOLD)
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(d.divergence_threshold),
@@ -479,7 +834,7 @@ impl Settings {
             // threshold above gives: clamping would make a typo schedule an
             // extraction on every round, which is the cadence this setting
             // exists to move away from.
-            self_write_rounds: non_empty_var(ENV_SELF_WRITE_ROUNDS)
+            self_write_rounds: var(ENV_SELF_WRITE_ROUNDS)
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(d.self_write_rounds),
@@ -488,22 +843,99 @@ impl Settings {
             // meaning of "do not wait" — and it is the only way a test gets the
             // tool without typing fifty exchanges. Filtering it would make the
             // knob un-turnable-down, which is the opposite of what a knob is for.
-            role_anchor_unlock_turn: non_empty_var(ENV_ROLE_ANCHOR_UNLOCK_TURN)
+            role_anchor_unlock_turn: var(ENV_ROLE_ANCHOR_UNLOCK_TURN)
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(d.role_anchor_unlock_turn),
-            reply_strategy: non_empty_var(ENV_REPLY_STRATEGY)
-                .and_then(|s| ReplyStrategy::from_str(&s))
+            // Zero is honoured, for the reason the field doc gives: a window of
+            // zero is the control arm, not a broken session. A zero here is also
+            // the only way to ask "what would it look like with no history",
+            // which is a question worth being able to ask.
+            history_window: var(ENV_HISTORY_WINDOW)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(d.history_window),
+            // Zero falls back rather than being honoured. `records_per_turn: 0`
+            // multiplies the window to nothing, so every prompt would arrive with
+            // no history at all while the setting page still showed a window of
+            // twenty — a mistyped box, not a request. `ConversationWindow` clamps
+            // to one as well; the two guards are in different crates and neither
+            // can see the other's caller.
+            history_records_per_turn: var(ENV_HISTORY_RECORDS_PER_TURN)
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(d.history_records_per_turn),
+            // Zero falls back rather than being honoured: `hard_cap: 0` is "no
+            // character may ever speak", which is what a mistyped box produces
+            // and not what anyone means when they type it. The policy is the
+            // divergence threshold's, not the role-anchor gate's — there zero is
+            // a coherent "do not wait", here it is a broken session.
+            hard_cap: var(ENV_HARD_CAP)
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(d.hard_cap),
+            // No range check, for the reason the field doc gives: `1.0` and
+            // `0.0` are both things a caller may legitimately ask for, and a
+            // `0.0` filtered out would silently restore the decay the owner just
+            // turned off. Unparseable still means the default.
+            decay_factor: var(ENV_DECAY_FACTOR)
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(d.decay_factor),
+            reply_strategy: var(ENV_REPLY_STRATEGY)
+                .and_then(|s| ReplyStrategy::parse(&s))
                 .unwrap_or(d.reply_strategy),
             // Trimmed, like every other string knob. An unset or whitespace
             // world name means "no world name", not a single space the top
             // bar would render as a title consisting of nothing.
-            world_name: non_empty_var(ENV_WORLD_NAME).unwrap_or_default(),
+            world_name: var(ENV_WORLD_NAME).unwrap_or_default(),
             // Trimmed like every other string knob, and falling back to the
             // default rather than to empty: a blank would leave a person
             // staring at nothing where a name should be.
-            unresolved_name: non_empty_var(ENV_UNRESOLVED_NAME)
+            unresolved_name: var(ENV_UNRESOLVED_NAME)
                 .unwrap_or_else(|| crate::display::UNRESOLVED.to_owned()),
+            // 这里**不**走 `var` 的「空 = 未设置」规则：空串是关掉提示的
+            // 有效方式，只有 lookup 完全没给值时才落到默认。`from_env` 的
+            // `std::env::var` 对 `DIORAMA_NO_REPLY_NOTICE=` 返回 `Some("")`，
+            // 所以带等号的空值确实能把它关掉。
+            no_reply_notice: lookup(ENV_NO_REPLY_NOTICE)
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_else(|| d.no_reply_notice.clone()),
         }
+    }
+
+    /// Read overrides from the process environment, falling back to defaults.
+    ///
+    /// The **only** function in this crate that reads the environment, and
+    /// only in the sense that it hands `std::env::var`'s raw values to
+    /// [`Settings::from_lookup`], which holds every rule. Nothing here decides
+    /// anything a lookup could not decide; `from_lookup` in turn consults
+    /// nothing ambient.
+    pub fn from_env() -> Self {
+        Self::from_lookup(&|name| std::env::var(name).ok())
+    }
+
+    /// Read overrides from every ambient source the product has.
+    ///
+    /// `<config root>/env.conf` — the file the settings page writes — first,
+    /// then the process environment, then the shipped defaults. This is the
+    /// entry point for anything a human runs: `diorama chat`, `diorama judge`,
+    /// `diorama doctor` and the interface all call it, so the configuration a
+    /// person sees in the settings page and the configuration the conversation
+    /// resolves are the same value read the same way, not two parsers that can
+    /// disagree.
+    ///
+    /// # Why the file beats the environment
+    ///
+    /// Deliberate, and it is the order every doc comment in this layer already
+    /// claimed. A saved setting is an act of choice made in the product; a
+    /// variable left in a shell profile by accident is not, and under
+    /// environment-first it would silently win — the failure the settings page
+    /// exists to prevent. The way to unset a value is to clear its box, not to
+    /// hope nothing shadows it. `FOO=` in a shell profile still means "unset"
+    /// through [`Settings::from_lookup`]'s own rule, and a blank line in
+    /// `env.conf` is skipped by [`EnvConf::value`], so both routes reach the
+    /// shipped default.
+    pub fn from_files() -> Self {
+        let conf = EnvConf::load();
+        Self::from_lookup(&|name| conf.value(name))
     }
 
     /// The divergence configuration this app runs with.
@@ -583,19 +1015,299 @@ impl Settings {
             hub = hub.register(Role::state(), state_ep);
         }
 
+        // Optional card-generation role: only when the user configured both
+        // halves. Unset means neither card-generation entry point is available,
+        // and the caller is told so rather than being handed the chat role —
+        // see [`ENV_CARD_ENDPOINT`].
+        if let (Some(endpoint), Some(model)) = (&self.card_endpoint, &self.card_model) {
+            let mut card_ep = Endpoint::new(endpoint.clone(), model.clone());
+            if let Some(t) = self.card_timeout {
+                card_ep = card_ep.with_timeout(t);
+            }
+            hub = hub.register(Role::card(), card_ep);
+        }
+
         hub.build()
     }
 }
 
-/// A set, non-empty environment variable.
+/// `<config root>/env.conf`, read as data — the file the settings page writes.
 ///
-/// Empty is treated as unset. `FOO=` in a shell profile is how people disable
-/// an override, and taking it literally would configure an endpoint of `""`.
-fn non_empty_var(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
+/// # Why the reader lives below the writer
+///
+/// The interface owns the *writing*: which boxes map to which names, how a
+/// masked key is resolved, what a form saves. This owns the *reading*, and that
+/// split is the point. With the reader inside the Tauri crate, every other
+/// entry point had to guess at it — the CLI and `doctor` read only the process
+/// environment, and the four knobs read with `std::env::var` inside this crate
+/// did the same — so one file had several parsers, each free to know a
+/// different subset of its names. A setting saved in the interface then reached
+/// the conversation or it did not, depending on who asked, with nothing
+/// reporting which.
+///
+/// # Why there is no list of names
+///
+/// The old reader walked a hand-written list of the names it would look for.
+/// Every list drifts from the knobs on both sides of it, and it drifts quietly:
+/// a name added to `Settings` or to the settings page is simply absent until
+/// somebody notices that the value they saved does nothing. This reads pairs
+/// and answers whatever is asked, so the only list is the set of names the
+/// settings page writes and the set of names the runtime consults — which are
+/// kept equal by the test below, not by a third copy in between.
+pub struct EnvConf {
+    /// Where the file was read from, or `None` when the config root itself
+    /// could not be resolved — which is a different failure from an empty file,
+    /// and says so in [`EnvConf::read_error`].
+    location: Option<PathBuf>,
+    /// Why nothing was read, when the reason is not "there is no file".
+    read_error: Option<String>,
+    entries: Vec<(String, String)>,
+}
+
+impl EnvConf {
+    /// The file's name inside the config root.
+    pub const FILE: &'static str = dio_core::paths::DEFAULT_ENV_FILE;
+
+    /// Where the file lives: the config root plus [`EnvConf::FILE`].
+    ///
+    /// One function because the half that writes it and the half that reads it
+    /// must agree on the path — `keys.toml` has the same rule for the same
+    /// reason. The root comes from `dio_core::paths`, so `DIORAMA_HOME` and
+    /// `XDG_CONFIG_HOME` mean here what they mean everywhere else.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `dio_core::paths::config_dir` reports.
+    pub fn path() -> Result<PathBuf, dio_core::paths::PathError> {
+        dio_core::paths::config_dir().map(|dir| dir.join(Self::FILE))
+    }
+
+    /// Read the file and take a snapshot of it.
+    ///
+    /// Never fails. A missing file is the ordinary state of a fresh install and
+    /// of a portable run that has not opened the settings page yet, and the
+    /// shipped defaults plus the process environment are a legitimate answer —
+    /// so an empty snapshot is the right result, not an error the user has to
+    /// dismiss before chatting. A file that exists but cannot be read is
+    /// reported through [`EnvConf::read_error`] and printed by `doctor`,
+    /// because that one is worth a line: it means the settings the user saved
+    /// are being ignored for a reason they cannot see in the interface.
+    #[must_use]
+    pub fn load() -> Self {
+        let Ok(path) = Self::path() else {
+            return Self {
+                location: None,
+                read_error: Some("the config root could not be resolved".to_owned()),
+                entries: Vec::new(),
+            };
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(content) => Self {
+                location: Some(path),
+                read_error: None,
+                entries: Self::parse(&content),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self {
+                location: Some(path),
+                read_error: None,
+                entries: Vec::new(),
+            },
+            Err(err) => Self {
+                location: Some(path),
+                read_error: Some(err.to_string()),
+                entries: Vec::new(),
+            },
+        }
+    }
+
+    /// Parse the file's `export NAME="value"` lines into pairs, in file order.
+    ///
+    /// Deliberately narrow, and deliberately not a failure: a line without the
+    /// `export ` prefix or without an `=` is skipped, because a hand-added
+    /// comment in a file read at the start of every conversation must not stop
+    /// the program. The values come back exactly as written, blank included —
+    /// "blank means unset" is [`EnvConf::value`]'s decision and
+    /// [`Settings::from_lookup`]'s rule, not something the parse hides.
+    #[must_use]
+    pub fn parse(content: &str) -> Vec<(String, String)> {
+        let mut result = Vec::new();
+        for line in content.lines() {
+            let Some(line) = line.trim().strip_prefix("export ") else {
+                continue;
+            };
+            let Some(eq_pos) = line.find('=') else {
+                continue;
+            };
+            let key = line[..eq_pos].trim().to_string();
+            let value = line[eq_pos + 1..]
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+            if !key.is_empty() {
+                result.push((key, value));
+            }
+        }
+        result
+    }
+
+    /// Merge a set of new values into an existing env.conf, keeping everything
+    /// the settings page does not know about.
+    ///
+    /// The old writer rebuilt the whole file from the form's fields. Anything
+    /// without a field — a hand-added key, a comment, a blank line — was
+    /// erased on the next save, even though the runtime still reads it. This
+    /// touches only the names handed in `updates`:
+    ///
+    /// - a name with `Some(value)` is replaced where it first appears, and any
+    ///   later duplicate is dropped; if it was absent, it is appended;
+    /// - a name with `None` is removed, which is how an emptied input clears a
+    ///   key (the old writer did the same by simply not emitting it);
+    /// - every other line is copied verbatim, in file order.
+    #[must_use]
+    pub fn merge(existing: &str, updates: &[(String, Option<String>)]) -> String {
+        let mut result: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("export ") {
+                if let Some(eq) = rest.find('=') {
+                    let key = rest[..eq].trim();
+                    if let Some((_, value)) = updates.iter().find(|(k, _)| k == key) {
+                        if !seen.iter().any(|k| k == key) {
+                            seen.push(key.to_string());
+                            if let Some(v) = value {
+                                result.push(format!("export {}=\"{}\"", key, v));
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            result.push(line.to_string());
+        }
+
+        for (key, value) in updates {
+            if seen.iter().any(|k| k == key) {
+                continue;
+            }
+            if let Some(v) = value {
+                result.push(format!("export {}=\"{}\"", key, v));
+            }
+        }
+
+        let mut out = result.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out
+    }
+
+    /// A snapshot from pairs already in hand — for a test that must not touch
+    /// this machine's config root, and for the settings page's own display of
+    /// what is on disk.
+    #[must_use]
+    pub fn from_entries(entries: Vec<(String, String)>) -> Self {
+        Self {
+            location: None,
+            read_error: None,
+            entries,
+        }
+    }
+
+    /// Everything the file says, as written, in file order.
+    ///
+    /// The settings page reads the form's fields off this list. It must not see
+    /// the process environment, and it must not see the defaults: a box showing
+    /// a value the file does not contain is a box that tells the user they have
+    /// a setting they do not.
+    #[must_use]
+    pub fn entries(&self) -> &[(String, String)] {
+        &self.entries
+    }
+
+    /// The file this snapshot came from, when the path resolved.
+    #[must_use]
+    pub fn location(&self) -> Option<&Path> {
+        self.location.as_deref()
+    }
+
+    /// Why the snapshot is empty and that is not the ordinary "no file".
+    #[must_use]
+    pub fn read_error(&self) -> Option<&str> {
+        self.read_error.as_deref()
+    }
+
+    /// The value one name resolves to: this file first, then the process
+    /// environment.
+    ///
+    /// A blank or whitespace-only line in the file is skipped rather than
+    /// offered as the answer, so clearing a box in the settings page falls
+    /// through to whatever else is configured and finally to the shipped
+    /// default — the same "set but empty is unset" rule
+    /// [`Settings::from_lookup`] applies to whatever it is handed.
+    #[must_use]
+    pub fn value(&self, name: &str) -> Option<String> {
+        self.file_value(name).or_else(|| std::env::var(name).ok())
+    }
+
+    /// What the file itself says for one name, with a blank read as "not said".
+    ///
+    /// Split from [`EnvConf::value`] so the rule is testable without the
+    /// process-wide environment — the same reason [`Settings::from_lookup`]
+    /// takes a lookup instead of reading the environment itself.
+    #[must_use]
+    fn file_value(&self, name: &str) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    }
+}
+
+/// Resolve one name through the sources [`Settings::from_files`] uses.
+///
+/// For the last two knobs that live outside `Settings`: the tool budget
+/// (`crate::tool_call::ENV_MAX_TOOL_ITERATIONS` and
+/// `crate::tool_call::ENV_MAX_TOOL_CALLS`). They stay outside because the code
+/// that spends them is `dio_app::tool_call::parse_tool_calls`, a pure function
+/// reached from the director, the state role and the chat loop alike — none of
+/// which carries a `Settings` down there. Threading one through is a refactor of
+/// its own, and this is the seam that keeps the ambient read out of `dio_llm`
+/// meanwhile.
+///
+/// Each of those reads `std::env::var` directly, which was correct while the
+/// conversation ran as a child process whose environment the interface filled
+/// from `env.conf`, and became quietly wrong when the conversation moved into
+/// this process: the file was still written, the boxes still showed the saved
+/// numbers, and the runtime saw the defaults. They go through here instead so
+/// there is one order to have opinions about.
+///
+/// The pacing knobs went the other way —
+/// [`Settings::hard_cap`] and [`Settings::decay_factor`] — because the thing
+/// that consumes them, `MultiCharDirector`, is built exactly once, in a function
+/// already holding a `Settings`. A value that can arrive as data should not be
+/// read from the surroundings: the decay rolls a random number, so its ambient
+/// version made the multi-character suite's determinism depend on the machine.
+#[must_use]
+pub fn env_conf_value(name: &str) -> Option<String> {
+    EnvConf::load().value(name)
+}
+
+/// The first user turn on which a character is offered
+/// `set_own_role_anchors`, read the same way [`Settings`] resolves every other
+/// knob: the settings file first, then the environment, then the shipped
+/// default.
+///
+/// Lives here rather than being passed into the tool list so that the gate has
+/// exactly one definition. Two callers each resolving it would be two places
+/// to forget, and the failure would be a gate that opens or stays shut
+/// depending on who asked.
+#[must_use]
+pub fn role_anchor_unlock_turn() -> u32 {
+    Settings::from_files().role_anchor_unlock_turn
 }
 
 #[cfg(test)]
@@ -624,6 +1336,55 @@ mod tests {
             dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD
         );
         assert_eq!(s.divergence_config().threshold(), s.divergence_threshold);
+    }
+
+    /// The window and its multiplier ship as the two numbers the window module
+    /// documents: twenty turns, ten records per turn — two hundred records.
+    ///
+    /// Pinned against `dio_core` rather than against a literal, because the
+    /// constant that says "ten" is the one the window's own tests are written
+    /// against. A default restated in two crates is a default that disagrees in
+    /// one of them the day somebody tunes the other.
+    #[test]
+    fn the_window_defaults_to_twenty_turns_and_two_hundred_records() {
+        let s = Settings::default();
+        assert_eq!(s.history_window, DEFAULT_HISTORY_WINDOW);
+        assert_eq!(s.history_window, 20);
+        assert_eq!(
+            s.history_records_per_turn,
+            dio_core::window::RECORDS_PER_WINDOW_TURN
+        );
+        assert_eq!(
+            s.history_window * s.history_records_per_turn,
+            200,
+            "the shipped pair is owner's two hundred messages"
+        );
+    }
+
+    /// A multiplier of zero falls back instead of blanking every prompt.
+    ///
+    /// Unlike the window itself — where zero is a real choice — zero here
+    /// multiplies the window to nothing while the settings page still shows a
+    /// window of twenty. That is a mistyped box, so it reads as the default.
+    #[test]
+    fn a_zero_multiplier_is_a_typo_rather_than_a_demand_for_no_history() {
+        let s = Settings::from_lookup(&|name| match name {
+            ENV_HISTORY_RECORDS_PER_TURN => Some("0".to_owned()),
+            _ => None,
+        });
+        assert_eq!(
+            s.history_records_per_turn, DEFAULT_HISTORY_RECORDS_PER_TURN,
+            "zero is the one value this knob cannot mean what it says"
+        );
+
+        let zero_window = Settings::from_lookup(&|name| match name {
+            ENV_HISTORY_WINDOW => Some("0".to_owned()),
+            _ => None,
+        });
+        assert_eq!(
+            zero_window.history_window, 0,
+            "but a zero window is the control arm and is honoured"
+        );
     }
 
     /// M2: the shipped default is the named constant, for the same reason
@@ -734,12 +1495,13 @@ mod tests {
         // hatch quietly stops existing.
         //
         // Named for what it actually asserts. The neighbouring behaviour --
-        // `from_env` treating an unparseable DIORAMA_CHAT_TIMEOUT_SECS as
+        // `from_lookup` treating an unparseable DIORAMA_CHAT_TIMEOUT_SECS as
         // absent and landing on 120s rather than 20s -- is NOT covered here,
-        // because exercising it means mutating process-global environment
-        // state while the rest of this suite runs in parallel. It is held by
-        // the `.or(d.chat_timeout)` line in `from_env` and by the static check
-        // that the line is still there.
+        // because exercising it through `from_env` means mutating
+        // process-global environment state while the rest of this suite runs
+        // in parallel. It is held by the `.or(d.chat_timeout)` line in
+        // `from_lookup` and, now that the lookup is injectable, by
+        // `an_unusable_timeout_in_the_lookup_falls_back_to_the_default`.
         let s = Settings {
             chat_timeout: None,
             ..Settings::default()
@@ -757,6 +1519,35 @@ mod tests {
         assert!(
             !Settings::default().chat_thinking,
             "a hidden reasoning trace must not be the default cost of a line of dialogue"
+        );
+    }
+
+    /// The card tool is offered unless the owner turns it off.
+    #[test]
+    fn the_card_tool_is_on_by_default() {
+        assert!(
+            Settings::default().card_tool_enabled,
+            "a character asking for somebody new is the feature working"
+        );
+    }
+
+    /// `true`/`false` are read case-insensitively; unset is the default (on).
+    #[test]
+    fn the_card_tool_switch_reads_true_and_false_from_the_lookup() {
+        let on = Settings::from_lookup(&|name| {
+            (name == ENV_CARD_TOOL_ENABLED).then(|| "TRUE".to_owned())
+        });
+        assert!(on.card_tool_enabled);
+
+        let off = Settings::from_lookup(&|name| {
+            (name == ENV_CARD_TOOL_ENABLED).then(|| "false".to_owned())
+        });
+        assert!(!off.card_tool_enabled);
+
+        let unset = Settings::from_lookup(&|_| None);
+        assert_eq!(
+            unset.card_tool_enabled,
+            Settings::default().card_tool_enabled
         );
     }
 
@@ -848,18 +1639,446 @@ mod tests {
         assert_eq!(ep.model(), "tiny");
         assert_eq!(ep.timeout(), Duration::from_secs(7));
     }
-}
 
-/// The first user turn on which a character is offered
-/// `set_own_role_anchors`, read the same way [`Settings`] resolves every other
-/// knob: the settings file first, then the environment, then the shipped
-/// default.
-///
-/// Lives here rather than being passed into the tool list so that the gate has
-/// exactly one definition. Two callers each resolving it would be two places
-/// to forget, and the failure would be a gate that opens or stays shut
-/// depending on who asked.
-#[must_use]
-pub fn role_anchor_unlock_turn() -> u32 {
-    Settings::from_env().role_anchor_unlock_turn
+    /// The env **names** are the wire format, so they are pinned here the same
+    /// way `dio_llm::hub::keys` pins `DIORAMA_KEY_CHAT`.
+    ///
+    /// Every one of these strings is what the Tauri settings page writes into
+    /// `env.conf` and what a user's shell profile already carries, so renaming
+    /// one does not break a build — it makes every existing setting quietly stop
+    /// being read, with an error nowhere. The named-constant refactor this table
+    /// came out of is exactly the moment such a rename becomes easy to type.
+    ///
+    /// The two at the bottom are not `Settings` fields — the tool budget is
+    /// spent by code that never sees one — and they are in this table for that
+    /// very reason: they were among the names the old per-name forwarding list
+    /// dropped, and dropping one costs a saved setting without costing a compile.
+    /// The reply ceiling beside them (`ENV_HARD_CAP`, `ENV_DECAY_FACTOR`) is now a
+    /// `Settings` field for the opposite reason: a value that can travel as data
+    /// should not be looked up ambiently.
+    #[test]
+    fn the_env_names_are_the_ones_the_settings_page_writes() {
+        let pinned: &[(&str, &str)] = &[
+            (ENV_WRITE_ENDPOINT, "DIORAMA_WRITE_ENDPOINT"),
+            (ENV_WRITE_MODEL, "DIORAMA_WRITE_MODEL"),
+            (ENV_WRITE_TIMEOUT_SECS, "DIORAMA_WRITE_TIMEOUT_SECS"),
+            (ENV_CHAT_ENDPOINT, "DIORAMA_CHAT_ENDPOINT"),
+            (ENV_CHAT_MODEL, "DIORAMA_CHAT_MODEL"),
+            (ENV_CHAT_TIMEOUT_SECS, "DIORAMA_CHAT_TIMEOUT_SECS"),
+            (ENV_CHAT_THINKING, "DIORAMA_CHAT_THINKING"),
+            (ENV_CARD_TOOL_ENABLED, "DIORAMA_CARD_TOOL_ENABLED"),
+            (ENV_DIRECTOR_ENDPOINT, "DIORAMA_DIRECTOR_ENDPOINT"),
+            (ENV_DIRECTOR_MODEL, "DIORAMA_DIRECTOR_MODEL"),
+            (ENV_DIRECTOR_TIMEOUT_SECS, "DIORAMA_DIRECTOR_TIMEOUT_SECS"),
+            (ENV_DIRECTOR_MAX_RETRIES, "DIORAMA_DIRECTOR_MAX_RETRIES"),
+            (
+                ENV_DIRECTOR_RETRY_DELAY_MS,
+                "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
+            ),
+            (ENV_STATE_ENDPOINT, "DIORAMA_STATE_ENDPOINT"),
+            (ENV_STATE_MODEL, "DIORAMA_STATE_MODEL"),
+            (ENV_STATE_TIMEOUT_SECS, "DIORAMA_STATE_TIMEOUT_SECS"),
+            (ENV_STATE_MAX_RETRIES, "DIORAMA_STATE_MAX_RETRIES"),
+            (ENV_STATE_RETRY_DELAY_MS, "DIORAMA_STATE_RETRY_DELAY_MS"),
+            (ENV_DIVERGENCE_THRESHOLD, "DIORAMA_DIVERGENCE_THRESHOLD"),
+            (ENV_SELF_WRITE_ROUNDS, "DIORAMA_SELF_WRITE_ROUNDS"),
+            (
+                ENV_ROLE_ANCHOR_UNLOCK_TURN,
+                "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
+            ),
+            (ENV_HISTORY_WINDOW, "DIORAMA_HISTORY_WINDOW"),
+            (
+                ENV_HISTORY_RECORDS_PER_TURN,
+                "DIORAMA_HISTORY_RECORDS_PER_TURN",
+            ),
+            (ENV_HARD_CAP, "DIORAMA_HARD_CAP"),
+            (ENV_DECAY_FACTOR, "DIORAMA_DECAY_FACTOR"),
+            (ENV_REPLY_STRATEGY, "DIORAMA_REPLY_STRATEGY"),
+            (ENV_WORLD_NAME, "DIORAMA_WORLD_NAME"),
+            (ENV_UNRESOLVED_NAME, "DIORAMA_UNRESOLVED_NAME"),
+            (ENV_NO_REPLY_NOTICE, "DIORAMA_NO_REPLY_NOTICE"),
+            (
+                crate::tool_call::ENV_MAX_TOOL_ITERATIONS,
+                "DIORAMA_MAX_TOOL_ITERATIONS",
+            ),
+            (
+                crate::tool_call::ENV_MAX_TOOL_CALLS,
+                "DIORAMA_MAX_TOOL_CALLS",
+            ),
+        ];
+        for (named, on_the_wire) in pinned {
+            assert_eq!(named, on_the_wire, "env name drifted: {named}");
+        }
+    }
+
+    /// 默认那句话在场，而且空串确实能把它关掉 —— 后者是本项与其它字符串
+    /// 旋钮唯一不同的规则，必须被钉住。
+    #[test]
+    fn the_no_reply_notice_defaults_to_a_sentence_and_empty_turns_it_off() {
+        assert_eq!(Settings::default().no_reply_notice, DEFAULT_NO_REPLY_NOTICE);
+        assert!(!DEFAULT_NO_REPLY_NOTICE.is_empty());
+
+        let off = Settings::from_lookup(&|name| (name == ENV_NO_REPLY_NOTICE).then(String::new));
+        assert_eq!(off.no_reply_notice, "", "空串是「不显示」，不是「用默认」");
+
+        let custom = Settings::from_lookup(&|name| {
+            (name == ENV_NO_REPLY_NOTICE).then(|| "  没人应声。  ".to_owned())
+        });
+        assert_eq!(custom.no_reply_notice, "没人应声。", "字符串旋钮照常 trim");
+    }
+
+    /// 默认那句话必须是产品说明文语域 —— 陈述句、无人称、无语气词、无含糊词。
+    ///
+    /// 词面取自 `frontend/src/copyRules.ts`（文案门禁的唯一规则表）在本串上
+    /// 会命中的那几条；那份规则表扫不到 Rust 常量，所以在这里钉一份等价断言。
+    /// 旧默认值「啊咧，好像没有得到任何回应。」正是语气词加含糊词，这条测试
+    /// 让它不能再回来。
+    #[test]
+    fn the_default_no_reply_notice_is_product_prose() {
+        let text = DEFAULT_NO_REPLY_NOTICE;
+
+        let colloquial = ["吗", "呢", "吧", "嘛", "啊", "呀", "哦", "啦", "啥", "咋"];
+        let hedging = ["好像", "大概", "似乎", "或许", "也许", "应该是"];
+        let person = ["您", "你", "我们", "我的"];
+
+        for word in colloquial {
+            assert!(!text.contains(word), "默认文案含语气词「{word}」：{text}");
+        }
+        for word in hedging {
+            assert!(!text.contains(word), "默认文案含含糊词「{word}」：{text}");
+        }
+        for word in person {
+            assert!(!text.contains(word), "默认文案含第二人称「{word}」：{text}");
+        }
+        assert!(text.ends_with('。'), "默认文案是陈述句，以句号收束：{text}");
+    }
+
+    /// The host's composed pairs must win exactly like the same name/value
+    /// pair won when it sat in the child's environment.
+    #[test]
+    fn an_override_in_the_lookup_wins_over_the_default() {
+        let s = Settings::from_lookup(&|name| {
+            (name == ENV_CHAT_ENDPOINT).then(|| "http://127.0.0.1:9999/v1".to_owned())
+        });
+        assert_eq!(s.chat_endpoint, "http://127.0.0.1:9999/v1");
+        // And a name the lookup does not know still lands on the default.
+        assert_eq!(s.chat_model, Settings::default().chat_model);
+    }
+
+    /// Set-but-blank is "unset" through the lookup too — the same rule the
+    /// environment always had (`FOO=` is how people disable an override),
+    /// because an `env.conf` line typed with no value must not configure an
+    /// endpoint of `""`.
+    #[test]
+    fn a_blank_or_whitespace_override_in_the_lookup_counts_as_unset() {
+        for blank in ["", "   "] {
+            let s = Settings::from_lookup(&|name| {
+                (name == ENV_WRITE_ENDPOINT).then(|| blank.to_owned())
+            });
+            assert_eq!(
+                s.write_endpoint,
+                Settings::default().write_endpoint,
+                "blank={blank:?} must read as unset"
+            );
+        }
+    }
+
+    /// The per-field fallback quirks survive the move into the lookup: a zero
+    /// or unparseable timeout is ignored, and on the chat arm "ignored" means
+    /// **the default**, not `None` — the asymmetry the `.or(d.chat_timeout)`
+    /// line in `from_lookup` exists to keep.
+    #[test]
+    fn an_unusable_timeout_in_the_lookup_falls_back_to_the_default() {
+        for junk in ["0", "not-a-number"] {
+            let s = Settings::from_lookup(&|name| {
+                (name == ENV_CHAT_TIMEOUT_SECS).then(|| junk.to_owned())
+            });
+            assert_eq!(
+                s.chat_timeout,
+                Some(DEFAULT_CHAT_TIMEOUT),
+                "a rejected {junk:?} override must not drop the chat role onto \
+                 the endpoint default"
+            );
+            // The write arm has no default of its own: there, a rejected
+            // override falling through to `None` *is* the default.
+            let s = Settings::from_lookup(&|name| {
+                (name == ENV_WRITE_TIMEOUT_SECS).then(|| junk.to_owned())
+            });
+            assert_eq!(s.write_timeout, None);
+        }
+        // A usable override still parses, on both arms.
+        let s = Settings::from_lookup(&|name| match name {
+            ENV_CHAT_TIMEOUT_SECS => Some("9".to_owned()),
+            ENV_WRITE_TIMEOUT_SECS => Some("7".to_owned()),
+            _ => None,
+        });
+        assert_eq!(s.chat_timeout, Some(Duration::from_secs(9)));
+        assert_eq!(s.write_timeout, Some(Duration::from_secs(7)));
+    }
+
+    /// The wrapper is really the same rules and nothing else: with the process
+    /// environment as the lookup, `from_lookup` must produce the very same
+    /// `Settings` as `from_env`. Asserting agreement rather than values keeps
+    /// this true whatever the developer's shell exports — including nothing.
+    /// (Both reads hit the same live environment; the existing env-round-trip
+    /// tests above already accept the narrow race this leaves with them.)
+    #[test]
+    fn the_env_wrapper_and_the_lookup_agree_on_the_process_environment() {
+        let via_process = Settings::from_env();
+        let via_lookup = Settings::from_lookup(&|name| std::env::var(name).ok());
+        assert_eq!(via_process, via_lookup);
+    }
+
+    /// The three knobs that refuse the environment must refuse the lookup as
+    /// hard: a host that offers a settle wait or a backoff gets the same
+    /// answer a user editing their shell profile always got — none. These
+    /// names have no `ENV_*` constant precisely because nothing reads them;
+    /// offering the plausible spellings is the point of this test.
+    #[test]
+    fn the_lookup_cannot_override_the_three_exempt_knobs() {
+        let offered: &[&str] = &[
+            "DIORAMA_STATE_SETTLE_WAIT",
+            "DIORAMA_QUEUE_RETRY_BASE_DELAY_MS",
+            "DIORAMA_QUEUE_RETRY_MAX_BACKOFF_SECS",
+        ];
+        let s = Settings::from_lookup(&|name| offered.contains(&name).then(|| "1".to_owned()));
+        let d = Settings::default();
+        assert_eq!(s.state_settle_wait, d.state_settle_wait);
+        assert_eq!(s.queue_retry_base_delay, d.queue_retry_base_delay);
+        assert_eq!(s.queue_retry_max_backoff, d.queue_retry_max_backoff);
+    }
+
+    /// The parser is the one the settings page writes against, and it is
+    /// forgiving in exactly the way this file needs: a hand-added comment or a
+    /// stray `export` with no `=` must not stop a conversation from starting.
+    #[test]
+    fn env_conf_parses_export_lines_and_skips_everything_else() {
+        let content = "\
+# a hand-added comment
+export DIORAMA_CHAT_MODEL=\"sensenova-6.8-flash-lite\"
+  export DIORAMA_HARD_CAP='9'
+export DIORAMA_WORLD_NAME=云隐剑冢
+not an export line
+export DIORAMA_UNRESOLVED_NAME
+";
+        let entries = EnvConf::parse(content);
+        assert_eq!(
+            entries,
+            vec![
+                (
+                    "DIORAMA_CHAT_MODEL".to_owned(),
+                    "sensenova-6.8-flash-lite".to_owned()
+                ),
+                ("DIORAMA_HARD_CAP".to_owned(), "9".to_owned()),
+                ("DIORAMA_WORLD_NAME".to_owned(), "云隐剑冢".to_owned()),
+            ],
+            "quotes stripped, unquoted kept, comment and value-less lines skipped"
+        );
+    }
+
+    /// Saving one field must not erase keys the form has no field for. This is
+    /// the regression that let a save wipe hand-added keys and comments.
+    #[test]
+    fn env_conf_merge_keeps_unknown_keys_and_comments() {
+        let existing = "\
+# hand-added comment
+export DIORAMA_CHAT_MODEL=\"old-model\"
+export DIORAMA_HAND_WRITTEN=\"keep-me\"
+
+export DIORAMA_CARD_TOOL_ENABLED=\"on\"
+";
+        let updates = vec![(
+            "DIORAMA_CHAT_MODEL".to_owned(),
+            Some("new-model".to_owned()),
+        )];
+        let merged = EnvConf::merge(existing, &updates);
+        assert!(merged.contains("# hand-added comment"), "comment survives");
+        assert!(
+            merged.contains("export DIORAMA_HAND_WRITTEN=\"keep-me\""),
+            "unknown key survives"
+        );
+        assert!(
+            merged.contains("export DIORAMA_CARD_TOOL_ENABLED=\"on\""),
+            "key with no form field survives"
+        );
+        assert!(
+            merged.contains("export DIORAMA_CHAT_MODEL=\"new-model\""),
+            "known key replaced"
+        );
+        assert!(!merged.contains("old-model"), "old value gone");
+    }
+
+    /// An emptied box clears its key; a key the file lacks gets appended.
+    #[test]
+    fn env_conf_merge_removes_none_and_appends_new_keys() {
+        let existing = "export DIORAMA_CHAT_MODEL=\"old\"\nexport DIORAMA_WORLD_NAME=\"keep\"\n";
+        let updates = vec![
+            ("DIORAMA_CHAT_MODEL".to_owned(), None),
+            (
+                "DIORAMA_HISTORY_WINDOW".to_owned(),
+                Some("25".to_owned()),
+            ),
+        ];
+        let merged = EnvConf::merge(existing, &updates);
+        assert!(!merged.contains("DIORAMA_CHAT_MODEL"), "None removes the key");
+        assert!(
+            merged.contains("export DIORAMA_WORLD_NAME=\"keep\""),
+            "untouched key survives"
+        );
+        assert!(
+            merged.contains("export DIORAMA_HISTORY_WINDOW=\"25\""),
+            "absent key appended"
+        );
+    }
+
+    /// Duplicates of a managed key collapse to the one new value.
+    #[test]
+    fn env_conf_merge_drops_duplicates_of_managed_keys() {
+        let existing = "\
+export DIORAMA_HARD_CAP=\"4\"
+export DIORAMA_HARD_CAP=\"8\"
+export DIORAMA_HARD_CAP=\"12\"
+";
+        let updates = vec![("DIORAMA_HARD_CAP".to_owned(), Some("6".to_owned()))];
+        let merged = EnvConf::merge(existing, &updates);
+        assert_eq!(
+            merged.matches("DIORAMA_HARD_CAP").count(),
+            1,
+            "one line for the managed key"
+        );
+        assert!(merged.contains("export DIORAMA_HARD_CAP=\"6\""));
+    }
+
+    /// A line saved from an emptied box is the user saying "no opinion", and it
+    /// must not reach the runtime as an empty endpoint.
+    #[test]
+    fn a_blank_value_in_env_conf_is_not_offered_as_an_override() {
+        let conf = EnvConf::from_entries(EnvConf::parse(
+            "export DIORAMA_CHAT_ENDPOINT=\"\"\nexport DIORAMA_CHAT_MODEL=\"   \"\n",
+        ));
+        assert_eq!(conf.file_value(ENV_CHAT_ENDPOINT), None);
+        assert_eq!(conf.file_value(ENV_CHAT_MODEL), None);
+        assert_eq!(conf.file_value("DIORAMA_NOT_A_KNOB"), None);
+    }
+
+    /// The knob this layer used to lose: a name the runtime reads that the old
+    /// hand-written list in the Tauri crate did not carry.
+    ///
+    /// Under the list, saving one of these in the interface filled the box on
+    /// the next visit and changed nothing — the page displayed a number no
+    /// conversation ran with, which is the failure a list makes undetectable.
+    /// There is no list any more, so what this pins is the shape of the fix:
+    /// whatever pairs the file holds, the one lookup reaches every field.
+    #[test]
+    fn a_saved_knob_reaches_settings_without_any_list_naming_it_first() {
+        let conf = EnvConf::from_entries(EnvConf::parse(
+            "export DIORAMA_ROLE_ANCHOR_UNLOCK_TURN=\"3\"
+export DIORAMA_SELF_WRITE_ROUNDS=\"4\"
+export DIORAMA_HARD_CAP=\"12\"
+export DIORAMA_DECAY_FACTOR=\"0.5\"
+export DIORAMA_WORLD_NAME=\"云隐剑冢\"
+export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
+",
+        ));
+        let s = Settings::from_lookup(&|name| conf.value(name));
+        assert_eq!(s.role_anchor_unlock_turn, 3);
+        assert_eq!(s.self_write_rounds, 4);
+        assert_eq!(s.hard_cap, 12);
+        assert!((s.decay_factor - 0.5).abs() < 0.001);
+        assert_eq!(s.world_name, "云隐剑冢");
+        assert_eq!(s.unresolved_name, "查无此人");
+    }
+
+    /// The two pacing knobs, parsed by the same rules as every other number.
+    ///
+    /// The zero cases are the ones worth pinning, and they point in opposite
+    /// directions. `DIORAMA_HARD_CAP=0` is what a mistyped box produces and
+    /// honouring it would mute every character in the session, so it falls back;
+    /// `DIORAMA_DECAY_FACTOR=0` is a coherent request — one answer per user turn
+    /// — so it is honoured.
+    #[test]
+    fn the_director_pacing_knobs_fall_back_instead_of_muting_the_cast() {
+        let d = Settings::default();
+
+        // Unparseable: both fall back.
+        let s = Settings::from_lookup(&|name| match name {
+            ENV_HARD_CAP => Some("not_a_number".to_owned()),
+            ENV_DECAY_FACTOR => Some("not_a_float".to_owned()),
+            _ => None,
+        });
+        assert_eq!(s.hard_cap, d.hard_cap);
+        assert!((s.decay_factor - d.decay_factor).abs() < 0.001);
+
+        // A zero ceiling is treated as the same mistake: no character may speak.
+        let s = Settings::from_lookup(&|name| (name == ENV_HARD_CAP).then(|| "0".to_owned()));
+        assert_eq!(s.hard_cap, d.hard_cap);
+
+        // A zero *factor* is not a mistake, so it is kept rather than discarded.
+        let s = Settings::from_lookup(&|name| (name == ENV_DECAY_FACTOR).then(|| "0".to_owned()));
+        assert!((s.decay_factor - 0.0).abs() < 0.001);
+    }
+
+    /// The file is asked first, for every knob — which is the whole precedence
+    /// rule, stated once and in one place.
+    #[test]
+    fn the_file_is_asked_before_the_environment_for_every_knob() {
+        // Every name the settings page can write, including the two the page
+        // wrote to a file nothing read: `DIORAMA_HARD_CAP` and
+        // `DIORAMA_DECAY_FACTOR` are `Settings` fields now, and a knob is only
+        // covered if it is in this list.
+        let names: &[&str] = &[
+            ENV_WRITE_ENDPOINT,
+            ENV_WRITE_MODEL,
+            ENV_CHAT_ENDPOINT,
+            ENV_CHAT_MODEL,
+            ENV_CHAT_THINKING,
+            ENV_CARD_TOOL_ENABLED,
+            ENV_DIVERGENCE_THRESHOLD,
+            ENV_SELF_WRITE_ROUNDS,
+            ENV_ROLE_ANCHOR_UNLOCK_TURN,
+            ENV_HISTORY_WINDOW,
+            ENV_HISTORY_RECORDS_PER_TURN,
+            ENV_HARD_CAP,
+            ENV_DECAY_FACTOR,
+            ENV_DIRECTOR_ENDPOINT,
+            ENV_DIRECTOR_MODEL,
+            ENV_STATE_ENDPOINT,
+            ENV_STATE_MODEL,
+            ENV_REPLY_STRATEGY,
+            ENV_WORLD_NAME,
+            ENV_UNRESOLVED_NAME,
+        ];
+        let conf = EnvConf::from_entries(
+            names
+                .iter()
+                .map(|name| ((*name).to_owned(), "from-the-file".to_owned()))
+                .collect(),
+        );
+        for name in names {
+            assert_eq!(
+                conf.value(name).as_deref(),
+                Some("from-the-file"),
+                "{name} answered by the file must not fall through to the \
+                 environment — `value` asks the file and only reaches the \
+                 environment when the file says nothing"
+            );
+        }
+    }
+
+    /// The reader and the writer of `env.conf` must point at one file; two
+    /// parsers of the same name is how a saved setting goes missing.
+    #[test]
+    fn the_settings_file_is_named_by_the_path_rule() {
+        assert_eq!(EnvConf::FILE, dio_core::paths::DEFAULT_ENV_FILE);
+        // A machine with no resolvable config root is a `paths` failure rather
+        // than a wrong name, so only assert the component when there is a root.
+        if let Ok(path) = EnvConf::path() {
+            assert_eq!(
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned()),
+                Some(EnvConf::FILE.to_owned()),
+                "the reader must point at the file the settings page writes"
+            );
+        }
+    }
 }

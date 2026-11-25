@@ -146,7 +146,7 @@ fn the_schema_carries_the_story_ruler_tables() {
     // is written that way: an equality here is satisfied only by deleting the
     // assertion when the schema moves on, and deleting it loses the ordering
     // claim it was making.
-    assert!(
+    const _: () = assert!(
         SCHEMA_VERSION >= 23,
         "this slice added v23; anything above it also satisfies this"
     );

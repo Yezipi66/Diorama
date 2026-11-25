@@ -1,31 +1,27 @@
-//! One exit for writing a card, and every exit re-bases the state.
+//! The global chain and the session's runtime are separate writes.
 //!
-//! # The failure this file exists to prevent
+//! # The invariant this file pins
 //!
-//! A card revision says "this character now believes X". The state's copy of
-//! that field, and the divergence counter that was counting how long the
-//! character had disagreed with the *old* baseline, both still say otherwise.
-//! Left alone, the very event that resolves a divergence is the one that would
-//! make the counter keep counting: the State LLM agrees with the character, the
-//! card moves to meet it, and the streak runs on regardless.
+//! A card revision on the global chain says "this character now believes X".
+//! The session's state — its interior copy of the field, and the divergence
+//! streak counting how long the character had disagreed with the baseline — is
+//! **not** rebased by that write. A global edit is an author's act on the
+//! character's shared history; whether any given session adopts it, and whether
+//! its counters are re-based, is that session's own decision.
 //!
-//! # Why one function and not three
-//!
-//! `apply_evaluation`, `apply_manual_edit` and `rollback` are three ways to write
-//! a card, and each of them was a place where the re-base could be forgotten. A
-//! fourth entry point — restoring a snapshot, say — would be a fourth chance, and
-//! nobody re-reads the three old ones when adding it. So the re-base is not
-//! attached to any of them: [`card_apply::commit_card_change`] is the only place
-//! it happens, and each caller hands it the version-producing step.
-//!
-//! The tests below check all three entries, not just the two that are obvious,
-//! because the third is the one nobody thinks about.
+//! The three entries that do move a session's card portion — a rebase, a hand
+//! edit and the State LLM's evaluation — clear the counters of the fields they
+//! changed. A global write is none of the three, so it clears nothing. The
+//! failure this file exists to prevent is the old auto-rebase: a manual edit
+//! anywhere silently zeroing a live streak in every session, which would let an
+//! operator's edit to one conversation's character re-arm every other
+//! conversation's evaluator.
 
 use std::path::Path;
 
 use dio_app::card_apply;
 use dio_core::character_card::{CharacterCard, CharacterCore};
-use dio_core::divergence::{DivergenceConfig, DivergenceCounter};
+use dio_core::divergence::{DivergenceConfig, DivergenceCounter, DivergenceStore};
 use dio_core::scope::EvolvedField;
 use dio_core::session::{CharacterId, SessionId};
 use dio_store::SqliteCharacterMemoryRepository;
@@ -57,8 +53,7 @@ fn card() -> CharacterCard {
         cold_start: None,
         // A model may only write a field the card itself declares mutable.
         // Without this the State LLM's claim is refused by the chain for a
-        // reason that has nothing to do with the re-base under test, and the
-        // test would pass for the wrong one.
+        // reason that has nothing to do with the invariant under test.
         adaptive_interface: dio_core::character_card::AdaptiveInterface {
             dynamic_field_declarations: vec!["core.core_personality".to_string()],
             ..Default::default()
@@ -72,11 +67,8 @@ fn open(path: &Path) -> SqliteCharacterMemoryRepository {
 }
 
 /// Give the character a stored interior equal to the card's — the bind-time
-/// baseline — so a change to it later is observable.
+/// baseline — so a later change to it is observable.
 fn baseline(repo: &SqliteCharacterMemoryRepository, character: &CharacterId) {
-    // A card write needs a chain to revise: "restore an earlier version" and
-    // "edit the current one" are both operations on a head, and a character with
-    // no versions has none.
     card_apply::seed_baseline(repo, character, &card(), 1_000).unwrap();
     repo.save_evolved_interior(
         &session(),
@@ -108,37 +100,23 @@ fn drifting() -> DivergenceCounter {
 }
 
 // ---------------------------------------------------------------------------
-// The single exit itself
+// A global manual edit
 // ---------------------------------------------------------------------------
 
-/// Editing a field by hand moves the state's copy of that field to the new
-/// card value, and zeroes that field's streak.
-///
-/// Both halves, in one test, because they are one decision: a new card value is
-/// a new baseline, and the state and the counter both have to agree that the
-/// disagreements measured against the old one are over.
+/// A hand edit on the global chain moves the chain and nothing else. The
+/// session's interior keeps its own value, and the streak that was counting a
+/// disagreement against the old baseline keeps counting — the global edit is
+/// not this session's baseline change, and treating it as one would zero a
+/// live streak for a change this conversation never adopted.
 #[test]
-fn a_manual_edit_rebases_the_state_and_clears_that_field_only() {
+fn a_global_manual_edit_leaves_the_interior_and_counters_alone() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir.path().join("story.db"));
     baseline(&repo, &painter());
-    let counter = drifting();
-    counter.persist(&repo, &session()).unwrap();
+    drifting().persist(&repo, &session()).unwrap();
 
-    card_apply::commit_card_change(&repo, &session(), &painter(), || {
-        Ok((
-            (),
-            card_apply::apply_manual_edit(
-                &repo,
-                &painter(),
-                "core.core_personality",
-                "健谈",
-                2_000,
-            )?
-            .revision,
-        ))
-    })
-    .unwrap();
+    card_apply::apply_manual_edit(&repo, &painter(), "core.core_personality", "健谈", 2_000)
+        .unwrap();
 
     let interior = repo
         .load_evolved_interior(&session(), &painter())
@@ -146,8 +124,8 @@ fn a_manual_edit_rebases_the_state_and_clears_that_field_only() {
         .unwrap();
     assert_eq!(
         interior.personality,
-        vec!["健谈"],
-        "the state must hold the field's new card value"
+        vec!["寡言"],
+        "the global chain must not reach into the session's state"
     );
     assert_eq!(
         interior.principles,
@@ -158,23 +136,33 @@ fn a_manual_edit_rebases_the_state_and_clears_that_field_only() {
     let after = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(
         after.get(&painter(), EvolvedField::Personality.as_key()),
-        0,
-        "the edited field's streak starts again from the new baseline"
+        10,
+        "a streak measured against the old baseline is not ended by a global write"
     );
     assert_eq!(
         after.get(&painter(), EvolvedField::Principles.as_key()),
         10,
         "a field nobody edited keeps counting"
     );
+    assert_eq!(
+        card_apply::head_revision(&repo, &painter())
+            .unwrap()
+            .version,
+        1,
+        "the chain itself did move"
+    );
 }
 
-/// A card-only field has no state copy to re-base, but it still has a streak,
-/// and the streak was measured against a baseline that no longer exists. So the
-/// clear is keyed on the **card field that changed**, not on "is there a state
-/// field for this" — otherwise a hand edit to an identity field would leave a
-/// counter running against a value nothing will ever produce again.
+/// A card-only field has no state copy, and a global edit to it still leaves
+/// its stored streak running. The clear that ends a streak belongs to the
+/// session entries, keyed on the fields *they* changed.
+///
+/// `core.core_identity` is no longer an observed field, so the watcher drops
+/// its row on restore; the row is still the thing a session entry's clear would
+/// delete, and that is what this pins — a global write is not the thing that
+/// deletes it.
 #[test]
-fn an_edit_to_a_field_with_no_state_copy_still_clears_its_streak() {
+fn a_global_edit_to_a_field_with_no_state_copy_leaves_its_streak_running() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir.path().join("story.db"));
     baseline(&repo, &painter());
@@ -184,120 +172,45 @@ fn an_edit_to_a_field_with_no_state_copy_still_clears_its_streak() {
     }
     counter.persist(&repo, &session()).unwrap();
 
-    card_apply::commit_card_change(&repo, &session(), &painter(), || {
-        Ok((
-            (),
-            card_apply::apply_manual_edit(
-                &repo,
-                &painter(),
-                "core.core_identity",
-                "不再沉默的画师",
-                2_000,
-            )?
-            .revision,
-        ))
-    })
+    card_apply::apply_manual_edit(
+        &repo,
+        &painter(),
+        "core.core_identity",
+        "不再沉默的画师",
+        2_000,
+    )
     .unwrap();
 
-    let after = DivergenceCounter::restore(&repo, &session(), Default::default());
+    let rows = repo.load_divergence_counts(&session()).unwrap();
+    let count = rows
+        .iter()
+        .find(|(id, field, _)| id == &painter() && field == "core_identity")
+        .map(|(_, _, count)| *count)
+        .expect("the row is kept");
     assert_eq!(
-        after.get(&painter(), "core_identity"),
-        0,
-        "a new baseline ends the disagreement it measured"
+        count, 7,
+        "a global write is not a session's baseline change, so the streak stands"
     );
 }
 
 // ---------------------------------------------------------------------------
-// Every entry goes through it
+// A global rollback
 // ---------------------------------------------------------------------------
 
-/// The State LLM's long-term evaluation is the second entry, and the one the
-/// divergence mechanism was built to feed. When it decides the card is out of
-/// date, the counter that asked the question must stop counting — otherwise the
-/// trigger re-fires on every subsequent round for a field that has just been
-/// agreed with.
+/// A rollback is a global card write like any other: it appends a version and
+/// leaves the session's interior and counters exactly where they were. The
+/// session follows only when the person rebases onto the new version.
 #[test]
-fn a_long_term_evaluation_rebases_and_clears_through_the_same_exit() {
+fn a_global_rollback_leaves_the_interior_and_counters_alone() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir.path().join("story.db"));
     baseline(&repo, &painter());
-    let counter = drifting();
-    counter.persist(&repo, &session()).unwrap();
-
-    // A chain with a baseline to revise, and an evaluation that revises the
-    // character's personality.
-    let head = card();
-    card_apply::seed_baseline(&repo, &painter(), &head, 1_000).unwrap();
-    let evaluation = dio_app::long_term::LongTermEvaluation {
-        session: session(),
-        character: painter(),
-        divergent_field: "core_personality".to_string(),
-        observations: 10,
-        threshold: 50,
-        summary: "他确实变健谈了".to_string(),
-        accepted: vec![dio_app::long_term::AcceptedCandidate {
-            candidate: dio_app::long_term::CardChangeCandidate {
-                character: PAINTER.to_string(),
-                field: "core.core_personality".to_string(),
-                before: "寡言".to_string(),
-                after: "健谈".to_string(),
-                reason: "他这一路话越来越多".to_string(),
-                source_turn_ids: vec!["turn-1".to_string()],
-            },
-            base_card_version: String::new(),
-        }],
-        rejected: Vec::new(),
-    };
-
-    card_apply::commit_card_change(&repo, &session(), &painter(), || {
-        Ok((
-            (),
-            card_apply::apply_evaluation(&repo, &evaluation, 2_000)?
-                .revision
-                .expect("the claim is accepted"),
-        ))
-    })
-    .unwrap();
-
-    let interior = repo
-        .load_evolved_interior(&session(), &painter())
-        .unwrap()
-        .unwrap();
-    assert_eq!(interior.personality, vec!["健谈"]);
-    let after = DivergenceCounter::restore(&repo, &session(), Default::default());
-    assert_eq!(after.get(&painter(), EvolvedField::Personality.as_key()), 0);
-}
-
-/// Rollback is the third entry, and the one this file exists for. A rollback
-/// is a card write like any other — it changes what the character believes, and
-/// the state has to follow it or the character is left holding a personality the
-/// card no longer declares. Its streak has to be cleared for the same reason.
-///
-/// This is asserted separately because a rollback reaching the re-base is not
-/// obvious from reading `rollback`: the version is produced inside the store's
-/// own transaction, so it is not obvious there is anywhere to hang the re-base.
-#[test]
-fn a_rollback_rebases_and_clears_through_the_same_exit() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = open(&dir.path().join("story.db"));
-    baseline(&repo, &painter());
-    let counter = drifting();
-    counter.persist(&repo, &session()).unwrap();
-
-    card_apply::seed_baseline(&repo, &painter(), &card(), 1_000).unwrap();
     // v1 changes the personality, so there is something to roll back to.
     card_apply::apply_manual_edit(&repo, &painter(), "core.core_personality", "健谈", 2_000)
         .unwrap();
-    let counter = drifting();
-    counter.persist(&repo, &session()).unwrap();
+    drifting().persist(&repo, &session()).unwrap();
 
-    card_apply::commit_card_change(&repo, &session(), &painter(), || {
-        Ok((
-            (),
-            card_apply::rollback(&repo, &painter(), 0, "改得太快", 3_000)?,
-        ))
-    })
-    .unwrap();
+    card_apply::rollback(&repo, &painter(), 0, "改得太快", 3_000).unwrap();
 
     let interior = repo
         .load_evolved_interior(&session(), &painter())
@@ -306,51 +219,62 @@ fn a_rollback_rebases_and_clears_through_the_same_exit() {
     assert_eq!(
         interior.personality,
         vec!["寡言"],
-        "a rollback re-bases exactly as an edit does"
+        "a rollback re-bases nothing in the session"
     );
     let after = DivergenceCounter::restore(&repo, &session(), Default::default());
-    assert_eq!(after.get(&painter(), EvolvedField::Personality.as_key()), 0);
+    assert_eq!(
+        after.get(&painter(), EvolvedField::Personality.as_key()),
+        10,
+        "and clears no streak"
+    );
+    assert_eq!(
+        after.get(&painter(), EvolvedField::Principles.as_key()),
+        10,
+        "a field nobody rolled back keeps counting"
+    );
+    assert_eq!(
+        card_apply::head_revision(&repo, &painter())
+            .unwrap()
+            .version,
+        2,
+        "the rollback is a new chain version, not a deletion"
+    );
 }
 
 // ---------------------------------------------------------------------------
 // A refusal changes nothing
 // ---------------------------------------------------------------------------
 
-/// A refused claim produces no version, so it re-bases nothing. Syncing on the
-/// *attempt* rather than on the *result* would let a rejected edit reset a live
-/// streak, which is precisely the "silently zeroed for no reason" failure the
-/// counter's whole design is against.
+/// A refused global edit produces no version, so it changes no interior and
+/// clears no counter. The same rule the session entries follow: sync on the
+/// *result*, never on the *attempt*.
 #[test]
-fn a_refused_claim_rebases_nothing() {
+fn a_refused_global_edit_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir.path().join("story.db"));
     baseline(&repo, &painter());
-    let counter = drifting();
-    counter.persist(&repo, &session()).unwrap();
+    drifting().persist(&repo, &session()).unwrap();
 
-    card_apply::seed_baseline(&repo, &painter(), &card(), 1_000).unwrap();
-    // A hand edit to a field the card does not declare mutable is refused,
-    // which is the ordinary way a write fails to become a version. (A model
-    // claim with a stale `before` is refused by the chain itself, and reaches
-    // the same branch through `apply_evaluation`.)
-    let err = card_apply::commit_card_change(&repo, &session(), &painter(), || {
-        Ok((
-            (),
-            card_apply::apply_manual_edit(
-                &repo,
-                &painter(),
-                "adaptive.default_relationship_state",
-                "与所有人称兄道弟",
-                2_000,
-            )?
-            .revision,
-        ))
-    });
-    assert!(err.is_err(), "an undeclared field must be refused");
+    let err = card_apply::apply_manual_edit(
+        &repo,
+        &painter(),
+        "adaptive.default_relationship_state",
+        "与所有人称兄道弟",
+        2_000,
+    );
+    assert!(err.is_err(), "a relationship field must be refused");
+
+    let after = DivergenceCounter::restore(&repo, &session(), Default::default());
     assert_eq!(
-        DivergenceCounter::restore(&repo, &session(), Default::default())
-            .get(&painter(), EvolvedField::Personality.as_key()),
+        after.get(&painter(), EvolvedField::Personality.as_key()),
         10,
-        "a refused claim must not zero a live streak"
+        "a refused edit must not zero a live streak"
+    );
+    assert_eq!(
+        card_apply::head_revision(&repo, &painter())
+            .unwrap()
+            .version,
+        0,
+        "a refused edit writes no version"
     );
 }

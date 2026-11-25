@@ -59,6 +59,19 @@ use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
 use dio_core::memory::SourceType;
 use dio_core::transcript::{NewTurn, TranscriptStore};
 
+/// The queue file this world's own process would open (#53).
+///
+/// One file per world under `<store stem>.jobs/`. Before #53 it was one shared
+/// `<store stem>.jobs.db`, and these tests built that name directly — which
+/// after the redesign pointed at a file the runtime never touches, so the
+/// supersede assertions failed for a reason unrelated to what they guard.
+fn jobs_path(f: &Fixture) -> std::path::PathBuf {
+    f.db.parent()
+        .expect("store has a parent")
+        .join("memory.jobs")
+        .join("story_00000001.db")
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     cards: PathBuf,
@@ -363,7 +376,9 @@ fn a_withdrawn_reply_is_kept_on_disk_and_marked_as_retracted() {
     );
     //  And the new answer is current — the round was spoken again.
     assert!(
-        replies.iter().any(|(_, _, superseded, _)| superseded.is_empty()),
+        replies
+            .iter()
+            .any(|(_, _, superseded, _)| superseded.is_empty()),
         "the round was spoken again: {rows:?}"
     );
 }
@@ -449,7 +464,10 @@ fn an_edit_rewrites_the_users_line_in_place() {
     // Same move as a retry, with different words. The line stays in its
     // position — the round it belongs to keeps its place in the story.
     let f = fixture();
-    play(&f, "第一句\n第二句\n/edit 苏晚，你怎么样了，可别强撑着。\n/quit\n");
+    play(
+        &f,
+        "第一句\n第二句\n/edit 苏晚，你怎么样了，可别强撑着。\n/quit\n",
+    );
 
     let rows = rows(&f);
     let visible = visible(&f);
@@ -488,10 +506,7 @@ fn an_edit_rewrites_the_users_line_in_place() {
         .iter()
         .find(|(_, _, _, body)| body == "第二句")
         .expect("the original line");
-    assert_eq!(
-        rewritten.2, "",
-        "the rewritten line is current: {rows:?}"
-    );
+    assert_eq!(rewritten.2, "", "the rewritten line is current: {rows:?}");
     assert_eq!(
         original.2, rewritten.0,
         "the original points at its replacement: {rows:?}"
@@ -562,7 +577,10 @@ fn a_retry_and_an_edit_leave_the_same_story_behind() {
         "the same round count"
     );
     for (a, b) in retry_rows.iter().zip(edit_rows.iter()) {
-        assert_eq!(a.1, b.1, "the same kinds: {retry_rows:?} against {edit_rows:?}");
+        assert_eq!(
+            a.1, b.1,
+            "the same kinds: {retry_rows:?} against {edit_rows:?}"
+        );
         assert_eq!(
             a.2.is_empty(),
             b.2.is_empty(),
@@ -585,11 +603,7 @@ fn a_retry_with_an_argument_is_refused_and_points_at_edit() {
         "the refusal did not say what to use instead: {out}"
     );
     let visible = visible(&f);
-    assert_eq!(
-        visible.len(),
-        2,
-        "nothing was rewritten: {visible:?}"
-    );
+    assert_eq!(visible.len(), 2, "nothing was rewritten: {visible:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -727,9 +741,8 @@ fn a_retry_refuses_when_the_newest_line_was_never_answered() {
     //  newer line in front of the rewritten one, and the story's order
     //  broken. A redo always targets the newest line, so this is refused.
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut repo =
-        dio_store::SqliteCharacterMemoryRepository::open(dir.path().join("memory.db"))
-            .expect("the store opens");
+    let mut repo = dio_store::SqliteCharacterMemoryRepository::open(dir.path().join("memory.db"))
+        .expect("the store opens");
     let session = dio_core::session::SessionId::new("story_00000001");
     let user = dio_core::session::CharacterId::new("user_00000001");
     let hero = dio_core::session::CharacterId::new("char_00000001");
@@ -780,7 +793,13 @@ fn a_retry_refuses_when_the_newest_line_was_never_answered() {
         .recent_turns(&session, 100)
         .expect("turns read")
         .iter()
-        .map(|t| (t.id.as_str().to_string(), t.superseded_by.clone(), t.body.clone()))
+        .map(|t| {
+            (
+                t.id.as_str().to_string(),
+                t.superseded_by.clone(),
+                t.body.clone(),
+            )
+        })
         .collect::<Vec<_>>();
 
     //  The lookup refuses, and says why.
@@ -804,7 +823,13 @@ fn a_retry_refuses_when_the_newest_line_was_never_answered() {
         .recent_turns(&session, 100)
         .expect("turns read")
         .iter()
-        .map(|t| (t.id.as_str().to_string(), t.superseded_by.clone(), t.body.clone()))
+        .map(|t| {
+            (
+                t.id.as_str().to_string(),
+                t.superseded_by.clone(),
+                t.body.clone(),
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         before, after,
@@ -871,7 +896,10 @@ fn a_retry_acts_on_the_newest_round_even_when_the_marker_names_an_older_line() {
         dio_app::chat::RoundLookup::Found(round) => {
             let body = repo
                 .turn(&dio_core::transcript::TurnId::new(
-                    round.user_turn_id.clone().expect("the round has a user line"),
+                    round
+                        .user_turn_id
+                        .clone()
+                        .expect("the round has a user line"),
                 ))
                 .expect("the line reads")
                 .body;
@@ -906,7 +934,7 @@ fn a_retry_says_the_conversation_was_rewritten_when_the_queue_cannot_be_told() {
 
     //  The queue path the redo will look for: the store's path with its
     //  extension swapped, beside the store.
-    let queue_path = f.db.with_extension("jobs.db");
+    let queue_path = jobs_path(&f);
     std::fs::create_dir_all(&queue_path).expect("the queue path is a directory");
 
     let out = play(&f, "/retry\n/quit\n");
@@ -947,7 +975,7 @@ fn a_retry_supersedes_the_queued_work_that_rested_on_the_round() {
     play(&f, "你怎么样了？\n/quit\n");
 
     // The queue the runtime uses: beside the store, named after it.
-    let queue_path = f.db.with_extension("jobs.db");
+    let queue_path = jobs_path(&f);
     let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
         db_path: queue_path.clone(),
         ..Default::default()
@@ -1000,7 +1028,7 @@ fn a_retry_never_puts_the_retracted_marker_into_a_dependency_list() {
     let f = fixture();
     play(&f, "你怎么样了？\n/quit\n");
 
-    let queue_path = f.db.with_extension("jobs.db");
+    let queue_path = jobs_path(&f);
     let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
         db_path: queue_path.clone(),
         ..Default::default()
@@ -1043,7 +1071,9 @@ fn a_retry_never_puts_the_retracted_marker_into_a_dependency_list() {
     );
     for id in &depends {
         assert!(
-            !id.starts_with("retracted") && !id.starts_with("deleted") && !id.starts_with("regenerated"),
+            !id.starts_with("retracted")
+                && !id.starts_with("deleted")
+                && !id.starts_with("regenerated"),
             "a marker reached the dependency list: {depends:?}"
         );
     }
@@ -1125,8 +1155,13 @@ fn a_marker_that_names_a_superseded_line_is_not_a_marker() {
     );
 
     // The line is replaced. The marker now names a row that is history.
-    let replacement = NewTurn::new(session.clone(), user, SourceType::UserMessage, "第一句（改写）")
-        .expect("a valid turn");
+    let replacement = NewTurn::new(
+        session.clone(),
+        user,
+        SourceType::UserMessage,
+        "第一句（改写）",
+    )
+    .expect("a valid turn");
     repo.replace_turn_in_place(replacement, &turn)
         .expect("replaced");
 
@@ -1135,7 +1170,6 @@ fn a_marker_that_names_a_superseded_line_is_not_a_marker() {
         "a marker that names a superseded row is not a marker"
     );
 }
-
 
 // ---------------------------------------------------------------------------
 // The "the conversation changed" signal
@@ -1157,7 +1191,8 @@ fn a_retry_announces_that_the_conversation_changed() {
     let out = play(&f, "你怎么样了？\n/retry\n/quit\n");
 
     assert!(
-        out.lines().any(|line| line.trim() == "@note history-changed"),
+        out.lines()
+            .any(|line| line.trim() == "@note history-changed"),
         "the retry must announce the change: {out}"
     );
 }
@@ -1169,7 +1204,8 @@ fn an_edit_announces_that_the_conversation_changed() {
     let out = play(&f, "你怎么样了？\n/edit 你别管了。\n/quit\n");
 
     assert!(
-        out.lines().any(|line| line.trim() == "@note history-changed"),
+        out.lines()
+            .any(|line| line.trim() == "@note history-changed"),
         "the edit must announce the change: {out}"
     );
 }

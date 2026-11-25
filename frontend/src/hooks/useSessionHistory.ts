@@ -36,7 +36,7 @@ export function useSessionHistory(sessions: SessionSummary[]) {
   const clearNotice = useCallback(() => {
     const target = sessions.find((s) => s.session_id === "");
     if (target && target.turn_count === 0) {
-      return "空会话，发送消息后激活";
+      return "本世界还没有发言记录，发送消息后激活";
     }
     return null;
   }, [sessions]);

@@ -162,7 +162,11 @@ pub fn for_user_with(text: &str, resolve: NameResolver<'_>, unresolved: &str) ->
     } else {
         unresolved
     };
-    rewrite_bare_ids(&strip_braced_references(text, resolve, fallback), resolve, fallback)
+    rewrite_bare_ids(
+        &strip_braced_references(text, resolve, fallback),
+        resolve,
+        fallback,
+    )
 }
 
 /// Replace every braced reference with the name it names.
@@ -325,7 +329,10 @@ mod tests {
             shown.contains("查无此人"),
             "the owner's word must reach the reader: {shown}"
         );
-        assert!(!shown.contains("char_"), "an id reached the reader: {shown}");
+        assert!(
+            !shown.contains("char_"),
+            "an id reached the reader: {shown}"
+        );
     }
 
     /// The default is still the default when nobody configured a word.
