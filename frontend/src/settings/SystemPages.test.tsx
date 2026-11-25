@@ -30,6 +30,7 @@ const BASE = {
   max_tool_iterations: 3,
   hard_cap: 8,
   decay_factor: 0.7,
+  reply_order: "natural",
   divergence_threshold: 10,
   role_anchor_unlock_turn: 50,
 };
@@ -56,6 +57,31 @@ describe("系统页数值控件接线", () => {
     expect(screen.getByTestId("field-director-delay")).toBeTruthy();
     expect(screen.getByTestId("field-hard-cap")).toBeTruthy();
     expect(screen.getByTestId("field-decay-factor")).toBeTruthy();
+  });
+
+  it("导演页的发言者选择策略只有两种真正不同的取值", async () => {
+    await openPage("导演");
+    const select = screen.getByTestId("field-reply-order");
+    expect(select.tagName).toBe("SELECT");
+    expect(Array.from(select.querySelectorAll("option")).map((o) => o.textContent)).toEqual([
+      "按名单顺序",
+      "优先发言少者",
+    ]);
+  });
+
+  it("切换发言者选择策略后整包回传，只覆盖该字段", async () => {
+    await openPage("导演");
+    fireEvent.change(screen.getByTestId("field-reply-order"), {
+      target: { value: "auto" },
+    });
+    const save = screen.getByTestId("number-fields-save");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.reply_order).toBe("auto");
+    expect(payload.hard_cap).toBe(8);
+    expect(payload.history_window).toBe(20);
   });
 
   it("状态页展示刚接线的重试旋钮", async () => {

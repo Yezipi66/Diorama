@@ -28,6 +28,19 @@ export interface NumberField {
   testId: string;
   /** 小数旋钮（如衰减系数）。缺省按整数校验。 */
   decimal?: boolean;
+  /**
+   * 有值时渲染成下拉，取值只能是这里列出的码。缺省按数值旋钮处理。
+   * 选项必须是后端真正区分的取值：把行为相同的两种码画成两项是假旋钮。
+   */
+  options?: ReadonlyArray<{ value: string; label: string }>;
+}
+
+/** 下拉字段的当前值：枚举之外的旧值归一到第一项，避免画出一个不存在的选项。 */
+function optionValueOf(field: NumberField, settings: AppSettingsDto): string {
+  const raw = String(settings[field.key] ?? "");
+  return field.options?.some((option) => option.value === raw)
+    ? raw
+    : (field.options?.[0].value ?? raw);
 }
 
 export interface NumberFieldSectionProps {
@@ -63,7 +76,9 @@ export function NumberFieldSection({
     if (!settings) return;
     const next: Record<string, string> = {};
     for (const field of fields) {
-      next[field.key as string] = String(settings[field.key] ?? "");
+      next[field.key as string] = field.options
+        ? optionValueOf(field, settings)
+        : String(settings[field.key] ?? "");
     }
     setDrafts(next);
     setError(null);
@@ -76,6 +91,7 @@ export function NumberFieldSection({
     validNumber(textOf(field), field.min, field.decimal ?? false);
 
   const problemOf = (field: NumberField): string | null => {
+    if (field.options) return null;
     const text = textOf(field);
     if (text.trim() === "") return `${field.label}须填写数值。`;
     if (parsedOf(field) === null) {
@@ -92,10 +108,11 @@ export function NumberFieldSection({
   });
 
   const dirty = settings
-    ? fields.some((field) => {
-        const parsed = parsedOf(field);
-        return parsed !== null && parsed !== settings[field.key];
-      })
+    ? fields.some((field) =>
+        field.options
+          ? textOf(field) !== optionValueOf(field, settings)
+          : parsedOf(field) !== null && parsedOf(field) !== settings[field.key],
+      )
     : false;
 
   const save = async () => {
@@ -105,7 +122,11 @@ export function NumberFieldSection({
     try {
       const next: AppSettingsDto = { ...settings };
       for (const field of fields) {
-        (next[field.key] as number) = parsedOf(field) as number;
+        if (field.options) {
+          (next[field.key] as string) = textOf(field);
+        } else {
+          (next[field.key] as number) = parsedOf(field) as number;
+        }
       }
       await saveSettings(next);
       onSaved();
@@ -137,20 +158,41 @@ export function NumberFieldSection({
               <Label htmlFor={`field-${field.key as string}`} className="text-xs">
                 {field.label}
               </Label>
-              <Input
-                id={`field-${field.key as string}`}
-                data-testid={field.testId}
-                inputMode="numeric"
-                autoComplete="off"
-                value={textOf(field)}
-                onChange={(event) =>
-                  setDrafts((prev) => ({
-                    ...prev,
-                    [field.key as string]: event.target.value,
-                  }))
-                }
-                aria-invalid={problem !== null}
-              />
+              {field.options ? (
+                <select
+                  id={`field-${field.key as string}`}
+                  data-testid={field.testId}
+                  value={textOf(field)}
+                  onChange={(event) =>
+                    setDrafts((prev) => ({
+                      ...prev,
+                      [field.key as string]: event.target.value,
+                    }))
+                  }
+                  className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  {field.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <Input
+                  id={`field-${field.key as string}`}
+                  data-testid={field.testId}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={textOf(field)}
+                  onChange={(event) =>
+                    setDrafts((prev) => ({
+                      ...prev,
+                      [field.key as string]: event.target.value,
+                    }))
+                  }
+                  aria-invalid={problem !== null}
+                />
+              )}
               <p className="text-[11px] text-muted-foreground">{field.hint}</p>
               {problem ? (
                 <p role="alert" className="flex items-start gap-1.5 text-[11px] text-destructive">

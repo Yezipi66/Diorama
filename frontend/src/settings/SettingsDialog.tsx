@@ -188,6 +188,18 @@ const DIRECTOR_FIELDS: NumberField[] = [
     decimal: true,
     testId: "field-decay-factor",
   },
+  {
+    key: "reply_order",
+    label: "发言者选择策略",
+    hint: "按名单顺序依次选下一位；优先发言少者从已有发言最少的角色中选。",
+    min: 0,
+    testId: "field-reply-order",
+    // `list` 与 `natural` 在选角代码里完全相同，画成两项会是假旋钮。
+    options: [
+      { value: "natural", label: "按名单顺序" },
+      { value: "auto", label: "优先发言少者" },
+    ],
+  },
 ];
 
 const STATE_FIELDS: NumberField[] = [
