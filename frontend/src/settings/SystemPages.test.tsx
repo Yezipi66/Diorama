@@ -32,6 +32,7 @@ const BASE = {
   decay_factor: 0.7,
   reply_order: "natural",
   divergence_threshold: 10,
+  self_write_rounds: 50,
   role_anchor_unlock_turn: 50,
 };
 
@@ -101,6 +102,17 @@ describe("系统页数值控件接线", () => {
     await openPage("状态");
     expect(screen.getByTestId("field-state-retries")).toBeTruthy();
     expect(screen.getByTestId("field-state-delay")).toBeTruthy();
+  });
+
+  it("写入页展示设定自改等待，并随整包回传", async () => {
+    await openPage("写入");
+    const input = screen.getByTestId("field-self-write-rounds");
+    expect((input as HTMLInputElement).value).toBe("50");
+    fireEvent.change(input, { target: { value: "12" } });
+    fireEvent.click(pageSave("write"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    expect(saveSettings.mock.calls[0][0].self_write_rounds).toBe(12);
+    expect(saveSettings.mock.calls[0][0].history_window).toBe(20);
   });
 
   it("对话页展示工具预算旋钮", async () => {

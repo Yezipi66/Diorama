@@ -228,6 +228,13 @@ const WRITE_FIELDS: NumberField[] = [
     testId: "field-divergence",
   },
   {
+    key: "self_write_rounds",
+    label: "设定自改等待（用户回合）",
+    hint: "角色连续未写入设定的用户回合达到该值后，触发一次设定提取；该值须为不小于 1 的整数。",
+    min: 1,
+    testId: "field-self-write-rounds",
+  },
+  {
     key: "role_anchor_unlock_turn",
     label: "角色设定自改解锁（用户回合）",
     hint: "角色在设定的用户回合数之后可以自行修改角色设定。",

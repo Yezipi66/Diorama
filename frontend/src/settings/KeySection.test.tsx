@@ -55,6 +55,7 @@ function settings(overrides: Partial<AppSettingsDto> = {}): AppSettingsDto {
     hard_cap: 10,
     decay_factor: 0.5,
     divergence_threshold: 0.3,
+    self_write_rounds: 50,
     role_anchor_unlock_turn: 5,
     history_window: 20,
     history_records_per_turn: 10,

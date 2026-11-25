@@ -37,6 +37,7 @@ beforeEach(() => {
     history_window: 20,
     history_records_per_turn: 10,
     delete_memories_with_session: false,
+    self_write_rounds: 50,
   });
   listPromptTemplates.mockReset();
   listPromptTemplates.mockResolvedValue([]);

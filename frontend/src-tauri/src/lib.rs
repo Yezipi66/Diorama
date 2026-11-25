@@ -877,6 +877,10 @@ pub struct AppSettings {
     // `Settings::from_env` parses. Zero is never written — see the env
     // fallback in `config.rs`.
     pub divergence_threshold: u32,
+    /// How many user rounds a character may stay silent about its own settings
+    /// before the backstop extraction runs. Mirrors `divergence_threshold`: the
+    /// runtime refuses zero, so the box offers one as its minimum.
+    pub self_write_rounds: u32,
     /// ⭐ The first user turn on which a character is offered the tool that
     /// writes its own role anchors. Mirrors `divergence_threshold`: the runtime
     /// resolves it from the env file this command writes, so a value typed here
@@ -993,6 +997,7 @@ impl Default for AppSettings {
             hard_cap: 8,
             decay_factor: 0.7,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
+            self_write_rounds: dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32,
             role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             history_window: dio_app::config::DEFAULT_HISTORY_WINDOW as u32,
             history_records_per_turn: dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32,
@@ -1801,6 +1806,15 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .ok()
             .filter(|n| *n > 0)
             .unwrap_or(dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD),
+        // ⭐ Guarded at zero like the threshold above: zero here would make the
+        // backstop run on every user round, which is the busy loop the runtime
+        // refuses. Persisting it would leave a number in env.conf that the next
+        // launch ignores.
+        self_write_rounds: get_env("DIORAMA_SELF_WRITE_ROUNDS")
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32),
         // ⭐ No `filter(|n| *n > 0)`, unlike the threshold above: zero here is
         // the plain meaning of "do not wait", and it is the only way to reach
         // the tool without typing fifty exchanges. The box offers it; the
@@ -1970,6 +1984,15 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
             "DIORAMA_DIVERGENCE_THRESHOLD", Some(&settings.divergence_threshold.to_string()));
     } else {
         collect_env_update(&mut updates, "DIORAMA_DIVERGENCE_THRESHOLD", None);
+    }
+
+    // ⭐ Guarded at zero, like the two thresholds above: the runtime ignores
+    // zero rather than running the backstop every user round.
+    if settings.self_write_rounds > 0 {
+        collect_env_update(&mut updates,
+            "DIORAMA_SELF_WRITE_ROUNDS", Some(&settings.self_write_rounds.to_string()));
+    } else {
+        collect_env_update(&mut updates, "DIORAMA_SELF_WRITE_ROUNDS", None);
     }
 
     // ⭐ Written unguarded, unlike the threshold above: zero is a value the
@@ -10118,6 +10141,7 @@ mod settings_secret_tests {
             ("DIORAMA_HARD_CAP".into(), "13".into()),
             ("DIORAMA_DECAY_FACTOR".into(), "0.25".into()),
             ("DIORAMA_DIVERGENCE_THRESHOLD".into(), "6".into()),
+            ("DIORAMA_SELF_WRITE_ROUNDS".into(), "4".into()),
             ("DIORAMA_ROLE_ANCHOR_UNLOCK_TURN".into(), "11".into()),
             ("DIORAMA_HISTORY_WINDOW".into(), "18".into()),
             ("DIORAMA_HISTORY_RECORDS_PER_TURN".into(), "7".into()),
@@ -10141,6 +10165,7 @@ mod settings_secret_tests {
         assert_eq!(settings.hard_cap, 13);
         assert_eq!(settings.decay_factor, 0.25);
         assert_eq!(settings.divergence_threshold, 6);
+        assert_eq!(settings.self_write_rounds, 4);
         assert_eq!(settings.role_anchor_unlock_turn, 11);
         assert_eq!(settings.history_window, 18);
         assert_eq!(settings.history_records_per_turn, 7);
@@ -10265,6 +10290,25 @@ mod settings_secret_tests {
             settings.history_records_per_turn,
             dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32,
             "倍数为零是打字错误，必须回落到默认"
+        );
+    }
+
+    /// 自改兜底等待与倍数同类：运行时拒绝 0，界面也不能让用户存一个
+    /// 下次启动就被忽略的数。
+    #[test]
+    fn zero_self_write_rounds_reads_as_shipped_default() {
+        let zero = settings_from(
+            KeysToml::default(),
+            vec![("DIORAMA_SELF_WRITE_ROUNDS".to_string(), "0".to_string())],
+        );
+        assert_eq!(
+            zero.self_write_rounds,
+            dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32
+        );
+        let absent = settings_from(KeysToml::default(), vec![]);
+        assert_eq!(
+            absent.self_write_rounds,
+            dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32
         );
     }
 }

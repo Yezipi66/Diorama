@@ -907,6 +907,8 @@ export interface AppSettingsDto {
   hard_cap: number;
   decay_factor: number;
   divergence_threshold: number;
+  /** 角色连续未写入设定的用户回合达到该值后触发一次设定提取。最小为 1。 */
+  self_write_rounds: number;
   role_anchor_unlock_turn: number;
   /**
    * 每个角色的上下文窗口保留自己多少条发言（角色回合）。
