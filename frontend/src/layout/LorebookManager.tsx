@@ -328,10 +328,6 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
           <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
           <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
         </header>
-        {error && <div role="alert" className="px-4 py-2" style={{ color: "var(--destructive)", background: "color-mix(in srgb, var(--destructive) 12%, transparent)" }}>{error}</div>}
-        {notice && <div role="status" className="px-4 py-2" style={{ color: "var(--muted-foreground)" }}>{notice}</div>}
-        {!loading && selectedSession && (!view || needsReload) && <div className="px-4 py-2"><button className="cm-btn-page" disabled={busy} onClick={() => void reload()}>重新读取</button></div>}
-
         <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左：世界（会话）列表 —— 点一行换右栏的设定集；「当前」徽章另指正在跑的那个 */}
           <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
@@ -364,6 +360,17 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                 )}>重播世界设定</button>
               </div>
             </div>
+            {/* 错误与回执归右栏：它们说的是这一侧设定集的读取结果，不横贯左栏世界列表。
+                三者收在同一行；失败时重试按钮就地跟着，不另起一段。 */}
+            {(error || notice || (!loading && selectedSession && (!view || needsReload))) && (
+              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
+                {error && <span role="alert" className="min-w-0 flex-1 text-[11px]" style={{ color: "var(--destructive)" }}>{error}</span>}
+                {notice && <span role="status" className="min-w-0 flex-1 text-[11px]" style={{ color: "var(--muted-foreground)" }}>{notice}</span>}
+                {!loading && selectedSession && (!view || needsReload) && (
+                  <button className="cm-btn-page shrink-0" disabled={busy} onClick={() => void reload()}>重新读取</button>
+                )}
+              </div>
+            )}
           {mode === "history" ? (
             <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
             <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
@@ -483,7 +490,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                   ))}
                 </>}
               </> : <div className="flex h-full flex-col items-center justify-center gap-3" style={{ color: "var(--muted-foreground)" }}>
-                <BookOpen className="size-14" style={{ opacity: .3 }} /><p>{loading ? "正在读取世界设定…" : !view ? "重新读取后可编辑" : "选择一个章节或条目，或新增章节"}</p>
+                <BookOpen className="size-14" style={{ opacity: .3 }} /><p>{loading ? "正在读取世界设定…" : !view ? "设定集暂不可用。" : "选择一个章节或条目，或新增章节"}</p>
               </div>}
             </fieldset>
             <div className="shrink-0 border-t px-6 py-3" style={{ borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
