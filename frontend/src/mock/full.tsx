@@ -184,7 +184,9 @@ const DEFAULTS: Record<string, () => unknown> = {
   get_retrieval_attribution: () => [],
   get_cold_start_status: () => ({ active: false }),
   get_settings: () => SETTINGS,
-  get_world_lorebook: () => [],
+  // 返回完整的 WorldView 形状，不是空数组：调用方按对象读 chapters / history，
+  // 给数组会让 `[].chapters.map` 抛 TypeError，界面只能显示英文异常。
+  get_world_lorebook: () => ({ present: false, chapters: [], enabled: {}, history: [] }),
   get_role_world: () => null,
   list_characters: () => [],
   list_prompt_templates: () => [],

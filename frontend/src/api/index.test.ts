@@ -18,6 +18,7 @@ import {
   getSessionHistory,
   getChatStatus,
   getSessionRoster,
+  getWorldLorebook,
   isPlaceholderLine,
 } from "./index";
 
@@ -206,5 +207,37 @@ describe("getSessionRoster", () => {
   it("后端返回 null 时得到空数组，不炸", async () => {
     invokeMock.mockResolvedValueOnce(null);
     await expect(getSessionRoster("story_00000042")).resolves.toEqual([]);
+  });
+});
+
+describe("getWorldLorebook 的形状校验", () => {
+  beforeEach(() => invokeMock.mockReset());
+
+  it("正常对象原样返回，enabled 缺失时补空表", async () => {
+    invokeMock.mockResolvedValueOnce({
+      present: true,
+      chapters: [{ id: "c1", title: "序章", entries: [] }],
+      history: [],
+    });
+    const view = await getWorldLorebook("story_00000042");
+    expect(view.present).toBe(true);
+    expect(view.chapters).toHaveLength(1);
+    expect(view.enabled).toEqual({});
+  });
+
+  it("返回数组（装配错形状）时抛可展示的中文，不让 TypeError 穿透", async () => {
+    // 曾经的回归：mock 把 WorldView 给成 []，组件里 `[].chapters.map` 抛
+    // `TypeError: Cannot read properties of undefined`，那句话直接显示在界面上。
+    invokeMock.mockResolvedValueOnce([]);
+    await expect(getWorldLorebook("story_00000042")).rejects.toThrow(
+      "返回的数据不完整",
+    );
+  });
+
+  it("返回 null 时同样抛中文，不抛英文", async () => {
+    invokeMock.mockResolvedValueOnce(null);
+    await expect(getWorldLorebook("story_00000042")).rejects.toThrow(
+      "返回的数据不完整",
+    );
   });
 });
