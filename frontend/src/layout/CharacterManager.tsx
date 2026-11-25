@@ -91,20 +91,20 @@ export interface CharacterManagerProps {
   onSelect: (id: string | null) => void;
 }
 
-// ── CSS 变量（对照 demo 的 oklch 色板）──────────────────────────────────
+// ── CSS 变量（shadcn token + 本页局部 class）─────────────────────────────
 const CSS_VARS = `
 ${MANAGER_TOKENS_CSS}
 /* 一块面板装一组字段；面板本身很淡，靠纯色把立绘压住（不用 backdrop-filter，跨平台稳） */
 .cm-panel {
-  background: var(--cm-panel-bg);
-  border: 1px solid var(--cm-edge-hairline);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
   border-radius: 10px;
   /* overflow:hidden 也会破坏 webkit2gtk IME 候选词窗口，改为 visible */
   overflow: visible;
 }
 /* 编辑态：稍实一点，输入框才看得清 */
 .cm-panel.is-editing {
-  background: var(--cm-panel-bg-solid);
+  background: color-mix(in srgb, var(--background) 50%, transparent);
 }
 /* 面板里的一行：没有自己的底色，只有一条极淡的分隔线 */
 .cm-row {
@@ -113,46 +113,46 @@ ${MANAGER_TOKENS_CSS}
   justify-content: space-between;
   gap: 12px;
   padding: 10px 14px;
-  border-bottom: 1px solid oklch(1 0 0 / 5%);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
   transition: background .15s;
 }
 .cm-row:last-child {
   border-bottom: none;
 }
 .cm-row:hover {
-  background: oklch(0.196 0.013 270 / 0.45);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
 }
 .cm-row {
   background: transparent;
 }
 .cm-input {
   /* 全透明，和「角色卡」tab 的透明行同一套观感：立绘直接透出来。
-     边框默认不可见，只在 focus（金色）/ 改过（蓝色）时才出现。 */
+     边框默认不可见，只在 focus（强调色）/ 改过（未保存色）时才出现。 */
   background: transparent;
   border: 1px solid transparent;
-  color: var(--cm-fg);
+  color: var(--foreground);
   border-radius: 6px;
   outline: none;
 }
-.cm-input:focus { border-color: var(--cm-accent); }
+.cm-input:focus { border-color: var(--primary); }
 /* 改过、但没聚焦：用边框提示，而不是旁边挂一个「改」字 */
-.cm-input.is-changed { border-color: var(--cm-dirty); }
-.cm-input.is-changed:focus { border-color: var(--cm-accent); }
-.cm-input::placeholder { color: var(--cm-fg-faint); }
+.cm-input.is-changed { border-color: var(--info); }
+.cm-input.is-changed:focus { border-color: var(--primary); }
+.cm-input::placeholder { color: color-mix(in srgb, var(--muted-foreground) 60%, transparent); }
 /* 原生 select 的箭头在暗色下几乎是黑的，自己画一个 */
 .cm-select {
   appearance: none;
   -webkit-appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, var(--cm-fg-muted) 50%),
-    linear-gradient(135deg, var(--cm-fg-muted) 50%, transparent 50%);
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%),
+    linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%);
   background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
   padding-right: 26px;
 }
 .cm-select option {
-  background: oklch(0.196 0.013 270);
-  color: var(--cm-fg);
+  background: var(--muted);
+  color: var(--foreground);
 }
 
 `;
@@ -852,28 +852,28 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       <style>{CSS_VARS}</style>
       <div
         className="cm-root flex h-full flex-col overflow-hidden"
-        style={{ background: "var(--cm-bg-canvas)", color: "var(--cm-fg)" }}
+        style={{ background: "var(--background)", color: "var(--foreground)" }}
       >
         {/* ── 顶栏 ── */}
-        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "var(--cm-divider)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)" }}>
+        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "color-mix(in srgb, var(--muted) 95%, transparent)" }}>
           <button
             onClick={() => (view === "exchange" ? requestView("library") : requestClose())}
             className="rounded-md transition-colors"
-            style={{ padding: "4px 10px", border: "1px solid var(--cm-edge-border)", background: "var(--cm-bg-overlay)", color: "var(--cm-fg-muted)", fontSize: 11 }}
+            style={{ padding: "4px 10px", border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--muted-foreground)", fontSize: 11 }}
           >
             ← {view === "exchange" ? "角色管理" : "返回"}
           </button>
           <span className="cm-page-title">
             {view === "exchange" ? "角色包管理" : "角色管理"}
           </span>
-          {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--cm-fg-muted)" }}>{notice}</span>}
+          {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
         </header>
 
         {/* 全局错误条：状态编辑失败（比如没有活跃会话）必须看得见 */}
         {error && (
-          <div className="flex items-center gap-2 px-4 py-1.5" style={{ background: "oklch(0.78 0.14 80 / 0.18)", color: "var(--cm-degraded)", fontSize: 12, borderBottom: "1px solid var(--cm-edge-hairline)" }}>
+          <div className="flex items-center gap-2 px-4 py-1.5" style={{ background: "color-mix(in srgb, var(--destructive) 12%, transparent)", color: "var(--destructive)", fontSize: 12, borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}>
             <span className="flex-1">{error}</span>
-            <button onClick={() => setError(null)} style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>✕</button>
+            <button onClick={() => setError(null)} style={{ color: "var(--muted-foreground)", fontSize: 11 }}>✕</button>
           </div>
         )}
 
@@ -886,15 +886,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             preSelectedIds={preSelectedIds}
           />
         ) : (
-        <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "var(--cm-list-column-width) minmax(0, 1fr)" }}>
+        <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左栏：角色列表。宽度与场景、世界设定共用同一个 token。 */}
-          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "var(--cm-divider)", background: "color-mix(in srgb, var(--cm-bg-rail) 95%, transparent)", flexShrink: 0 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "12px 14px 8px" }}>
+          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "color-mix(in srgb, var(--muted) 95%, transparent)", flexShrink: 0 }}>
+            <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "12px 14px 8px" }}>
               角色
             </div>
             <div className="flex-1 overflow-y-auto">
               {characters.length === 0 ? (
-                <p style={{ padding: "16px 14px", fontSize: 11, color: "var(--cm-fg-faint)", textAlign: "center" }}>暂无角色卡</p>
+                <p style={{ padding: "16px 14px", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", textAlign: "center" }}>暂无角色卡</p>
               ) : (
                 <>
                   {(() => {
@@ -913,20 +913,20 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                           className="flex items-center gap-2.5 cursor-pointer transition-all"
                           style={{
                             padding: "8px 14px",
-                            borderLeft: `2px solid ${active ? "var(--cm-accent)" : "transparent"}`,
-                            background: active ? "var(--cm-bg-raised)" : "transparent",
+                            borderLeft: `2px solid ${active ? "var(--primary)" : "transparent"}`,
+                            background: active ? "var(--accent)" : "transparent",
                             opacity: dim && !active ? 0.45 : 1,
                           }}
-                          onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                          onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "var(--accent)"; }}
                           onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
                         >
                           <RowAvatar id={c.character_id} name={c.name ?? c.character_id} />
                           <div className="min-w-0 flex-1">
-                            <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
+                            <div style={{ color: "var(--foreground)", fontSize: 13, fontWeight: 500 }} className="truncate">
                               {c.name ?? c.character_id}
                             </div>
                             {c.species && (
-                              <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
+                              <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} className="truncate">
                                 {c.species}
                               </div>
                             )}
@@ -957,8 +957,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                         {inWorld.map((c) => renderItem(c, false))}
                         {inWorld.length > 0 && others.length > 0 && (
                           <>
-                            <div className="my-1 border-t" style={{ borderColor: "var(--cm-edge-hairline)" }} />
-                            <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "4px 14px 2px" }}>
+                            <div className="my-1 border-t" style={{ borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }} />
+                            <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "4px 14px 2px" }}>
                               未导入本世界
                             </div>
                           </>
@@ -972,13 +972,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
             {/* 用户：钉在左栏底部，从下往上长；不锁上限，全量展示
                 （200 角色 / 20 user 也一个不漏）。 */}
-            <div className="border-t" style={{ borderColor: "var(--cm-edge-hairline)" }}>
-              <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", padding: "8px 14px 2px" }}>
+            <div className="border-t" style={{ borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
+              <div style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "8px 14px 2px" }}>
                 用户
               </div>
               <div className="overflow-y-auto" style={{ maxHeight: "38%", minHeight: "150px" }}>
                 {userCards.length === 0 ? (
-                  <div style={{ padding: "4px 14px 10px", fontSize: 11, color: "var(--cm-fg-faint)" }}>暂无用户卡</div>
+                  <div style={{ padding: "4px 14px 10px", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>暂无用户卡</div>
                 ) : (
                   userCards.map((u) => (
                     <div
@@ -987,19 +987,19 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       className="flex items-center gap-2.5 cursor-pointer transition-all"
                       style={{
                         padding: "8px 14px",
-                        borderLeft: `2px solid ${selectedId === u.character_id ? "var(--cm-accent)" : "transparent"}`,
-                        background: selectedId === u.character_id ? "var(--cm-bg-raised)" : "transparent",
+                        borderLeft: `2px solid ${selectedId === u.character_id ? "var(--primary)" : "transparent"}`,
+                        background: selectedId === u.character_id ? "var(--accent)" : "transparent",
                       }}
-                      onMouseEnter={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "var(--cm-bg-raised)"; }}
+                      onMouseEnter={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "var(--accent)"; }}
                       onMouseLeave={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "transparent"; }}
                     >
                       <RowAvatar id={u.character_id} name={u.name ?? u.character_id} />
                       <div className="min-w-0 flex-1">
-                        <div style={{ color: "var(--cm-fg)", fontSize: 13, fontWeight: 500 }} className="truncate">
+                        <div style={{ color: "var(--foreground)", fontSize: 13, fontWeight: 500 }} className="truncate">
                           {u.name ?? u.character_id}
                         </div>
                         {u.species && (
-                          <div style={{ fontSize: 10, color: "var(--cm-fg-faint)" }} className="truncate">
+                          <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} className="truncate">
                             {u.species}
                           </div>
                         )}
@@ -1010,13 +1010,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               </div>
             </div>
 
-            <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "var(--cm-edge-hairline)" }}>
+            <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
               {/* 导入角色：点进去进入「角色包管理」的统一导入页，而不是直接弹文件框 */}
               <button
                 className="w-full rounded-lg transition-colors mb-2 flex items-center justify-center gap-1.5"
-                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => requestView("exchange", "import")}
                 title="导入 .char 角色卡（永不覆盖，同名自动新号并存）"
               >
@@ -1024,9 +1024,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               </button>
               <button
                 className="w-full rounded-lg transition-colors"
-                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => {
                   // 创建内存草稿，不落盘。
                   // 这里的 id 只是内存里的随机占位（用于前端 key / 心智模型），
@@ -1064,9 +1064,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               {/* 自动车卡：和「新建角色」并排的两步 —— 填意图生成提案，提案进审批面板。 */}
               <button
                 className="w-full rounded-lg transition-colors mt-2 flex items-center justify-center gap-1.5"
-                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => setGenFormOpen(true)}
                 title="按意图自动生成一张角色卡提案（先暂存，批准后写入角色卡）"
               >
@@ -1074,9 +1074,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               </button>
               <button
                 className="w-full rounded-lg transition-colors mt-2 flex items-center justify-center gap-1.5"
-                style={{ padding: 8, border: "1px dashed var(--cm-edge-border)", background: "transparent", color: "var(--cm-fg-faint)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-faint)"; }}
+                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
+                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => setProposalPanelOpen(true)}
                 title="查看待审批的角色卡提案（批准后写入角色卡，拒绝即丢弃）"
               >
@@ -1091,7 +1091,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           <div
             ref={panelRef}
             className="relative flex flex-col overflow-hidden h-full"
-            style={{ backgroundColor: "var(--cm-bg-canvas)" }}
+            style={{ backgroundColor: "var(--background)" }}
           >
             {portraitDataUrl && (
               <div className="absolute inset-0 z-0 pointer-events-none">
@@ -1113,7 +1113,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   style={{
                     position: "absolute",
                     ...(portraitBox ?? { inset: 0 }),
-                    background: "linear-gradient(90deg, var(--cm-bg-canvas) 0%, transparent 100%)",
+                    background: "linear-gradient(90deg, var(--background) 0%, transparent 100%)",
                   }}
                 />
               </div>
@@ -1122,24 +1122,24 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             <div className="relative z-10 flex flex-col h-full">
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
-                <User className="mb-3 size-16" style={{ color: "var(--cm-fg-faint)", opacity: 0.3 }} />
-                <p style={{ color: "var(--cm-fg-muted)", fontSize: 14 }}>选择一个角色</p>
+                <User className="mb-3 size-16" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", opacity: 0.3 }} />
+                <p style={{ color: "var(--muted-foreground)", fontSize: 14 }}>选择一个角色</p>
               </div>
             ) : (
               <>
                 {/* 头部：头像 | 信息区(草稿提示) | 导出角色(右侧，上下居中) */}
-                <div className="flex items-center gap-4 border-b" style={{ padding: "14px 24px", borderColor: "var(--cm-edge-hairline)", background: "transparent" }}>
+                <div className="flex items-center gap-4 border-b" style={{ padding: "14px 24px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)", background: "transparent" }}>
                   <AvatarBadge
                     src={isDraft ? null : squareAvatar}
                     name={isDraft ? "草" : (selectedSummary?.name ?? selectedId ?? "")}
                     size={48}
-                    border={`2px solid ${themeColor ?? "var(--cm-accent)"}`}
+                    border={`2px solid ${themeColor ?? "var(--primary)"}`}
                   />
                   <div className="min-w-0 flex-1">
-                    <div style={{ fontSize: 16, fontWeight: 600, color: "var(--cm-fg)" }} className="truncate">
+                    <div style={{ fontSize: 16, fontWeight: 600, color: "var(--foreground)" }} className="truncate">
                       {isDraft ? "未命名（草稿）" : (selectedSummary?.name ?? selectedId)}
                     </div>
-                    <div style={{ fontSize: 11, color: "var(--cm-fg-muted)", marginTop: 2 }} className="truncate">
+                    <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginTop: 2 }} className="truncate">
                       {detailMeta() || "—"}
                     </div>
                   </div>
@@ -1151,12 +1151,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       style={{
                         padding: "5px 12px",
                         fontSize: 12,
-                        border: "1px solid var(--cm-edge-border)",
+                        border: "1px solid var(--border)",
                         background: "transparent",
-                        color: "var(--cm-fg-muted)",
+                        color: "var(--muted-foreground)",
                       }}
-                      onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-strong)"; e.currentTarget.style.color = "var(--cm-fg)"; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--cm-edge-border)"; e.currentTarget.style.color = "var(--cm-fg-muted)"; }}
+                      onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--foreground)"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                       title="导出为 .char（含全部历史版本与立绘，可分享）。角色包管理需从角色列表进入"
                     >
                       <Download style={{ width: 12, height: 12 }} /> 导出角色
@@ -1165,7 +1165,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 </div>
 
                 {/* Tab */}
-                <div className="flex border-b" style={{ padding: "0 20px", borderColor: "var(--cm-edge-hairline)", background: "transparent" }}>
+                <div className="flex border-b" style={{ padding: "0 20px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)", background: "transparent" }}>
                   {(["state", "card"] as const).map((tab) => (
                     <div
                       key={tab}
@@ -1174,8 +1174,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       style={{
                         padding: "10px 16px",
                         fontSize: 12,
-                        color: activeTab === tab ? "var(--cm-fg)" : "var(--cm-fg-faint)",
-                        borderBottom: `2px solid ${activeTab === tab ? (themeColor ?? "var(--cm-accent)") : "transparent"}`,
+                        color: activeTab === tab ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                        borderBottom: `2px solid ${activeTab === tab ? (themeColor ?? "var(--primary)") : "transparent"}`,
                       }}
                     >
                       {tab === "state" ? "角色状态" : "角色卡"}
@@ -1253,22 +1253,22 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            background: "oklch(0 0 0 / 0.5)",
+            background: "rgb(0 0 0 / 0.5)",
           }}
         >
           <div
             style={{
-              background: "var(--cm-bg-canvas)",
-              border: "1px solid var(--cm-edge-border)",
+              background: "var(--background)",
+              border: "1px solid var(--border)",
               borderRadius: 12,
               padding: "20px 24px",
               maxWidth: 380,
-              color: "var(--cm-fg)",
-              boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+              color: "var(--foreground)",
+              boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
             }}
           >
             <p style={{ fontSize: 14, marginBottom: 4 }}>检测到有未保存的改动</p>
-            <p style={{ fontSize: 12, color: "var(--cm-fg-muted)", marginBottom: 18 }}>
+            <p style={{ fontSize: 12, color: "var(--muted-foreground)", marginBottom: 18 }}>
               {portraitDirty ? "立绘管理里还有没保存的暂存（不保存就等于放弃这次操作）。" : ""}
               是否保存后再继续？
             </p>
@@ -1340,20 +1340,20 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            background: "oklch(0 0 0 / 0.5)",
+            background: "rgb(0 0 0 / 0.5)",
           }}
         >
           <div
             className="cm-panel"
             style={{
-              background: "var(--cm-bg-raised)",
-              border: "1px solid var(--cm-edge-border)",
+              background: "var(--accent)",
+              border: "1px solid var(--border)",
               borderRadius: 12,
               padding: "18px 20px",
               width: 420,
               maxWidth: "92vw",
-              color: "var(--cm-fg)",
-              boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+              color: "var(--foreground)",
+              boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
               display: "flex",
               flexDirection: "column",
               gap: 10,
@@ -1361,19 +1361,19 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           >
             <div style={{ fontSize: 14, fontWeight: 600 }}>生成角色</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>意图（必填）</label>
+              <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>意图（必填）</label>
               <textarea
                 value={genForm.intent}
                 onChange={(e) => setGenForm((prev) => ({ ...prev, intent: e.target.value }))}
                 rows={3}
                 placeholder="例：一个沉默的女人，守着一座没人来的驿站"
                 className="cm-input"
-                style={{ padding: "6px 10px", fontSize: 12, resize: "vertical", fontFamily: "var(--cm-serif)" }}
+                style={{ padding: "6px 10px", fontSize: 12, resize: "vertical", fontFamily: "var(--font-serif)" }}
               />
             </div>
             <div style={{ display: "flex", gap: 10 }}>
               <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
-                <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>重要程度</label>
+                <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>重要程度</label>
                 <select
                   value={genForm.importance}
                   onChange={(e) =>
@@ -1391,7 +1391,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 </select>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
-                <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>名字（可选）</label>
+                <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>名字（可选）</label>
                 <input
                   value={genForm.nameHint}
                   onChange={(e) => setGenForm((prev) => ({ ...prev, nameHint: e.target.value }))}
@@ -1401,7 +1401,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 />
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
-                <label style={{ fontSize: 11, color: "var(--cm-fg-muted)" }}>物种（可选）</label>
+                <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>物种（可选）</label>
                 <input
                   value={genForm.speciesHint}
                   onChange={(e) => setGenForm((prev) => ({ ...prev, speciesHint: e.target.value }))}
@@ -1442,20 +1442,20 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            background: "oklch(0 0 0 / 0.5)",
+            background: "rgb(0 0 0 / 0.5)",
           }}
         >
           <div
             className="cm-panel"
             style={{
-              background: "var(--cm-bg-raised)",
-              border: "1px solid var(--cm-edge-border)",
+              background: "var(--accent)",
+              border: "1px solid var(--border)",
               borderRadius: 12,
               width: 560,
               maxWidth: "94vw",
               maxHeight: "80vh",
               overflowY: "auto",
-              boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+              boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
             }}
           >
             <CardProposalPanel
@@ -1543,9 +1543,9 @@ function StateTab({
         className="cm-panel flex flex-col items-center justify-center"
         style={{ padding: "40px 24px", textAlign: "center", gap: 6 }}
       >
-        <User className="size-8" style={{ color: "var(--cm-fg-faint)", opacity: 0.4 }} />
-        <p style={{ fontSize: 13, color: "var(--cm-fg-muted)" }}>角色状态属于某个世界</p>
-        <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
+        <User className="size-8" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", opacity: 0.4 }} />
+        <p style={{ fontSize: 13, color: "var(--muted-foreground)" }}>角色状态属于某个世界</p>
+        <p style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.7 }}>
           健康、位置、情绪、关系、内在的当前值
           <br />
           全部存在某个世界的名册里。先进入一个世界，再回来看。
@@ -1561,7 +1561,7 @@ function StateTab({
         <SectionTitle>健康状态</SectionTitle>
         <div className="cm-panel">
           <div className="cm-row">
-            <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>健康</span>
+            <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>健康</span>
             <select
               value={health}
               onChange={(e) => setHealth(e.target.value)}
@@ -1581,7 +1581,7 @@ function StateTab({
             </button>
           </div>
         </div>
-        <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+        <p style={{ marginTop: 6, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
           正常、受伤可说话可行动；昏迷、睡着不可；死亡不可。
         </p>
       </div>
@@ -1593,18 +1593,18 @@ function StateTab({
           <div className="flex flex-wrap gap-2">
             {([["界", realm, setRealm], ["域", zone, setZone], ["场", scene, setScene], ["处", detail, setDetail]] as const).map(([label, val, setVal]) => (
               <div key={label} className="flex-1 min-w-[80px]">
-                <label style={{ fontSize: 10, color: "var(--cm-fg-faint)", display: "block", marginBottom: 2 }}>{label}</label>
+                <label style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", display: "block", marginBottom: 2 }}>{label}</label>
                 <input
                   value={val}
                   onChange={(e) => setVal(e.target.value)}
                   className="cm-input w-full"
-                  style={{ padding: "6px 8px", fontSize: 12, border: "1px solid var(--cm-edge-hairline)" }}
+                  style={{ padding: "6px 8px", fontSize: 12, border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}
                 />
               </div>
             ))}
           </div>
           <div className="flex items-center gap-2" style={{ marginTop: 8 }}>
-            <span style={{ fontSize: 11, color: "var(--cm-fg-faint)", flex: 1 }}>
+            <span style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", flex: 1 }}>
               {positionText({ realm, zone, scene, detail }) || "位置未设置"}
             </span>
             <button
@@ -1617,7 +1617,7 @@ function StateTab({
           </div>
         </div>
         {rosterError && (
-          <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-degraded)" }}>读名册失败：{rosterError}</p>
+          <p style={{ marginTop: 6, fontSize: 10, color: "var(--destructive)" }}>读名册失败：{rosterError}</p>
         )}
       </div>
 
@@ -1625,7 +1625,7 @@ function StateTab({
       <div>
         <SectionTitle>情绪状态</SectionTitle>
         {runtimeError && (
-          <p style={{ fontSize: 11, color: "var(--cm-degraded)", marginBottom: 6 }}>读运行状态失败：{runtimeError}</p>
+          <p style={{ fontSize: 11, color: "var(--destructive)", marginBottom: 6 }}>读运行状态失败：{runtimeError}</p>
         )}
         <div className="flex items-center gap-2">
           <input
@@ -1643,7 +1643,7 @@ function StateTab({
             保存情绪
           </button>
         </div>
-        <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+        <p style={{ marginTop: 4, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
           此项通常由角色在发言时自动更新；此处可手动改写。清空表示角色尚未形成相关记录。
         </p>
       </div>
@@ -1758,18 +1758,18 @@ function RoleWorldSection({ characterId }: { characterId: string }) {
       <SectionTitle>角色立场</SectionTitle>
       <div className="cm-panel" style={{ padding: "12px 14px" }}>
         {failed ? (
-          <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
+          <p style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.7 }}>
             读取失败 — 存储没有回答。这与「尚未形成」不同。
           </p>
         ) : reading === null ? (
-          <p style={{ fontSize: 11, color: "var(--cm-fg-faint)", lineHeight: 1.7 }}>
+          <p style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.7 }}>
             尚未形成 · 约五个用户回合后由后台生成，也可在对话中由角色要求重新考虑。
           </p>
         ) : (
           <p
             style={{
               fontSize: 12,
-              color: "var(--cm-fg)",
+              color: "var(--foreground)",
               lineHeight: 1.8,
               wordBreak: "break-word",
               whiteSpace: "pre-wrap",
@@ -1843,7 +1843,7 @@ function CardTab({
 
     return (
       <div key={f.path} className="cm-row" style={isList ? { alignItems: "center" } : undefined}>
-        <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{f.label}</span>
+        <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>{f.label}</span>
         {editing ? (
           // 性别与「启用」都是闭集：用分段按钮，和主题一致（原生 select 的
           // 深色箭头在暗色下几乎看不见）。
@@ -1859,9 +1859,9 @@ function CardTab({
                     style={{
                       padding: "3px 9px",
                       fontSize: 11,
-                      border: `1px solid ${active ? (themeColor ?? "var(--cm-accent)") : "var(--cm-edge-border)"}`,
-                      background: active ? "oklch(0.268 0.015 270 / 0.9)" : "transparent",
-                      color: active ? "var(--cm-fg)" : "var(--cm-fg-faint)",
+                      border: `1px solid ${active ? (themeColor ?? "var(--primary)") : "var(--border)"}`,
+                      background: active ? "color-mix(in srgb, var(--secondary) 90%, transparent)" : "transparent",
+                      color: active ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
                     }}
                   >
                     {c.label}
@@ -1889,13 +1889,13 @@ function CardTab({
               }}
               rows={isList ? 2 : 1}
               className={`cm-input flex-1 resize-none${changed ? " is-changed" : ""}`}
-              style={{ padding: "5px 8px", fontSize: 13, fontFamily: "var(--cm-serif)" }}
+              style={{ padding: "5px 8px", fontSize: 13, fontFamily: "var(--font-serif)" }}
             />
           )
         ) : (
           <span
             className={rightHint ? "" : "flex-1"}
-            style={{ fontSize: 13, color: "var(--cm-fg)", fontFamily: "var(--cm-serif)" }}
+            style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}
           >
             {current || DASH}
           </span>
@@ -1905,7 +1905,7 @@ function CardTab({
             style={{
               marginLeft: "auto",
               fontSize: 10,
-              color: "var(--cm-fg-faint)",
+              color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
               whiteSpace: "nowrap",
             }}
           >
@@ -1939,12 +1939,12 @@ function CardTab({
                 style={{ width: 36, height: 36, borderRadius: 6, objectFit: "cover", flexShrink: 0 }}
               />
             ) : (
-              <ImagePlus className="size-4 shrink-0" style={{ color: "var(--cm-fg-faint)" }} />
+              <ImagePlus className="size-4 shrink-0" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
             )}
-            <span className="flex-1 min-w-0" style={{ fontSize: 12, color: portraitUrl ? "var(--cm-fg-muted)" : "var(--cm-fg-faint)" }}>
+            <span className="flex-1 min-w-0" style={{ fontSize: 12, color: portraitUrl ? "var(--muted-foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
               {portraitUrl ? "已有立绘（卡片目录）" : "无立绘 — 上传 png / jpg / webp"}
               {portraitDirty && (
-                <span style={{ color: "var(--cm-dirty)" }}> · 有未保存的暂存</span>
+                <span style={{ color: "var(--info)" }}> · 有未保存的暂存</span>
               )}
             </span>
             <button
@@ -1957,7 +1957,7 @@ function CardTab({
             </button>
           </div>
         </div>
-        <p style={{ marginTop: 4, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+        <p style={{ marginTop: 4, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
           上传与裁剪仅暂存，保存后生成一条版本记录（与角色卡共用历史）。未保存即关闭将放弃本次修改。
         </p>
       </div>
@@ -1966,8 +1966,8 @@ function CardTab({
       <div>
         <SectionTitle>主题色</SectionTitle>
         <div className="cm-panel flex items-center gap-2" style={{ padding: "10px 14px", flexWrap: "wrap" }}>
-          <Palette className="size-4" style={{ color: "var(--cm-fg-faint)" }} />
-          <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", marginRight: 4 }}>
+          <Palette className="size-4" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
+          <span style={{ fontSize: 12, color: "var(--muted-foreground)", marginRight: 4 }}>
             {themeColor ? "当前" : "自动（无立绘或提取失败）"}
           </span>
           {THEME_PRESETS.map((hex) => (
@@ -1979,7 +1979,7 @@ function CardTab({
                 width: 18,
                 height: 18,
                 background: hex,
-                border: themeColor === hex ? "2px solid var(--cm-fg)" : "1px solid var(--cm-edge-border)",
+                border: themeColor === hex ? "2px solid var(--foreground)" : "1px solid var(--border)",
               }}
               title={hex}
             />
@@ -2011,14 +2011,14 @@ function CardTab({
              正在跑的会话是否还生效、要不要退役，在「角色状态」tab 里。 */}
       <div>
         <div style={{ marginBottom: 8 }}>
-          <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)" }}>
+          <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
             开场设定
           </span>
         </div>
         <FieldGroup editing={editing}>{coldSwitchFields.map(renderField)}</FieldGroup>
         {/* 三问是一件事的三个角度 —— 一行装下，里面三个子项（所有者裁决） */}
         <div className="cm-row" style={{ alignItems: "flex-start" }}>
-          <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
+          <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
           <div className="flex flex-1 flex-col gap-1.5">
             {COLD_PROSE.map(({ path, sub, hint }) => {
               const f = CARD_FIELDS.find((x) => x.path === path)!;
@@ -2027,7 +2027,7 @@ function CardTab({
                 <div key={path} className="flex items-start gap-2">
                   <span
                     title={hint}
-                    style={{ fontSize: 11, color: "var(--cm-fg-faint)", width: 56, flexShrink: 0, paddingTop: 5 }}
+                    style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", width: 56, flexShrink: 0, paddingTop: 5 }}
                   >
                     {sub}
                   </span>
@@ -2047,17 +2047,17 @@ function CardTab({
                       rows={1}
                       placeholder={hint}
                       className={`cm-input flex-1${(fieldValues[path] ?? "") !== readFieldValue(card, f) ? " is-changed" : ""}`}
-                      style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
+                      style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--font-serif)" }}
                     />
                   ) : (
-                    <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg)", fontFamily: "var(--cm-serif)" }}>
+                    <span className="flex-1" style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}>
                       {current || DASH}
                     </span>
                   )}
                 </div>
               );
             })}
-            <p style={{ marginTop: 2, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+            <p style={{ marginTop: 2, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
               系统按「关系前提 → 相遇情境 → 玩家预设」顺序拼成一段完整提示词。
             </p>
           </div>
@@ -2099,7 +2099,7 @@ function CardTab({
           <Edit2 className="size-3.5" /> 编辑卡片
         </button>
       )}
-      <p style={{ fontSize: 10, color: "var(--cm-fg-faint)", textAlign: "center" }}>
+      <p style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", textAlign: "center" }}>
         {characterId} · 每次编辑生成一条版本记录，可在历史中回溯
       </p>
     </>
@@ -2141,7 +2141,7 @@ function AutoTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) 
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--cm-fg-faint)", marginBottom: 8 }}>
+    <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", marginBottom: 8 }}>
       {children}
     </div>
   );
@@ -2156,8 +2156,8 @@ function FieldGroup({ children, editing }: { children: React.ReactNode; editing?
 function FieldCard({ label, value }: { label: string; value: string }) {
   return (
     <div className="cm-row">
-      <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{label}</span>
-      <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg)", fontFamily: "var(--cm-serif)" }}>{value}</span>
+      <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>{label}</span>
+      <span className="flex-1" style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}>{value}</span>
     </div>
   );
 }
@@ -2194,7 +2194,7 @@ function RelationshipsSection({
       <SectionTitle>关系</SectionTitle>
       <div className="cm-panel">
         {relationships.length === 0 ? (
-          <div className="cm-row" style={{ color: "var(--cm-fg-faint)", fontSize: 12 }}>
+          <div className="cm-row" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}>
             还没有写下对谁的感觉。
           </div>
         ) : (
@@ -2202,7 +2202,7 @@ function RelationshipsSection({
             const editing = editingTarget === r.target_id;
             return (
               <div key={r.target_id} className="cm-row" style={{ alignItems: "flex-start" }}>
-                <span style={{ fontSize: 12, color: "var(--cm-fg)", minWidth: 96, paddingTop: 4 }} className="truncate">
+                <span style={{ fontSize: 12, color: "var(--foreground)", minWidth: 96, paddingTop: 4 }} className="truncate">
                   {r.target_name ?? r.target_id}
                 </span>
                 {editing ? (
@@ -2211,10 +2211,10 @@ function RelationshipsSection({
                     onChange={(e) => setDraft(e.target.value)}
                     rows={2}
                     className="cm-input flex-1 resize-none"
-                    style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
+                    style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--font-serif)" }}
                   />
                 ) : (
-                  <span className="flex-1" style={{ fontSize: 13, color: "var(--cm-fg-muted)", fontFamily: "var(--cm-serif)" }}>
+                  <span className="flex-1" style={{ fontSize: 13, color: "var(--muted-foreground)", fontFamily: "var(--font-serif)" }}>
                     {r.summary}
                   </span>
                 )}
@@ -2263,7 +2263,7 @@ function RelationshipsSection({
         )}
         {/* 添加一条：目标从名册里选（排除自己），后端再验一次 */}
         <div className="cm-row" style={{ alignItems: "center" }}>
-          <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 96 }}>添加</span>
+          <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 96 }}>添加</span>
           <select
             value={addTarget}
             onChange={(e) => setAddTarget(e.target.value)}
@@ -2299,7 +2299,7 @@ function RelationshipsSection({
           </button>
         </div>
       </div>
-      <p style={{ marginTop: 6, fontSize: 10, color: "var(--cm-fg-faint)" }}>
+      <p style={{ marginTop: 6, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
         此项通常由角色在发言时自动更新；此处可手动改写。每条关系按方向分别记录，A 对 B 与 B 对 A 为两条。
       </p>
     </div>
@@ -2356,19 +2356,19 @@ function InteriorSection({
       <FieldGroup>
         {rows.map(([label, value, set]) => (
           <div key={label} className="cm-row" style={{ alignItems: "center" }}>
-            <span style={{ fontSize: 12, color: "var(--cm-fg-muted)", minWidth: 72 }}>{label}</span>
+            <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>{label}</span>
             <AutoTextarea
               value={value}
               onChange={(e) => set(e.target.value)}
               rows={1}
               className="cm-input flex-1"
-              style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--cm-serif)" }}
+              style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--font-serif)" }}
             />
           </div>
         ))}
       </FieldGroup>
       <div className="flex items-center gap-2" style={{ marginTop: 6 }}>
-        <p style={{ fontSize: 10, color: "var(--cm-fg-faint)", flex: 1 }}>
+        <p style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", flex: 1 }}>
           多项用「; 」分隔。保存后立即作为角色的当前状态生效，角色卡不变；
           要同时修改角色卡，点「角色卡」标签。
         </p>

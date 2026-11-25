@@ -29,29 +29,29 @@ import type { SceneTreeDto, SceneTreeNodeDto } from "../types/SceneTreeDto";
 const CSS_VARS = `
 ${MANAGER_TOKENS_CSS}
 .sc-root {
-  background: var(--cm-bg-canvas); color: var(--cm-fg); font-size: 12px;
+  background: var(--background); color: var(--foreground); font-size: 12px;
 }
 .sc-root button { cursor: pointer; }
 .sc-root button:disabled { cursor: default; opacity: .45; }
 .sc-root button:focus-visible, .sc-root input:focus-visible {
-  outline: 1px solid var(--cm-accent); outline-offset: 2px;
+  outline: 1px solid var(--primary); outline-offset: 2px;
 }
 .sc-node {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 10px; border: 1px solid var(--cm-edge-hairline); border-radius: 8px;
-  background: var(--cm-bg-rail); color: var(--cm-fg); font-size: 12px; white-space: nowrap;
+  padding: 4px 10px; border: 1px solid color-mix(in srgb, var(--border) 50%, transparent); border-radius: 8px;
+  background: var(--muted); color: var(--foreground); font-size: 12px; white-space: nowrap;
 }
-.sc-node:hover { background: var(--cm-bg-raised); }
-.sc-node[data-active="true"] { border-color: var(--cm-accent); background: var(--cm-bg-raised); }
+.sc-node:hover { background: var(--accent); }
+.sc-node[data-active="true"] { border-color: var(--primary); background: var(--accent); }
 /* 新建支线：一条暗色短线，hover 才亮起来；末端是加号。 */
-.sc-add { display: inline-flex; align-items: center; gap: 4px; color: var(--cm-fg-faint); font-size: 11px; }
-.sc-add .stub { display: block; width: 22px; height: 1px; background: var(--cm-edge-border); transition: background .15s; }
-.sc-add:hover { color: var(--cm-fg); }
-.sc-add:hover .stub { background: var(--cm-fg-muted); }
+.sc-add { display: inline-flex; align-items: center; gap: 4px; color: color-mix(in srgb, var(--muted-foreground) 60%, transparent); font-size: 11px; }
+.sc-add .stub { display: block; width: 22px; height: 1px; background: var(--border); transition: background .15s; }
+.sc-add:hover { color: var(--foreground); }
+.sc-add:hover .stub { background: var(--muted-foreground); }
 /* 行尾删除：平时不占视觉，行 hover 才出现；自己 hover 变红。 */
-.sc-del { opacity: 0; margin-left: 2px; padding: 2px; border-radius: 4px; color: var(--cm-fg-faint); transition: opacity .15s, color .15s; }
+.sc-del { opacity: 0; margin-left: 2px; padding: 2px; border-radius: 4px; color: color-mix(in srgb, var(--muted-foreground) 60%, transparent); transition: opacity .15s, color .15s; }
 .sc-row:hover .sc-del { opacity: 1; }
-.sc-del:hover { color: var(--cm-danger); }
+.sc-del:hover { color: var(--destructive); }
 `;
 
 const LEVEL_LABEL: Record<number, string> = { 1: "界", 2: "域", 3: "场", 4: "处" };
@@ -320,10 +320,10 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
               {item.name}
             </span>
             {item.level < 4 && kids.length > 0 ? (
-              <ChevronRight className="size-3" style={{ color: "var(--cm-fg-faint)" }} />
+              <ChevronRight className="size-3" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
             ) : null}
             {item.character_ids.length > 0 ? (
-              <span style={{ color: "var(--cm-fg-faint)", fontSize: 10 }}>
+              <span style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 10 }}>
                 {item.character_ids.length}人
               </span>
             ) : null}
@@ -335,7 +335,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             data-id={item.node_id}
             aria-label={markedDelete ? `撤销删除${item.name}` : `删除${item.name}`}
             title={markedDelete ? `撤销删除${item.name}` : `删除${item.name}`}
-            style={markedDelete ? { opacity: 1, color: "var(--cm-danger)" } : undefined}
+            style={markedDelete ? { opacity: 1, color: "var(--destructive)" } : undefined}
             onClick={() =>
               markedDelete
                 ? unmarkDelete(item.node_id)
@@ -348,7 +348,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
         {kids.length > 0 || canAddChild ? (
           <div
             className="ml-3 flex flex-col"
-            style={{ borderLeft: "1px solid var(--cm-edge-hairline)" }}
+            style={{ borderLeft: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}
           >
             {kids.map((kid) => (
               <div key={kid.node_id} className="flex items-center py-1.5 pr-2">
@@ -357,7 +357,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                     display: "block",
                     width: 12,
                     height: 1,
-                    background: "var(--cm-edge-hairline)",
+                    background: "color-mix(in srgb, var(--border) 50%, transparent)",
                   }}
                 />
                 <Branch item={kid} />
@@ -372,16 +372,16 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                       display: "block",
                       width: 12,
                       height: 1,
-                      background: "var(--cm-edge-hairline)",
+                      background: "color-mix(in srgb, var(--border) 50%, transparent)",
                     }}
                   />
                   <span
                     className="sc-node"
                     data-testid="scene-pending-add"
-                    style={{ borderStyle: "dashed", color: "var(--cm-fg-muted)" }}
+                    style={{ borderStyle: "dashed", color: "var(--muted-foreground)" }}
                   >
                     {add.name}
-                    <span style={{ fontSize: 10, color: "var(--cm-fg-faint)" }}>待保存</span>
+                    <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>待保存</span>
                   </span>
                   <button
                     type="button"
@@ -405,7 +405,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                       display: "block",
                       width: 12,
                       height: 1,
-                      background: "var(--cm-edge-hairline)",
+                      background: "color-mix(in srgb, var(--border) 50%, transparent)",
                     }}
                   />
                   <input
@@ -440,7 +440,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                       display: "block",
                       width: 12,
                       height: 1,
-                      background: "var(--cm-edge-hairline)",
+                      background: "color-mix(in srgb, var(--border) 50%, transparent)",
                     }}
                   />
                   <button
@@ -475,7 +475,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
       <div className="sc-root relative flex h-full flex-col overflow-hidden" data-testid="scene-manager">
         <header
           className="flex shrink-0 items-center gap-3 border-b px-4"
-          style={{ minHeight: 44, borderColor: "var(--cm-divider)", background: "var(--cm-bg-rail)" }}
+          style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "var(--muted)" }}
         >
           <button className="cm-btn-page" disabled={busy} onClick={() => guard(onClose)}>
             ← 返回
@@ -485,7 +485,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             role="status"
             style={{
               marginLeft: "auto",
-              color: dirty ? "var(--cm-dirty)" : "var(--cm-fg-faint)",
+              color: dirty ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
               fontSize: 11,
             }}
           >
@@ -508,17 +508,17 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           <div
             role="alert"
             className="px-4 py-2"
-            style={{ color: "var(--cm-degraded)", background: "oklch(0.78 0.14 80 / 0.12)" }}
+            style={{ color: "var(--destructive)", background: "color-mix(in srgb, var(--destructive) 12%, transparent)" }}
           >
             {error}
           </div>
         ) : null}
 
-        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "var(--cm-list-column-width) minmax(0, 1fr)" }}>
+        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左：世界（会话）列表 —— 在给哪个世界改 */}
           <aside
             className="flex min-h-0 flex-col overflow-hidden border-r"
-            style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-divider)" }}
+            style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
           >
             <SessionListColumn
               sessions={sessions}
@@ -536,7 +536,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             {/* 界可以有多个（仙界/人界/妖界），所以顶层也是一个能新建的层级。 */}
             <div
               className="flex shrink-0 items-center justify-between px-6 pt-4"
-              style={{ color: "var(--cm-fg-faint)" }}
+              style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}
             >
               <span>界</span>
               <button
@@ -554,16 +554,16 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             </div>
             <div className="min-h-0 flex-1 overflow-auto p-6">
               {loadingSessions || loading ? (
-                <p style={{ color: "var(--cm-fg-muted)" }}>正在读取场景树…</p>
+                <p style={{ color: "var(--muted-foreground)" }}>正在读取场景树…</p>
               ) : !selectedId ? (
                 <div className="flex h-full items-center justify-center">
-                  <p style={{ color: "var(--cm-fg-muted)", textAlign: "center", lineHeight: 1.7 }}>
+                  <p style={{ color: "var(--muted-foreground)", textAlign: "center", lineHeight: 1.7 }}>
                     还没有任何世界。
                   </p>
                 </div>
               ) : !tree ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3">
-                  <p style={{ color: "var(--cm-fg-muted)" }}>无法读取场景树。</p>
+                  <p style={{ color: "var(--muted-foreground)" }}>无法读取场景树。</p>
                   <button className="cm-btn-page" disabled={busy} onClick={() => load(selectedId)}>
                     重新读取
                   </button>
@@ -572,7 +572,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 addingUnder === null &&
                 !pendingAdds.some((add) => add.parent === "") ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3">
-                  <p style={{ color: "var(--cm-fg-muted)", textAlign: "center", lineHeight: 1.7 }}>
+                  <p style={{ color: "var(--muted-foreground)", textAlign: "center", lineHeight: 1.7 }}>
                     该世界还没有场景节点。
                   </p>
                   <button
@@ -600,10 +600,10 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                         <span
                           className="sc-node"
                           data-testid="scene-pending-add"
-                          style={{ borderStyle: "dashed", color: "var(--cm-fg-muted)" }}
+                          style={{ borderStyle: "dashed", color: "var(--muted-foreground)" }}
                         >
                           {add.name}
-                          <span style={{ fontSize: 10, color: "var(--cm-fg-faint)" }}>待保存</span>
+                          <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>待保存</span>
                         </span>
                         <button
                           type="button"
@@ -657,7 +657,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             {node ? (
               <div
                 className="flex shrink-0 flex-col gap-2 border-t px-4 py-3"
-                style={{ borderColor: "var(--cm-divider)", background: "var(--cm-bg-rail)" }}
+                style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "var(--muted)" }}
               >
                 <div className="flex items-center gap-3">
                   <label
@@ -673,14 +673,14 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                       onChange={(event) => setDraftName(event.target.value)}
                     />
                   </label>
-                  <span style={{ color: "var(--cm-fg-muted)", fontSize: 11, whiteSpace: "nowrap" }}>
+                  <span style={{ color: "var(--muted-foreground)", fontSize: 11, whiteSpace: "nowrap" }}>
                     在场角色：
                     {node.character_ids.length === 0
                       ? "无"
                       : node.character_ids.map((id) => names?.[id] ?? "未知角色").join("、")}
                   </span>
                 </div>
-                <p style={{ color: "var(--cm-fg-faint)", fontSize: 11 }}>
+                <p style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 11 }}>
                   改名会同步角色当前所在地点、历史记录与消息中的地点。
                 </p>
               </div>
@@ -699,22 +699,22 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              background: "oklch(0 0 0 / 0.5)",
+              background: "rgb(0 0 0 / 0.5)",
             }}
           >
             <div
               style={{
-                background: "var(--cm-bg-canvas)",
-                border: "1px solid var(--cm-edge-border)",
+                background: "var(--background)",
+                border: "1px solid var(--border)",
                 borderRadius: 12,
                 padding: "20px 24px",
                 maxWidth: 380,
-                color: "var(--cm-fg)",
-                boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+                color: "var(--foreground)",
+                boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
               }}
             >
               <p style={{ fontSize: 14, marginBottom: 4 }}>检测到有未保存的改动</p>
-              <p style={{ fontSize: 12, color: "var(--cm-fg-muted)", marginBottom: 18 }}>
+              <p style={{ fontSize: 12, color: "var(--muted-foreground)", marginBottom: 18 }}>
                 场景的改动尚未保存。可保存后再继续，也可丢弃这次修改。
               </p>
               <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
@@ -761,22 +761,22 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              background: "oklch(0 0 0 / 0.5)",
+              background: "rgb(0 0 0 / 0.5)",
             }}
           >
             <div
               style={{
-                background: "var(--cm-bg-canvas)",
-                border: "1px solid var(--cm-edge-border)",
+                background: "var(--background)",
+                border: "1px solid var(--border)",
                 borderRadius: 12,
                 padding: "20px 24px",
                 maxWidth: 380,
-                color: "var(--cm-fg)",
-                boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+                color: "var(--foreground)",
+                boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
               }}
             >
               <p style={{ fontSize: 14, marginBottom: 4 }}>删除节点</p>
-              <p style={{ fontSize: 12, color: "var(--cm-fg-muted)", marginBottom: 18 }}>
+              <p style={{ fontSize: 12, color: "var(--muted-foreground)", marginBottom: 18 }}>
                 节点「{pendingDelete.name}」及其子节点在保存后删除。节点或子节点上仍有角色时，删除会被拒绝；角色移到其他地点后可删除。
               </p>
               <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>

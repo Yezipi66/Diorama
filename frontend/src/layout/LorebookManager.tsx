@@ -20,16 +20,16 @@ export interface LorebookManagerProps {
 const CSS_VARS = `
 ${MANAGER_TOKENS_CSS}
 .lb-root {
-  background: var(--cm-bg-canvas); color: var(--cm-fg); font-size: 12px;
+  background: var(--background); color: var(--foreground); font-size: 12px;
 }
 .lb-root button { cursor: pointer; }
 .lb-root button:disabled { cursor: default; opacity: .45; }
 .lb-root button:focus-visible, .lb-root input:focus-visible, .lb-root textarea:focus-visible {
-  outline: 1px solid var(--cm-accent); outline-offset: 2px;
+  outline: 1px solid var(--primary); outline-offset: 2px;
 }
 .lb-tree-row { border-left: 2px solid transparent; }
-.lb-tree-row:hover { background: var(--cm-bg-raised); }
-.lb-tree-row[data-active="true"] { background: var(--cm-bg-raised); border-left-color: var(--cm-accent); }
+.lb-tree-row:hover { background: var(--accent); }
+.lb-tree-row[data-active="true"] { background: var(--accent); border-left-color: var(--primary); }
 `;
 
 type DraftEntry = { key: string; id: string; name: string; content: string; keys: string[]; keysText: string };
@@ -319,22 +319,22 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
     <>
       <style>{CSS_VARS}</style>
       <div className="lb-root cm-root relative flex h-full flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center gap-3 border-b px-4" style={{ minHeight: 44, borderColor: "var(--cm-divider)", background: "var(--cm-bg-rail)" }}>
+        <header className="flex shrink-0 items-center gap-3 border-b px-4" style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "var(--muted)" }}>
           <button className="cm-btn-page" disabled={busy} onClick={() => dirty && !needsReload ? confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose) : onClose()}>← 返回</button>
           <span className="cm-page-title">世界设定</span>
-          <span role="status" style={{ marginLeft: "auto", color: dirty && !needsReload ? "var(--cm-dirty)" : "var(--cm-fg-faint)", fontSize: 11 }}>
+          <span role="status" style={{ marginLeft: "auto", color: dirty && !needsReload ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 11 }}>
             {busy ? "正在处理…" : needsReload ? "正在重新读取…" : dirty ? "未保存" : view ? "无未保存修改" : ""}
           </span>
           <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
           <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
         </header>
-        {error && <div role="alert" className="px-4 py-2" style={{ color: "var(--cm-degraded)", background: "oklch(0.78 0.14 80 / 0.12)" }}>{error}</div>}
-        {notice && <div role="status" className="px-4 py-2" style={{ color: "var(--cm-fg-muted)" }}>{notice}</div>}
+        {error && <div role="alert" className="px-4 py-2" style={{ color: "var(--destructive)", background: "color-mix(in srgb, var(--destructive) 12%, transparent)" }}>{error}</div>}
+        {notice && <div role="status" className="px-4 py-2" style={{ color: "var(--muted-foreground)" }}>{notice}</div>}
         {!loading && selectedSession && (!view || needsReload) && <div className="px-4 py-2"><button className="cm-btn-page" disabled={busy} onClick={() => void reload()}>重新读取</button></div>}
 
-        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "var(--cm-list-column-width) minmax(0, 1fr)" }}>
+        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左：世界（会话）列表 —— 点一行换右栏的设定集；「当前」徽章另指正在跑的那个 */}
-          <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-divider)" }}>
+          <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
             <SessionListColumn
               sessions={sessions}
               loading={loadingSessions}
@@ -348,14 +348,14 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
           <div className="flex min-h-0 flex-col overflow-hidden">
             {/* 右栏工具条：这一行只管右栏显示当前设定还是版本历史，
                 所以放在右栏里面，不横跨世界列表。 */}
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: "var(--cm-edge-hairline)" }}>
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
               <button className="cm-btn-page" aria-pressed={mode === "current"} disabled={busy} onClick={() => setMode("current")}>当前设定</button>
               <button className="cm-btn-page" aria-pressed={mode === "history"} disabled={busy} onClick={() => setMode("history")}>版本历史</button>
               {/* 重播是动作，不是视图切换：靠右放，与两个视图按钮分开。
                   只在按钮不可用时说明原因；可用时不写常驻说明，确认框里会讲清生效时机。 */}
               <div className="ml-auto flex items-center gap-2">
                 {replayBlockedReason && (
-                  <span style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>{replayBlockedReason}</span>
+                  <span style={{ color: "var(--muted-foreground)", fontSize: 11 }}>{replayBlockedReason}</span>
                 )}
                 <button className="cm-btn-page" disabled={locked || !view?.present || !isRunning} onClick={() => confirm(
                   `重播「${selectedTitle}」的设定集？将在下一个角色回合生效，按届时已保存的内容和开关状态读取，不包含未保存草稿或预览中的历史版本；重复安排不会叠加。${dirty ? "当前有未保存修改，重播不会保存或替换草稿。" : ""}`,
@@ -366,21 +366,21 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
             </div>
           {mode === "history" ? (
             <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
-            <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--cm-bg-rail)", borderColor: "var(--cm-divider)" }}>
+            <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
               {/* 标签页已经写着「版本历史」，这里只补排序，不重复栏目名。 */}
-              <div className="px-3 py-3" style={{ color: "var(--cm-fg-faint)" }}>最新在前</div>
+              <div className="px-3 py-3" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>最新在前</div>
               <div className="min-h-0 flex-1 overflow-y-auto">
                 {loading ? <p className="px-4 py-4">正在读取版本历史…</p> : !view ? <p className="px-4 py-4">无法读取版本历史。</p> : view.history.length === 0 ? (
-                  <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)" }}>暂无版本历史。</p>
+                  <p className="px-4 py-4" style={{ color: "var(--muted-foreground)" }}>暂无版本历史。</p>
                 ) : view.history.map((item) => <button key={item.version} data-testid="lorebook-version" aria-label={`版本 ${item.version}${item.version === latestVersion ? "（当前）" : ""}`}
                   aria-pressed={historical?.version === item.version} disabled={busy} onClick={() => setSelectedVersion(item.version)}
                   className="lb-tree-row flex w-full flex-col gap-2 px-3 py-3 text-left" data-active={historical?.version === item.version}>
-                  <span>版本 {item.version}{item.version === latestVersion && <span style={{ color: "var(--cm-accent)" }}> · 当前</span>}</span>
-                  <time dateTime={new Date(item.recorded_at * 1000).toISOString()} style={{ color: "var(--cm-fg-muted)" }}>{new Date(item.recorded_at * 1000).toLocaleString()}</time>
+                  <span>版本 {item.version}{item.version === latestVersion && <span style={{ color: "var(--primary)" }}> · 当前</span>}</span>
+                  <time dateTime={new Date(item.recorded_at * 1000).toISOString()} style={{ color: "var(--muted-foreground)" }}>{new Date(item.recorded_at * 1000).toLocaleString()}</time>
                   {item.reason && (
-                    <span style={{ color: "var(--cm-fg-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>说明：{item.reason}</span>
+                    <span style={{ color: "var(--muted-foreground)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>说明：{item.reason}</span>
                   )}
-                  <span style={{ color: "var(--cm-fg-faint)" }}>父版本：{item.parent === null ? "无" : item.parent}</span>
+                  <span style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>父版本：{item.parent === null ? "无" : item.parent}</span>
                 </button>)}
               </div>
             </aside>
@@ -388,23 +388,23 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
               <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
                 {historical ? <>
                   <h2 style={{ fontWeight: 600, fontSize: 14 }}>版本 {historical.version} · 只读预览</h2>
-                  <p style={{ color: "var(--cm-fg-muted)", lineHeight: 1.7 }}>历史启用快照仅记录该版本当时的状态，不代表当前运行时开关；回退不会更改运行时开关。</p>
+                  <p style={{ color: "var(--muted-foreground)", lineHeight: 1.7 }}>历史启用快照仅记录该版本当时的状态，不代表当前运行时开关；回退不会更改运行时开关。</p>
                   {historical.chapters.length === 0 ? <p>此版本没有章节。</p> : historical.chapters.map((ch) => <div key={ch.id} className="space-y-3">
                     <h3 style={{ fontWeight: 600, fontSize: 14 }}>{ch.title || "（未命名章节）"}</h3>
-                    {ch.entries.length === 0 ? <p style={{ color: "var(--cm-fg-faint)" }}>这一章还没有条目。</p> : ch.entries.map((item) => <article key={item.id} aria-label={item.name || "（未命名条目）"}
-                      className="space-y-3 rounded-lg border p-4" style={{ borderColor: "var(--cm-edge-border)", background: "var(--cm-bg-rail)", overflowWrap: "anywhere" }}>
+                    {ch.entries.length === 0 ? <p style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>这一章还没有条目。</p> : ch.entries.map((item) => <article key={item.id} aria-label={item.name || "（未命名条目）"}
+                      className="space-y-3 rounded-lg border p-4" style={{ borderColor: "var(--border)", background: "var(--muted)", overflowWrap: "anywhere" }}>
                       <h4 style={{ fontWeight: 600 }}>{item.name || "（未命名条目）"}</h4>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1" style={{ color: "var(--cm-fg-muted)", fontSize: 11 }}>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1" style={{ color: "var(--muted-foreground)", fontSize: 11 }}>
                         <span>历史启用快照：{item.enabled ? "已启用" : "已停用"}</span>
                         <span>当前运行时开关：{(view?.enabled[item.id] ?? true) ? "已启用" : "已停用"}</span>
                       </div>
-                      <div style={{ color: "var(--cm-fg-muted)" }}>关键词：{item.keys.length === 0 ? "无关键词" : <ul className="list-inside list-disc">{item.keys.map((key, index) => <li key={index} style={{ whiteSpace: "pre-wrap" }}>{key}</li>)}</ul>}</div>
+                      <div style={{ color: "var(--muted-foreground)" }}>关键词：{item.keys.length === 0 ? "无关键词" : <ul className="list-inside list-disc">{item.keys.map((key, index) => <li key={index} style={{ whiteSpace: "pre-wrap" }}>{key}</li>)}</ul>}</div>
                       <p style={{ whiteSpace: "pre-wrap", lineHeight: 1.8, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }}>{item.content}</p>
                     </article>)}
                   </div>)}
-                </> : <p style={{ color: "var(--cm-fg-muted)" }}>{loading ? "正在读取版本历史…" : !view ? "读取成功后可查看版本历史" : "没有可预览的历史版本"}</p>}
+                </> : <p style={{ color: "var(--muted-foreground)" }}>{loading ? "正在读取版本历史…" : !view ? "读取成功后可查看版本历史" : "没有可预览的历史版本"}</p>}
               </div>
-              {historical && historical.version !== latestVersion && <div className="shrink-0 space-y-3 border-t px-6 py-3" style={{ borderColor: "var(--cm-edge-hairline)" }}>
+              {historical && historical.version !== latestVersion && <div className="shrink-0 space-y-3 border-t px-6 py-3" style={{ borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
                 <label className="cm-field">版本说明（选填）<input className="cm-form-input" disabled={locked || !view?.present} value={revertReason} onChange={(e) => setRevertReason(e.target.value)} placeholder="例如：恢复该版本的内容" /></label>
                 <button className="cm-btn-page" disabled={locked || !view?.present} onClick={() => confirm(
                   `回退到版本 ${historical.version}？这会将该版本的内容追加为一个新版本，保留全部历史和当前运行时开关。${dirty ? "回退成功后将替换未保存的草稿；取消或回退失败会保留草稿。" : ""}`,
@@ -415,12 +415,12 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
             </div>
           ) : (
           <section className="flex min-w-0 flex-col overflow-hidden">
-            <div className="flex shrink-0 items-center justify-between px-3 py-2" style={{ color: "var(--cm-fg-faint)" }}>
+            <div className="flex shrink-0 items-center justify-between px-3 py-2" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
               <span>章节</span><button className="cm-btn-page" disabled={locked} onClick={addChapter}><Plus className="size-3" />新增章节</button>
             </div>
-            <div className="min-h-0 max-h-[45%] shrink-0 overflow-y-auto border-b" style={{ borderColor: "var(--cm-divider)" }}>
+            <div className="min-h-0 max-h-[45%] shrink-0 overflow-y-auto border-b" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
               {loading ? <p className="px-4 py-4">正在读取世界设定…</p> : !view ? <p className="px-4 py-4">无法读取世界设定。</p> : draft.length === 0 ? (
-                <p className="px-4 py-4" style={{ color: "var(--cm-fg-muted)", lineHeight: 1.7 }}>{view.present ? "设定集尚无章节。" : "还没有写过设定集。"}<br />从新增章节开始。</p>
+                <p className="px-4 py-4" style={{ color: "var(--muted-foreground)", lineHeight: 1.7 }}>{view.present ? "设定集尚无章节。" : "还没有写过设定集。"}<br />从新增章节开始。</p>
               ) : draft.map((ch) => {
                 const isCollapsed = collapsed.has(ch.key);
                 const label = ch.title || "（未命名章节）";
@@ -430,7 +430,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                       const next = new Set(prev); if (next.has(ch.key)) next.delete(ch.key); else next.add(ch.key); return next;
                     })}>{isCollapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}</button>
                     <button data-testid="lorebook-chapter" data-id={ch.id} disabled={busy} className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-3 text-left" onClick={() => setSelection({ chapterKey: ch.key, entryKey: null })}>
-                      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span><span style={{ color: "var(--cm-fg-faint)" }}>{ch.entries.length} 条</span>
+                      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span><span style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>{ch.entries.length} 条</span>
                     </button>
                   </div>
                   {!isCollapsed && ch.entries.map((item) => <button key={item.key} data-testid="lorebook-entry" data-id={item.id} data-active={selection?.entryKey === item.key} disabled={busy}
@@ -444,7 +444,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
             </div>
             <fieldset disabled={locked} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
               {chapter ? <>
-                <div className="flex items-center gap-2" style={{ color: "var(--cm-fg-faint)" }}>
+                <div className="flex items-center gap-2" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
                   {/* 章节名就地可改：名字显示在哪里，输入就在哪里。
                       条目模式下头部只读，避免改章名时误以为在改条目。 */}
                   {entry ? (
@@ -470,23 +470,23 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                   <label className="cm-field">条目名称<input className="cm-form-input" value={entry.name} onChange={(e) => updateEntry({ ...entry, name: e.target.value })} /></label>
                   <div className="flex flex-wrap items-center gap-3">
                     <button className="cm-btn-page" role="switch" aria-label="条目启用" aria-checked={enabled(entry)} disabled={locked || !entry.id} onClick={() => void toggleEntry(entry)}>{enabled(entry) ? "已启用" : "已停用"}</button>
-                    <span style={{ color: "var(--cm-fg-faint)", fontSize: 11 }}>{entry.id ? "开关即时生效，只影响设定集的读取，不生成版本记录。" : "新条目默认启用，保存后可切换。"}</span>
+                    <span style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 11 }}>{entry.id ? "开关即时生效，只影响设定集的读取，不生成版本记录。" : "新条目默认启用，保存后可切换。"}</span>
                   </div>
                   <label className="cm-field">关键词（每行一个）<textarea className="cm-form-input" rows={3} value={entry.keysText} onChange={(e) => updateEntry({ ...entry, keysText: e.target.value })} /></label>
                   <label className="cm-field">内容<textarea className="cm-form-input" style={{ minHeight: 220, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }} rows={9} value={entry.content} onChange={(e) => updateEntry({ ...entry, content: e.target.value })} /></label>
                 </> : <>
-                  <p style={{ color: "var(--cm-fg-muted)" }}>共 {chapter.entries.length} 个条目</p>
-                  {chapter.entries.length === 0 ? <p style={{ color: "var(--cm-fg-faint)" }}>这一章还没有条目。</p> : chapter.entries.map((item) => (
+                  <p style={{ color: "var(--muted-foreground)" }}>共 {chapter.entries.length} 个条目</p>
+                  {chapter.entries.length === 0 ? <p style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>这一章还没有条目。</p> : chapter.entries.map((item) => (
                     <button key={item.key} data-testid="lorebook-chapter-entry" data-id={item.id} className="cm-btn-page" style={{ justifyContent: "flex-start", opacity: enabled(item) ? 1 : .45 }} onClick={() => setSelection({ chapterKey: chapter.key, entryKey: item.key })}>
                       <FileText className="size-3" />{item.name || "（未命名条目）"}{!enabled(item) && " · 停"}
                     </button>
                   ))}
                 </>}
-              </> : <div className="flex h-full flex-col items-center justify-center gap-3" style={{ color: "var(--cm-fg-muted)" }}>
+              </> : <div className="flex h-full flex-col items-center justify-center gap-3" style={{ color: "var(--muted-foreground)" }}>
                 <BookOpen className="size-14" style={{ opacity: .3 }} /><p>{loading ? "正在读取世界设定…" : !view ? "重新读取后可编辑" : "选择一个章节或条目，或新增章节"}</p>
               </div>}
             </fieldset>
-            <div className="shrink-0 border-t px-6 py-3" style={{ borderColor: "var(--cm-edge-hairline)" }}>
+            <div className="shrink-0 border-t px-6 py-3" style={{ borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
               <label className="cm-field">版本说明（选填）<input className="cm-form-input" disabled={locked} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例如：补充关键词，修正内容顺序" /></label>
             </div>
           </section>
@@ -494,8 +494,8 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
           </div>
         </div>
         <AlertDialog.Root open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
-          <AlertDialog.Overlay className="absolute inset-0 z-10 flex items-center justify-center p-6" style={{ background: "oklch(0 0 0 / .6)" }}>
-            <AlertDialog.Content className="flex max-w-sm flex-col gap-5 rounded-xl border p-5" style={{ background: "var(--cm-bg-raised)", borderColor: "var(--cm-edge-border)" }}>
+          <AlertDialog.Overlay className="absolute inset-0 z-10 flex items-center justify-center p-6" style={{ background: "rgb(0 0 0 / 0.6)" }}>
+            <AlertDialog.Content className="flex max-w-sm flex-col gap-5 rounded-xl border p-5" style={{ background: "var(--accent)", borderColor: "var(--border)" }}>
               <AlertDialog.Title className="sr-only">确认修改</AlertDialog.Title>
               <AlertDialog.Description>{confirmation?.message}</AlertDialog.Description>
               <div className="flex justify-end gap-2">
