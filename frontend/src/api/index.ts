@@ -901,6 +901,8 @@ export interface AppSettingsDto {
   director_retry_delay_ms: number;
   state_retry_delay_ms: number;
   chat_thinking: boolean;
+  /** 一个用户回合内无人发言时显示的提示。空串表示不显示，不是「没填」。 */
+  no_reply_notice: string;
   // 工具预算
   max_tool_iterations: number;
   max_tool_calls_per_iteration: number;

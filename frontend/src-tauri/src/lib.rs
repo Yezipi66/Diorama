@@ -927,6 +927,8 @@ pub struct AppSettings {
     /// should be.
     pub unresolved_name: String,
     pub world_name: String,
+    /// 这一轮一个角色都没说话时显示给玩家的一行提示。空串 = 不显示。
+    pub no_reply_notice: String,
     /// ⭐ 删对话时是否连该世界的记忆一起删（issue #54）。
     ///
     /// 默认开：删对话的语义是「这个世界不要了」，只删名字留下记忆会让人下次
@@ -1004,6 +1006,7 @@ impl Default for AppSettings {
             reply_order: "natural".to_string(),
             world_name: String::new(),
             unresolved_name: dio_app::display::UNRESOLVED.to_owned(),
+            no_reply_notice: dio_app::config::DEFAULT_NO_REPLY_NOTICE.to_owned(),
             // 默认开（issue #54）：删对话 = 这个世界不要了。
             delete_memories_with_session: true,
         }
@@ -1709,6 +1712,15 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .unwrap_or_default()
     };
 
+    // 与 `get_env` 不同，保留了「键没写」和「写了空串」的区别：无人回应提示
+    // 的空串是关掉提示的有效选择，不能当成缺键回落到默认文字。
+    let get_env_opt = |name: &str| -> Option<String> {
+        env_vars
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+
     let parse_u64 = |s: &str| -> Option<u64> {
         if s.is_empty() {
             None
@@ -1855,6 +1867,11 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         // Blank reads as "unset", and the app falls back to the default rather
         // than to an empty word.
         unresolved_name: get_env("DIORAMA_UNRESOLVED_NAME"),
+        // 空串是用户关掉提示的选择，缺键才回落到出厂文字；与 `config.rs` 的
+        // `lookup` 读法一致。
+        no_reply_notice: get_env_opt("DIORAMA_NO_REPLY_NOTICE")
+            .map(|v| v.trim().to_owned())
+            .unwrap_or_else(|| dio_app::config::DEFAULT_NO_REPLY_NOTICE.to_owned()),
     }
 }
 
@@ -2026,6 +2043,13 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // would make the top bar render an empty title.
     collect_env_update(&mut updates, "DIORAMA_WORLD_NAME", Some(&settings.world_name));
     collect_env_update(&mut updates, "DIORAMA_UNRESOLVED_NAME", Some(&settings.unresolved_name));
+
+    // 空串是关掉提示的有效值。`collect_env_update` 把空串当删键（那会读回
+    // 出厂提示），所以这里直接推 `Some("")`，落盘成 export …=""。
+    updates.push((
+        "DIORAMA_NO_REPLY_NOTICE".to_owned(),
+        Some(settings.no_reply_notice.clone()),
+    ));
 
     // Delete-memories switch (issue #54). Written on every save, both ways:
     // unlike the world name this has a meaningful `false`, and a value that is
@@ -10310,6 +10334,28 @@ mod settings_secret_tests {
             absent.self_write_rounds,
             dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32
         );
+    }
+
+    /// 无人回应提示：空串是「不显示」的选择，缺键才回落到出厂文字。
+    #[test]
+    fn empty_no_reply_notice_is_a_choice_not_a_missing_key() {
+        let absent = settings_from(KeysToml::default(), vec![]);
+        assert_eq!(absent.no_reply_notice, dio_app::config::DEFAULT_NO_REPLY_NOTICE);
+
+        let blank = settings_from(
+            KeysToml::default(),
+            vec![("DIORAMA_NO_REPLY_NOTICE".to_string(), "  ".to_string())],
+        );
+        assert_eq!(blank.no_reply_notice, "");
+
+        let custom = settings_from(
+            KeysToml::default(),
+            vec![(
+                "DIORAMA_NO_REPLY_NOTICE".to_string(),
+                "  此刻无人回应。  ".to_string(),
+            )],
+        );
+        assert_eq!(custom.no_reply_notice, "此刻无人回应。");
     }
 }
 

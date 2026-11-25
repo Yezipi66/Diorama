@@ -33,6 +33,7 @@ const BASE = {
   reply_order: "natural",
   divergence_threshold: 10,
   self_write_rounds: 50,
+  no_reply_notice: "此刻没有可回应的角色。",
   role_anchor_unlock_turn: 50,
 };
 
@@ -112,6 +113,17 @@ describe("系统页数值控件接线", () => {
     fireEvent.click(pageSave("write"));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
     expect(saveSettings.mock.calls[0][0].self_write_rounds).toBe(12);
+    expect(saveSettings.mock.calls[0][0].history_window).toBe(20);
+  });
+
+  it("对话页的无人回应提示可清空，空串随整包回传", async () => {
+    await openPage("对话");
+    const input = screen.getByTestId("field-no-reply-notice");
+    expect((input as HTMLInputElement).value).toBe("此刻没有可回应的角色。");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("notice-save"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    expect(saveSettings.mock.calls[0][0].no_reply_notice).toBe("");
     expect(saveSettings.mock.calls[0][0].history_window).toBe(20);
   });
 

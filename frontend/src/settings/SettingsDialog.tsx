@@ -17,6 +17,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
 import {
   clearApiKey,
   getSettings,
@@ -125,6 +128,74 @@ function ConnectionRef({ label }: { label: string }) {
         查看连接与模型
       </button>
     </div>
+  );
+}
+
+/**
+ * 无人回应提示。空串是「不显示」的有效值，草稿用 `null` 表示「没动过」，
+ * 不能靠空串判断，否则一保存就把用户关掉的提示又写回出厂文字。
+ */
+function NoticeField({
+  settings,
+  onSaved,
+}: {
+  settings: AppSettingsDto | null;
+  onSaved: () => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = settings?.no_reply_notice ?? "";
+  const text = draft ?? current;
+  const dirty = draft !== null && draft !== current;
+
+  if (!settings) {
+    return (
+      <section className="grid gap-2">
+        <h3 className="font-serif text-sm font-semibold">无人回应提示</h3>
+        <p className="text-xs text-muted-foreground">正在读取设置…</p>
+      </section>
+    );
+  }
+
+  return (
+    <section data-slot="settings-notice" className="grid gap-2">
+      <h3 className="font-serif text-sm font-semibold">无人回应提示</h3>
+      <Label htmlFor="no-reply-notice" className="text-xs">
+        提示文字
+      </Label>
+      <Input
+        id="no-reply-notice"
+        data-testid="field-no-reply-notice"
+        value={text}
+        onChange={(event) => setDraft(event.target.value)}
+        placeholder="例如：此刻没有可回应的角色。"
+      />
+      <p className="text-[11px] text-muted-foreground">留空表示不显示提示。</p>
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          data-testid="notice-save"
+          disabled={!dirty || saving}
+          onClick={() => {
+            setSaving(true);
+            setError(null);
+            void saveSettings({ ...settings, no_reply_notice: text })
+              .then(() => onSaved())
+              .catch((e) => setError(String(e)))
+              .finally(() => setSaving(false));
+          }}
+        >
+          {saving ? "保存中…" : "保存"}
+        </Button>
+      </div>
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -490,6 +561,9 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                     saving={savingContext}
                     error={contextError}
                   />
+                </section>
+                <section className="border-t border-border/60 pt-5">
+                  <NoticeField settings={settings} onSaved={reload} />
                 </section>
                 <section className="border-t border-border/60 pt-5">
                   <NumberFieldSection

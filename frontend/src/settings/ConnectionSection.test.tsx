@@ -13,6 +13,7 @@ const BASE = {
   chat_model: "chat-x",
   chat_timeout_secs: 30,
   chat_thinking: false,
+  no_reply_notice: "此刻没有可回应的角色。",
   write_endpoint: "",
   write_model: "",
   write_timeout_secs: null,

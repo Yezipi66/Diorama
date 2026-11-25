@@ -50,6 +50,7 @@ function settings(overrides: Partial<AppSettingsDto> = {}): AppSettingsDto {
     director_retry_delay_ms: 1000,
     state_retry_delay_ms: 1000,
     chat_thinking: false,
+    no_reply_notice: "此刻没有可回应的角色。",
     max_tool_iterations: 3,
     max_tool_calls_per_iteration: 3,
     hard_cap: 10,

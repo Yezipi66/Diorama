@@ -38,6 +38,7 @@ beforeEach(() => {
     history_records_per_turn: 10,
     delete_memories_with_session: false,
     self_write_rounds: 50,
+    no_reply_notice: "此刻没有可回应的角色。",
   });
   listPromptTemplates.mockReset();
   listPromptTemplates.mockResolvedValue([]);
