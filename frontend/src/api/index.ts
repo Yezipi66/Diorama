@@ -485,9 +485,27 @@ export async function getStoryRuler(): Promise<unknown> {
   return invoke("get_story_ruler", {});
 }
 
-/** 一个世界的设定集（按 session 读：左列选的是哪个世界，读的就是哪个）。 */
-export async function getWorldLorebook(sessionId: string): Promise<unknown> {
-  return invoke("get_world_lorebook", { sessionId });
+/**
+ * 一个世界的设定集（按 session 读：左列选的是哪个世界，读的就是哪个）。
+ *
+ * 返回值来自跨进程边界，形状不可信：装配错一份（例如错给成数组）会让
+ * `chapters.map` 抛 `TypeError: Cannot read properties of undefined`，
+ * 而那句话是给日志看的，不能出现在界面上。这里先验形状，不符合就抛
+ * 一句能直接展示的中文，调用方不必再自己猜。
+ */
+export async function getWorldLorebook(sessionId: string): Promise<WorldViewDto> {
+  const raw = await invoke<unknown>("get_world_lorebook", { sessionId });
+  if (!raw || typeof raw !== "object") throw new Error("返回的数据不完整");
+  const view = raw as Partial<WorldViewDto>;
+  if (!Array.isArray(view.chapters) || !Array.isArray(view.history)) {
+    throw new Error("返回的数据不完整");
+  }
+  return {
+    present: view.present === true,
+    chapters: view.chapters,
+    enabled: view.enabled ?? {},
+    history: view.history,
+  };
 }
 
 export async function setWorldLorebook(
