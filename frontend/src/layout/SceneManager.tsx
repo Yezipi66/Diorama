@@ -42,7 +42,13 @@ ${MANAGER_TOKENS_CSS}
   background: var(--muted); color: var(--foreground); font-size: 12px; white-space: nowrap;
 }
 .sc-node:hover { background: var(--accent); }
-.sc-node[data-active="true"] { border-color: var(--primary); background: var(--accent); }
+/* 选中态：实心填充，文字换 primary-foreground。hover 保持实心只压暗一档。 */
+.sc-node[data-active="true"] {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.sc-node[data-active="true"]:hover { background: var(--primary); filter: brightness(0.94); }
 /* 新建支线：一条暗色短线，hover 才亮起来；末端是加号。 */
 .sc-add { display: inline-flex; align-items: center; gap: 4px; color: color-mix(in srgb, var(--muted-foreground) 60%, transparent); font-size: 11px; }
 .sc-add .stub { display: block; width: 22px; height: 1px; background: var(--border); transition: background .15s; }

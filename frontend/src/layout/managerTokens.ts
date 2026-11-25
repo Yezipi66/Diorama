@@ -46,10 +46,21 @@ export const MANAGER_TOKENS_CSS = `
   color: var(--foreground);
   background: var(--accent);
 }
-/* 切换型按钮（当前设定 / 版本历史）的选中态 */
+/* 切换型按钮（当前设定 / 版本历史）的选中态：实心填充。
+   描边路线两头都不成立（中灰太弱、纯白太乱），改由整块底色标记选中，
+   对比最高且不多出一圈线条。文字必须同步换成 primary-foreground，
+   否则白底白字不可读。hover 也保持实心，只压暗一档，
+   不写这条会被上面的 :hover 规则盖成灰底。 */
 .cm-btn-page[aria-pressed="true"] {
-  color: var(--primary);
+  color: var(--primary-foreground);
+  background: var(--primary);
   border-color: var(--primary);
+}
+.cm-btn-page[aria-pressed="true"]:hover:not(:disabled) {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-color: var(--primary);
+  filter: brightness(0.94);
 }
 .cm-btn-page:disabled { cursor: default; opacity: .45; }
 
