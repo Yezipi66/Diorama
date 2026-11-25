@@ -313,7 +313,7 @@ export function PortraitManagerModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "oklch(0 0 0 / 0.6)",
+        background: "rgb(0 0 0 / 0.6)",
       }}
       onClick={requestClose}
     >
@@ -324,23 +324,23 @@ export function PortraitManagerModal({
           maxWidth: "92vw",
           maxHeight: "88vh",
           overflowY: "auto",
-          background: "var(--cm-bg-canvas)",
-          border: "1px solid var(--cm-edge-border)",
+          background: "var(--background)",
+          border: "1px solid var(--border)",
           borderRadius: 12,
           padding: 18,
-          color: "var(--cm-fg)",
-          boxShadow: "0 12px 40px oklch(0 0 0 / 0.5)",
+          color: "var(--foreground)",
+          boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
         }}
       >
         <div className="flex items-center gap-2" style={{ marginBottom: 12 }}>
-          <Settings style={{ width: 15, height: 15, color: "var(--cm-fg-muted)" }} />
+          <Settings style={{ width: 15, height: 15, color: "var(--muted-foreground)" }} />
           <span style={{ fontSize: 14, fontWeight: 600 }}>立绘管理</span>
-          <span style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>
+          <span style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
             上传和裁剪在保存前不生效，保存后记一次版本
           </span>
           <button
             onClick={requestClose}
-            style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--cm-fg-muted)", cursor: "pointer" }}
+            style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--muted-foreground)", cursor: "pointer" }}
             aria-label="关闭"
           >
             <X style={{ width: 16, height: 16 }} />
@@ -348,7 +348,7 @@ export function PortraitManagerModal({
         </div>
 
         {isDraft && (
-          <p style={{ fontSize: 12, color: "var(--cm-degraded)", marginBottom: 12 }}>
+          <p style={{ fontSize: 12, color: "var(--destructive)", marginBottom: 12 }}>
             角色尚未保存。立绘需待角色创建完成后保存。
           </p>
         )}
@@ -361,8 +361,8 @@ export function PortraitManagerModal({
               height: 240,
               flexShrink: 0,
               borderRadius: 8,
-              border: "1px solid var(--cm-edge-hairline)",
-              background: "var(--cm-bg-raised)",
+              border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+              background: "var(--accent)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -372,17 +372,17 @@ export function PortraitManagerModal({
             {previewPortrait ? (
               <img src={previewPortrait} alt="" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
             ) : (
-              <span style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>无立绘</span>
+              <span style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>无立绘</span>
             )}
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2" style={{ marginBottom: 10 }}>
               <AvatarBadge src={previewAvatar} name={name} size={40} />
-              <span style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>
+              <span style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
                 头像（1:1，取景好的一张）
               </span>
               {staged && (
-                <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--cm-dirty)" }}>
+                <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--info)" }}>
                   有未保存的暂存
                 </span>
               )}
@@ -473,10 +473,10 @@ export function PortraitManagerModal({
             )}
 
             {error && (
-              <p style={{ marginTop: 10, fontSize: 11, color: "var(--cm-degraded)" }}>{error}</p>
+              <p style={{ marginTop: 10, fontSize: 11, color: "var(--destructive)" }}>{error}</p>
             )}
             {notice && (
-              <p style={{ marginTop: 10, fontSize: 11, color: "var(--cm-fg-muted)" }}>{notice}</p>
+              <p style={{ marginTop: 10, fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</p>
             )}
           </div>
         </div>
@@ -485,7 +485,7 @@ export function PortraitManagerModal({
         <div style={{ marginTop: 18 }}>
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>版本审计</div>
           {audit.length === 0 ? (
-            <p style={{ fontSize: 11, color: "var(--cm-fg-faint)" }}>
+            <p style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
               尚无立绘保存记录。版本号与角色卡共用。
             </p>
           ) : (
@@ -497,17 +497,17 @@ export function PortraitManagerModal({
                   style={{
                     padding: "6px 10px",
                     fontSize: 11,
-                    border: "1px solid var(--cm-edge-hairline)",
+                    border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
                     borderRadius: 6,
-                    background: r.is_head ? "var(--cm-bg-raised)" : "transparent",
+                    background: r.is_head ? "var(--accent)" : "transparent",
                   }}
                 >
                   <span style={{ fontWeight: 600, minWidth: 42 }}>v{r.version}</span>
-                  <span className="flex-1 min-w-0" style={{ color: "var(--cm-fg-muted)" }}>
+                  <span className="flex-1 min-w-0" style={{ color: "var(--muted-foreground)" }}>
                     {r.reason}
                     {r.is_head ? "（当前）" : ""}
                   </span>
-                  <span style={{ color: "var(--cm-fg-faint)" }}>{formatTime(r.recorded_at)}</span>
+                  <span style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>{formatTime(r.recorded_at)}</span>
                   {!r.is_head && (
                     <button
                       onClick={() =>
@@ -547,7 +547,7 @@ export function PortraitManagerModal({
                 <div
                   key={a.version}
                   className="flex items-center gap-3"
-                  style={{ padding: "6px 10px", fontSize: 11, border: "1px solid var(--cm-edge-hairline)", borderRadius: 6 }}
+                  style={{ padding: "6px 10px", fontSize: 11, border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)", borderRadius: 6 }}
                 >
                   <div className="flex gap-1" style={{ flexShrink: 0 }}>
                     {[a.raw, a.portrait, a.avatar].map((thumb, i) =>
@@ -565,12 +565,12 @@ export function PortraitManagerModal({
                             width: 34,
                             height: 34,
                             borderRadius: 4,
-                            background: "var(--cm-bg-raised)",
+                            background: "var(--accent)",
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "center",
                             fontSize: 9,
-                            color: "var(--cm-fg-faint)",
+                            color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
                           }}
                         >
                           {["原", "立", "像"][i]}
@@ -579,11 +579,11 @@ export function PortraitManagerModal({
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div style={{ color: "var(--cm-fg-muted)" }}>
+                    <div style={{ color: "var(--muted-foreground)" }}>
                       v{a.version}
                       {a.card_version !== null ? `（被 v${a.card_version} 取代）` : "（旧实现归档，无版本号）"}
                     </div>
-                    <div style={{ color: "var(--cm-fg-faint)" }}>
+                    <div style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
                       {a.reason ?? ""} {a.recorded_at !== null ? formatTime(a.recorded_at) : ""}
                     </div>
                   </div>
@@ -614,13 +614,13 @@ export function PortraitManagerModal({
             style={{
               marginTop: 16,
               padding: "12px 14px",
-              border: "1px solid var(--cm-edge-border)",
+              border: "1px solid var(--border)",
               borderRadius: 8,
-              background: "var(--cm-bg-raised)",
+              background: "var(--accent)",
             }}
           >
             <div style={{ fontSize: 12, marginBottom: 4 }}>{pending.title}</div>
-            <div style={{ fontSize: 11, color: "var(--cm-fg-muted)", marginBottom: 10 }}>{pending.detail}</div>
+            <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginBottom: 10 }}>{pending.detail}</div>
             <div className="flex gap-2" style={{ justifyContent: "flex-end" }}>
               <button className="cm-btn" style={btnStyle} onClick={() => setPending(null)}>
                 取消

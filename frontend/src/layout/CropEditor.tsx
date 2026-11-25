@@ -147,21 +147,21 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "oklch(0 0 0 / 0.6)",
+        background: "rgb(0 0 0 / 0.6)",
       }}
       onClick={onCancel}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          background: "var(--cm-bg-canvas, #0d0d10)",
-          border: "1px solid var(--cm-edge-border, rgba(255,255,255,0.12))",
+          background: "var(--background)",
+          border: "1px solid var(--border)",
           borderRadius: 12,
           padding: 18,
           maxWidth: 600,
         }}
       >
-        <div style={{ fontSize: 13, color: "var(--cm-fg, #f0f0f0)", marginBottom: 10, fontWeight: 600 }}>
+        <div style={{ fontSize: 13, color: "var(--foreground)", marginBottom: 10, fontWeight: 600 }}>
           {square ? "截取头像（1:1）" : "截取立绘（可自由裁剪）"}
         </div>
 
@@ -176,9 +176,9 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
                   padding: "3px 10px",
                   fontSize: 11,
                   borderRadius: 5,
-                  border: "1px solid var(--cm-edge-border, rgba(255,255,255,0.12))",
+                  border: "1px solid var(--border)",
                   background: "transparent",
-                  color: "var(--cm-fg-muted, #9a9aa0)",
+                  color: "var(--muted-foreground)",
                   cursor: "pointer",
                 }}
               >
@@ -227,7 +227,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
               top: boxTop,
               width: boxW,
               height: boxH,
-              border: "2px solid var(--cm-accent, #4a9eff)",
+              border: "2px solid var(--primary)",
               boxShadow: "0 0 0 9999px rgba(0,0,0,0.45)",
               cursor: "move",
               borderRadius: 2,
@@ -243,8 +243,8 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
                 bottom: -6,
                 width: 14,
                 height: 14,
-                background: "var(--cm-accent, #4a9eff)",
-                border: "1px solid #fff",
+                background: "var(--primary)",
+                border: "1px solid var(--background)",
                 borderRadius: 3,
                 cursor: "nwse-resize",
                 touchAction: "none",
@@ -258,7 +258,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
           <label
             style={{
               fontSize: 11,
-              color: "var(--cm-fg-muted, #9a9aa0)",
+              color: "var(--muted-foreground)",
               display: "inline-flex",
               alignItems: "center",
               gap: 5,
@@ -271,7 +271,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
               type="checkbox"
               checked={stripWhiteBgProp}
               onChange={onToggleStripWhiteBg}
-              style={{ margin: 0, accentColor: "var(--cm-accent, #4a9eff)" }}
+              style={{ margin: 0, accentColor: "var(--primary)" }}
             />
             白底转透明
           </label>
@@ -282,9 +282,9 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
             style={{
               padding: "5px 14px",
               fontSize: 12,
-              border: "1px solid var(--cm-edge-border, rgba(255,255,255,0.12))",
+              border: "1px solid var(--border)",
               background: "transparent",
-              color: "var(--cm-fg-muted, #9a9aa0)",
+              color: "var(--muted-foreground)",
               borderRadius: 6,
               cursor: "pointer",
             }}
@@ -297,8 +297,8 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
               padding: "5px 16px",
               fontSize: 12,
               border: "none",
-              background: "var(--cm-accent, #4a9eff)",
-              color: "#fff",
+              background: "var(--primary)",
+              color: "var(--primary-foreground)",
               borderRadius: 6,
               cursor: "pointer",
             }}

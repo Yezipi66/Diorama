@@ -26,11 +26,11 @@ export function AvatarBadge({ src, name, size, border }: Props) {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    border: border ?? "1px solid var(--cm-edge-border)",
-    background: "var(--cm-bg-overlay)",
-    color: "var(--cm-fg-muted)",
+    border: border ?? "1px solid var(--border)",
+    background: "var(--secondary)",
+    color: "var(--muted-foreground)",
     fontSize: size * 0.44,
-    fontFamily: "var(--cm-serif)",
+    fontFamily: "var(--font-serif)",
   };
 
   if (src) {

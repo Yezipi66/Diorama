@@ -104,7 +104,7 @@ export function MapApprovalPanel({ hasSession = false }: { hasSession?: boolean 
   if (error) {
     return (
       <div className="flex flex-col items-start gap-2">
-        <p className="text-[11px] leading-relaxed" style={{ color: "var(--cm-degraded)" }}>
+        <p className="text-[11px] leading-relaxed text-destructive">
           读取待审批事项失败：{error}
         </p>
         <button type="button" className="cm-btn" style={{ padding: "3px 10px", fontSize: 11 }} onClick={() => void refresh()}>

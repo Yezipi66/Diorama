@@ -179,7 +179,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
   return (
     <div
       className="cm-panel"
-      style={{ background: "var(--cm-bg-raised)", border: "1px solid var(--cm-edge-border)", color: "var(--cm-fg)" }}
+      style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--foreground)" }}
     >
       <div className="cm-row">
         <span style={{ fontSize: 13, fontWeight: 600 }}>角色卡提案</span>
@@ -200,25 +200,25 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
         </span>
       </div>
 
-      {notice && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--cm-accent)" }}>{notice}</div>}
-      {error && <div style={{ padding: "8px 14px", fontSize: 11, color: "oklch(0.75 0.15 25)" }}>{error}</div>}
+      {notice && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--primary)" }}>{notice}</div>}
+      {error && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--destructive)" }}>{error}</div>}
 
       {loading ? (
-        <div style={{ padding: "12px 14px", fontSize: 12, color: "var(--cm-fg-faint)" }}>加载中…</div>
+        <div style={{ padding: "12px 14px", fontSize: 12, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>加载中…</div>
       ) : proposals.length === 0 ? (
-        <div style={{ padding: "12px 14px", fontSize: 12, color: "var(--cm-fg-faint)" }}>暂无待审批提案</div>
+        <div style={{ padding: "12px 14px", fontSize: 12, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>暂无待审批提案</div>
       ) : (
         proposals.map((p) => {
           const expanded = viewingId === p.proposal_id;
           // 提案卡体没有 character_id；占位 id 只为复用 CARD_FIELDS 的只读渲染。
           const body: CharacterCardData = { ...p.card, character_id: `proposal-${p.proposal_id}` };
           return (
-            <div key={p.proposal_id} style={{ borderTop: "1px solid var(--cm-edge-hairline)" }}>
+            <div key={p.proposal_id} style={{ borderTop: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}>
               <div className="cm-row" style={{ flexWrap: "wrap" }}>
                 <div style={{ flex: 1, minWidth: 160 }}>
                   <div style={{ fontSize: 13, fontWeight: 500 }}>{p.card?.core?.name || "（未命名）"}</div>
-                  <div style={{ fontSize: 11, color: "var(--cm-fg-muted)", marginTop: 2 }}>{p.intent}</div>
-                  <div style={{ fontSize: 10, color: "var(--cm-fg-faint)", marginTop: 2 }}>
+                  <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginTop: 2 }}>{p.intent}</div>
+                  <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", marginTop: 2 }}>
                     重要性：{IMPORTANCE_LABELS[p.importance] ?? p.importance} · 来源：{CALLER_LABELS[p.caller] ?? p.caller}
                   </div>
                 </div>
@@ -260,20 +260,20 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
                 <div style={{ padding: "0 14px 10px" }}>
                   {CARD_FIELDS.map((f) => (
                     <div key={f.path} className="cm-row" style={{ padding: "6px 0" }}>
-                      <span style={{ fontSize: 11, color: "var(--cm-fg-muted)", minWidth: 84 }}>{f.label}</span>
-                      <span style={{ flex: 1, fontSize: 11, color: "var(--cm-fg)", whiteSpace: "pre-wrap", textAlign: "right" }}>
+                      <span style={{ fontSize: 11, color: "var(--muted-foreground)", minWidth: 84 }}>{f.label}</span>
+                      <span style={{ flex: 1, fontSize: 11, color: "var(--foreground)", whiteSpace: "pre-wrap", textAlign: "right" }}>
                         {f.read(body) || DASH}
                       </span>
                     </div>
                   ))}
                   {rawLoadingId === p.proposal_id ? (
-                    <div style={{ padding: "6px 0", fontSize: 11, color: "var(--cm-fg-faint)" }}>读取原图…</div>
+                    <div style={{ padding: "6px 0", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>读取原图…</div>
                   ) : rawById[p.proposal_id] ? (
                     <div
                       className="cm-row"
                       style={{ padding: "6px 0", flexWrap: "wrap", alignItems: "center", gap: 6 }}
                     >
-                      <span style={{ fontSize: 11, color: "var(--cm-fg-muted)", minWidth: 84 }}>立绘 / 头像</span>
+                      <span style={{ fontSize: 11, color: "var(--muted-foreground)", minWidth: 84 }}>立绘 / 头像</span>
                       <button
                         className="cm-btn"
                         style={{ padding: "3px 10px", fontSize: 11 }}
@@ -291,14 +291,14 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
                         裁剪头像
                       </button>
                       {cropsById[p.proposal_id]?.portraitCrop && (
-                        <span style={{ fontSize: 10, color: "var(--cm-fg-faint)" }}>立绘已裁</span>
+                        <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>立绘已裁</span>
                       )}
                       {cropsById[p.proposal_id]?.avatarCrop && (
-                        <span style={{ fontSize: 10, color: "var(--cm-fg-faint)" }}>头像已裁</span>
+                        <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>头像已裁</span>
                       )}
                     </div>
                   ) : (
-                    <div style={{ padding: "6px 0", fontSize: 11, color: "var(--cm-fg-faint)" }}>
+                    <div style={{ padding: "6px 0", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
                       {rawById[p.proposal_id] === "" ? "无原图（纯文本提案）" : null}
                     </div>
                   )}

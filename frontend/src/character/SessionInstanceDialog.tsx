@@ -99,7 +99,7 @@ function FieldTextArea({
       }}
       rows={2}
       className="min-w-0 flex-1 resize-none rounded-md border border-border bg-muted/30 px-2 py-1 text-[13px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      style={{ fontFamily: "var(--cm-serif, inherit)" }}
+      style={{ fontFamily: "var(--font-serif)" }}
     />
   );
 }

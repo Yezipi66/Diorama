@@ -427,7 +427,7 @@ export default function App() {
       {characterManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "oklch(0 0% 0% / 0.5)" }}
+          style={{ background: "rgb(0 0 0 / 0.5)" }}
         >
           <div
             className="overflow-hidden rounded-xl relative"
@@ -436,9 +436,9 @@ export default function App() {
               // 整体再放大：面板 1180 × 860（详情区约 960，立绘 1:1 更舒展）。
               width: "min(1180px, 94vw)",
               height: "min(860px, 90vh)",
-              background: "var(--cm-bg-canvas, #09090b)",
+              background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
-              boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
+              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
             }}
           >
             <CharacterManager
@@ -461,16 +461,16 @@ export default function App() {
       {lorebookManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "oklch(0 0 0% / 0.5)" }}
+          style={{ background: "rgb(0 0 0 / 0.5)" }}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
               width: "min(1180px, 94vw)",
               height: "min(860px, 90vh)",
-              background: "var(--cm-bg-canvas, #09090b)",
+              background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
-              boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
+              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
             }}
           >
             <LorebookManager
@@ -489,16 +489,16 @@ export default function App() {
       {sceneManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "oklch(0 0 0% / 0.5)" }}
+          style={{ background: "rgb(0 0 0 / 0.5)" }}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
               width: "min(1180px, 94vw)",
               height: "min(860px, 90vh)",
-              background: "var(--cm-bg-canvas, #09090b)",
+              background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
-              boxShadow: "0 24px 80px oklch(0 0 0 / 0.6)",
+              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
             }}
           >
             <SceneManager
