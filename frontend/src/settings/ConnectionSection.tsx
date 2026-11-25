@@ -78,8 +78,9 @@ export function ConnectionSection({ settings, onSaved }: ConnectionSectionProps)
 
   useEffect(() => {
     if (!settings) return;
-    setDrafts(draftFrom(settings));
-    setDirty(false);
+    // 保存后的重读只是刷新盘上值，草稿是未提交编辑，不跟着重置。组件在弹窗
+    // 关闭时卸载，重开时这里会重新初始化一次。
+    setDrafts((prev) => (Object.keys(prev).length > 0 ? prev : draftFrom(settings)));
   }, [settings]);
 
   const change = (lane: string, field: keyof Draft, value: string | boolean) => {

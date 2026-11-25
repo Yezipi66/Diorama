@@ -74,13 +74,18 @@ export function NumberFieldSection({
   const fieldKey = fields.map((field) => field.key as string).join(",");
   useEffect(() => {
     if (!settings) return;
-    const next: Record<string, string> = {};
-    for (const field of fields) {
-      next[field.key as string] = field.options
-        ? optionValueOf(field, settings)
-        : String(settings[field.key] ?? "");
-    }
-    setDrafts(next);
+    // 只在首次拿到数据时铺一次草稿；保存后的重读换了 settings 引用，
+    // 但别的页输入到一半的值不该因此被抹掉。
+    setDrafts((prev) => {
+      if (Object.keys(prev).length > 0) return prev;
+      const next: Record<string, string> = {};
+      for (const field of fields) {
+        next[field.key as string] = field.options
+          ? optionValueOf(field, settings)
+          : String(settings[field.key] ?? "");
+      }
+      return next;
+    });
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, fieldKey]);

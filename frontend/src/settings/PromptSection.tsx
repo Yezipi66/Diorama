@@ -76,10 +76,10 @@ export function PromptSection({ templates, loading, onReload }: PromptSectionPro
         ，当前对话仍使用开始对话时的版本。
       </p>
 
-      {loading ? (
-        <p className="text-xs text-muted-foreground">正在读取模板…</p>
-      ) : templates.length === 0 ? (
-        <p className="text-xs text-muted-foreground">没有可编辑的提示词。</p>
+      {templates.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {loading ? "正在读取模板…" : "没有可编辑的提示词。"}
+        </p>
       ) : (
         <ul className="grid gap-4">
           {templates.map((template) => (

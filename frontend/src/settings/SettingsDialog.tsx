@@ -252,8 +252,15 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   const [pendingClear, setPendingClear] = useState<ApiKeyRole | null>(null);
   /** 当前导航页；从删除确认跳进来时直接落在「世界与数据」。 */
   const [activePage, setActivePage] = useState<SettingsPage>(focusSection === "session" ? "session" : "overview");
+  /** 区分「刚打开」和「打开期间的重读」：草稿只在前者归零。 */
+  const wasOpen = useRef(false);
 
-  const reload = useCallback(async () => {
+  /**
+   * 重新读盘。各页的草稿是**未提交**的编辑，不跟着这次读取重置 —— 保存一页
+   * 不该把别的页输入到一半的东西抹掉。只有密钥这一页自己保存/清除后才传
+   * `resetKeyDrafts`，让它回到掩码。
+   */
+  const reload = useCallback(async (resetKeyDrafts = false) => {
     setLoading(true);
     try {
       const [nextSettings, nextTemplates] = await Promise.all([
@@ -261,7 +268,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
         listPromptTemplates(),
       ]);
       setSettings(nextSettings);
-      setDrafts(draftsFrom(nextSettings));
+      if (resetKeyDrafts) setDrafts(draftsFrom(nextSettings));
       setTemplates(nextTemplates);
     } catch (error) {
       // 读不到就把话说出来：一个空的设置页看起来像「什么都没配」，
@@ -273,9 +280,19 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpen.current = false;
+      return;
+    }
+    if (!wasOpen.current) {
+      wasOpen.current = true;
+      // 关闭时 Radix 卸载内容，各页本地草稿随之清空；弹窗本身一直挂着，
+      // 提到这一层的密钥草稿要在这里显式归零。
+      setDrafts(EMPTY_DRAFTS);
+      setActivePage(focusSection === "session" ? "session" : "overview");
+    }
     void reload();
-  }, [open, reload]);
+  }, [open, reload, focusSection]);
 
   // 从别处跳转过来时定位到指定分区。等 loading 结束再滚：设置项在读到之前
   // 不渲染（ContextSection / SessionSection 都先显示「正在读取设置…」），
@@ -303,7 +320,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
         card_api_key: drafts.card,
       });
       toast.success(`密钥已保存，${APPLIES_NEXT_HINT}。`);
-      await reload();
+      await reload(true);
     } catch (error) {
       // 原样显示后端的话 —— 「missing field `chat_model`」比「保存失败」有用得多。
       setKeyError(String(error));
@@ -320,7 +337,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
     try {
       await clearApiKey(role);
       toast.success(`「${KEY_ROLES.find((entry) => entry.role === role)?.label ?? role}」密钥已清除，${APPLIES_NEXT_HINT}。`);
-      await reload();
+      await reload(true);
     } catch (error) {
       setKeyError(String(error));
     }
@@ -428,108 +445,98 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
             </nav>
 
             <div className="min-h-0 overflow-y-auto px-6 py-5">
-              {activePage === "overview" ? (
-                <div className="space-y-6">
-                  <KeySection
-                    settings={settings}
-                    drafts={drafts}
-                    onDraft={(role, value) => setDrafts((prev) => ({ ...prev, [role]: value }))}
-                    onClearRequest={setPendingClear}
-                    onSave={() => void handleSaveKeys()}
-                    saving={savingKeys}
-                    error={keyError}
+              {/* 七页都挂着，只切换可见性：切页卸载会丢掉输入到一半的草稿。
+                  Radix 关闭弹窗时整块内容卸载，草稿因此按设计在重开时归零。 */}
+              <div data-testid={`settings-page-overview`} hidden={activePage !== "overview"} className="space-y-6">
+                <KeySection
+                  settings={settings}
+                  drafts={drafts}
+                  onDraft={(role, value) => setDrafts((prev) => ({ ...prev, [role]: value }))}
+                  onClearRequest={setPendingClear}
+                  onSave={() => void handleSaveKeys()}
+                  saving={savingKeys}
+                  error={keyError}
+                />
+                <section className="border-t border-border/60 pt-5">
+                  <ConnectionSection settings={settings} onSaved={reload} />
+                </section>
+                <section className="border-t border-border/60 pt-5">
+                  <h3 className="mb-3 text-sm font-medium">提示词模板</h3>
+                  <PromptSection templates={templates} loading={loading} onReload={reload} />
+                </section>
+              </div>
+
+              <div data-testid={`settings-page-chat`} hidden={activePage !== "chat"} className="space-y-5">
+                <ConnectionRef label="对话" />
+                <section>
+                  <h3 className="mb-3 text-sm font-medium">上下文窗口</h3>
+                  <ContextSection
+                    value={
+                      settings
+                        ? {
+                            window: settings.history_window,
+                            multiplier: settings.history_records_per_turn,
+                          }
+                        : null
+                    }
+                    onSave={saveContext}
+                    saving={savingContext}
+                    error={contextError}
                   />
-                  <section className="border-t border-border/60 pt-5">
-                    <ConnectionSection settings={settings} onSaved={reload} />
-                  </section>
-                  <section className="border-t border-border/60 pt-5">
-                    <h3 className="mb-3 text-sm font-medium">提示词模板</h3>
-                    <PromptSection templates={templates} loading={loading} onReload={reload} />
-                  </section>
-                </div>
-              ) : null}
-
-              {activePage === "chat" ? (
-                <div className="space-y-5">
-                  <ConnectionRef label="对话" />
-                  <section>
-                    <h3 className="mb-3 text-sm font-medium">上下文窗口</h3>
-                    <ContextSection
-                      value={
-                        settings
-                          ? {
-                              window: settings.history_window,
-                              multiplier: settings.history_records_per_turn,
-                            }
-                          : null
-                      }
-                      onSave={saveContext}
-                      saving={savingContext}
-                      error={contextError}
-                    />
-                  </section>
-                  <section className="border-t border-border/60 pt-5">
-                    <NumberFieldSection
-                      title="工具预算"
-                      fields={CHAT_FIELDS}
-                      settings={settings}
-                      onSaved={reload}
-                    />
-                  </section>
-                </div>
-              ) : null}
-
-              {activePage === "director" ? (
-                <div className="space-y-5">
-                  <ConnectionRef label="导演" />
+                </section>
+                <section className="border-t border-border/60 pt-5">
                   <NumberFieldSection
-                    title="调度参数"
-                    fields={DIRECTOR_FIELDS}
+                    title="工具预算"
+                    fields={CHAT_FIELDS}
                     settings={settings}
                     onSaved={reload}
                   />
-                </div>
-              ) : null}
+                </section>
+              </div>
 
-              {activePage === "state" ? (
-                <div className="space-y-5">
-                  <ConnectionRef label="状态" />
-                  <NumberFieldSection
-                    title="结算重试"
-                    fields={STATE_FIELDS}
-                    settings={settings}
-                    onSaved={reload}
-                  />
-                </div>
-              ) : null}
+              <div data-testid={`settings-page-director`} hidden={activePage !== "director"} className="space-y-5">
+                <ConnectionRef label="导演" />
+                <NumberFieldSection
+                  title="调度参数"
+                  fields={DIRECTOR_FIELDS}
+                  settings={settings}
+                  onSaved={reload}
+                />
+              </div>
 
-              {activePage === "write" ? (
-                <div className="space-y-5">
-                  <ConnectionRef label="写入" />
-                  <NumberFieldSection
-                    title="写入节奏"
-                    fields={WRITE_FIELDS}
-                    settings={settings}
-                    onSaved={reload}
-                  />
-                </div>
-              ) : null}
+              <div data-testid={`settings-page-state`} hidden={activePage !== "state"} className="space-y-5">
+                <ConnectionRef label="状态" />
+                <NumberFieldSection
+                  title="结算重试"
+                  fields={STATE_FIELDS}
+                  settings={settings}
+                  onSaved={reload}
+                />
+              </div>
 
-              {activePage === "card" ? (
-                <div className="space-y-5">
-                  <ConnectionRef label="角色卡" />
-                  <NoControlsYet note="角色卡生成的开关与立绘接口将在字段接入后提供。" />
-                </div>
-              ) : null}
+              <div data-testid={`settings-page-write`} hidden={activePage !== "write"} className="space-y-5">
+                <ConnectionRef label="写入" />
+                <NumberFieldSection
+                  title="写入节奏"
+                  fields={WRITE_FIELDS}
+                  settings={settings}
+                  onSaved={reload}
+                />
+              </div>
 
-              {activePage === "session" ? (
+              <div data-testid={`settings-page-card`} hidden={activePage !== "card"} className="space-y-5">
+                <ConnectionRef label="角色卡" />
+                <NoControlsYet note="角色卡生成的开关与立绘接口将在字段接入后提供。" />
+              </div>
+
+              <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>
                 <SessionSection
                   value={settings ? settings.delete_memories_with_session : null}
                   onSave={saveDeleteMemories}
                   saving={savingSession}
                   error={sessionError}
                 />
-              ) : null}
+              </div>
             </div>
           </div>
 
