@@ -246,7 +246,8 @@ text-<b>warning</b></div>
   </div>
 </div>
 
-<h2>四、左栏 · 健康状态灯</h2>
+<h2>四、左栏 · 角色健康灯（静态色点，非脉象）</h2>
+<p class="note">此处的「灯」指角色库中表示健康的四档圆点，不指右下角脉象区。脉象区已有呼吸动效，不纳入本次收敛。</p>
 <div class="pair">
   <div class="panel now">
     <div class="head">现状 <span>rosterLibrary.ts:19-32</span></div>
@@ -295,6 +296,7 @@ text-<b>warning</b></div>
   <div><span class="tag">保留</span> 说话者头像描边的动态 hex（<code>LeftPanel.tsx:543</code>）。取自立绘主题色，属于角色数据，不是设计 token。</div>
   <div><span class="tag">保留</span> 裁剪编辑器内的 hex 回退（<code>CropEditor.tsx</code>）。属于管理页附属工具。</div>
   <div><span class="tag">保留</span> 固定暗色机制。亮色分支不生效是主题机制问题，与 token 收敛分开处理。</div>
+  <div><span class="tag">保留</span> 右下角脉象区（<code>HeartbeatLanes.tsx:187/190/238/239</code>）的 <code>amber-500</code> / <code>emerald-500</code>。该处灯色与呼吸动效（<code>animate-breathe*</code>）是一套语义，owner 裁决保持独立，不换 token、不改动效。</div>
 </div>
 
 <h2>七、待裁决</h2>
