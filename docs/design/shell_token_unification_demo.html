@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diorama · 应用外壳 token 收敛（样机）</title>
+<!--
+  这是收敛方案样机，不是真机截图。
+
+  范围：只收敛应用外壳（叙事流、设置页、左栏）。三个管理页的 --cm-* oklch 体系保持独立。
+  左栏 = 当前渲染（逃逸写法）；右栏 = 收敛后（外壳 token）。
+
+  所有色值均取自 frontend/src/index.css 的 .dark 分支，或从被替换的 Tailwind 默认色板原样搬入。
+  收敛前后色值相同，改的是写法与单一出口，不是视觉。
+-->
+<style>
+  :root {
+    /* 现有外壳 token（frontend/src/index.css 的 .dark） */
+    --background: hsl(240 10% 3.9%);
+    --foreground: hsl(0 0% 98%);
+    --popover: hsl(240 10% 3.9%);
+    --muted: hsl(240 3.7% 15.9%);
+    --muted-foreground: hsl(240 5% 64.9%);
+    --border: hsl(240 3.7% 15.9%);
+    --destructive: hsl(0 72% 58%);
+
+    /* 本次提案：外壳新增两个语义色，值等于原来逃逸的 Tailwind 默认色 */
+    --warning: hsl(38 92% 50%);   /* = amber-500 */
+    --success: hsl(160 84% 39%);  /* = emerald-500 */
+
+    /* 管理页现状，仅作对照绘制，收敛后外壳不引用 */
+    --cm-bg-canvas: oklch(0.165 0.012 270);
+    --cm-edge-border: oklch(1 0 0 / 12%);
+    --cm-degraded: oklch(0.78 0.14 80);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 30px 34px 44px;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+  .sub { font-size: 11px; color: var(--muted-foreground); margin: 0 0 20px; }
+  .sub code { color: var(--foreground); }
+
+  .scope {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 22px;
+    font-size: 12px;
+  }
+  .scope b { font-weight: 600; }
+  .scope p { margin: 3px 0; }
+  .scope .muted { color: var(--muted-foreground); }
+
+  h2 { font-size: 14px; margin: 26px 0 10px; font-weight: 600; }
+
+  /* 映射表 */
+  table { border-collapse: collapse; width: 100%; font-size: 11.5px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted-foreground); font-weight: 500; }
+  td code { font-size: 10.5px; color: var(--foreground); }
+  .tag {
+    display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 10px;
+    border: 1px solid var(--border); color: var(--muted-foreground);
+  }
+  .tag.new { border-color: var(--warning); color: var(--warning); }
+
+  /* 左右对照 */
+  .pair { display: flex; gap: 14px; margin-bottom: 14px; align-items: stretch; }
+  .panel {
+    flex: 1; min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px 14px;
+    background: var(--background);
+  }
+  .panel > .head {
+    display: flex; align-items: baseline; gap: 8px;
+    font-size: 11px; font-weight: 600; margin-bottom: 10px;
+    padding-bottom: 8px; border-bottom: 1px solid var(--border);
+  }
+  .panel > .head span { font-weight: 400; color: var(--muted-foreground); }
+  .stage { min-height: 76px; display: flex; flex-direction: column; justify-content: center; }
+  .code {
+    margin-top: 10px; font-family: ui-monospace, SFMono-Regular, monospace;
+    font-size: 10px; line-height: 1.55; color: var(--muted-foreground);
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .code b { color: var(--foreground); font-weight: 500; }
+
+  /* 场景 1：slash 命令菜单 */
+  .composer { position: relative; height: 116px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .composer .inputline { border: 1px solid var(--border); border-radius: 6px; height: 30px; display: flex; align-items: center; padding: 0 10px; color: var(--muted-foreground); font-size: 11px; }
+  .menu {
+    position: absolute; left: 0; right: 0; bottom: 42px;
+    border-radius: 8px; overflow: hidden; padding: 6px 10px;
+  }
+  .menu.now { background: var(--cm-bg-canvas); border: 1px solid var(--cm-edge-border); }
+  .menu.after { background: var(--popover); border: 1px solid var(--border); box-shadow: 0 8px 24px hsl(0 0% 0% / 0.45); }
+  .menu .cap { font-size: 10px; color: var(--muted-foreground); margin-bottom: 4px; }
+  .menu .item { font-size: 11px; padding: 2px 0; }
+
+  /* 场景 2：设置页提示条 */
+  .notice { border-radius: 6px; padding: 8px 10px; font-size: 11px; }
+  .notice.now { border: 1px solid hsl(38 92% 50% / 0.4); background: hsl(38 92% 50% / 0.1); }
+  .notice.after {
+    border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+    background: color-mix(in srgb, var(--warning) 10%, transparent);
+  }
+  .notice .lead { color: var(--warning); font-weight: 600; }
+
+  /* 场景 3：左栏状态灯 */
+  .lamps { display: flex; gap: 16px; flex-wrap: wrap; font-size: 11px; }
+  .lamp { display: flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 999px; }
+  .now .dot.ok { background: #10b981; }
+  .now .dot.warn { background: #f59e0b; }
+  .now .dot.bad { background: var(--destructive); }
+  .after .dot.ok { background: var(--success); }
+  .after .dot.warn { background: var(--warning); }
+  .after .dot.bad { background: var(--destructive); }
+  .lamp span { color: var(--muted-foreground); }
+
+  /* 场景 4：世界列表失败行 */
+  .errline { font-size: 11px; padding: 3px 0; }
+  .errline.now { color: var(--cm-degraded); }
+  .errline.after { color: var(--destructive); }
+  .retry { font-size: 10px; color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 4px; padding: 1px 8px; margin-top: 6px; display: inline-block; }
+
+  /* 边界清单 */
+  .keep { border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; font-size: 11.5px; }
+  .keep div { padding: 4px 0; }
+  .keep .k { color: var(--muted-foreground); }
+  .note { font-size: 11px; color: var(--muted-foreground); margin-top: 8px; }
+</style>
+</head>
+<body>
+
+<h1>应用外壳 token 收敛</h1>
+<p class="sub">样机 · 左栏为当前渲染，右栏为收敛后。色值不变，仅调整写法与单一出口。</p>
+
+<div class="scope">
+  <p><b>范围</b>：叙事流、设置页、左栏。三个管理页的 <code>--cm-*</code>（oklch）体系保持独立，不在本次改动内。</p>
+  <p class="muted">现状是固定暗色（<code>index.html</code> 写死 <code>class="dark"</code>），两侧均按 <code>.dark</code> 分支绘制。</p>
+</div>
+
+<h2>一、映射总表</h2>
+<table>
+  <thead>
+    <tr><th style="width:16%">语义</th><th style="width:30%">现状写法</th><th style="width:28%">收敛后</th><th>色值变化</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>浮层容器</td>
+      <td><code>oklch(0.165 0.012 270)</code><br><code>oklch(1 0 0 / 12%)</code></td>
+      <td><code>bg-popover</code><br><code>border-border</code></td>
+      <td>底色由 <code>#18181b</code> 变为 <code>#09090b</code>，靠边框与阴影分离</td>
+    </tr>
+    <tr>
+      <td>注意提示</td>
+      <td><code>border-amber-500/40</code><br><code>bg-amber-500/10</code><br><code>text-amber-600</code></td>
+      <td><code>border-warning/40</code><br><code>bg-warning/10</code><br><code>text-warning</code> <span class="tag new">新增</span></td>
+      <td>无。琥珀色原样搬入外壳 token</td>
+    </tr>
+    <tr>
+      <td>状态灯 · 正常</td>
+      <td><code>bg-emerald-500</code></td>
+      <td><code>bg-success</code> <span class="tag new">新增</span></td>
+      <td>无。绿色原样搬入外壳 token</td>
+    </tr>
+    <tr>
+      <td>状态灯 · 异常</td>
+      <td><code>bg-amber-500</code></td>
+      <td><code>bg-warning</code></td>
+      <td>无。与注意提示共用同一语义色</td>
+    </tr>
+    <tr>
+      <td>状态灯 · 不可用 / 读取失败</td>
+      <td><code>bg-destructive</code><br><code>var(--cm-degraded)</code></td>
+      <td><code>bg-destructive</code><br><code>text-destructive</code></td>
+      <td>读取失败由琥珀变为红色，与错误语义对齐</td>
+    </tr>
+    <tr>
+      <td>模态遮罩</td>
+      <td><code>oklch(0 0 0 / 0.5)</code></td>
+      <td><code>bg-black/50</code></td>
+      <td>无。与 shadcn Dialog 遮罩一致</td>
+    </tr>
+  </tbody>
+</table>
+<p class="note">新增 token 两项，写入 <code>index.css</code> 的 <code>:root</code> / <code>.dark</code>，并在 <code>@theme inline</code> 注册为 <code>--color-warning</code> / <code>--color-success</code>。</p>
+
+<h2>二、主页面 · slash 命令菜单</h2>
+<div class="pair">
+  <div class="panel">
+    <div class="head">现状 <span>Composer.tsx:161-162</span></div>
+    <div class="stage composer">
+      <div class="menu now">
+        <div class="cap">聊天命令</div>
+        <div class="item">/move　移动角色位置</div>
+        <div class="item">/map　维护地图节点</div>
+      </div>
+      <div class="inputline">/</div>
+    </div>
+    <div class="code">background: <b>"oklch(0.165 0.012 270)"</b>
+border: <b>"1px solid oklch(1 0 0 / 12%)"</b></div>
+  </div>
+  <div class="panel">
+    <div class="head">收敛后 <span>外壳 popover 语义</span></div>
+    <div class="stage composer">
+      <div class="menu after">
+        <div class="cap">聊天命令</div>
+        <div class="item">/move　移动角色位置</div>
+        <div class="item">/map　维护地图节点</div>
+      </div>
+      <div class="inputline">/</div>
+    </div>
+    <div class="code">className="... <b>bg-popover border-border</b>
+  shadow-lg rounded-lg overflow-y-auto"</div>
+  </div>
+</div>
+
+<h2>三、设置页 · 提示词模板提示条</h2>
+<div class="pair">
+  <div class="panel">
+    <div class="head">现状 <span>PromptSection.tsx:71-72</span></div>
+    <div class="stage">
+      <div class="notice now"><span class="lead">△</span> 提示词模板修改后保存不会被拦截。缺少变量占位符时下方给出提示。</div>
+    </div>
+    <div class="code">border-<b>amber-500</b>/40 bg-<b>amber-500</b>/10
+text-<b>amber-600</b></div>
+  </div>
+  <div class="panel">
+    <div class="head">收敛后 <span>外壳 warning 语义</span></div>
+    <div class="stage">
+      <div class="notice after"><span class="lead">△</span> 提示词模板修改后保存不会被拦截。缺少变量占位符时下方给出提示。</div>
+    </div>
+    <div class="code">border-<b>warning</b>/40 bg-<b>warning</b>/10
+text-<b>warning</b></div>
+  </div>
+</div>
+
+<h2>四、左栏 · 健康状态灯</h2>
+<div class="pair">
+  <div class="panel now">
+    <div class="head">现状 <span>rosterLibrary.ts:19-32</span></div>
+    <div class="stage lamps">
+      <div class="lamp"><i class="dot ok"></i><span>正常</span></div>
+      <div class="lamp"><i class="dot warn"></i><span>异常</span></div>
+      <div class="lamp"><i class="dot bad"></i><span>无法行动</span></div>
+    </div>
+    <div class="code">bg-<b>emerald-500</b> / bg-<b>amber-500</b> / bg-destructive</div>
+  </div>
+  <div class="panel after">
+    <div class="head">收敛后 <span>外壳 success / warning 语义</span></div>
+    <div class="stage lamps">
+      <div class="lamp"><i class="dot ok"></i><span>正常</span></div>
+      <div class="lamp"><i class="dot warn"></i><span>异常</span></div>
+      <div class="lamp"><i class="dot bad"></i><span>无法行动</span></div>
+    </div>
+    <div class="code">bg-<b>success</b> / bg-<b>warning</b> / bg-destructive</div>
+  </div>
+</div>
+
+<h2>五、左栏 · 世界列表读取失败</h2>
+<div class="pair">
+  <div class="panel">
+    <div class="head">现状 <span>SessionListColumn.tsx:55</span></div>
+    <div class="stage">
+      <div class="errline now">读取世界列表失败：连接不可用</div>
+      <span class="retry">重新读取</span>
+    </div>
+    <div class="code">style={{ color: <b>"var(--cm-degraded)"</b> }}
+<span class="tag">跨体系引用</span></div>
+  </div>
+  <div class="panel">
+    <div class="head">收敛后 <span>外壳 destructive 语义</span></div>
+    <div class="stage">
+      <div class="errline after">读取世界列表失败：连接不可用</div>
+      <span class="retry">重新读取</span>
+    </div>
+    <div class="code">className="<b>text-destructive</b>"</div>
+  </div>
+</div>
+
+<h2>六、不纳入本次收敛</h2>
+<div class="keep">
+  <div><span class="tag">保留</span> 三个管理页的 <code>--cm-*</code> oklch 体系。内部已收成一份，且不随外壳变化。</div>
+  <div><span class="tag">保留</span> 说话者头像描边的动态 hex（<code>LeftPanel.tsx:543</code>）。取自立绘主题色，属于角色数据，不是设计 token。</div>
+  <div><span class="tag">保留</span> 裁剪编辑器内的 hex 回退（<code>CropEditor.tsx</code>）。属于管理页附属工具。</div>
+  <div><span class="tag">保留</span> 固定暗色机制。亮色分支不生效是主题机制问题，与 token 收敛分开处理。</div>
+</div>
+
+<h2>七、待裁决</h2>
+<div class="keep">
+  <div><span class="tag">裁决</span> 三个管理页的模态容器底色由 <code>#18181b</code> 变为 <code>#09090b</code>（与外壳背景一致）。收敛后由外壳 <code>bg-popover</code> 负责，管理页内容沿用自身 <code>--cm-*</code>。</div>
+  <div><span class="tag">裁决</span> 世界列表读取失败由琥珀改为红色。理由是失败属于错误；如需与降级状态区分，可改判为 <code>text-warning</code>。</div>
+</div>
+
+</body>
+</html>
