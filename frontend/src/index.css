@@ -22,7 +22,7 @@
   --destructive: hsl(0 72.22% 50.59%);
   --destructive-foreground: hsl(0 0% 98%);
   /* 三个语义色：警告（琥珀）、正常（绿）、未保存（蓝）。
-   * 取值分别沿用原 Tailwind amber-500、emerald-500 与管理页 --cm-dirty，
+   * 取值分别沿用原 Tailwind amber-500、emerald-500 与蓝色未保存标记，
    * 收敛写法而不改观感。 */
   --warning: hsl(38 92% 50%);
   --success: hsl(160 84% 39%);
@@ -94,6 +94,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
