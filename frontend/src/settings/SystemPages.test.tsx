@@ -108,7 +108,7 @@ describe("系统页数值控件接线", () => {
     expect(screen.getByTestId("field-state-delay")).toBeTruthy();
   });
 
-  it("写入页展示设定自改等待，并随整包回传", async () => {
+  it("写入页展示自动写入间隔，并随整包回传", async () => {
     await openPage("写入");
     const input = screen.getByTestId("field-self-write-rounds");
     expect((input as HTMLInputElement).value).toBe("50");

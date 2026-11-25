@@ -914,7 +914,7 @@ export interface AppSettingsDto {
   hard_cap: number;
   decay_factor: number;
   divergence_threshold: number;
-  /** 角色连续未写入设定的用户回合达到该值后触发一次设定提取。最小为 1。 */
+  /** 角色连续没有写入记忆的用户回合达到该值后补写一次；只在该角色说过话的用户回合计数。最小为 1。 */
   self_write_rounds: number;
   role_anchor_unlock_turn: number;
   /**

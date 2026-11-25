@@ -407,8 +407,8 @@ const WRITE_FIELDS: NumberField[] = [
   },
   {
     key: "self_write_rounds",
-    label: "设定自改等待（用户回合）",
-    hint: "角色连续未写入设定的用户回合达到该值后，触发一次设定提取；该值须为不小于 1 的整数。",
+    label: "自动写入间隔（用户回合）",
+    hint: "每个角色各记一份；只在该角色说过话的用户回合计数，连续没有写入记忆的用户回合达到该值后补写一次，写入后归零。最小为 1。",
     min: 1,
     testId: "field-self-write-rounds",
   },
