@@ -481,7 +481,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
       <div className="sc-root relative flex h-full flex-col overflow-hidden" data-testid="scene-manager">
         <header
           className="flex shrink-0 items-center gap-3 border-b px-4"
-          style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "var(--muted)" }}
+          style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
         >
           <button className="cm-btn-page" disabled={busy} onClick={() => guard(onClose)}>
             ← 返回
@@ -524,7 +524,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           {/* 左：世界（会话）列表 —— 在给哪个世界改 */}
           <aside
             className="flex min-h-0 flex-col overflow-hidden border-r"
-            style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
+            style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
           >
             <SessionListColumn
               sessions={sessions}
@@ -663,7 +663,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             {node ? (
               <div
                 className="flex shrink-0 flex-col gap-2 border-t px-4 py-3"
-                style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "var(--muted)" }}
+                style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
               >
                 <div className="flex items-center gap-3">
                   <label

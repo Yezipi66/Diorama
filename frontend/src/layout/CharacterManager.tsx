@@ -855,7 +855,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         style={{ background: "var(--background)", color: "var(--foreground)" }}
       >
         {/* ── 顶栏 ── */}
-        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "color-mix(in srgb, var(--muted) 95%, transparent)" }}>
+        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
           <button
             onClick={() => (view === "exchange" ? requestView("library") : requestClose())}
             className="rounded-md transition-colors"
@@ -888,7 +888,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         ) : (
         <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左栏：角色列表。宽度与场景、世界设定共用同一个 token。 */}
-          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "color-mix(in srgb, var(--muted) 95%, transparent)", flexShrink: 0 }}>
+          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}>
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "12px 14px 8px" }}>
               角色
             </div>

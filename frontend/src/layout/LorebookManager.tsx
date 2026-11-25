@@ -319,7 +319,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
     <>
       <style>{CSS_VARS}</style>
       <div className="lb-root cm-root relative flex h-full flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center gap-3 border-b px-4" style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", background: "var(--muted)" }}>
+        <header className="flex shrink-0 items-center gap-3 border-b px-4" style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
           <button className="cm-btn-page" disabled={busy} onClick={() => dirty && !needsReload ? confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose) : onClose()}>← 返回</button>
           <span className="cm-page-title">世界设定</span>
           <span role="status" style={{ marginLeft: "auto", color: dirty && !needsReload ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 11 }}>
@@ -330,7 +330,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
         </header>
         <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左：世界（会话）列表 —— 点一行换右栏的设定集；「当前」徽章另指正在跑的那个 */}
-          <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
+          <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
             <SessionListColumn
               sessions={sessions}
               loading={loadingSessions}
@@ -373,7 +373,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
             )}
           {mode === "history" ? (
             <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
-            <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ background: "var(--muted)", borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
+            <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
               {/* 标签页已经写着「版本历史」，这里只补排序，不重复栏目名。 */}
               <div className="px-3 py-3" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>最新在前</div>
               <div className="min-h-0 flex-1 overflow-y-auto">
