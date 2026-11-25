@@ -146,8 +146,8 @@
 <p class="sub">样机 · 左栏为当前渲染，右栏为收敛后。色值不变，仅调整写法与单一出口。</p>
 
 <div class="scope">
-  <p><b>范围</b>：叙事流、设置页、左栏。三个管理页的 <code>--cm-*</code>（oklch）体系保持独立，不在本次改动内。</p>
-  <p class="muted">现状是固定暗色（<code>index.html</code> 写死 <code>class="dark"</code>），两侧均按 <code>.dark</code> 分支绘制。</p>
+  <p><b>范围</b>：全站收敛到 shadcn HSL。叙事流、设置页、左栏的逃逸写法收回外壳 token；三个管理页的 <code>--cm-*</code>（oklch）体系整体迁到 shadcn token。</p>
+  <p class="muted">现状是固定暗色（<code>index.html</code> 写死 <code>class="dark"</code>），两侧均按 <code>.dark</code> 分支绘制。右下角脉象区保持独立。</p>
 </div>
 
 <h2>一、映射总表</h2>
@@ -290,19 +290,42 @@ text-<b>warning</b></div>
   </div>
 </div>
 
-<h2>六、不纳入本次收敛</h2>
+<h2>六、三个管理页 · oklch 迁往 shadcn</h2>
+<p class="note">三个管理页及其子组件的 <code>--cm-*</code> 全部迁到外壳 token。8 个 <code>.cm-*</code> class 被测试钉住，保留类名，只把 class 内部的变量换成 shadcn 对应项。列表宽度与衬线字体是非颜色资产，单独安置。</p>
+<table>
+  <thead>
+    <tr><th style="width:24%">管理页变量</th><th style="width:26%">现状值</th><th style="width:26%">迁往后</th><th>变化</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>--cm-bg-canvas</code></td><td><code>oklch(0.165 0.012 270)</code></td><td><code>bg-background</code></td><td>由 #18181b 收为 #09090b</td></tr>
+    <tr><td><code>--cm-bg-rail</code></td><td><code>oklch(0.196 0.013 270)</code></td><td><code>bg-muted</code></td><td>近似 #27272a</td></tr>
+    <tr><td><code>--cm-bg-raised</code> / <code>overlay</code></td><td>0.232 / 0.268 两档</td><td><code>bg-accent</code> / <code>bg-secondary</code></td><td>暗色下 muted/accent/secondary 同值，层级靠透明度维持</td></tr>
+    <tr><td><code>--cm-fg</code> / <code>fg-muted</code> / <code>fg-faint</code></td><td>0.97 / 0.74 / 0.48</td><td><code>text-foreground</code> / <code>text-muted-foreground</code> / <code>text-muted-foreground/60</code></td><td>近白与浅灰接近；最淡档用透明度保留层级</td></tr>
+    <tr><td><code>--cm-edge-hairline</code> / <code>border</code> / <code>strong</code></td><td>7% / 12% / 20%</td><td><code>border-border/50</code> / <code>border-border</code> / <code>border-muted-foreground/30</code></td><td>三档相对层级保留</td></tr>
+    <tr><td><code>--cm-accent</code>（金色）</td><td><code>oklch(0.80 0.11 82)</code></td><td><code>text-primary</code> / <code>bg-primary</code></td><td>金色变为白色；选中态由暖色强调变为最高对比</td></tr>
+    <tr><td><code>--cm-degraded</code>（橙）</td><td><code>oklch(0.78 0.14 80)</code></td><td><code>text-destructive</code></td><td>橙变红；该变量 18 处均为错误提示，语义更准</td></tr>
+    <tr><td><code>--cm-dirty</code>（蓝）</td><td><code>oklch(0.72 0.12 225)</code></td><td><code>text-info</code> <span class="tag new">新增</span></td><td>shadcn 无信息色，补第三项外壳语义 token，蓝色原样搬入</td></tr>
+    <tr><td><code>--cm-danger</code></td><td><code>oklch(0.68 0.2 25)</code></td><td><code>text-destructive</code></td><td>语义直接对齐</td></tr>
+    <tr><td><code>--cm-notice-*</code> / <code>--cm-fg-subtle</code></td><td>浅蓝三档 / 0.60</td><td>删除</td><td>零消费的死变量</td></tr>
+    <tr><td><code>--cm-serif</code></td><td>CJK 衬线栈</td><td><code>@theme</code> 的 <code>--font-serif</code> + <code>font-serif</code></td><td>字体资产保留，不随色板删除</td></tr>
+    <tr><td><code>--cm-list-column-width</code></td><td><code>220px</code></td><td><code>grid-cols-[220px_minmax(0,1fr)]</code></td><td>三页同一个数，arbitrary value 同步</td></tr>
+  </tbody>
+</table>
+<p class="note">迁移覆盖 330 余处引用，含 <code>CharExchange.tsx</code>（60 处，最大遗漏风险）、三个管理页的局部 class、<code>character/</code> 弹窗、<code>CropEditor.tsx</code>。完成后删除 <code>managerTokens.ts</code> 与三处 <code>&lt;style&gt;</code> 注入。</p>
+
+<h2>七、不纳入本次收敛</h2>
 <div class="keep">
-  <div><span class="tag">保留</span> 三个管理页的 <code>--cm-*</code> oklch 体系。内部已收成一份，且不随外壳变化。</div>
   <div><span class="tag">保留</span> 说话者头像描边的动态 hex（<code>LeftPanel.tsx:543</code>）。取自立绘主题色，属于角色数据，不是设计 token。</div>
-  <div><span class="tag">保留</span> 裁剪编辑器内的 hex 回退（<code>CropEditor.tsx</code>）。属于管理页附属工具。</div>
   <div><span class="tag">保留</span> 固定暗色机制。亮色分支不生效是主题机制问题，与 token 收敛分开处理。</div>
   <div><span class="tag">保留</span> 右下角脉象区（<code>HeartbeatLanes.tsx:187/190/238/239</code>）的 <code>amber-500</code> / <code>emerald-500</code>。该处灯色与呼吸动效（<code>animate-breathe*</code>）是一套语义，owner 裁决保持独立，不换 token、不改动效。</div>
 </div>
 
-<h2>七、待裁决</h2>
+<h2>八、已裁决</h2>
 <div class="keep">
-  <div><span class="tag">裁决</span> 三个管理页的模态容器底色由 <code>#18181b</code> 变为 <code>#09090b</code>（与外壳背景一致）。收敛后由外壳 <code>bg-popover</code> 负责，管理页内容沿用自身 <code>--cm-*</code>。</div>
-  <div><span class="tag">裁决</span> 世界列表读取失败由琥珀改为红色。理由是失败属于错误；如需与降级状态区分，可改判为 <code>text-warning</code>。</div>
+  <div><span class="tag">裁决</span> 三个管理页彻底迁到 shadcn token，不再保留独立 oklch 体系。</div>
+  <div><span class="tag">裁决</span> 三个管理页的模态容器底色为 <code>#09090b</code>，与外壳背景一致。</div>
+  <div><span class="tag">裁决</span> 世界列表读取失败改为红色（<code>text-destructive</code>）。</div>
+  <div><span class="tag">裁决</span> 角色库静态健康灯换 token（<code>success</code> / <code>warning</code>），不改动效；呼吸动效属于右下角脉象区，不在本次范围。</div>
 </div>
 
 </body>
