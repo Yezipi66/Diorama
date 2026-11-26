@@ -168,11 +168,67 @@ pub fn split_validated_rows(
     Ok(rows)
 }
 
-/// Convenience: mean-pool → L2-normalize → validate → split into per-row vectors.
+/// Take the first token's hidden state of every row (CLS pooling).
 ///
-/// This is the exact deterministic reduction the ONNX backend applies to a real
-/// `[batch, seq, hidden]` last-hidden output. `output_dim` is the hidden size
-/// discovered from the real model output (never a hardcoded assumption).
+/// Sentence-transformer exports whose `1_Pooling/config.json` sets
+/// `pooling_mode_cls_token: true` (notably `BAAI/bge-small-zh-v1.5`) reduce to
+/// position 0, not to the attention-masked mean. Using mean pooling on such an
+/// export yields wrong-but-plausible vectors: no error, just degraded recall.
+pub fn cls_pool(
+    last_hidden: &[f32],
+    batch: usize,
+    seq: usize,
+    hidden: usize,
+) -> Result<Vec<f32>, PoolError> {
+    if batch == 0 || seq == 0 || hidden == 0 {
+        return Err(PoolError::EmptyShape);
+    }
+    if last_hidden.len() != batch * seq * hidden {
+        return Err(PoolError::ShapeMismatch {
+            expected: batch * seq * hidden,
+            actual: last_hidden.len(),
+        });
+    }
+    if last_hidden.iter().any(|v| !v.is_finite()) {
+        return Err(PoolError::NonFinite);
+    }
+    // Same flat layout as `mean_pool`: batch rows of `hidden` values.
+    let mut flat = Vec::with_capacity(batch * hidden);
+    for b in 0..batch {
+        let base = b * seq * hidden;
+        flat.extend_from_slice(&last_hidden[base..base + hidden]);
+    }
+    Ok(flat)
+}
+
+/// Pool → L2-normalize → validate → split into per-row vectors.
+///
+/// The pooling strategy comes from the model's embedding metadata: e5 uses mean,
+/// bge uses CLS. `output_dim` is the hidden size discovered from the real model
+/// output (never a hardcoded assumption).
+pub fn pool_normalize_validate_with(
+    strategy: crate::embedding::metadata::Pooling,
+    last_hidden: &[f32],
+    attention_mask: &[i64],
+    batch: usize,
+    seq: usize,
+    hidden: usize,
+    expected_dim: usize,
+) -> Result<Vec<Vec<f32>>, PoolError> {
+    let mut pooled = match strategy {
+        crate::embedding::metadata::Pooling::Mean => {
+            mean_pool(last_hidden, attention_mask, batch, seq, hidden)?
+        }
+        crate::embedding::metadata::Pooling::Cls => cls_pool(last_hidden, batch, seq, hidden)?,
+        // No exported model in this workspace uses last-token pooling; refusing
+        // is safer than silently substituting a different reduction.
+        crate::embedding::metadata::Pooling::LastToken => return Err(PoolError::EmptyShape),
+    };
+    l2_normalize_rows(&mut pooled, batch, hidden)?;
+    split_validated_rows(&pooled, batch, hidden, expected_dim, batch)
+}
+
+/// Backward-compatible mean-pool entry point (e5's contract).
 pub fn pool_normalize_validate(
     last_hidden: &[f32],
     attention_mask: &[i64],
@@ -181,14 +237,47 @@ pub fn pool_normalize_validate(
     hidden: usize,
     expected_dim: usize,
 ) -> Result<Vec<Vec<f32>>, PoolError> {
-    let mut pooled = mean_pool(last_hidden, attention_mask, batch, seq, hidden)?;
-    l2_normalize_rows(&mut pooled, batch, hidden)?;
-    split_validated_rows(&pooled, batch, hidden, expected_dim, batch)
+    pool_normalize_validate_with(
+        crate::embedding::metadata::Pooling::Mean,
+        last_hidden,
+        attention_mask,
+        batch,
+        seq,
+        hidden,
+        expected_dim,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cls_pool_takes_position_zero_not_the_masked_mean() {
+        // Two tokens, two hidden dims. CLS is (1, 2); mean is (2.5, 4) —
+        // deliberately NOT collinear, so the two reductions differ even after
+        // L2 normalization. (1,2) vs (2,4) would be collinear and normalize to
+        // the same unit vector, making this test vacuous.
+        let hidden = vec![1.0, 2.0, 4.0, 6.0];
+        let mask = vec![1, 1];
+        let cls = cls_pool(&hidden, 1, 2, 2).unwrap();
+        assert_eq!(cls, vec![1.0, 2.0]);
+
+        let via_strategy = pool_normalize_validate_with(
+            crate::embedding::metadata::Pooling::Cls,
+            &hidden,
+            &mask,
+            1,
+            2,
+            2,
+            2,
+        )
+        .unwrap();
+        let via_mean = pool_normalize_validate(&hidden, &mask, 1, 2, 2, 2).unwrap();
+        // Different directions after L2: proves the strategy actually drives
+        // the reduction rather than being metadata decoration.
+        assert_ne!(via_strategy[0], via_mean[0]);
+    }
 
     fn l2(v: &[f32]) -> f32 {
         v.iter().map(|x| x * x).sum::<f32>().sqrt()
