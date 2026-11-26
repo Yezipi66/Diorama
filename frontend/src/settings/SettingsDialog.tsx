@@ -30,6 +30,7 @@ import {
   type AppSettingsDto,
   type PromptTemplate,
 } from "../api";
+import { isAndroidPlatform } from "../layout/windowApi";
 import { ConnectionSection } from "./ConnectionSection";
 import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { KeySection, KEY_ROLES } from "./KeySection";
@@ -55,7 +56,22 @@ type SettingsPage =
   | "experimental"
   | "semantic-model";
 
-const SETTINGS_PAGES: ReadonlyArray<{ id: SettingsPage; label: string; child?: boolean }> = [
+/**
+ * 导航项。
+ *
+ * `available` 是「这一项在当前平台是否生成」的谓词，不是显示开关：
+ * 返回 false 时**不生成节点**，而不是渲染一个点了没反应的入口。
+ * 实验性功能依赖可下载的 ONNX Runtime，安卓没有对应方案，
+ * 所以那两项在安卓端连节点都不出现 —— 设置页其余各页照常可用。
+ */
+interface SettingsPageItem {
+  id: SettingsPage;
+  label: string;
+  child?: boolean;
+  available?: () => boolean;
+}
+
+const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   { id: "overview", label: "连接与模型" },
   { id: "chat", label: "对话", child: true },
   { id: "director", label: "导演", child: true },
@@ -63,9 +79,14 @@ const SETTINGS_PAGES: ReadonlyArray<{ id: SettingsPage; label: string; child?: b
   { id: "write", label: "写入", child: true },
   { id: "card", label: "角色卡", child: true },
   { id: "session", label: "世界与数据" },
-  { id: "experimental", label: "实验性功能" },
-  { id: "semantic-model", label: "语义召回模型", child: true },
+  { id: "experimental", label: "实验性功能", available: () => !isAndroidPlatform() },
+  { id: "semantic-model", label: "语义召回模型", child: true, available: () => !isAndroidPlatform() },
 ];
+
+/** 当前平台真正会生成的导航项。 */
+function visiblePages(): ReadonlyArray<SettingsPageItem> {
+  return SETTINGS_PAGES.filter((page) => page.available?.() ?? true);
+}
 
 /**
  * 设置页：密钥、上下文窗口、删除对话、Prompt 模板。
@@ -620,7 +641,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
 
           <div className="grid min-h-0 flex-1 grid-cols-[200px_minmax(0,1fr)]">
             <nav className="min-h-0 overflow-y-auto border-r border-border/60 px-3 py-4" aria-label="设置导航">
-              {SETTINGS_PAGES.map((page) => (
+              {visiblePages().map((page) => (
                 <button
                   key={page.id}
                   type="button"
@@ -738,18 +759,22 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 />
               </div>
 
-              <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
-                <section data-slot="settings-experimental" className="grid gap-2">
-                  <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
-                  <p className="text-xs text-muted-foreground">
-                    以下功能默认关闭，未安装时不影响现有行为。
-                  </p>
-                </section>
-              </div>
+              {!isAndroidPlatform() ? (
+                <>
+                  <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
+                    <section data-slot="settings-experimental" className="grid gap-2">
+                      <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
+                      <p className="text-xs text-muted-foreground">
+                        以下功能默认关闭，未安装时不影响现有行为。
+                      </p>
+                    </section>
+                  </div>
 
-              <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
-                <SemanticModelSection active={activePage === "semantic-model"} />
-              </div>
+                  <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
+                    <SemanticModelSection active={activePage === "semantic-model"} />
+                  </div>
+                </>
+              ) : null}
             </div>
           </div>
 
