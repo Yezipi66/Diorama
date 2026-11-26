@@ -116,7 +116,9 @@ jobs:
 
   tauri:
     name: cargo test (src-tauri)
-    runs-on: ubuntu-latest
+    # 与 release.yml 的 Linux 构建机同版本：一处用 22.04、另一处用 latest 的话，
+    # 会出现「CI 全绿但发布构建挂」或者反过来 —— 差别没人能归因。
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: Linux deps (same as release.yml)

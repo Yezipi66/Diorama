@@ -325,6 +325,54 @@ make_archive() {
   printf '%s\n' "$out_base/$name.zip"
 }
 
+# 往 staged 目录写一份前置说明。
+#
+# 只列运行时真正需要的库（`ldd` 能看到的），不写构建依赖：用户拿到的是二进制，
+# 装 rust / node 对他没有意义。包名以发行版为准，所以同时给一条能自查的命令 ——
+# 命令比包名可靠，各发行版改包名不必改这份说明。
+write_readme() {
+  local stage="$1" kind="$2"
+
+  if [ "$kind" = windows ]; then
+    cat > "$stage/README.txt" <<'WINDOWS_EOF'
+Diorama 便携包
+
+本目录可直接运行 diorama-ui.exe，无需安装。
+数据保存在本目录的 data\ 下，不写入系统其他位置；整个目录可以整体复制或删除。
+
+运行需要系统提供 WebView2 运行时。Windows 11 与保持更新的 Windows 10 通常已自带。
+若启动后窗口空白或进程立即退出，安装 Microsoft Edge WebView2 Runtime 后重试。
+WINDOWS_EOF
+    return 0
+  fi
+
+  cat > "$stage/README.txt" <<'LINUX_EOF'
+Diorama 便携包
+
+本目录可直接运行 diorama-ui，无需安装。
+数据保存在本目录的 data/ 下，不写入系统其他位置；整个目录可以整体复制或删除。
+
+运行需要系统提供以下运行库（它们属于发行版，不随包分发）：
+
+    libwebkit2gtk-4.1    界面渲染
+    libgtk-3             窗口与控件
+    libsoup-3.0          网络
+
+完整桌面发行版通常已自带；最小安装与服务器版需要手动安装。常见发行版的安装方式：
+
+    Debian / Ubuntu   sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libsoup-3.0-0
+    Fedora            sudo dnf install webkit2gtk4.1 gtk3 libsoup3
+    Arch              sudo pacman -S webkit2gtk-4.1 gtk3 libsoup3
+
+包名以所用发行版为准。缺少运行库时程序启动即退出，下面这条命令列出缺少的库：
+
+    ldd ./diorama-ui | grep "not found"
+
+glibc 要求 2.35 或更高，对应 Ubuntu 22.04、Debian 12 及更新的发行版。
+LINUX_EOF
+  return 0
+}
+
 package() {
   local target kind exe bin_name stage archive
   target="$(resolve_target)" || return 1
@@ -360,6 +408,11 @@ package() {
     echo "找不到 $FRONTEND/dist —— 前端没构建。" >&2
     return 1
   fi
+
+  # 前置说明。便携包不等于零依赖：Linux 上的界面由系统的 WebKitGTK 渲染，
+  # 那是发行版的包而不是这里的东西。没有这份说明，缺库的表现就是「双击没反应」，
+  # 终端里只有一句 error while loading shared libraries。
+  write_readme "$stage" "$kind" || return 1
 
   # ⭐ 闸门：命中就不可能出包。放在打归档**之前**，扫的就是将要进包的那棵树。
   gate_stage "$stage" || return 1
