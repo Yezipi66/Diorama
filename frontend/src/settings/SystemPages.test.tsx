@@ -265,3 +265,17 @@ describe("设置页草稿的生命周期", () => {
     expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("");
   });
 });
+
+describe("设置页弹窗尺寸", () => {
+  it("宽度不被 DialogContent 默认的 sm:max-w-lg 压住", async () => {
+    // 回归：DialogContent 自带 `sm:max-w-lg`（512px），设置页只传 `max-w-none`
+    // 覆盖不了不同断点的类，结果整页被卡在 512px，比角色库 / 世界设定窄一半。
+    // 修法是补 `sm:max-w-none`；这里锁住「不能再出现不带 sm: 前缀的 max-w-lg」。
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    const cls = dialog.className;
+    expect(cls).not.toMatch(/(^|\s)max-w-lg(\s|$)/);
+    expect(cls).toContain("sm:max-w-none");
+    expect(cls).toContain("sm:w-[min(1180px,94vw)]");
+  });
+});
