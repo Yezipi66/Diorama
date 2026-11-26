@@ -117,7 +117,10 @@ fn bge_small_zh_spec() -> OnnxModelSpec {
         revision: BGE_SMALL_ZH_MODEL_REVISION,
         dimension: BGE_SMALL_ZH_DIMENSION,
         pooling: Pooling::Cls,
-        query_prefix: "",
+        // BGE's official retrieval instruction. Measured upstream to improve
+        // recall noticeably; without it the query embedding is not in the same
+        // space the model was trained to retrieve with.
+        query_prefix: "为这个句子生成表示以用于检索相关文章:",
         document_prefix: "",
         tokenizer_id: "BAAI/bge-small-zh-v1.5",
         tokenizer_revision: BGE_SMALL_ZH_MODEL_REVISION,
@@ -584,13 +587,16 @@ mod tests {
         assert_eq!(spec.dimension, 512);
         assert_eq!(BGE_SMALL_ZH_DIMENSION, 512);
         assert_eq!(spec.pooling, Pooling::Cls);
-        assert_eq!(spec.query_prefix, "");
+        // BGE's official query instruction is part of its retrieval contract.
+        // Empty would put the query outside the space the model was trained
+        // to retrieve with (measured recall loss upstream).
+        assert_eq!(spec.query_prefix, "为这个句子生成表示以用于检索相关文章:");
         assert_eq!(spec.document_prefix, "");
 
         let contract = build_contract(spec, &fixture_assets()).expect("bge contract must build");
         assert_eq!(contract.output_dimension(), 512);
         assert_eq!(contract.preprocessing().pooling, Pooling::Cls);
-        assert_eq!(contract.preprocessing().query_prefix, "");
+        assert_eq!(contract.preprocessing().query_prefix, "为这个句子生成表示以用于检索相关文章:");
         assert_eq!(contract.preprocessing().document_prefix, "");
     }
 
