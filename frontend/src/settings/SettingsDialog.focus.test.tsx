@@ -10,6 +10,14 @@ vi.mock("../api", () => ({
   listPromptTemplates: () => listPromptTemplates(),
   saveSettings: () => Promise.resolve(),
   clearApiKey: () => Promise.resolve(),
+  getStartupInfo: () =>
+    Promise.resolve({
+      cards_dir: "/cards",
+      store: "/memory.db",
+      config_dir: "/home/surfacepro7/.config/diorama",
+      user_cards: [],
+      characters: [],
+    }),
 }));
 
 beforeEach(() => {

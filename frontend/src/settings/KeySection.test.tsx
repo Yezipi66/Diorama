@@ -76,6 +76,7 @@ describe("密钥一节：留空 ≠ 清空", () => {
   it("说清「留空 = 保持原值」，并且给出另一个明确的清除动作", () => {
     render(
       <KeySection
+        configDir="/home/surfacepro7/.config/diorama"
         settings={settings()}
         drafts={{ chat: "", write: "", director: "", state: "", card: "" }}
         onDraft={() => {}}
@@ -97,7 +98,9 @@ describe("密钥一节：留空 ≠ 清空", () => {
     expect(text).not.toContain("留空后保存，原来的密钥保持不变");
     expect(text).not.toContain("车卡");
     expect(screen.getByLabelText("角色卡")).toBeTruthy();
-    const path = screen.getByText("~/.config/diorama/keys.toml");
+    // 路径来自 configDir 而不是写死：便携包在 <exe>/data，Windows 在
+    // %LOCALAPPDATA%，写死 ~/.config 在那些场景会指错地方。
+    const path = screen.getByText("/home/surfacepro7/.config/diorama/keys.toml");
     expect(path.parentElement?.className).toContain("text-[11px]");
   });
 

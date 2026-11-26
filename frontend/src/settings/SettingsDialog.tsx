@@ -23,6 +23,7 @@ import { Label } from "../components/ui/label";
 import {
   clearApiKey,
   getSettings,
+  getStartupInfo,
   listPromptTemplates,
   saveSettings,
   type ApiKeyRole,
@@ -426,6 +427,8 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   const [settings, setSettings] = useState<AppSettingsDto | null>(null);
   const [drafts, setDrafts] = useState<Record<ApiKeyRole, string>>(EMPTY_DRAFTS);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
+  /** 配置根的真实路径。便携包与 Windows 与 Linux 各不相同，不写死。 */
+  const [configDir, setConfigDir] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [savingKeys, setSavingKeys] = useState(false);
   const [savingSession, setSavingSession] = useState(false);
@@ -448,13 +451,16 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   const reload = useCallback(async (resetKeyDrafts = false) => {
     setLoading(true);
     try {
-      const [nextSettings, nextTemplates] = await Promise.all([
+      const [nextSettings, nextTemplates, startup] = await Promise.all([
         getSettings(),
         listPromptTemplates(),
+        // 路径只是提示语的一部分，取不到不该让整页失败。
+        getStartupInfo().catch(() => null),
       ]);
       setSettings(nextSettings);
       if (resetKeyDrafts) setDrafts(draftsFrom(nextSettings));
       setTemplates(nextTemplates);
+      setConfigDir(startup?.config_dir ?? null);
     } catch (error) {
       // 读不到就把话说出来：一个空的设置页看起来像「什么都没配」，
       // 而真相可能是命令失败了。
@@ -603,7 +609,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
             <DialogTitle>设置</DialogTitle>
             <DialogDescription>
-              设置保存在本机配置目录（默认 <code>~/.config/diorama/</code>）；改动{APPLIES_NEXT_HINT}。
+              设置保存在{configDir ? <code>{configDir}</code> : "本机配置目录"}；改动{APPLIES_NEXT_HINT}。
             </DialogDescription>
           </DialogHeader>
 
@@ -634,6 +640,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   Radix 关闭弹窗时整块内容卸载，草稿因此按设计在重开时归零。 */}
               <div data-testid={`settings-page-overview`} hidden={activePage !== "overview"} className="space-y-6">
                 <KeySection
+                  configDir={configDir}
                   settings={settings}
                   drafts={drafts}
                   onDraft={(role, value) => setDrafts((prev) => ({ ...prev, [role]: value }))}
@@ -647,7 +654,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 </section>
                 <section className="border-t border-border/60 pt-5">
                   <h3 className="mb-3 text-sm font-medium">提示词模板</h3>
-                  <PromptSection templates={templates} loading={loading} onReload={reload} />
+                  <PromptSection configDir={configDir} templates={templates} loading={loading} onReload={reload} />
                 </section>
               </div>
 

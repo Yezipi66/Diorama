@@ -23,7 +23,7 @@ import { toast } from "sonner";
  * # 三个动作，一个都不能少
  *
  * 1. **看默认** —— 内置原文一直收在「查看默认」里，随时能和改写并排看。
- * 2. **改写并保存** —— 写到 `~/.config/diorama/prompts/<id>.txt`（后端
+ * 2. **改写并保存** —— 写到 `<config_dir>/prompts/<id>.txt`（后端
  *    `save_override`：临时文件 + rename，还顺手存一份「改写时的默认」，
  *    所以以后版本改了默认，界面能说「默认版本已更新」）。
  * 3. **恢复默认** —— 删掉 `<id>.txt`，`fill` 就落回内置默认。
@@ -54,6 +54,8 @@ import { toast } from "sonner";
  */
 
 export interface PromptSectionProps {
+  /** 配置根的真实路径；null = 还没取到，此时不显示具体路径。 */
+  configDir?: string | null;
   /** `list_prompt_templates` 的结果。 */
   templates: PromptTemplate[];
   loading: boolean;
@@ -61,7 +63,7 @@ export interface PromptSectionProps {
   onReload: () => Promise<void> | void;
 }
 
-export function PromptSection({ templates, loading, onReload }: PromptSectionProps) {
+export function PromptSection({ configDir, templates, loading, onReload }: PromptSectionProps) {
   return (
     <section aria-labelledby="prompts-heading" className="grid gap-3">
       <h3 id="prompts-heading" className="font-serif text-sm font-semibold">
@@ -86,7 +88,7 @@ export function PromptSection({ templates, loading, onReload }: PromptSectionPro
             // key 带上 source：保存 / 恢复之后 source 会变，条目重新挂载，
             // 编辑框回到「盘上现在这一版」—— 不会把上一次的草稿留在界面上。
             <li key={`${template.id}:${template.source}`}>
-              <PromptEditor template={template} onReload={onReload} />
+              <PromptEditor template={template} configDir={configDir} onReload={onReload} />
             </li>
           ))}
         </ul>
@@ -97,9 +99,11 @@ export function PromptSection({ templates, loading, onReload }: PromptSectionPro
 
 function PromptEditor({
   template,
+  configDir,
   onReload,
 }: {
   template: PromptTemplate;
+  configDir?: string | null;
   onReload: () => Promise<void> | void;
 }) {
   const overridden = template.source !== "builtin";
@@ -266,7 +270,7 @@ function PromptEditor({
             <AlertDialogTitle>恢复「{template.title}」的默认提示词</AlertDialogTitle>
             <AlertDialogDescription>
               对该提示词的修改将被删除，无法恢复（
-              配置目录下的 <code>prompts/{template.id}.txt</code>（默认在 <code>~/.config/diorama/</code>）
+              配置目录下的 <code>prompts/{template.id}.txt</code>{configDir ? <>（位于 <code>{configDir}</code>）</> : null}
               ）。其他提示词不受影响。新建世界或切换世界时使用默认版本。
             </AlertDialogDescription>
           </AlertDialogHeader>
